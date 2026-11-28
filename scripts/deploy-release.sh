@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 for _adk_deploy_arg in "$@"; do
+    case "$_adk_deploy_arg" in
+        --peers-only|--check-role)
+            printf '✗ %s is no longer supported.\n' "$_adk_deploy_arg" >&2
+            exit 2 ;;
+    esac
     [ "$_adk_deploy_arg" = --help ] || continue
     cat <<'EOF'
 Usage: deploy-release.sh [--all-nodes|--cluster] [--peer <alias>] [--fast] [--strict-prompts]
-A populated peers file enables cluster deployment by default. The initiating node builds and sends the signed binary to peers.
+A populated peers file enables cluster deployment by default when building from source. The initiating node sends the signed binary to peers.
 AGENTDESK_DEPLOY_ALL_NODES=0 selects a single-node deploy.
 AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=1 explicitly enables peer source builds.
 EOF
@@ -2625,6 +2630,7 @@ sleep $(printf '%q' "$DEPLOY_DELAY_SECS")
 export AGENTDESK_REPORT_CHANNEL_ID=$(printf '%q' "$REPORT_CHANNEL_ID")
 export AGENTDESK_REPORT_PROVIDER=$(printf '%q' "$REPORT_PROVIDER")
 export AGENTDESK_REPO_DIR=$(printf '%q' "$REPO")
+export AGENTDESK_ROOT_DIR=$(printf '%q' "$ADK_REL")
 export AGENTDESK_DEPLOY_DETACHED_CHILD=1
 export AGENTDESK_DEPLOY_LOG_PATH=$(printf '%q' "$log_path")
 export AGENTDESK_DEPLOY_TEST_MODE=$(printf '%q' "$DEPLOY_TEST_MODE")
@@ -2699,7 +2705,8 @@ EOF
     echo "    codesign, health timeout), fix it in this same turn, and re-run deploy-release.sh."
 }
 
-if [ -z "${AGENTDESK_DEPLOY_ALL_NODES:-}" ] && [ "$DEPLOY_PEER_INVOCATION" != 1 ]; then
+if [ -z "${AGENTDESK_DEPLOY_ALL_NODES:-}" ] && [ "$DEPLOY_PEER_INVOCATION" != 1 ] \
+    && [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ]; then
     configured_peers="$(_read_deploy_peers_file)"
     [ -z "$configured_peers" ] || DEPLOY_ALL_NODES=1
     unset configured_peers

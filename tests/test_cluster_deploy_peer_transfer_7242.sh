@@ -566,6 +566,8 @@ run_entry_case() (
         release="$WORK/custom release"
         repo="$WORK/detached-repo"
         entry=scripts/deploy-release.sh
+    elif [[ "$scenario" == reject-* ]]; then
+        release="$WORK/$scenario"
     fi
     local source="$release/bin/agentdesk"
     export AGENTDESK_DEPLOY_TEST_MODE=1 AGENTDESK_DEPLOY_NO_DETACH=1
