@@ -107,16 +107,20 @@ fn herdr_native_end_accepts_retired_lone_shell_pg() {
     let (rig, runtime) = rig(NAME, provider_alive).expect("isolated Herdr test child");
     runtime.block_on(async {
         let runtime_root = TestRuntimeRootGuard::new();
-        let (db, pool, shared, key, switches) = seeded(&rig, HostedState::Bound).await;
-        let record = rig.record(&shared.token_hash, &key);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let token = &shared.token_hash;
+        let key = format!("claude/{token}/{}:AgentDesk-claude-restart-native-fixture", herdr::NODE);
+        let record = rig.record(token, &key);
         let binding = serde_json::json!({"host":HostKind::Herdr.as_str(),"endpoint":herdr::NODE,
             "owner":record.owner.logical_key,"root":record.owner.runtime_root,"execution_nonce":record.execution_nonce});
         let identity = OwnerIdentity::new("claude", &CHANNEL.to_string());
         let f = cleanup::tests::Fixture::on_executor(CHANNEL, "claude", Some(binding), herdr::NODE).await;
-        let native = native::native_of(&f.pool, &identity, herdr::NODE, 0).await.unwrap().unwrap();
+        let pool = &f.pool;
+        let switches = rig.bind(pool, token, &key, HostedState::Bound).await;
+        let native = native::native_of(pool, &identity, herdr::NODE, 0).await.unwrap().unwrap();
         let host = host_for(HostKind::Herdr);
         let read = || NativeEndReader::with_herdr(herdr::NODE, |native| {
-            Box::pin(super::herdr_native_end(&pool, &shared.token_hash, native))
+            Box::pin(super::herdr_native_end(pool, token, native))
         });
         if provider_alive {
             let hidden = rig.hide_panes();
@@ -128,14 +132,13 @@ fn herdr_native_end_accepts_retired_lone_shell_pg() {
             assert!(matches!(herdr_endpoints().view(&record).unwrap().read_execution(), PaneReading::Present { provider: PaneProvider::Exited, .. }));
             assert_eq!(execution_end(herdr_endpoints().target(&record).unwrap(), record.clone()).await, ExecutionEnd::Ended);
             sqlx::query("UPDATE sessions SET hosted_execution=jsonb_set(hosted_execution,'{state}','\"retired\"') WHERE session_key=$1")
-                .bind(&key).execute(&pool).await.unwrap();
+                .bind(&key).execute(pool).await.unwrap();
             assert_eq!(host.native_end(&native, read()).await, NativeEnd::Ended);
-            assert_eq!(herdr::row(&pool, &key).await, Some((HostedState::Retired, herdr::EXECUTION.into())));
+            assert_eq!(herdr::row(pool, &key).await, Some((HostedState::Retired, herdr::EXECUTION.into())));
         }
         assert!(rig.writes().is_empty());
         drop((switches, runtime_root));
         pool.close().await;
-        db.drop().await;
     });
 }
 

@@ -30,7 +30,7 @@ async fn tmux_native_end_same_nonce_vacant_slot_after_reboot_pg() {
         return;
     };
     let executor = &instance.instance_id;
-    let name = format!("AdkTest-{executor}-vacant-slot");
+    let name = format!("{}-vacant-slot", instance.tmux.prefix);
     let channel = 73_369_225;
     let identity = OwnerIdentity::new("claude", &channel.to_string());
     let nonce = uuid::Uuid::new_v4().simple().to_string();
