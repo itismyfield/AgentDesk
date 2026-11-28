@@ -1,4 +1,7 @@
 use super::*;
+use crate::services::session_host::{
+    HostKind, InteractiveSessionHost, NativeEnd, OwedKind, OwedOutput, host_for,
+};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::actor::codex_submission;
 use crate::services::tui_o::writer::suspension::Suspension;
@@ -270,5 +273,103 @@ fn initial_fresh_refuses_a_closed_actor_even_when_ready_stays_true() {
         initial_fresh_refusal(channel),
         Some("actor_closed"),
         "fresh admission must read the live actor sender rather than trust sticky ready"
+    );
+}
+
+async fn fresh_read(
+    host: &dyn InteractiveSessionHost,
+    owed: Undelivered,
+    ended: NativeEnd,
+) -> OwedOutput {
+    const CHANNEL: u64 = 73_369_226;
+    const GENERATION: i64 = 17;
+    let readiness = Arc::new(Readiness::default());
+    let claim = readiness.claim(CHANNEL).unwrap();
+    let (publish, published) = watch::channel(Some(Undelivered::default()));
+    let demand = Demand::default();
+    let (stop, stopping) = watch::channel(false);
+    readiness.track(
+        CHANNEL,
+        Arc::new(OwnershipGate::for_execution(GENERATION)),
+        (
+            watch::channel(true).1,
+            watch::channel(Some(0)).1,
+            OwedView {
+                published,
+                demand: demand.clone(),
+            },
+            stopping,
+        ),
+    );
+    let runtime_root = tempfile::tempdir().unwrap();
+    let limit = Duration::from_secs(2);
+    let request = |generation| {
+        readiness.owed_output_read(CHANNEL, generation, runtime_root.path(), ended, limit)
+    };
+    assert_eq!(
+        host.owed_output(request(GENERATION + 1)).await,
+        OwedOutput::Unknown
+    );
+    let (read, published) = tokio::join!(
+        host.owed_output(request(GENERATION)),
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !demand.wanted() {
+                tokio::task::yield_now().await;
+            }
+            publish
+                .send(Some(Undelivered { asked: 1, ..owed }))
+                .unwrap();
+        })
+    );
+    published.expect("the host requested a fresh publication");
+    stop.send(true).unwrap();
+    assert_eq!(
+        host.owed_output(request(GENERATION)).await,
+        OwedOutput::Unknown
+    );
+    claim.release();
+    assert_eq!(
+        host.owed_output(request(GENERATION)).await,
+        OwedOutput::Zero
+    );
+    let unavailable = runtime_root.path().join("unavailable-runtime");
+    assert_eq!(
+        host.owed_output(readiness.owed_output_read(
+            CHANNEL,
+            GENERATION,
+            &unavailable,
+            ended,
+            limit,
+        ))
+        .await,
+        OwedOutput::Unknown,
+    );
+    read
+}
+
+#[tokio::test]
+async fn tmux_owed_output_reads_its_generation() {
+    let host = host_for(HostKind::Tmux);
+    let owed = Undelivered {
+        owed: 1,
+        unsealed: 1,
+        ..Undelivered::default()
+    };
+    assert_eq!(
+        fresh_read(host, owed, NativeEnd::Live).await,
+        OwedOutput::Draining(vec![OwedKind::Owed, OwedKind::Unsealed])
+    );
+}
+
+#[tokio::test]
+async fn herdr_owed_output_reads_its_generation() {
+    let host = host_for(HostKind::Herdr);
+    let owed = Undelivered {
+        unsealed: 1,
+        ..Undelivered::default()
+    };
+    assert_eq!(
+        fresh_read(host, owed, NativeEnd::Ended).await,
+        OwedOutput::Terminal
     );
 }

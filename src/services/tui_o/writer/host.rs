@@ -32,10 +32,7 @@ mod first_init;
 mod fresh_input;
 mod managed_start;
 mod missing;
-pub(crate) mod owed_output;
-#[cfg(test)]
-#[path = "host/owed_output_tests.rs"]
-mod owed_output_tests;
+mod owed_output;
 mod recover;
 mod transition;
 pub use super::actor::native_input::RepostTurn;

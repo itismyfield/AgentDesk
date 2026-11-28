@@ -16,7 +16,6 @@ use super::model::{
 use super::traits::InteractiveSessionHost;
 use super::{LocalRunConsent, NativeEnd, NativeEndReader, OwedOutput, OwedOutputRead, RunConsent};
 use crate::services::cluster::intake_router_hook::owner_record::native::NativeRecord;
-use crate::services::tui_o::writer::host::owed_output;
 
 /// Herdr pane host over an injected transport. It exists only with a
 /// validated endpoint; nothing in production constructs one yet.
@@ -244,7 +243,7 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
     }
 
     fn owed_output<'a>(&self, request: OwedOutputRead<'a>) -> BoxFuture<'a, OwedOutput> {
-        Box::pin(owed_output::read(request))
+        request.read
     }
 
     fn local_run_consent<'a>(&self, request: LocalRunConsent<'a>) -> BoxFuture<'a, RunConsent> {
@@ -355,7 +354,7 @@ impl InteractiveSessionHost for UnconfiguredHerdrHost {
     }
 
     fn owed_output<'a>(&self, request: OwedOutputRead<'a>) -> BoxFuture<'a, OwedOutput> {
-        Box::pin(owed_output::read(request))
+        request.read
     }
 
     fn local_run_consent<'a>(&self, request: LocalRunConsent<'a>) -> BoxFuture<'a, RunConsent> {

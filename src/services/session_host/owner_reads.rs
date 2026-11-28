@@ -1,9 +1,7 @@
 use futures::future::BoxFuture;
-use std::{path::Path, time::Duration};
 
 use super::HostKind;
 use crate::services::cluster::intake_router_hook::owner_record::native::NativeRecord;
-use crate::services::tui_o::writer::host::Readiness;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeEnd {
@@ -70,15 +68,9 @@ pub enum OwedOutput {
     Unknown,
 }
 
-/// Reads the owner generation's writer and uses its native verdict to classify unsealed output.
-#[derive(Clone, Copy)]
+/// A lazy read of the owner generation's writer, supplied by the writer owner.
 pub struct OwedOutputRead<'a> {
-    pub channel: u64,
-    pub generation: i64,
-    pub readiness: &'a Readiness,
-    pub runtime_root: &'a Path,
-    pub native_end: NativeEnd,
-    pub limit: Duration,
+    pub read: BoxFuture<'a, OwedOutput>,
 }
 
 #[derive(Debug)]

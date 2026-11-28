@@ -16,7 +16,6 @@ use super::{OwedOutput, OwedOutputRead};
 #[cfg(unix)]
 use crate::services::cluster::intake_router_hook::owner_record::native::NativeRecord;
 use crate::services::platform::tmux;
-use crate::services::tui_o::writer::host::owed_output;
 
 #[cfg(unix)]
 mod fifo;
@@ -226,7 +225,7 @@ impl InteractiveSessionHost for TmuxHost {
     }
 
     fn owed_output<'a>(&self, request: OwedOutputRead<'a>) -> BoxFuture<'a, OwedOutput> {
-        Box::pin(owed_output::read(request))
+        request.read
     }
 
     fn capabilities(&self) -> HostCapabilities {

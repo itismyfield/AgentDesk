@@ -1,7 +1,9 @@
 use super::{GatewayOwnership, OwnershipGate, Readiness, Undelivered, locked};
 use crate::services::session_host::{NativeEnd, OwedKind, OwedOutput, OwedOutputRead};
 use crate::services::tui_o::store::OStore;
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 fn execution_gate(readiness: &Readiness, channel: u64) -> Option<Arc<OwnershipGate>> {
     let live = locked(&readiness.live);
@@ -9,15 +11,37 @@ fn execution_gate(readiness: &Readiness, channel: u64) -> Option<Arc<OwnershipGa
     (!*live.stopping.borrow() && live.stopping.has_changed().is_ok()).then(|| live.gate.clone())
 }
 
-pub(crate) async fn read(request: OwedOutputRead<'_>) -> OwedOutput {
-    let OwedOutputRead {
-        channel,
-        generation,
-        readiness,
-        runtime_root,
-        native_end,
-        limit,
-    } = request;
+impl Readiness {
+    /// Prepare a fresh read of this owner generation without polling the actor yet.
+    pub fn owed_output_read<'a>(
+        &'a self,
+        channel: u64,
+        generation: i64,
+        runtime_root: &'a Path,
+        native_end: NativeEnd,
+        limit: Duration,
+    ) -> OwedOutputRead<'a> {
+        OwedOutputRead {
+            read: Box::pin(read(
+                self,
+                channel,
+                generation,
+                runtime_root,
+                native_end,
+                limit,
+            )),
+        }
+    }
+}
+
+async fn read(
+    readiness: &Readiness,
+    channel: u64,
+    generation: i64,
+    runtime_root: &Path,
+    native_end: NativeEnd,
+    limit: Duration,
+) -> OwedOutput {
     let Some(writer) = readiness.hosted_by(channel) else {
         return if matches!(OStore::read_init_at(runtime_root, channel), Ok(None))
             && readiness.hosted_by(channel).is_none()
