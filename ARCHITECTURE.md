@@ -1373,6 +1373,7 @@ src/
 │   │   │   │   ├── event_tests.rs
 │   │   │   │   ├── fallback.rs
 │   │   │   │   ├── input_start.rs
+│   │   │   │   ├── native.rs
 │   │   │   │   ├── output.rs
 │   │   │   │   ├── output_fixture_tests.rs
 │   │   │   │   ├── output_tests.rs
@@ -4600,7 +4601,8 @@ src/
 │   │   │   └── root_replaced_tests.rs
 │   │   ├── tmux_host/
 │   │   │   ├── fifo.rs
-│   │   │   └── input.rs
+│   │   │   ├── input.rs
+│   │   │   └── native.rs
 │   │   ├── consumer_guard.rs
 │   │   ├── create.rs
 │   │   ├── herdr_gate.rs
@@ -4617,6 +4619,7 @@ src/
 │   │   ├── legacy_collapse.rs
 │   │   ├── model.rs
 │   │   ├── operation_policy.rs
+│   │   ├── owner_reads.rs
 │   │   ├── process_host.rs
 │   │   ├── recover.rs
 │   │   ├── resolve.rs
@@ -4970,6 +4973,7 @@ src/
 │   │   │   │   ├── fresh_input_tests.rs
 │   │   │   │   ├── managed_start.rs
 │   │   │   │   ├── missing.rs
+│   │   │   │   ├── owed_output.rs
 │   │   │   │   ├── recover.rs
 │   │   │   │   └── transition.rs
 │   │   │   ├── input_facts/

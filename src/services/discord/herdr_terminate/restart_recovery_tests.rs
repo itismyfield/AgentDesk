@@ -120,7 +120,7 @@ fn herdr_native_end_accepts_retired_lone_shell_pg() {
         let native = native::native_of(pool, &identity, herdr::NODE, 0).await.unwrap().unwrap();
         let host = host_for(HostKind::Herdr);
         let read = || NativeEndReader::with_herdr(herdr::NODE, |native| {
-            Box::pin(super::herdr_native_end(pool, token, native))
+            Box::pin(super::super::herdr_native_end(pool, token, native))
         });
         if provider_alive {
             let hidden = rig.hide_panes();
