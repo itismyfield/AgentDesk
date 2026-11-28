@@ -15,10 +15,9 @@ REPO = Path(__file__).resolve().parents[1]
 DEPLOY_END = "\n_clean_release_build_cache_after_staging\n"
 # Shell files deploy-release.sh sources, copied verbatim into the dry repo.
 HELPERS = ("_deploy_policy_generation.sh", "lib/deploy_allow_degraded.sh",
-           "lib/dashboard_build_commit.sh", "lib/deploy_routines.sh", "lib/deploy_peers_only.sh")
+           "lib/dashboard_build_commit.sh", "lib/deploy_routines.sh")
 DEFAULTS = """
 ADK_DEFAULT_PORT=1
-_trim_whitespace() { printf '%s' "$1"; }
 setup_sccache_env() { return 1; }
 _preflight_resource_contention() { return 0; }
 wait_for_live_turns_to_drain_or_fail() { return 0; }

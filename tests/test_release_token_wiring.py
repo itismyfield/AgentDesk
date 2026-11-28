@@ -35,9 +35,8 @@ class ReleaseTokenWiringTests(unittest.TestCase):
 
     def inject(self, script, command):
         source = (REPO / "scripts" / script).read_text()
-        anchor = '\n. "$SCRIPT_DIR/_defaults.sh"\n'
-        self.assertEqual(source.count(anchor), 1)
-        source = source.replace(anchor, anchor + command + "\n", 1)
+        source = source.replace('. "$SCRIPT_DIR/_defaults.sh"',
+                                '. "$SCRIPT_DIR/_defaults.sh"\n' + command, 1)
         (self.repo / "scripts" / script).write_text(source)
         return source
 
@@ -261,7 +260,6 @@ _ensure_dashboard_dependencies() {{ :; }}
 _check_repo_remote_freshness() {{ :; }}
 _external_artifact_would_skip_o_writer() {{ return 1; }}
 _resolve_default_release_binary() {{ echo "$REPO/artifact"; }}
-_require_deploy_source_builder() {{ :; }}
 PEER_BINARY_ACCEPTED=0
 # Exercise the source-build consumer without peers, transfers or a ledger floor.
 _schema_order_peers() {{ :; }}

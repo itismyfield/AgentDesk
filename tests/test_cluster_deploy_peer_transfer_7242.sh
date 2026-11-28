@@ -34,17 +34,6 @@ case "${1:-}" in -m) echo "${FAKE_ARCH:-arm64}";; *) echo Darwin;; esac
 STUB
 cat >"$WORK/tools/rustc" <<'STUB'
 #!/usr/bin/env bash
-if [ "${1:-}" = --edition ]; then
-    [ "$PWD" = "$FIXTURE_TOOLCHAIN_ROOT" ] && [ -f rust-toolchain.toml ] || exit 92
-    [ "${*: -2:1}" = -o ] || exit 93
-    cat >"${*: -1}" <<'RESOLVER'
-#!/usr/bin/env bash
-[ "$PWD" = "$FIXTURE_SERVICE_CWD" ] || exit 94
-printf '%s\n' "${AGENTDESK_CONFIG:-$1/config/agentdesk.yaml}"
-RESOLVER
-    chmod +x "${*: -1}"
-    exit 0
-fi
 echo "rustc ${FAKE_RUSTC:-1.92.0}"
 echo "host: aarch64-apple-darwin"
 STUB
@@ -84,9 +73,15 @@ remote="$(eval "printf '%s' $remote")"
 case "$remote" in
     *'git merge'*)
         echo presync >>"$TRACE"
-        guard='if [ ! -r scripts/lib/deploy_peers_only.sh'
-        if [ "${OLD_PEER_CHECKOUT:-0}" = 1 ] && [[ "$remote" == *"$guard"* ]]; then
-            cd "$WORK/peer"
+        guard='if ! grep -Fq "echo '
+        if [[ "$remote" == *"$guard"* ]]; then
+            mkdir -p "$WORK/presynced/scripts"
+            if [ "${OLD_PEER_CHECKOUT:-0}" = 1 ]; then
+                printf '#!/usr/bin/env bash\n' >"$WORK/presynced/scripts/deploy-release.sh"
+            else
+                cp "$DEPLOY_SH" "$WORK/presynced/scripts/deploy-release.sh"
+            fi
+            cd "$WORK/presynced"
             exec bash -c "$guard${remote##*"$guard"}"
         fi
         exit 0
@@ -159,25 +154,6 @@ STUB
 chmod +x "$WORK/tools/"*
 cat >"$WORK/good-binary" <<'BIN'
 #!/usr/bin/env bash
-if [ "${1:-}" = doctor ]; then
-    route="${FAKE_RELEASE_DB_ROUTE:-}"
-    if [ -n "${AGENTDESK_CONFIG:-}" ]; then
-        [ -f "$AGENTDESK_CONFIG" ] || exit 7
-        selected="$(sed -n 's/^# fixture DB: //p' "$AGENTDESK_CONFIG")"
-        route="${selected:-$route}"
-    fi
-    printf 'doctor\ndoctor-route %s\n' "$route" >>"$TRACE"
-    [ "$AGENTDESK_ROOT_DIR" = "$WORK/leader" ] || exit 7
-    case "$route" in
-        db-pending) FAKE_PENDING='[2]' ;;
-        db-current) FAKE_PENDING='[]' ;;
-        primary) ;;
-        *) exit 7 ;;
-    esac
-    printf '{"checks":[{"id":"postgres_connection","evidence":{"applied_count":1,"resolved_count":1,"pending_versions":%s,"checksum_mismatches":%s}}]}\n' \
-        "${FAKE_PENDING:-[]}" "${FAKE_CHECKSUM_MISMATCHES:-[]}"
-    exit 0
-fi
 [ "${1:-}" = build-info ] || exit 9
 printf '{"fixture": true}\n'
 exit 0
@@ -210,12 +186,11 @@ assert prefix.count(entry) == prefix.count(dry) == 1
 prefix = prefix.replace(entry, '. "$WORK/entry-stubs.sh"\n' + entry)
 # Within this isolated prefix, fake work replaces activation and all resource probes.
 prefix = prefix.replace(dry, 'if false; then')
-prefix = prefix.replace('if [ "$DEPLOY_TEST_MODE" != "1" ]; then', 'if true; then')
-prefix = prefix.replace(' && [ "$DEPLOY_TEST_MODE" != 1 ]', '')
 (work / 'entry.sh').write_text(prefix + '''
 if [ "${FIXTURE_CLUSTER_ENTRY:-0}" = 1 ]; then
     STAGING_PHASE_STARTED="$SECONDS"
     . "$WORK/leader-stage-block"
+    _pin_cluster_target_to_built_source
     echo leader-ready >>"$TRACE"
     _finish_cluster_stage "$@"
 fi
@@ -245,8 +220,6 @@ if rc == 0 and sys.argv[1] == '--release-source':
 sys.exit(rc)
 PY
 cp "$ROOT/scripts/release_source.py" "$WORK/repo/scripts/"
-cp "$ROOT/scripts/resolve-config-path.sh" "$WORK/repo/scripts/"
-cp "$ROOT/scripts/refresh_release_launchd_plist.py" "$WORK/repo/scripts/"
 mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/policies" "$WORK/repo/dashboard"
 cp "$ROOT/scripts/lib/"*.sh "$WORK/repo/scripts/lib/"
 cp "$ROOT/scripts/_deploy_policy_generation.sh" "$WORK/repo/scripts/"
@@ -254,8 +227,6 @@ cp "$WORK/entry.sh" "$WORK/repo/scripts/entry.sh"
 cat >"$WORK/entry-stubs.sh" <<'STUB'
 . "$ROOT/scripts/_defaults.sh"
 DEPLOY_RUN_STARTED="$SECONDS"
-REL_LAUNCHD_ENV_FILE="$WORK/release-env-fixture"
-entry_config="${AGENTDESK_CONFIG:-}"
 _self_hosted_release_session() { return 1; }
 _acquire_release_deploy_lock() { :; }
 _resolve_release_server_port() { echo 1; }
@@ -266,7 +237,6 @@ _schema_order_guard_before_build() { :; }
 setup_sccache_env() { return 1; }
 _ensure_dashboard_dependencies() { echo dependencies >>"$TRACE"; }
 _resolve_default_release_binary() {
-    [ "${AGENTDESK_CONFIG:-}" = "$entry_config" ] || return 1
     [ "$PWD" = "$REPO" ] || return 1
     echo "$WORK/built"
 }
@@ -278,15 +248,6 @@ _preflight_loadavg_1min() { echo "$FAKE_LOAD"; }
 _preflight_mem_pressure_level() { echo 1; }
 _preflight_high_cpu_processes() { :; }
 _preflight_deploy_target_pids() { :; }
-if [ "${FIXTURE_CLUSTER_ENTRY:-0}" != 1 ]; then
-_deploy_to_all_peers() {
-    [ "$#" -eq 0 ] && [ "$DEPLOY_BUILT_SOURCE_SHA" = "$EXPECTED_SHA" ] \
-        && [ "$AGENTDESK_DEPLOY_TARGET_SHA" = "$EXPECTED_SHA" ] \
-        && [ "$FAKE_RELEASE_DB_ROUTE" = shell ] \
-        && [ "$DEPLOY_PEER_BINARY_SOURCE" = "$ADK_REL/bin/agentdesk" ] || return 1
-    printf 'peer-leg profile=%s fast=%s\n' "$DEPLOY_BUILD_PROFILE" "$AGENTDESK_DEPLOY_FAST" >>"$TRACE"
-}
-fi
 sign_binary_with_fallback() { echo leader-sign >>"$TRACE"; }
 xattr() { :; }
 _wait_for_peer_deploy_verdict() { echo peer-health >>"$TRACE"; }
@@ -313,7 +274,6 @@ DEPLOY_PEER_INVOCATION=1 DEPLOY_TARGET_SHA="$EXPECTED_SHA" DEPLOY_BUILD_PROFILE=
 DEPLOY_LOCK_TIMEOUT_SECS=1 DEPLOY_BUILT_SOURCE_SHA="" DEPLOY_RUN_STARTED="$SECONDS"
 SOURCE_RECORD=""
 . "$WORK/defaults.sh"
-. "$SCRIPT_DIR/lib/deploy_peers_only.sh"
 setup_sccache_env() { return 1; }
 trap '_emit_terminal_deploy_marker "$?"; _cleanup_peer_binary' EXIT
 _ensure_dashboard_dependencies() { :; }
@@ -346,7 +306,6 @@ DEPLOY_PEER_INVOCATION=0 DEPLOY_TARGET_SHA="$EXPECTED_SHA" DEPLOY_BUILD_PROFILE=
 DEPLOY_LOCK_TIMEOUT_SECS=1 DEPLOY_BUILT_SOURCE_SHA="" DEPLOY_RUN_STARTED="$SECONDS"
 SOURCE_RECORD=""
 . "$WORK/defaults.sh"
-. "$SCRIPT_DIR/lib/deploy_peers_only.sh"
 setup_sccache_env() { return 1; }
 DEPLOY_SSH_CONNECT_TIMEOUT=1
 export BUILD_NODE=leader-build
@@ -458,7 +417,7 @@ run_case() (
         mkdir -p "$WORK/helper"
         cat >"$WORK/helper/deploy-release.sh" <<'PROBE'
 #!/usr/bin/env bash
-printf '%s\n' "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" >"$WORK/helper-result"
+printf '%s\n' "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" "${AGENTDESK_DEPLOY_ALL_NODES:-}" >"$WORK/helper-result"
 PROBE
         chmod +x "$WORK/helper/deploy-release.sh"
         # shellcheck disable=SC2329
@@ -468,10 +427,12 @@ PROBE
         DEPLOY_LOCK_FILE="$WORK/lock" DEPLOY_LOCK_TIMEOUT_SECS=1
         DEPLOY_PEER_VERDICT_TIMEOUT_SECS=1 DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
         BUNDLE_ID=fixture PLIST_REL=fixture
+        DEPLOY_ALL_NODES=1
         AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR="$PEER_ROOT/bin/.peer-transfer.123456"
         _spawn_detached_helper >"$WORK/$scenario.log" 2>&1
-        env -u AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR bash "$(cat "$WORK/helper-path")"
-        [ "$(cat "$WORK/helper-result")" = "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" ] || fail "detached helper lost peer artifact"
+        env -u AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR -u AGENTDESK_DEPLOY_ALL_NODES bash "$(cat "$WORK/helper-path")"
+        [ "$(sed -n '1p' "$WORK/helper-result")" = "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" ] || fail "detached helper lost peer artifact"
+        [ "$(sed -n '2p' "$WORK/helper-result")" = 1 ] || fail "detached helper lost cluster deployment scope"
         echo "PASS $scenario"
         exit 0
     fi
@@ -576,55 +537,28 @@ PY
     echo "PASS $scenario"
 )
 
-write_fixture_plist() {
-    python3 - "$HOME" "$WORK" "$1" "$2" "$3" "${4:-$WORK/leader}" <<'PY'
-import os
-from pathlib import Path
-import plistlib
-import sys
-
-home, work, label, cwd, config, root = sys.argv[1:]
-path = Path(home) / 'Library' / 'LaunchAgents' / f'{label}.plist'
-path.parent.mkdir(parents=True, exist_ok=True)
-with path.open('wb') as stream:
-    plistlib.dump(dict(Label=label, WorkingDirectory=cwd, ProgramArguments=[f'{root}/bin/agentdesk', 'dcserver'],
-        EnvironmentVariables=dict(HOME=home, PATH=f'{work}/tools:/usr/bin:/bin', AGENTDESK_ROOT_DIR=root,
-            AGENTDESK_CONFIG=config, WORK=work, TRACE=os.environ['TRACE'], FAKE_RELEASE_DB_ROUTE='primary',
-            FAKE_PENDING=os.environ['FAKE_PENDING'], FAKE_CHECKSUM_MISMATCHES=os.environ.get('FAKE_CHECKSUM_MISMATCHES', ''),
-            FAKE_SIGNATURE=os.environ.get('FAKE_SIGNATURE', 'ok') or 'ok')), stream)
-PY
-}
-
 run_entry_case() (
     local scenario=$1 rc=0 expected_rc=1 reason='load average' expected_builds=0
-    local source="$WORK/leader/bin/agentdesk" deployed="$WORK/leader/runtime/release-source.json"
-    local stdout="$WORK/$scenario.log" expected_leg="" expected_db=""
-    local -a args=()
+    local source="$WORK/leader/bin/agentdesk"
+    local stdout="$WORK/$scenario.log"
     export AGENTDESK_DEPLOY_TEST_MODE=1 AGENTDESK_DEPLOY_NO_DETACH=1
     export AGENTDESK_DEPLOY_SKIP_FRESHNESS=1 AGENTDESK_DEPLOY_MAX_LOADAVG=5
     export AGENTDESK_ROOT_DIR="$WORK/leader" AGENTDESK_REPO_DIR="$WORK/repo"
     export HOME="$WORK/home/$scenario"
-    export FAKE_RELEASE_DB_ROUTE=shell
-    export AGENTDESK_DEPLOY_PEERS=peer FAKE_LOAD=9 FAKE_PENDING='[]'
+    export FAKE_LOAD=9
+    unset AGENTDESK_DEPLOY_PEERS AGENTDESK_DEPLOY_PEERS_FILE
     unset AGENTDESK_CONFIG AGENTDESK_DEPLOY_BINARY AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR AGENTDESK_DEPLOY_TARGET_SHA
     unset AGENTDESK_DEPLOY_PEER_INVOCATION AGENTDESK_DEPLOY_ALL_NODES AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK
-    unset AGENTDESK_DCSERVER_LABEL AGENTDESK_PLIST_REL
     : >"$TRACE"
     mkdir -p "$HOME" "$WORK/leader/"{dashboard/dist,runtime,config}
-    rm -f "$WORK/leader/agentdesk.yaml" "$WORK/leader/config/agentdesk.yaml"
     printf '<html></html>\n' >"$WORK/leader/dashboard/dist/index.html"
     printf '%s\n' "${EXPECTED_SHA//0/1}" >"$WORK/leader/dashboard/dist/.build-commit"
-    local default_config="$WORK/leader/config/agentdesk.yaml"
-    printf 'cluster: {enabled: true, role: hub}\n' >"$default_config"
-    printf '%s\n' 'FAKE_RELEASE_DB_ROUTE=primary' "AGENTDESK_ROOT_DIR=$WORK/unrelated" >"$WORK/release-env-fixture"
     cp "$WORK/good-binary" "$source"
     python3 "$WORK/repo/scripts/release_source.py" seal "$source" "$EXPECTED_SHA" aarch64-apple-darwin
-    printf '{"repo_head":"%s","build_profile":"release"}\n' "$EXPECTED_SHA" >"$deployed"
     case "$scenario" in
         cluster-default|cluster-disabled|cluster-no-file|cluster-empty-file)
             export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1 FIXTURE_CLUSTER_ENTRY=1 BUILD_NODE=leader-build
-            export AGENTDESK_PEER_REPO_DIR="$WORK/repo" AGENTDESK_DEPLOY_TARGET_SHA="$EXPECTED_SHA"
-            unset AGENTDESK_DEPLOY_PEERS
+            export AGENTDESK_PEER_REPO_DIR="$WORK/repo"
             local peers_file="$WORK/leader/config/deploy-peers.txt"
             rm -f "$peers_file"
             case "$scenario" in
@@ -636,35 +570,6 @@ run_entry_case() (
             fi
             expected_rc=0
             reason='Building release binary'
-            ;;
-        release-layout-*)
-            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
-            rm -f "$default_config"
-            printf '%s\n' "AGENTDESK_CONFIG=$WORK/leader/agentdesk.yaml" >"$WORK/release-env-fixture"
-            printf 'cluster: {enabled: true, role: hub}\n' >"$WORK/leader/agentdesk.yaml"
-            reason='Deploy from the primary or provide AGENTDESK_DEPLOY_BINARY'
-            case "$scenario" in
-                release-layout-conflict)
-                    printf 'cluster: {enabled: true, role: runner}\n' >"$WORK/leader/config/agentdesk.yaml"
-                    ;;
-                release-layout-runner)
-                    printf 'cluster: {enabled: true, role: runner}\n' >"$WORK/leader/agentdesk.yaml"
-                    ;;
-                release-layout-hub)
-                    expected_rc=0; expected_builds=1; reason='Building release binary'
-                    ;;
-                *) fail "unknown entry case $scenario" ;;
-            esac
-            ;;
-        current-plist-runner|current-plist-hub)
-            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
-            local service_config="$WORK/current-service.yml" role=runner
-            reason='Deploy from the primary or provide AGENTDESK_DEPLOY_BINARY'
-            if [ "$scenario" = current-plist-hub ]; then
-                role=hub; expected_rc=0; expected_builds=1; reason='Building release binary'
-            fi
-            printf 'cluster: {enabled: true, role: %s}\n' "$role" >"$service_config"
-            write_fixture_plist com.agentdesk.release "$WORK/leader" "$service_config"
             ;;
         high-load-install|high-load-dashboard)
             export AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_TARGET_SHA="$EXPECTED_SHA"
@@ -695,233 +600,13 @@ PYMANIFEST
             fi
             ;;
         high-load-source) ;;
-        direct-peer)
-            export FAKE_LOAD=1
-            printf 'cluster:\n  enabled: true\n  role: runner\n' >"$default_config"
-            reason='Deploy from the primary or provide AGENTDESK_DEPLOY_BINARY'
-            ;;
-        release-env-*|standalone-source)
-            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
-            local selected_config="$WORK/selected-config.yml"
-            rm -f "$default_config" "$selected_config"
-            printf 'AGENTDESK_CONFIG=%s\n' "$selected_config" >"$WORK/release-env-fixture"
-            case "$scenario" in
-                release-env-runner)
-                    printf 'cluster: {enabled: true, role: runner}\n' >"$selected_config"
-                    export AGENTDESK_CONFIG="$WORK/caller-config.yml"
-                    printf 'cluster: {enabled: true, role: hub}\n' >"$AGENTDESK_CONFIG"
-                    reason='Deploy from the primary or provide AGENTDESK_DEPLOY_BINARY'
-                    ;;
-                release-env-caller)
-                    printf 'cluster: {enabled: true, role: runner}\n' >"$default_config"
-                    printf 'cluster: {enabled: false}\n' >"$selected_config"
-                    printf '# Release uses its default config.\n' >"$WORK/release-env-fixture"
-                    export AGENTDESK_CONFIG="$selected_config"
-                    reason='Deploy from the primary or provide AGENTDESK_DEPLOY_BINARY'
-                    ;;
-                release-env-relative-runner|release-env-relative-hub)
-                    local relative_config=relative-role.yml
-                    printf 'AGENTDESK_CONFIG=%s\n' "$relative_config" >"$WORK/release-env-fixture"
-                    if [ "$scenario" = release-env-relative-runner ]; then
-                        printf 'cluster: {enabled: true, role: runner}\n' >"$WORK/leader/$relative_config"
-                        printf 'cluster: {enabled: false}\n' >"$WORK/repo/$relative_config"
-                        reason='Deploy from the primary or provide AGENTDESK_DEPLOY_BINARY'
-                    else
-                        printf 'cluster: {enabled: true, role: hub}\n' >"$WORK/leader/$relative_config"
-                        rm -f "$WORK/repo/$relative_config"
-                        expected_rc=0; expected_builds=1; reason='Building release binary'
-                    fi
-                    ;;
-                release-env-hub)
-                    printf 'cluster: {enabled: true, role: runner}\n' >"$default_config"
-                    printf 'cluster: {enabled: true, role: hub}\n' >"$selected_config"
-                    expected_rc=0; expected_builds=1; reason='Building release binary'
-                    ;;
-                release-env-auto|release-env-worker)
-                    printf 'cluster: {enabled: true, role: %s}\n' "${scenario##*-}" >"$selected_config"
-                    reason='Deploy from the primary or provide AGENTDESK_DEPLOY_BINARY'
-                    ;;
-                release-env-unreadable)
-                    printf 'cluster: [\n' >"$selected_config"
-                    reason='Cannot determine the cluster role from'
-                    ;;
-                release-env-shell-syntax)
-                    printf 'cluster: {enabled: true, role: leader}\n' >"$selected_config"
-                    printf 'touch %s/role-probe-executed\n' "$WORK" >>"$WORK/release-env-fixture"
-                    reason='Cannot verify tmux release environment'
-                    ;;
-                release-env-toolchain-hub)
-                    printf '[toolchain]\nchannel = "fixture"\n' >"$WORK/repo/rust-toolchain.toml"
-                    printf 'cluster: {enabled: true, role: hub}\n' >"$WORK/leader/toolchain-role.yml"
-                    printf '%s\n' 'AGENTDESK_CONFIG=toolchain-role.yml' >"$WORK/release-env-fixture"
-                    local resolved
-                    resolved="$(cd "$WORK/leader" && AGENTDESK_CONFIG=toolchain-role.yml \
-                        FIXTURE_TOOLCHAIN_ROOT="$WORK/repo" FIXTURE_SERVICE_CWD="$WORK/leader" \
-                        bash "$WORK/repo/scripts/resolve-config-path.sh" "$WORK/leader")"
-                    [ "$resolved" = toolchain-role.yml ] || fail 'resolver used the wrong toolchain or working directory'
-                    expected_rc=0; expected_builds=1; reason='Building release binary'
-                    ;;
-                release-env-missing)
-                    reason='Cannot determine the cluster role'
-                    ;;
-                standalone-source)
-                    rm -f "$WORK/release-env-fixture" "$source" "$source.source.json" "$deployed"
-                    expected_rc=0; expected_builds=1; reason='Building release binary'
-                    ;;
-                *) fail "unknown entry case $scenario" ;;
-            esac
-            ;;
-        custom-plist-*)
-            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1 AGENTDESK_DCSERVER_LABEL=service.fixture
-            local service_cwd="$WORK/service-cwd" config="$WORK/service-cwd/plist-role.yml"
-            mkdir -p "$service_cwd"
-            printf 'cluster: {enabled: false}\n' >"$default_config"
-            printf 'cluster: {enabled: true, role: runner}\n' >"$config"
-            reason='Deploy from the primary or provide AGENTDESK_DEPLOY_BINARY'
-            case "$scenario" in
-                custom-plist-explicit-runner) ;;
-                custom-plist-relative-runner)
-                    config=${config##*/}
-                    printf 'cluster: {enabled: false}\n' >"$WORK/leader/$config"
-                    ;;
-                custom-plist-overlay-runner)
-                    printf 'cluster: {enabled: true, role: hub}\n' >"$config"
-                    printf 'cluster: {enabled: true, role: runner}\n' >"$service_cwd/overlaid-role.yml"
-                    printf 'AGENTDESK_CONFIG=overlaid-role.yml\n' >>"$WORK/release-env-fixture"
-                    ;;
-                custom-plist-hub)
-                    printf 'cluster: {enabled: true, role: hub}\n' >"$config"
-                    expected_rc=0; expected_builds=1; reason='Building release binary'
-                    ;;
-                custom-plist-tmux-runner)
-                    printf 'cluster: {enabled: true, role: hub}\n' >"$config"
-                    printf 'cluster: {enabled: true, role: hub}\n' >"$service_cwd/next-role.yml"
-                    printf 'cluster: {enabled: true, role: runner}\n' >"$WORK/leader/next-role.yml"
-                    printf 'AGENTDESK_CONFIG=next-role.yml\n' >>"$WORK/release-env-fixture"
-                    ;;
-                custom-plist-missing)
-                    reason='Cannot verify the existing release plist'
-                    ;;
-                *) fail "unknown entry case $scenario" ;;
-            esac
-            if [ "$scenario" != custom-plist-missing ]; then
-                write_fixture_plist "$AGENTDESK_DCSERVER_LABEL" "$service_cwd" "$config"
-            fi
-            ;;
-        peers-only*)
-            export FAKE_LOAD=1
-            args=(--peers-only)
-            local service_cwd="$WORK/leader" plist_config="$default_config" plist_root="$WORK/leader"
-            case "$scenario" in
-                peers-only)
-                    expected_rc=0; reason='migrations already applied'
-                    expected_leg='peer-leg profile=release fast=0'
-                    ;;
-                peers-only-fast)
-                    expected_rc=0; reason='migrations already applied'
-                    expected_leg='peer-leg profile=release-fast fast=1'
-                    printf '{"repo_head":"%s","build_profile":"release-fast"}\n' "$EXPECTED_SHA" >"$deployed"
-                    ;;
-                peers-only-plist-runner)
-                    printf 'cluster: {enabled: true, role: runner}\n' >"$plist_config"
-                    printf 'cluster: {enabled: true, role: hub}\n' >"$WORK/leader/next-role.yml"
-                    printf 'AGENTDESK_CONFIG=next-role.yml\n' >>"$WORK/release-env-fixture"
-                    reason='run on the primary with a known cluster role'
-                    ;;
-                peers-only-tmux-runner)
-                    printf 'cluster: {enabled: true, role: runner}\n' >"$WORK/leader/next-role.yml"
-                    printf 'AGENTDESK_CONFIG=%s/next-role.yml\n' "$WORK/leader" >>"$WORK/release-env-fixture"
-                    reason='run on the primary with a known cluster role'
-                    ;;
-                peers-only-db-*)
-                    local next_db=db-current
-                    expected_db=db-pending
-                    reason='pending=\[2\]'
-                    if [[ "$scenario" == *-current ]]; then
-                        expected_db=db-current; next_db=db-pending
-                        expected_rc=0; reason='migrations already applied'
-                        expected_leg='peer-leg profile=release fast=0'
-                    fi
-                    service_cwd="$WORK/service-db-cwd"
-                    mkdir -p "$service_cwd"
-                    printf 'cluster: {enabled: true, role: hub}\n# fixture DB: %s\n' "$expected_db" >"$service_cwd/service-db.yml"
-                    printf 'cluster: {enabled: true, role: hub}\n# fixture DB: %s\n' "$next_db" >"$WORK/leader/next-db.yml"
-                    printf 'AGENTDESK_CONFIG=%s/next-db.yml\n' "$WORK/leader" >>"$WORK/release-env-fixture"
-                    plist_config="$service_cwd/service-db.yml"
-                    [[ "$scenario" != *-relative-* ]] || plist_config=service-db.yml
-                    ;;
-                peers-only-root-mismatch)
-                    plist_root="$WORK/peer"
-                    reason='service root does not match'
-                    ;;
-                peers-only-wrong-head)
-                    printf '{"repo_head":"%s"}\n' "${EXPECTED_SHA//0/1}" >"$deployed"
-                    reason='deployed head'
-                    ;;
-                peers-only-migration) export FAKE_PENDING='[2]'; reason='pending=\[2\]' ;;
-                peers-only-checksum) export FAKE_CHECKSUM_MISMATCHES='[{}]'; reason='checksum_mismatches=1' ;;
-                peers-only-bad-signature) export FAKE_SIGNATURE=bad; reason='signature verification failed' ;;
-                peers-only-no-source)
-                    rm -f "$source.source.json"
-                    reason='source or digest does not match'
-                    ;;
-                *) fail "unknown entry case $scenario" ;;
-            esac
-            write_fixture_plist com.agentdesk.release "$service_cwd" "$plist_config" "$plist_root"
-            ;;
-        role-check-*)
-            args=(--check-role)
-            expected_rc=0
-            reason='DEPLOY_ROLE_CHECK verdict=allow'
-            case "$scenario" in
-                role-check-hub)
-                    write_fixture_plist com.agentdesk.release "$WORK/leader" "$default_config"
-                    ;;
-                role-check-refuse)
-                    expected_rc=1; reason='DEPLOY_ROLE_CHECK verdict=refuse'
-                    local installed_config="$WORK/leader/installed-role.yml"
-                    printf 'cluster: {enabled: true, role: auto}\n' >"$default_config"
-                    printf 'cluster: {enabled: true, role: runner}\n' >"$installed_config"
-                    write_fixture_plist com.agentdesk.release "$WORK/leader" "$installed_config"
-                    ;;
-                role-check-fresh)
-                    export AGENTDESK_ROOT_DIR="$WORK/uncreated-release"
-                    ;;
-                *) fail "unknown entry case $scenario" ;;
-            esac
+        peer-leg-no-artifact)
+            export AGENTDESK_DEPLOY_PEER_INVOCATION=1 FAKE_LOAD=1
+            reason='DEPLOY_FAILED_PEER: no signed binary received'
             ;;
         *) fail "unknown entry case $scenario" ;;
     esac
-    if [[ "$scenario" = role-check-* ]]; then
-        python3 - "$ROOT" "$WORK" "$stdout" <<'PYROLE' || rc=$?
-import os
-from pathlib import Path
-import subprocess
-import sys
-
-repo, work, output = map(Path, sys.argv[1:])
-defaults = work / "repo/scripts/_defaults.sh"
-original = defaults.read_bytes()
-defaults.write_bytes((repo / "scripts/_defaults.sh").read_bytes())
-
-def tree():
-    return {path: (path.stat().st_mode, path.stat().st_mtime_ns,
-                   path.read_bytes() if path.is_file() else None)
-            for path in [work, *work.rglob("*")]}
-
-try:
-    before = tree()
-    result = subprocess.run(["bash", "scripts/entry.sh", "--check-role"], cwd=work / "repo",
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=os.environ)
-    assert tree() == before, "role check changed the fixture filesystem"
-finally:
-    defaults.write_bytes(original)
-output.write_bytes(result.stdout)
-sys.exit(result.returncode)
-PYROLE
-    else
-        (cd "$WORK/repo" && bash scripts/entry.sh "${args[@]}") >"$stdout" 2>&1 || rc=$?
-    fi
+    (cd "$WORK/repo" && bash scripts/entry.sh) >"$stdout" 2>&1 || rc=$?
     if [ -n "${AGENTDESK_TEST_LOG_DIR:-}" ]; then
         mkdir -p "$AGENTDESK_TEST_LOG_DIR"
         cp "$stdout" "$AGENTDESK_TEST_LOG_DIR/$scenario.log"
@@ -951,37 +636,16 @@ PYROLE
             grep -qx restart "$TRACE" || fail "$scenario did not reach activation"
             ! grep -qx dependencies "$TRACE" || fail "$scenario installed dashboard dependencies"
             ;;
-        release-env-hub|release-env-relative-hub|release-env-toolchain-hub|standalone-source|custom-plist-hub|release-layout-hub|current-plist-hub)
-            grep -qx restart "$TRACE" || fail "$scenario did not reach activation"
-            ;;
         *) ! grep -Ex 'stage|restart' "$TRACE" || fail "$scenario reached local staging or restart" ;;
     esac
     [ "$(grep -cx build "$TRACE" || true)" = "$expected_builds" ] || fail "$scenario expected $expected_builds source builds"
-    [ ! -e "$WORK/role-probe-executed" ] || fail "$scenario executed the environment file"
     ! grep -qx dashboard-build "$TRACE" || fail "$scenario unexpectedly built the dashboard"
-    if [ -n "$expected_leg" ]; then
-        [ "$(grep '^peer-leg ' "$TRACE")" = "$expected_leg" ] || fail "$scenario did not run exactly one peer stage with the deployed profile"
-    else
-        ! grep -q '^peer-leg ' "$TRACE" || fail "$scenario unexpectedly dispatched peers"
-    fi
-    if [ -n "$expected_db" ]; then
-        [ "$(grep '^doctor-route ' "$TRACE")" = "doctor-route $expected_db" ] || fail "$scenario used a different database route"
-    fi
-    if [[ "$scenario" = role-check-* ]]; then
-        [ ! -s "$TRACE" ] || fail "$scenario called a deployment command"
-        [[ "$(tail -n 1 "$stdout")" = "$reason candidates="* ]] || fail "$scenario did not end with its role verdict"
-    fi
-    if [ "$scenario" = role-check-refuse ]; then
-        grep -F "[planned] auto role in $default_config." "$stdout" >/dev/null || fail "$scenario missing planned absolute path"
-        grep -F "[current] runner role in $installed_config." "$stdout" >/dev/null || fail "$scenario missing current absolute path"
-        grep -F "[tmux] auto role in $default_config." "$stdout" >/dev/null || fail "$scenario missing tmux absolute path"
-    fi
     echo "PASS $scenario"
 )
 
 run_scenario() {
     case "$1" in
-        cluster-*|high-load-*|direct-peer|release-env-*|release-layout-*|standalone-source|custom-plist-*|current-plist-*|peers-only*|role-check-*) run_entry_case "$1" ;;
+        cluster-*|high-load-*|peer-leg-no-artifact) run_entry_case "$1" ;;
         *) run_case "$1" ;;
     esac
 }
@@ -993,15 +657,7 @@ else
     for scenario in success codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target \
         cluster-default cluster-disabled cluster-no-file cluster-empty-file \
         high-load-install high-load-source high-load-dashboard no-fallback no-fallback-unavailable no-fallback-old-checkout \
-        default-success fallback-value-not-one direct-peer release-env-runner release-env-caller release-env-relative-runner \
-        release-env-relative-hub release-env-hub release-env-auto release-env-worker release-env-unreadable \
-        release-env-shell-syntax release-env-toolchain-hub release-env-missing standalone-source \
-        release-layout-conflict release-layout-runner release-layout-hub current-plist-runner current-plist-hub \
-        custom-plist-explicit-runner custom-plist-relative-runner custom-plist-overlay-runner custom-plist-hub custom-plist-tmux-runner custom-plist-missing \
-        peers-only peers-only-fast peers-only-wrong-head peers-only-migration peers-only-checksum \
-        peers-only-bad-signature peers-only-no-source peers-only-plist-runner peers-only-tmux-runner peers-only-root-mismatch \
-        peers-only-db-pending peers-only-db-current peers-only-db-relative-pending peers-only-db-relative-current \
-        role-check-hub role-check-refuse role-check-fresh; do
+        default-success fallback-value-not-one peer-leg-no-artifact; do
         run_scenario "$scenario"
         count=$((count + 1))
     done

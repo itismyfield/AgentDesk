@@ -104,7 +104,6 @@ PY
 
 # shellcheck disable=SC2034  # Read by the production functions loaded through eval.
 PLIST_REL="com.agentdesk.test"
-export RELEASE_PLIST_PATH="$TMP_ROOT/release.plist"
 # shellcheck disable=SC2034
 REL_PORT="18791"
 # shellcheck disable=SC2034
@@ -426,7 +425,6 @@ DEPLOY_RUN_STARTED=\$SECONDS
 _schema_order_peers() { :; }
 _peer_binary_platform() { return 1; }
 _select_peer_binary() { PEER_BINARY_ACCEPTED=0; }
-_require_deploy_source_builder() { :; }
 _preflight_resource_contention() { :; }
 {
 $selection

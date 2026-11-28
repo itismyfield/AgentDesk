@@ -1,22 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Automation: retry peers with AGENTDESK_DEPLOY_TARGET_SHA=<sha> deploy-release.sh --peers-only on the primary after that target is deployed.
 for _adk_deploy_arg in "$@"; do
-    if [ "$_adk_deploy_arg" = --check-role ]; then
-        [ "$#" = 1 ] || { echo '✗ --check-role must be used by itself.' >&2; exit 2; }
-        SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-        . "$SCRIPT_DIR/_defaults.sh"
-        . "$SCRIPT_DIR/lib/deploy_peers_only.sh"
-        _init_deploy_service_paths
-        _check_deploy_source_roles --report
-        exit
-    fi
     [ "$_adk_deploy_arg" = --help ] || continue
     cat <<'EOF'
-Usage: deploy-release.sh [--all-nodes|--cluster|--peers-only] [--peer <alias>] [--fast] [--strict-prompts]
-       deploy-release.sh --check-role
---check-role prints the source-build role verdict and candidate paths without changing files or services.
-Automation: retry peers with AGENTDESK_DEPLOY_TARGET_SHA=<sha> deploy-release.sh --peers-only on the primary after that target is deployed.
+Usage: deploy-release.sh [--all-nodes|--cluster] [--peer <alias>] [--fast] [--strict-prompts]
+A populated peers file enables cluster deployment by default. The initiating node builds and sends the signed binary to peers.
+AGENTDESK_DEPLOY_ALL_NODES=0 selects a single-node deploy.
 AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=1 explicitly enables peer source builds.
 EOF
     exit 0
@@ -160,8 +149,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=_defaults.sh
 . "$SCRIPT_DIR/_defaults.sh"
 . "$SCRIPT_DIR/_deploy_policy_generation.sh"
-. "$SCRIPT_DIR/lib/deploy_peers_only.sh"
-_init_deploy_service_paths
+ADK_REL="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"
 POST_DEPLOY_SMOKE_SCOPE="${AGENTDESK_POST_DEPLOY_SMOKE_SCOPE:-full}"
 case "$POST_DEPLOY_SMOKE_SCOPE" in
     full|api) ;;
@@ -171,7 +159,11 @@ POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not run: wedge check did not execute"
 # Set before the health gates: their channels are the deploy-nonblocking reader alarms.
 POST_DEPLOY_SMOKE_RELAY_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL:-claude-tui}"
 POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL:-codex-tui}"
+# The Rust dcserver reads AGENTDESK_DCSERVER_LABEL for the plist Label; honor it first
+# so launchd Label and plist filename never diverge when the operator overrides one side.
+PLIST_REL="${AGENTDESK_DCSERVER_LABEL:-${AGENTDESK_PLIST_REL:-com.agentdesk.release}}"
 BUNDLE_ID="${AGENTDESK_BUNDLE_ID:-com.itismyfield.agentdesk}"
+REL_LAUNCHD_ENV_FILE="$ADK_REL/config/launchd.env"
 REPO="${AGENTDESK_REPO_DIR:-}"
 if [ -z "$REPO" ]; then
     REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -214,7 +206,6 @@ PG_TUNNEL_ROLLBACK_MANUAL_KIND="none"
 PG_TUNNEL_ROLLBACK_MANUAL_CONFIG=""
 PG_TUNNEL_ROLLBACK_WRAPPER_SOURCE=""
 DEPLOY_ALL_NODES="${AGENTDESK_DEPLOY_ALL_NODES:-0}"
-DEPLOY_PEERS_ONLY="${AGENTDESK_DEPLOY_PEERS_ONLY:-0}"
 DEPLOY_PEERS_OVERRIDE=()
 DEPLOY_PEERS_FILE="${AGENTDESK_DEPLOY_PEERS_FILE:-$ADK_REL/config/deploy-peers.txt}"
 DEPLOY_PEER_INVOCATION="${AGENTDESK_DEPLOY_PEER_INVOCATION:-0}"
@@ -270,10 +261,6 @@ while [ "$_idx" -lt "${#_args[@]}" ]; do
         --all-nodes|--cluster)
             DEPLOY_ALL_NODES=1
             export AGENTDESK_DEPLOY_ALL_NODES=1
-            ;;
-        --peers-only)
-            DEPLOY_PEERS_ONLY=1
-            export AGENTDESK_DEPLOY_PEERS_ONLY=1
             ;;
         --peer)
             _idx=$((_idx + 1))
@@ -1337,8 +1324,8 @@ _rollback_release_binary() {
         _restore_policy_generation "$ADK_REL"
         echo "↩ Previous binary restored — restarting release..."
     fi
-    xattr -d com.apple.quarantine "$RELEASE_PLIST_PATH" 2>/dev/null || true
-    if ! launchctl bootstrap "$domain" "$RELEASE_PLIST_PATH"; then
+    xattr -d com.apple.quarantine "$HOME/Library/LaunchAgents/$plist.plist" 2>/dev/null || true
+    if ! launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/$plist.plist"; then
         echo "⚠ launchd bootstrap failed during rollback — using tmux fallback"
         start_release_tmux_fallback || true
     fi
@@ -1659,16 +1646,16 @@ _resolve_deploy_peers() {
             | grep -vE '^$'
         return 0
     fi
-    if [ -f "$DEPLOY_PEERS_FILE" ]; then
-        sed -E 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//' "$DEPLOY_PEERS_FILE" \
-            | grep -vE '^$'
-        return 0
-    fi
-    printf ''
+    _read_deploy_peers_file
+}
+
+_read_deploy_peers_file() {
+    [ -f "$DEPLOY_PEERS_FILE" ] || return 0
+    sed -E 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d' "$DEPLOY_PEERS_FILE"
 }
 
 _deploy_peer_env_prelude() {
-    printf 'AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_PEERS_ONLY=0 AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=%q' \
+    printf 'AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=%q' \
         "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}"
     local name value
     # Host-local paths (binary, repo, root, lock) are deliberately absent: the peer resolves
@@ -2130,16 +2117,20 @@ _cleanup_peer_binary"
 
 _select_peer_binary() {
     PEER_BINARY_ACCEPTED=0
-    [ -n "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" ] || return 0
     local head started="$SECONDS"
-    head="$(git -C "$REPO" rev-parse HEAD)" || head=""
-    if [ "${DEPLOY_PEER_INVOCATION:-0}" != 1 ]; then
+    if [ -z "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" ]; then
+        [ "${DEPLOY_PEER_INVOCATION:-0}" = 1 ] && [ "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}" != 1 ] || return 0
+        PEER_BINARY_FAILURE="no signed binary received"
+    elif [ "${DEPLOY_PEER_INVOCATION:-0}" != 1 ]; then
         PEER_BINARY_FAILURE="not a peer invocation"
-    elif [ -z "$head" ] || [ "$head" != "${DEPLOY_TARGET_SHA:-}" ]; then
-        PEER_BINARY_FAILURE="head/target mismatch: head=${head:-unavailable} target=${DEPLOY_TARGET_SHA:-unset}"
-    elif _verify_peer_binary "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" "$head"; then
-        SOURCE_BINARY="$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR/agentdesk"
-        PEER_BINARY_ACCEPTED=1
+    else
+        head="$(git -C "$REPO" rev-parse HEAD)" || head=""
+        if [ -z "$head" ] || [ "$head" != "${DEPLOY_TARGET_SHA:-}" ]; then
+            PEER_BINARY_FAILURE="head/target mismatch: head=${head:-unavailable} target=${DEPLOY_TARGET_SHA:-unset}"
+        elif _verify_peer_binary "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" "$head"; then
+            SOURCE_BINARY="$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR/agentdesk"
+            PEER_BINARY_ACCEPTED=1
+        fi
     fi
     if [ "$PEER_BINARY_ACCEPTED" = 1 ]; then
         echo "✓ [peer-binary] verified; using signed release binary (source=$head)"
@@ -2254,7 +2245,7 @@ _deploy_to_one_peer() {
         remote_cd_command='remote_root="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"; cd "${AGENTDESK_REPO_DIR:-$remote_root/workspaces/agentdesk}"'
     fi
     if [ -n "${DEPLOY_TARGET_SHA:-}" ]; then
-        # The peer must build the leader's pinned source, so a leader HEAD elsewhere is refused.
+        # The transfer must match the pinned source, so a local HEAD elsewhere is refused.
         if [ "$expected_repo_head" != "$DEPLOY_TARGET_SHA" ]; then
             echo "✗ [peer:$peer] leader HEAD ($expected_repo_head) is not AGENTDESK_DEPLOY_TARGET_SHA ($DEPLOY_TARGET_SHA); refusing peer deploy"
             return 1
@@ -2284,7 +2275,7 @@ git merge --quiet --ff-only origin/main"
     if [ "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}" != 1 ]; then
         # The pinned checkout must honor the binary-only policy.
         remote_presync_command="$remote_presync_command"'
-if [ ! -r scripts/lib/deploy_peers_only.sh ]; then
+if ! grep -Fq "echo \"✗ DEPLOY_FAILED_PEER: \$PEER_BINARY_FAILURE\"" scripts/deploy-release.sh 2>/dev/null; then
     echo "✗ DEPLOY_FAILED_PEER: target checkout does not support binary-only peer deploys." >&2
     exit 1
 fi'
@@ -2423,8 +2414,8 @@ _schema_order_refusal() {
 _cluster_target_refusal() {
     # An external artifact has no source the cluster peers could be pinned to.
     [ "$DEPLOY_ALL_NODES" = "1" ] && [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 0
-    echo "✗ [schema-order] AGENTDESK_DEPLOY_BINARY cannot be tied to the source the peers build; deploy a build of this source"
-    echo "  Set AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=1 only when the peers may build another source."
+    echo "✗ [schema-order] AGENTDESK_DEPLOY_BINARY cannot be tied to the source the peers receive; deploy a build of this source"
+    echo "  Set AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=1 only when the peers may stay on another source."
     return 1
 }
 
@@ -2439,11 +2430,11 @@ _schema_order_guard_before_build() {
 }
 
 _doctor_migration_snapshot() {
-    # Snapshot the shared schema; rc 1 means unknown, rc 2 means drift in require-current mode.
-    local binary="$1" mode="${2:-}" json_tmp rc=0
+    # One comparable line of the shared schema as this binary sees it; rc 1 = unknown.
+    local binary="$1" json_tmp
     json_tmp=$(mktemp "${TMPDIR:-/tmp}/agentdesk-schema-snapshot.XXXXXX") || return 1
     "$binary" doctor --json >"$json_tmp" 2>/dev/null || true
-    python3 - "$json_tmp" "$mode" <<'PY' || rc=$?
+    python3 - "$json_tmp" <<'PY'
 import json
 import sys
 
@@ -2464,23 +2455,13 @@ if not isinstance(pending, list) or not isinstance(applied, int):
 def versions(key):
     return json.dumps(sorted(evidence.get(key) or []), separators=(",", ":"))
 
-snapshot = (
+print(
     f"applied_count={applied} pending={versions('pending_versions')}"
     f" missing={versions('missing_from_resolved')}"
     f" unsuccessful={versions('unsuccessful_versions')}"
 )
-if sys.argv[2] == "require-current":
-    resolved = evidence.get("resolved_count")
-    checksums = evidence.get("checksum_mismatches")
-    missing = evidence.get("missing_from_resolved", [])
-    unsuccessful = evidence.get("unsuccessful_versions", [])
-    if type(applied) is not int or type(resolved) is not int or min(applied, resolved) < 0 \
-            or not all(isinstance(value, list) for value in (checksums, missing, unsuccessful)):
-        sys.exit(1)
-    print(f"{snapshot} resolved_count={resolved} checksum_mismatches={len(checksums)}")
-    sys.exit(2 if applied != resolved or any((pending, missing, unsuccessful, checksums)) else 0)
-print(snapshot)
 PY
+    local rc=$?
     rm -f "$json_tmp"
     return "$rc"
 }
@@ -2500,8 +2481,7 @@ _classify_schema_peer_failure() {
 }
 
 _pin_cluster_target_to_built_source() {
-    # Every cluster peer builds exactly the staged source, never a newer origin/main,
-    # whether or not this deploy advances the schema.
+    # Pin the peer transfer to the staged source before either migration or activation.
     local head_sha
     [ "$DEPLOY_ALL_NODES" = "1" ] && [ -n "$(_schema_order_peers)" ] || return 0
     _cluster_target_refusal || return 1
@@ -2676,8 +2656,7 @@ export AGENTDESK_DEPLOY_LOCK_FILE=$(printf '%q' "$DEPLOY_LOCK_FILE")
 export AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS=$(printf '%q' "$DEPLOY_LOCK_TIMEOUT_SECS")
 export AGENTDESK_DEPLOY_PEER_VERDICT_TIMEOUT_SECS=$(printf '%q' "$DEPLOY_PEER_VERDICT_TIMEOUT_SECS")
 export AGENTDESK_DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=$(printf '%q' "$DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS")
-export AGENTDESK_DEPLOY_PEERS_ONLY=$(printf '%q' "${AGENTDESK_DEPLOY_PEERS_ONLY:-0}")
-export AGENTDESK_DEPLOY_ALL_NODES=$(printf '%q' "${AGENTDESK_DEPLOY_ALL_NODES:-0}")
+export AGENTDESK_DEPLOY_ALL_NODES=$(printf '%q' "${DEPLOY_ALL_NODES:-0}")
 export AGENTDESK_DEPLOY_PEERS=$(printf '%q' "${AGENTDESK_DEPLOY_PEERS:-}")
 export AGENTDESK_DEPLOY_PEERS_FILE=$(printf '%q' "${AGENTDESK_DEPLOY_PEERS_FILE:-}")
 export AGENTDESK_DEPLOY_PEER_INVOCATION=$(printf '%q' "${AGENTDESK_DEPLOY_PEER_INVOCATION:-0}")
@@ -2719,6 +2698,12 @@ EOF
     echo "    codesign, health timeout), fix it in this same turn, and re-run deploy-release.sh."
 }
 
+if [ -z "${AGENTDESK_DEPLOY_ALL_NODES:-}" ] && [ "$DEPLOY_PEER_INVOCATION" != 1 ]; then
+    configured_peers="$(_read_deploy_peers_file)"
+    [ -z "$configured_peers" ] || DEPLOY_ALL_NODES=1
+    unset configured_peers
+fi
+
 if _self_hosted_release_session; then
     _spawn_detached_helper "$@"
     exit 0
@@ -2726,12 +2711,6 @@ fi
 
 _acquire_release_deploy_lock "$@"
 DEPLOY_RUN_STARTED="$SECONDS"
-
-if [ "$DEPLOY_PEERS_ONLY" = 1 ] && [ "$DEPLOY_TEST_MODE" != 1 ]; then
-    _run_peers_only "$@" || exit 1
-    echo "═══ Deploy Complete ═══"
-    exit 0
-fi
 
 # #743: Zero-inflight gate for create-pr dispatches on the release runtime.
 # A restart during an in-flight create-pr dispatch leaves its completion
@@ -2809,7 +2788,6 @@ BINARY_PHASE_STARTED="$SECONDS"
 DEPLOY_BINARY_PLATFORM="$(_peer_binary_platform)" || DEPLOY_BINARY_PLATFORM=""
 _select_peer_binary || exit 1
 if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then
-    _require_deploy_source_builder || exit 1
     _preflight_resource_contention canonical-build-token || exit 1
     SOURCE_BINARY="$(_resolve_default_release_binary "$DEPLOY_BUILD_PROFILE")"
     export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-15G}"
@@ -3756,7 +3734,7 @@ if [ "$PLIST_REL" = "com.agentdesk.release" ]; then
     echo "▸ Regenerating release launchd plist..."
     python3 "$SCRIPT_DIR/refresh_release_launchd_plist.py" \
         --binary "$ADK_REL/bin/agentdesk" \
-        --home "$RELEASE_PLIST_HOME" \
+        --home "$HOME" \
         --root-dir "$ADK_REL"
 else
     echo "⚠ Skipping launchd plist regeneration for custom label: $PLIST_REL"
@@ -3911,14 +3889,14 @@ echo "▸ Ensuring global agentdesk CLI..."
 
 if [ -f "$REL_LAUNCHD_ENV_FILE" ]; then
     echo "▸ Syncing release launchd env..."
-    sync_launchd_plist_environment_from_file "$RELEASE_PLIST_PATH" "$REL_LAUNCHD_ENV_FILE"
+    sync_launchd_plist_environment_from_file "$HOME/Library/LaunchAgents/$PLIST_REL.plist" "$REL_LAUNCHD_ENV_FILE"
 fi
 
 # Start release
 echo "▸ Starting release..."
-xattr -d com.apple.quarantine "$RELEASE_PLIST_PATH" 2>/dev/null || true
+xattr -d com.apple.quarantine "$HOME/Library/LaunchAgents/$PLIST_REL.plist" 2>/dev/null || true
 LAUNCHD_DOMAIN="$(_launchd_domain)"
-if ! launchctl bootstrap "$LAUNCHD_DOMAIN" "$RELEASE_PLIST_PATH"; then
+if ! launchctl bootstrap "$LAUNCHD_DOMAIN" "$HOME/Library/LaunchAgents/$PLIST_REL.plist"; then
     echo "⚠ launchd bootstrap failed for $LAUNCHD_DOMAIN/$PLIST_REL — using tmux fallback"
     start_release_tmux_fallback
 fi

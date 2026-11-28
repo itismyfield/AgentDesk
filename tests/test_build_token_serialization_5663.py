@@ -410,7 +410,6 @@ export TMPDIR="$6"
 DEPLOY_BUILD_PROFILE="$5"
 DEPLOY_LOCK_TIMEOUT_SECS="${TEST_LOCK_TIMEOUT:-1800}"
 PEER_BINARY_ACCEPTED=0
-_require_deploy_source_builder() { :; }
 setup_sccache_env() { return 1; }
 _resolve_default_release_binary() { echo "$MARKER"; }
 _binary_would_revert_o_ledger() { return 1; }

@@ -50,7 +50,7 @@ resolution_block="$(awk '
     printing && /^DEPLOY_LOCK_FILE=/ { exit }
 ' "$DEPLOY_SH")"
 case "$resolution_block" in
-    *$'\n_init_deploy_service_paths\n'*$'\nREPO='*$'\nDEPLOY_LOCK_FILE='*) : ;;
+    *$'\nADK_REL='*$'\nREPO='*$'\nDEPLOY_LOCK_FILE='*) : ;;
     *) resolution_block="" ;;
 esac
 case "$(printf '%s\n' "$resolution_block" | tail -n 1)" in
@@ -119,7 +119,7 @@ write_peer_checkout() {
     mkdir -p "$dir/scripts/lib"
     # The resolution block sources the deploy helpers next to the script.
     cp "$REPO_ROOT"/scripts/_*.sh "$dir/scripts/"
-    cp "$REPO_ROOT/scripts/lib/"{deploy_allow_degraded,deploy_peers_only}.sh "$dir/scripts/lib/"
+    cp "$REPO_ROOT/scripts/lib/deploy_allow_degraded.sh" "$dir/scripts/lib/"
     cat >"$dir/scripts/resolve-config-path.sh" <<'RESOLVER'
 #!/bin/bash
 printf '%s\n' "$1/selected.yaml"
