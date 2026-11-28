@@ -310,6 +310,70 @@ async fn legacy_pending_native_only_notice_is_not_delivered_pg() {
 }
 
 #[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_custody_notice_remote_leader_cannot_bypass_validation_pg() {
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+
+    let (env, db, pool) = harness("remote custody outbox leader")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (mock, channel) = (Discord::new().await, 72_280_700);
+    let registry = mock.registry().await;
+    let runtime = env.dir().with_file_name("");
+    let custody = custody(&env);
+    native_attempt(&runtime, channel, "native-only", NativeOutcome::Unsettled);
+    let [native_only] = notices(&custody, &CLAUDE).try_into().unwrap();
+    let mut output = tui_direct(&env, channel, true);
+    output.user_msg_id += 1;
+    env.seed(&output, 0);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    let actual_output = notices(&custody, &CLAUDE)
+        .into_iter()
+        .find(|notice| notice.session != native_only.session)
+        .unwrap();
+    let legacy = "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.\nfixture stale";
+    let wrong = seed_legacy_notice(&pool, &native_only, legacy).await;
+    let right = seed_legacy_notice(&pool, &actual_output, &actual_output.text).await;
+    let leader = tempfile::tempdir().unwrap();
+    let before = snapshot(&custody);
+    let shared = Arc::new(pool.clone());
+    {
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            leader.path(),
+        );
+        assert!(!leader.path().join("runtime/discord_custody").exists());
+        drain_message_outbox_once(&shared, &registry, "remote-before-validation").await;
+    }
+    let premature = mock.posts();
+    enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    {
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            leader.path(),
+        );
+        drain_message_outbox_once(&shared, &registry, "remote-after-validation").await;
+    }
+    let posts = mock.posts();
+    let states: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = ANY($1) ORDER BY id")
+            .bind(vec![wrong, right])
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    finish(db, pool).await;
+
+    assert!(premature.is_empty(), "legacy rows need shared validation");
+    assert_eq!(posts.len(), 1);
+    assert_eq!(
+        posts[0].1["content"].as_str(),
+        Some(actual_output.text.as_str())
+    );
+    assert_eq!(states, ["cancelled", "sent"]);
+    assert_eq!(snapshot(&custody), before);
+}
+
+#[cfg(unix)]
 enum NativeOutcome {
     Unsettled,
     NotSent,
