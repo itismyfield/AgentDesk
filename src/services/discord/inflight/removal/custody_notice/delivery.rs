@@ -35,7 +35,7 @@ enum Action {
     Unresolved,
 }
 
-fn notice_action(notice: &Notice, wanted: bool, warning: &str) -> Action {
+fn notice_action(notice: &Notice, wanted: bool, warning: &str, already_verified: bool) -> Action {
     let previous = if warning == INPUT_NOT_SENT_WARNING {
         WarningKind::Input
     } else if warning == NoticeKind::BootOutput.warning() || warning == NoticeKind::Output.warning()
@@ -46,7 +46,14 @@ fn notice_action(notice: &Notice, wanted: bool, warning: &str) -> Action {
     };
     if wanted {
         let wants_input = matches!(notice.kind, Some(NoticeKind::InputNotSent { .. }));
-        return if wants_input && previous == WarningKind::Output {
+        // A marker alone cannot replace input or validate an existing legacy output notice.
+        if !wants_input
+            && !notice.output_identified
+            && (previous == WarningKind::Input || !already_verified)
+        {
+            return Action::Unresolved;
+        }
+        return if wants_input != (previous == WarningKind::Input) {
             Action::Replace
         } else {
             Action::Keep
@@ -112,10 +119,13 @@ pub(super) async fn reconcile(
     let wanted = needs_notice(pool, notice).await;
     let mut tx = pool.begin().await?;
     let mut active = lock_notice(&mut tx, notice).await?;
-    if active.is_none() && wanted && claimed_id.is_none() {
-        enqueue_notice(&mut tx, notice).await?;
+    let registered = if active.is_none() && wanted && claimed_id.is_none() {
+        let id = enqueue_notice(&mut tx, notice).await?;
         active = lock_notice(&mut tx, notice).await?;
-    }
+        Some(id)
+    } else {
+        None
+    };
     let Some((id, warning, verified, editable)) = active else {
         return Ok(Verdict::Ineligible);
     };
@@ -129,7 +139,7 @@ pub(super) async fn reconcile(
             Verdict::Unresolved
         });
     }
-    let action = notice_action(notice, wanted, &warning);
+    let action = notice_action(notice, wanted, &warning, verified || registered == Some(id));
     let id = match action {
         Action::Unresolved => return Ok(Verdict::Unresolved),
         Action::Keep => id,

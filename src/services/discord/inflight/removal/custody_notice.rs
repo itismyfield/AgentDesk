@@ -61,6 +61,7 @@ pub(super) struct Notice {
     pub(super) dir: PathBuf,
     kind: Option<NoticeKind>,
     input_executed: bool,
+    output_identified: bool,
     delivery: Option<TurnDelivery>,
 }
 
@@ -317,6 +318,7 @@ fn episode_notice(
         dir,
         kind,
         input_executed: evidence.input_executed,
+        output_identified: evidence.output_identified,
         delivery: if evidence.output {
             evidence.delivery
         } else {
@@ -349,6 +351,7 @@ fn copied(dir: &Path, field: &str) -> Option<String> {
 
 struct Evidence {
     output: bool,
+    output_identified: bool,
     restart_only: bool,
     input_not_sent: Option<TurnDelivery>,
     input_executed: bool,
@@ -366,6 +369,7 @@ impl Evidence {
 fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evidence {
     let mut evidence = Evidence {
         output: false,
+        output_identified: false,
         restart_only: true,
         input_not_sent: None,
         input_executed: false,
@@ -423,6 +427,7 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
                 }
                 Some(kind @ ("row" | "pending_start" | "transcript")) => {
                     evidence.output = true;
+                    evidence.output_identified = true;
                     evidence.restart_only &= at_boot;
                     has_identity_copy |= kind != "transcript";
                     if kind == "row" {
