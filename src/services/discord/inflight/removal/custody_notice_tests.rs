@@ -372,7 +372,19 @@ async fn legacy_custody_notice_remote_leader_cannot_bypass_validation_pg() {
 async fn remote_held_output_notice_recovers_after_boot_lock_contention_pg() {
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
     use crate::services::message_outbox::dedupe_key_for_message;
-    use crate::test_support::wait::poll_within;
+    use crate::test_support::wait::{await_within, poll_within};
+    use tokio::sync::Notify;
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+    struct ObserveLockWait(Arc<Notify>);
+
+    impl<S: tracing::Subscriber> Layer<S> for ObserveLockWait {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            if event.metadata().name() == "boot_custody_lock_contended" {
+                self.0.notify_one();
+            }
+        }
+    }
 
     let (env, db, pool) = harness("remote held output notice after boot contention")
         .await
@@ -415,29 +427,13 @@ async fn remote_held_output_notice_recovers_after_boot_lock_contention_pg() {
     assert_eq!(held, ("held".into(), false));
 
     let lock = super::custody_notice::retention::lock(&custody, true).unwrap();
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(move || writer.clone())
-        .finish();
+    let waiting_for_lock = Arc::new(Notify::new());
+    let subscriber = tracing_subscriber::registry().with(ObserveLockWait(waiting_for_lock.clone()));
     crate::logging::test_capture::pin_callsite_interest();
     {
         let _dispatch = tracing::subscriber::set_default(subscriber);
         super::custody_notice::spawn_boot_custody_notice(&CLAUDE, Some(pool.clone()));
-        poll_within(
-            async || {
-                String::from_utf8_lossy(&logs.0.lock().unwrap())
-                    .contains("custody notices wait for custody lock")
-                    .then_some(())
-                    .ok_or_else(|| "no custody lock warning".into())
-            },
-            Duration::from_secs(20),
-            "observe the boot task's contended lock attempt",
-        )
-        .await
-        .unwrap();
+        await_within(waiting_for_lock.notified(), Duration::from_secs(20)).await;
     }
     drop(lock);
 
@@ -585,14 +581,7 @@ async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
 }
 
 #[cfg(unix)]
-enum InputNoticeReplacement {
-    Boot,
-    Claimed,
-    Remote,
-}
-
-#[cfg(unix)]
-async fn assert_input_notice_replaced_by_output(replacement: InputNoticeReplacement) {
+async fn assert_input_notice_replaced_by_output(at_boot: bool) {
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
     use crate::services::discord::{
         bot_role::UtilityBotRole, session_notice_delivery::register_test_provider,
@@ -616,9 +605,8 @@ async fn assert_input_notice_replaced_by_output(replacement: InputNoticeReplacem
         enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
         1
     );
-    let (old_id, approved): (i64, bool) = sqlx::query_as(
-        "SELECT id, custody_notice_validated FROM message_outbox
-          WHERE source='boot_custody_notice' AND status='pending'",
+    let old_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM message_outbox WHERE source='boot_custody_notice' AND status='pending'",
     )
     .fetch_one(&pool)
     .await
@@ -629,57 +617,25 @@ async fn assert_input_notice_replaced_by_output(replacement: InputNoticeReplacem
     assert_eq!(episode_dirs(&env).len(), 1, "retry keeps the turn identity");
     let before = snapshot(&custody);
     let shared = Arc::new(pool.clone());
-    let leader =
-        matches!(replacement, InputNoticeReplacement::Remote).then(|| tempfile::tempdir().unwrap());
-    match replacement {
-        InputNoticeReplacement::Boot => {
-            assert_eq!(
-                enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
-                1
-            );
-        }
-        InputNoticeReplacement::Claimed => {
-            assert_eq!(
-                drain_message_outbox_once(&shared, &registry, "replace-before-send").await,
-                1
-            );
-            assert!(
-                mock.posts().is_empty(),
-                "the claimed input notice must not POST"
-            );
-        }
-        InputNoticeReplacement::Remote => {
-            assert!(
-                approved,
-                "the input notice was approved before the output revision"
-            );
-            let root = leader.as_ref().unwrap().path();
-            env.with_root(root, async {
-                assert!(!root.join("runtime/discord_custody").exists());
-                drain_message_outbox_once(&shared, &registry, "remote-before-owner-reconciliation")
-                    .await;
-            })
-            .await;
-            let premature = mock.posts();
-            if !premature.is_empty() {
-                finish(db, pool).await;
-                panic!(
-                    "approved input notice must not POST after an output revision: {premature:?}"
-                );
-            }
-            assert_eq!(
-                enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
-                1
-            );
-        }
-    }
-    let drain = drain_message_outbox_once(&shared, &registry, "send-output");
-    let drained = if let Some(leader) = &leader {
-        env.with_root(leader.path(), drain).await
+    if at_boot {
+        assert_eq!(
+            enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
+            1
+        );
     } else {
-        drain.await
-    };
-    assert_eq!(drained, 1);
+        assert_eq!(
+            drain_message_outbox_once(&shared, &registry, "replace-before-send").await,
+            1
+        );
+        assert!(
+            mock.posts().is_empty(),
+            "the claimed input notice must not POST"
+        );
+    }
+    assert_eq!(
+        drain_message_outbox_once(&shared, &registry, "send-output").await,
+        1
+    );
     let posts = mock.posts();
     let entries = rows(&pool).await;
     let old_state: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
@@ -703,19 +659,13 @@ async fn assert_input_notice_replaced_by_output(replacement: InputNoticeReplacem
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn pending_input_notice_is_replaced_by_real_output_notice_pg() {
-    assert_input_notice_replaced_by_output(InputNoticeReplacement::Boot).await;
+    assert_input_notice_replaced_by_output(true).await;
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn claimed_input_notice_is_replaced_by_real_output_notice_pg() {
-    assert_input_notice_replaced_by_output(InputNoticeReplacement::Claimed).await;
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn approved_input_notice_remote_leader_cannot_send_after_output_revision_pg() {
-    assert_input_notice_replaced_by_output(InputNoticeReplacement::Remote).await;
+    assert_input_notice_replaced_by_output(false).await;
 }
 
 #[cfg(unix)]

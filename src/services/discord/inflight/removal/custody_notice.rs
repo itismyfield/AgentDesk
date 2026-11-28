@@ -73,20 +73,49 @@ pub(super) fn spawn_boot_custody_notice(provider: &ProviderKind, pool: Option<Pg
     let custody = root.join("discord_custody").join(provider.as_str());
     let provider = provider.clone();
     crate::services::discord::task_supervisor::spawn_observed("boot_custody_notice", async move {
-        enqueue_custody_notices(&custody, &provider, pool.as_ref()).await;
+        let lock = match retention::lock(&custody, false) {
+            Err(error)
+                if matches!(
+                    error.get_ref().and_then(|inner| inner.downcast_ref()),
+                    Some(fs::TryLockError::WouldBlock)
+                ) =>
+            {
+                let path = custody.clone();
+                let wait = tokio::task::spawn_blocking(move || retention::lock(&path, true));
+                tracing::warn!(
+                    name: "boot_custody_lock_contended",
+                    provider = provider.as_str(),
+                    "custody notices wait for custody lock"
+                );
+                wait.await.map_err(std::io::Error::other).flatten()
+            }
+            lock => lock,
+        };
+        enqueue_custody_notices_with_lock(&custody, &provider, pool.as_ref(), lock).await;
     });
 }
 
-/// Recovers undelivered notices and retires expired delivered custody; failures only log.
+#[cfg(test)]
 pub(super) async fn enqueue_custody_notices(
     custody: &Path,
     provider: &ProviderKind,
     pool: Option<&PgPool>,
 ) -> usize {
-    let _lock = match retention::lock(custody, false) {
+    let lock = retention::lock(custody, false);
+    enqueue_custody_notices_with_lock(custody, provider, pool, lock).await
+}
+
+/// Recovers undelivered notices and retires expired delivered custody; failures only log.
+async fn enqueue_custody_notices_with_lock(
+    custody: &Path,
+    provider: &ProviderKind,
+    pool: Option<&PgPool>,
+    lock: std::io::Result<fs::File>,
+) -> usize {
+    let _lock = match lock {
         Ok(lock) => lock,
         Err(error) => {
-            tracing::warn!(provider = provider.as_str(), %error, "custody notices wait for custody lock");
+            tracing::warn!(provider = provider.as_str(), %error, "custody notices could not acquire custody lock");
             return 0;
         }
     };
