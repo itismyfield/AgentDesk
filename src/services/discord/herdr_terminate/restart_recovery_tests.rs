@@ -74,9 +74,37 @@ fn herdr_native_end_accepts_retired_lone_shell_pg() {
         HostKind, NativeEnd, NativeEndReader, PaneReading, host_for,
     };
 
-    let Some((rig, runtime)) = rig("herdr_native_end_accepts_retired_lone_shell_pg", true) else {
+    const NAME: &str = "herdr_native_end_accepts_retired_lone_shell_pg";
+    const ALIVE: &str = "ADK_HERDR_NATIVE_END_PROVIDER_ALIVE";
+    if !herdr::is_child() {
+        for provider_alive in ["0", "1"] {
+            let home = tempfile::tempdir().unwrap();
+            let output = herdr::child_command(
+                concat!(
+                    module_path!(),
+                    "::herdr_native_end_accepts_retired_lone_shell_pg"
+                ),
+                CHANNEL,
+                home.path(),
+            )
+            .env(ALIVE, provider_alive)
+            .output()
+            .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success()
+                    && stdout
+                        .lines()
+                        .any(|line| line
+                            .starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")),
+                "provider_alive={provider_alive}: {stdout}\n{stderr}"
+            );
+        }
         return;
-    };
+    }
+    let provider_alive = std::env::var(ALIVE).unwrap() == "1";
+    let (rig, runtime) = rig(NAME, provider_alive).expect("isolated Herdr test child");
     runtime.block_on(async {
         let runtime_root = TestRuntimeRootGuard::new();
         let (db, pool, shared, key, switches) = seeded(&rig, HostedState::Bound).await;
@@ -90,18 +118,20 @@ fn herdr_native_end_accepts_retired_lone_shell_pg() {
         let read = || NativeEndReader::with_herdr(herdr::NODE, |native| {
             Box::pin(super::herdr_native_end(&pool, &shared.token_hash, native))
         });
-        {
+        if provider_alive {
             let hidden = rig.hide_panes();
             assert_eq!(execution_end(herdr_endpoints().target(&record).unwrap(), record.clone()).await, ExecutionEnd::ProviderAlive);
             assert_eq!(host.native_end(&native, read()).await, NativeEnd::Live);
             drop(hidden);
+        } else {
+            rig.restore_shell();
+            assert!(matches!(herdr_endpoints().view(&record).unwrap().read_execution(), PaneReading::Present { provider: PaneProvider::Exited, .. }));
+            assert_eq!(execution_end(herdr_endpoints().target(&record).unwrap(), record.clone()).await, ExecutionEnd::Ended);
+            sqlx::query("UPDATE sessions SET hosted_execution=jsonb_set(hosted_execution,'{state}','\"retired\"') WHERE session_key=$1")
+                .bind(&key).execute(&pool).await.unwrap();
+            assert_eq!(host.native_end(&native, read()).await, NativeEnd::Ended);
+            assert_eq!(herdr::row(&pool, &key).await, Some((HostedState::Retired, herdr::EXECUTION.into())));
         }
-        rig.restore_shell();
-        assert!(matches!(herdr_endpoints().view(&record).unwrap().read_execution(), PaneReading::Present { provider: PaneProvider::Exited, .. }));
-        sqlx::query("UPDATE sessions SET hosted_execution=jsonb_set(hosted_execution,'{state}','\"retired\"') WHERE session_key=$1")
-            .bind(&key).execute(&pool).await.unwrap();
-        assert_eq!(host.native_end(&native, read()).await, NativeEnd::Ended);
-        assert_eq!(herdr::row(&pool, &key).await, Some((HostedState::Retired, herdr::EXECUTION.into())));
         assert!(rig.writes().is_empty());
         drop((switches, runtime_root));
         pool.close().await;

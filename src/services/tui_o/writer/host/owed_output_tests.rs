@@ -63,6 +63,15 @@ async fn fresh_read(
     assert_eq!(host.owed_output(request).await, OwedOutput::Unknown);
     claim.release();
     assert_eq!(host.owed_output(request).await, OwedOutput::Zero);
+    let unavailable = runtime_root.path().join("unavailable-runtime");
+    assert_eq!(
+        host.owed_output(OwedOutputRead {
+            runtime_root: &unavailable,
+            ..request
+        })
+        .await,
+        OwedOutput::Unknown,
+    );
     read
 }
 

@@ -305,6 +305,7 @@ impl OStore {
         runtime_root: &Path,
         channel: u64,
     ) -> Result<Option<Initialized>, StoreError> {
+        std::fs::metadata(runtime_root)?;
         Self {
             root: runtime_root.join(STORE_DIR_NAME),
         }
