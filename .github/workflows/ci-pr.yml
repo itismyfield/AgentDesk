@@ -345,6 +345,7 @@ jobs:
               - 'src/services/discord/delivery_lease_cell.rs'
               - 'src/services/discord/destructive_cancel_gate.rs'
               - 'src/services/discord/dl_herdr_terminate_test_host.rs'
+              - 'src/services/discord/dl_tmux_watcher_test_host.rs'
               - 'src/services/discord/dl_turn_finalizer_test_host.rs'
               - 'src/services/discord/dl_turn_presence_test_host.rs'
               - 'src/services/discord/formatting/**'
