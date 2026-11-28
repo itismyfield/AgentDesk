@@ -8,7 +8,7 @@ mod agent_ops;
 mod auto_queue_ops;
 mod cards_ops;
 mod ci_recovery_ops;
-mod config_ops;
+pub(crate) mod config_ops;
 mod db_ops;
 mod dispatch_ops;
 mod dm_reply_ops;
@@ -17,7 +17,7 @@ mod escalation_ops;
 mod escalation_owner_tests;
 pub(crate) mod exec_ops;
 mod http_ops;
-mod kanban_ops;
+pub(crate) mod kanban_ops;
 
 #[cfg(test)]
 pub(crate) use kanban_ops::reopen_done_auto_queue_entries_on_pg_tx;

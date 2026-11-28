@@ -5683,6 +5683,9 @@ src/
 ├── ke_assembly_test_host.rs
 ├── ke_auto_queue_test_host.rs
 ├── ke_auto_queue_unix_test_host.rs
+├── ke_engine_test_host.rs
+├── ke_engine_test_support.rs
+├── ke_engine_unix_test_host.rs
 ├── ke_routines_tests.rs
 ├── krx_claude_tests.rs
 ├── krx_config_tests.rs
@@ -5758,6 +5761,9 @@ This table is generated from the current `src/` root and fails CI when a new top
 | `src/ke_assembly_test_host.rs` | Mounts KE assembly tests that use the root Discord registry and runtime fixtures. |
 | `src/ke_auto_queue_test_host.rs` | Test-only host for KE auto-queue, dispatch, and database tests that use root-crate items. |
 | `src/ke_auto_queue_unix_test_host.rs` | Unix test host for KE auto-queue and database tests that use root-crate items. |
+| `src/ke_engine_test_host.rs` | Test-only host for KE policy engine tests that use root-crate items. |
+| `src/ke_engine_test_support.rs` | Supplies the root test policy engine constructor with the Discord slot-row guard. |
+| `src/ke_engine_unix_test_host.rs` | Unix test host for KE policy engine tests gated on `cfg(all(test, unix))`. |
 | `src/ke_routines_tests.rs` | Test-only host that declares KE routine and scheduled-message tests calling root-crate items. |
 | `src/krx_claude_tests.rs` | Test-only host that declares KRX claude tests calling root-crate items, so they leave the KRX crate. |
 | `src/krx_config_tests.rs` | Test-only host that declares KRX config/services tests calling root-crate items, so they leave the KRX crate. |

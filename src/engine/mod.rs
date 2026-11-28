@@ -277,14 +277,11 @@ pub struct PolicyInfo {
 }
 
 impl PolicyEngine {
-    /// Create a new policy engine, initializing QuickJS and loading policies.
     #[cfg(test)]
-    pub fn new(config: &Config) -> Result<Self> {
-        Self::new_with_pg(
-            config,
-            None,
-            crate::services::discord::health::slot_row_host_refusal,
-        )
+    fn new_without_pg_for_tests(config: &Config) -> Result<Self> {
+        Self::new_with_pg(config, None, |_, _, _, _, _, _| {
+            panic!("policy engine test constructed without a slot row guard")
+        })
     }
 
     /// Create a dedicated policy engine for the tick loop (#747).
@@ -1176,7 +1173,7 @@ mod runtime_policy_tests {
     fn policy_runtime_memory_limit_rejects_large_allocation() {
         let mut config = test_config();
         config.policies.memory_limit_bytes = 8 * 1024 * 1024;
-        let engine = PolicyEngine::new(&config).unwrap();
+        let engine = PolicyEngine::new_without_pg_for_tests(&config).unwrap();
 
         let allocation_failed: bool = engine
             .eval_js("try { new ArrayBuffer(64 * 1024 * 1024); false } catch (e) { true }")
@@ -1208,7 +1205,7 @@ mod runtime_policy_tests {
 
         let mut config = test_config_with_dir(dir.path());
         config.policies.hook_timeout_ms = 100;
-        let engine = PolicyEngine::new(&config).unwrap();
+        let engine = PolicyEngine::new_without_pg_for_tests(&config).unwrap();
 
         let start = std::time::Instant::now();
         engine
