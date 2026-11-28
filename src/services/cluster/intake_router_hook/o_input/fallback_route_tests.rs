@@ -144,6 +144,33 @@ async fn input_fallback_off_runtime_never_enters_and_keeps_existing_placement_pg
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_read_foundation_keeps_undesignated_unmanaged_intake_pg() {
+    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::services::cluster::intake_router_hook::owner_record::native::native_of;
+
+    let config = install(|_| {});
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = "73369487";
+    let context = ctx_for_channel(IntakeRoutingMode::Enforce, channel);
+    let before = entered(channel);
+    let baseline = shape(&try_route_intake(&pool, &context).await);
+    reinstall(active("other-channel"));
+    assert_eq!(shape(&try_route_intake(&pool, &context).await), baseline);
+    assert_eq!(entered(channel), before);
+    assert_eq!(routing_effects(&pool).await, (0, 0, 0, 0));
+    assert!(
+        native_of(&pool, &OwnerIdentity::new("claude", channel), "mac-a", 0)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(config);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn input_fallback_peer_and_return_commit_owner_admission_and_notice_together_pg() {
     const CHANNEL: &str = "72280700";
     let _config = install(active(CHANNEL));

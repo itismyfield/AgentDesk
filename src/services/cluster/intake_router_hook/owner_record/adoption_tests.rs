@@ -2,6 +2,80 @@ use super::*;
 use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 
+#[tokio::test(flavor = "current_thread")]
+async fn tmux_native_end_same_nonce_vacant_slot_after_reboot_pg() {
+    use crate::config::test_instance::{self, test_support};
+    use crate::services::cluster::intake_router_hook::owner_record::{cleanup, native};
+    use crate::services::session_host::{HostKind, NativeEnd, NativeEndReader, host_for};
+    use crate::services::{platform::tmux, session_backend, tmux_common};
+    use std::os::unix::fs::PermissionsExt;
+
+    const NAME: &str = concat!(
+        module_path!(),
+        "::tmux_native_end_same_nonce_vacant_slot_after_reboot_pg"
+    );
+    let Some(instance) = test_instance::current().unwrap() else {
+        let (fixture, root) = test_support::fixture();
+        let tmux = root.join("fixture-worktree/target/debug/tmux");
+        std::fs::write(&tmux, "#!/bin/sh\ncase \" $* \" in\n  *' has-session '*) echo 'no server running' >&2; exit 1;;\n  *) echo 'unexpected tmux operation' >&2; exit 2;;\nesac\n").unwrap();
+        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output = test_support::command(&root)
+            .args(["--exact", NAME])
+            .output()
+            .unwrap();
+        test_support::assert_single_test_passed(&output, NAME);
+        drop(fixture);
+        return;
+    };
+    let executor = &instance.instance_id;
+    let name = format!("AdkTest-{executor}-vacant-slot");
+    let channel = 73_369_225;
+    let identity = OwnerIdentity::new("claude", &channel.to_string());
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let marker = tmux_common::session_temp_path(&name, "spawn_nonce");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(&marker, &nonce).unwrap();
+    let binding = json!({"host":HostKind::Tmux.as_str(),"endpoint":executor,"owner":name,
+        "root":tmux_common::current_tmux_owner_marker(),"execution_nonce":nonce});
+    let f = cleanup::tests::Fixture::on_executor(channel, "claude", Some(binding), executor).await;
+    let before = f.row().await;
+    let native = native::native_of(&f.pool, &identity, executor, 0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        native::native_of(&f.pool, &identity, executor, 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        tmux::session_presence(&name),
+        tmux::SessionPresence::Missing
+    );
+    assert_eq!(session_backend::process_session_pid(&name), None);
+    let host = host_for(HostKind::Tmux);
+    assert_eq!(
+        host.native_end(&native, NativeEndReader::local(executor))
+            .await,
+        NativeEnd::Ended
+    );
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), nonce);
+    assert_eq!(f.row().await.routing_cleanup.0, before.routing_cleanup.0);
+    std::fs::write(&marker, "another-occupant").unwrap();
+    assert_eq!(
+        host.native_end(&native, NativeEndReader::local(executor))
+            .await,
+        NativeEnd::Unknown
+    );
+    std::fs::write(&marker, "").unwrap();
+    assert_eq!(
+        host.native_end(&native, NativeEndReader::local(executor))
+            .await,
+        NativeEnd::Unknown
+    );
+}
+
 fn binding(provider: &str, channel: u64, owner: &str) -> (PreparedIncarnation, Value) {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let root = crate::services::tmux_common::current_tmux_owner_marker();
