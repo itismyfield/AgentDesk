@@ -280,7 +280,9 @@ impl PolicyEngine {
     #[cfg(test)]
     fn new_without_pg_for_tests(config: &Config) -> Result<Self> {
         Self::new_with_pg(config, None, |_, _, _, _, _, _| {
-            panic!("policy engine test constructed without a slot row guard")
+            Box::pin(std::future::ready(Some(
+                "slot row guard unavailable in a PostgreSQL-free policy engine test".to_owned(),
+            )))
         })
     }
 
