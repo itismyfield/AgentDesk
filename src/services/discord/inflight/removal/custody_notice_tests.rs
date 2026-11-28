@@ -472,6 +472,94 @@ async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
 }
 
 #[cfg(unix)]
+async fn assert_input_notice_replaced_by_output(at_boot: bool) {
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+    use crate::services::discord::{
+        bot_role::UtilityBotRole, session_notice_delivery::register_test_provider,
+    };
+
+    let (env, db, pool) = harness("replace input custody notice with output")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (mock, channel) = (Discord::new().await, 72_280_700);
+    let registry = mock.registry().await;
+    let http = registry
+        .utility_bot_http_clone(UtilityBotRole::Notify)
+        .await
+        .unwrap();
+    let _provider =
+        register_test_provider(&registry, CLAUDE.as_str(), channel, http, pool.clone()).await;
+    let runtime = env.dir().with_file_name("");
+    let custody = custody(&env);
+    native_attempt(&runtime, channel, "refused", NativeOutcome::NotSent);
+    assert_eq!(
+        enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
+        1
+    );
+    let old_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM message_outbox WHERE source='boot_custody_notice' AND status='pending'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    native_attempt(&runtime, channel, "executed", NativeOutcome::Executed);
+    tui_direct(&env, channel, true);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    assert_eq!(episode_dirs(&env).len(), 1, "retry keeps the turn identity");
+    let before = snapshot(&custody);
+    let shared = Arc::new(pool.clone());
+    if at_boot {
+        assert_eq!(
+            enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
+            1
+        );
+    } else {
+        assert_eq!(
+            drain_message_outbox_once(&shared, &registry, "replace-before-send").await,
+            1
+        );
+        assert!(
+            mock.posts().is_empty(),
+            "the claimed input notice must not POST"
+        );
+    }
+    assert_eq!(
+        drain_message_outbox_once(&shared, &registry, "send-output").await,
+        1
+    );
+    let posts = mock.posts();
+    let entries = rows(&pool).await;
+    let old_state: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
+        .bind(old_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    finish(db, pool).await;
+
+    let output = "재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.";
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].1["content"].as_str().unwrap().contains(output));
+    assert_eq!(old_state, "cancelled");
+    let [old, sent] = entries.try_into().unwrap();
+    assert_eq!(old.4, sent.4);
+    assert_eq!(sent.6, "sent");
+    assert!(sent.5.lines().next().unwrap().contains(output));
+    assert_eq!(snapshot(&custody), before);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn pending_input_notice_is_replaced_by_real_output_notice_pg() {
+    assert_input_notice_replaced_by_output(true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn claimed_input_notice_is_replaced_by_real_output_notice_pg() {
+    assert_input_notice_replaced_by_output(false).await;
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn native_not_sent_with_completed_receipt_enqueues_nothing_pg() {
     use crate::db::turns::TerminalOutcome;
