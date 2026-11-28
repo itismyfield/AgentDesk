@@ -15,15 +15,16 @@ async fn tmux_native_end_same_nonce_vacant_slot_after_reboot_pg() {
         "::tmux_native_end_same_nonce_vacant_slot_after_reboot_pg"
     );
     let Some(instance) = test_instance::current().unwrap() else {
+        let test_name = NAME.split_once("::").unwrap().1;
         let (fixture, root) = test_support::fixture();
         let tmux = root.join("fixture-worktree/target/debug/tmux");
         std::fs::write(&tmux, "#!/bin/sh\ncase \" $* \" in\n  *' has-session '*) echo 'no server running' >&2; exit 1;;\n  *) echo 'unexpected tmux operation' >&2; exit 2;;\nesac\n").unwrap();
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700)).unwrap();
         let output = test_support::command(&root)
-            .args(["--exact", NAME])
+            .args(["--exact", test_name])
             .output()
             .unwrap();
-        test_support::assert_single_test_passed(&output, NAME);
+        test_support::assert_single_test_passed(&output, test_name);
         drop(fixture);
         return;
     };
