@@ -2643,6 +2643,7 @@ export AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=$(printf '%q' "${AGENTDESK_DEPLOY_
 export AGENTDESK_DEPLOY_TARGET_SHA=$(printf '%q' "${AGENTDESK_DEPLOY_TARGET_SHA:-}")
 export AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=$(printf '%q' "${AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS:-0}")
 export AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=$(printf '%q' "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}")
+export AGENTDESK_DEPLOY_BUILD_ANYWHERE=$(printf '%q' "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-0}")
 export AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT=$(printf '%q' "${AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT:-0}")
 $(if [ "${AGENTDESK_DEPLOY_ALLOW_DEGRADED+x}" = x ]; then printf 'export AGENTDESK_DEPLOY_ALLOW_DEGRADED=%q' "$AGENTDESK_DEPLOY_ALLOW_DEGRADED"; fi)
 export AGENTDESK_DEPLOY_MAX_LOADAVG=$(printf '%q' "${AGENTDESK_DEPLOY_MAX_LOADAVG:-}")
@@ -2788,6 +2789,15 @@ BINARY_PHASE_STARTED="$SECONDS"
 DEPLOY_BINARY_PLATFORM="$(_peer_binary_platform)" || DEPLOY_BINARY_PLATFORM=""
 _select_peer_binary || exit 1
 if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then
+    if [ "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-0}" != 1 ] && [ -f "$ADK_REL/config/deploy-builder.txt" ]; then
+        deploy_builder="$(sed -nE 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d; p; q' \
+            "$ADK_REL/config/deploy-builder.txt")"
+        if [ -n "$deploy_builder" ] && [ "$(hostname -s)" != "$deploy_builder" ]; then
+            printf '✗ Source builds are restricted to %s. Run deploy-release.sh on %s to send its binary to this host.\n' \
+                "$deploy_builder" "$deploy_builder" >&2
+            exit 1
+        fi
+    fi
     _preflight_resource_contention canonical-build-token || exit 1
     SOURCE_BINARY="$(_resolve_default_release_binary "$DEPLOY_BUILD_PROFILE")"
     export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-15G}"

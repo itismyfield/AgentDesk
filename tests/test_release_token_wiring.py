@@ -242,6 +242,7 @@ raise SystemExit(bt.run(sys.argv[7:], path={str(self.root / 'token')!r}, release
             scenario = self.root / "scenario.sh"
             scenario.write_text(f"""set -euo pipefail
 REPO={shlex.quote(str(self.root))}
+ADK_REL="$REPO"
 SCRIPT_DIR="$REPO/scripts"
 cd "$REPO"
 . "$SCRIPT_DIR/_defaults.sh"

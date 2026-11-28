@@ -423,7 +423,8 @@ run_case() (
         mkdir -p "$WORK/helper"
         cat >"$WORK/helper/deploy-release.sh" <<'PROBE'
 #!/usr/bin/env bash
-printf '%s\n' "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" "${AGENTDESK_DEPLOY_ALL_NODES:-}" >"$WORK/helper-result"
+printf '%s\n' "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" "${AGENTDESK_DEPLOY_ALL_NODES:-}" \
+    "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-}" >"$WORK/helper-result"
 PROBE
         chmod +x "$WORK/helper/deploy-release.sh"
         # shellcheck disable=SC2329
@@ -434,11 +435,14 @@ PROBE
         DEPLOY_PEER_VERDICT_TIMEOUT_SECS=1 DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
         BUNDLE_ID=fixture PLIST_REL=fixture
         DEPLOY_ALL_NODES=1
+        AGENTDESK_DEPLOY_BUILD_ANYWHERE=1
         AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR="$PEER_ROOT/bin/.peer-transfer.123456"
         _spawn_detached_helper >"$WORK/$scenario.log" 2>&1
-        env -u AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR -u AGENTDESK_DEPLOY_ALL_NODES bash "$(cat "$WORK/helper-path")"
+        env -u AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR -u AGENTDESK_DEPLOY_ALL_NODES -u AGENTDESK_DEPLOY_BUILD_ANYWHERE \
+            bash "$(cat "$WORK/helper-path")"
         [ "$(sed -n '1p' "$WORK/helper-result")" = "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" ] || fail "detached helper lost peer artifact"
         [ "$(sed -n '2p' "$WORK/helper-result")" = 1 ] || fail "detached helper lost cluster deployment scope"
+        [ "$(sed -n '3p' "$WORK/helper-result")" = 1 ] || fail "detached helper lost build host override"
         echo "PASS $scenario"
         exit 0
     fi

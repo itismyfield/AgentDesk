@@ -404,6 +404,7 @@ raise SystemExit(bt.main(sys.argv[2:8] + command))
             script.write_text("""set -eu
 . "$1/_defaults.sh"
 REPO="$1/.."
+ADK_REL="$6"
 SCRIPT_DIR="$6"
 SOURCE_BINARY="$4"
 export TMPDIR="$6"
