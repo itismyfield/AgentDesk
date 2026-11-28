@@ -212,8 +212,17 @@ prefix = prefix.replace(entry, '. "$WORK/entry-stubs.sh"\n' + entry)
 prefix = prefix.replace(dry, 'if false; then')
 prefix = prefix.replace('if [ "$DEPLOY_TEST_MODE" != "1" ]; then', 'if true; then')
 prefix = prefix.replace(' && [ "$DEPLOY_TEST_MODE" != 1 ]', '')
-(work / 'entry.sh').write_text(prefix + '\n_clean_release_build_cache_after_staging\n'
-                               'echo stage >>"$TRACE"\necho restart >>"$TRACE"\n')
+(work / 'entry.sh').write_text(prefix + '''
+if [ "${FIXTURE_CLUSTER_ENTRY:-0}" = 1 ]; then
+    STAGING_PHASE_STARTED="$SECONDS"
+    . "$WORK/leader-stage-block"
+    echo leader-ready >>"$TRACE"
+    _finish_cluster_stage "$@"
+fi
+_clean_release_build_cache_after_staging
+echo stage >>"$TRACE"
+echo restart >>"$TRACE"
+''')
 PY
 mkdir -p "$WORK/repo/scripts"
 cat >"$WORK/repo/scripts/build_token.py" <<'PY'
@@ -269,6 +278,7 @@ _preflight_loadavg_1min() { echo "$FAKE_LOAD"; }
 _preflight_mem_pressure_level() { echo 1; }
 _preflight_high_cpu_processes() { :; }
 _preflight_deploy_target_pids() { :; }
+if [ "${FIXTURE_CLUSTER_ENTRY:-0}" != 1 ]; then
 _deploy_to_all_peers() {
     [ "$#" -eq 0 ] && [ "$DEPLOY_BUILT_SOURCE_SHA" = "$EXPECTED_SHA" ] \
         && [ "$AGENTDESK_DEPLOY_TARGET_SHA" = "$EXPECTED_SHA" ] \
@@ -276,6 +286,10 @@ _deploy_to_all_peers() {
         && [ "$DEPLOY_PEER_BINARY_SOURCE" = "$ADK_REL/bin/agentdesk" ] || return 1
     printf 'peer-leg profile=%s fast=%s\n' "$DEPLOY_BUILD_PROFILE" "$AGENTDESK_DEPLOY_FAST" >>"$TRACE"
 }
+fi
+sign_binary_with_fallback() { echo leader-sign >>"$TRACE"; }
+xattr() { :; }
+_wait_for_peer_deploy_verdict() { echo peer-health >>"$TRACE"; }
 git() {
     case "$3" in
         rev-parse) echo "$EXPECTED_SHA" ;;
@@ -607,6 +621,22 @@ run_entry_case() (
     python3 "$WORK/repo/scripts/release_source.py" seal "$source" "$EXPECTED_SHA" aarch64-apple-darwin
     printf '{"repo_head":"%s","build_profile":"release"}\n' "$EXPECTED_SHA" >"$deployed"
     case "$scenario" in
+        cluster-default|cluster-disabled|cluster-no-file|cluster-empty-file)
+            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1 FIXTURE_CLUSTER_ENTRY=1 BUILD_NODE=leader-build
+            export AGENTDESK_PEER_REPO_DIR="$WORK/repo" AGENTDESK_DEPLOY_TARGET_SHA="$EXPECTED_SHA"
+            unset AGENTDESK_DEPLOY_PEERS
+            local peers_file="$WORK/leader/config/deploy-peers.txt"
+            rm -f "$peers_file"
+            case "$scenario" in
+                cluster-default|cluster-disabled) printf '# fixture peers\n  peer  # local alias\n' >"$peers_file" ;;
+                cluster-empty-file) : >"$peers_file" ;;
+            esac
+            if [ "$scenario" = cluster-disabled ]; then
+                export AGENTDESK_DEPLOY_ALL_NODES=0
+            fi
+            expected_rc=0
+            reason='Building release binary'
+            ;;
         release-layout-*)
             export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
             rm -f "$default_config"
@@ -900,6 +930,19 @@ PYROLE
     [ "$rc" = "$expected_rc" ] && grep -q "$reason" "$stdout" \
         || fail "$scenario rc=$rc expected=$expected_rc: $(cat "$stdout" "$TRACE")"
     case "$scenario" in
+        cluster-*)
+            [ "$(grep -cx leader-build "$TRACE" || true)" = 1 ] || fail "$scenario expected one initiating build"
+            grep -qx restart "$TRACE" || fail "$scenario did not complete the initiating deploy"
+            if [ "$scenario" = cluster-default ]; then
+                grep -q 'Cluster Deploy Complete' "$stdout" || fail "$scenario did not complete the peer leg"
+                grep -qx transfer "$TRACE" || fail "$scenario did not transfer the signed binary"
+                [ "$(grep -cx activate "$TRACE" || true)" = 1 ] || fail "$scenario did not activate exactly one peer"
+                grep -qx peer-health "$TRACE" || fail "$scenario did not verify the peer verdict"
+                cmp -s "$WORK/good-binary" "$PEER_ROOT/bin/agentdesk" || fail "$scenario installed different peer bytes"
+            else
+                ! grep -Ex 'presync|transfer|activate|peer-health' "$TRACE" || fail "$scenario dispatched a peer"
+            fi
+            ;;
         high-load-dashboard)
             grep -q 'verified; using signed release binary' "$stdout" || fail "$scenario checked load before binary selection"
             ! grep -qx dependencies "$TRACE" || fail "$scenario reached dependency installation"
@@ -938,7 +981,7 @@ PYROLE
 
 run_scenario() {
     case "$1" in
-        high-load-*|direct-peer|release-env-*|release-layout-*|standalone-source|custom-plist-*|current-plist-*|peers-only*|role-check-*) run_entry_case "$1" ;;
+        cluster-*|high-load-*|direct-peer|release-env-*|release-layout-*|standalone-source|custom-plist-*|current-plist-*|peers-only*|role-check-*) run_entry_case "$1" ;;
         *) run_case "$1" ;;
     esac
 }
@@ -948,6 +991,7 @@ if [ "$#" -gt 0 ]; then
 else
     count=0
     for scenario in success codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target \
+        cluster-default cluster-disabled cluster-no-file cluster-empty-file \
         high-load-install high-load-source high-load-dashboard no-fallback no-fallback-unavailable no-fallback-old-checkout \
         default-success fallback-value-not-one direct-peer release-env-runner release-env-caller release-env-relative-runner \
         release-env-relative-hub release-env-hub release-env-auto release-env-worker release-env-unreadable \
