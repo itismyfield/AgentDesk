@@ -14,6 +14,7 @@ async fn tmux_native_end_same_nonce_vacant_slot_after_reboot_pg() {
         module_path!(),
         "::tmux_native_end_same_nonce_vacant_slot_after_reboot_pg"
     );
+    test_instance::initialize().unwrap();
     let Some(instance) = test_instance::current().unwrap() else {
         let test_name = NAME.split_once("::").unwrap().1;
         let (fixture, root) = test_support::fixture();
