@@ -2252,6 +2252,8 @@ tui-o-writer/WriterIdleFixed.cfg	WriterIdle	-	-
 tui-o-writer/WriterIdleNoMaxTimer.cfg	WriterIdle	-	IdleEventuallyProcesses
 tui-o-writer/WriterIdleNoTimer.cfg	WriterIdle	-	IdleEventuallyProcesses
 tui-o-writer/WriterIdleNoticeSkip.cfg	WriterIdle	-	IdleEventuallyProcesses
+tui-o-writer/WriterIdleProjectionBefore.cfg	WriterIdle	-	IdleEventuallyHoldsResumedOutput,IdleEventuallyReportsRetention
+tui-o-writer/WriterIdleProjectionFixed.cfg	WriterIdle	-	-
 tui-o-writer/WriterIdleRotationBusy.cfg	WriterIdle	IdleSkipsQuietReader	-
 tui-o-writer/WriterMissingHaltBefore.cfg	WriterMissingHalt	NoUnchangedReboot	-
 tui-o-writer/WriterMissingHaltBinding.cfg	WriterMissingHalt	-	-

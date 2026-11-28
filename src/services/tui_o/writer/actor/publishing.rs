@@ -95,13 +95,16 @@ where
     let mut restart_notices = writer::restart_notice::Delivery::default();
     let mut next = None;
     while !actor.writer.is_stopped() && !*stop.borrow() {
-        if let Some(delay) = next.take()
-            && !tick
+        let wake = match next.take() {
+            Some(delay) => match tick
                 .wait(&mut actor, &owing.demand, &mut commands, &mut stop, delay)
                 .await
-        {
-            break;
-        }
+            {
+                idle::Wake::Stop => break,
+                wake => wake,
+            },
+            None => idle::Wake::Timer,
+        };
         if actor.writer.is_stopped() || *stop.borrow() {
             break;
         }
@@ -138,6 +141,10 @@ where
             if actor.writer.store().ledger().next_serial() != serial {
                 quiescent = false;
                 progress.publish(actor.progress());
+            }
+            // Retention health advances on the observation even when output waits for input.
+            if !actor.writer.is_stopped() && actor.sources_allowed() {
+                actor.sources.publish_reader_count(&mut actor.writer);
             }
             #[cfg(unix)]
             if let Some(port) = &_native {
@@ -286,8 +293,8 @@ where
                 owing.published.send_replace(actor.undelivered(asked));
             }
         }
-        // A wake can capture a new piece after the delivery phase. Drain it without another timer.
-        if quiescent && position.debt != 0 {
+        // Explicit signals drain new work promptly. A timer keeps the stop boundary before delivery.
+        if matches!(wake, idle::Wake::Signal) && quiescent && position.debt != 0 {
             next = Some(Duration::ZERO);
         }
         // Buffered projections stay in the deriver until a new record or restart witness arrives.

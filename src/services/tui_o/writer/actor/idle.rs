@@ -56,6 +56,12 @@ pub(super) struct Tick {
     observations: Observations,
 }
 
+pub(super) enum Wake {
+    Stop,
+    Timer,
+    Signal,
+}
+
 struct Observations {
     opened: tokio::time::Instant,
     ticks: u64,
@@ -125,10 +131,10 @@ impl Tick {
         commands: &mut Option<codex_submission::Receiver>,
         stop: &mut watch::Receiver<bool>,
         delay: Duration,
-    ) -> bool {
+    ) -> Wake {
         tokio::select! {
             biased;
-            result = stop.changed() => if result.is_err() || *stop.borrow() { return false; },
+            result = stop.changed() => if result.is_err() || *stop.borrow() { return Wake::Stop; },
             request = command(commands) => match request {
                 Some(request) => commands.as_ref().unwrap().apply(&mut actor.writer, request),
                 None => *commands = None,
@@ -141,10 +147,10 @@ impl Tick {
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
-            } => return true,
+            } => return Wake::Timer,
         }
         self.stamp = None;
-        true
+        Wake::Signal
     }
 }
 

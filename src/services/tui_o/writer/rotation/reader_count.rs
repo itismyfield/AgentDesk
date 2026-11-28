@@ -9,7 +9,11 @@ pub(super) type Judged = HashMap<(String, u64), bool>;
 
 impl<B: BindingEvents> Sources<B> {
     /// Apply the cached replacement judgment at every count, including below the alarm limit.
-    pub(super) fn publish_reader_count<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    pub(in crate::services::tui_o::writer) fn publish_reader_count<
+        P: DiscordPort,
+        L: DeliveryLease,
+        A: AlarmSink,
+    >(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) {

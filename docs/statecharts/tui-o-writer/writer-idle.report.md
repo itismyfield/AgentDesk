@@ -35,6 +35,14 @@ binding watch 버전을 남긴다. transition 명령은 bounded mailbox에 남�
 옛 reader는 상태에 맞는 감시·검증 시점에 본문을 실행한다. 감시 중인 은퇴
 파일이 커지면 정규 관측에서 다시 연다.
 
+| 입력 대기 투영 구성 | reader 집계 | Herdr 중단 직전 행 |
+| --- | --- | --- |
+| `WriterIdleProjectionBefore.cfg` | 출력 스탬프가 일치하는 동안 `IdleEventuallyReportsRetention` 위반 | timer에서 읽은 행을 즉시 게시해 `IdleEventuallyHoldsResumedOutput` 위반 |
+| `WriterIdleProjectionFixed.cfg` | 출력 단락에서도 집계를 게시해 충족 | timer로 읽은 행의 게시 전 중단 확인이 가능해 충족 |
+
+TLC는 위 두 구성과 기존 일곱 구성에서 예상한 결과를 확인했다. 모델의 보류 상태는
+이전 host가 중단되는 순간 기록된 한 행의 상태다. Rust의 기존 복구 보류와 인수 조건을 사용한다.
+
 Rust는 작업 전 transcript 메타데이터와 spool 세대를 샘플링한다.
 입력·hook·ownership 변화는 이전 스탬프를 무효화한다.
 소유 writer의 spool 커밋을 세대로 확인하고, 파일 교체와 길이 감소는 메타데이터로 구분한다.
