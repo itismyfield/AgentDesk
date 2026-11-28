@@ -1234,6 +1234,19 @@ mod nondestructive_loader_tests {
             self.root.path().join("runtime").join("discord_inflight")
         }
 
+        #[cfg(unix)]
+        pub(super) async fn with_root<T>(
+            &self,
+            root: &Path,
+            run: impl std::future::Future<Output = T>,
+        ) -> T {
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                root,
+            );
+            run.await
+        }
+
         /// Writes `state` verbatim into the Claude directory, `age` seconds old.
         pub(super) fn seed(&self, state: &InflightTurnState, age: i64) -> PathBuf {
             let path = inflight_state_path(&self.dir(), &CLAUDE, state.channel_id);

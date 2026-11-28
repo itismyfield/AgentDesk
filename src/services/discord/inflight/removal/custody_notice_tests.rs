@@ -337,23 +337,17 @@ async fn legacy_custody_notice_remote_leader_cannot_bypass_validation_pg() {
     let leader = tempfile::tempdir().unwrap();
     let before = snapshot(&custody);
     let shared = Arc::new(pool.clone());
-    {
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            leader.path(),
-        );
+    env.with_root(leader.path(), async {
         assert!(!leader.path().join("runtime/discord_custody").exists());
         drain_message_outbox_once(&shared, &registry, "remote-before-validation").await;
-    }
+    })
+    .await;
     let premature = mock.posts();
     enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
-    {
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            leader.path(),
-        );
+    env.with_root(leader.path(), async {
         drain_message_outbox_once(&shared, &registry, "remote-after-validation").await;
-    }
+    })
+    .await;
     let posts = mock.posts();
     let states: Vec<String> =
         sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = ANY($1) ORDER BY id")
