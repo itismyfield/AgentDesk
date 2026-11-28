@@ -315,6 +315,10 @@ mod ke_engine_unix_test_host;
 #[cfg(test)]
 mod ke_routines_tests;
 #[cfg(test)]
+mod ke_services_test_host;
+#[cfg(all(test, unix))]
+mod ke_services_unix_test_host;
+#[cfg(test)]
 mod krx_claude_tests;
 #[cfg(test)]
 mod krx_config_tests;
