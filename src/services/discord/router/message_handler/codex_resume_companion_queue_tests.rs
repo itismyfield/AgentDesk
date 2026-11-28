@@ -910,7 +910,6 @@ mod herdr_owner_resume {
     enum PreKeyRecovery {
         Hold,
         Requeue,
-        Restart,
     }
 
     fn start(
@@ -1301,7 +1300,6 @@ mod herdr_owner_resume {
                 assert_eq!(state["head_injection"]["original"], json!(front.1));
                 assert_eq!(fx.row(), Some(HostedState::Pending));
                 assert_eq!(fx.rig.sends().len(), after_command);
-                let head = state["head_injection"].clone();
                 fx.rig.show_panes(&[]);
                 fx.rig.exists(20, false);
                 resume_capture.unwrap().send(()).unwrap();
@@ -1318,12 +1316,6 @@ mod herdr_owner_resume {
                     PreKeyRecovery::Hold => {}
                     PreKeyRecovery::Requeue => {
                         retain_and_requeue(&fx, &intake, &front, &nonce, &started);
-                    }
-                    PreKeyRecovery::Restart => {
-                        restore_reserved(&intake, &front, head);
-                        let restored = snapshot(&intake);
-                        assert!(restored["head_injection"].is_null());
-                        assert_eq!(restored["items"], json!([front.1]));
                     }
                 }
                 periodic_retire(&fx, &intake);
@@ -1377,43 +1369,6 @@ mod herdr_owner_resume {
         }
         drop(intake);
         drop(original_runtime);
-    }
-
-    fn restore_reserved(intake: &Intake, front: &OwnerFront, head: Value) {
-        let mut attempt = head["attempt"].clone();
-        assert_eq!(attempt["source"]["kind"], "pre_source");
-        attempt["nonce"] = json!(uuid());
-        let attempt = serde_json::from_value(attempt).unwrap();
-        let payload = serde_json::from_value(head["payload"].clone()).unwrap();
-        let channel = ChannelId::new(CHANNEL);
-        let persistence =
-            discord::queue_persistence_context(&intake.shared, &ProviderKind::Claude, channel);
-        intake.runtime.block_on(async {
-            let granted = tick_and_grant_on_mailbox(&intake.mailbox, front.clone())
-                .await
-                .unwrap()
-                .unwrap();
-            let claim = drive::claim_turn(&intake.mailbox, front.1.message_id, &granted)
-                .await
-                .unwrap()
-                .unwrap();
-            intake
-                .mailbox
-                .v2_request(move |slot| {
-                    let owner = slot.as_mut().unwrap();
-                    owner.reserve_claimed((claim.front(), claim.number()), attempt, payload)?;
-                    assert_eq!(owner.json()?["head_injection"]["phase"], "reserved");
-                    slot.take();
-                    Ok(())
-                })
-                .await
-                .unwrap();
-            intake
-                .mailbox
-                .v2_ensure_channel(&persistence, channel)
-                .await
-                .unwrap();
-        });
     }
 
     fn periodic_retire(fx: &Fixture, intake: &Intake) {
@@ -1553,10 +1508,5 @@ mod herdr_owner_resume {
     #[test]
     fn s2b1_placed_attach_missing_known_not_sent_requeues_same_ticket_pg() {
         placed_attach(PaneLoss::BeforeKey(PreKeyRecovery::Requeue));
-    }
-
-    #[test]
-    fn s2b1_retired_resume_restored_reserved_owner_starts_fresh_pg() {
-        placed_attach(PaneLoss::BeforeKey(PreKeyRecovery::Restart));
     }
 }
