@@ -201,11 +201,207 @@ async fn completed_turn_with_only_native_input_custody_enqueues_nothing_pg() {
     assert_eq!(snapshot(&custody), before);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_pending_native_only_notice_is_not_delivered_pg() {
+    use crate::db::turns::TerminalOutcome;
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+    use crate::services::discord::receipt_settle;
+    use crate::services::message_outbox::{
+        OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
+    };
+
+    let (env, db, pool) = harness("legacy native-only notice")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (mock, channel) = (Discord::new().await, 72_280_700);
+    let runtime = env.dir().with_file_name("");
+    let custody = custody(&env);
+    let mut output = tui_direct(&env, channel, true);
+    output.user_msg_id += 1;
+    env.seed(&output, 0);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    let [good] = notices(&custody, &CLAUDE).try_into().unwrap();
+    let control = runtime.join("output-fixture");
+    fs::rename(&good.dir, &control).unwrap();
+    native_attempt(&runtime, channel, "original", NativeOutcome::Unsettled);
+    assert!(
+        receipt_settle::record(
+            Some(&pool),
+            &row(channel, None),
+            TerminalOutcome::Completed,
+            chrono::Utc::now(),
+        )
+        .await
+    );
+    let [bad] = notices(&custody, &CLAUDE).try_into().unwrap();
+    let legacy = "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.\nfixture stale";
+    let mut ids = Vec::new();
+    for (notice, content) in [(&bad, legacy), (&good, good.text.as_str())] {
+        ids.push(
+            enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+                &pool,
+                OutboxMessage {
+                    target: &notice.target,
+                    content,
+                    bot: "notify",
+                    source: "boot_custody_notice",
+                    reason_code: Some("boot_custody.notice"),
+                    session_key: Some(&notice.session),
+                },
+            )
+            .await
+            .unwrap(),
+        );
+    }
+    sqlx::query("UPDATE message_outbox SET session_notice = NULL WHERE id = ANY($1)")
+        .bind(&ids)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = snapshot(&custody);
+    assert_eq!(
+        enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
+        0
+    );
+    let statuses_before_drain: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = ANY($1) ORDER BY id")
+            .bind(&ids)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(snapshot(&custody), before);
+    fs::rename(&control, &good.dir).unwrap();
+    drain_message_outbox_once(
+        &Arc::new(pool.clone()),
+        &mock.registry().await,
+        "custody-fixture",
+    )
+    .await;
+    let posts = mock.posts();
+    let statuses_after_drain: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = ANY($1) ORDER BY id")
+            .bind(&ids)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    finish(db, pool).await;
+
+    assert_eq!(
+        posts.len(),
+        1,
+        "only the real output notice may POST: {posts:?}"
+    );
+    assert!(posts[0].1["content"].as_str().unwrap().contains(&good.text));
+    assert_eq!(statuses_before_drain, ["cancelled", "pending"]);
+    assert_eq!(statuses_after_drain, ["cancelled", "sent"]);
+    assert_eq!(snapshot(&bad.dir), before);
+}
+
+#[cfg(unix)]
+enum NativeOutcome {
+    Unsettled,
+    NotSent,
+    Executed,
+}
+
+#[cfg(unix)]
+fn native_attempt(runtime: &Path, channel: u64, attempt: &str, outcome: NativeOutcome) {
+    use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+    let fixture = Fixture::at_execution(
+        runtime.join(format!("history-{attempt}.json")),
+        channel,
+        true,
+        attempt,
+    );
+    match outcome {
+        NativeOutcome::Unsettled => {}
+        NativeOutcome::NotSent => fixture
+            .history
+            .native_not_sent_blocking("native-fixture", &fixture.ticket)
+            .unwrap(),
+        NativeOutcome::Executed => assert!(
+            fixture
+                .history
+                .record_native_outcome(
+                    "native-fixture",
+                    &fixture.ticket,
+                    &Fixture::outcome(Disposition::Executed),
+                )
+                .unwrap()
+        ),
+    }
+    let record = fixture
+        .history
+        .native_boot_record("native-fixture", &fixture.ticket)
+        .unwrap();
+    super::boot_custody::persist_native_boot_record(runtime, &record).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn native_not_sent_with_completed_receipt_enqueues_nothing_pg() {
+    use crate::db::turns::TerminalOutcome;
+    use crate::services::discord::receipt_settle;
+
+    let (env, db, pool) = harness("native unsent with completed receipt")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let state = row(771, None);
+    native_attempt(
+        &env.dir().with_file_name(""),
+        state.channel_id,
+        "rejected",
+        NativeOutcome::NotSent,
+    );
+    assert!(
+        receipt_settle::record(
+            Some(&pool),
+            &state,
+            TerminalOutcome::Completed,
+            chrono::Utc::now(),
+        )
+        .await
+    );
+    let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(enqueued, 0);
+    assert!(notices.is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn native_not_sent_with_executed_copy_enqueues_nothing_pg() {
+    let (env, db, pool) = harness("native unsent with executed copy")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (runtime, channel) = (env.dir().with_file_name(""), 781);
+    native_attempt(&runtime, channel, "rejected", NativeOutcome::NotSent);
+    native_attempt(&runtime, channel, "executed", NativeOutcome::Executed);
+    assert_eq!(
+        snapshot(&custody(&env))
+            .iter()
+            .filter(|(path, _)| path.ends_with("0-native_input.json"))
+            .count(),
+        2
+    );
+    let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(enqueued, 0);
+    assert!(notices.is_empty());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     use crate::db::turns::TerminalOutcome;
     use crate::services::discord::receipt_settle::record;
-    use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_with_exact_origin};
+    use crate::services::message_outbox::{
+        OutboxEnqueueOutcome, OutboxMessage, enqueue_outbox_pg_with_exact_origin,
+    };
 
     let (env, db, pool) = harness("output custody origin and delivery").await.unwrap();
     let boot = tui_direct(&env, 711, true);
@@ -214,22 +410,41 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     committed.terminal_delivery_committed = true;
     env.seed(&committed, 0);
     let sent = tui_direct(&env, 741, true);
+    let pending = tui_direct(&env, 791, true);
+    let mut invalid = tui_direct(&env, 801, true);
+    invalid.terminal_delivery_committed = true;
+    env.seed(&invalid, 0);
 
     super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
     for dir in episode_dirs(&env) {
         let marker: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.join("episode.json")).unwrap()).unwrap();
-        if marker["episode"]["channel_id"] == live.channel_id {
+        let channel = &marker["episode"]["channel_id"];
+        if *channel == live.channel_id || *channel == invalid.channel_id {
             let path = dir.join("rev-0000/manifest.json");
             let mut manifest: serde_json::Value =
                 serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            manifest["preservation"] = json!("in_process");
+            if *channel == live.channel_id {
+                manifest["preservation"] = json!("in_process");
+            } else {
+                let row = manifest["entries"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|item| item["kind"] == "row")
+                    .unwrap();
+                row["sha256"] = json!("wrong-digest");
+            }
             fs::write(path, manifest.to_string()).unwrap();
         }
     }
     let now = chrono::Utc::now();
     assert!(record(Some(&pool), &boot, TerminalOutcome::Completed, now).await);
-    for state in [&sent, &boot] {
+    for (state, status, nonce) in [
+        (&sent, "sent", sent.turn_nonce.as_deref()),
+        (&boot, "sent", sent.turn_nonce.as_deref()),
+        (&pending, "pending", pending.turn_nonce.as_deref()),
+    ] {
         let message = OutboxMessage {
             target: &format!("channel:{}", state.channel_id),
             content: "fixture body",
@@ -238,38 +453,53 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
             reason_code: Some("headless.delivery"),
             session_key: None,
         };
-        enqueue_outbox_pg_with_exact_origin(
+        let OutboxEnqueueOutcome::Enqueued { id } = enqueue_outbox_pg_with_exact_origin(
             &pool,
             message,
             &format!("headless-fixture-{}", state.channel_id),
             None,
             None,
             None,
-            sent.turn_nonce.as_deref(),
+            nonce,
         )
         .await
-        .unwrap();
+        .unwrap() else {
+            panic!("fixture outbox enqueue was cancelled");
+        };
+        sqlx::query("UPDATE message_outbox SET status = $1 WHERE id = $2")
+            .bind(status)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
-    settle(&pool, "sent").await;
     let other = env.dir().with_file_name("reader-fixture");
     fs::rename(custody(&env), &other).unwrap();
     let before = snapshot(&other);
     let enqueued = enqueue_custody_notices(&other, &CLAUDE, Some(&pool)).await;
     let notices = rows(&pool).await;
     finish(db, pool).await;
-    assert_eq!(enqueued, 2);
+    assert_eq!(enqueued, 4);
     for (state, first_line) in [
         (
             boot,
             "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
         ),
         (live, "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음."),
+        (
+            pending,
+            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+        ),
+        (
+            invalid,
+            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+        ),
     ] {
         let target = format!("channel:{}", state.channel_id);
         let notice = notices.iter().find(|row| row.0 == target).unwrap();
         assert_eq!(notice.5.lines().next(), Some(first_line));
     }
-    assert_eq!(notices.len(), 2);
+    assert_eq!(notices.len(), 4);
     assert_eq!(snapshot(&other), before);
 }
 
