@@ -309,6 +309,10 @@ mod ke_auto_queue_test_host;
 #[cfg(all(test, unix))]
 mod ke_auto_queue_unix_test_host;
 #[cfg(test)]
+mod ke_engine_test_host;
+#[cfg(all(test, unix))]
+mod ke_engine_unix_test_host;
+#[cfg(test)]
 mod ke_routines_tests;
 #[cfg(test)]
 mod krx_claude_tests;
