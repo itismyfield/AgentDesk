@@ -433,7 +433,7 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
                                 committed: false,
                                 nonce: copied_nonce(&settlement["ticket"]["owning_episode"]),
                             });
-                        } else {
+                        } else if settlement["outcome"]["disposition"] == "executed" {
                             evidence.input_executed = true;
                         }
                     }
