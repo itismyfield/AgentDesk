@@ -32,6 +32,12 @@ cat >"$WORK/tools/uname" <<'STUB'
 #!/usr/bin/env bash
 case "${1:-}" in -m) echo "${FAKE_ARCH:-arm64}";; *) echo Darwin;; esac
 STUB
+cat >"$WORK/tools/hostname" <<'STUB'
+#!/usr/bin/env bash
+[ "$#" -eq 1 ] && [ "$1" = -s ] || exit 2
+echo hostname >>"$TRACE"
+echo fixture-receiver
+STUB
 cat >"$WORK/tools/rustc" <<'STUB'
 #!/usr/bin/env bash
 echo "rustc ${FAKE_RUSTC:-1.92.0}"
@@ -549,13 +555,29 @@ run_entry_case() (
     unset AGENTDESK_DEPLOY_PEERS AGENTDESK_DEPLOY_PEERS_FILE
     unset AGENTDESK_CONFIG AGENTDESK_DEPLOY_BINARY AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR AGENTDESK_DEPLOY_TARGET_SHA
     unset AGENTDESK_DEPLOY_PEER_INVOCATION AGENTDESK_DEPLOY_ALL_NODES AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK
+    unset AGENTDESK_DEPLOY_BUILD_ANYWHERE
     : >"$TRACE"
     mkdir -p "$HOME" "$WORK/leader/"{dashboard/dist,runtime,config}
+    local builder_file="$WORK/leader/config/deploy-builder.txt"
+    rm -f "$builder_file"
     printf '<html></html>\n' >"$WORK/leader/dashboard/dist/index.html"
     printf '%s\n' "${EXPECTED_SHA//0/1}" >"$WORK/leader/dashboard/dist/.build-commit"
     cp "$WORK/good-binary" "$source"
     python3 "$WORK/repo/scripts/release_source.py" seal "$source" "$EXPECTED_SHA" aarch64-apple-darwin
     case "$scenario" in
+        builder-unconfigured|builder-mismatch|builder-override)
+            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
+            expected_rc=0 expected_builds=1 reason='Building release binary'
+            if [ "$scenario" != builder-unconfigured ]; then
+                printf '# fixture builder\n\n  fixture-builder  # short hostname\n' >"$builder_file"
+            fi
+            if [ "$scenario" = builder-mismatch ]; then
+                expected_rc=1 expected_builds=0
+                reason='Run deploy-release.sh on fixture-builder to send its binary to this host'
+            elif [ "$scenario" = builder-override ]; then
+                export AGENTDESK_DEPLOY_BUILD_ANYWHERE=1
+            fi
+            ;;
         cluster-default|cluster-disabled|cluster-no-file|cluster-empty-file)
             export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1 FIXTURE_CLUSTER_ENTRY=1 BUILD_NODE=leader-build
             export AGENTDESK_PEER_REPO_DIR="$WORK/repo"
@@ -572,6 +594,7 @@ run_entry_case() (
             reason='Building release binary'
             ;;
         high-load-install|high-load-dashboard)
+            printf 'fixture-builder\n' >"$builder_file"
             export AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_TARGET_SHA="$EXPECTED_SHA"
             local compatibility signature
             compatibility="$(REPO="$WORK/repo" _peer_binary_platform)"
@@ -635,6 +658,10 @@ PYMANIFEST
         high-load-install)
             grep -qx restart "$TRACE" || fail "$scenario did not reach activation"
             ! grep -qx dependencies "$TRACE" || fail "$scenario installed dashboard dependencies"
+            ! grep -qx hostname "$TRACE" || fail "$scenario checked the build host while installing a binary"
+            ;;
+        builder-unconfigured|builder-override)
+            grep -qx restart "$TRACE" || fail "$scenario did not reach activation"
             ;;
         *) ! grep -Ex 'stage|restart' "$TRACE" || fail "$scenario reached local staging or restart" ;;
     esac
@@ -645,7 +672,7 @@ PYMANIFEST
 
 run_scenario() {
     case "$1" in
-        cluster-*|high-load-*|peer-leg-no-artifact) run_entry_case "$1" ;;
+        builder-*|cluster-*|high-load-*|peer-leg-no-artifact) run_entry_case "$1" ;;
         *) run_case "$1" ;;
     esac
 }
@@ -656,6 +683,7 @@ else
     count=0
     for scenario in success codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target \
         cluster-default cluster-disabled cluster-no-file cluster-empty-file \
+        builder-unconfigured builder-mismatch builder-override \
         high-load-install high-load-source high-load-dashboard no-fallback no-fallback-unavailable no-fallback-old-checkout \
         default-success fallback-value-not-one peer-leg-no-artifact; do
         run_scenario "$scenario"
