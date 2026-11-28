@@ -1,7 +1,11 @@
 //! Explicit termination of one Herdr execution, by the operator route, a user clear or an HTTP
 //! force cancel, and the close of an execution no row records.
 pub(crate) mod http_force;
+#[cfg(test)]
+mod native;
 mod never_started;
+#[cfg(test)]
+pub(crate) use native::herdr_native_end;
 pub(crate) mod restart_recovery;
 mod retired_wake;
 pub(crate) mod root_replaced;

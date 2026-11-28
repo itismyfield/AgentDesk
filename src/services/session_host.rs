@@ -38,6 +38,7 @@ pub mod herdr_socket_rig_tests;
 pub mod legacy_collapse;
 pub mod model;
 pub mod operation_policy;
+mod owner_reads;
 mod process_host;
 // Only unix keeps a Herdr execution to read again after a restart.
 #[cfg(unix)]
@@ -116,6 +117,10 @@ pub use herdr::provenance::{StartIdentity, boot_time};
 pub use model::{
     HostCapabilities, HostError, HostKey, HostKind, HostKindResolution, HostKindSource,
     HostLiveness, HostMutation, HostPresence, HostRefusal, HostSessionRef, HostedRuntimeLocator,
+};
+pub use owner_reads::{
+    ConsentAssessment, ConsentHold, LocalRunConsent, NativeEnd, NativeEndReader, OwedKind,
+    OwedOutput, OwedOutputRead, RunConsent,
 };
 pub(crate) use process_host::ProcessHost;
 pub use resolve::{HostEvidence, HostWitness, SessionTargetEvidence, host_for, resolve_host_kind};

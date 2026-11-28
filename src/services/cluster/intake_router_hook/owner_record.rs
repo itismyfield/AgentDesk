@@ -16,6 +16,7 @@ pub mod custody;
 pub mod event;
 pub mod fallback;
 pub mod input_start;
+pub mod native;
 pub mod output;
 pub mod plan;
 pub mod snapshot;

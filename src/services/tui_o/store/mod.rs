@@ -301,6 +301,16 @@ impl OStore {
         }
     }
 
+    pub(crate) fn read_init_at(
+        runtime_root: &Path,
+        channel: u64,
+    ) -> Result<Option<Initialized>, StoreError> {
+        Self {
+            root: runtime_root.join(STORE_DIR_NAME),
+        }
+        .read_init(channel)
+    }
+
     /// The origin `init` records; `Fresh` when it records none or there is no `init`.
     pub fn read_init_origin(&self, channel: u64) -> Result<InitOrigin, StoreError> {
         #[derive(Deserialize)]

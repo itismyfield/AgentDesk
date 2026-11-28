@@ -27,6 +27,40 @@ pub(in crate::services::discord) struct Hold {
     unreleased: Vec<IntentRef>,
 }
 
+/// The destination's consent observation, before asking the endpoint to start.
+#[cfg(test)]
+fn local_run_consent_read<'a>(
+    deps: &'a IntakeDeps<'a>,
+    provider: &'a ProviderKind,
+    request: &'a IntakeRequest,
+    policy_channel: u64,
+) -> crate::services::session_host::LocalRunConsent<'a> {
+    use crate::services::session_host::{
+        ConsentAssessment, ConsentHold, LocalRunConsent, RunConsent,
+    };
+
+    LocalRunConsent {
+        read: Box::pin(async move {
+            let Some(configured) = endpoint(policy_channel) else {
+                return RunConsent::Proceed;
+            };
+            match Box::pin(assess(deps, provider, request, configured)).await {
+                Ok(None) => RunConsent::Proceed,
+                Ok(Some(hold)) => {
+                    RunConsent::Held(ConsentHold::Owner(Box::new(ConsentAssessment {
+                        key: hold.key,
+                        preview: hold.preview,
+                        owner: hold.owner,
+                        bot: hold.bot,
+                        unreleased: hold.unreleased,
+                    })))
+                }
+                Err(refusal) => RunConsent::Held(refusal.into_owner_read()),
+            }
+        }),
+    }
+}
+
 /// None is the unchanged path. The mode guard precedes rows, files, checker and Discord reads.
 pub(in crate::services::discord::router) async fn check(
     deps: &IntakeDeps<'_>,

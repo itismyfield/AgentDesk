@@ -2,6 +2,7 @@
 //! read-only `host_for(Herdr)` host, the launch host and gated targets. Building dials nothing.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use futures::future::BoxFuture;
 use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(not(test))]
@@ -20,8 +21,10 @@ use super::model::{
     HostSessionRef,
 };
 use super::traits::InteractiveSessionHost;
+use super::{LocalRunConsent, NativeEnd, NativeEndReader, OwedOutput, OwedOutputRead, RunConsent};
 use crate::config::session_hosts::BootSessionHosts;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::services::cluster::intake_router_hook::owner_record::native::NativeRecord;
 
 /// One socket transport shared by an endpoint's host and its input targets, so their
 /// mutations stay one at a time.
@@ -58,6 +61,22 @@ fn gated() -> Result<HostMutation, HostError> {
 }
 
 impl InteractiveSessionHost for ReadOnlyHerdrHost {
+    fn native_end<'a>(
+        &self,
+        native: &'a NativeRecord,
+        reader: NativeEndReader<'a>,
+    ) -> BoxFuture<'a, NativeEnd> {
+        self.0.native_end(native, reader)
+    }
+
+    fn owed_output<'a>(&self, request: OwedOutputRead<'a>) -> BoxFuture<'a, OwedOutput> {
+        self.0.owed_output(request)
+    }
+
+    fn local_run_consent<'a>(&self, request: LocalRunConsent<'a>) -> BoxFuture<'a, RunConsent> {
+        self.0.local_run_consent(request)
+    }
+
     fn kind(&self) -> HostKind {
         self.0.kind()
     }

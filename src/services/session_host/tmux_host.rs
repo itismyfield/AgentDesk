@@ -1,3 +1,4 @@
+use futures::future::BoxFuture;
 use std::path::PathBuf;
 use std::process::Output;
 
@@ -9,11 +10,19 @@ use super::model::{
 };
 use super::submit::{InputSource, SubmitPayload};
 use super::traits::InteractiveSessionHost;
+#[cfg(unix)]
+use super::{NativeEnd, NativeEndReader};
+use super::{OwedOutput, OwedOutputRead};
+#[cfg(unix)]
+use crate::services::cluster::intake_router_hook::owner_record::native::NativeRecord;
 use crate::services::platform::tmux;
+use crate::services::tui_o::writer::host::owed_output;
 
 #[cfg(unix)]
 mod fifo;
 pub(super) mod input;
+#[cfg(unix)]
+mod native;
 
 /// Adapter over platform probes and input executors, retaining their transport behaviour.
 pub struct TmuxHost;
@@ -201,6 +210,23 @@ impl TmuxHost {
 impl InteractiveSessionHost for TmuxHost {
     fn kind(&self) -> HostKind {
         HostKind::Tmux
+    }
+
+    #[cfg(unix)]
+    fn native_end<'a>(
+        &self,
+        native: &'a NativeRecord,
+        reader: NativeEndReader<'a>,
+    ) -> BoxFuture<'a, NativeEnd> {
+        if reader.names(native, self.kind()) {
+            Box::pin(async { native::read(native) })
+        } else {
+            Box::pin(std::future::ready(NativeEnd::Unknown))
+        }
+    }
+
+    fn owed_output<'a>(&self, request: OwedOutputRead<'a>) -> BoxFuture<'a, OwedOutput> {
+        Box::pin(owed_output::read(request))
     }
 
     fn capabilities(&self) -> HostCapabilities {

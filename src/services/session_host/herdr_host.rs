@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
+use futures::future::BoxFuture;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,6 +14,9 @@ use super::model::{
     HostSessionRef,
 };
 use super::traits::InteractiveSessionHost;
+use super::{LocalRunConsent, NativeEnd, NativeEndReader, OwedOutput, OwedOutputRead, RunConsent};
+use crate::services::cluster::intake_router_hook::owner_record::native::NativeRecord;
+use crate::services::tui_o::writer::host::owed_output;
 
 /// Herdr pane host over an injected transport. It exists only with a
 /// validated endpoint; nothing in production constructs one yet.
@@ -231,6 +235,22 @@ impl<T: HerdrTransport> HerdrHost<T> {
 }
 
 impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
+    fn native_end<'a>(
+        &self,
+        native: &'a NativeRecord,
+        reader: NativeEndReader<'a>,
+    ) -> BoxFuture<'a, NativeEnd> {
+        reader.read_herdr(native)
+    }
+
+    fn owed_output<'a>(&self, request: OwedOutputRead<'a>) -> BoxFuture<'a, OwedOutput> {
+        Box::pin(owed_output::read(request))
+    }
+
+    fn local_run_consent<'a>(&self, request: LocalRunConsent<'a>) -> BoxFuture<'a, RunConsent> {
+        request.read
+    }
+
     fn kind(&self) -> HostKind {
         HostKind::Herdr
     }
@@ -326,6 +346,22 @@ fn no_endpoint<R>() -> Result<R, HostError> {
 }
 
 impl InteractiveSessionHost for UnconfiguredHerdrHost {
+    fn native_end<'a>(
+        &self,
+        native: &'a NativeRecord,
+        reader: NativeEndReader<'a>,
+    ) -> BoxFuture<'a, NativeEnd> {
+        reader.read_herdr(native)
+    }
+
+    fn owed_output<'a>(&self, request: OwedOutputRead<'a>) -> BoxFuture<'a, OwedOutput> {
+        Box::pin(owed_output::read(request))
+    }
+
+    fn local_run_consent<'a>(&self, request: LocalRunConsent<'a>) -> BoxFuture<'a, RunConsent> {
+        request.read
+    }
+
     fn kind(&self) -> HostKind {
         HostKind::Herdr
     }

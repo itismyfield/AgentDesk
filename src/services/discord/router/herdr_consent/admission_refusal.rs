@@ -72,6 +72,15 @@ pub(in crate::services::discord) struct Refusal {
 }
 
 impl Refusal {
+    #[cfg(test)]
+    pub(super) fn into_owner_read(self) -> crate::services::session_host::ConsentHold {
+        crate::services::session_host::ConsentHold::Unverified {
+            code: self.code.as_str(),
+            observation: self.observed,
+            detail: self.detail,
+        }
+    }
+
     /// Attaches the observation this request recorded, so a later record by another request for
     /// the same socket cannot change what this hold reports.
     pub(super) fn observed(mut self, observation: &Value) -> Self {

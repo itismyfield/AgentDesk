@@ -1,8 +1,11 @@
+use futures::future::BoxFuture;
 use std::path::PathBuf;
 
 use super::model::{
     HostCapabilities, HostError, HostKind, HostLiveness, HostMutation, HostPresence, HostSessionRef,
 };
+use super::{LocalRunConsent, NativeEnd, NativeEndReader, OwedOutput, OwedOutputRead, RunConsent};
+use crate::services::cluster::intake_router_hook::owner_record::native::NativeRecord;
 
 /// Observation and non-destructive input on one hosted session. Synchronous:
 /// callers keep their own `spawn_blocking`, timeouts and fallback values.
@@ -22,6 +25,19 @@ pub trait InteractiveSessionHost: Send + Sync {
     fn capabilities(&self) -> HostCapabilities;
     fn presence(&self, session: HostSessionRef<'_>) -> HostPresence;
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;
+    fn native_end<'a>(
+        &self,
+        _: &'a NativeRecord,
+        _: NativeEndReader<'a>,
+    ) -> BoxFuture<'a, NativeEnd> {
+        Box::pin(std::future::ready(NativeEnd::Unknown))
+    }
+    fn owed_output<'a>(&self, _: OwedOutputRead<'a>) -> BoxFuture<'a, OwedOutput> {
+        Box::pin(std::future::ready(OwedOutput::Unknown))
+    }
+    fn local_run_consent<'a>(&self, _: LocalRunConsent<'a>) -> BoxFuture<'a, RunConsent> {
+        Box::pin(std::future::ready(RunConsent::Proceed))
+    }
     fn send_text(&self, session: HostSessionRef<'_>, text: &str)
     -> Result<HostMutation, HostError>;
     fn send_keys(
