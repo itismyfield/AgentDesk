@@ -61,7 +61,7 @@ fn tmux_pane_is_dead_orphaned(
     epoch: &TmuxMirrorEpoch,
     pane_live: impl Fn(&str) -> bool,
 ) -> Option<bool> {
-    if shared.tmux_watchers.has_live_watcher_handle(name) {
+    if !epoch.marker_allows_eviction || shared.tmux_watchers.has_live_watcher_handle(name) {
         return Some(false);
     }
     pane_is_confirmed_dead_orphaned(

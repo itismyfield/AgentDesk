@@ -210,6 +210,11 @@ pub(in crate::services::discord) fn mirror_host_for_lookup(
         // Mirror eviction can act on a name before a session row has been written.
         evidence.session_record = HostWitness::LegacyRow;
     }
+    // Legacy live discovery can use an unrecognized marker, while eviction still needs evidence.
+    let unrecognized_marker = matches!(evidence.host_marker, HostWitness::Unrecognized(_));
+    if unrecognized_marker {
+        evidence.host_marker = HostWitness::Absent;
+    }
     let input = SessionTargetInput::SessionKey(session_key.to_string());
     match resolve_session_target(input, &KeyedEvidence(evidence)).host {
         TargetHost::Known {
@@ -222,7 +227,7 @@ pub(in crate::services::discord) fn mirror_host_for_lookup(
         }
         | TargetHost::Unknown(crate::services::session_host::UnknownHost::MissingTarget(
             HostKind::Herdr,
-        )) => Some(HostKind::Herdr),
+        )) if !unrecognized_marker => Some(HostKind::Herdr),
         _ => None,
     }
 }

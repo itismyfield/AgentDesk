@@ -233,6 +233,31 @@ pub(crate) fn run_codex_rehydrate_pass_for_tests(
         .map(|channel| channel.get())
 }
 
+#[cfg(all(unix, test))]
+pub(crate) async fn run_codex_rehydrate_pass_on_blocking_pool_for_tests(
+    shared: &Arc<SharedData>,
+    tmux_session_name: &str,
+) -> Option<u64> {
+    use crate::services::tui_prompt_dedupe::binding_events;
+    struct RestoreBindingRoot(Option<PathBuf>);
+    impl Drop for RestoreBindingRoot {
+        fn drop(&mut self) {
+            binding_events::set_test_root(self.0.as_deref());
+        }
+    }
+
+    let shared = shared.clone();
+    let tmux = tmux_session_name.to_owned();
+    let binding_root = binding_events::test_root();
+    tokio::task::spawn_blocking(move || {
+        let _restore = RestoreBindingRoot(binding_events::test_root());
+        binding_events::set_test_root(binding_root.as_deref());
+        run_codex_rehydrate_pass_for_tests(&shared, &tmux)
+    })
+    .await
+    .expect("Codex discovery pass")
+}
+
 pub(super) fn restore_codex_owner_channel(
     shared: &Arc<SharedData>,
     tmux: &str,

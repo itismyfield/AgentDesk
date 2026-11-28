@@ -253,6 +253,7 @@ pub(super) enum MirrorHost {
 pub(super) struct TmuxMirrorEpoch {
     generation: i64,
     nonce: Option<String>,
+    pub(super) marker_allows_eviction: bool,
 }
 
 #[cfg(unix)]
@@ -267,8 +268,11 @@ impl TmuxMirrorEpoch {
             SpawnNonceMarker, observe_spawn_nonce_marker,
         };
         let name = authority.session();
+        let marker = host_marker::read_host_kind_marker(name);
+        let marker_allows_eviction = host_marker::marker_is_tmux(&marker);
         if crate::services::tui_prompt_dedupe::herdr_listing(name).is_some()
-            || !host_marker::marker_is_tmux(&host_marker::read_host_kind_marker(name))
+            || !(marker_allows_eviction
+                || matches!(marker, host_marker::HostKindMarker::Unrecognized(_)))
         {
             return None;
         }
@@ -280,6 +284,7 @@ impl TmuxMirrorEpoch {
         Some(Self {
             generation: spawn_markers::read_generation_file_mtime_ns(name),
             nonce,
+            marker_allows_eviction,
         })
     }
 
@@ -308,7 +313,8 @@ impl TmuxMirrorEpoch {
         use crate::services::{tmux_common, tui_prompt_dedupe as dedupe};
         let (mirror_channel, loss_channel) = channels;
         tmux_common::with_tmux_source_authority(name, |authority| {
-            if !self.is_current(authority)
+            if !self.marker_allows_eviction
+                || !self.is_current(authority)
                 || shared.tmux_watchers.has_live_watcher_handle(name)
                 || shared.tmux_watchers.owner_channel_for_tmux_session(name) != restored_owner
             {
