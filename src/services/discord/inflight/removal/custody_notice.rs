@@ -15,7 +15,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+mod delivery;
 pub(super) mod retention;
+pub(crate) use delivery::fence_custody_notice;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +62,7 @@ pub(super) struct Notice {
     pub(super) text: String,
     pub(super) dir: PathBuf,
     kind: Option<NoticeKind>,
+    input_executed: bool,
     delivery: Option<TurnDelivery>,
 }
 
@@ -122,7 +125,12 @@ pub(super) async fn enqueue_custody_notices(
                 tracing::warn!(%session, %error, "custody delivery state unknown");
             }
         }
-        if !needs_notice(pool, &notice).await {
+        let wanted = needs_notice(pool, &notice).await;
+        if let Err(error) = delivery::cancel_obsolete(pool, &notice, wanted, None).await {
+            tracing::warn!(%session, %error, "obsolete custody notice not cancelled");
+            continue;
+        }
+        if !wanted {
             continue;
         }
         let message = OutboxMessage {
@@ -325,6 +333,7 @@ fn episode_notice(
         text,
         dir,
         kind,
+        input_executed: evidence.input_executed,
         delivery: if evidence.output {
             evidence.delivery
         } else {

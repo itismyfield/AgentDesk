@@ -202,14 +202,42 @@ async fn completed_turn_with_only_native_input_custody_enqueues_nothing_pg() {
 }
 
 #[cfg(unix)]
+async fn seed_legacy_notice(
+    pool: &PgPool,
+    notice: &super::custody_notice::Notice,
+    content: &str,
+) -> i64 {
+    use crate::services::message_outbox::{
+        OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
+    };
+
+    let id = enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+        pool,
+        OutboxMessage {
+            target: &notice.target,
+            content,
+            bot: "notify",
+            source: "boot_custody_notice",
+            reason_code: Some("boot_custody.notice"),
+            session_key: Some(&notice.session),
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE message_outbox SET session_notice = NULL WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_pending_native_only_notice_is_not_delivered_pg() {
     use crate::db::turns::TerminalOutcome;
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
     use crate::services::discord::receipt_settle;
-    use crate::services::message_outbox::{
-        OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
-    };
 
     let (env, db, pool) = harness("legacy native-only notice")
         .await
@@ -236,29 +264,10 @@ async fn legacy_pending_native_only_notice_is_not_delivered_pg() {
     );
     let [bad] = notices(&custody, &CLAUDE).try_into().unwrap();
     let legacy = "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.\nfixture stale";
-    let mut ids = Vec::new();
-    for (notice, content) in [(&bad, legacy), (&good, good.text.as_str())] {
-        ids.push(
-            enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-                &pool,
-                OutboxMessage {
-                    target: &notice.target,
-                    content,
-                    bot: "notify",
-                    source: "boot_custody_notice",
-                    reason_code: Some("boot_custody.notice"),
-                    session_key: Some(&notice.session),
-                },
-            )
-            .await
-            .unwrap(),
-        );
-    }
-    sqlx::query("UPDATE message_outbox SET session_notice = NULL WHERE id = ANY($1)")
-        .bind(&ids)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let mut ids = vec![
+        seed_legacy_notice(&pool, &bad, legacy).await,
+        seed_legacy_notice(&pool, &good, &good.text).await,
+    ];
     let before = snapshot(&custody);
     assert_eq!(
         enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
@@ -272,6 +281,8 @@ async fn legacy_pending_native_only_notice_is_not_delivered_pg() {
             .unwrap();
     assert_eq!(snapshot(&custody), before);
     fs::rename(&control, &good.dir).unwrap();
+    // A worker can claim a stale row before another boot sweep sees it.
+    ids.push(seed_legacy_notice(&pool, &bad, legacy).await);
     drain_message_outbox_once(
         &Arc::new(pool.clone()),
         &mock.registry().await,
@@ -294,7 +305,7 @@ async fn legacy_pending_native_only_notice_is_not_delivered_pg() {
     );
     assert!(posts[0].1["content"].as_str().unwrap().contains(&good.text));
     assert_eq!(statuses_before_drain, ["cancelled", "pending"]);
-    assert_eq!(statuses_after_drain, ["cancelled", "sent"]);
+    assert_eq!(statuses_after_drain, ["cancelled", "sent", "cancelled"]);
     assert_eq!(snapshot(&bad.dir), before);
 }
 
@@ -539,12 +550,24 @@ async fn native_input_only_needs_not_sent_for_an_input_notice_pg() {
         }
     }
     let before = snapshot(&custody);
+    let input = notices(&custody, &CLAUDE)
+        .into_iter()
+        .find(|notice| notice.target == "channel:761")
+        .unwrap();
+    seed_legacy_notice(
+        &pool,
+        &input,
+        "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+    )
+    .await;
     let enqueued = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
     let notices = rows(&pool).await;
     finish(db, pool).await;
     assert_eq!(enqueued, 1);
-    let [notice] = notices.try_into().unwrap();
+    let [obsolete, notice] = notices.try_into().unwrap();
+    assert_eq!(obsolete.6, "cancelled");
     assert_eq!(notice.0, "channel:761");
+    assert_eq!(notice.6, "pending");
     assert_eq!(
         notice.5.lines().next(),
         Some("⚠️ 이 턴의 입력이 전달되지 않았습니다.")

@@ -150,6 +150,7 @@ use self::rebind_reap::{
     reap_dead_watcher_rebind_origin_locked_in_root, should_reap_dead_watcher_rebind_origin,
 };
 mod removal;
+pub(crate) use removal::fence_custody_notice;
 #[cfg(all(test, unix))]
 use removal::persist_native_boot_record;
 #[cfg(test)]

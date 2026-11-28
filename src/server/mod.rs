@@ -2215,23 +2215,15 @@ where
     }
 
     for row in &pending {
-        // Re-check circuit authority under the claim lease: `revoke_on_fresh_vouch` misses rows
-        // superseded after their claim. Fails closed: any error skips the row this cycle.
+        // Re-check delivery authority under the claim lease. A fence error defers the send.
         use crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome;
-        match crate::services::message_outbox_circuit_authority::fence_claimed_delivery(
-            pg_pool,
-            row.id,
-            &row.claim_owner,
-            row.claimed_at,
-        )
-        .await
-        {
+        match outbox_worker::fence_delivery(pg_pool, row).await {
             Ok(DeliveryFenceOutcome::Cleared) => {}
             Ok(DeliveryFenceOutcome::Fenced) => {
                 tracing::info!(
                     outbox_id = row.id,
                     target = %row.target,
-                    "[outbox] delivery fenced: circuit authority superseded before send"
+                    "[outbox] delivery fenced before send"
                 );
                 continue;
             }
