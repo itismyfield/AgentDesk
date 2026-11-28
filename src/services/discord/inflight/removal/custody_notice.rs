@@ -25,11 +25,21 @@ pub(super) enum Preservation {
     InProcess,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum NoticeKind {
     BootOutput,
     Output,
-    InputNotSent,
+    InputNotSent { channel: u64, anchor: u64 },
+}
+
+impl NoticeKind {
+    fn warning(self) -> &'static str {
+        match self {
+            Self::BootOutput => "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+            Self::Output => "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+            Self::InputNotSent { .. } => "⚠️ 이 턴의 입력이 전달되지 않았습니다.",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -49,7 +59,7 @@ pub(super) struct Notice {
     pub(super) bot: String,
     pub(super) text: String,
     pub(super) dir: PathBuf,
-    eligible: bool,
+    kind: Option<NoticeKind>,
     delivery: Option<TurnDelivery>,
 }
 
@@ -112,7 +122,7 @@ pub(super) async fn enqueue_custody_notices(
                 tracing::warn!(%session, %error, "custody delivery state unknown");
             }
         }
-        if !notice.eligible || turn_delivered(pool, &notice).await {
+        if !needs_notice(pool, &notice).await {
             continue;
         }
         let message = OutboxMessage {
@@ -146,6 +156,23 @@ pub(super) async fn enqueue_custody_notices(
     }
     retired.log(provider);
     enqueued
+}
+
+async fn needs_notice(pool: &PgPool, notice: &Notice) -> bool {
+    let Some(kind) = notice.kind else {
+        return false;
+    };
+    if let NoticeKind::InputNotSent { channel, anchor } = kind {
+        let turn_id = format!("discord:{channel}:{anchor}");
+        match crate::db::turns::turn_completed(pool, &turn_id).await {
+            Ok(true) => return false,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(session = %notice.session, %error, "custody turn receipt unknown");
+            }
+        }
+    }
+    !turn_delivered(pool, notice).await
 }
 
 async fn turn_delivered(pool: &PgPool, notice: &Notice) -> bool {
@@ -284,8 +311,9 @@ fn episode_notice(
     } else {
         evidence
             .input_not_sent
-            .is_some()
-            .then_some(NoticeKind::InputNotSent)
+            .as_ref()
+            .and_then(|_| episode["anchor_id"].as_u64())
+            .map(|anchor| NoticeKind::InputNotSent { channel, anchor })
     };
     let text = kind
         .map(|kind| notice_text(provider.as_str(), &dir, kind))
@@ -296,7 +324,7 @@ fn episode_notice(
         bot,
         text,
         dir,
-        eligible: kind.is_some(),
+        kind,
         delivery: if evidence.output {
             evidence.delivery
         } else {
@@ -331,6 +359,7 @@ struct Evidence {
     output: bool,
     restart_only: bool,
     input_not_sent: Option<TurnDelivery>,
+    input_executed: bool,
     delivery: Option<TurnDelivery>,
 }
 
@@ -347,6 +376,7 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
         output: false,
         restart_only: true,
         input_not_sent: None,
+        input_executed: false,
         delivery: None,
     };
     let Ok(revisions) = fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>) else {
@@ -385,10 +415,18 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
         for item in entries {
             match item["kind"].as_str() {
                 Some("native_input") => {
-                    let input = custody_copy(&path, item, "-native_input.json")
-                        .and_then(|copy| native_not_sent(&copy, episode, provider));
-                    if input.is_some() {
-                        evidence.input_not_sent = input;
+                    if let Some(copy) = custody_copy(&path, item, "-native_input.json")
+                        .filter(|copy| owns_native_input(copy, episode, provider))
+                    {
+                        let settlement = &copy["settlement"];
+                        if settlement["not_sent"] == true {
+                            evidence.input_not_sent = Some(TurnDelivery {
+                                committed: false,
+                                nonce: copied_nonce(&settlement["ticket"]["owning_episode"]),
+                            });
+                        } else {
+                            evidence.input_executed = true;
+                        }
                     }
                 }
                 Some(kind @ ("row" | "pending_start" | "transcript")) => {
@@ -406,6 +444,9 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
         if has_identity_copy {
             evidence.delivery = delivery;
         }
+    }
+    if evidence.input_executed {
+        evidence.input_not_sent = None;
     }
     evidence
 }
@@ -434,25 +475,15 @@ fn custody_copy(revision: &Path, entry: &Value, suffix: &str) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn native_not_sent(copy: &Value, episode: &Value, provider: &ProviderKind) -> Option<TurnDelivery> {
-    let settlement = &copy["settlement"];
-    let ticket = &settlement["ticket"];
+fn owns_native_input(copy: &Value, episode: &Value, provider: &ProviderKind) -> bool {
+    let ticket = &copy["settlement"]["ticket"];
     let owner = &ticket["owning_episode"];
     let anchor = owner["user_message_id"]
         .as_u64()
-        .or_else(|| ticket["key"]["identity"]["primary"].as_u64())?;
-    if settlement["not_sent"] != true
-        || ticket["channel_id"] != episode["channel_id"]
-        || ticket["key"]["attempt"]["provider"] != provider.as_str()
-        || anchor == 0
-        || episode["anchor_id"] != anchor
-    {
-        return None;
-    }
-    Some(TurnDelivery {
-        committed: false,
-        nonce: copied_nonce(owner),
-    })
+        .or_else(|| ticket["key"]["identity"]["primary"].as_u64());
+    ticket["channel_id"] == episode["channel_id"]
+        && ticket["key"]["attempt"]["provider"] == provider.as_str()
+        && anchor.is_some_and(|anchor| anchor != 0 && episode["anchor_id"] == anchor)
 }
 
 fn copied_nonce(value: &Value) -> Option<String> {
@@ -482,14 +513,9 @@ fn row_delivery(row: &Value, episode: &Value, provider: &ProviderKind) -> Option
 
 /// The warning, episode and failed-copy detail, capped to one Discord message.
 fn notice_text(provider: &str, dir: &Path, kind: NoticeKind) -> String {
-    let warning = match kind {
-        NoticeKind::BootOutput => "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-        NoticeKind::Output => "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-        NoticeKind::InputNotSent => "⚠️ 이 턴의 입력이 전달되지 않았습니다.",
-    };
     let episode = dir.file_name().unwrap_or_default().to_string_lossy();
     let mut lines = vec![
-        warning.to_string(),
+        kind.warning().to_string(),
         format!("보존본: `discord_custody/{provider}/{episode}`"),
     ];
     if !preserved_completely(dir) {
