@@ -5,10 +5,7 @@ use super::boot_custody::{revision_index, sha};
 use crate::services::discord::bot_role::UtilityBotRole;
 use crate::services::discord::outbound::DISCORD_SAFE_LIMIT_CHARS;
 use crate::services::discord::{ProviderKind, runtime_store};
-use crate::services::message_outbox::{
-    OutboxMessage, delivery_bot_for_target_session,
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe as enqueue,
-};
+use crate::services::message_outbox::delivery_bot_for_target_session;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::fs;
@@ -39,7 +36,7 @@ impl NoticeKind {
         match self {
             Self::BootOutput => "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
             Self::Output => "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-            Self::InputNotSent { .. } => "⚠️ 이 턴의 입력이 전달되지 않았습니다.",
+            Self::InputNotSent { .. } => INPUT_NOT_SENT_WARNING,
         }
     }
 }
@@ -52,6 +49,7 @@ struct TurnDelivery {
 
 const FAILED: &str =
     "보존 실패: 일부 사본을 남기지 못했습니다. 보존본의 manifest에 원본 위치와 오류가 있습니다.";
+const INPUT_NOT_SENT_WARNING: &str = "⚠️ 이 턴의 입력이 전달되지 않았습니다.";
 
 /// The outbox address and notice eligibility of one retained custody episode.
 #[derive(Debug)]
@@ -125,27 +123,12 @@ pub(super) async fn enqueue_custody_notices(
                 tracing::warn!(%session, %error, "custody delivery state unknown");
             }
         }
-        let wanted = needs_notice(pool, &notice).await;
-        if let Err(error) = delivery::cancel_obsolete(pool, &notice, wanted, None).await {
-            tracing::warn!(%session, %error, "obsolete custody notice not cancelled");
-            continue;
-        }
-        if !wanted {
-            continue;
-        }
-        let message = OutboxMessage {
-            target: &notice.target,
-            content: &notice.text,
-            bot: &notice.bot,
-            source: "boot_custody_notice",
-            reason_code: Some("boot_custody.notice"),
-            session_key: Some(session),
-        };
         // The text names the episode only; its full path is logged here.
-        let id = match enqueue(pool, message).await {
-            Ok(id) => id,
+        let id = match delivery::reconcile(pool, &notice, None).await {
+            Ok(delivery::Verdict::Ready(id)) => id,
+            Ok(delivery::Verdict::Ineligible | delivery::Verdict::Unresolved) => continue,
             Err(error) => {
-                tracing::warn!(provider = provider.as_str(), %session, %dir, %error, "custody notice not enqueued");
+                tracing::warn!(provider = provider.as_str(), %session, %dir, %error, "custody notice not reconciled");
                 continue;
             }
         };

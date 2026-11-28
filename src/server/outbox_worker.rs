@@ -104,16 +104,18 @@ pub(super) async fn fence_delivery(
     pool: &PgPool,
     row: &super::PendingMessageOutboxRow,
 ) -> Result<crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome, sqlx::Error> {
-    use crate::services::message_outbox_circuit_authority::{
-        DeliveryFenceOutcome, fence_claimed_delivery,
-    };
+    use crate::services::message_outbox_circuit_authority::fence_claimed_delivery;
     if row.source == "boot_custody_notice"
         && row.reason_code.as_deref() == Some("boot_custody.notice")
-        && let Some(session) = &row.session_key
-        && crate::services::discord::fence_custody_notice(pool, row.id, &row.target, session)
-            .await?
     {
-        return Ok(DeliveryFenceOutcome::Fenced);
+        return crate::services::discord::fence_custody_notice(
+            pool,
+            row.id,
+            &row.target,
+            row.session_key.as_deref().unwrap_or_default(),
+            (&row.claim_owner, row.claimed_at),
+        )
+        .await;
     }
     fence_claimed_delivery(pool, row.id, &row.claim_owner, row.claimed_at).await
 }
