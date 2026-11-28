@@ -314,6 +314,7 @@ enum NativeOutcome {
     Unsettled,
     NotSent,
     Executed,
+    Withdrawn,
 }
 
 #[cfg(unix)]
@@ -333,13 +334,16 @@ fn native_attempt(runtime: &Path, channel: u64, attempt: &str, outcome: NativeOu
             .history
             .native_not_sent_blocking("native-fixture", &fixture.ticket)
             .unwrap(),
-        NativeOutcome::Executed => assert!(
+        NativeOutcome::Executed | NativeOutcome::Withdrawn => assert!(
             fixture
                 .history
                 .record_native_outcome(
                     "native-fixture",
                     &fixture.ticket,
-                    &Fixture::outcome(Disposition::Executed),
+                    &Fixture::outcome(match outcome {
+                        NativeOutcome::Executed => Disposition::Executed,
+                        _ => Disposition::WithdrawnNotExecuted,
+                    }),
                 )
                 .unwrap()
         ),
@@ -349,6 +353,58 @@ fn native_attempt(runtime: &Path, channel: u64, attempt: &str, outcome: NativeOu
         .native_boot_record("native-fixture", &fixture.ticket)
         .unwrap();
     super::boot_custody::persist_native_boot_record(runtime, &record).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
+    let (env, db, pool) = harness("native copies without execution")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let runtime = env.dir().with_file_name("");
+    let custody = custody(&env);
+    let cases = [
+        (811, NativeOutcome::Unsettled),
+        (821, NativeOutcome::Withdrawn),
+    ];
+    for (channel, _) in &cases {
+        native_attempt(
+            &runtime,
+            *channel,
+            &format!("rejected-{channel}"),
+            NativeOutcome::NotSent,
+        );
+    }
+    native_attempt(&runtime, 831, "rejected-831", NativeOutcome::NotSent);
+    let pending = notices(&custody, &CLAUDE)
+        .into_iter()
+        .find(|notice| notice.target == "channel:831")
+        .unwrap();
+    let pending_id = seed_legacy_notice(&pool, &pending, &pending.text).await;
+    for (channel, outcome) in cases {
+        native_attempt(&runtime, channel, &format!("retry-{channel}"), outcome);
+    }
+    native_attempt(&runtime, 831, "retry-831", NativeOutcome::Unsettled);
+    let before = snapshot(&custody);
+    let enqueued = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    let entries = rows(&pool).await;
+    let retained: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
+        .bind(pending_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    finish(db, pool).await;
+
+    assert_eq!(retained, "pending");
+    assert_eq!(enqueued, 3);
+    let mut targets: Vec<_> = entries.iter().map(|entry| entry.0.as_str()).collect();
+    targets.sort_unstable();
+    assert_eq!(targets, ["channel:811", "channel:821", "channel:831"]);
+    assert!(entries.iter().all(|entry| {
+        entry.6 == "pending"
+            && entry.5.lines().next() == Some("⚠️ 이 턴의 입력이 전달되지 않았습니다.")
+    }));
+    assert_eq!(snapshot(&custody), before);
 }
 
 #[cfg(unix)]
