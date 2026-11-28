@@ -392,6 +392,34 @@ async fn a_local_user_default_input_asks_for_its_server_before_any_row() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn dormant_local_run_consent_checks_herdr_without_starting_it() {
+    use crate::services::session_host::{ConsentHold, HostKind, RunConsent, host_for};
+
+    let f = Fixture::new("disabled").await;
+    let boot = session_hosts::force_for_test(Some("node"), &[(discord_mock::CHANNEL_ID, "node")])
+        .with_mode(EndpointMode::UserDefault);
+    let before = ensured_on_this_thread();
+    let deps = f.deps();
+    let input = request(8_916_121);
+    let read =
+        || local_run_consent_read(&deps, &ProviderKind::Claude, &input, input.channel_id.get());
+    assert!(matches!(
+        host_for(HostKind::Tmux).local_run_consent(read()).await,
+        RunConsent::Proceed
+    ));
+    assert!(matches!(
+        host_for(HostKind::Herdr).local_run_consent(read()).await,
+        RunConsent::Held(ConsentHold::Unverified {
+            code: "hosted_row_unverified",
+            ..
+        })
+    ));
+    assert_eq!(ensured_on_this_thread(), before);
+    assert_eq!(f.state.local_note_posts.load(Ordering::SeqCst), 0);
+    drop(boot);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn consent_live_custody_keeps_expanded_prompt_sources_and_upload_fifo() {
     let f = Fixture::new("disabled").await;
     let _boot = session_hosts::force_for_test(Some("node"), &[(discord_mock::CHANNEL_ID, "node")])
