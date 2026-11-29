@@ -31,9 +31,7 @@ fn sweep_failure_markers(root: &Path, provider: &str, now: DateTime<Utc>) -> usi
         let Ok(marker) = serde_json::from_slice::<HookRelayFailureMarker>(&bytes) else {
             continue;
         };
-        if marker.provider == provider
-            && now.signed_duration_since(marker.recorded_at) > TimeDelta::minutes(10)
-        {
+        if marker.provider == provider {
             aged.push(path);
         }
     }
