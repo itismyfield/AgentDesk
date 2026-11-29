@@ -27,7 +27,7 @@ receipt 부재를 foreign-prompt barrier로 간주하거나 일반 Idle abstain�
 | 현재 진입점(file:line) | 현재 증거/역할 | 추가할 연결 |
 |---|---|---|
 | `src/services/tui_o/shadow/capture.rs:245` `reopen_with_prefix` | 같은 FD의 기존 0..cursor hash pass, hash/identity 검증 | 읽기 추가 0. 검증 전 receipt 외부 공개 0 |
-| `src/services/tui_o/writer/input_facts/native.rs:260,277` `Projection::reopen` | hash가 맞고 complete coverage인 projection만 반환 | 기존 prefix decoder에서 receipt용 소형 hash/identity fact도 만들고, 검증 성공 뒤에만 공개 |
+| `src/services/tui_o/writer/input_facts/native.rs:262,279` `Projection::reopen` | hash가 맞고 complete coverage인 projection만 반환 | 기존 prefix decoder에서 receipt용 소형 hash/identity fact도 만들고, 검증 성공 뒤에만 공개 |
 | 같은 파일 `:302,319` `append/read` | 연속된 durable CapturedRecord와 이미 파싱한 JSON | 동일 decode에서 UUID/kind/range/정확한 frame digest 추출. 원문 body/JSON 보존 0 |
 | 같은 파일 `:238,482` `Fact/reduce` | compact facts와 등록/receipt snapshot으로 B1 의미 재평가 | 실행 후보와 별개인 membership receipt 후보. strict closer·Executed 후보가 없어도 확인 가능 |
 | `src/services/tui_o/writer/rotation/owe.rs:319,453` | live append와 boot seed가 같은 source owner에 합류; ticket별 origin 선택 | 같은 facts → receipt offer/ack → snapshot 재평가 → 기존 barrier/result offer 순서 |
