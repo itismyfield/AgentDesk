@@ -11,7 +11,7 @@ A 코드 조사 기준: `2c8873381478c7179f0347d5bfc5b850d5cb90e2`. 기존 B 설
 | 값/단계 | 기준 코드 좌표 | 모델 범위 |
 |---|---|---|
 | 일반 launch `resume=false` | `src/services/codex/herdr_turn.rs:196`, `:199`, `:200` | `AResumeIntent=FALSE`이면 mode는 항상 `fresh`; native session이 있다는 이유로 resume으로 바꾸지 않음 |
-| immutable incarnation | `src/services/herdr_launch.rs:735`, `:744`, `:749`, `:750`, `:758`; `src/services/tui_prompt_dedupe/binding_context.rs:21` | 새 nonce와 explicit `fresh/resume` 모드. A의 reader start offset은 같은 incarnation에 내구 기록하는 추가 포트 |
+| immutable incarnation | `src/services/herdr_launch.rs:522–549`; `src/services/tui_prompt_dedupe/binding_context.rs:21` | 새 nonce와 explicit `fresh/resume` 모드. A의 reader start offset은 같은 incarnation에 내구 기록하는 추가 포트 |
 | 내구 기록·복원 | `src/services/tui_prompt_dedupe/binding_context.rs:366`, `:379`, `:382`, `:389`, `:495`, `:500` | 파일·directory durability 뒤 launch, boot는 같은 nonce의 기록을 읽음. 기준 구조에는 resume offset 필드가 없으므로 A 구현이 필요 |
 | old End 이후 EOF | `src/services/discord/herdr_terminate.rs:589`, `:594`, `:596`, `:603` | `endConfirmed` proof가 있는 뒤에만 resume EOF 캡처. 이 proof 전달은 실제 호출자 검증 대상 |
 | offset `0/1/2` | 기존 first-input `src/services/codex/herdr_turn/first_input.rs:211`, `:216`, `:225`; tail offset 인자 `src/services/codex/herdr_turn.rs:698`, `:708` | 0=fresh 시작, 1=확인된 old End의 nonzero EOF, 2=새 startup metadata가 붙은 EOF. 바이트 길이의 작은 동치류이며 실제 파일 크기 값이 아님 |

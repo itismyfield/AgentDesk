@@ -73,7 +73,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | hosted 상태·읽기 | `src/db/dispatched_sessions/hosted_execution.rs:27`, `:171`, `:228` | `Pending/Bound/Retired`; `Legacy/Known/Unknown`, lookup `Missing/Found/Unknown/Conflict` |
 | herdr 새 launch | `src/services/herdr_launch.rs:383`, `:395`, `:433`, `:466`, `:492`, `:515` | RuntimeHintFence → row → Retired hold 검사 → 새 nonce → Pending CAS/marker → create |
 | create/launch 결과 | `src/services/herdr_launch.rs:114`, `:210`, `:226` | `Created/NotSent/Indeterminate/CreatedUnconfirmed`; `Launched{evidence Ok/Err}/Indeterminate`; 불명 ACK는 Pending 유지, 재생성 금지 |
-| incarnation 준비 | `src/services/herdr_launch.rs:734`, `:758` | 새 UUID, provider/channel/logical/runtime/native session/launch mode를 묶음 |
+| incarnation 준비 | `src/services/herdr_launch.rs:522–549` | 새 UUID, provider/channel/logical/runtime/native session/launch mode를 묶음 |
 | Claude resume 준비 | `src/services/claude/herdr_turn/handoff.rs:6`, `:17`, `:29`, `:118` | account·transcript·O cursor·최신 binding·inode 검증, core session_id만으로 resume 안 함 |
 | Claude 시작 순서 | `src/services/claude/herdr_turn/handoff.rs:99`, `:103`, `:107`, `:108` | hook 사전 구독 → launch → 자기 SessionStart → attach → prompt |
 | Claude migration 종료 | `src/services/claude/herdr_turn/handoff.rs:60`, `:63` | `earlier_tmux`를 종료하는 migration 분기. Herdr→Herdr restart에서는 실행하지 않을 부분 |
@@ -324,7 +324,7 @@ async task의 TLS를 await 너머 설치하지 않는다. sync execute의 등록
 |---|---|---|
 | clear | 시작하자마자 epoch을 올린다. 그 뒤 큐 폐기·턴 취소를 한다 | `control.rs:518` 다음 |
 | herdr launch 턴 | 시작할 때 `Launching`을 등록하고 그때의 epoch을 기억한다(RAII, 끝나면 대기자를 깨움) | `src/services/claude/herdr_turn.rs:277`, `src/services/codex/herdr_turn.rs:217`의 launch 직전 |
-| launch | Pending CAS 뒤 CheckEpoch, worker의 실제 create 직전 BeginEffect. 허가 실패면 자기 unsent Pending을 retire하고 끝낸다 | `herdr_launch.rs:484` 뒤, `:588`의 기존 retire |
+| launch | Pending CAS 뒤 CheckEpoch, worker의 실제 create 직전 BeginEffect. 허가 실패면 자기 unsent Pending을 retire하고 끝낸다 | `herdr_launch/producer.rs:125–169`의 Pending·CheckEpoch·retire, `herdr_launch/prepared.rs`의 `create` |
 | launch 턴 | 첫 입력 CheckEpoch 후 실제 composer mutation 직전 BeginEffect. 허가 없으면 제출하지 않는다 | 기존 취소 확인 옆(`src/services/claude/herdr_turn.rs:254`, `src/services/codex/herdr_turn.rs:398`) |
 | clear | 폐기에서 launch 중 턴의 미제출 입력도 terminal로 결산한다(다시 시작 0) | `src/services/discord/mailbox_finish.rs:362` 경로. 기존 동작인지 B-clear 첫 시험이 확인 |
 | clear | 종료 단계에서 등록된 launch가 끝나기를 기다린 뒤(기존 launch I/O 상한) row를 읽어 처리한다 | `clear_teardown.rs:137` |
@@ -540,7 +540,7 @@ tmux와 herdr 각각 idle·busy·queue 2개·resume·실패·동시 clear를 같
 |---|---|
 | herdr server·정책 | `src/services/herdr_launch.rs:390` LegacyDedicated restore-off fresh witness, UserDefault grant `:456`; `src/services/session_host/herdr_gate.rs:496` 같은 서버. 버전 문자열이 아닌 기존 프로토콜/권한 판정을 사용하며 런타임 설정값은 이 레그에서 확인하지 않음 |
 | pane identity | `src/services/discord/herdr_terminate.rs:452`, `:548`, `src/services/session_host/herdr_gate.rs:455` old nonce/owner/location + witnessed exact close. 같은 숫자 pane 재사용은 새 권한 아님 |
-| launch 인자 | Claude `handoff.rs:17/29/85`, Codex `launch_policy.rs:176/208/254`, `herdr_launch.rs:734`. 기존 설정·계정·source 검증을 통과시켜야 하며 resume-only 가드 완화 금지 |
+| launch 인자 | Claude `handoff.rs:17/29/85`, Codex `launch_policy.rs:176/208/254`, `herdr_launch.rs:522–549`. 기존 설정·계정·source 검증을 통과시켜야 하며 resume-only 가드 완화 금지 |
 | 경계 시각 | request 도착·seed commit(수락)·fence·close effect·retire·해제/wake·owner의 Pending commit·seed submit·source attach를 분리. 이전 uncertain 입력은 replay하지 않음. 직접 native draft는 접수 원본 보장 밖임을 명시 |
 | 동시성 경합 | exclusion은 old fence→retire→old disconnect까지. clear는 timeout 후 진행하므로 postlude와 응답에서 clear epoch을 대조한다(3.4). 해제 뒤 launch까지는 owner 단일 actor·FIFO·Pending CAS가 막는다(3.0). 두 번째 요청은 큐의 seed를 자기 seed로 쓰고, Cancel/Terminate/actor 교체는 nonce·token 불일치로 보이는 실패 |
 | 옛 형식 복원 | 새 V2 필드·variant 0이라 스냅샷 형식이 바뀌지 않는다. seed는 큐 항목이므로 기존 census가 찾는다(`compat.rs:33`). legacy inflight 호환 유지, unknown/newer 오인 복원 금지 |

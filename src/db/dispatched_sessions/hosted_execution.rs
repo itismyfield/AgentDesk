@@ -13,6 +13,7 @@ use crate::db::dispatched_session_canonical_identity::{
     resolve_session_row_pg,
 };
 
+#[path = "hosted_execution/attempt_observations.rs"]
 pub(crate) mod attempt_observations;
 #[cfg(unix)]
 #[path = "hosted_execution/http_force.rs"]

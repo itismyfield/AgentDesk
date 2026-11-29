@@ -1,5 +1,6 @@
 //! Forward launch preparation preserves the existing source/account and resume checks.
 use super::*;
+use crate::services::provider::cancel_requested;
 
 /// Preserve the wrapper's scheduling-refusal prefix while adding stages to launch errors.
 fn launch_error(stage: &str, error: String) -> String {

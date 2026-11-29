@@ -34,11 +34,11 @@ After의 PrepareInput은 최신 Pending row·nonce·spawn marker를 검증하고
 |---|---|---|
 | fresh Pending 설치 | herdr_launch.rs:471–482 → hosted_execution.rs:411 | durable Pending, nonce 1, memory registry 1, marker 1 |
 | create 결과에서 location 기록 | herdr_launch.rs:517–566 | Pending(location 있음, expected 없음) = placed |
-| provider evidence 기록 | herdr_launch.rs:594–615 → hosted_execution.rs:433 | Pending(expected 있음) = evidenced |
+| provider evidence 기록 | herdr_launch/producer.rs:310–327 → hosted_execution.rs:433 | Pending(expected 있음) = evidenced |
 | 재시작 후 Pending boot pass | recovery_engine/herdr_reader.rs:456–465 | durable row 유지, 메모리 등록부 0, Startup 기록 없음 |
 | Pending 공통 선택 | codex/herdr_turn.rs:164–170 | held/options 관문 뒤 pending_launch, first_prompt 합류 |
 | unplaced Pending 복구 | codex/herdr_turn.rs:282–285 → herdr_launch/unplaced.rs:228–312,445–466 | exact receipt/pane/evidence를 CAS 기록한 뒤 같은 nonce 재사용; retired면 fresh launch |
-| evidence 없는 Pending 재조회 | codex/herdr_turn.rs:294–296 → herdr_launch.rs:608–630 | 새 pane 생성 없이 기존 pane evidence 재조회 후 같은 nonce |
+| evidence 없는 Pending 재조회 | codex/herdr_turn.rs:294–296 → herdr_launch/producer.rs:32–65 | 새 pane 생성 없이 기존 pane evidence 재조회 후 같은 nonce |
 | evidence 있는 Pending 재사용 | codex/herdr_turn.rs:304 | nonce 그대로 first_prompt 합류 |
 | legacy 첫 입력 | codex/herdr_turn.rs:490 → first_input.rs:9–21 | current_record 재조회, gate, write |
 | owner 첫 입력 | codex/herdr_turn.rs:486–480 → first_input.rs:26–67 | 읽은 record로 owner callback/physical write |

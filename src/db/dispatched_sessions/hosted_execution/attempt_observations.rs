@@ -127,4 +127,5 @@ impl Attempt {
 }
 
 #[cfg(test)]
+#[path = "attempt_observations/tests.rs"]
 mod tests;

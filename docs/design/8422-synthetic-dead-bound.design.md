@@ -76,7 +76,7 @@ START_WAITS를 돌려주는 곳은 R1·R2·R3·R4·R5 다섯 곳이다(정의 ow
 | B11 | herdr_terminate/restart_recovery.rs:74, 143-152; commands/restart/herdr.rs:396 | restart 명령 회수 | `execution_end==Ended` | restart 범위 |
 | B12 | herdr_terminate/root_replaced.rs:539 | root 교체 회수 | root 교체 증명 | 회수 범위 |
 | B13 | turn_finalizer/native_terminal.rs:133 | native terminal 판독 | `execution_end` | 턴 끝 |
-| B14 | claude/herdr_return.rs:84; herdr_launch.rs:711; herdr_server_replaced.rs:286 | tmux 복귀·launch 교체·server 교체 | 각자 CAS | 각 경로 |
+| B14 | claude/herdr_return.rs:84; herdr_launch.rs:465–486; herdr_server_replaced.rs:286 | tmux 복귀·launch 교체·server 교체 | 각자 CAS | 각 경로 |
 
 inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로 retire하는 경로는 없다. B10은 행이 있어야 돌고, B9는 Pending만 받고, B3은 Missing만 받는다.
 그래서 pane이 남아 있고 provider만 끝난 죽은 Bound(lone root shell)는 재시작해도 그대로다. 운영 사례에서 "배포 재시작 뒤에도 풀리지 않음"은 이것으로 설명된다.

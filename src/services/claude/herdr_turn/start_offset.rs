@@ -5,7 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{CancelToken, SourceFileIdentity, cancel_requested};
+use super::{CancelToken, SourceFileIdentity};
+use crate::services::provider::cancel_requested;
 
 pub(super) fn eligible(line: &str, submitted_at: &chrono::DateTime<chrono::Utc>) -> bool {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(line) else {
