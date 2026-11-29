@@ -234,3 +234,94 @@ New rules: `KeyAfterReservation` (no first key before its output reservation) an
 | `MutW1RestartNoSeed` | RED | `FirstInputResolves` |
 
 Each w1 counterexample was checked against the code coordinates in the table above. The other three P1 (4 command unsent after a tab create, 6 slot archive before settlement, 8 per-provider current execution) are covered by production tests in the design, not by this model.
+
+### Design w3 (review-design-s2-2 P1 1, 2)
+
+Written against `b52e052e24e13781569050ec940eb35b9496ed54`.
+The second design review left two P1 open and called them outside the model; both fit as a small extension.
+Mode `S2` is now the w3 contract; each w2 gap is a `MutW3*` mutant.
+The new entries and rules live in new configs only, and every earlier config keeps its result (56/56 configs as expected).
+
+| P1 | Model | Code |
+|---|---|---|
+| 1 placed Pending whose command never ran | Entry `LostCommand`: an answered create may leave `ran = FALSE` once (a single failed command input); `SubmitHerdr` needs `ran` (attach needs the pane's own logged start). `PlacedResidue` is the shared unplaced residue rule applied to a placed Pending: the shell is closed and the row retired, then the same original goes on in a fresh successor. Entry `LostCommandHeld`: the residue is touched, so it is held | `session_host/herdr/launch_host.rs:645-655` (`CreatedUnconfirmed` for the command input), `herdr_launch.rs:645-650`, `claude/herdr_turn/pending.rs:31-34` (`PendingUnproven`), `herdr_launch/unplaced.rs:173-203` (exact marker, root, pristine), `herdr_launch.rs:695-715` (`retire_own_pending` with the placed location) |
+| 2 slot archive after the map moved on | Entry `SlotSuccessor`: after release and slot reset, `Successor` starts a new execution in the same thread. `ArchiveThread` (only `MutW3ArchiveAfterRelease`, design w2's order) archives the thread ID afterwards; w3 never archives a thread released from Herdr | `auto_queue/runtime.rs:387-445` (archive by thread ID, `:423-427` optional Discord side), `intake_turn/adk_thread.rs:154-205` (`active_thread_id` reuse), `router/thread_binding.rs:77-110` (unarchive on reuse) |
+
+New rules: `ResidueNeverRan` (a residue close never ends a pane whose command ran), `TouchedResidueHeld` (a touched shell is never closed), `ArchiveSparesLive` (a release's archive never lands on a live successor).
+
+| cfg | expected | result |
+|---|---|---|
+| `S2W3Lost` (S2; LostCommand) | GREEN | GREEN |
+| `S2W3Held` (S2; LostCommandHeld, safety only: a held residue claims no progress) | GREEN | GREEN |
+| `S2W3Slot` (S2; SlotSuccessor) | GREEN | GREEN |
+| `S2W3All` (S2; NewThread, RetryNew, DispatchNew, RestartVacant and the three w3 entries, safety) | GREEN | GREEN |
+| `MutW3NoPlacedResidue` | RED | `FirstInputResolves` (stuck at a placed pane whose command never ran) |
+| `MutW3ResidueByAbsence` | RED | `ResidueNeverRan` (a cold Claude has no transcript before its first key, so the guess closes a running pane), `FirstInputResolves` (every successor is closed the same way) |
+| `MutW3NoPristine` | RED | `TouchedResidueHeld` (2 steps after the create) |
+| `MutW3ArchiveAfterRelease` | RED | `ArchiveSparesLive` (release, slot reset, successor, archive) |
+
+The model still does not prove what the review's P2-2 lists: the reservation's exact owner and nonce (`reserved` is a bool), Bind after the first submit with the O output done, settlement before release, and a second provider's execution in the same thread. Those stay with the production tests T-S2-1, T-S2-8, T-S2-19 and T-S2-21 of the design.
+
+### Design w4 (review-design-s2-3 P1 1, P2 2)
+
+Written against `b52e052e24e13781569050ec940eb35b9496ed54`.
+The third design review found that design w3 left the retire of a placed Pending whose pane is gone to the relay reconnect, which returns early for every Pending.
+The model now splits w3's atomic `PlacedResidue` into `ResidueClose` and `PlacedMissingRetire`, so a restart or a lost close answer can fall between them; mode `S2` is the w4 contract and each w3 gap is a `MutW4*` mutant.
+New entries live in new configs only; every earlier config keeps its result (62/62 configs as expected).
+
+| Step | Model | Code |
+|---|---|---|
+| close | `ResidueClose`: the pane goes, the row stays the placed Pending (`gone`, `goneGen`) | `herdr_launch/unplaced.rs:367-377` (`dispose_residue`), `:173-203` (`judge`) |
+| restart or lost answer between | `Restart2` or no step: the same state | design s2-design.md "P1-1 contract" |
+| retire | `PlacedMissingRetire`: only the generation whose pane was seen gone, only from `Placed` | read rule `session_host/herdr_gate.rs:856-876` (snapshot presence `Missing` on one witness), write `herdr_launch.rs:695-715` (`retire_own_pending` exact CAS) |
+| why w3 missed it | `MutW4PendingEarlyReturn` has no such retire | `recovery_engine/herdr_reader.rs:425-427` returns for a Pending before the Missing retire at `:449-458` |
+| pane already gone | `PaneVanishes` (entry `LostCommand`, once) | — |
+| payload unknown | entry `LostAfterKey`: the pane goes after the first key; the retire keeps the input submitted, `unsent` false | `turn_orchestrator/queued_head/v2/retained.rs:65-83,339-352` (Unconfirmed is never requeued) |
+| P2-2 | entry `LostCommandShellUsed`: a used shell that is a lone root shell again is disposed; `LostCommandHeld` now means an observable change (another pane or tab, another occupant) | `session_host/herdr/launch_host.rs:827-841` (pristine is the workspace layout) |
+
+Execution generations saturate at 3 so the relaunch loops of the mutants stay finite; contract paths use at most 2.
+New rule: `RetireOwnGeneration` (a Missing retire ends only the generation whose pane it saw gone).
+
+| cfg | expected | result |
+|---|---|---|
+| `S2W4Lost` (S2; LostCommand, LostAfterKey, LostCommandShellUsed) | GREEN | GREEN |
+| `S2W4All` (S2; all w2, w3 and w4 entries, safety) | GREEN | GREEN |
+| `MutW4PendingEarlyReturn` (design w3) | RED | `FirstInputResolves` (pane gone, row Pending forever) |
+| `MutW4MissingNoCas` | RED | `RetireOwnGeneration`, `NoDuplicatePane` (the successor's pane is orphaned), `FirstInputResolves` |
+| `MutW4UnreadAsMissing` | RED | `NoDuplicatePane` (a present pane read as gone, then a second create) |
+| `MutW4MissingResubmits` | RED | `SingleSubmit` (Missing taken as a resend permit) |
+
+The model does not separate a list failure from a witness change: both are "no Missing seen", the hold `MutW4UnreadAsMissing` breaks. The production test T-S2-21 names each.
+
+### S2b-1 witness policy
+
+LegacyDedicated reads Missing on one fresh E7-Off witness. UserDefault requires the current witness to match the nonce's saved grant. The replacement entries start with B's snapshot reporting Missing for a placed Pending. In `LegacyReplaced`, A has stopped. In `UserDefaultReplaced`, the missing pane cannot authorize retire and the original stays queued.
+
+| Config suffix | Before | After | Broken rules |
+|---|---:|---:|---|
+| S2W4All | 8,840 states · GREEN | 9,826 states · GREEN | — |
+| S2W4Lost | 4,932 states · GREEN | 5,886 states · GREEN | — |
+| MutW4MissingNoCas | 7,000 states · RED | 7,000 states · RED | RetireOwnGeneration, NoDuplicatePane, FirstInputResolves |
+| MutW4MissingResubmits | 1,390 states · RED | 1,390 states · RED | SingleSubmit |
+| MutW4PendingEarlyReturn | 778 states · RED | 778 states · RED | FirstInputResolves |
+| MutW4UnreadAsMissing | 1,606 states · RED | 1,606 states · RED | NoDuplicatePane |
+
+The isolated `LegacyLiveReplacement` entry retains A's pane in the total. The shortest `NoDuplicatePane` counterexample is `PlacedMissingRetire → Launch → Create` on B. `SingleSubmit`, `RetireOwnGeneration`, and `FirstInputResolves` hold. TLC reached 954 states.
+
+### Owner wait after an evidenced attach fails
+
+`evidenced` models the provider evidence in `record.expected`. `hkey` tracks the owner's first key. The placed pane can vanish before attach or after the owner reserves its first input. Physical Missing retirement can finish before or after the owner records its disposition.
+
+| Config | Expected contract |
+| --- | --- |
+| `S2AttachWait` | An unattempted original reaches its successor even if Missing retirement precedes recording the wait. |
+| `S2AttachReserved` | Reserve, pane loss, exact no-key settlement and KnownNotSent requeue preserve the original across either order of retirement and settlement. |
+| `S2AttachUnread` | The execution reaches Retired. An unread owner disposition holds the original with zero submissions and answers settled exactly once. |
+| `MutAttachEarlyDispositionReturn` | Returning early drops the settled answer and breaks `UnknownAttachAnsweredOnce`. |
+| `MutAttachOpaque` | The opaque attach refusal breaks `OwnerStartBudgetPreserved` and `FirstInputResolves`. |
+| `MutAttachMissingUnsent` | Dropping the requeued original's no-key proof breaks `FirstInputResolves`. |
+| `S2BootReservedResume` | A reboot releases the durable Reserved head with its nonce. Missing retirement can precede or follow queue restore. The same original takes the fresh successor. |
+| `S2NonceWaitResume` | A Pending nonce wait precedes SessionStart. The read after retirement releases Unplaced, Unstarted, Unproven, and OwnLaunchTimeout through the fresh successor. |
+| `MutBootForgetsUnsent`, `MutOnlyAttachWaitResumes` | Losing the restored proof or accepting only Attach waits leads to Pending handoff and breaks `KnownUnsentResumesFresh` and `FirstInputResolves`. |
+
+The physical Missing witness and CAS stay in the placed resolver. The owner holds the exact ticket, original and retired nonce.

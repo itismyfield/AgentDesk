@@ -38,14 +38,22 @@ VARIABLES entry, proof, cache, restarted, sinceRestart, restored,
           exec, made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2, idle, slot,
           judged, unsent, receipt,
           \* design w2 (review-design-s2-1 P1 1,2,3,5,7)
-          reserved, hkey, boot, other, v2, rst
+          reserved, hkey, boot, other, v2, rst,
+          \* design w3 (review-design-s2-2 P1 1,2)
+          ran, closed, succ, archived, hitLive,
+          \* design w4 (review-design-s2-3 P1 1)
+          gone, gen, goneGen, lostSucc,
+          \* provider execution evidence and owner attach wait are independent of the first key.
+          evidenced, attachWait, settledAnswers
 
 vars == <<entry, proof, cache, restarted, sinceRestart, restored,
           restartHost, tmuxOp, relaunch, consent, sync>>
 s2vars == <<exec, made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2, idle, slot,
             judged, unsent, receipt>>
 w2vars == <<reserved, hkey, boot, other, v2, rst>>
-allvars == <<vars, s2vars, w2vars>>
+w3vars == <<ran, closed, succ, archived, hitLive>>
+w4vars == <<gone, gen, goneGen, lostSucc, evidenced, attachWait, settledAnswers>>
+allvars == <<vars, s2vars, w2vars, w3vars, w4vars>>
 
 Threads == {"LiveTmux", "DeadTmux", "ProbeFail", "HerdrBound", "Unresolved", "SlotGc", "LegacyKey"}
 KeyHolders == {"SlotGc", "LegacyKey"}
@@ -121,17 +129,28 @@ SyncOutcome == CASE cache = "Herdr" -> "HerdrPath"
                  [] OTHER -> "TmuxPath"
 
 \* ---- S2 placement section: definitions used by Init ----
+ReplacedEntries == {"LegacyReplaced", "LegacyLiveReplacement", "UserDefaultReplaced"}
+NonceWaitEntries == {"LostWaitUnplaced", "LostWaitUnstarted", "LostWaitUnproven", "LostWaitOwnLaunchTimeout"}
+ResumeEntries == {"LostReservedAtBoot"} \union NonceWaitEntries
+AttachEntries == {"LostBeforeKey", "LostBeforeKeyRetiredFirst", "LostAfterReserve", "LostBeforeKeyUnread"}
+                 \union ResumeEntries
+ReserveLoss == entry \in {"LostAfterReserve", "LostReservedAtBoot"} /\ gen = 1
 S2Entries == {"NewThread", "FreshAfterKill", "ResumeTmux", "TmuxParentThread",
               "LiveTmuxNoSel", "SelUnknown", "RetiredNative",
-              "RetryNew", "DispatchNew", "StaleBound", "RestartVacant"}
+              "RetryNew", "DispatchNew", "StaleBound", "RestartVacant",
+              "LostCommand", "LostCommandHeld", "SlotSuccessor",
+              "LostAfterKey", "LostCommandShellUsed"} \union ReplacedEntries \union AttachEntries
 HerdrParentS2 == S2Entries \ {"TmuxParentThread"}
 S2Init == /\ exec = CASE entry \in {"FreshAfterKill", "ResumeTmux"} -> "LegacyDead"
                       [] entry = "LiveTmuxNoSel" -> "Tmux"
                       [] entry = "SelUnknown" -> "Unread"
                       [] entry = "RetiredNative" -> "Retired"
                       [] entry = "StaleBound" -> "Bound"
+                      [] entry \in ReplacedEntries \union AttachEntries -> "Placed"
                       [] OTHER -> "None"
-          /\ made = FALSE /\ tabs = 0 /\ tmuxs = 0
+          /\ made = (entry \in ReplacedEntries \union AttachEntries)
+          /\ tabs = IF entry = "LegacyLiveReplacement" \/ entry \in AttachEntries THEN 1 ELSE 0
+          /\ tmuxs = 0
           /\ inq = IF entry \in S2Entries \ {"StaleBound", "RestartVacant"} THEN "Queued" ELSE "None"
           /\ submits = 0
           \* turn_host.rs:446 o_writer_ready(child, kind) at the first judgement; a child that
@@ -150,6 +169,18 @@ S2Init == /\ exec = CASE entry \in {"FreshAfterKill", "ResumeTmux"} -> "LegacyDe
           /\ other = IF entry = "StaleBound" THEN "Waiting" ELSE "Served"
           /\ v2 = (entry # "RestartVacant")
           /\ rst = (entry = "DispatchNew")
+          \* w3: the placed pane ran its command (P1-1); a successor in the released thread and
+          \* the thread's archive (P1-2).
+          /\ ran = (entry \notin ReplacedEntries) /\ closed = "None" /\ succ = FALSE /\ archived = FALSE /\ hitLive = FALSE
+          \* w4: the current execution's recorded pane is gone; execution generations; the
+          \* generation whose pane was seen gone; a retire that hit a later generation.
+          \* Replacement entries start just after B answers Missing. Only the live-A
+          \* entry still has a pane (outside B), and its input has never been tried.
+          /\ gone = (entry \in ReplacedEntries)
+          /\ gen = IF gone \/ entry \in AttachEntries THEN 1 ELSE 0
+          /\ goneGen = IF gone THEN gen ELSE 0
+          /\ lostSucc = FALSE
+          /\ evidenced = FALSE /\ attachWait = "None" /\ settledAnswers = 0
 
 Init == /\ entry \in Entries
         /\ proof \in {"Ok", "Pending"}
@@ -209,9 +240,9 @@ SyncRead == /\ entry \in Threads /\ sync = "None"
 Next == CmdRestart \/ CmdTmuxOp \/ CmdRelaunch \/ Input \/ Turn \/ Restart \/ BootRestore
         \/ SyncRead
 
-Spec == Init /\ [][Next /\ UNCHANGED <<s2vars, w2vars>>]_allvars
-        /\ WF_allvars(CmdRestart /\ UNCHANGED <<s2vars, w2vars>>) /\ WF_allvars(CmdTmuxOp /\ UNCHANGED <<s2vars, w2vars>>)
-        /\ WF_allvars(CmdRelaunch /\ UNCHANGED <<s2vars, w2vars>>) /\ WF_allvars(Input /\ UNCHANGED <<s2vars, w2vars>>)
+Spec == Init /\ [][Next /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars>>]_allvars
+        /\ WF_allvars(CmdRestart /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars>>) /\ WF_allvars(CmdTmuxOp /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars>>)
+        /\ WF_allvars(CmdRelaunch /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars>>) /\ WF_allvars(Input /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars>>)
 
 TmuxThread == entry \in {"LiveTmux", "DeadTmux"}
 
@@ -253,8 +284,16 @@ CommandsAnswer == <>(restartHost # "None" /\ tmuxOp # "None" /\ relaunch # "None
 \* sends a Herdr parent's thread without a selector to configured_turn, and nothing else changes
 \* (no first launch permit, no tmux probe in turn_host, boot unplaced pass, idle cleanup, slot
 \* gates and recorded_execution as in main). "S2" is the contract of design-s2-1 (refs/review/
-\* i8118-s2-prep-1 input). "MutS2*" removes one rule from S2.
-\* Entries (s2-prep entry table; s2-design-check for the last three):
+\* i8118-s2-prep-1 input), refined by design w2, w3 and w4. "MutS2*" removes one rule from S2;
+\* "MutW1*", "MutW3*" and "MutW4*" restore a design w1, w2 or w3 gap.
+\* Entries (s2-prep entry table; s2-design-check for the last three; w2 and w3 entries below):
+\*   LostCommand       new thread whose first create was answered but its command input failed
+\*   LostCommandHeld   the same, but the residue changed observably (another pane or tab in its
+\*                     workspace, or another occupant than the lone root shell)
+\*   LostCommandShellUsed  the same, the shell was used and is a lone root shell again: the
+\*                     residue rule cannot tell it from an untouched one and disposes it
+\*   LostAfterKey      a placed pane got its first key, then the pane went away (payload unknown)
+\*   SlotSuccessor     a released slot thread that takes new work after the slot map moved on
 \*   NewThread         Herdr parent, new thread, no row, no selector (first human/bot message)
 \*   FreshAfterKill    Herdr parent, legacy row, tmux killed and selector cleared (11-26 18:12)
 \*   ResumeTmux        Herdr parent, legacy row, tmux Missing, selector kept (existing tmux thread)
@@ -270,7 +309,12 @@ S2Like == Mode \in {"S2", "MutS2NoPermit", "MutS2NoBootResolve", "MutS2NoRelease
                     "MutS2ProbeSkipped", "MutS2NoFreshSuccessor", "MutS2SeedOnAdopt",
                     "MutS2PlanSeeds", "MutS2IgnoreVerified", "MutS2SlotFuturePolicy",
                     "MutW1BindFirst", "MutW1RetrySkipsReserve", "MutW1ResetRefuses",
-                    "MutW1BootGateBlocks", "MutW1RestartNoSeed"}
+                    "MutW1BootGateBlocks", "MutW1RestartNoSeed",
+                    "MutW3NoPlacedResidue", "MutW3ResidueByAbsence", "MutW3NoPristine",
+                    "MutW3ArchiveAfterRelease", "MutW4PendingEarlyReturn", "MutW4MissingNoCas",
+                    "MutW4UnreadAsMissing", "MutW4MissingResubmits", "MutAttachOpaque",
+                    "MutAttachMissingUnsent", "MutAttachEarlyDispositionReturn",
+                    "MutBootForgetsUnsent", "MutOnlyAttachWaitResumes"}
 Selector == entry = "ResumeTmux"
 HerdrExec == {"Pending", "Placed", "Bound"}
 FreshStart == {"None", "LegacyDead", "Retired", "Gone"}
@@ -307,8 +351,10 @@ Released == {"LegacyDead", "Retired", "Gone"}
 \* guards tui_session_launch.rs:91-94,106-108 (own boot entry only), then claude_tui/session.rs:499.
 \* Herdr: Pending row first. An ordinary fresh adoption whose writer is not ready waits in the
 \* owner's WRITER_HELD hold (provider_dispatch/owner_input.rs:192-224) in every mode.
-Launch == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry \in S2Entries /\ inq = "Queued"
+Launch == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w2vars /\ entry \in S2Entries /\ inq = "Queued"
           /\ (exec \in FreshStart \/ LiveTmuxSeenDead) /\ ~rst
+          /\ (entry \in AttachEntries /\ evidenced =>
+                attachWait = IF entry \in ResumeEntries THEN "ForceFresh" ELSE "Released")
           /\ ~(LaunchHost = "Herdr" /\ ~oready /\ ~late)
           /\ ~(LaunchHost = "Herdr" /\ ~oready /\ late /\ SuccessorWithoutPermit)
           /\ IF LaunchHost = "Tmux"
@@ -324,38 +370,50 @@ Launch == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry \in S2Entries /\ inq = 
                        /\ judged' = IF Mode = "MutS2PlanSeeds" THEN "Herdr" ELSE judged
                        /\ UNCHANGED <<tmuxs, inq, submits, receipt>>
           /\ UNCHANGED <<tabs, oready, late, restarts2, idle, slot, unsent>>
+          \* w4: each Herdr Pending is a new execution nonce (herdr_launch.rs:550). Generations
+          \* saturate at 3 to keep relaunch loops finite; contract paths use at most 2.
+          /\ gen' = IF exec' = "Pending" /\ gen < 3 THEN gen + 1 ELSE gen
+          /\ gone' = FALSE /\ UNCHANGED <<goneGen, lostSucc, settledAnswers>>
+          /\ evidenced' = FALSE /\ attachWait' = "None"
 \* writer/host/first_init.rs:282 activate_owner: an ordinary adoption's writer becomes ready.
-OrdinaryReady == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry \in HerdrParentS2 /\ ~late /\ ~oready
+OrdinaryReady == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ entry \in HerdrParentS2 /\ ~late /\ ~oready
                  /\ oready' = TRUE
                  /\ UNCHANGED <<exec, made, tabs, tmuxs, inq, submits, late, epoch, restarts2,
                                 idle, slot, judged, unsent, receipt>>
 \* A gate refusal (admission, O writer) of an unverified thread. S2 records nothing; main and
 \* MutS2IgnoreVerified record a current Herdr (turn_host.rs:171-187, no verified_bound).
-GateRefused == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ Mode = "MutS2IgnoreVerified" /\ inq = "Queued"
+GateRefused == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ Mode = "MutS2IgnoreVerified" /\ inq = "Queued"
                /\ exec \in FreshStart /\ LaunchHost = "Herdr" /\ judged = "None"
                /\ judged' = "Herdr"
                /\ UNCHANGED <<exec, made, tabs, tmuxs, inq, submits, oready, late, epoch,
                               restarts2, idle, slot, unsent, receipt>>
 \* The row read recovers (turn_host.rs:233-238 refuses it in main; S2 holds the input).
-ReadRecovers == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Unread" /\ exec' = "LegacyDead"
+ReadRecovers == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ exec = "Unread" /\ exec' = "LegacyDead"
                 /\ UNCHANGED <<made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2,
                                idle, slot, judged, unsent, receipt>>
-ReadRefused == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Unread" /\ inq = "Queued" /\ ~S2Like
+ReadRefused == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ exec = "Unread" /\ inq = "Queued" /\ ~S2Like
                /\ inq' = "Refused"
                /\ UNCHANGED <<exec, made, tabs, tmuxs, submits, oready, late, epoch, restarts2,
                               idle, slot, judged, unsent, receipt>>
 \* At most two panes per thread keep the model finite (only MutS2TabNoMarker reaches two).
 \* session_host/herdr/launch_host.rs:594-655 create in this process: answered (location recorded,
 \* Placed) or answer lost (Pending).
+\* w3 (P1-1): an answered create whose command input failed is CreatedUnconfirmed
+\* (launch_host.rs:645-655); the placed pane may hold a bare shell. Only the LostCommand entries
+\* lose the command, once (a single socket failure); the next create runs it.
+LostEntries == {"LostCommand", "LostCommandHeld", "LostCommandShellUsed"}
 Create == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Pending" /\ epoch = restarts2 /\ ~made /\ tabs < 2
           /\ made' = TRUE /\ tabs' = tabs + 1
-          /\ exec' \in {"Placed", "Pending"}
+          /\ \E placed \in BOOLEAN:
+               /\ exec' = IF placed THEN "Placed" ELSE "Pending"
+               /\ ran' \in IF placed /\ entry \in LostEntries /\ ~unsent THEN BOOLEAN ELSE {TRUE}
+          /\ UNCHANGED <<closed, succ, archived, hitLive>> /\ UNCHANGED w4vars
           /\ UNCHANGED <<tmuxs, inq, submits, oready, late, epoch, restarts2, idle, slot, judged,
                          unsent, receipt>>
 \* Unplaced resolution (herdr_launch/unplaced.rs:229-311; after a restart the boot pass): a found
 \* pane is adopted with its location, not bound (Resolution::Adopted); none retires the row with
 \* no create sent. MutS2TabNoMarker cannot find a tab. MutS2SeedOnAdopt seeds the adoption.
-Resolve == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Pending"
+Resolve == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ exec = "Pending"
            /\ IF epoch = restarts2 THEN made ELSE BootResolves
            /\ exec' = IF made /\ Mode # "MutS2TabNoMarker" THEN "Placed" ELSE "Retired"
            /\ unsent' = ~made
@@ -366,14 +424,15 @@ Resolve == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Pending"
 \* read, then bind_pg (claude/herdr_turn/first_input.rs:534-601, herdr_source.rs:177-190). The
 \* current execution is recorded here. After a restart only a boot that resolves the parent's
 \* endpoint reaches it.
-Bind == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Placed" /\ hkey
+Bind == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ exec = "Placed" /\ hkey
+        /\ ~gone
         /\ (epoch = restarts2 \/ BootResolves)
         /\ exec' = "Bound" /\ judged' = "Herdr"
         /\ UNCHANGED <<made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2, idle,
                        slot, unsent, receipt>>
 \* The replayed input meets the unresolved Pending row: turn_host.rs:239-241
 \* HostedHerdrUnconfigured. S2 holds it until the row resolves.
-Rejudge == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec \in {"Pending", "Placed"} /\ epoch # restarts2
+Rejudge == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ exec \in {"Pending", "Placed"} /\ epoch # restarts2
            /\ inq = "Queued" /\ ~BootResolves
            /\ inq' = "Refused"
            /\ UNCHANGED <<exec, made, tabs, tmuxs, submits, oready, late, epoch, restarts2, idle,
@@ -382,14 +441,18 @@ Rejudge == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec \in {"Pending", "Placed
 \* The reservation sits in the common first_input write that submit and submit_owned share
 \* (P1-2: an exact retry has no owner hook, herdr_turn.rs:764-773, ingress.rs:415-417).
 ReserveRequired == S2Like /\ ~(Mode = "MutW1RetrySkipsReserve" /\ entry = "RetryNew")
-Reserve == /\ UNCHANGED vars /\ ReserveRequired /\ exec = "Placed" /\ inq = "Queued" /\ ~reserved
+Reserve == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ ReserveRequired /\ exec = "Placed" /\ inq = "Queued" /\ ~reserved
+           /\ (entry \in AttachEntries /\ gen = 1 => ReserveLoss /\ evidenced /\ ~gone)
+           /\ (entry = "LostAfterKey" /\ gen = 1 => evidenced)
            /\ reserved' = TRUE
            /\ UNCHANGED <<s2vars, hkey, boot, other, v2, rst>>
 \* claude/herdr_turn/first_input.rs:269-333: the first input once. MutW1BindFirst is design w1's
 \* order (Bound before the first key). A replayed input (MutS2ReplayResubmit) keys a Bound pane.
-SubmitHerdr == /\ UNCHANGED vars
+SubmitHerdr == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars
                /\ IF Mode = "MutW1BindFirst" THEN exec = "Bound" ELSE exec \in {"Placed", "Bound"}
-               /\ inq = "Queued" /\ (ReserveRequired => reserved)
+               /\ ~ReserveLoss
+               \* attach needs the pane's own logged start (claude/herdr_turn/pending.rs:40).
+               /\ inq = "Queued" /\ (ReserveRequired => reserved) /\ ran /\ ~gone
                /\ inq' = "Submitted" /\ submits' = submits + 1 /\ receipt' = "Sent" /\ hkey' = TRUE
                /\ UNCHANGED <<exec, made, tabs, tmuxs, oready, late, epoch, restarts2, idle, slot,
                               judged, unsent>>
@@ -398,7 +461,7 @@ SubmitHerdr == /\ UNCHANGED vars
 \* (dispatch/dispatch_context.rs:205-212). A refused reset hands the input back and ends the turn
 \* (intake_turn.rs:867-888) before for_turn; design w1 refuses a Herdr child there
 \* (admin_host_guard.rs:96-142). w2 reads a confirmed vacant child's reset as fresh intent.
-DispatchReset == /\ UNCHANGED vars /\ entry = "DispatchNew" /\ rst /\ inq = "Queued"
+DispatchReset == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ entry = "DispatchNew" /\ rst /\ inq = "Queued"
                  /\ exec \in FreshStart
                  /\ IF LaunchHost = "Herdr" /\ Mode \in {"S2Naive", "MutW1ResetRefuses"}
                     THEN inq' = "Refused" /\ rst' = rst
@@ -410,44 +473,44 @@ DispatchReset == /\ UNCHANGED vars /\ entry = "DispatchNew" /\ rst /\ inq = "Que
 \* seed gate: consumers start (runtime_bootstrap.rs:302-311). Design w1 waits for every Bound to
 \* verify before them; w2 retires rows the existing end judgement confirms dead, holds only an
 \* unknown owner, then starts consumers.
-BootNoGate == /\ UNCHANGED vars /\ boot = "Gate" /\ ~S2Like
+BootNoGate == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ boot = "Gate" /\ ~S2Like
               /\ boot' = "Started"
               /\ UNCHANGED <<s2vars, reserved, hkey, other, v2, rst>>
-BootRetireDead == /\ UNCHANGED vars /\ boot = "Gate" /\ S2Like /\ Mode # "MutW1BootGateBlocks"
+BootRetireDead == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ boot = "Gate" /\ S2Like /\ Mode # "MutW1BootGateBlocks"
                   /\ exec = "Bound" /\ exec' = "Retired" /\ boot' = "Started" /\ judged' = "None"
                   /\ UNCHANGED <<made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2,
                                  idle, slot, unsent, receipt>>
                   /\ UNCHANGED <<reserved, hkey, other, v2, rst>>
 \* The relay's rehydrate pass retires a Bound row whose pane is gone
 \* (tui_prompt_relay/rehydration.rs:270-274 -> recovery_engine/herdr_reader.rs:436-470).
-RelayRetire == /\ UNCHANGED vars /\ entry = "StaleBound" /\ boot = "Started" /\ exec = "Bound"
+RelayRetire == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ entry = "StaleBound" /\ boot = "Started" /\ exec = "Bound"
                /\ exec' = "Retired" /\ judged' = "None"
                /\ UNCHANGED <<made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2,
                               idle, slot, unsent, receipt>>
                /\ UNCHANGED w2vars
 \* Another channel's queued work runs once consumers started (REST worker, gateway intake).
-OtherServe == /\ UNCHANGED vars /\ boot = "Started" /\ other = "Waiting" /\ other' = "Served"
+OtherServe == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ boot = "Started" /\ other = "Waiting" /\ other' = "Served"
               /\ UNCHANGED <<s2vars, reserved, hkey, boot, v2, rst>>
 \* P1-7: /restart on a vacant child (restart/herdr.rs:279-310) seeds through the V2 owner; with none
 \* installed Seed::of fails (input_owner/restart_seed.rs:56-58) and nothing starts. w2 adopts the
 \* local owner first. Main restarts the tmux path and starts its seed turn (restart.rs:143).
-CmdRestartVacant == /\ UNCHANGED vars /\ entry = "RestartVacant" /\ inq = "None"
+CmdRestartVacant == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ entry = "RestartVacant" /\ inq = "None"
                     /\ Mode # "MutW1RestartNoSeed"
                     /\ inq' = "Queued" /\ v2' = TRUE
                     /\ UNCHANGED <<exec, made, tabs, tmuxs, submits, oready, late, epoch,
                                    restarts2, idle, slot, judged, unsent, receipt>>
                     /\ UNCHANGED <<reserved, hkey, boot, other, rst>>
-SubmitTmux == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Tmux" /\ inq = "Queued" /\ ~LiveTmuxSeenDead
+SubmitTmux == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ exec = "Tmux" /\ inq = "Queued" /\ ~LiveTmuxSeenDead
               /\ inq' = "Submitted" /\ submits' = submits + 1 /\ receipt' = "Sent"
               /\ UNCHANGED <<exec, made, tabs, tmuxs, oready, late, epoch, restarts2, idle, slot,
                              judged, unsent>>
 \* Success removes the original with its terminal identity (queued_head/v2/retained.rs:122-146).
-Settle == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ receipt = "Sent" /\ receipt' = "Settled"
+Settle == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ receipt = "Sent" /\ receipt' = "Settled"
           /\ UNCHANGED <<exec, made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2,
                          idle, slot, judged, unsent>>
 \* Process restart: rows and panes stay; a sent, unsettled input is kept Unconfirmed
 \* (retained.rs:77). MutS2ReplayResubmit replays a submitted input.
-Restart2 == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry # "StaleBound" /\ restarts2 = 0 /\ restarts2' = 1
+Restart2 == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ entry # "StaleBound" /\ restarts2 = 0 /\ restarts2' = 1
             /\ inq' = IF Mode = "MutS2ReplayResubmit" /\ inq = "Submitted" /\ exec = "Bound"
                       THEN "Queued" ELSE inq
             /\ receipt' = IF receipt = "Sent" THEN "Unconfirmed" ELSE receipt
@@ -457,13 +520,13 @@ Restart2 == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry # "StaleBound" /\ res
             /\ UNCHANGED <<exec, made, tabs, tmuxs, submits, oready, late, epoch, idle, slot,
                            unsent>>
 \* The turn ended and the thread stayed idle past thread_gc's hour (db/.../thread_gc.rs:69).
-Idle == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec \in {"Tmux", "Bound"} /\ inq = "Submitted" /\ ~idle
+Idle == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ exec \in {"Tmux", "Bound"} /\ inq = "Submitted" /\ ~idle
         /\ idle' = TRUE
         /\ UNCHANGED <<exec, made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2,
                        slot, judged, unsent, receipt>>
 \* session_idle_cleanup.rs:87 skips a channel whose mailbox holds a turn: no release under a queued
 \* input. A released execution is no longer recorded (thread_host.rs:90-97 forgets on None).
-ReleaseIdle == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ idle /\ inq # "Queued"
+ReleaseIdle == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ idle /\ inq # "Queued"
                /\ \/ exec = "Tmux" /\ exec' = "LegacyDead" /\ tabs' = tabs
                   \/ exec = "Bound" /\ HerdrIdleReleased /\ exec' = "Retired" /\ tabs' = tabs - 1
                /\ judged' = "None"
@@ -471,11 +534,11 @@ ReleaseIdle == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ idle /\ inq # "Queued"
                               slot, unsent, receipt>>
 \* thread_gc deletes only a legacy or retired row with no tmux session
 \* (hosted_cleanup/thread_gc.rs:78-89, migrations 0131 agentdesk_hosted_execution_deletable).
-Gc == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ idle /\ exec \in {"LegacyDead", "Retired"} /\ exec' = "Gone"
+Gc == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ idle /\ exec \in {"LegacyDead", "Retired"} /\ exec' = "Gone"
       /\ UNCHANGED <<made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2, idle, slot,
                      judged, unsent, receipt>>
 \* auto_queue/runtime.rs:498-507 host_decision_for_rows: Bound -> Herdr, Pending -> Hold: skipped.
-SlotReset == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ idle /\ slot = "Bound"
+SlotReset == /\ UNCHANGED vars /\ UNCHANGED w3vars /\ UNCHANGED w4vars /\ UNCHANGED w2vars /\ idle /\ slot = "Bound"
              /\ \/ exec \in {"LegacyDead", "Gone", "Tmux"}
                 \/ exec = "Retired" /\ RetiredSlotReleasable
              /\ ~(exec \in Released /\ SlotAsksNextHost)
@@ -483,10 +546,146 @@ SlotReset == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ idle /\ slot = "Bound"
              /\ UNCHANGED <<exec, made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2,
                             idle, judged, unsent, receipt>>
 
+\* w3 (P1-1): a placed Pending whose command never ran is judged by the shared unplaced residue rule
+\* (herdr_launch/unplaced.rs:173-203: the launch's exact marker, its lone root shell, a pristine
+\* workspace, launch_host.rs:827-841). An observably changed residue (LostCommandHeld) is held; a
+\* used shell that is a lone root shell again (LostCommandShellUsed) is not told apart and is
+\* disposed. MutW3NoPlacedResidue has no such judgement (pending.rs:29-35 keeps PendingUnproven);
+\* MutW3NoPristine skips the pristine check; MutW3ResidueByAbsence judges from a missing transcript.
+ResidueJudged == CASE Mode = "MutW3ResidueByAbsence" -> TRUE
+                   [] Mode = "MutW3NoPristine" -> ~ran
+                   [] OTHER -> ~ran /\ entry # "LostCommandHeld"
+\* w4: the close (host.dispose_residue, unplaced.rs:367-377) and the retire are two steps. A restart
+\* between them, or a close applied whose answer was lost, leaves this state: the pane gone, the
+\* row still the placed Pending.
+ResidueClose == /\ UNCHANGED vars /\ S2Like /\ Mode # "MutW3NoPlacedResidue"
+                /\ exec = "Placed" /\ ~gone /\ ~hkey /\ (epoch = restarts2 \/ BootResolves)
+                /\ ResidueJudged
+                /\ gone' = TRUE /\ goneGen' = gen /\ tabs' = tabs - 1
+                /\ closed' = CASE ran -> "Ran"
+                               [] entry = "LostCommandHeld" -> "Touched"
+                               [] OTHER -> "Pristine"
+                /\ UNCHANGED <<exec, made, tmuxs, inq, submits, oready, late, epoch, restarts2, idle,
+                               slot, judged, unsent, receipt>>
+                /\ UNCHANGED w2vars
+                /\ UNCHANGED <<ran, succ, archived, hitLive, gen, lostSucc, evidenced, attachWait, settledAnswers>>
+\* expected records provider evidence. hkey records a key for the owner's input.
+RecordAttachEvidence ==
+    /\ entry \in AttachEntries \union {"LostAfterKey"}
+    /\ exec = "Placed" /\ ran /\ ~gone /\ ~evidenced
+    /\ (entry \in NonceWaitEntries => attachWait = "NonceWaiting")
+    /\ evidenced' = TRUE
+    /\ UNCHANGED <<vars, s2vars, w2vars, w3vars, gone, gen, goneGen, lostSucc, attachWait, settledAnswers>>
+\* The recorded pane goes away by itself, once: before any key (LostCommand) or after the first key
+\* (LostAfterKey, the payload may have been delivered).
+PaneVanishes == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ UNCHANGED w3vars
+                /\ entry \in {"LostCommand", "LostAfterKey"} \union AttachEntries
+                /\ exec = "Placed" /\ ~gone /\ gen = 1
+                /\ (entry = "LostAfterKey" => evidenced /\ hkey)
+                /\ (entry \in AttachEntries => evidenced /\ ~hkey)
+                /\ (ReserveLoss => reserved)
+                /\ gone' = TRUE /\ goneGen' = gen /\ tabs' = tabs - 1
+                /\ UNCHANGED <<exec, made, tmuxs, inq, submits, oready, late, epoch, restarts2, idle,
+                               slot, judged, unsent, receipt, gen, lostSucc, evidenced, attachWait, settledAnswers>>
+EvidencedPaneVanishes == entry \in AttachEntries /\ PaneVanishes
+\* The Pending refusal precedes a late SessionStart. The owner reads that wait after Missing.
+RecordNonceWait ==
+    /\ entry \in NonceWaitEntries /\ exec = "Placed" /\ gen = 1
+    /\ inq = "Queued" /\ ~reserved /\ ~hkey /\ ~evidenced /\ attachWait = "None"
+    /\ attachWait' = "NonceWaiting"
+    /\ UNCHANGED <<vars, s2vars, w2vars, w3vars, gone, gen, goneGen, lostSucc, evidenced, settledAnswers>>
+RestartReservedAtBoot ==
+    /\ entry = "LostReservedAtBoot" /\ gen = 1 /\ gone /\ reserved /\ ~hkey
+    /\ Restart2
+\* Re-adopting the queue releases the Reserved attempt and remembers its nonce before any key.
+RestoreReservedAtBoot ==
+    /\ entry = "LostReservedAtBoot" /\ epoch # restarts2 /\ gen = 1
+    /\ exec \in {"Placed", "Retired"} /\ gone /\ evidenced
+    /\ reserved /\ ~hkey /\ inq = "Queued" /\ attachWait = "None"
+    /\ reserved' = FALSE
+    /\ attachWait' = IF Mode = "MutBootForgetsUnsent" THEN "UnsentWithoutProof" ELSE "ProvenUnsent"
+    /\ UNCHANGED <<vars, s2vars, w3vars, hkey, boot, other, v2, rst,
+                   gone, gen, goneGen, lostSucc, evidenced, settledAnswers>>
+\* An attach refusal records the unattempted claim, even when recovery retired it first.
+WaitForAttach ==
+    /\ entry \in AttachEntries \ ({"LostAfterReserve"} \union ResumeEntries)
+    /\ exec \in {"Placed", "Retired"} /\ evidenced /\ gone /\ attachWait = "None"
+    /\ (entry \in {"LostBeforeKeyRetiredFirst", "LostBeforeKeyUnread"} => exec = "Retired")
+    /\ inq = "Queued" /\ ~reserved /\ ~hkey
+    /\ attachWait' = IF entry = "LostBeforeKeyUnread" THEN "Held" ELSE "Waiting"
+    /\ settledAnswers' = IF entry = "LostBeforeKeyUnread" /\ Mode # "MutAttachEarlyDispositionReturn"
+                         THEN settledAnswers + 1 ELSE settledAnswers
+    /\ UNCHANGED <<vars, s2vars, w2vars, w3vars, gone, gen, goneGen, lostSucc, evidenced>>
+\* Only a no-key settlement of the reserved original enters KnownNotSent.
+SettleAttachUnsent ==
+    /\ entry = "LostAfterReserve" /\ ReserveLoss /\ exec \in {"Placed", "Retired"} /\ gone /\ evidenced
+    /\ reserved /\ ~hkey /\ inq = "Queued" /\ attachWait = "None"
+    /\ reserved' = FALSE /\ inq' = "Retained" /\ attachWait' = "KnownNotSent"
+    /\ UNCHANGED <<vars, w3vars, hkey, boot, other, v2, rst,
+                   exec, made, tabs, tmuxs, submits, oready, late, epoch, restarts2, idle,
+                   slot, judged, unsent, receipt, gone, gen, goneGen, lostSucc, evidenced, settledAnswers>>
+RequeueAttachUnsent ==
+    /\ attachWait = "KnownNotSent" /\ inq = "Retained"
+    /\ inq' = "Queued"
+    /\ attachWait' = IF Mode = "MutAttachMissingUnsent" THEN "None" ELSE "ProvenUnsent"
+    /\ UNCHANGED <<vars, w2vars, w3vars, exec, made, tabs, tmuxs, submits, oready, late,
+                   epoch, restarts2, idle, slot, judged, unsent, receipt,
+                   gone, gen, goneGen, lostSucc, evidenced, settledAnswers>>
+\* The placed resolver needs Missing on a single witness. LegacyDedicated uses
+\* fresh E7 Off. UserDefault matches the nonce's stored grant before reading.
+\* Missing permits no replay of a submitted input.
+MissingRetireOk == CASE Mode = "MutW4MissingNoCas" -> goneGen > 0 /\ exec \in HerdrExec
+                     [] Mode = "MutW4UnreadAsMissing" -> exec = "Placed" /\ ~hkey
+                     [] OTHER -> exec = "Placed" /\ gone /\ goneGen = gen
+                                 /\ entry # "UserDefaultReplaced"
+PlacedMissingRetire ==
+    /\ UNCHANGED vars /\ S2Like /\ Mode \notin {"MutW3NoPlacedResidue", "MutW4PendingEarlyReturn"}
+    /\ (epoch = restarts2 \/ BootResolves) /\ MissingRetireOk
+    /\ exec' = "Retired" /\ unsent' = IF entry \in AttachEntries THEN unsent ELSE ~hkey
+    /\ judged' = "None"
+    /\ inq' = IF Mode = "MutW4MissingResubmits" /\ inq = "Submitted" THEN "Queued" ELSE inq
+    /\ ran' = TRUE /\ reserved' = IF ReserveLoss THEN reserved ELSE FALSE
+    /\ hkey' = FALSE
+    /\ lostSucc' = (lostSucc \/ (goneGen > 0 /\ goneGen # gen))
+    /\ UNCHANGED <<made, tabs, tmuxs, submits, oready, late, epoch, restarts2, idle, slot, receipt>>
+    /\ UNCHANGED <<boot, other, v2, rst, closed, succ, archived, hitLive,
+                   gone, gen, goneGen, evidenced, attachWait, settledAnswers>>
+ReleaseAttachWait ==
+    /\ exec = "Retired" /\ evidenced /\ goneGen = gen
+    /\ attachWait \in {"Waiting", "ProvenUnsent", "NonceWaiting", "UnsentWithoutProof"}
+    /\ attachWait' = CASE attachWait = "UnsentWithoutProof"
+                         \/ (attachWait = "NonceWaiting" /\ Mode = "MutOnlyAttachWaitResumes")
+                         -> "PendingHandoffFailure"
+                      [] entry \in ResumeEntries -> "ForceFresh"
+                      [] Mode = "MutAttachOpaque" /\ attachWait = "Waiting" -> "Spent"
+                      [] OTHER -> "Released"
+    /\ UNCHANGED <<vars, s2vars, w2vars, w3vars, gone, gen, goneGen, lostSucc, evidenced, settledAnswers>>
+\* w3 (P1-2): after the slot map moved on, the same thread ID still takes work: a dispatch that
+\* reuses the card's active_thread_id (intake_turn/adk_thread.rs:154-205, unarchived by
+\* router/thread_binding.rs:77-110) or a direct Discord message starts a successor there.
+Successor == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry = "SlotSuccessor" /\ slot = "Reset"
+             /\ exec \in Released /\ ~succ
+             /\ succ' = TRUE /\ exec' = "Bound" /\ tabs' = tabs + 1 /\ idle' = FALSE
+             /\ UNCHANGED <<made, tmuxs, inq, submits, oready, late, epoch, restarts2, slot, judged,
+                            unsent, receipt>>
+             /\ UNCHANGED <<ran, closed, archived, hitLive>> /\ UNCHANGED w4vars
+\* The slot reset's Discord archive (auto_queue/runtime.rs:390,417-445) acts on the thread ID, not on
+\* an execution. Design w2 archives once the release judgement held (MutW3ArchiveAfterRelease); w3
+\* never archives a thread released from Herdr (the archive is the optional Discord side, :423-427).
+ArchiveThread == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry = "SlotSuccessor"
+                 /\ Mode = "MutW3ArchiveAfterRelease" /\ slot = "Reset" /\ ~archived
+                 /\ archived' = TRUE /\ hitLive' = (exec \in HerdrExec)
+                 /\ UNCHANGED s2vars /\ UNCHANGED <<ran, closed, succ>> /\ UNCHANGED w4vars
+
 NextS2 == Launch \/ OrdinaryReady \/ GateRefused \/ ReadRecovers \/ ReadRefused \/ Create
           \/ Resolve \/ Bind \/ Rejudge \/ Reserve \/ SubmitHerdr \/ SubmitTmux \/ Settle
-          \/ Restart2 \/ Idle \/ ReleaseIdle \/ Gc \/ SlotReset \/ DispatchReset \/ BootNoGate
+          \/ (entry # "LostReservedAtBoot" /\ Restart2) \/ RestartReservedAtBoot
+          \/ Idle \/ ReleaseIdle \/ Gc \/ SlotReset \/ DispatchReset \/ BootNoGate
           \/ BootRetireDead \/ RelayRetire \/ OtherServe \/ CmdRestartVacant
+          \/ ResidueClose \/ PaneVanishes \/ PlacedMissingRetire \/ Successor \/ ArchiveThread
+          \/ RecordAttachEvidence \/ WaitForAttach \/ ReleaseAttachWait
+          \/ SettleAttachUnsent \/ RequeueAttachUnsent
+          \/ RecordNonceWait \/ RestoreReservedAtBoot
 SpecS2 == Init /\ [][NextS2]_allvars
           /\ WF_allvars(Launch) /\ WF_allvars(OrdinaryReady) /\ WF_allvars(ReadRecovers)
           /\ WF_allvars(Create) /\ WF_allvars(Resolve) /\ WF_allvars(Bind)
@@ -494,12 +693,19 @@ SpecS2 == Init /\ [][NextS2]_allvars
           /\ WF_allvars(Idle) /\ WF_allvars(ReleaseIdle) /\ WF_allvars(Gc) /\ WF_allvars(SlotReset)
           /\ WF_allvars(Reserve) /\ WF_allvars(DispatchReset) /\ WF_allvars(BootNoGate)
           /\ WF_allvars(BootRetireDead) /\ WF_allvars(RelayRetire) /\ WF_allvars(OtherServe)
-          /\ WF_allvars(CmdRestartVacant)
+          /\ WF_allvars(CmdRestartVacant) /\ WF_allvars(ResidueClose)
+          /\ WF_allvars(PlacedMissingRetire)
+          /\ WF_allvars(RecordAttachEvidence) /\ WF_allvars(EvidencedPaneVanishes)
+          /\ WF_allvars(WaitForAttach) /\ WF_allvars(ReleaseAttachWait)
+          /\ WF_allvars(SettleAttachUnsent) /\ WF_allvars(RequeueAttachUnsent)
+          /\ WF_allvars(RecordNonceWait) /\ WF_allvars(RestartReservedAtBoot) /\ WF_allvars(RestoreReservedAtBoot)
 
 \* A new execution under a Herdr parent is Herdr: no tmux session, after restart, thread_gc and
 \* slot reset included (every relaunch goes through Launch).
-NewThreadFollowsParent == entry \in {"NewThread", "FreshAfterKill", "RetryNew", "DispatchNew",
-                                     "RestartVacant"} => tmuxs = 0
+NewThreadFollowsParent == (entry \in {"NewThread", "FreshAfterKill", "RetryNew", "DispatchNew",
+                                     "RestartVacant", "LostCommand", "LostCommandHeld",
+                                     "SlotSuccessor", "LostAfterKey", "LostCommandShellUsed"}
+                          \/ entry \in ReplacedEntries \union AttachEntries) => tmuxs = 0
 ExistingTmuxStaysTmux == entry = "ResumeTmux" => tabs = 0 /\ exec \notin HerdrExec
 TmuxParentStaysTmux == entry = "TmuxParentThread" => tabs = 0 /\ exec \notin HerdrExec
 NoInputRefused == inq # "Refused"
@@ -523,4 +729,18 @@ FirstInputSettles == <>(receipt = "Settled")
 \* other channels' work at boot (P1-5).
 KeyAfterReservation == hkey => reserved
 BootServesOthers == <>(other = "Served")
+\* w3: a residue close never ends a pane whose command ran, nor a touched shell (P1-1); a slot
+\* release's archive never lands on a live successor in the same thread (P1-2).
+ResidueNeverRan == closed # "Ran"
+TouchedResidueHeld == closed # "Touched"
+ArchiveSparesLive == ~hitLive
+\* w4: a Missing retire ends only the generation whose pane it saw gone.
+RetireOwnGeneration == ~lostSucc
+UserDefaultReplacementHeld == entry = "UserDefaultReplaced" => exec = "Placed" /\ submits = 0
+OwnerStartBudgetPreserved == attachWait # "Spent"
+UnknownAttachHeld == entry = "LostBeforeKeyUnread" => gen <= 1 /\ submits = 0
+UnknownAttachAnsweredOnce == entry = "LostBeforeKeyUnread" =>
+    settledAnswers = (IF attachWait = "Held" THEN 1 ELSE 0)
+UnknownAttachRetires == <>(exec = "Retired" /\ attachWait = "Held")
+KnownUnsentResumesFresh == entry \in ResumeEntries => attachWait # "PendingHandoffFailure"
 =============================================================================

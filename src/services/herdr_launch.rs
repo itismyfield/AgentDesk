@@ -148,6 +148,11 @@ pub enum HerdrCreateOutcome {
     NotSent(String),
     /// The server may have acted without a usable reply: lost ACK, wrong id, remote error.
     Indeterminate(String),
+    /// The pane exists; transport proved the command never left.
+    CreatedCommandNotSent {
+        pane_id: String,
+        detail: String,
+    },
     /// The pane exists but its command was not confirmed to start (cwd mismatch, policy lost,
     /// unclear input reply). The pane is recorded; nothing is resent or killed.
     CreatedUnconfirmed {
@@ -170,6 +175,9 @@ pub struct EvidenceProbe {
 /// Herdr calls of one launch. They run on a blocking thread with no DB transaction open.
 pub trait HerdrLaunchHost: Send + Sync {
     fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> EndpointMode;
+    fn uses_launch_grants(&self, endpoint: &HerdrLaunchEndpoint) -> bool {
+        self.mode(endpoint) == EndpointMode::UserDefault
+    }
     fn create_permit<'a>(&'a self, _: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
         Box::pin(async { Err("user-default policy source unavailable".into()) })
     }
@@ -201,6 +209,14 @@ pub trait HerdrLaunchHost: Send + Sync {
         _nonce: &str,
     ) -> Result<ServerWitness, String> {
         Err("unplaced resolution unsupported".into())
+    }
+    fn pane_presence(
+        &self,
+        _: &HerdrLaunchEndpoint,
+        _: &str,
+        _: &ServerWitness,
+    ) -> Result<crate::services::session_host::HostPresence, String> {
+        Err("pane presence unsupported".into())
     }
     /// Every pane of `logical_key`'s workspaces on `endpoint`, each answer from `witness`'s server.
     fn channel_panes(
@@ -442,8 +458,8 @@ pub async fn launch_herdr_session(
     let launching =
         clear_epoch::Launching::for_launch(&launch.owner).map_err(HerdrLaunchError::Prepare)?;
     let endpoint = admit(launch.endpoint.as_ref())?.clone();
-    let mode = host.mode(&endpoint);
-    let admitted = if mode == EndpointMode::LegacyDedicated {
+    let uses_launch_grants = host.uses_launch_grants(&endpoint);
+    let admitted = if !uses_launch_grants {
         Some(
             restore_off_witness(&host, &endpoint)
                 .await
@@ -510,7 +526,7 @@ pub async fn launch_herdr_session(
         HostedRecord::Known(record) => return Err(HerdrLaunchError::Occupied(Some(record.state))),
         HostedRecord::Unknown(_) => return Err(HerdrLaunchError::Occupied(None)),
     }
-    let create_permit = if mode == EndpointMode::UserDefault {
+    let create_permit = if uses_launch_grants {
         Some(
             host.create_permit(&endpoint)
                 .await
@@ -614,10 +630,17 @@ pub async fn launch_herdr_session(
         Some(HerdrCreateOutcome::CreatedUnconfirmed { pane_id, detail })
             if !pane_id.trim().is_empty() =>
         {
-            (pane_id, Some(detail))
+            (pane_id, Some((detail, false)))
+        }
+        Some(HerdrCreateOutcome::CreatedCommandNotSent { pane_id, detail })
+            if !pane_id.trim().is_empty() =>
+        {
+            (pane_id, Some((detail, true)))
         }
         Some(
-            HerdrCreateOutcome::Created { .. } | HerdrCreateOutcome::CreatedUnconfirmed { .. },
+            HerdrCreateOutcome::Created { .. }
+            | HerdrCreateOutcome::CreatedUnconfirmed { .. }
+            | HerdrCreateOutcome::CreatedCommandNotSent { .. },
         ) => {
             return Ok(indeterminate("create reply named no pane".into()));
         }
@@ -645,7 +668,10 @@ pub async fn launch_herdr_session(
         )));
     }
     // The pane is recorded where reconcile finds it; its unconfirmed command is never retried.
-    if let Some(detail) = unconfirmed {
+    if let Some((detail, command_not_sent)) = unconfirmed {
+        if command_not_sent {
+            in_flight.command_not_sent();
+        }
         return Ok(indeterminate(format!(
             "pane {}: {detail}",
             location.pane_id

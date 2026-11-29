@@ -657,112 +657,8 @@ pub(crate) async fn reset_stale_slot_thread_if_needed(
     Ok(true)
 }
 
-pub(crate) async fn archive_duplicate_slot_threads(
-    client: &reqwest::Client,
-    token: &str,
-    discord_api_base: &str,
-    pg_pool: Option<&PgPool>,
-    expected_parent: u64,
-    keep_thread_id: &str,
-    candidate_thread_ids: &[String],
-) {
-    for thread_id in candidate_thread_ids {
-        if thread_id == keep_thread_id {
-            continue;
-        }
-
-        let thread_info_url = discord_api_url(discord_api_base, &format!("/channels/{thread_id}"));
-        let response = match client
-            .get(&thread_info_url)
-            .header("Authorization", format!("Bot {}", token))
-            .send()
-            .await
-        {
-            Ok(response) => response,
-            Err(err) => {
-                tracing::warn!(
-                    "[dispatch] Failed to inspect duplicate slot thread {thread_id}: {err}"
-                );
-                continue;
-            }
-        };
-
-        if !response.status().is_success() {
-            continue;
-        }
-
-        let thread_info = match response.json::<serde_json::Value>().await {
-            Ok(thread_info) => thread_info,
-            Err(err) => {
-                tracing::warn!(
-                    "[dispatch] Failed to parse duplicate slot thread {thread_id}: {err}"
-                );
-                continue;
-            }
-        };
-
-        let parent_id = thread_info
-            .get("parent_id")
-            .and_then(|value| value.as_str())
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or_default();
-        if parent_id != expected_parent {
-            continue;
-        }
-
-        let already_archived = thread_info
-            .get("thread_metadata")
-            .and_then(|metadata| metadata.get("archived"))
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        if already_archived {
-            continue;
-        }
-
-        match crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg(
-            pg_pool, thread_id,
-        )
-        .await
-        {
-            Ok(true) => {
-                tracing::warn!(
-                    "[dispatch] Skipping duplicate slot thread archive for {thread_id}: active turn or fresh inflight still present"
-                );
-                continue;
-            }
-            Ok(false) => {}
-            Err(err) => {
-                tracing::warn!(
-                    "[dispatch] Skipping duplicate slot thread archive for {thread_id}: active-check failed: {err}"
-                );
-                continue;
-            }
-        }
-
-        match client
-            .patch(&thread_info_url)
-            .header("Authorization", format!("Bot {}", token))
-            .json(&serde_json::json!({"archived": true}))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                tracing::info!("[dispatch] Archived duplicate slot thread {thread_id}");
-            }
-            Ok(resp) => {
-                tracing::warn!(
-                    "[dispatch] Failed to archive duplicate slot thread {thread_id}: {}",
-                    resp.status()
-                );
-            }
-            Err(err) => {
-                tracing::warn!(
-                    "[dispatch] Failed to archive duplicate slot thread {thread_id}: {err}"
-                );
-            }
-        }
-    }
-}
+mod duplicate_archive;
+pub(crate) use duplicate_archive::archive_duplicate_slot_threads;
 
 /// Discord delivery side-effects boundary.
 /// Keep business rules local and swap transport behavior in tests.
@@ -792,8 +688,18 @@ pub(crate) trait DispatchTransport: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, extract::State, http::StatusCode, response::IntoResponse, routing::post};
-    use std::sync::{Arc, Mutex};
+    use axum::{
+        Json, Router,
+        extract::State,
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{get, post},
+    };
+    use serde_json::json;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     type MentionPayloads = Arc<Mutex<Vec<serde_json::Value>>>;
 
@@ -1156,5 +1062,107 @@ mod tests {
             guard.posted_messages,
             vec![primary_message, minimal_message.to_string()]
         );
+    }
+
+    const PARENT: u64 = 8118_301;
+    const THREAD: &str = "8118302";
+
+    #[tokio::test]
+    async fn s2b1_duplicate_archive_requires_confirmed_tmux_parent_and_legacy_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let database = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = database.connect_and_migrate().await;
+        let patches = Arc::new(AtomicUsize::new(0));
+        let api = Router::new()
+            .route(
+                "/channels/{thread}",
+                get(|| async {
+                    Json(json!({
+                        "parent_id": PARENT.to_string(),
+                        "thread_metadata": {"archived": false}
+                    }))
+                })
+                .patch(|State(count): State<Arc<AtomicUsize>>| async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::OK
+                }),
+            )
+            .with_state(patches.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async { axum::serve(listener, api).await.unwrap() });
+        let client = reqwest::Client::new();
+        let candidates = [THREAD.to_string()];
+        let archive = || {
+            archive_duplicate_slot_threads(
+                &client,
+                "test",
+                &base,
+                Some(&pool),
+                PARENT,
+                "keep",
+                &candidates,
+            )
+        };
+        {
+            let _boot = crate::config::session_hosts::force_for_test(Some("local"), &[]);
+            archive().await;
+            assert_eq!(patches.load(Ordering::SeqCst), 1, "legacy control");
+        }
+        {
+            let _boot =
+                crate::config::session_hosts::force_for_test(Some("local"), &[(PARENT, "local")]);
+            archive().await;
+            assert_eq!(patches.load(Ordering::SeqCst), 1, "rowless child of Herdr");
+        }
+        {
+            use crate::services::session_host::surface_policy::{
+                Relation, force_relation_for_test,
+            };
+            let _boot = crate::config::session_hosts::force_for_test(Some("local"), &[]);
+            let _relation = force_relation_for_test(PARENT, Relation::Unresolved);
+            archive().await;
+            assert_eq!(patches.load(Ordering::SeqCst), 1, "unknown parent policy");
+        }
+        let _boot = crate::config::session_hosts::force_for_test(Some("local"), &[]);
+        let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
+            provider: "claude".into(),
+            discord_token_hash: "duplicate-archive-token".into(),
+            channel_id: THREAD.into(),
+            logical_key: "duplicate-archive-child".into(),
+            owner_node: "local".into(),
+            runtime_root: "/fixture".into(),
+        };
+        let nonce = "6a62d697beb64bc48ec07484d99d7962";
+        let execution = crate::db::dispatched_sessions::hosted_execution::HostedExecution::pending(
+            owner.clone(),
+            nonce.into(),
+            crate::db::dispatched_sessions::hosted_execution::SourceRef {
+                runtime_root: owner.runtime_root.clone(),
+                channel: owner.channel_id.clone(),
+                provider: owner.provider.clone(),
+                logical_key: owner.logical_key.clone(),
+                execution_nonce: nonce.into(),
+                initial_source: None,
+                baseline_event_seq: None,
+            },
+        );
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, thread_channel_id, hosted_execution) VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, $4, $5)")
+            .bind(&owner.logical_key)
+            .bind(&owner.provider)
+            .bind(&owner.discord_token_hash)
+            .bind(&owner.channel_id)
+            .bind(serde_json::to_value(execution).unwrap())
+            .execute(&pool).await.unwrap();
+        archive().await;
+        assert_eq!(
+            patches.load(Ordering::SeqCst),
+            1,
+            "Herdr row under a Tmux parent"
+        );
+
+        server.abort();
+        pool.close().await;
+        database.drop().await;
     }
 }
