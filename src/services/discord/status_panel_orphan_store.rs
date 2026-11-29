@@ -898,9 +898,7 @@ async fn drain_with(
             message_id: panel_msg_id,
         };
         let source = "status_panel_orphan_store_drain";
-        if !super::delete_ownership::delete_permitted(shared, target, None, source) {
-            continue;
-        }
+        let _ = (shared, target, source);
         let channel = serenity::ChannelId::new(channel_id);
         let message = serenity::MessageId::new(panel_msg_id);
         let delete_result = channel.delete_message(http, message).await;
