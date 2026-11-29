@@ -60,6 +60,22 @@ async fn resolve_known_agent_id_pg(pool: &PgPool, agent_id: Option<&str>) -> Opt
     exists.then_some(agent_id)
 }
 
+/// The agent with a channel binding equal to `channel`.
+async fn resolve_agent_id_from_exact_channel_pg(pool: &PgPool, channel: &str) -> Option<String> {
+    let row = sqlx::query(
+        "SELECT id FROM agents
+         WHERE discord_channel_id = $1 OR discord_channel_alt = $1
+            OR discord_channel_cc = $1 OR discord_channel_cdx = $1
+         LIMIT 1",
+    )
+    .bind(channel)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()?;
+    row.try_get("id").ok()
+}
+
 async fn resolve_agent_id_from_channel_name_pg(
     pool: &PgPool,
     channel_name: &str,
@@ -68,19 +84,8 @@ async fn resolve_agent_id_from_channel_name_pg(
         return None;
     }
 
-    if let Some(row) = sqlx::query(
-        "SELECT id FROM agents
-         WHERE discord_channel_id = $1 OR discord_channel_alt = $1
-            OR discord_channel_cc = $1 OR discord_channel_cdx = $1
-         LIMIT 1",
-    )
-    .bind(channel_name)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    {
-        return row.try_get("id").ok();
+    if let Some(agent_id) = resolve_agent_id_from_exact_channel_pg(pool, channel_name).await {
+        return Some(agent_id);
     }
 
     let rows = sqlx::query(
@@ -193,8 +198,8 @@ async fn resolve_agent_id_from_parent_session_pg(
     resolve_known_agent_id_pg(pool, agent_id.as_deref()).await
 }
 
-/// Agent of a thread session's parent: the agent bound to the confirmed parent channel, else the
-/// agent of the parent session row.
+/// Agent of a thread session's parent: the agent bound exactly to the confirmed parent channel,
+/// else the agent of the parent session row.
 async fn resolve_agent_id_from_thread_parent_pg(
     pool: &PgPool,
     parent_channel_id: Option<&str>,
@@ -202,7 +207,7 @@ async fn resolve_agent_id_from_thread_parent_pg(
 ) -> Option<String> {
     if let Some(parent_channel_id) = normalize_thread_channel_id(parent_channel_id)
         && let Some(agent_id) =
-            resolve_agent_id_from_channel_name_pg(pool, &parent_channel_id).await
+            resolve_agent_id_from_exact_channel_pg(pool, &parent_channel_id).await
     {
         return Some(agent_id);
     }
