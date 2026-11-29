@@ -116,6 +116,21 @@ fn piece(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
     })
 }
 
+/// The replies a binary without `Prepared.reply_to` rebuilds: from `ReplyTo` records only.
+fn older_replies(harness: &Harness) -> std::collections::BTreeMap<u64, u64> {
+    let path = harness.port.ledger.lock().unwrap().clone().unwrap();
+    let lines = std::fs::read_to_string(path).unwrap();
+    let entries = lines
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["entry"].take());
+    let reply =
+        |e: Value| (e["type"] == "reply_to").then(|| (e["serial"].as_u64(), e["anchor"].as_u64()));
+    entries
+        .filter_map(reply)
+        .map(|(s, a)| (s.unwrap(), a.unwrap()))
+        .collect()
+}
+
 /// The piece with its reply source replaced, as a retry or a notice carries it.
 fn fixed(item: Derived, reply: Option<ReplyRef>) -> Derived {
     let Derived::Piece(mut work) = item else {
@@ -175,6 +190,10 @@ async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
             "order={order}"
         );
         assert_eq!(*harness.port.joined.lock().unwrap(), [B], "order={order}");
+        let ledger = writer.store().ledger();
+        let replies = (0..ledger.next_serial()).filter_map(|s| Some((s, ledger.reply_to(s)?)));
+        let current: std::collections::BTreeMap<_, _> = replies.collect();
+        assert_eq!(older_replies(&harness), current, "order={order}");
     }
 }
 
