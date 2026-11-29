@@ -10118,6 +10118,60 @@
     "subcategory": "sessions"
   },
   {
+    "category": "dispatches",
+    "description": "Read the transcript rotation handoff for a session. Returns {\"rotation\": null} when no request exists, otherwise op_id, native_session_id, requested_at, expires_at, state (requested, staged, closed) and the stored body and receipt when available. Ticket material is omitted and responses carry Cache-Control: no-store. 404 when runtime.transcript_rotation_soft_bytes is unset.",
+    "method": "GET",
+    "params": {
+      "key": {
+        "description": "Session key or a registered alias of the session (same resolution as the session hook APIs).",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/sessions/{key}/rotation-handoff",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Submit the handoff body for a transcript rotation ticket. 200 returns op_id, the hex SHA-256 digest of the exact UTF-8 body and the original stored_at; an identical retry returns the same receipt. 409 for a different body or request identity, 410 for a closed ticket without a stored receipt, 503 while the mailbox is recovering (retryable). 404 when runtime.transcript_rotation_soft_bytes is unset.",
+    "method": "POST",
+    "params": {
+      "body": {
+        "description": "Handoff text stored durably for the next session.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "key": {
+        "description": "Session key or a registered alias of the session (same resolution as the session hook APIs).",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "native_session_id": {
+        "description": "Provider native session id the request was issued for.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "op_id": {
+        "description": "Rotation operation id from the request.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "ticket": {
+        "description": "One-time ticket that authorizes one body for this request.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/sessions/{key}/rotation-handoff",
+    "subcategory": "sessions"
+  },
+  {
     "category": "ops",
     "description": "List current channel snapshots and migration states for all providers (codex, claude, qwen).",
     "example": {
