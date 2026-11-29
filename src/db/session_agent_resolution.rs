@@ -256,12 +256,8 @@ pub async fn resolve_agent_id_for_session_pg(
         return Some(agent_id);
     }
 
-    // A thread session belongs to the agent that owns its parent channel session.
-    if let Some(session_key) = session_key
-        && let Some(agent_id) = resolve_agent_id_from_parent_session_pg(pool, session_key).await
-    {
-        return Some(agent_id);
-    }
+    // MUTANT: parent-session resolution removed.
+    let _ = resolve_agent_id_from_parent_session_pg;
 
     for channel_name in [session_name, session_key_channel_name.as_deref()]
         .into_iter()
