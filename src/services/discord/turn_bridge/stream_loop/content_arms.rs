@@ -418,8 +418,6 @@ pub(super) async fn handle_stream_content_message(
                             recovery_retry = false;
                             resume_failure_detected = false;
                             full_response.clear();
-                            response_sent_offset = 0;
-                            inflight_state.response_sent_offset = 0;
                             current_tool_line = None;
                             tui_error_classification = TuiErrorClassification::not_submitted();
                             let key = crate::services::discord::turn_finalizer::TurnKey::new(
