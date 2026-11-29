@@ -49,6 +49,23 @@ pub(super) async fn native_held(shared: &SharedData, row: Option<&InflightTurnSt
     }
 }
 
+pub(in crate::services::discord) async fn complete(
+    shared: &Arc<SharedData>,
+    http: &Arc<serenity::Http>,
+    channel: ChannelId,
+    row: &InflightTurnState,
+) {
+    crate::services::discord::turn_view_reconciler::note_intake_turn_completed(
+        shared,
+        http,
+        channel,
+        serenity::MessageId::new(row.user_msg_id),
+        row.born_generation,
+        "tmux_watcher_terminal_commit",
+    )
+    .await;
+}
+
 impl<'a> PathBRecord<'a> {
     /// The late row when present, else the pin when this committed range is the pin's turn.
     pub(super) fn select(
