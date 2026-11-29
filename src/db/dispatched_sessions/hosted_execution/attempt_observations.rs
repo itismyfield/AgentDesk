@@ -111,7 +111,7 @@ impl Attempt {
              (session_row_id, execution_nonce, fact, observed_at,
               requested_native_session_id, provider_root, launch_mode)
              VALUES ($1, $2, $3, $4, $5, $6, $7)
-             ON CONFLICT (session_row_id, execution_nonce, fact) DO NOTHING",
+             ON CONFLICT (session_row_id, execution_nonce, fact) DO UPDATE SET observed_at = EXCLUDED.observed_at",
         )
         .bind(self.session_row_id)
         .bind(&self.execution_nonce)
