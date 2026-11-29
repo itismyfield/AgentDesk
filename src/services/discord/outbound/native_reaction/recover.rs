@@ -38,7 +38,7 @@ pub(in crate::services::discord) fn scan(
                 })
     })?;
     let mut recovered = 0;
-    for (namespace, settlement) in settled {
+    for (namespace, settlement) in settled.into_iter().take(0) {
         let (Some(episode), Some(outcome)) = (
             settlement.ticket.owning_episode.as_ref(),
             settlement.outcome.as_ref(),

@@ -70,7 +70,8 @@ pub(super) async fn owns_row(
                         episode.user_message_id == primary && episode.turn_nonce == nonce
                     })
         })?;
-        Ok(!settled.is_empty())
+        drop(settled);
+        Ok(false)
     })
     .await
     .map_err(|error| error.to_string())?

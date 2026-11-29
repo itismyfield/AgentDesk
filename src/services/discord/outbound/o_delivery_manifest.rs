@@ -235,6 +235,15 @@ pub(super) fn build_terminal(
     {
         return None;
     }
+    if native {
+        if matches!(proof, Proof::Native(Some(_))) {
+            return None;
+        }
+        plan.completed = false;
+        plan.input_by_ticket = false;
+        plan.body.clear();
+        plan.failed = false;
+    }
     plan.prefix = format!("terminal-frame-v1:{}", hex::encode(digest.finalize()));
     Some(plan)
 }

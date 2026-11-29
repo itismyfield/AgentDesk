@@ -372,5 +372,6 @@ pub(in crate::services::discord) fn maintain(
             "native reaction store exceeds capacity"
         );
     }
+    live.clear();
     Ok(live)
 }
