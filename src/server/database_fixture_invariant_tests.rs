@@ -39,8 +39,9 @@ mod tests {
     /// cluster fixtures above. The bounded constructor inventory below checks
     /// both lists against direct calls in `src/**/*.rs`, including the fixture
     /// in `db::postgres::tests`.
-    /// `engine::ops::config_ops` delegates base selection through `dispatch::test_support`, which
-    /// re-exports the listed `db::dispatch_test_db_tests`; it is an exception to direct base-call checks only.
+    /// `engine::ops::read_bridge::contract_tests` uses the base helpers that
+    /// `dispatch::test_support` re-exports from the listed `db::dispatch_test_db_tests`.
+    /// The delegated fixture is exempt from direct base-call checks.
     /// Its source still participates in the address/environment token checks. Target-parser and tunnel contract
     /// tests have no direct constructor calls and need no inventory exception.
     const PG_FIXTURE_SOURCES: &[(&str, &str)] = &[
@@ -149,8 +150,8 @@ mod tests {
     const PG_SHARED_BASE_SOURCE: (&str, &str) = ("db::postgres", include_str!("../db/postgres.rs"));
 
     const DELEGATED_FIXTURE_SOURCE: (&str, &str) = (
-        "engine::ops::config_ops",
-        include_str!("../engine/ops/config_ops.rs"),
+        "engine::ops::read_bridge::contract_tests",
+        include_str!("../engine/ops/read_bridge/contract_tests.rs"),
     );
 
     fn shared_base_checked_sources() -> impl Iterator<Item = &'static (&'static str, &'static str)>
@@ -308,7 +309,7 @@ mod tests {
                 delegated
                     .windows(qualified.len())
                     .any(|call| call == qualified),
-                "config_ops must keep delegating to dispatch::test_support::{helper}"
+                "engine::ops::read_bridge::contract_tests must keep delegating to dispatch::test_support::{helper}"
             );
         }
         let expected: std::collections::BTreeSet<_> = FIXTURE_SOURCES
