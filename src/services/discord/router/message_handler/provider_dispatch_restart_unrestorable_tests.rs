@@ -391,6 +391,41 @@ fn an_idle_pane_whose_identity_never_resolves_is_settled_unsent_at_its_due_pg() 
     identity_unresolved_idle_front("restart-identity-idle-unresolved", false);
 }
 
+#[test]
+fn e50_restart_first_input_reaches_the_idle_herdr_provider_pg() {
+    let fx = Fixture::with_root(
+        "e50-restart",
+        None,
+        crate::config::TestRuntimeRootGuard::new(),
+    );
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
+    let intake = Intake::new(&fx, &started);
+    restored(&fx, &started, true);
+    assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(fx.logical()));
+    let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
+    intake.runtime.block_on(async {
+        let (original, disposition) = start_without_holder(&intake).await;
+        if let Err(reason) = disposition {
+            assert_eq!(reason, "NotSent(\"retire: ProviderRunning\")");
+            assert_held(&fx, &intake, before, &heads, &original).await;
+            settles_at_due(&fx, &intake, &original, before, &heads).await;
+        }
+        let sends = fx.rig.sends();
+        assert_eq!(
+            sends.len() - before,
+            2,
+            "E50: one paste and Enter for the first input"
+        );
+        assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
+        assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
+    });
+}
+
 /// Starts the restored front: it is held with no key, no notice and a watch.
 async fn front_is_held(
     fx: &Fixture,
@@ -398,6 +433,13 @@ async fn front_is_held(
     before: usize,
     heads: &Arc<Mutex<Vec<Value>>>,
 ) -> PendingQueueItem {
+    let (original, result) = start_without_holder(intake).await;
+    assert!(result.is_err(), "the original is deferred: {result:?}");
+    assert_held(fx, intake, before, heads, &original).await;
+    original
+}
+
+async fn start_without_holder(intake: &Intake) -> (PendingQueueItem, Result<(), String>) {
     let front = intake.front().await;
     let original = front.1.clone();
     let (entered, resume) =
@@ -413,8 +455,16 @@ async fn front_is_held(
         guard
     };
     let (result, _record) = tokio::join!(tokio::time::timeout(LIMIT, start), record);
-    let result = result.unwrap();
-    assert!(result.is_err(), "the original is deferred: {result:?}");
+    (original, result.unwrap())
+}
+
+async fn assert_held(
+    fx: &Fixture,
+    intake: &Intake,
+    before: usize,
+    heads: &Arc<Mutex<Vec<Value>>>,
+    original: &PendingQueueItem,
+) {
     let state = intake
         .mailbox
         .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
@@ -425,7 +475,6 @@ async fn front_is_held(
     assert_eq!(discard_notices(intake), 0);
     assert_eq!(fx.rig.sends().len(), before, "no key reached the pane");
     assert!(heads.lock().unwrap().is_empty());
-    original
 }
 
 /// Pulls the held original's identity due forward: it settles unsent with one reason notice,
