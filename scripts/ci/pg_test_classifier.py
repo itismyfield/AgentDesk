@@ -938,7 +938,7 @@ def discover_pg_inventory(
         if call is not None and not targets and not alias and raw not in _KEYWORDS and raw not in call[1] and not re.search(
                 rf"(?:\blet\s+(?:mut\s+)?|\bfn\s+|[|(,]\s*(?:mut\s+)?)\b{re.escape(raw)}\b|\b{re.escape(raw)}\s*:", call[0]):
             # `call` is (calling body, its parameters); a name the caller binds itself is not imported.
-            settle_wildcard_call(raw, bases)
+            pass  # mutant: the final settlement after the wildcard probes is dropped
         return targets
 
     def canonical_module(path: tuple[str, ...], hops: int = 8) -> tuple[str, ...]:
