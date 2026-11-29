@@ -2,6 +2,7 @@
 
 use super::super::input_notices::admission::{NoticeRefusal, admit_notice};
 use super::super::pieces::PieceWork;
+use super::super::reply_anchor::ReplyRef;
 use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId, UnitKind};
 use crate::services::tui_o::store::ledger::input_notices::{
@@ -211,11 +212,39 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     pub(super) fn persist_notice_evidence(&mut self) -> Vec<UnitKey> {
+        let refreshed = std::mem::take(&mut self.sources.refreshed);
+        let remap = |source: &mut SourceId| {
+            for (old, new) in &refreshed {
+                if source == old {
+                    source.clone_from(new);
+                }
+            }
+        };
+        if !refreshed.is_empty() {
+            for piece in self.owed.iter_mut().filter_map(|item| match item {
+                Derived::Piece(piece) => Some(piece),
+                _ => None,
+            }) {
+                if let Some(origin) = &mut piece.notice_origin {
+                    remap(&mut origin.record.source);
+                }
+                if let Some(ReplyRef::At(coord)) = &mut piece.reply {
+                    remap(&mut coord.source);
+                }
+            }
+            self.writer.notice_owners = Default::default();
+            self.writer.notice_cache = Default::default();
+            self.writer.notice_pending.clear();
+        }
         if !self.deriver.input_notices_enabled() || self.writer.is_stopped() {
             return Vec::new();
         }
         let mut fresh = Vec::new();
         for mut evidence in self.deriver.take_notice_evidence() {
+            remap(&mut evidence.record.source);
+            if let Some(origin) = &mut evidence.origin {
+                remap(&mut origin.record.source);
+            }
             if super::super::input_notices::evidence::before_migration_floor(
                 self.writer.store().ledger().input_notices(),
                 &evidence,

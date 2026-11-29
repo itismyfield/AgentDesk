@@ -6,11 +6,14 @@ use crate::services::claude_tui::hook_server::adoption_retry::{
     deferred_adoption_count, retry_deferred_claude_adoptions,
 };
 use crate::services::claude_tui::hook_server::observation_ingress::{
-    IngressOutcome, ProceedReason, observe_binding_hook,
+    IngressOutcome, ProceedReason, observe_binding_hook, tests::backdate_fixture_pin,
 };
 use crate::services::claude_tui::hook_server::relay_receipts::RELAY_PUBLISHED_AT_HEADER;
 use crate::services::tui_o::store::rotation::Boundary;
 use crate::services::tui_o::writer::binding::BindingLog;
+use crate::services::tui_prompt_dedupe::binding_context::{
+    BINDING_HEADER, BindingContext, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
+};
 
 impl ProducerPane {
     /// Sends hook `event` through the receiver's binding judgment, published `secs` after launch.
@@ -66,6 +69,277 @@ fn launched(a: &str) -> (Harness, PathBuf) {
     });
     harness.gate.acquired();
     (harness, bound_a.unwrap())
+}
+
+fn execution_headers(pane: &ProducerPane, session: &str, path: &Path) -> axum::http::HeaderMap {
+    let marker = crate::services::tmux_common::session_temp_path(pane.tmux, "spawn_nonce");
+    let execution_nonce = std::fs::read_to_string(marker).unwrap();
+    let prepared = PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: "claude".into(),
+        created_at: pane.base,
+        execution_nonce,
+        tmux_session: pane.tmux.into(),
+        channel_id: Some(CHANNEL),
+        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        host: None,
+        expected_native_session_id: Some(session.into()),
+        launch_mode: "fresh".into(),
+        provider_root: path.parent().and_then(Path::parent).map(Path::to_path_buf),
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    let envelope = HookBindingEnvelope {
+        context: CapturedContext::Captured(prepared.context.into()),
+        observed: Default::default(),
+    };
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(BINDING_HEADER, envelope.encode().unwrap().parse().unwrap());
+    headers
+}
+
+#[tokio::test(start_paused = true)]
+async fn hook_refresh_recovers_one_cursor_and_reposts_nothing_after_interrupt() {
+    use crate::services::tui_o::shadow::capture::renumber;
+    use crate::services::tui_o::store::{CURSOR_DIR, STORE_DIR_NAME, StoreError, fault};
+
+    for (step, committed) in [
+        (fault::Step::RefreshBeforeIntent, false),
+        (fault::Step::RefreshInstall, true),
+    ] {
+        let session = uuid::Uuid::new_v4().to_string();
+        let (harness, path) = launched(&session);
+        let pane = ProducerPane::launch(&session, &path);
+        let headers = execution_headers(&pane, &session, &path);
+        pane.http(
+            "SessionStart",
+            Some("startup"),
+            &session,
+            &session,
+            &path,
+            1,
+        );
+        let old = pane.history().current.unwrap().pin.unwrap();
+        let bindings = Arc::new(BindingLog);
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        append(&path, &row("old", "already posted"));
+        polls(4).await;
+        halt(stop, task).await;
+        let before = harness.channel().cursor(&old).unwrap().clone();
+        assert_eq!(harness.port.posts(), ["already posted"]);
+
+        backdate_fixture_pin(CHANNEL, &old);
+        let _device = renumber::shift(&path, 1 << 40);
+        let live = source_id_for(&session, &path).unwrap();
+        let dir = harness
+            ._runtime
+            .path()
+            .join(STORE_DIR_NAME)
+            .join(CHANNEL.to_string());
+        let cursor_dir = dir.join(CURSOR_DIR);
+        let fault_dir = if committed { &cursor_dir } else { &dir };
+        let failing = fault::plant(fault_dir, step, std::io::ErrorKind::StorageFull, Some(1));
+        let (_stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        let payload = serde_json::json!({"session_id": session, "transcript_path": path});
+        assert!(
+            !observe_binding_hook(
+                "claude",
+                "Stop",
+                Some(&session),
+                Some(&session),
+                &payload,
+                &headers
+            )
+            .refused_for_test()
+        );
+        polls(4).await;
+        assert!(task.is_finished(), "{step:?} must interrupt publication");
+        assert!(task.await.unwrap().is_some());
+        drop(failing);
+
+        if committed {
+            assert_eq!(std::fs::read_dir(&cursor_dir).unwrap().count(), 2);
+            assert!(
+                matches!(harness.store.peek_cursors(CHANNEL), Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock)
+            );
+            assert!(
+                matches!(harness.store.peek_rotation(CHANNEL), Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock)
+            );
+        } else {
+            assert_eq!(
+                harness.store.peek_cursors(CHANNEL).unwrap(),
+                [before.clone()]
+            );
+        }
+        let store = harness.channel();
+        let mut cursor = before.clone();
+        cursor.source = if committed { live.clone() } else { old };
+        assert_eq!(store.cursors().collect::<Vec<_>>(), [&cursor]);
+        drop(store);
+
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+        polls(4).await;
+        cursor.source = live;
+        assert_eq!(harness.channel().cursors().collect::<Vec<_>>(), [&cursor]);
+        assert_eq!(harness.port.posts(), ["already posted"]);
+        append(&path, &row("new", "after recovery"));
+        polls(4).await;
+        assert_eq!(harness.port.posts(), ["already posted", "after recovery"]);
+        halt(stop, task).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn hook_refresh_moves_the_cursor_to_the_live_device_without_repost() {
+    use crate::services::tui_o::shadow::capture::renumber;
+    for event in ["UserPromptSubmit", "Stop"] {
+        let session = uuid::Uuid::new_v4().to_string();
+        let (harness, path) = launched(&session);
+        let pane = ProducerPane::launch(&session, &path);
+        let headers = execution_headers(&pane, &session, &path);
+        pane.http(
+            "SessionStart",
+            Some("startup"),
+            &session,
+            &session,
+            &path,
+            1,
+        );
+        let stored = pane.history().current.unwrap().pin.unwrap();
+        let bindings = Arc::new(BindingLog);
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        append(&path, &row("old", "before reboot"));
+        polls(4).await;
+        halt(stop, task).await;
+        assert_eq!(harness.port.posts(), ["before reboot"]);
+        let before = harness.channel().cursor(&stored).unwrap().clone();
+
+        backdate_fixture_pin(CHANNEL, &stored);
+        let _renumber = renumber::shift(&path, 1 << 40);
+        let live = source_id_for(&session, &path).unwrap();
+        assert_ne!(stored.dev, live.dev);
+        assert_eq!(stored.ino, live.ino);
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        let payload = serde_json::json!({"session_id": session, "transcript_path": path});
+        let ingress = observe_binding_hook(
+            "claude",
+            event,
+            Some(&session),
+            Some(&session),
+            &payload,
+            &headers,
+        );
+        assert!(!ingress.refused_for_test(), "{ingress:?}");
+        polls(4).await;
+        let pinned = pane.history().current.unwrap().pin.unwrap();
+        assert_eq!(pinned, live, "{event} must refresh the verified pin");
+        let store = harness.channel();
+        let after = store.cursor(&live).expect("the live file owns the cursor");
+        assert_eq!(after.captured_through, before.captured_through);
+        assert_eq!(after.prefix_hash, before.prefix_hash);
+        assert_eq!(store.cursors().count(), 1);
+        drop(store);
+        assert_eq!(harness.port.posts(), ["before reboot"]);
+        append(&path, &row("new", "after reboot"));
+        polls(4).await;
+        assert_eq!(harness.port.posts(), ["before reboot", "after reboot"]);
+        halt(stop, task).await;
+
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+        polls(4).await;
+        assert_eq!(harness.port.posts(), ["before reboot", "after reboot"]);
+        halt(stop, task).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn hook_refresh_compaction_starts_at_its_own_cursor_and_keeps_posts_unique() {
+    let [a, b] = [(); 2].map(|_| uuid::Uuid::new_v4().to_string());
+    let (harness, a_path) = launched(&a);
+    let pane = ProducerPane::launch(&a, &a_path);
+    pane.http("SessionStart", Some("startup"), &a, &a, &a_path, 1);
+    let a_source = source_id_for(&a, &a_path).unwrap();
+    let bindings = Arc::new(BindingLog);
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    let inherited = row("first", "inherited output");
+    append(&a_path, &inherited);
+    polls(4).await;
+    assert_eq!(harness.port.posts(), ["inherited output"]);
+    let old_cursor = harness.channel().cursor(&a_source).unwrap().clone();
+
+    let b_path = a_path.with_file_name(format!("{b}.jsonl"));
+    let next = row("second", "compacted output");
+    let body = [session_row(&b), inherited, next].concat();
+    std::fs::write(&b_path, &body).unwrap();
+    pane.http("SessionStart", Some("compact"), &a, &b, &b_path, 2);
+    pane.http("Stop", None, &a, &b, &b_path, 3);
+    polls(4).await;
+    let new = source_id_for(&b, &b_path).unwrap();
+    assert_eq!(pane.history().current.unwrap().pin.unwrap(), new);
+    let store = harness.channel();
+    let cursor = store
+        .cursor(&new)
+        .expect("compaction attached its own file");
+    assert_eq!(cursor.captured_through, body.len() as u64);
+    assert_eq!(cursor.prefix_hash, hex::encode(Sha256::digest(&body)));
+    assert_eq!(store.cursor(&a_source).unwrap(), &old_cursor);
+    drop(store);
+    assert_eq!(
+        harness.port.posts(),
+        ["inherited output", "compacted output"]
+    );
+    halt(stop, task).await;
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    polls(4).await;
+    assert_eq!(
+        harness.port.posts(),
+        ["inherited output", "compacted output"]
+    );
+    halt(stop, task).await;
+}
+
+#[test]
+fn hook_refresh_rejects_a_delayed_hook_from_the_previous_path() {
+    let session = uuid::Uuid::new_v4().to_string();
+    let (_harness, path) = launched(&session);
+    let pane = ProducerPane::launch(&session, &path);
+    let mut headers = execution_headers(&pane, &session, &path);
+    pane.http(
+        "SessionStart",
+        Some("startup"),
+        &session,
+        &session,
+        &path,
+        1,
+    );
+    let project = tempfile::tempdir_in(path.parent().unwrap().parent().unwrap()).unwrap();
+    let moved = project.path().join(format!("{session}.jsonl"));
+    std::fs::write(&moved, session_row(&session)).unwrap();
+    let mut hook = |path: &Path, seconds| {
+        let time = pane.base + TimeDelta::seconds(seconds);
+        headers.insert(
+            RELAY_PUBLISHED_AT_HEADER,
+            time.to_rfc3339().parse().unwrap(),
+        );
+        let payload = serde_json::json!({"session_id": session, "transcript_path": path});
+        observe_binding_hook(
+            "claude",
+            "Stop",
+            Some(&session),
+            Some(&session),
+            &payload,
+            &headers,
+        )
+    };
+    assert!(!hook(&moved, 3).refused_for_test());
+    let pin = source_id_for(&session, &moved).unwrap();
+    assert_eq!(pane.history().current.unwrap().pin, Some(pin.clone()));
+    hook(&path, 2);
+    assert_eq!(pane.history().current.unwrap().pin, Some(pin));
 }
 
 fn kind(event: &BindingEvent) -> String {

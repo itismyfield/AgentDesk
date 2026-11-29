@@ -4931,6 +4931,7 @@ src/
 │   │   │   ├── restart_notice.rs
 │   │   │   ├── rotation.rs
 │   │   │   ├── rotation_tests.rs
+│   │   │   ├── source_refresh.rs
 │   │   │   ├── spool.rs
 │   │   │   ├── spool_transition_tests.rs
 │   │   │   ├── test_support.rs
@@ -5074,6 +5075,7 @@ src/
 │   │   │   │   ├── retained_capture.rs
 │   │   │   │   ├── scoped.rs
 │   │   │   │   ├── scoped_tests.rs
+│   │   │   │   ├── source_refresh.rs
 │   │   │   │   ├── transition.rs
 │   │   │   │   └── transition_tests.rs
 │   │   │   ├── test_support/
@@ -5304,6 +5306,9 @@ src/
 │   │   │   ├── observation.rs
 │   │   │   └── source_tests.rs
 │   │   ├── runtime_binding/
+│   │   │   ├── claude_source/
+│   │   │   │   ├── refresh_check.rs
+│   │   │   │   └── refresh_check_test_support.rs
 │   │   │   ├── codex_hook/
 │   │   │   │   ├── herdr_resume_cause_tests.rs
 │   │   │   │   └── herdr_resume_tests.rs
