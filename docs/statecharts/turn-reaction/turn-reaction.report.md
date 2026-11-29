@@ -118,3 +118,20 @@ Not modelled:
 - Cancelled and other non-Executed settlements. They owe no reaction.
 - Non-native bridge-delivered turns, unchanged.
 - Joined followers' `➕`.
+
+## Native b2b activation
+
+The same 27 configs ran against the pre-activation checkout `f604cbaae2` and the activation checkout `3e0081367fd29490a5cbbe9734c2c61c40be9dbf`. Both runs matched every checked-in expectation. The old code remains represented by Current and PathBBeforePosted.
+
+| Config | Pre-activation | Activation |
+| --- | --- | --- |
+| Current | RED with both safety and liveness violations | Same historical RED |
+| PathBBeforePosted | RED with DoneOnce, DoneOnlyAfterWholePost and FailedRunNeverDone | Same mutant RED |
+| Settle, SettleRerun, SettleOutsideClear | GREEN | GREEN |
+| SettleCloser, SettlePromoted | GREEN | GREEN |
+| WorkLifecycle | GREEN | GREEN |
+| WorkRecoveryTooLate, WorkTombstoneEarlyGc | Expected recovery-window and resurrection violations | Same expected violations |
+| WorkLedgerOrFileOnly, WorkEvictsLive | Expected custody and capacity violations | Same expected violations |
+| RecoveredWorkRerun | RED with NoForeignEpisodeCompletion | Same open counterexample |
+
+The activation captures work from the authenticated Executed range before the inflight row CAS. The first Claude sweep and every tenth sweep rebuild missing work from the registry. A post or cleanup acknowledgement also wakes the affected channel. A wake can retry an owed posting proof while its polling backoff is active. Reaction application still follows the proved record's backoff and exact pending-owner check.
