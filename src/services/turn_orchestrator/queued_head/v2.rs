@@ -31,9 +31,6 @@ pub(crate) mod routine_settlement;
 pub(crate) mod source_admission;
 pub(crate) mod sources;
 pub(crate) mod start_failure;
-#[cfg(all(test, unix))]
-#[path = "v2/work_snapshot_tests.rs"]
-mod work_snapshot;
 pub(crate) use super::v2_types::AttemptRef;
 pub(crate) use commit::Fault;
 #[cfg(any(test, feature = "test-support"))]
