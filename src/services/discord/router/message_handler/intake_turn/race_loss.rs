@@ -191,18 +191,6 @@ pub(super) async fn handle_race_loss_enqueue(
     // the token; the helper above suppresses it and kicks only if the
     // channel is already idle by the time the enqueue lands.
 
-    // Every refusal, the failed save and unreachable mailbox included, is judged before the
-    // branches below; the notice replies where the user wrote, not in a routed dispatch thread.
-    let ids = (original_channel_id, user_msg_id);
-    crate::services::discord::router::enqueue_loss::notify_if_lost(
-        http,
-        shared,
-        ids,
-        &enqueue_outcome,
-        "race_loss",
-    )
-    .await;
-
     if let Some(persistence_error) = enqueue_outcome.persistence_error.as_ref() {
         mailbox_reaction::clear_rejected_attempt_pending(
             shared,
@@ -255,6 +243,15 @@ pub(super) async fn handle_race_loss_enqueue(
                 .map(|r| r.as_str())
                 .unwrap_or("unknown"),
         );
+        let ids = (original_channel_id, user_msg_id);
+        crate::services::discord::router::enqueue_loss::notify_if_lost(
+            http,
+            shared,
+            ids,
+            &enqueue_outcome,
+            "race_loss",
+        )
+        .await;
         return Ok(());
     }
 
