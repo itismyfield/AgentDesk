@@ -218,9 +218,9 @@ async fn orphan_reclaim_keeps_o_owned_cards_anchors_and_notices_only_on_o_channe
             true => test_override::force_candidates(&[(CH, ClaudeTui)]),
         };
         if released {
-            let release =
-                |boot: Option<&_>| boot.unwrap().candidate(CH).unwrap().release_for_test(CH);
-            test_override::with_channels(release);
+            test_override::with_channels(|boot| {
+                boot.unwrap().candidate(CH).unwrap().release_for_test(CH)
+            });
         }
         let shared = crate::services::discord::make_shared_data_for_tests();
         let cards =
