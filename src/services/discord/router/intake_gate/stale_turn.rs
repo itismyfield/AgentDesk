@@ -320,7 +320,7 @@ async fn restarted_row_holds(
         let current = shared.restart.current_generation;
         if owner::restarted_herdr_hold(provider, channel_id.get(), current).is_some() {
             // Start the server while the input waits for its drain; the hold stays as it is.
-            herdr_server_replaced::demand(channel_id.get());
+            herdr_server_replaced::demand(shared, channel_id.get());
             true
         } else {
             owner::server_replaced_hold(shared, provider, channel_id)

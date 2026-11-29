@@ -64,7 +64,7 @@ pub(in crate::services::discord) async fn hold_queue(
     );
     if restarted.is_some() {
         // The end task may already be a pass's, which never starts a server; ask without waiting.
-        super::super::herdr_server_replaced::demand(channel.get());
+        super::super::herdr_server_replaced::demand(shared, channel.get());
         request_row_end(shared, provider, channel, RowEndAsk::Input);
     } else {
         super::super::herdr_server_replaced::request(shared, provider, channel);
@@ -85,7 +85,7 @@ pub(in crate::services::discord) async fn server_replaced_hold(
     if !hosted_provider(provider) {
         return None;
     }
-    let launch = replaced::local_endpoint(channel.get())?;
+    let launch = replaced::local_endpoint(shared, channel.get())?;
     let pool = shared.pg_pool.as_ref()?;
     let row = replaced::canonical_row(pool, &shared.token_hash, provider, channel).await?;
     let nonce = replaced::on_endpoint(&row, &launch)?;
@@ -93,7 +93,7 @@ pub(in crate::services::discord) async fn server_replaced_hold(
         GrantedServer::Kept => false,
         GrantedServer::Replaced(_) => true,
         GrantedServer::Unanswered if replaced::absent(&launch).await => {
-            replaced::demand(channel.get());
+            replaced::demand(shared, channel.get());
             true
         }
         GrantedServer::Unanswered => false,
