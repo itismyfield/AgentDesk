@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 mod delivery;
+mod input_evidence;
 pub(super) mod retention;
 pub(crate) use delivery::fence_custody_notice;
 
@@ -144,13 +145,17 @@ async fn try_enqueue_custody_notices(
     let mut retired = retention::Retired::default();
     let now = SystemTime::now();
     let mut waiting_for_pg = 0;
+    let (root, mut delivered) = (custody.parent().and_then(Path::parent), None);
     for (dir, marker) in episode_markers(custody, provider) {
-        let Some(notice) = notice_or_warn(&dir, provider, &marker) else {
+        let Some(mut notice) = notice_or_warn(&dir, provider, &marker) else {
             if marker["tui_direct"] != true {
                 retired.expire(&dir, provider, &marker["episode"], None, now);
             }
             continue;
         };
+        if let Some(root) = root {
+            input_evidence::drop_delivered_input(&mut notice, root, &mut delivered);
+        }
         let Some(pool) = pool else {
             waiting_for_pg += 1;
             continue;

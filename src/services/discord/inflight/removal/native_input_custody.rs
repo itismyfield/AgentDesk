@@ -1,7 +1,7 @@
 //! Boot consumes only complete, digest-checked native copies from the existing custody tree.
 use super::*;
 use crate::services::tui_input::human_frame::history::v2::native::{self, RestoredRecord};
-use crate::services::tui_input::human_frame::history::v2::native_executed;
+use crate::services::tui_input::human_frame::history::v2::native_delivery;
 
 pub(in crate::services::discord) fn persist_native_boot_record(
     root: &Path,
@@ -107,7 +107,7 @@ pub(in crate::services::discord) fn preserve_native_before_discard(
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or("native discard channel missing")?;
     let frames = root.join("injected_frames.json");
-    for value in native_executed::boot_custody_records(&frames, "claude")? {
+    for value in native_delivery::boot_custody_records(&frames, "claude")? {
         let record = RestoredRecord::decode(value)?;
         if record.settlement.ticket.channel_id == channel {
             persist_record(root, &record, false)?;

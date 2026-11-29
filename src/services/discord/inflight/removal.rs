@@ -901,6 +901,8 @@ pub(super) mod receipt_test_events {
 pub(in crate::services::discord) use custody_notice::custody_notice_text;
 #[cfg(test)]
 mod boot_custody_tests;
+#[cfg(all(test, unix))]
+mod custody_notice_registry_tests;
 #[cfg(test)]
 mod custody_notice_tests;
 #[cfg(test)]

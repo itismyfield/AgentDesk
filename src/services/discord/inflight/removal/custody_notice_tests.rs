@@ -13,17 +13,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// target, bot, source, reason code, session key, content and status of one outbox row.
-type Row = (String, String, String, String, String, String, String);
+pub(super) type Row = (String, String, String, String, String, String, String);
 
 /// The custody env first, then the database, in the harness's lock order.
-async fn harness(label: &str) -> Option<(Env, DispatchPostgresTestDb, PgPool)> {
+pub(super) async fn harness(label: &str) -> Option<(Env, DispatchPostgresTestDb, PgPool)> {
     let env = Env::new();
     let db = DispatchPostgresTestDb::try_create("agentdesk_boot_custody_notice", label).await?;
     let pool = db.connect_and_migrate().await;
     Some((env, db, pool))
 }
 
-async fn finish(db: DispatchPostgresTestDb, pool: PgPool) {
+pub(super) async fn finish(db: DispatchPostgresTestDb, pool: PgPool) {
     pool.close().await;
     db.drop().await;
 }
@@ -34,7 +34,7 @@ async fn boot(env: &Env, pool: Option<&PgPool>) -> usize {
     enqueue_custody_notices(&custody(env), &CLAUDE, pool).await
 }
 
-async fn rows(pool: &PgPool) -> Vec<Row> {
+pub(super) async fn rows(pool: &PgPool) -> Vec<Row> {
     sqlx::query_as(
         "SELECT target, bot, source, reason_code, session_key, content, status
          FROM message_outbox WHERE source = 'boot_custody_notice' ORDER BY id",
@@ -57,7 +57,7 @@ async fn settle(pool: &PgPool, status: &str) {
     .unwrap();
 }
 
-fn custody(env: &Env) -> PathBuf {
+pub(super) fn custody(env: &Env) -> PathBuf {
     env.dir().with_file_name("discord_custody").join("claude")
 }
 
@@ -87,7 +87,7 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 /// Seeds an owner-1 ExternalInput row whose transcript turn exists or is missing.
-fn tui_direct(env: &Env, channel_id: u64, transcript: bool) -> InflightTurnState {
+pub(super) fn tui_direct(env: &Env, channel_id: u64, transcript: bool) -> InflightTurnState {
     let mut state = row(channel_id, Some("AgentDesk-claude-notice"));
     (state.request_owner_user_id, state.turn_source) = (1, TurnSource::ExternalInput);
     let out = env.dir().with_file_name(format!("{channel_id}.jsonl"));
@@ -542,7 +542,7 @@ async fn remote_held_output_notice_recovers_after_repeated_boot_lock_contention_
 }
 
 #[cfg(unix)]
-enum NativeOutcome {
+pub(super) enum NativeOutcome {
     Unsettled,
     NotSent,
     Executed,
@@ -550,7 +550,7 @@ enum NativeOutcome {
 }
 
 #[cfg(unix)]
-fn native_attempt(runtime: &Path, channel: u64, attempt: &str, outcome: NativeOutcome) {
+pub(super) fn native_attempt(runtime: &Path, channel: u64, attempt: &str, outcome: NativeOutcome) {
     use crate::services::tui_input::human_frame::history::v2::native::Disposition;
     use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
 
