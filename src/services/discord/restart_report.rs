@@ -534,8 +534,12 @@ where
 {
     let nonce = {
         let (_lock, current) = lock_current_report(path, report).ok().flatten()?;
-        if delivery_retry_expired_at(&current, now()) {
+        let gate_at = now();
+        if delivery_retry_expired_at(&current, gate_at) {
             let _ = expire_report_delivery(path, &current);
+            return None;
+        }
+        if current.next_delivery_at.is_some_and(|next| gate_at < next) {
             return None;
         }
         restart_delivery_nonce(&current.attempt)
@@ -631,9 +635,17 @@ async fn flush_restart_reports_with_clock<C>(
             continue;
         }
         let gate_at = now();
-        if report.next_delivery_at.is_some_and(|next| gate_at < next)
-            && !delivery_retry_expired_at(&report, gate_at)
-        {
+        let expired = delivery_retry_expired_at(&report, gate_at);
+        if expired {
+            let Some((_lock, current)) = lock_current_report(&path, &report).ok().flatten() else {
+                continue;
+            };
+            if delivery_retry_expired_at(&current, now()) {
+                let _ = expire_report_delivery(&path, &current);
+                continue;
+            }
+        }
+        if !expired && report.next_delivery_at.is_some_and(|next| gate_at < next) {
             continue;
         }
         let channel_id = serenity::ChannelId::new(report.channel_id);
