@@ -22,56 +22,8 @@ impl Delivered {
     }
 
     fn decode(raw: &str, provider: &str) -> Result<Self, String> {
-        let migration::Decoded::V2(snapshot) = migration::decode(raw)? else {
-            return Ok(Self::default());
-        };
-        let live = snapshot
-            .live
-            .iter()
-            .map(|bound| (&bound.registration, Some(&bound.entry)));
-        let planned = snapshot.planned.iter().map(|r| (r, None));
-        let passive = snapshot
-            .passive
-            .iter()
-            .filter_map(|p| p.registration.as_ref().map(|r| (r, p.entry.as_ref())));
-        let mut delivered = HashSet::new();
-        for (registration, entry) in live.chain(planned).chain(passive) {
-            if registration.key["attempt"]["provider"] != provider {
-                continue;
-            }
-            let Some(settlement) = &registration.native_settlement else {
-                continue;
-            };
-            let executed = settlement
-                .outcome
-                .as_ref()
-                .is_some_and(|o| o.disposition == native::Disposition::Executed);
-            // The native receipt CAS writes a user or command row only after key evidence.
-            let member = settlement.extra.get("any_key") == Some(&Value::Bool(true))
-                && entry.is_some_and(|entry| {
-                    entry.events.iter().any(|event| {
-                        matches!(event.kind.as_str(), "user" | "command") && event.row.is_some()
-                    })
-                });
-            if !executed && !member {
-                continue;
-            }
-            let identity = &registration.key["identity"];
-            let sources = identity["sources"].as_array().into_iter().flatten();
-            let messages = std::iter::once(&identity["primary"])
-                .chain(sources.map(|source| &source["message_id"]))
-                .filter_map(Value::as_u64)
-                .chain(
-                    settlement
-                        .ticket
-                        .owning_episode
-                        .iter()
-                        .map(|e| e.user_message_id),
-                );
-            let channel = settlement.ticket.channel_id;
-            delivered.extend(messages.map(|message| (channel, message)));
-        }
-        Ok(Self(delivered))
+        let _ = (raw, provider);
+        Ok(Self::default())
     }
 }
 
