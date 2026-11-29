@@ -88,6 +88,13 @@ pub(in crate::services::discord) fn retry_may_take(
     shared: &SharedData,
     provider: &ProviderKind,
 ) -> bool {
+    if crate::services::tui_o::ownership::gate(provider.as_str())
+        .current()
+        .epoch()
+        .is_none()
+    {
+        return false;
+    }
     match cell(shared).as_ref() {
         None => true,
         Some(tenure) => !gate_lost(tenure, provider) && tenure.settled,
