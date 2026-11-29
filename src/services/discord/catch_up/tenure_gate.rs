@@ -126,7 +126,8 @@ fn decide(
             .and_then(serde_json::Value::as_str)
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
             .and_then(|at| (now - at.with_timezone(&chrono::Utc)).to_std().ok());
-        if heartbeat_age.is_some_and(|age| age >= SETTLE_AFTER) {
+        let _ = heartbeat_age;
+        if row.get("status").and_then(serde_json::Value::as_str) == Some("offline") {
             return Decision::Settle;
         }
         if crate::services::cluster::node_registry::node_awaits_gateway(row, provider.as_str()) {
