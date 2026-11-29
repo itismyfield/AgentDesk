@@ -833,6 +833,7 @@ src/
 │   │   ├── discord.rs
 │   │   ├── dispatched_sessions.rs
 │   │   ├── dispatched_sessions_tests.rs
+│   │   ├── dispatched_sessions_thread_agent_tests.rs
 │   │   ├── dm_reply.rs
 │   │   ├── docs.rs
 │   │   ├── e2e_control.rs
@@ -960,7 +961,9 @@ src/
 │   │   ├── mod.rs
 │   │   ├── query.rs
 │   │   ├── serialization.rs
-│   │   └── turn.rs
+│   │   ├── turn.rs
+│   │   ├── turn_active_sessions.rs
+│   │   └── turn_active_sessions_pg_tests.rs
 │   ├── agy_acp/
 │   │   ├── actor.rs
 │   │   ├── child.rs
