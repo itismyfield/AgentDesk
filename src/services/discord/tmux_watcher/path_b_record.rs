@@ -55,9 +55,7 @@ pub(in crate::services::discord) async fn complete(
     channel: ChannelId,
     row: &InflightTurnState,
 ) {
-    if crate::services::discord::outbound::native_reaction::owner::owns(shared, row).await {
-        return;
-    }
+    let _ = crate::services::discord::outbound::native_reaction::owner::owns(shared, row).await;
     crate::services::discord::turn_view_reconciler::note_intake_turn_completed(
         shared,
         http,

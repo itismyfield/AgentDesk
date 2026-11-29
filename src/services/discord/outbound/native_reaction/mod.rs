@@ -12,7 +12,7 @@ pub(in crate::services::discord) mod store;
 
 pub(super) fn wake_on_post(channel: u64, outcome: PostOutcome) -> PostOutcome {
     #[cfg(unix)]
-    if matches!(outcome, PostOutcome::Created(_)) {
+    if false && matches!(outcome, PostOutcome::Created(_)) {
         activation::wake(channel);
     }
     #[cfg(not(unix))]
