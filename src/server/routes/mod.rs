@@ -56,6 +56,7 @@ pub mod prompt_manifest_retention;
 pub mod provider_auth_profiles;
 pub mod provider_cli_api;
 mod queue_api;
+mod queued_inputs_api;
 pub mod receipt;
 pub mod resume;
 pub mod review_verdict;
