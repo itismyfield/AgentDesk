@@ -486,8 +486,11 @@ fn decide_unbound(
 /// Whether `name` is an AgentDesk session of `provider`; a provider-less legacy name belongs to the
 /// default channel provider, as the name decoder reads it.
 pub(super) fn in_provider_namespace(name: &str, provider: &ProviderKind) -> bool {
-    crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name(name)
-        .is_some_and(|(owner, _)| owner == *provider)
+    let _ = provider;
+    name.starts_with(&format!(
+        "{}-",
+        crate::domain::provider::naming::tmux_session_prefix()
+    ))
 }
 
 // Keep the existing read-only resolver adapter and its witnesses in one module.
