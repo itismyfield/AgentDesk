@@ -754,20 +754,21 @@ impl NotSentProof {
     }
 }
 
-const PRE_KEY_HOLD_ENABLED: bool = false;
-
-/// The staged policy is enabled at input entry points before a hold can change custody.
+/// Reads the staged policy before an input entry can change custody.
 pub fn pre_key_hold_enabled(channel: u64) -> bool {
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    if PRE_KEY_HOLD_TEST_CHANNELS
+    if let Some(enabled) = PRE_KEY_HOLD_TEST_SETTINGS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .contains(&channel)
+        .get(&channel)
+        .and_then(|settings| settings.queue_owner_pre_key_hold_enabled)
     {
-        return true;
+        return enabled;
     }
     let _ = channel;
-    PRE_KEY_HOLD_ENABLED
+    crate::config::snapshot()
+        .and_then(|config| config.runtime.queue_owner_pre_key_hold_enabled)
+        .unwrap_or_default()
 }
 
 #[cfg(unix)]
@@ -776,8 +777,9 @@ pub fn scope_pre_key_hold_enabled() -> bool {
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-static PRE_KEY_HOLD_TEST_CHANNELS: std::sync::LazyLock<Mutex<std::collections::HashSet<u64>>> =
-    std::sync::LazyLock::new(Mutex::default);
+static PRE_KEY_HOLD_TEST_SETTINGS: std::sync::LazyLock<
+    Mutex<std::collections::HashMap<u64, crate::config::RuntimeSettingsConfig>>,
+> = std::sync::LazyLock::new(Mutex::default);
 
 /// Enables the staged policy for one test channel, including its actor and leaf threads.
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -785,17 +787,20 @@ pub fn force_pre_key_hold_for_test(channel: u64) -> impl Drop {
     struct Reset(u64);
     impl Drop for Reset {
         fn drop(&mut self) {
-            PRE_KEY_HOLD_TEST_CHANNELS
+            PRE_KEY_HOLD_TEST_SETTINGS
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .remove(&self.0);
         }
     }
-    assert!(
-        PRE_KEY_HOLD_TEST_CHANNELS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(channel)
-    );
+    let settings = crate::config::RuntimeSettingsConfig {
+        queue_owner_pre_key_hold_enabled: Some(true),
+        ..Default::default()
+    };
+    let previous = PRE_KEY_HOLD_TEST_SETTINGS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(channel, settings);
+    assert!(previous.is_none());
     Reset(channel)
 }

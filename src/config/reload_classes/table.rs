@@ -138,6 +138,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("runtime.session_context_recent_pairs", Live, "`src/services/discord/prompt_builder/channel_recent_context.rs` configured_recent_pairs (current())"),
     row("runtime.stream_json_startup_output_timeout_secs", Live, "`src/services/stream_json_cli/runner.rs` configured_startup_output_timeout_secs (current())"),
     row("runtime.followup_prompt_ready_timeout_secs", Live, "`src/services/claude_tui/input.rs` followup_prompt_ready_timeout (current())"),
+    row("runtime.queue_owner_pre_key_hold_enabled", Live, "`src/services/claude_tui/owner_input.rs` pre_key_hold_enabled (snapshot per entry)"),
     row("runtime.tui_hook_buffer_ttl_secs", Restart, "`src/services/claude_tui/hook_registry.rs` GLOBAL (LazyLock; current_registry_durations on first access)"),
     row("runtime.tui_unclaimed_stop_delay_ms", Restart, "`src/services/claude_tui/hook_registry.rs` GLOBAL (LazyLock; current_registry_durations on first access)"),
     row("runtime.dispatch_rate_limit_gate_enabled", SeededAtBoot, "`src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateEnabled"),
