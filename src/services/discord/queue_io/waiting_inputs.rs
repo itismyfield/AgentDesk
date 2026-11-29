@@ -128,9 +128,7 @@ async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool
             &shared.token_hash,
             channel_id,
         );
-    if present.is_none_or(|files| files > 0) {
-        return true;
-    }
+    drop(present);
     let Some(mailbox) = shared.mailboxes.peek(channel_id) else {
         return false;
     };
