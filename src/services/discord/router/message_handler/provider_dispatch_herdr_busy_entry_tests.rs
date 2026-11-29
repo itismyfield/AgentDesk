@@ -24,11 +24,10 @@ mod dead_bound;
 #[path = "provider_dispatch_herdr_http_start_tests.rs"]
 mod http_start;
 #[path = "provider_dispatch_herdr_missing_input_tests.rs"]
-pub(in crate::services::discord::router::message_handler) mod missing_input;
+mod missing_input;
 
 const MESSAGE: u64 = 1_570_000_811_403_001_001;
-pub(in crate::services::discord::router::message_handler) const INPUT: &str =
-    "join the running Herdr turn now";
+const INPUT: &str = "join the running Herdr turn now";
 const THREAD_PARENT_NAME: &str = "thread-http-parent";
 
 struct DeliveredLegacy {
@@ -139,18 +138,17 @@ impl HostIo for SourceHost {
     }
 }
 
-pub(in crate::services::discord::router::message_handler) struct Intake {
-    pub(in crate::services::discord::router::message_handler) shared: Arc<SharedData>,
-    pub(in crate::services::discord::router::message_handler) mailbox: ChannelMailboxHandle,
-    pub(in crate::services::discord::router::message_handler) runtime: tokio::runtime::Runtime,
+struct Intake {
+    shared: Arc<SharedData>,
+    mailbox: ChannelMailboxHandle,
+    runtime: tokio::runtime::Runtime,
     hosts: Vec<ManagedWriterHandle>,
     alarms: Alarms,
     posts: Arc<Posts>,
     listener_started: std::sync::atomic::AtomicBool,
     mock: discord_mock::DiscordMockState,
     server: tokio::task::JoinHandle<()>,
-    pub(in crate::services::discord::router::message_handler) _api:
-        discord::admin_host_guard::tests::Recorder,
+    _api: discord::admin_host_guard::tests::Recorder,
     _config: (
         Guard,
         crate::config::session_hosts::ForcedSessionHosts,
@@ -330,20 +328,6 @@ impl Intake {
         output_gate: Arc<http_start::OutputGate>,
     ) -> Self {
         Self::with_launch(fx, started, expected, output_gate, (false, None), None)
-    }
-
-    pub(in crate::services::discord::router::message_handler) fn with_herdr_launch(
-        fx: &Fixture,
-        started: &Started,
-    ) -> Self {
-        Self::with_launch(
-            fx,
-            started,
-            ExpectedPin::Verified,
-            Arc::default(),
-            (true, None),
-            None,
-        )
     }
 
     fn with_launch(
@@ -602,7 +586,7 @@ impl Intake {
         )
     }
 
-    pub(in crate::services::discord::router::message_handler) async fn front(&self) -> OwnerFront {
+    async fn front(&self) -> OwnerFront {
         self.front_for(MESSAGE).await
     }
 
@@ -1047,7 +1031,7 @@ fn assert_registered_source_unverified(
     );
 }
 
-pub(in crate::services::discord::router::message_handler) fn source_retry_drive(
+fn source_retry_drive(
     intake: &Intake,
 ) -> Arc<crate::services::discord::queue_io::input_owner::drive::Drive> {
     use crate::services::discord::queue_io::input_owner::drive::Handoff;
@@ -1164,9 +1148,7 @@ fn assert_idle_tmux_queries(logical: &str) {
     );
 }
 
-pub(in crate::services::discord::router::message_handler) async fn wait_for_idle_turn_to_unwind(
-    intake: &Intake,
-) {
+async fn wait_for_idle_turn_to_unwind(intake: &Intake) {
     let finished = tokio::time::timeout(LIMIT, async {
         while intake.mailbox.has_active_turn().await != Ok(false) {
             tokio::task::yield_now().await;
