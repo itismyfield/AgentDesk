@@ -330,11 +330,7 @@ fn v2_restart_adopts_reserved_and_unknown_without_reset_or_resend() {
             restored.tick(31_000).unwrap();
             drop(restored);
             let context = QueuePersistenceContext::new(&ProviderKind::Claude, "v2-owner", None);
-            let catalog =
-                crate::services::turn_orchestrator::pending_queue_persistence::queued_recovery::read_catalog(
-                    &context.provider,
-                    &context.token_hash,
-                );
+            let catalog = queued_head::read_catalog(&context.provider, &context.token_hash);
             assert!(
                 catalog.snapshots.contains_key(&ChannelId::new(channel)),
                 "metadata-only catalog keeps retained channels"
@@ -459,7 +455,7 @@ fn v2_retained_snapshot_cost_is_measured_without_compacting_originals() {
         let mut next = owner.snapshot.clone();
         next.retained_inputs = vec![template.clone(); count];
         owner.fault = Fault::AfterRename;
-        owner.commit(next).unwrap();
+        owner.commit_for_tests(next).unwrap();
         let bytes = std::fs::metadata(&owner.path).unwrap().len();
         println!(
             "RETAINED_COST R={count} snapshot_bytes={bytes} candidate_full_compare_bytes={bytes} candidate_readback_bytes={bytes}"

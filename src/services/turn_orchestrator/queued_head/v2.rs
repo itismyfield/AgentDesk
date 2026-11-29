@@ -246,6 +246,11 @@ impl Owner {
         Ok(owner)
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn commit_for_tests(&mut self, next: SnapshotV2) -> Result<(), String> {
+        self.commit(next)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn enqueue(&mut self, item: &PendingQueueItem) -> Result<bool, AdmitError> {
         if self.pending.is_some() {
