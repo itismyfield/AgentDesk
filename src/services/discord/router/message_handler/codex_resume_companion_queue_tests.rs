@@ -1043,6 +1043,7 @@ mod herdr_owner_resume {
         };
         if lose_before_attach {
             fx.rig.show_panes(&[]);
+            fx.rig.foreground(&[]);
             fx.rig.exists(20, false);
         } else {
             crate::services::claude_tui::readiness::test_support::pre_source(
