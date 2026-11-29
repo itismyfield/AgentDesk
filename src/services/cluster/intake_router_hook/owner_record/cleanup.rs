@@ -212,6 +212,19 @@ pub(crate) async fn allows_on_tx(
 
 /// Any healthy runtime may advance an already stored control request; physical end stays local.
 pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<(), sqlx::Error> {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+
+    static EMPTY_PROVIDERS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let empty_providers = EMPTY_PROVIDERS.get_or_init(Mutex::default);
+    if empty_providers
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(provider)
+    {
+        return Ok(());
+    }
+
     // Every transition below needs a held row. Later commits are visible to the next pass.
     let has_held: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND routing_state='held')",
@@ -220,6 +233,10 @@ pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<(), sqlx::
     .fetch_one(pool)
     .await?;
     if !has_held {
+        empty_providers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(provider.to_owned());
         return Ok(());
     }
 
