@@ -17,11 +17,13 @@ pub use super::capability_routing::{
     CapabilityRouteCandidate, CapabilityRouteDecision, explain_capability_match,
     select_capability_route,
 };
-use super::intake_worker_capabilities::capabilities_with_runtime_state;
 pub use super::intake_worker_capabilities::{
     GatewayWaiterGuard, node_awaits_gateway, node_supports_intake_provider,
     node_supports_intake_request, refresh_worker_node_runtime_capabilities,
     register_intake_worker_provider,
+};
+use super::intake_worker_capabilities::{
+    capabilities_with_runtime_state, registration_capabilities,
 };
 
 #[derive(Clone, Debug)]
@@ -515,6 +517,12 @@ async fn mark_stale_worker_nodes_offline(
     Ok(affected)
 }
 
+/// TIMESTAMPTZ start of this process; the column does not accept epoch milliseconds.
+fn process_started_at() -> chrono::DateTime<chrono::Utc> {
+    let started_at_ms = crate::services::process_boot::initialize().started_at_ms;
+    chrono::DateTime::from_timestamp_millis(started_at_ms).unwrap_or_else(chrono::Utc::now)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn upsert_worker_node(
     pool: &PgPool,
@@ -532,7 +540,7 @@ async fn upsert_worker_node(
             instance_id, hostname, process_id, role, effective_role, status,
             labels, capabilities, last_heartbeat_at, started_at, updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, 'online', $6, $7, NOW(), NOW(), NOW())
+        VALUES ($1, $2, $3, $4, $5, 'online', $6, $7, NOW(), $8, NOW())
         ON CONFLICT (instance_id) DO UPDATE SET
             hostname = EXCLUDED.hostname,
             process_id = EXCLUDED.process_id,
@@ -542,6 +550,7 @@ async fn upsert_worker_node(
             labels = EXCLUDED.labels,
             capabilities = EXCLUDED.capabilities,
             last_heartbeat_at = NOW(),
+            started_at = EXCLUDED.started_at,
             updated_at = NOW()
         "#,
     )
@@ -551,7 +560,8 @@ async fn upsert_worker_node(
     .bind(configured_role.registry_value())
     .bind(effective_role.registry_value())
     .bind(labels)
-    .bind(capabilities)
+    .bind(registration_capabilities(capabilities))
+    .bind(process_started_at())
     .execute(pool)
     .await
     .map(|_| ())
