@@ -7,7 +7,9 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::health::{HealthRegistry, build_public_health_snapshot};
+use crate::services::discord::health::{
+    HealthRegistry, build_public_health_snapshot, role_expected,
+};
 use crate::services::tui_o::alarm::{self, AlarmRouter};
 use crate::services::tui_o::cutover::test_override;
 use crate::services::tui_o::writer::WriterAlarm;
@@ -29,9 +31,16 @@ async fn public_body(standby: bool, channels: Option<&[(u64, RuntimeHandoffKind)
     for axis in ["db", "server_up", "dashboard"] {
         json[axis] = true.into();
     }
-    if registry.all_providers_are_standby().await {
+    let standby = registry.all_providers_are_standby().await;
+    if standby {
         json["cluster_standby"] = true.into();
     }
+    role_expected::attach(
+        &mut json,
+        standby,
+        role_expected::configured_runner(),
+        vec![],
+    );
     super::super::public_health_json(json)
 }
 
@@ -163,4 +172,44 @@ async fn public_health_proves_the_tui_gateway_reason_to_the_readiness_predicate(
         &public_body(false, Some(CHANNELS)).await.to_string(),
         false,
     );
+}
+
+/// A configured runner's standby reads healthy and carries the marker that makes the readiness
+/// predicate accept it; without the marker the same healthy standby stays contradictory.
+#[tokio::test]
+async fn configured_runner_standby_is_healthy_and_deploy_ready_by_its_marker() {
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::configured_runner_standby_is_healthy_and_deploy_ready_by_its_marker"
+    )) {
+        return;
+    }
+    let runner_role = role_expected::set_configured_runner_for_tests(true);
+    let runner = public_body(true, Some(CHANNELS)).await;
+    assert_eq!(runner["ok"], true, "{runner}");
+    assert_eq!(runner["cluster_standby"], true, "{runner}");
+    assert_eq!(runner["standby_expected"], true, "{runner}");
+    assert!(reasons(&runner).is_empty(), "{runner}");
+    assert_eq!(
+        runner["role_expected_reasons"],
+        json!([
+            "provider:claude:gateway_standby",
+            "provider:claude:tui_output_requires_gateway"
+        ])
+    );
+    assert_ready("configured runner standby", &runner.to_string(), true);
+
+    let mut unmarked = runner.clone();
+    unmarked.as_object_mut().unwrap().remove("standby_expected");
+    assert_ready(
+        "healthy standby without the marker",
+        &unmarked.to_string(),
+        false,
+    );
+
+    drop(runner_role);
+    let auto = public_body(true, Some(CHANNELS)).await;
+    assert_eq!(auto["ok"], false, "{auto}");
+    assert!(auto.get("standby_expected").is_none(), "{auto}");
+    assert_ready("auto standby", &auto.to_string(), true);
 }
