@@ -2,6 +2,7 @@
 use super::*;
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
 use crate::services::discord::shared_state::test_rest;
+use crate::services::herdr_launch::unplaced::QUIET;
 
 pub(in crate::services::discord::router::message_handler) fn recording_runtime(
     intake: &mut Intake,
@@ -17,11 +18,13 @@ pub(in crate::services::discord::router::message_handler) fn recording_runtime(
     let boot = cutover::boot_snapshot().expect("the managed writer's adopted boot snapshot");
     let root = crate::services::tui_prompt_dedupe::binding_events::test_root();
     let http = intake._api.http.clone();
+    let quiet_override = QUIET.get();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .on_thread_start(move || {
             install();
+            QUIET.set(quiet_override);
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(root.as_deref());
             WORKER_GUARDS.with(|guards| {
                 guards.borrow_mut().extend([

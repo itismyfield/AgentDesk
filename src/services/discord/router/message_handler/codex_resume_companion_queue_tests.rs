@@ -1174,7 +1174,12 @@ mod herdr_owner_resume {
         );
         let original_runtime;
         let mut intake = Intake::with_herdr_launch(&fx, &previous);
+        let previous_quiet = QUIET.get();
+        if matches!(loss, PaneLoss::BeforeAttach) {
+            QUIET.set(Some(Duration::ZERO));
+        }
         original_runtime = recording_runtime(&mut intake, &fx, true);
+        QUIET.set(previous_quiet);
         let HostedRecord::Known(mut old) = fx.record() else {
             panic!("bootstrap row")
         };
@@ -1287,11 +1292,12 @@ mod herdr_owner_resume {
                 // Let RED reach the retire boundary even if the first refusal spent a start failure.
                 let retry = tick_and_grant(&intake, &front).expect("the same front can retry");
                 let retry = start(&fx, &intake, retry, None);
-                assert!(crate::test_support::wait::join_within(retry, LIMIT).is_err());
+                let refusal = crate::test_support::wait::join_within(retry, LIMIT)
+                    .expect_err("retirement settles the attempt without writing a key");
                 intake
                     .runtime
                     .block_on(wait_for_idle_turn_to_unwind(&intake));
-                assert_eq!(fx.row(), Some(HostedState::Retired));
+                assert_eq!(fx.row(), Some(HostedState::Retired), "{nonce}: {refusal}");
                 assert_wait(&intake, &front, &nonce);
                 assert!(
                     snapshot(&intake)["retry"]["wait"]["wait_seq"]
