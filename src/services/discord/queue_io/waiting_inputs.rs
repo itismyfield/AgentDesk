@@ -148,20 +148,45 @@ pub(super) async fn record_cancelled(
     .await;
 }
 
-/// Whether the runtime holds an input waiting in the channel, read the way the cancel reads it; a
-/// queue file left empty does not count, and an unreadable queue does so the cancel can report it.
-async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool {
+/// No queue file on disk and no mailbox in memory: the runtime has nothing for the channel.
+fn nothing_kept(shared: &SharedData, channel_id: ChannelId) -> bool {
     let present =
         crate::services::turn_orchestrator::pending_queue_persistence::channel_queue_files_present(
             &shared.provider,
             &shared.token_hash,
             channel_id,
         );
-    if present == Some(0) && shared.mailboxes.peek(channel_id).is_none() {
+    present == Some(0) && shared.mailboxes.peek(channel_id).is_none()
+}
+
+/// Whether the runtime holds an input waiting in the channel, read the way the cancel reads it; a
+/// queue file left empty does not count, and an unreadable queue does so the cancel can report it.
+async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool {
+    if nothing_kept(shared, channel_id) {
         return false;
     }
     let inputs = loaded_waiting_inputs(shared, &shared.provider, channel_id).await;
     !matches!(inputs, Ok(inputs) if inputs.is_empty())
+}
+
+/// Whether a clear of the channel takes anything, judged as the clear judges it: the V2 owner's
+/// own clear targets (retained and same-ID inputs included), else any input in the mailbox queue.
+async fn holds_clear_targets(shared: &SharedData, channel_id: ChannelId) -> bool {
+    if nothing_kept(shared, channel_id) {
+        return false;
+    }
+    let Ok(mailbox) = load_waiting_queue(shared, &shared.provider, channel_id).await else {
+        return true;
+    };
+    let owner = mailbox.v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.clears_anything())));
+    match owner.await {
+        Ok(Some(takes)) => takes,
+        Ok(None) => {
+            let snapshot = mailbox.try_snapshot().await;
+            !matches!(snapshot, Ok(snapshot) if snapshot.intervention_queue.is_empty())
+        }
+        Err(_) => true,
+    }
 }
 
 /// Why no single runtime answered for a channel's waiting inputs.
@@ -188,12 +213,13 @@ pub(crate) struct WaitingCancelReport {
 }
 
 impl HealthRegistry {
-    /// Per provider name, the runtime that owns the channel the way `/api/turns` picks it, kept
-    /// only when it holds waiting state; several providers holding some is the caller's to name.
+    /// Per provider name, the runtime owning the channel as `/api/turns` picks it, kept when it holds
+    /// waiting state (for `clear_all`, anything the clear takes); several are the caller's to name.
     async fn waiting_input_runtime(
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,
+        clear_all: bool,
     ) -> Result<Option<(String, Arc<SharedData>)>, WaitingInputsError> {
         let mut names: Vec<String> = (self.provider_entries_snapshot().await)
             .into_iter()
@@ -210,7 +236,12 @@ impl HealthRegistry {
             let Some(shared) = self.shared_for_provider_on_channel(&kind, channel_id).await else {
                 continue;
             };
-            if holds_waiting_state(&shared, channel_id).await {
+            let holds = if clear_all {
+                holds_clear_targets(&shared, channel_id).await
+            } else {
+                holds_waiting_state(&shared, channel_id).await
+            };
+            if holds {
                 holders.push((name, shared));
             }
         }
@@ -228,7 +259,10 @@ impl HealthRegistry {
         channel_id: ChannelId,
         provider: Option<&str>,
     ) -> Result<(Option<String>, Vec<WaitingInput>), WaitingInputsError> {
-        let Some((name, shared)) = self.waiting_input_runtime(channel_id, provider).await? else {
+        let runtime = self
+            .waiting_input_runtime(channel_id, provider, false)
+            .await?;
+        let Some((name, shared)) = runtime else {
             return Ok((None, Vec::new()));
         };
         let inputs = loaded_waiting_inputs(&shared, &shared.provider, channel_id).await;
@@ -243,7 +277,11 @@ impl HealthRegistry {
         provider: Option<&str>,
         target: Option<MessageId>,
     ) -> Result<WaitingCancelReport, WaitingInputsError> {
-        let Some((name, shared)) = self.waiting_input_runtime(channel_id, provider).await? else {
+        let clear_all = target.is_none();
+        let runtime = self
+            .waiting_input_runtime(channel_id, provider, clear_all)
+            .await?;
+        let Some((name, shared)) = runtime else {
             return Ok(WaitingCancelReport {
                 outcome: "not_waiting",
                 remaining: Some(0),

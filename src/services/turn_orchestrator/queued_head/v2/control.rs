@@ -375,6 +375,13 @@ impl Owner {
         Ok(())
     }
 
+    /// Whether `clear_waiting` takes anything: an item behind the head, or a retained entry no clear
+    /// has answered yet (a proven-unsent one moves into the items first, so it counts either way).
+    pub(crate) fn clears_anything(&self) -> bool {
+        self.snapshot.items.len() > untried(self)
+            || self.snapshot.retained_inputs.iter().any(clears_retained)
+    }
+
     /// Clears waiting inputs in one commit; in-flight evidence remains available to late settlement.
     pub(crate) fn clear_waiting(&mut self) -> Result<ClearedWaiting, String> {
         let mut next = requeued(self, |_| true);
@@ -390,7 +397,7 @@ impl Owner {
         }
         let (mut retained, mut owed, mut uncertain) = (Vec::new(), Vec::new(), 0);
         for entry in &mut next.retained_inputs {
-            if entry.notice.kind == super::retained::CLEARED_NOTICE {
+            if !clears_retained(entry) {
                 continue;
             }
             retained.extend(entry.input.members().cloned());
@@ -416,6 +423,11 @@ impl Owner {
             kept: first,
         })
     }
+}
+
+/// A retained entry a clear takes: every one an earlier clear has not already answered.
+fn clears_retained(entry: &RetainedInput) -> bool {
+    entry.notice.kind != super::retained::CLEARED_NOTICE
 }
 
 /// Only a proven-unsent attempt without an earlier terminal notice can acquire cancellation debt.
