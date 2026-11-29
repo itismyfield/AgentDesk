@@ -160,3 +160,5 @@ pub(in crate::services::discord) fn tui_structurally_idle(
 mod krx_discord_dl_tests;
 #[cfg(all(test, unix))]
 mod krx_discord_dl_unix_tests;
+#[cfg(test)]
+mod log_tests;
