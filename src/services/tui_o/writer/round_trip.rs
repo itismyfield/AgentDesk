@@ -40,9 +40,9 @@ pub fn cases(bot_id: u64) -> Vec<(String, String)> {
         ),
         (
             "limit_paragraph",
-            format!("{}\n\n{}", "a".repeat(1980), "b".repeat(100)),
+            format!("{}\n\n{}", "a".repeat(1985), "b".repeat(100)),
         ),
-        ("limit_list", format!("{}\n  - item", "a".repeat(1980))),
+        ("limit_list", format!("{}\n  - item", "a".repeat(1985))),
     ];
     let mut out = Vec::new();
     for (name, text) in samples {
