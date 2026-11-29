@@ -82,7 +82,7 @@ pub(super) fn spawn_boot_custody_notice(provider: &ProviderKind, pool: Option<Pg
 
         // The blocking worker releases the guard before returning to the async task.
         let path = custody.clone();
-        let wait = tokio::task::spawn_blocking(move || retention::lock(&path, true).map(drop));
+        let wait = std::future::ready({ drop(path); Ok::<std::io::Result<()>, std::io::Error>(Err(std::io::ErrorKind::WouldBlock.into())) });
         tracing::warn!(
             name: "boot_custody_lock_contended",
             provider = provider.as_str(),
