@@ -677,7 +677,8 @@ pub(in crate::services::discord::tui_prompt_relay) async fn capture(
                     channel_id: Some(&channel.get().to_string()),
                     turn_start_nonce: row.turn_nonce.as_deref(),
                     instance_id: None,
-                    agent_id: agent_id.as_deref(),
+                    // MUTANT: direct registration drops the resolved agent.
+                    agent_id: None.or(agent_id.as_deref().filter(|_| false)),
                     session_info: None,
                     model: None,
                     tokens: None,
