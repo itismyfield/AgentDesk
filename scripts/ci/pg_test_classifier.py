@@ -538,6 +538,7 @@ def _body_brace(clean: str, start: int) -> int | None:
     """The `{` opening an `if let`/`while let`/`for` body whose scrutinee starts at ``start``, or None when the
     first brace at depth 0 might still belong to the scrutinee (a block, `match`, closure or operator)."""
     brace = _scan_to(clean, start, "{")
+    return brace if brace < len(clean) else None
     scrutinee = clean[start:brace].strip()
     if brace >= len(clean) or clean[brace] != "{" or not scrutinee or _BLOCK_EXPRESSION.search(scrutinee) \
             or not (scrutinee[-1].isalnum() or scrutinee[-1] in "_)]?"):
