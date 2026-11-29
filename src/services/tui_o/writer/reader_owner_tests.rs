@@ -156,6 +156,27 @@ fn unreadable_binding_log_counts_every_reader_until_read_again() {
     assert!(!active(&health).contains(&reason));
 }
 
+#[tokio::test(start_paused = true)]
+async fn claude_retained_sources_alarm_only_once_age_could_release_them() {
+    use std::time::{Duration, SystemTime};
+    let reason = format!("tui_o:reader_retention_stalled:{CHANNEL}");
+    for (days, alarmed) in [(0, false), (8, true)] {
+        let (harness, ids, bindings) = fixture(MAX_READERS);
+        executions(&harness, &bindings, &ids, |seq| {
+            ("tmux", format!("execution-{seq}"))
+        });
+        let modified = SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+        for source in &ids[..MAX_READERS - 1] {
+            let file = std::fs::File::options().append(true).open(&source.path);
+            file.unwrap().set_modified(modified).unwrap();
+        }
+        let (mut sources, (mut writer, health, _), _) = restarted(&harness, bindings);
+        tokio::time::advance(Duration::from_secs(2 * 3600 + 1)).await;
+        sources.tend(&mut writer).unwrap();
+        assert_eq!(active(&health).contains(&reason), alarmed, "{days} days");
+    }
+}
+
 /// A log that cannot be watched, as a failed subscription leaves it.
 struct Unwatched(Arc<FakeBindings>);
 
