@@ -1,6 +1,6 @@
 use crate::config::TestRuntimeRootGuard;
 use crate::services::cluster::attachment_transfer::{self as assets, uploads::Upload};
-use crate::services::discord::health::turn_deliver::inject::queued_owner::v2_effect;
+use crate::services::discord::health::v2_effect;
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use crate::services::turn_orchestrator::queued_head::v2::{

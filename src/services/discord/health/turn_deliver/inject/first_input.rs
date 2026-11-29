@@ -57,7 +57,7 @@ async fn submit<O: Send + 'static>(
 }
 
 #[path = "first_input/pg_tests.rs"]
-pub(crate) mod pg_tests;
+pub(in crate::services) mod pg_tests;
 
 pub(crate) async fn v2_cold_bootstrap<O: Send + 'static>(
     mailbox: &ChannelMailboxHandle,

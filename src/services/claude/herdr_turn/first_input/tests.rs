@@ -3,8 +3,8 @@ use crate::services::claude::herdr_turn::{
     Attached, HerdrTurn, not_held, submit_for_test, submit_owned_for_test,
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
-use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
-use crate::services::discord::health::turn_deliver::inject::first_input::v2_cold_bootstrap;
+use crate::services::discord::health::v2_cold_bootstrap;
+use crate::services::discord::health::v2_cold_fixture;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::krx_claude_tests::claude_herdr_first_input::{NONCE, bound_target};
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};

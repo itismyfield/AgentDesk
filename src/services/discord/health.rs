@@ -91,7 +91,7 @@ pub(in crate::services::discord) use transcript_binding_stall::o_owns;
 pub(in crate::services::discord) use transcript_binding_stall::o_witness_backdate_for_tests;
 mod thread_turn;
 pub(crate) use thread_turn::ThreadTurnRuntime;
-pub(crate) mod turn_deliver;
+pub(in crate::services) mod turn_deliver;
 mod unbound_owners;
 mod unpaired_active_token;
 pub(in crate::services::discord) use unbound_owners::UnboundRuntimeSnapshot;
@@ -142,6 +142,13 @@ pub(crate) use transcript_binding_stall::o_verdict_for_tests;
 #[cfg(unix)]
 pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::decision_target;
+#[cfg(test)]
+#[cfg(unix)]
+pub(crate) use turn_deliver::inject::{
+    first_input::{pg_tests::v2_cold_fixture, v2_cold_bootstrap},
+    queued_owner::v2_effect,
+    queued_reconcile::v2_settle_exact,
+};
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
     InjectPane, claim_kinded, end_turn, inject_hook, queue_texts, register_inject_runtime,

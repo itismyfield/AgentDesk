@@ -1,6 +1,6 @@
 use crate::config::TestRuntimeRootGuard;
-use crate::services::discord::health::turn_deliver::inject::queued_owner::v2_effect;
-use crate::services::discord::health::turn_deliver::inject::queued_reconcile::v2_settle_exact;
+use crate::services::discord::health::v2_effect;
+use crate::services::discord::health::v2_settle_exact;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::pending_queue_persistence::{
     PendingQueueItem, pending_queue_file_path,

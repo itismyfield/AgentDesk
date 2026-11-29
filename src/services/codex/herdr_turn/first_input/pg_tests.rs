@@ -7,7 +7,7 @@ use crate::services::codex::herdr_turn::{
     CodexHerdrTurn, logged_source_for_test as logged_source, submit_for_test as submit,
     submit_owned_for_test as submit_owned,
 };
-use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
+use crate::services::discord::health::v2_cold_fixture;
 use crate::services::discord::queue_io::input_owner::cold::v2_cold_observed;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
