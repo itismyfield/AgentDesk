@@ -537,6 +537,9 @@ mod dormancy_tests;
 #[cfg(test)]
 #[path = "unbound/unit_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "unbound/owner_namespace_tests.rs"]
+mod owner_namespace_tests;
 
 mod binding_metadata;
 mod cross_runtime_owners;
