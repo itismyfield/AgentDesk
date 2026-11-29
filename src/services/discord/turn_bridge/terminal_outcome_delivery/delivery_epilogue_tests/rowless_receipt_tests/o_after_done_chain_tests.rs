@@ -1,7 +1,20 @@
 //! An O channel's Claude TUI turn from the after-Done watcher handoff to its completed panel,
 //! and the real bridge's terminal owner for each order the producer's frames can arrive in.
 
-use super::*;
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::{ReplaceBehaviour, TerminalDeliveryDriver, DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TMUX_SESSION, DRIVER_USER_MSG_ID};
+use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
+use crate::services::discord::inflight::{self, InflightTurnState};
+use crate::services::memory::TokenUsage;
+use crate::services::provider::{CancelToken, ProviderKind};
+use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use std::sync::Arc;
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::{DRIVER_BODY, DriverCall, drive_bridge_stream_tick, prove_claude_input};
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::{run, run_postlude, run_postlude_for_owner};
+use crate::services::discord::turn_bridge::{BridgeCompletionSignal, TurnBridgeContext, spawn_turn_bridge};
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::TerminalOutcomeDeliveryState;
+use crate::services::discord::turn_bridge::WatcherHandoffClaimOutcome;
+use crate::services::discord::mailbox_try_start_turn;
+use std::time::Instant;
 use crate::services::discord::status_panel_singleton_store as singleton;
 use crate::services::discord::turn_bridge::runtime_handoff_loop::{
     RuntimeHandoffLoopContext, RuntimeHandoffLoopMessage, RuntimeHandoffLoopState,
@@ -412,8 +425,7 @@ async fn i7441b_o_tick_empty_tail_nonempty_tail_and_after_done_settle_pg() {
 
         inflight::save_inflight_state(&driver.inflight).unwrap();
         let _o = test_override::force_channels(&[(DRIVER_CHANNEL_ID, ClaudeTui)]);
-        let (sent, _, row) =
-            super::super::drive_bridge_stream_tick(&driver, driver.inflight.clone()).await;
+        let (sent, _, row) = drive_bridge_stream_tick(&driver, driver.inflight.clone()).await;
         assert_eq!(sent, DRIVER_BODY.len(), "actual O tick consumes its prefix");
         let (mut ctx, mut state) = driver.parts();
         state.full_response = f.body.clone();

@@ -684,7 +684,10 @@ mod tests {
             "expected streaming cap error, got truncated-or-ok result: {:?}",
             result.as_ref().map(|s| s.len())
         );
-        crate::test_support::wait::join_within(server, crate::test_support::wait::WAIT_CAP);
+        adk_test_support::test_support::wait::join_within(
+            server,
+            adk_test_support::test_support::wait::WAIT_CAP,
+        );
         let delivered = sent.load(std::sync::atomic::Ordering::SeqCst);
         assert!(
             delivered < total,
@@ -889,13 +892,13 @@ mod tests {
             std::time::Duration::from_millis(20),
         );
         let observe_at = std::time::Instant::now() + std::time::Duration::from_millis(40);
-        crate::test_support::wait::poll_within(
+        adk_test_support::test_support::wait::poll_within(
             async || {
                 (std::time::Instant::now() >= observe_at)
                     .then_some(())
                     .ok_or_else(|| "original observation time has not elapsed".into())
             },
-            crate::test_support::wait::WAIT_CAP,
+            adk_test_support::test_support::wait::WAIT_CAP,
             "original bridge observation time",
         )
         .await

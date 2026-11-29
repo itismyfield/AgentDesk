@@ -3,9 +3,11 @@
 //! fields, keeping `SharedData`'s public surface and every call site
 //! unchanged.
 
+pub(super) mod catch_up_retry;
 mod g7_host;
 #[path = "gateway_lease_diagnostics.rs"]
 pub(in crate::services::discord) mod gateway_lease_diagnostics;
+pub(super) mod health_ports;
 #[path = "router_ports.rs"]
 mod router_ports;
 pub(in crate::services::discord) use router_ports::{
@@ -20,10 +22,27 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::provider::ProviderKind;
 
+use super::outbound::restart_report_types::{RestartAttempt, RestartReportContext};
 use super::{
     ModelPickerPendingState, QueueExitVisibleCard, SharedData, placeholder_cleanup,
     placeholder_controller, placeholder_live_events,
 };
+
+type CatchUpRetrySweep = for<'a> fn(
+    &'a Arc<serenity::Http>,
+    &'a Arc<SharedData>,
+    &'a ProviderKind,
+    &'a std::collections::HashMap<ChannelId, catch_up_retry::CatchUpRetryState>,
+) -> PortFuture<'a, ()>;
+
+/// Catch-up and restart operations installed by the runtime bootstrap.
+pub(in crate::services::discord) struct RuntimePorts {
+    pub(in crate::services::discord) catch_up_retry_sweep: CatchUpRetrySweep,
+    pub(in crate::services::discord) announce_restart:
+        fn(&RestartReportContext) -> Result<RestartAttempt, String>,
+    pub(in crate::services::discord) clear_restart_report: fn(&ProviderKind, u64, &RestartAttempt),
+    pub(in crate::services::discord) clear_restart_report_for_orphan: fn(&ProviderKind, u64),
+}
 
 /// #3038 cluster F — live-placeholder/status-panel state: cleanup
 /// tombstones, serialized placeholder edits, the recent live-event/
@@ -75,7 +94,7 @@ impl SharedData {
     pub(in crate::services::discord) fn serenity_http_or_token_fallback(
         &self,
     ) -> Option<Arc<serenity::http::Http>> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(http) = test_rest::current() {
             return Some(http);
         }
@@ -90,78 +109,15 @@ impl SharedData {
 }
 
 /// Lets a test stand a recording Discord REST client in for the runtime caches on its thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[path = "shared_state_rest_hook_test_support.rs"]
+mod shared_state_rest_hook_tests;
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod test_rest {
-    use super::serenity;
-    use std::cell::RefCell;
-    use std::sync::Arc;
-
-    thread_local! {
-        static HTTP: RefCell<Option<Arc<serenity::http::Http>>> = const { RefCell::new(None) };
-    }
-
-    pub(super) fn current() -> Option<Arc<serenity::http::Http>> {
-        HTTP.with(|cell| cell.borrow().clone())
-    }
-
-    pub(in crate::services::discord) struct Guard(Option<Arc<serenity::http::Http>>);
-
-    pub(in crate::services::discord) fn install(http: Arc<serenity::http::Http>) -> Guard {
-        Guard(HTTP.with(|cell| cell.replace(Some(http))))
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            HTTP.with(|cell| *cell.borrow_mut() = self.0.take());
-        }
-    }
-
-    /// REST requests as `(method, message id)`; a POST records the id the mock created.
-    pub(in crate::services::discord) type RestLog = Arc<std::sync::Mutex<Vec<(String, u64)>>>;
-
-    /// A recording REST mock installed for this thread; created messages count up from `base`.
-    pub(in crate::services::discord) async fn recording_mock(
-        base: u64,
-        channel: u64,
-    ) -> (RestLog, Guard) {
-        use axum::{
-            Json, Router, http::Method, http::StatusCode, http::Uri, response::IntoResponse,
-        };
-        let (log, next) = (RestLog::default(), Arc::new(std::sync::Mutex::new(base)));
-        let recorded = Arc::clone(&log);
-        let app = Router::new().fallback(move |method: Method, uri: Uri| {
-            let (log, next) = (Arc::clone(&recorded), Arc::clone(&next));
-            async move {
-                let tail = uri.path().rsplit('/').next().unwrap_or_default();
-                let id = tail.parse::<u64>().unwrap_or_else(|_| {
-                    let mut next = next.lock().unwrap();
-                    *next += 1;
-                    *next - 1
-                });
-                log.lock().unwrap().push((method.to_string(), id));
-                if method == Method::DELETE {
-                    return StatusCode::NO_CONTENT.into_response();
-                }
-                Json(serde_json::json!({
-                    "id": id.to_string(), "channel_id": channel.to_string(), "content": "",
-                    "author": {"id":"1", "username":"bot", "discriminator":"0001", "avatar":null},
-                    "timestamp":"2026-10-01T00:00:00+00:00", "edited_timestamp":null,
-                    "tts":false, "mention_everyone":false, "mentions":[], "mention_roles":[],
-                    "attachments":[], "embeds":[], "pinned":false, "type":0
-                }))
-                .into_response()
-            }
-        });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let http = Arc::new(
-            serenity::HttpBuilder::new("test-token")
-                .proxy(format!("http://{}", listener.local_addr().unwrap()))
-                .ratelimiter_disabled(true)
-                .build(),
-        );
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        (log, install(http))
-    }
+    pub(super) use super::shared_state_rest_hook_tests::current;
+    pub(in crate::services::discord) use super::shared_state_rest_hook_tests::{
+        Guard, install, recording_mock,
+    };
 }
 
 /// #3038 cluster C — queued-placeholder handoff state: the `📬 메시지 대기 중`

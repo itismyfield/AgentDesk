@@ -186,12 +186,20 @@ fn isolated_capture_interference_and_append_equivalence() {
         }
         return;
     }
+    let test_name = format!(
+        "{}::isolated_capture_interference_and_append_equivalence",
+        module_path!().split_once("::").unwrap().1
+    );
     for case in [
         "empty", "seeded", "foreign", "clear", "flood", "poison", "negative",
     ] {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["services::krx_config_tests::capture_stress_tests::isolated_capture_interference_and_append_equivalence", "--exact", "--nocapture"])
-            .env(CASE, case).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            .args([&test_name, "--exact", "--nocapture"])
+            .env(CASE, case)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while child.try_wait().unwrap().is_none() {
             if std::time::Instant::now() >= deadline {

@@ -175,7 +175,7 @@ mod parser_tests;
 #[cfg(unix)]
 #[test]
 fn production_entry_ignores_seeded_environment_and_agent_op() {
-    use crate::test_support::wait::{WAIT_CAP, join_within};
+    use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
     use std::os::unix::fs::PermissionsExt;
     const CHILD: &str = "ADK_DECISION_UNINSTALLED_PROBE";
     if std::env::var_os(CHILD).is_some() {

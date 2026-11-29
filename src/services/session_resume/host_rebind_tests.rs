@@ -687,3 +687,482 @@ fn resume_refuses_what_the_host_guard_keeps_before_any_change_pg() {
         db.drop().await;
     });
 }
+
+mod resume_tests {
+
+    use crate::services::discord::health::resume_ports;
+    use crate::services::provider::ProviderKind;
+    use crate::services::session_resume::{
+        RESUME_CRITICAL_SECTION_WARN_AFTER, ResumePreviousOptions, ResumeRebindError,
+        ResumeRuntimeBindingClearOutcome, catalog, clear_resume_runtime_binding,
+        perform_resume_rebind, start_resume_critical_section_watchdog,
+    };
+    use axum::{Json, http::StatusCode};
+    use catalog::{
+        discover_previous_claude_session_off_runtime, discover_previous_claude_session_scoped,
+        worktree_lineage_stem,
+    };
+    use filetime::{FileTime, set_file_mtime};
+    use poise::serenity_prelude::ChannelId;
+
+    #[test]
+    fn transition_busy_response_exposes_retryable_korean_contract() {
+        let (status, Json(body)) = ResumeRebindError::TransitionBusy.into_response();
+        assert_eq!(status, StatusCode::CONFLICT);
+        let error = body["error"]
+            .as_str()
+            .expect("busy response has error text");
+        assert!(error.contains("3초"));
+        assert!(error.contains("/resume을 다시 시도"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn critical_section_watchdog_records_once_without_cancelling_work() {
+        let channel_id = ChannelId::new(9_479_404);
+        let provider = ProviderKind::Claude;
+        let count = || {
+            crate::services::observability::metrics::snapshot()
+                .into_iter()
+                .find(|row| row.channel_id == channel_id.get() && row.provider == "claude")
+                .map_or(0, |row| row.resume_critical_section_overrun)
+        };
+        let before = count();
+        let watchdog = start_resume_critical_section_watchdog(
+            channel_id,
+            &provider,
+            RESUME_CRITICAL_SECTION_WARN_AFTER,
+        );
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(
+            RESUME_CRITICAL_SECTION_WARN_AFTER - std::time::Duration::from_secs(1),
+        )
+        .await;
+        tokio::task::yield_now().await;
+        assert_eq!(count(), before);
+
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(count(), before + 1);
+        drop(watchdog);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn completed_critical_section_cancels_its_watchdog() {
+        let channel_id = ChannelId::new(9_479_405);
+        let provider = ProviderKind::Claude;
+        let before = crate::services::observability::metrics::snapshot()
+            .into_iter()
+            .find(|row| row.channel_id == channel_id.get() && row.provider == "claude")
+            .map_or(0, |row| row.resume_critical_section_overrun);
+        let watchdog = start_resume_critical_section_watchdog(
+            channel_id,
+            &provider,
+            RESUME_CRITICAL_SECTION_WARN_AFTER,
+        );
+        tokio::task::yield_now().await;
+        drop(watchdog);
+        tokio::time::advance(RESUME_CRITICAL_SECTION_WARN_AFTER).await;
+        tokio::task::yield_now().await;
+
+        let after = crate::services::observability::metrics::snapshot()
+            .into_iter()
+            .find(|row| row.channel_id == channel_id.get() && row.provider == "claude")
+            .map_or(0, |row| row.resume_critical_section_overrun);
+        assert_eq!(after, before);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn off_runtime_discovery_preserves_selection_and_runtime_progress() {
+        let tmp = unique_tmp("off-runtime");
+        let claude_home = tmp.join(".claude");
+        let parent = tmp.join("worktrees");
+        let cwd = parent.join("claude-adk-cc-20260101-000001");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let prior = "22222222-2222-2222-2222-222222222222";
+        write_transcript(&claude_home, &cwd, prior, 2_000);
+
+        let expected = discover_previous_claude_session_scoped(
+            Some(cwd.to_str().unwrap()),
+            None,
+            &no_live_bound(),
+            Some(&claude_home),
+        );
+        let selected = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            discover_previous_claude_session_off_runtime(
+                Some(cwd.to_string_lossy().to_string()),
+                None,
+                no_live_bound(),
+                Some(claude_home),
+            ),
+        )
+        .await
+        .expect("blocking discovery must complete")
+        .expect("blocking task must not fail")
+        .expect("prior session must be selected");
+
+        assert_eq!(Some(selected.clone()), expected);
+        assert_eq!(selected.session_id, prior);
+        assert_eq!(selected.cwd, cwd.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn discover_returns_none_without_current_cwd() {
+        assert_eq!(
+            discover_previous_claude_session_scoped(
+                None,
+                None,
+                &std::collections::HashSet::new(),
+                None,
+            ),
+            None,
+        );
+    }
+
+    fn unique_tmp(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("resume-{tag}-{}-{nanos}", std::process::id()))
+    }
+
+    fn write_transcript(
+        claude_home: &std::path::Path,
+        cwd: &std::path::Path,
+        sid: &str,
+        mtime_secs: i64,
+    ) -> std::path::PathBuf {
+        let dir = crate::services::claude_tui::transcript_tail::claude_project_dir_for_cwd(
+            cwd,
+            Some(claude_home),
+        )
+        .unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{sid}.jsonl"));
+        std::fs::write(&path, b"{}\n").unwrap();
+        set_file_mtime(&path, FileTime::from_unix_time(mtime_secs, 0)).unwrap();
+        path
+    }
+
+    fn no_live_bound() -> std::collections::HashSet<String> {
+        std::collections::HashSet::new()
+    }
+
+    #[test]
+    fn resume_runtime_binding_clear_absence_is_success() {
+        let _guard = crate::services::tui_prompt_dedupe::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        crate::services::tui_prompt_dedupe::reset_state_for_tests();
+
+        assert_eq!(
+            clear_resume_runtime_binding("AgentDesk-claude-already-dead"),
+            ResumeRuntimeBindingClearOutcome::AlreadyAbsent {
+                tmux_session: "AgentDesk-claude-already-dead".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn lineage_stem_strips_only_datetime_suffix() {
+        assert_eq!(
+            worktree_lineage_stem("claude-adk-cc-20260723-054531"),
+            "claude-adk-cc"
+        );
+        assert_eq!(
+            worktree_lineage_stem("claude-adk-cc-20260723-050333"),
+            "claude-adk-cc"
+        );
+        // Different agent slug — different lineage.
+        assert_eq!(
+            worktree_lineage_stem("claude-adk-dash-cc"),
+            "claude-adk-dash-cc"
+        );
+        // No datetime suffix — the whole name is the stem.
+        assert_eq!(worktree_lineage_stem("issue-123-fix"), "issue-123-fix");
+        assert_eq!(
+            worktree_lineage_stem("한글작업디렉터리"),
+            "한글작업디렉터리"
+        );
+    }
+
+    #[test]
+    fn discover_skips_current_and_picks_newest_prior_in_lineage() {
+        let tmp = unique_tmp("newest");
+        let claude_home = tmp.join(".claude");
+        let parent = tmp.join("worktrees");
+        // Same lineage stem `claude-adk-cc`, different timestamps.
+        let cwd_a = parent.join("claude-adk-cc-20260101-000001");
+        let cwd_b = parent.join("claude-adk-cc-20260101-000002");
+        std::fs::create_dir_all(&cwd_a).unwrap();
+        std::fs::create_dir_all(&cwd_b).unwrap();
+
+        let current = "11111111-1111-1111-1111-111111111111";
+        let prior_a = "22222222-2222-2222-2222-222222222222";
+        let prior_b = "33333333-3333-3333-3333-333333333333";
+
+        // Current binding is the newest file overall, but must be skipped.
+        write_transcript(&claude_home, &cwd_a, current, 3_000);
+        write_transcript(&claude_home, &cwd_a, prior_a, 1_000);
+        // Sibling (same lineage) holds the newest *prior* transcript.
+        write_transcript(&claude_home, &cwd_b, prior_b, 2_000);
+
+        let result = discover_previous_claude_session_scoped(
+            Some(cwd_a.to_str().unwrap()),
+            Some(current),
+            &no_live_bound(),
+            Some(&claude_home),
+        )
+        .expect("a prior session should be selected");
+
+        assert_eq!(result.session_id, prior_b, "newest prior transcript wins");
+        assert_eq!(result.cwd, cwd_b.to_string_lossy());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn discover_ignores_out_of_lineage_sibling_worktree() {
+        let tmp = unique_tmp("lineage");
+        let claude_home = tmp.join(".claude");
+        let parent = tmp.join("worktrees");
+        let cwd = parent.join("claude-adk-cc-20260101-000001");
+        // Unrelated agent (different lineage stem) with a NEWER transcript.
+        let other_agent = parent.join("claude-adk-dash-cc-20260101-000009");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&other_agent).unwrap();
+
+        let current = "11111111-1111-1111-1111-111111111111";
+        let dash_prior = "99999999-9999-9999-9999-999999999999";
+        write_transcript(&claude_home, &cwd, current, 1_000);
+        // Newer, but belongs to a different agent lineage → must be ignored.
+        write_transcript(&claude_home, &other_agent, dash_prior, 9_000);
+
+        assert_eq!(
+            discover_previous_claude_session_scoped(
+                Some(cwd.to_str().unwrap()),
+                Some(current),
+                &no_live_bound(),
+                Some(&claude_home),
+            ),
+            None,
+            "an out-of-lineage sibling's transcript must never be auto-selected",
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn discover_excludes_live_bound_session() {
+        let tmp = unique_tmp("live-bound");
+        let claude_home = tmp.join(".claude");
+        let parent = tmp.join("worktrees");
+        let cwd = parent.join("claude-adk-cc-20260101-000001");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let current = "11111111-1111-1111-1111-111111111111";
+        let prior_bound = "22222222-2222-2222-2222-222222222222";
+        write_transcript(&claude_home, &cwd, current, 1_000);
+        write_transcript(&claude_home, &cwd, prior_bound, 2_000);
+
+        // The only prior transcript is currently bound to some live channel.
+        let mut live = std::collections::HashSet::new();
+        live.insert(prior_bound.to_string());
+
+        assert_eq!(
+            discover_previous_claude_session_scoped(
+                Some(cwd.to_str().unwrap()),
+                Some(current),
+                &live,
+                Some(&claude_home),
+            ),
+            None,
+            "a session another channel is actively bound to must not be adopted",
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn discover_returns_none_when_only_current_binding_exists() {
+        let tmp = unique_tmp("only-current");
+        let claude_home = tmp.join(".claude");
+        let parent = tmp.join("worktrees");
+        let cwd = parent.join("claude-adk-cc-20260101-000001");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let current = "44444444-4444-4444-4444-444444444444";
+        write_transcript(&claude_home, &cwd, current, 5_000);
+
+        assert_eq!(
+            discover_previous_claude_session_scoped(
+                Some(cwd.to_str().unwrap()),
+                Some(current),
+                &no_live_bound(),
+                Some(&claude_home),
+            ),
+            None,
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn selected_sibling_rebinds_durable_cwd_wrong_cwd_refuses_and_auto_still_works_pg() {
+        use catalog::tests::Fixture;
+        let f = Fixture::new();
+        f.transcript(
+            &f.sibling,
+            "22222222-2222-2222-2222-222222222222",
+            "{\"type\":\"ai-title\",\"aiTitle\":\"선택한 작업\"}\n",
+            2000,
+        );
+        let choices = f.choices(None, &std::collections::HashSet::new(), "선택");
+        let id = choices[0].session_id.clone();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let key = "i6483-selected-sibling";
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, cwd, claude_session_id) VALUES ($1, 'claude', 'idle', $2, 'old')")
+            .bind(key).bind(f.current.to_str().unwrap()).execute(&pool).await.unwrap();
+        let wrong = ResumePreviousOptions {
+            session_id: Some(id.clone()),
+            cwd: Some(f.current.to_string_lossy().into_owned()),
+        };
+        let result = catalog::scope_claude_home_for_tests(
+            f.home.clone(),
+            perform_resume_rebind(
+                &pool,
+                resume_ports(None),
+                key,
+                Some(ProviderKind::Claude),
+                None,
+                "i6483-no-runtime",
+                &wrong,
+            ),
+        )
+        .await
+        .unwrap_err();
+        let (status, axum::Json(body)) = result.into_response();
+        assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains(f.sibling.to_str().unwrap())
+        );
+        let before: (String, String) =
+            sqlx::query_as("SELECT cwd, claude_session_id FROM sessions WHERE session_key=$1")
+                .bind(key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            before,
+            (f.current.to_string_lossy().into_owned(), "old".to_string())
+        );
+        let selected = ResumePreviousOptions {
+            session_id: Some(id),
+            cwd: None,
+        };
+        let result = catalog::scope_claude_home_for_tests(
+            f.home.clone(),
+            perform_resume_rebind(
+                &pool,
+                resume_ports(None),
+                key,
+                Some(ProviderKind::Claude),
+                None,
+                "i6483-no-runtime",
+                &selected,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.target_cwd, f.sibling.to_string_lossy());
+        assert!(!result.auto_selected);
+        let durable: (String, String, String) = sqlx::query_as(
+            "SELECT cwd, claude_session_id, raw_provider_session_id FROM sessions WHERE session_key=$1",
+        )
+        .bind(key)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            durable,
+            (
+                f.sibling.to_string_lossy().into_owned(),
+                "22222222-2222-2222-2222-222222222222".to_string(),
+                "22222222-2222-2222-2222-222222222222".to_string()
+            )
+        );
+        sqlx::query("UPDATE sessions SET cwd=$2, claude_session_id='old', raw_provider_session_id='old' WHERE session_key=$1")
+            .bind(key).bind(f.current.to_str().unwrap()).execute(&pool).await.unwrap();
+        let result = catalog::scope_claude_home_for_tests(
+            f.home.clone(),
+            perform_resume_rebind(
+                &pool,
+                resume_ports(None),
+                key,
+                Some(ProviderKind::Claude),
+                None,
+                "i6483-no-runtime",
+                &ResumePreviousOptions::default(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(result.auto_selected);
+        assert_eq!(result.target_cwd, f.sibling.to_string_lossy());
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn missing_transcript_refuses_rebind_before_mutation_pg() {
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let cwd = tempfile::tempdir().unwrap();
+        let key = "i6483-missing-transcript";
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, cwd, claude_session_id) VALUES ($1, 'claude', 'idle', $2, 'old')")
+            .bind(key).bind(cwd.path().to_str().unwrap()).execute(&pool).await.unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let result = catalog::scope_claude_home_for_tests(
+            home.path().to_path_buf(),
+            perform_resume_rebind(
+                &pool,
+                resume_ports(None),
+                key,
+                Some(ProviderKind::Claude),
+                None,
+                "i6483-no-runtime",
+                &ResumePreviousOptions {
+                    session_id: Some(id.clone()),
+                    cwd: Some(cwd.path().to_string_lossy().into_owned()),
+                },
+            ),
+        )
+        .await;
+        let (status, axum::Json(body)) = result
+            .expect_err("an existing cwd without a transcript must fail")
+            .into_response();
+        assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        let error = body["error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("세션 {} 트랜스크립트를 찾지 못함", &id[..8])),
+            "{error}"
+        );
+        let binding: String =
+            sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key=$1")
+                .bind(key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(binding, "old");
+        pool.close().await;
+        db.drop().await;
+    }
+}

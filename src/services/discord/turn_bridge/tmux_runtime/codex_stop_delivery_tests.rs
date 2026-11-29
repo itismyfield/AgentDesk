@@ -1,282 +1,43 @@
 //! Real mailbox command admission, canonical PG rows, binding logs and Herdr socket effects.
-use super::super::judged_stop::{CommandStop, begin_command_stop};
-use super::super::stop_host::StopTarget;
-use super::super::stop_host::tests::{Fixture, Mark, mark, run};
-use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{
-    HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedLocation, HostedOwner, SourceRef,
+use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery::{
+    HerdrDelivery, HerdrNotSent, HerdrStop, admit_herdr_command, interrupt_herdr,
 };
-use crate::services::discord::SharedData;
+use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery_hook_test_support::{
+    AFTER_HERDR_INTENT, AFTER_IDENTITY, AFTER_SEND, BEFORE_LATE_STOP, TestBindingRoot,
+};
+use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery_test_support::{
+    Case, Switch, capture_stop_events,
+};
+use crate::services::discord::turn_bridge::tmux_runtime::judged_stop::{
+    CommandStop, begin_command_stop,
+};
+use crate::services::discord::turn_bridge::tmux_runtime::stop_host::StopTarget;
+use crate::services::discord::turn_bridge::tmux_runtime::stop_host::tests::{
+    Fixture, Mark, mark, run,
+};
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::provider::cancel_token_claude_interrupt::{
+    HerdrSubmission, HerdrTurnStart, herdr_stop_settlement_available,
+};
+use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, NODE, PANE};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as events};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use serde_json::json;
-use std::sync::Mutex;
-
-pub(super) static AFTER_IDENTITY: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
-static AFTER_SEND: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
-
-/// Takes the post-send action so the lock is released before it runs.
-pub(super) fn take_after_send() -> Option<Box<dyn FnOnce() + Send>> {
-    AFTER_SEND.lock().unwrap().take()
-}
-
-type Step = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
-static BEFORE_LATE_STOP: Mutex<Option<Step>> = Mutex::new(None);
-
-thread_local! {
-    static AFTER_HERDR_INTENT: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
-}
-
-pub(super) async fn after_herdr_intent() {
-    if let Some(step) = AFTER_HERDR_INTENT.with_borrow_mut(Option::take) {
-        step.await;
-    }
-}
-
-/// Runs the step a test placed between a stop's first Pending and its late arming.
-pub(super) async fn before_late_stop() {
-    let step = BEFORE_LATE_STOP.lock().unwrap().take();
-    if let Some(step) = step {
-        step.await;
-    }
-}
-
-struct Switch;
-impl Switch {
-    fn on() -> Self {
-        HERDR_CANCEL_OVERRIDE.set(Some(true));
-        Self
-    }
-}
-impl Drop for Switch {
-    fn drop(&mut self) {
-        HERDR_CANCEL_OVERRIDE.set(None);
-        *AFTER_IDENTITY.lock().unwrap() = None;
-        *AFTER_SEND.lock().unwrap() = None;
-        *BEFORE_LATE_STOP.lock().unwrap() = None;
-    }
-}
-
-struct Case {
-    shared: Arc<SharedData>,
-    token: Arc<CancelToken>,
-    provider: ProviderKind,
-    owner: HostedOwner,
-    channel: ChannelId,
-    path: PathBuf,
-    rig: HerdrRig,
-    record: HostedExecution,
-}
-impl Case {
-    async fn new(pool: &sqlx::PgPool, root: &Path, provider: ProviderKind, n: u64) -> Self {
-        let mut shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        Arc::get_mut(&mut shared).expect("unshared case").provider = provider.clone();
-        let channel = ChannelId::new(5_340_103_000 + n);
-        let logical = format!("AgentDesk-{}-p10-stop-{n}", provider.as_str());
-        let nonce = format!("{n:032x}");
-        let owner = HostedOwner {
-            provider: provider.as_str().into(),
-            discord_token_hash: shared.token_hash.clone(),
-            channel_id: channel.to_string(),
-            logical_key: logical.clone(),
-            owner_node: NODE.into(),
-            runtime_root: root.display().to_string(),
-        };
-        let rig = HerdrRig::start();
-        use dedupe::binding_context::{BindingContext, PreparedIncarnation};
-        let context = PreparedIncarnation::create(BindingContext {
-            schema: 1,
-            provider: provider.as_str().into(),
-            created_at: chrono::Utc::now(),
-            execution_nonce: nonce.clone(),
-            tmux_session: logical.clone(),
-            channel_id: Some(channel.get()),
-            owner_runtime_root: owner.runtime_root.clone(),
-            host: Some("herdr".into()),
-            expected_native_session_id: None,
-            launch_mode: "fresh".into(),
-            provider_root: None,
-            first_prompt_digest: None,
-            source_policy: None,
-            resume_start: None,
-        })
-        .unwrap()
-        .path;
-        rig.run_provider(&context, false);
-        rig.show_panes(&[PANE]);
-        let mut expected = rig.expected(&nonce);
-        expected.binding_provider = provider.as_str().into();
-        let record = HostedExecution {
-            schema: HOSTED_EXECUTION_SCHEMA,
-            state: HostedState::Bound,
-            execution_nonce: nonce.clone(),
-            owner: owner.clone(),
-            location: Some(HostedLocation {
-                host: "herdr".into(),
-                execution_node: NODE.into(),
-                endpoint_config_key: KEY.into(),
-                socket_addr: rig.socket().display().to_string(),
-                named_session: SESSION.into(),
-                pane_id: PANE.into(),
-            }),
-            expected: Some(expected),
-            source_ref: SourceRef {
-                runtime_root: owner.runtime_root.clone(),
-                channel: channel.to_string(),
-                provider: provider.as_str().into(),
-                logical_key: logical.clone(),
-                execution_nonce: nonce.clone(),
-                initial_source: None,
-                baseline_event_seq: None,
-            },
-        };
-        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, $5)")
-            .bind(format!("{}/{}/{NODE}:{logical}", provider.as_str(), shared.token_hash)).bind(provider.as_str()).bind(&shared.token_hash).bind(channel.to_string()).bind(json!(record)).execute(pool).await.unwrap();
-        mark(&logical, Mark::Herdr);
-        let path = root.join(format!("{logical}.jsonl"));
-        let content = if provider == ProviderKind::Claude {
-            format!(
-                "{}\n{}\n",
-                json!({"type":"user","uuid":"turn-a","message":{"role":"user","content":"go"}}),
-                json!({"type":"assistant","message":{"content":[]}})
-            )
-        } else {
-            format!(
-                "{}\n",
-                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}})
-            )
-        };
-        std::fs::write(&path, content).unwrap();
-        let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
-            &std::fs::metadata(&path).unwrap(),
-        );
-        let event = events::BindingEvent {
-            seq: 1,
-            channel_id: channel.get(),
-            provider: provider.as_str().into(),
-            tmux_session: logical.clone(),
-            execution_nonce: Some(nonce),
-            old: None,
-            new: events::BindingTarget::Source(events::SourceId {
-                session_id: "parent".into(),
-                path: path.clone(),
-                dev,
-                ino,
-            }),
-            cause: events::BindingCause::Startup,
-            parent_hint: None,
-            evidence: events::BindingEvidence {
-                hook_event: Some("SessionStart".into()),
-                received_at: chrono::Utc::now(),
-            },
-            committed_at: chrono::Utc::now(),
-        };
-        let log = root.join(events::BINDING_EVENTS_DIR);
-        std::fs::create_dir_all(&log).unwrap();
-        std::fs::write(
-            log.join(format!("{}.log", channel.get())),
-            format!("{}\n", serde_json::to_string(&event).unwrap()),
-        )
-        .unwrap();
-        dedupe::register_tmux_runtime_binding(
-            &logical,
-            dedupe::TuiRuntimeBinding {
-                runtime_kind: if provider == ProviderKind::Claude {
-                    crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui
-                } else {
-                    crate::services::agent_protocol::RuntimeHandoffKind::CodexTui
-                },
-                output_path: path.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some("parent".into()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
-        );
-        let token = Arc::new(CancelToken::new());
-        let observation = token.prepare_herdr_interrupt(provider.clone(), &owner);
-        observation.submission.lock().unwrap().submission = HerdrSubmission::Submitted;
-        if provider == ProviderKind::Codex {
-            assert!(observation.record_turn_start(HerdrTurnStart {
-                execution_nonce: record.execution_nonce.clone(),
-                source: path.clone(),
-                file: Some((dev, ino)),
-                offset: 0,
-                submitted_at: None,
-            }));
-        }
-        assert!(
-            crate::services::discord::mailbox_try_start_turn(
-                &shared,
-                channel,
-                token.clone(),
-                UserId::new(7),
-                MessageId::new(channel.get() + 1)
-            )
-            .await
-        );
-        let case = Self {
-            shared,
-            token,
-            provider,
-            owner,
-            channel,
-            path,
-            rig,
-            record,
-        };
-        case.screen(true);
-        case
-    }
-    fn screen(&self, busy: bool) {
-        let text = match (&self.provider, busy) {
-            (ProviderKind::Claude, true) => "· Actioning… (4m 7s · esc to interrupt)",
-            (ProviderKind::Codex, true) => "• Working (1s • esc to interrupt)",
-            _ => "Ready for input (type message + Enter)",
-        };
-        self.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":text,"revision":3,"truncated":false}}));
-    }
-    async fn delivery(&self, reason: &str) -> HerdrDelivery {
-        match admit_herdr_command(
-            &self.token,
-            Some(&self.token),
-            &self.provider,
-            self.channel.get(),
-            &self.shared.token_hash,
-            reason,
-        ) {
-            Ok(()) => {
-                interrupt_herdr(
-                    self.shared.pg_pool.as_ref().unwrap(),
-                    &self.token,
-                    &self.provider,
-                )
-                .await
-            }
-            Err(reason) => HerdrDelivery::NotSent(reason),
-        }
-    }
-    fn escapes(&self) -> usize {
-        let writes = self.rig.sends();
-        for write in &writes {
-            assert_eq!(write, &json!({"pane_id":PANE,"keys":["esc"]}));
-        }
-        writes.len()
-    }
-}
-impl Drop for Case {
-    fn drop(&mut self) {
-        dedupe::clear_tmux_runtime_binding(&self.owner.logical_key);
-    }
-}
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 #[test]
 fn herdr_delivery_sends_once_for_both_providers() {
     with_cases(|case, fx, runtime| {
+        use futures::FutureExt as _;
+        use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery_hook_test_support::{
+            after_herdr_intent, before_late_stop,
+        };
+
+        assert!(after_herdr_intent().now_or_never().is_some());
+        assert!(before_late_stop().now_or_never().is_some());
         assert_eq!(
             runtime.block_on(case.delivery("/stop")),
             HerdrDelivery::Sent
@@ -661,7 +422,7 @@ fn herdr_codex_identity_only_changed_sends_no_escape() {
 }
 
 fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, reason: &str) -> HerdrStop {
-    use super::super::judged_stop::begin_user_stop;
+    use crate::services::discord::turn_bridge::tmux_runtime::judged_stop::begin_user_stop;
     let stop = begin_user_stop(&case.shared, &case.provider, case.channel, true, reason);
     match runtime.block_on(stop) {
         CommandStop::Herdr(stop) => stop,
@@ -710,13 +471,14 @@ fn herdr_user_stop_with_the_switch_or_settlement_off_records_and_sends_nothing()
         );
         HERDR_CANCEL_OVERRIDE.set(Some(true));
         HERDR_SETTLEMENT_OVERRIDE.set(false);
-        let user = super::super::judged_stop::begin_user_stop(
-            &case.shared,
-            &case.provider,
-            case.channel,
-            true,
-            "!stop",
-        );
+        let user =
+            crate::services::discord::turn_bridge::tmux_runtime::judged_stop::begin_user_stop(
+                &case.shared,
+                &case.provider,
+                case.channel,
+                true,
+                "!stop",
+            );
         let unsettled = matches!(runtime.block_on(user), CommandStop::HostRefused);
         let command = begin_command_stop(&case.shared, &case.provider, case.channel, true);
         let legacy = matches!(runtime.block_on(command), CommandStop::HostRefused);
@@ -894,49 +656,6 @@ fn a_rollout_rewritten_in_place_never_retargets_a_late_stop() {
         assert_eq!(case.escapes(), 0);
         assert!(state.user_stop.load(Ordering::SeqCst), "the intent stays");
     });
-}
-
-/// Captures the command's structured events, excluding unrelated actor diagnostics.
-fn capture_stop_events() -> (Arc<Mutex<Vec<String>>>, tracing::subscriber::DefaultGuard) {
-    use tracing_subscriber::layer::SubscriberExt;
-    struct Events(Arc<Mutex<Vec<String>>>);
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            struct Fields(Vec<String>);
-            impl tracing::field::Visit for Fields {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    self.0.push(format!("{}={value:?}", field.name()));
-                }
-            }
-            if event.metadata().target().contains("judged_stop")
-                || event.metadata().target().contains("codex_stop_delivery")
-                || event.metadata().target().ends_with("commands::stop")
-            {
-                let mut fields = Fields(Vec::new());
-                event.record(&mut fields);
-                fields.0.sort();
-                self.0.lock().unwrap().push(format!(
-                    "{} {:?}",
-                    event.metadata().target(),
-                    fields.0
-                ));
-            }
-        }
-    }
-    let events = Arc::new(Mutex::new(Vec::new()));
-    crate::logging::test_capture::pin_callsite_interest();
-    let guard = tracing::subscriber::set_default(
-        tracing_subscriber::registry().with(Events(events.clone())),
-    );
-    (events, guard)
 }
 
 /// Slot and queue identities remain the same, not merely the response or Escape count.
@@ -1307,10 +1026,7 @@ fn act7_each_stop_reason_preserves_delivery_and_settlement_axes() {
 }
 
 #[path = "codex_stop_delivery_cut_tests.rs"]
-pub(super) mod cut;
-
-#[path = "herdr_stop_pane_tests.rs"]
-mod herdr_stop_pane;
+mod cut;
 
 #[path = "herdr_http_cancel_tests.rs"]
 mod http_cancel;
