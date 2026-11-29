@@ -574,7 +574,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             reply_to: Some(reply_to),
                         };
                         let origin = piece.output_origin.clone();
-                        prepared::append_origins(store, serial, origin)
+                        prepared::append_origins(store, serial, origin, reply_to)
                             .map_err(Refusal::Violation)?;
                         store
                             .append_ledger(prepared())
@@ -914,7 +914,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         let ledger = self.store.ledger();
         let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
         let (origin, reply) = self.piece_origins(permit.key());
-        prepared::append_origins(&mut self.store, serial, origin)?;
+        prepared::append_origins(&mut self.store, serial, origin, reply)?;
         let prepared = || LedgerEntry::Prepared {
             notice_origin: None,
             serial,

@@ -63,7 +63,7 @@ pub enum LedgerEntry {
         serial: u64,
         artifact: crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
     },
-    /// Read from older ledgers only: the next serial replies to `anchor`.
+    /// Written for older readers beside `Prepared.reply_to`: the next serial replies to `anchor`.
     ReplyTo {
         serial: u64,
         anchor: u64,

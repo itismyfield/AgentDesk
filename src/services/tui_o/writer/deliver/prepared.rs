@@ -1,5 +1,5 @@
-//! What a piece's `Prepared` relies on besides its payload: the output origin, written to the
-//! ledger before it, and the reply anchor it carries.
+//! What a piece's `Prepared` relies on besides its payload: the output origin and, for readers
+//! without `Prepared.reply_to`, the reply anchor, each written to the ledger before it.
 
 use super::*;
 pub(super) use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
@@ -11,11 +11,18 @@ pub(super) fn append_origins(
     store: &mut ChannelStore,
     serial: u64,
     origin: Option<Artifact>,
+    reply_to: Option<u64>,
 ) -> Result<(), String> {
     if let Some(artifact) = origin {
         store
             .append_ledger(LedgerEntry::OutputOrigin { serial, artifact })
             .map_err(|e| format!("output origin: {e:?}"))?;
+    }
+    // An older binary builds replies only from `ReplyTo`; one already left for the serial stays.
+    if let Some(anchor) = reply_to.filter(|_| store.ledger().reply_to(serial).is_none()) {
+        store
+            .append_ledger(LedgerEntry::ReplyTo { serial, anchor })
+            .map_err(|e| format!("reply anchor: {e:?}"))?;
     }
     Ok(())
 }
