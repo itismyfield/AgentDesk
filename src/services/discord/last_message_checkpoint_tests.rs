@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::wait::{WAIT_CAP, join_within};
 
 struct ScopedRuntimeRoot {
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -81,8 +82,8 @@ fn advance_last_message_checkpoint_interleaved_advances_keep_max() {
     });
 
     barrier.wait();
-    let _ = low.join().expect("low checkpoint thread");
-    let _ = high.join().expect("high checkpoint thread");
+    let _ = join_within(low, WAIT_CAP);
+    let _ = join_within(high, WAIT_CAP);
 
     assert_eq!(
         shared.last_message_ids.get(&channel_id).map(|entry| *entry),
