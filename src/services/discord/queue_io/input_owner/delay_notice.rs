@@ -142,7 +142,7 @@ pub(crate) fn text(stage: u8, cause: &str) -> String {
 fn finished(edit: bool, answer: Result<Option<MessageId>, String>) -> Option<Option<u64>> {
     match answer {
         Ok(Some(message)) => Some(Some(message.get())),
-        Ok(None) if edit => Some(None),
+        Ok(None) => Some(None),
         _ => None,
     }
 }
