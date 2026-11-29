@@ -745,9 +745,13 @@ mod custody_selection {
         .unwrap()
     }
 
-    async fn id_where(pool: &PgPool, filter: &str, value: &str) -> i64 {
-        let query = format!("SELECT id FROM message_outbox WHERE {filter} = $1");
-        sqlx::query_scalar(&query)
+    async fn id_where(pool: &PgPool, column: &str, value: &str) -> i64 {
+        let query = match column {
+            "reason_code" => "SELECT id FROM message_outbox WHERE reason_code = $1",
+            "target" => "SELECT id FROM message_outbox WHERE target = $1",
+            other => panic!("unsupported column {other}"),
+        };
+        sqlx::query_scalar(query)
             .bind(value)
             .fetch_one(pool)
             .await

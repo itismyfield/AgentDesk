@@ -392,6 +392,7 @@ fn episode_notice(
         session,
         bot,
         text,
+        preserved_at: first_preserved_at(&dir),
         dir,
         kind,
         input_executed: evidence.input_executed,
@@ -401,7 +402,6 @@ fn episode_notice(
         } else {
             evidence.input_not_sent
         },
-        preserved_at: first_preserved_at(&dir),
     }))
 }
 
