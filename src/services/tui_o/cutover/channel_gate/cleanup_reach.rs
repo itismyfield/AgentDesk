@@ -21,7 +21,7 @@ pub fn cleanup_reach(channel: u64, row_kind: Option<RuntimeHandoffKind>) -> Clea
         let Some(snapshot) = snapshot else {
             return CleanupReach::Legacy;
         };
-        let kind = row_kind.or_else(|| snapshot.kind(channel));
+        let kind = row_kind;
         let peeked = decide_with_snapshot(
             Some(snapshot),
             channel,
