@@ -68,8 +68,7 @@ impl session_notice::ChannelRuntimeHttp for HealthRegistry {
     ) -> Option<Option<Arc<Http>>> {
         let shared = match selection {
             session_notice::ChannelRuntimeSelection::ChannelOwner => {
-                self.shared_for_provider_on_channel(provider, channel)
-                    .await?
+                super::health::custody_input_notice_shared(self, provider, channel).await?
             }
             session_notice::ChannelRuntimeSelection::FencedCustodyInputNotice => {
                 super::health::custody_input_notice_shared(self, provider, channel).await?
