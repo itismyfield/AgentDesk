@@ -354,7 +354,7 @@ async fn rest_input_policy_fallback(
     match owner {
         Ok((shared, _)) => return Some(shared),
         // Ambiguous, unregistered and vanished owners stay refused.
-        Err(DirectChannelSelectError::Unresolved(_)) => {}
+        Err(DirectChannelSelectError::Unresolved(_) | DirectChannelSelectError::Ambiguous(_)) => {}
         Err(_) => return None,
     }
     let mut accepted = None;
