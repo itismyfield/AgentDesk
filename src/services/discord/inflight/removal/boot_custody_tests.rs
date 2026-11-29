@@ -584,10 +584,9 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
     let (ns, channel) = ("native-fixture", 81_505_000);
     let mut frames: Vec<serde_json::Value> = Vec::new();
     for (message, step) in [(1, "no"), (1, "ran"), (2, "no"), (2, "member"), (3, "no")] {
-        let execution = format!("{step}-{message}");
-        let path = root.join(format!("history-{execution}.json"));
+        let path = root.join(format!("history-{step}-{message}.json"));
         let target =
-            serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":execution});
+            serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
         let primary = step != "ran";
         let f = Fixture::at_message(path.clone(), channel, channel + message, primary, target);
         let h = &f.history;
