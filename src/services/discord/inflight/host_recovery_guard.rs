@@ -196,15 +196,49 @@ pub(in crate::services::discord) async fn keyed_is_legacy_tmux(
     .1
 }
 
-fn resolve_lookup(
+#[cfg(unix)]
+pub(in crate::services::discord) fn mirror_host_for_lookup(
+    lookup: &HostedLookup,
+    provider: &ProviderKind,
+    channel_id: u64,
+    session_key: &str,
+    tmux_name: &str,
+) -> Option<HostKind> {
+    let (mut evidence, _) =
+        keyed_evidence(lookup, provider, channel_id, Some(session_key), tmux_name);
+    if matches!(lookup, HostedLookup::Missing) {
+        // Mirror eviction can act on a name before a session row has been written.
+        evidence.session_record = HostWitness::LegacyRow;
+    }
+    // Legacy live discovery can use an unrecognized marker, while eviction still needs evidence.
+    let unrecognized_marker = matches!(evidence.host_marker, HostWitness::Unrecognized(_));
+    if unrecognized_marker {
+        evidence.host_marker = HostWitness::Absent;
+    }
+    let (host, _) = resolve_keyed(Some(session_key), evidence, None);
+    match host {
+        TargetHost::Known {
+            kind: HostKind::Tmux,
+            ..
+        } => Some(HostKind::Tmux),
+        TargetHost::Known {
+            kind: HostKind::Herdr,
+            ..
+        }
+        | TargetHost::Unknown(crate::services::session_host::UnknownHost::MissingTarget(
+            HostKind::Herdr,
+        )) if !unrecognized_marker => Some(HostKind::Herdr),
+        _ => None,
+    }
+}
+
+fn keyed_evidence(
     lookup: &HostedLookup,
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
     tmux_name: &str,
-    observed: Option<HostLiveness>,
-    caller: &str,
-) -> (KeyedTeardown, bool) {
+) -> (SessionTargetEvidence, bool) {
     let mut evidence = SessionTargetEvidence {
         session_key: session_key.map(str::to_string),
         session_name: Some(tmux_name.to_string()),
@@ -236,6 +270,36 @@ fn resolve_lookup(
         Ok(_) => {}
         Err(error) => evidence.inflight_locator = HostWitness::ReadFailed(error),
     }
+    (evidence, has_tmux_target)
+}
+
+/// The one keyed resolve behind the mirror probe and the teardown gate: the host it
+/// found, and the guard's answer when `change` asks to clear the legacy session.
+fn resolve_keyed(
+    session_key: Option<&str>,
+    evidence: SessionTargetEvidence,
+    change: Option<StateChange>,
+) -> (
+    TargetHost,
+    Option<Result<ClearedHostSession, impl std::fmt::Debug>>,
+) {
+    let input = SessionTargetInput::SessionKey(session_key.unwrap_or_default().to_string());
+    let target = resolve_session_target(input, &KeyedEvidence(evidence));
+    let cleared = change.map(|change| clear_legacy_session(&target, change));
+    (target.host, cleared)
+}
+
+fn resolve_lookup(
+    lookup: &HostedLookup,
+    provider: &ProviderKind,
+    channel_id: u64,
+    session_key: Option<&str>,
+    tmux_name: &str,
+    observed: Option<HostLiveness>,
+    caller: &str,
+) -> (KeyedTeardown, bool) {
+    let (evidence, has_tmux_target) =
+        keyed_evidence(lookup, provider, channel_id, session_key, tmux_name);
     let tmux_or_absent = |witness: &HostWitness| match witness {
         HostWitness::Absent => true,
         HostWitness::Known { kind, .. } => *kind == HostKind::Tmux,
@@ -246,21 +310,21 @@ fn resolve_lookup(
         && tmux_or_absent(&evidence.inflight_locator)
         && !evidence.runtime_kind_unrecognized
         && observed != Some(HostLiveness::ProbeError);
-    let input = SessionTargetInput::SessionKey(session_key.unwrap_or_default().to_string());
-    let target = resolve_session_target(input, &KeyedEvidence(evidence));
+    let change = StateChange::Automatic {
+        effect: AutomaticEffect::Kill,
+        observed,
+    };
+    let (host, Some(result)) = resolve_keyed(session_key, evidence, Some(change)) else {
+        unreachable!("a teardown always asks the guard");
+    };
     let is_tmux = has_tmux_target
         && matches!(
-            &target.host,
+            &host,
             TargetHost::Known {
                 kind: HostKind::Tmux,
                 ..
             }
         );
-    let change = StateChange::Automatic {
-        effect: AutomaticEffect::Kill,
-        observed,
-    };
-    let result = clear_legacy_session(&target, change);
     let changed = log_state::changed(
         (
             provider.as_str(),
@@ -272,7 +336,7 @@ fn resolve_lookup(
         result
             .as_ref()
             .err()
-            .map(|verdict| (format!("{verdict:?}"), row_missing, target.host.clone())),
+            .map(|verdict| (format!("{verdict:?}"), row_missing, host.clone())),
     );
     let verdict = match result {
         Ok(session) => KeyedTeardown::Cleared(session),
@@ -284,7 +348,7 @@ fn resolve_lookup(
                     session_key,
                     ?verdict,
                     row_missing,
-                    host = ?target.host,
+                    host = ?host,
                     "host guard refused the keyed teardown"
                 );
             }

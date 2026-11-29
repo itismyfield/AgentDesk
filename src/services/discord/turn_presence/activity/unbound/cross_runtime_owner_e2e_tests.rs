@@ -1,55 +1,15 @@
 //! Registered runtime ownership through the real Codex restore producer and live readings.
+
 use super::*;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+use crate::services::discord::turn_presence::activity::unbound::live::publication_hook_test_support::{
+    install_publication_hook, is_installed,
+};
 use crate::services::discord::turn_presence::activity::{activity_now, reading_now};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-
-type PublicationCallback = Box<dyn FnOnce() + Send>;
-struct PublicationHook {
-    channel: u64,
-    nth: usize,
-    seen: usize,
-    callback: PublicationCallback,
-}
-static PUBLICATION_HOOKS: std::sync::Mutex<Vec<PublicationHook>> =
-    std::sync::Mutex::new(Vec::new());
-
-pub(super) fn before_publication(channel: u64) {
-    let callback = {
-        let mut hooks = PUBLICATION_HOOKS.lock().unwrap();
-        hooks
-            .iter_mut()
-            .find(|hook| hook.channel == channel)
-            .and_then(|hook| {
-                hook.seen += 1;
-                (hook.seen == hook.nth).then_some(())
-            })
-            .map(|()| {
-                let at = hooks
-                    .iter()
-                    .position(|hook| hook.channel == channel)
-                    .unwrap();
-                hooks.remove(at).callback
-            })
-    };
-    if let Some(callback) = callback {
-        callback();
-    }
-}
-
-fn install_publication_hook(channel: u64, nth: usize, callback: PublicationCallback) {
-    let mut hooks = PUBLICATION_HOOKS.lock().unwrap();
-    assert!(!hooks.iter().any(|hook| hook.channel == channel));
-    hooks.push(PublicationHook {
-        channel,
-        nth,
-        seen: 0,
-        callback,
-    });
-}
 
 pub(super) fn isolated(test: &str) -> bool {
     const CHILD: &str = "ADK_A2_OWNER_TEST_CHILD";
@@ -304,7 +264,7 @@ impl Fixture {
             let caller = Arc::get_mut(&mut rig.shared).unwrap();
             caller.provider = provider.clone();
             caller.token_hash = "discord_a6d1408a5a1d12ca".into();
-            caller.health_registry = Arc::downgrade(&registry);
+            caller.health_registry = (&registry).into();
         }
         let workspace = root.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
@@ -377,7 +337,7 @@ impl Fixture {
             let mutable = Arc::get_mut(&mut runtime).unwrap();
             mutable.provider = ProviderKind::Codex;
             mutable.token_hash = token.into();
-            mutable.health_registry = Arc::downgrade(&registry);
+            mutable.health_registry = (&registry).into();
             runtime.settings.write().await.provider = ProviderKind::Codex;
             registry.register("codex".into(), runtime.clone()).await;
             foreign.push(runtime);
@@ -424,13 +384,14 @@ impl Fixture {
             _turn: TestConfirmation::new(id),
         }
     }
-    pub(super) fn produce_owners(&self) {
+    pub(super) async fn produce_owners(&self) {
         for runtime in &self.foreign {
             assert_eq!(
-                crate::services::discord::tui_prompt_relay::run_codex_rehydrate_pass_for_tests(
+                crate::services::discord::tui_prompt_relay::rehydration::codex_marker::run_codex_rehydrate_pass_on_blocking_pool_for_tests(
                     runtime,
-                    &self.foreign_name
-                ),
+                    &self.foreign_name,
+                )
+                .await,
                 Some(self.foreign_channel.get()),
                 "the actual Codex producer did not restore its owner"
             );
@@ -502,7 +463,7 @@ async fn a2_codex_two_token_producer_agreement_and_second_only_are_idle_pg() {
         fixture.observed().await,
         observed(Activity::Unknown, "session_identity_unresolved")
     );
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     assert_eq!(
         fixture.observed().await,
         observed(Activity::Idle, "no_session"),
@@ -540,7 +501,7 @@ async fn a2_actual_reading_rejects_owner_aba_and_new_runtime_pg() {
         return;
     }
     let fixture = Fixture::connect_and_migrate_fixture(69_184_102, ProviderKind::Claude).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let reading = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
         || reading_now(&fixture.rig.shared, &fixture.provider, fixture.rig.channel),
@@ -569,12 +530,13 @@ async fn a2_actual_reading_rejects_owner_aba_and_new_runtime_pg() {
     let mutable = Arc::get_mut(&mut replacement).unwrap();
     mutable.provider = ProviderKind::Codex;
     mutable.token_hash = fixture.foreign[1].token_hash.clone();
-    mutable.health_registry = Arc::downgrade(&fixture.registry);
+    mutable.health_registry = (&fixture.registry).into();
     assert_eq!(
-        crate::services::discord::tui_prompt_relay::run_codex_rehydrate_pass_for_tests(
+        crate::services::discord::tui_prompt_relay::rehydration::codex_marker::run_codex_rehydrate_pass_on_blocking_pool_for_tests(
             &replacement,
-            &fixture.foreign_name
-        ),
+            &fixture.foreign_name,
+        )
+        .await,
         Some(fixture.foreign_channel.get())
     );
     let reading = settled_owner_observation(
@@ -603,7 +565,7 @@ async fn a2_final_publication_rejects_unrelated_owner_epoch_change_pg() {
         return;
     }
     let fixture = Fixture::connect_and_migrate_fixture(69_184_103, ProviderKind::Claude).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let reading = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
         || reading_now(&fixture.rig.shared, &fixture.provider, fixture.rig.channel),
@@ -639,13 +601,7 @@ async fn a2_final_publication_rejects_unrelated_owner_epoch_change_pg() {
         "the last preflight hook was not reached"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert!(
-        !PUBLICATION_HOOKS
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|hook| hook.channel == fixture.rig.channel.get())
-    );
+    assert!(!is_installed(fixture.rig.channel.get()));
 }
 
 #[path = "clear_owner_race_tests.rs"]

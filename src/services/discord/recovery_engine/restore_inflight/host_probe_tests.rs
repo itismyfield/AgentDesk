@@ -2,13 +2,18 @@
 
 use poise::serenity_prelude::ChannelId;
 
-use super::*;
+use std::sync::Arc;
+
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::host_teardown_gate::test_support::{
     Stored, busy_turn, channel_key, seed, shared_on,
 };
+use crate::services::discord::outbound::restart_report_types::RestartReportContext;
 use crate::services::discord::recovery_engine::o_cut_recorder;
-use crate::services::discord::restart_report::{self, RestartReportContext};
+use crate::services::discord::recovery_engine::restore_inflight::restore_inflight_turns;
+use crate::services::discord::restart_report;
+use crate::services::discord::{SharedData, inflight, mailbox_snapshot};
+use crate::services::provider::ProviderKind;
 use crate::services::session_host::test_support::{
     InjectedLivenessGuard, InjectedPresenceGuard, inject_liveness,
 };
@@ -289,7 +294,7 @@ async fn reach(what: &str, mut reached: impl FnMut() -> bool) {
 // confirmed live pane is handed off, right behind the terminal, and a cancel hands off nothing.
 #[tokio::test]
 async fn a_restored_reader_hands_off_or_retries_only_on_a_confirmed_pane_pg() {
-    use super::super::tmux_probe::reader_trace::{self, Event};
+    use crate::services::discord::recovery_engine::tmux_probe::reader_trace::{self, Event};
     use crate::services::provider::session_probe::SessionLiveness;
     use HostLiveness::{DeadOrAbsent, Live, ProbeError};
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -410,9 +415,7 @@ async fn a_restored_reader_hands_off_or_retries_only_on_a_confirmed_pane_pg() {
             set(name, Live);
         }
         if matches!(then, Then::CancelledLive | Then::CancelledUnobserved) {
-            let cancel = super::super::mailbox_snapshot(&shared, *channel)
-                .await
-                .cancel_token;
+            let cancel = mailbox_snapshot(&shared, *channel).await.cancel_token;
             let cancel = cancel.expect("the restored turn holds its token");
             cancel
                 .cancelled
@@ -438,9 +441,7 @@ async fn a_restored_reader_hands_off_or_retries_only_on_a_confirmed_pane_pg() {
             };
             reach(name, || reader_trace::events(name).contains(&held)).await;
             if *then == Then::StoppedWhileHeld {
-                let cancel = super::super::mailbox_snapshot(&shared, *channel)
-                    .await
-                    .cancel_token;
+                let cancel = mailbox_snapshot(&shared, *channel).await.cancel_token;
                 let cancel = cancel.expect("the restored turn holds its token");
                 cancel
                     .cancelled

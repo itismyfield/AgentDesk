@@ -1336,6 +1336,8 @@ async fn actual_partial_watcher_restore(root: PathBuf, marker: bool) {
         crate::services::discord::task_supervisor::watcher_spawn_observation::Scope::new(
             &fx.shared,
         );
+    let reader =
+        crate::services::discord::tmux::ReaderStartObservation::install(fx.codex.channel.get());
     crate::services::discord::restore_tmux_watchers(&fx.http, &fx.shared).await;
     assert_eq!(
         submitted.submissions(),
@@ -1343,9 +1345,7 @@ async fn actual_partial_watcher_restore(root: PathBuf, marker: bool) {
         "actual restore must claim and spawn a watcher"
     );
     assert_eq!(
-        crate::services::discord::tmux::watcher_install_fixture::reader_start(
-            fx.codex.channel.get()
-        ),
+        reader.offset(),
         Some(boundary),
         "actual native constructor must start before the unsealed suffix"
     );
@@ -1446,10 +1446,13 @@ fn send_captured_hook_on(
     prompt: &str,
     turn: &str,
 ) {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/hook_payload/codex-0.157.1.json"
-    )))
+    let fixture: serde_json::Value = serde_json::from_reader(
+        std::fs::File::open(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+                .join("tests/fixtures/hook_payload/codex-0.157.1.json"),
+        )
+        .expect("read codex-0.157.1.json fixture"),
+    )
     .expect("captured hook fixture");
     let mut payload = fixture["runs"][1]["events"]
         .as_array()
