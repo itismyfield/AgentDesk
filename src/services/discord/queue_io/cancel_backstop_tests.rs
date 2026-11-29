@@ -1626,10 +1626,7 @@ mod waiting_input_cancel {
     async fn reserved_rig(
         channel: u64,
         pool: Option<sqlx::PgPool>,
-    ) -> (
-        Rig,
-        Option<Arc<crate::services::turn_orchestrator::DispatchLease>>,
-    ) {
+    ) -> (Rig, Arc<crate::services::turn_orchestrator::DispatchLease>) {
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &[channel], pool).await;
         let _ = shared.http.cached_bot_token.set("Bot test-token".into());
@@ -1660,7 +1657,10 @@ mod waiting_input_cancel {
             channel,
             token: Arc::new(CancelToken::new()),
         };
-        (rig, taken.dispatch_lease)
+        let lease = taken
+            .dispatch_lease
+            .expect("a dequeue hands out its dispatch lease");
+        (rig, lease)
     }
 
     const RESERVED: u64 = 1_000_000_000_000_849_731;
@@ -1739,6 +1739,131 @@ mod waiting_input_cancel {
         assert!(rig.banned().is_empty());
         assert!(rig.discarded_rows(&pool).await.is_empty());
         rig.assert_turn_runs().await;
+        pool.close().await;
+        db.drop().await;
+    }
+
+    const INJECTED: u64 = 1_000_000_000_000_849_741;
+
+    /// A V1 mailbox holding only a busy-injection reservation, named for `message` or unnamed, the
+    /// way an inject reserves the mailbox order before its paste; the reservation is returned.
+    async fn injection_rig(
+        channel: u64,
+        pool: Option<sqlx::PgPool>,
+        message: Option<MessageId>,
+    ) -> (Rig, crate::services::turn_orchestrator::ReserveOutcome) {
+        let registry = Arc::new(HealthRegistry::new());
+        let shared = register_inject_runtime(&registry, &[channel], pool).await;
+        let _ = shared.http.cached_bot_token.set("Bot test-token".into());
+        let channel = ChannelId::new(channel);
+        let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, channel);
+        let reserved = shared
+            .mailbox(channel)
+            .reserve_injection(message, None, persistence);
+        let reserved = reserved.await;
+        assert!(
+            matches!(
+                reserved,
+                crate::services::turn_orchestrator::ReserveOutcome::Reserved(_)
+            ),
+            "fixture must hold an actual reservation: {reserved:?}"
+        );
+        let snapshot = shared.mailbox(channel).snapshot().await;
+        assert!(snapshot.intervention_queue.is_empty() && snapshot.pending_user_dispatch.is_none());
+        let rig = Rig {
+            registry,
+            shared,
+            channel,
+            token: Arc::new(CancelToken::new()),
+        };
+        (rig, reserved)
+    }
+
+    /// A pane that refused the paste hands the input back after the clear; the clear's discard
+    /// supersedes it and the queue stays empty.
+    async fn hand_back_late(
+        rig: &Rig,
+        reserved: crate::services::turn_orchestrator::ReserveOutcome,
+    ) {
+        use crate::services::turn_orchestrator::{
+            InjectionSettlement, ReserveOutcome, SettleOutcome,
+        };
+        let ReserveOutcome::Reserved(ticket) = reserved else {
+            panic!("fixture holds a reservation")
+        };
+        let item = serde_json::from_value(serde_json::json!({"author_id": 7,
+            "message_id": INJECTED, "source_message_ids": [INJECTED],
+            "channel_id": rig.channel.get(), "queued_generation": 5, "text": "late handback"}));
+        let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
+        let input = pending_queue_item_to_intervention(item.unwrap(), now, instant);
+        let persistence =
+            queue_persistence_context(&rig.shared, &ProviderKind::Claude, rig.channel);
+        let handle = rig.shared.mailbox(rig.channel);
+        let settled = handle.settle_injected_input(
+            ticket,
+            InjectionSettlement::HandBack(Box::new(input)),
+            persistence,
+        );
+        let SettleOutcome::Committed { queue_exit_events } = settled.await else {
+            panic!("a superseded handback ends without retrying")
+        };
+        let kinds: Vec<_> = queue_exit_events.iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, [QueueExitKind::Superseded]);
+        assert!(handle.snapshot().await.intervention_queue.is_empty());
+    }
+
+    /// A busy-injection reservation is all the mailbox holds: the HTTP clear discards it as the
+    /// slash clear does (one ID when named, an unknown count when not) and a late handback stays out.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_takes_a_busy_injection_reservation_like_the_slash_clear_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        for (channel, message) in [
+            (7_849_830, Some(MessageId::new(INJECTED))),
+            (7_849_832, None),
+        ] {
+            let (api, api_reserved) = injection_rig(channel, Some(pool.clone()), message).await;
+            let (slash, slash_reserved) =
+                injection_rig(channel + 1, Some(pool.clone()), message).await;
+            let (status, body) = api.post(&pool, "{}").await;
+            let cleared =
+                mailbox_cancel_all_waiting(&slash.shared, &ProviderKind::Claude, slash.channel);
+            let cleared = cleared.await;
+            let slash_ids: Vec<u64> = cleared.queued.iter().map(|input| input.id).collect();
+            if message.is_some() {
+                assert_eq!(
+                    (status, &body["outcome"], &body["removed_count"]),
+                    (
+                        StatusCode::OK,
+                        &serde_json::json!("cancelled"),
+                        &serde_json::json!(1)
+                    ),
+                    "{body}"
+                );
+                assert_eq!(removed_ids(&body), [INJECTED]);
+                assert_eq!((slash_ids, cleared.count_unknown), (vec![INJECTED], false));
+            } else {
+                assert_eq!(
+                    (status, &body["outcome"], &body["removed_count"]),
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &serde_json::json!("unconfirmed"),
+                        &serde_json::json!(0)
+                    ),
+                    "an unnamed reservation leaves the count unknown: {body}"
+                );
+                assert_eq!(body["error"], "waiting input count is unknown");
+                assert_eq!((slash_ids, cleared.count_unknown), (Vec::new(), true));
+            }
+            hand_back_late(&api, api_reserved).await;
+            hand_back_late(&slash, slash_reserved).await;
+            assert_eq!(api.banned(), slash.banned());
+            assert_eq!(
+                api.discarded_rows(&pool).await,
+                slash.discarded_rows(&pool).await
+            );
+        }
         pool.close().await;
         db.drop().await;
     }
