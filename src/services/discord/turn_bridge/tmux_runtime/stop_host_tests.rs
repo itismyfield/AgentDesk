@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
+use crate::domain::lifecycle::InflightRestartMode;
+use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::claude_tui::host_input::InputRefusal;
-use crate::services::discord::InflightRestartMode;
-use crate::services::discord::TmuxCleanupPolicy;
 use crate::services::discord::turn_bridge::tmux_runtime::stop_host::{
     StopTarget, interrupt_unhosted,
 };

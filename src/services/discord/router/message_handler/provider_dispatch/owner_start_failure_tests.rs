@@ -31,8 +31,11 @@ impl Drop for WakeScope {
     }
 }
 
-fn request(channel: ChannelId, message: u64) -> crate::services::discord::IntakeRequest {
-    crate::services::discord::IntakeRequest {
+fn request(
+    channel: ChannelId,
+    message: u64,
+) -> crate::services::cluster::intake_turn::IntakeRequest {
+    crate::services::cluster::intake_turn::IntakeRequest {
         intake_outbox_id: None,
         channel_id: channel,
         user_msg_id: MessageId::new(message),

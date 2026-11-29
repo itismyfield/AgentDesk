@@ -50,12 +50,12 @@ fn config(token: Option<&str>) -> crate::config::Config {
 fn state(token: Option<&str>, pool: sqlx::PgPool) -> crate::server::routes::AppState {
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
-    let broadcast_tx = crate::server::ws::new_broadcast();
+    let broadcast_tx = crate::eventbus::new_broadcast();
     crate::server::routes::AppState {
         pg_pool: Some(pool),
         engine: crate::engine::PolicyEngine::new(&engine_config).unwrap(),
         config: Arc::new(config(token)),
-        batch_buffer: crate::server::ws::spawn_batch_flusher(broadcast_tx.clone()),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
         health_registry: Some(Arc::new(HealthRegistry::new())),
         cluster_instance_id: None,

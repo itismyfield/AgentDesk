@@ -345,8 +345,8 @@ mod tests {
     ) -> axum::Router {
         config.policies.hot_reload = false;
         let engine = crate::engine::PolicyEngine::new(&config).unwrap();
-        let tx = crate::server::ws::new_broadcast();
-        let buffer = crate::server::ws::spawn_batch_flusher(tx.clone());
+        let tx = crate::eventbus::new_broadcast();
+        let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
         crate::server::routes::api_router_with_pg(engine, config, tx, buffer, None, pg_pool)
     }
 

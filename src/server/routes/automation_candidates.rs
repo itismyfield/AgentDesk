@@ -106,7 +106,7 @@ pub async fn materialize_candidate(
     let materializer = AutomationCandidateMaterializer::new(pool.clone());
     match materializer.materialize_candidate(body).await {
         Ok(output) => {
-            crate::server::ws::emit_event(
+            crate::eventbus::emit_event(
                 &state.broadcast_tx,
                 "automation_candidate_materialized",
                 json!({
@@ -160,7 +160,7 @@ pub async fn submit_iteration_result(
     let materializer = AutomationCandidateMaterializer::new(pool.clone());
     match materializer.submit_iteration_result(&card_id, body).await {
         Ok(output) => {
-            crate::server::ws::emit_event(
+            crate::eventbus::emit_event(
                 &state.broadcast_tx,
                 "automation_candidate_iteration",
                 json!({
@@ -218,7 +218,7 @@ pub async fn approve_candidate(
     let materializer = AutomationCandidateMaterializer::new(pool.clone());
     match materializer.approve_candidate(&card_id).await {
         Ok(output) => {
-            crate::server::ws::emit_event(
+            crate::eventbus::emit_event(
                 &state.broadcast_tx,
                 "automation_candidate_approved",
                 json!({

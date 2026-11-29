@@ -103,7 +103,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
                 assert_eq!(std::fs::read(&local_path).unwrap(), local_bytes);
                 assert_eq!(checkpoints.load(Ordering::SeqCst), 1);
                 effects.fetch_add(1, Ordering::SeqCst);
-                Ok(crate::services::discord::IntakeExecution::Executed)
+                Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
             });
             f.release.add_permits(1);
             one_effect(f, &done, 1).await;

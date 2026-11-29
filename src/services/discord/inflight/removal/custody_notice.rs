@@ -2,7 +2,7 @@
 //! by what its marker records; what PostgreSQL does not take waits for the next boot.
 
 use super::boot_custody::{revision_index, sha};
-use crate::services::discord::bot_role::UtilityBotRole;
+use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::outbound::DISCORD_SAFE_LIMIT_CHARS;
 use crate::services::discord::{ProviderKind, runtime_store};
 use crate::services::message_outbox::delivery_bot_for_target_session;

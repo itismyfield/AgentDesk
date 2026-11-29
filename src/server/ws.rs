@@ -1,10 +1,7 @@
 //! WebSocket upgrade handler (axum) for the dashboard live feed.
 //!
-//! The broadcast bus primitives (`BroadcastBus`, `BroadcastTx`, `emit_event`,
-//! `emit_batched_event`, …) live in `crate::eventbus` so background services can
-//! emit events without a service→server backflow (#3037). They are re-exported
-//! here for backward compatibility, so existing `crate::server::ws::*` call sites
-//! continue to resolve unchanged.
+//! The broadcast bus primitives (`BroadcastTx`, `emit_event`, …) live in
+//! `crate::eventbus`; callers import them from there.
 
 use super::dashboard_auth::DashboardAccess;
 #[cfg(test)]
@@ -21,9 +18,7 @@ use futures::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::sync::broadcast;
 
-pub use crate::eventbus::{
-    BatchBuffer, BroadcastTx, emit_event, new_broadcast, spawn_batch_flusher,
-};
+use crate::eventbus::BroadcastTx;
 
 pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,

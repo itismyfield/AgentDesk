@@ -534,7 +534,7 @@ mod watcher_progress_outcome_tests {
             5_951_101,
             |durable| {
                 durable
-                    .set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+                    .set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
             },
             TMUX,
         );

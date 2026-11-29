@@ -25,8 +25,8 @@ fn body() -> CreateIssueBody {
 
 fn state() -> crate::server::routes::AppState {
     let config = crate::config::Config::default();
-    let tx = crate::server::ws::new_broadcast();
-    let buf = crate::server::ws::spawn_batch_flusher(tx.clone());
+    let tx = crate::eventbus::new_broadcast();
+    let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
     crate::server::routes::AppState {
         pg_pool: None,
         engine: crate::engine::PolicyEngine::new(&config).unwrap(),

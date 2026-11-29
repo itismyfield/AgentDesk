@@ -31,7 +31,7 @@ use super::turn_start::{
     try_intake_runtime_transition_after_redirect,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::cluster::intake_turn::TurnKind;
+use crate::services::cluster::intake_turn::{IntakeExecution, TurnKind};
 #[cfg(unix)]
 use crate::services::discord::tmux_reaper::heal_stale_busy_mailbox;
 #[cfg(test)]

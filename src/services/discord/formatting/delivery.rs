@@ -358,8 +358,8 @@ fn build_attachment_inline(text: &str, summary: Option<&str>) -> String {
 #[cfg(test)]
 mod attachment_delivery_tests {
     use super::build_long_message_attachment;
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
-    use crate::services::discord::DISCORD_MSG_LIMIT;
     use crate::services::discord::dispatch_policy::{
         has_non_turn_provenance, is_allowed_turn_sender,
     };
@@ -391,8 +391,8 @@ mod attachment_delivery_tests {
 #[cfg(test)]
 mod discord_unit_tests {
     use super::discord_message_units;
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::domain::message_split::{needs_multiple_messages, split_message};
-    use crate::services::discord::DISCORD_MSG_LIMIT;
 
     #[test]
     fn utf16_fit_predicate_pins_units_with_ascii_control_5178() {

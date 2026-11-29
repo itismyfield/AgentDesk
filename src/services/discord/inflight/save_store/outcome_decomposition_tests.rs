@@ -94,7 +94,7 @@ fn guarded_save_outcome_truth_table_separates_all_six_identity_mismatch_causes()
     let restart_marker = refused_save(
         5_951_002,
         |durable| {
-            durable.set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart)
+            durable.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
         },
         |_local| {},
     );

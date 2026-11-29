@@ -197,7 +197,7 @@ impl Fixture {
         assert_eq!(rows[0].0, expected);
         assert_eq!(
             rows[0].1,
-            crate::services::discord::bot_role::UtilityBotRole::Notify.alias()
+            crate::domain::bot_role::UtilityBotRole::Notify.alias()
         );
         assert_eq!(rows[0].3.as_deref(), Some("imessage_input_notice"));
         assert!(
@@ -802,7 +802,9 @@ async fn unparsed_imessage_header_label_and_suffix_each_keep_the_full_text_pg() 
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
             row.0,
-            crate::services::discord::input_notice_line(&format!("iMessage: {flat}"))
+            crate::services::discord::session_notice::input_notice::input_notice_line(&format!(
+                "iMessage: {flat}"
+            ))
         );
     }
     f.close().await;

@@ -506,10 +506,7 @@ async fn routing_notice_claim_interrupted_mid_post_resumes_inside_nonce_window_p
     );
     let registry = std::sync::Arc::new(crate::services::discord::health::HealthRegistry::new());
     registry
-        .set_utility_bot_http_for_tests(
-            crate::services::discord::bot_role::UtilityBotRole::Notify,
-            hanging,
-        )
+        .set_utility_bot_http_for_tests(crate::domain::bot_role::UtilityBotRole::Notify, hanging)
         .await;
     let worker = {
         let pool = std::sync::Arc::new(f.pool.clone());

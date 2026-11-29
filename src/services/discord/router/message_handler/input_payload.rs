@@ -91,7 +91,7 @@ pub(in crate::services::discord) fn fresh_source(
 }
 
 pub(in crate::services::discord) fn owned_original(
-    request: &crate::services::discord::IntakeRequest,
+    request: &crate::services::cluster::intake_turn::IntakeRequest,
     author_is_bot: bool,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     durable_context: bool,

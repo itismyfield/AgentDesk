@@ -1,12 +1,13 @@
 use chrono::{DateTime, Utc};
 
-use super::adk_workspace::WorkspaceObservation;
-use super::candidate_seal::CandidateSeal;
-use super::evidence::{self, EvidenceEnvelope, EvidenceStatus};
-use super::model::*;
-use super::profile::ExecutionEnvironment;
+use crate::domain::campaign::candidate_seal::CandidateSeal;
+use crate::domain::campaign::evidence::{self, EvidenceEnvelope, EvidenceStatus};
+use crate::domain::campaign::workspace::WorkspaceObservation;
+
 use super::stage_fsm::{self, Transition};
-use super::verification_run::{
+use crate::domain::campaign::model::*;
+use crate::domain::campaign::profile::ExecutionEnvironment;
+use crate::domain::campaign::verification_run::{
     NotSentReason, PhaseInitiation, ReconciledInitiation, VerificationError, VerificationRun,
 };
 

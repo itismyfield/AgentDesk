@@ -2,7 +2,7 @@
 //! turn nonce: the four identity fields match, only `turn_nonce` tells the episodes apart.
 
 use super::*;
-use crate::services::discord::InflightRestartMode;
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::discord::inflight::{
     InflightDeliveryRewindReason, StreamRelayAuthority, bind_recovery_anchor_for_snapshot,
     bind_recovery_anchor_if_matches_identity, load_inflight_state,

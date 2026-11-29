@@ -26,7 +26,7 @@ fn legacy_message(request: &CircuitAlertRequest) -> OutboxMessage<'_> {
     OutboxMessage {
         target: &request.target,
         content: &request.content,
-        bot: crate::services::discord::bot_role::UtilityBotRole::Announce.alias(),
+        bot: crate::domain::bot_role::UtilityBotRole::Announce.alias(),
         source: "stall_watchdog",
         reason_code: Some(&request.reason_code),
         session_key: None,

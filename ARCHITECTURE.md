@@ -664,8 +664,7 @@ src/
 │   │   ├── analytics.rs
 │   │   ├── dispatches.rs
 │   │   ├── kanban.rs
-│   │   ├── mod.rs
-│   │   └── settings.rs
+│   │   └── mod.rs
 │   ├── maintenance/
 │   │   ├── mod.rs
 │   │   └── storage_jobs.rs
@@ -909,8 +908,6 @@ src/
 │   │   ├── registry.rs
 │   │   └── status.rs
 │   ├── bind_security_diagnostics.rs
-│   ├── cluster.rs
-│   ├── cluster_session_routing.rs
 │   ├── cron_catalog.rs
 │   ├── dashboard_auth.rs
 │   ├── dashboard_provision.rs
@@ -928,7 +925,6 @@ src/
 │   ├── routine_script_audit.rs
 │   ├── routine_services.rs
 │   ├── startup_preflight.rs
-│   ├── state.rs
 │   ├── task_dispatch_claims.rs
 │   ├── task_dispatch_claims_replay_tests.rs
 │   ├── test_phase_runs.rs
@@ -3920,7 +3916,6 @@ src/
 │   │   ├── agentdesk_config_snapshot_tests.rs
 │   │   ├── agentdesk_memory_tests.rs
 │   │   ├── answer_flush_barrier.rs
-│   │   ├── bot_role.rs
 │   │   ├── bot_runtime.rs
 │   │   ├── bot_settings_state.rs
 │   │   ├── busy_followup_retry_store.rs

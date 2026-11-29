@@ -398,7 +398,7 @@ pub(crate) async fn owner_will_take(
 pub(crate) async fn intake(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
-    request: &crate::services::discord::IntakeRequest,
+    request: &crate::services::cluster::intake_turn::IntakeRequest,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     durable_context: bool,
     uploads_pending: bool,

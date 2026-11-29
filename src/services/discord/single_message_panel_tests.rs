@@ -1,6 +1,6 @@
-use super::super::DISCORD_MSG_LIMIT;
 use super::super::ProviderKind;
 use super::super::footer_view_reconciler as footer_registry;
+use crate::domain::message_split::DISCORD_MSG_LIMIT;
 use crate::services::agent_protocol::StatusEvent;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
@@ -346,7 +346,7 @@ fn footer_panel_clamp_drops_severed_recent_section_3495() {
         0,
         "footer leaked an unterminated fence: {block}"
     );
-    assert!(block.len() <= super::super::DISCORD_MSG_LIMIT);
+    assert!(block.len() <= crate::domain::message_split::DISCORD_MSG_LIMIT);
 
     // Control: a Recent block that fits the budget is preserved intact.
     let fits = "🟢 진행 중 — Claude (<t:1700000000:R>)\n🖥️ Recent (host)\n```text\necho hi\n```";
@@ -391,7 +391,7 @@ fn footer_panel_budget_shows_recent_block_over_legacy_600_3497() {
         0,
         "unbalanced fence: {block}"
     );
-    assert!(block.len() <= super::super::DISCORD_MSG_LIMIT);
+    assert!(block.len() <= crate::domain::message_split::DISCORD_MSG_LIMIT);
 }
 
 /// #3394 round 2 (P1): when the response BODY carries an unterminated code

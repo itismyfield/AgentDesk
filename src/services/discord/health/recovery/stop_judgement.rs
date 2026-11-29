@@ -79,7 +79,7 @@ pub(crate) async fn judge_provider_channel_stop(
 pub(crate) async fn stop_judged_provider_channel(
     judged: ProviderChannelStop,
     reason: &str,
-    cleanup_policy: discord::TmuxCleanupPolicy,
+    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
 ) -> Option<RuntimeTurnStopResult> {
     let JudgedChannel {
         shared,
@@ -104,7 +104,7 @@ pub(crate) async fn stop_provider_channel_runtime_with_policy(
     provider_name: &str,
     channel_id: ChannelId,
     reason: &str,
-    cleanup_policy: discord::TmuxCleanupPolicy,
+    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
 ) -> Option<RuntimeTurnStopResult> {
     let judged = judge_provider_channel_stop(registry, provider_name, channel_id).await;
     stop_judged_provider_channel(judged, reason, cleanup_policy).await
@@ -117,7 +117,7 @@ pub(crate) async fn stop_channel_runtime(
     provider: &ProviderKind,
     channel_id: ChannelId,
     reason: &str,
-    cleanup_policy: discord::TmuxCleanupPolicy,
+    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
     approved: Option<Option<&str>>,
 ) -> RuntimeTurnStopResult {
     let stop = ChannelStop::judge(shared, provider, channel_id, approved, false).await;

@@ -662,7 +662,7 @@ fn korean_answer_under_the_character_limit_stays_one_message() {
 
     let body = "한".repeat(900);
     assert!(
-        body.len() > crate::services::discord::DISCORD_MSG_LIMIT,
+        body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT,
         "2700 bytes, over the byte limit"
     );
     assert!(!should_send(true, &body));

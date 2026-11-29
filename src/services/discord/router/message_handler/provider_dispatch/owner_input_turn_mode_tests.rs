@@ -63,7 +63,7 @@ fn legacy_turn_running() {
 
 fn live_input() -> IntakeSubmission {
     let message = MessageId::new(MESSAGE);
-    let request = crate::services::discord::IntakeRequest {
+    let request = crate::services::cluster::intake_turn::IntakeRequest {
         intake_outbox_id: None,
         channel_id: ChannelId::new(CHANNEL),
         user_msg_id: message,

@@ -11,10 +11,10 @@ use serenity::{ChannelId, CreateMessage};
 use sqlx::PgPool;
 
 use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+use crate::domain::bot_role::UtilityBotRole;
 pub(super) use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::result::{DeliveryResult, FallbackUsed};
-use crate::services::discord::bot_role::UtilityBotRole;
 use crate::services::discord::formatting::{build_long_message_attachment, split_message};
 use crate::services::discord::http::dispatch_channel_message;
 use crate::services::discord::outbound::delivery::{

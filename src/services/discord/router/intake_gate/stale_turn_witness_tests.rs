@@ -5,7 +5,7 @@ use poise::serenity_prelude::ChannelId;
 
 use super::thread_guard_stale_pure_tests::{inflight_with_updated_at, watcher_snapshot};
 use super::*;
-use crate::services::discord::InflightRestartMode;
+use crate::domain::lifecycle::InflightRestartMode;
 
 const THREAD: u64 = 900_000_000_006_199;
 const NONCE: &str = "episode-a";

@@ -641,10 +641,9 @@ async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
 
 #[cfg(unix)]
 async fn assert_input_notice_replaced_by_output(at_boot: bool) {
+    use crate::domain::bot_role::UtilityBotRole;
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
-    use crate::services::discord::{
-        bot_role::UtilityBotRole, session_notice_delivery::register_test_provider,
-    };
+    use crate::services::discord::session_notice_delivery::register_test_provider;
 
     let (env, db, pool) = harness("replace input custody notice with output")
         .await

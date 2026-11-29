@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::campaign_execution::{
+use crate::domain::campaign::{
     definition::{DefinitionHashes, WORKFLOW_VERSION},
     model::Repository,
 };
