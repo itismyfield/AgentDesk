@@ -30,7 +30,7 @@ pub(crate) fn env_positive_retention_days(var: &str, default_days: i64) -> i64 {
 
 fn parse_positive_days(raw: Option<&str>) -> Option<i64> {
     raw.and_then(|value| value.trim().parse::<i64>().ok())
-        .filter(|days| (1..=3650).contains(days))
+        .filter(|days| (0..=3650).contains(days))
 }
 
 #[cfg(test)]
