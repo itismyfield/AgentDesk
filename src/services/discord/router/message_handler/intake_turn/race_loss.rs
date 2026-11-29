@@ -222,10 +222,8 @@ pub(super) async fn handle_race_loss_enqueue(
         return race_loss_input_failure(channel_id, enqueue_outcome.refusal_reason);
     }
 
-    // Enqueue rejected (dedup/duplicate): skip the placeholder POST and
-    // mapping insert (a fresh card would orphan) and the `📬` reaction (the
-    // prior live enqueue owns it). Only the matching start attempt clears
-    // its own pending `⏳`, so a delayed attempt can't erase a newer one's.
+    // A refusal posts no card or `📬`; only the matching attempt clears its own `⏳`,
+    // and a lost input (not a duplicate) gets the resend notice.
     if !enqueue_outcome.enqueued {
         mailbox_reaction::clear_rejected_attempt_pending(
             shared,
@@ -246,6 +244,16 @@ pub(super) async fn handle_race_loss_enqueue(
                 .map(|r| r.as_str())
                 .unwrap_or("unknown"),
         );
+        // The resend notice replies where the user wrote, not in a routed dispatch thread.
+        let ids = (original_channel_id, user_msg_id);
+        crate::services::discord::router::enqueue_loss::notify_if_lost(
+            http,
+            shared,
+            ids,
+            &enqueue_outcome,
+            "race_loss",
+        )
+        .await;
         return Ok(());
     }
 
