@@ -19,7 +19,7 @@ pub(super) fn observe(name: &str, marker: &HostKindMarker, row_tmux: Option<bool
     );
     if !admitted {
         adk_runtime::log_observation!(
-            change,
+            Change::First,
             INFO,
             target: "agentdesk::services::discord::host_liveness",
             name,
