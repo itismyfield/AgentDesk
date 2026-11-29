@@ -13,9 +13,8 @@ use std::sync::Arc;
 #[tokio::test(flavor = "current_thread")]
 async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
-    use crate::services::discord::{
-        bot_role::UtilityBotRole, session_notice_delivery::register_test_provider,
-    };
+    use crate::services::discord::bot_role::UtilityBotRole;
+    use crate::services::discord::session_notice_delivery::register_test_provider;
     use crate::services::tui_input::human_frame::history::v2::native::Disposition;
     use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
 
@@ -35,8 +34,12 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
         let (http, pool) = (http.clone(), pool.clone());
         let provider = register_test_provider(&registry, CLAUDE.as_str(), channel, http, pool);
         providers.push(provider.await);
-        let attempt = format!("refused-{channel}");
-        native_attempt(&runtime, channel, &attempt, NativeOutcome::NotSent);
+        native_attempt(
+            &runtime,
+            channel,
+            &format!("refused-{channel}"),
+            NativeOutcome::NotSent,
+        );
     }
     tui_direct(&env, lost, true);
     super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
@@ -45,7 +48,7 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
     assert_eq!(first, 3);
 
     // A follower then executes each message; its settled record lands in the passive list.
-    let mut frames = serde_json::json!({"version":3,"live":[],"planned":[],"passive":[]});
+    let mut passive = Vec::new();
     for channel in [delivered, lost] {
         let path = runtime.join(format!("follower-{channel}.json"));
         let target =
@@ -60,11 +63,9 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
             "retained_inputs":[],"terminal_identities":[{"identity":identity}]}))
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        frames["passive"]
-            .as_array_mut()
-            .unwrap()
-            .extend(value["passive"].as_array().unwrap().clone());
+        passive.extend(value["passive"].as_array().unwrap().clone());
     }
+    let frames = serde_json::json!({"version":3,"live":[],"planned":[],"passive":passive});
     fs::write(runtime.join("injected_frames.json"), frames.to_string()).unwrap();
 
     let shared = Arc::new(pool.clone());
