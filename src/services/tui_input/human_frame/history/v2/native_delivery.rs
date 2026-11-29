@@ -18,7 +18,7 @@ impl Delivered {
     }
 
     pub fn contains(&self, channel: u64, message: u64) -> bool {
-        self.0.contains(&(channel, message))
+        self.0.iter().any(|(c, _)| *c == channel && message > 0)
     }
 
     fn decode(raw: &str, provider: &str) -> Result<Self, String> {
