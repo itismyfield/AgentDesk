@@ -2059,6 +2059,8 @@ session-lifecycle/TmuxSessionRawAliasParsed.cfg	TmuxSession	RawMissNeedsRace	-
 session-lifecycle/TmuxSessionRawAliasProviderDefault.cfg	TmuxSession	RawProviderFromRecord	-
 session-lifecycle/TmuxSessionRawAliasUnnormalized.cfg	TmuxSession	RawAliasReachesRow,NoDeadlock	-
 session-lifecycle/TmuxSocketBoot.cfg	TmuxSocketBoot	-	-
+session-rotation/FixedCore.cfg	SessionRotation	-	-
+session-rotation/LatchKeyFixed.cfg	SessionRotation	-	-
 thread-host/ThreadHostS1aAfterAll.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBoot.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBusy.cfg	ThreadHostS1a	-	-
@@ -2123,6 +2125,10 @@ tui-o-turn-mode/CodexTakeoverBefore.cfg	CodexTakeover	-	TakeoverEventuallyConfir
 tui-o-turn-mode/CodexTakeoverNoArchive.cfg	CodexTakeover	-	TakeoverEventuallyConfirms
 tui-o-turn-mode/CodexTakeoverNoBinding.cfg	CodexTakeover	-	TakeoverEventuallyConfirms
 tui-o-turn-mode/CodexTakeoverRetryAll.cfg	CodexTakeover	NoEarlyConfirmation	-
+tui-o-writer/HookTranscriptRefreshAfter.cfg	HookTranscriptRefresh	-	-
+tui-o-writer/HookTranscriptRefreshBefore.cfg	HookTranscriptRefresh	-	OwnedHookSettles
+tui-o-writer/HookTranscriptRefreshReviewBefore.cfg	HookTranscriptRefresh	-	BootStopApplied,OldTicketSettles
+tui-o-writer/HookTranscriptRefreshUnregisteredBefore.cfg	HookTranscriptRefresh	FirstPinIsVerified	-
 tui-o-writer/NoticeEvidenceAfterDirect.cfg	NoticeEvidence	-	-
 tui-o-writer/NoticeEvidenceAfterOwned.cfg	NoticeEvidence	-	-
 tui-o-writer/NoticeEvidenceAfterPolicy.cfg	NoticeEvidence	-	-
@@ -2246,6 +2252,15 @@ tui-o-writer/WriterCodexLateEarlyBinding.cfg	WriterAdoption	LateBoundBeforeNever
 tui-o-writer/WriterCodexLateFencedDesign.cfg	WriterAdoption	-	-
 tui-o-writer/WriterCodexLateTimeoutMut.cfg	WriterAdoption	-	LateModalExplained
 tui-o-writer/WriterCodexLateUnfencedMut.cfg	WriterAdoption	LateNoUnsafeCommit	-
+tui-o-writer/WriterIdleBackoff.cfg	WriterIdle	IdleWithinOne	-
+tui-o-writer/WriterIdleBefore.cfg	WriterIdle	IdlePromptWake	-
+tui-o-writer/WriterIdleFixed.cfg	WriterIdle	-	-
+tui-o-writer/WriterIdleNoMaxTimer.cfg	WriterIdle	-	IdleEventuallyProcesses
+tui-o-writer/WriterIdleNoTimer.cfg	WriterIdle	-	IdleEventuallyProcesses
+tui-o-writer/WriterIdleNoticeSkip.cfg	WriterIdle	-	IdleEventuallyProcesses
+tui-o-writer/WriterIdleProjectionBefore.cfg	WriterIdle	-	IdleEventuallyHoldsResumedOutput,IdleEventuallyReportsRetention
+tui-o-writer/WriterIdleProjectionFixed.cfg	WriterIdle	-	-
+tui-o-writer/WriterIdleRotationBusy.cfg	WriterIdle	IdleSkipsQuietReader	-
 tui-o-writer/WriterMissingHaltBefore.cfg	WriterMissingHalt	NoUnchangedReboot	-
 tui-o-writer/WriterMissingHaltBinding.cfg	WriterMissingHalt	-	-
 tui-o-writer/WriterMissingHaltEarly.cfg	WriterMissingHalt	-	-

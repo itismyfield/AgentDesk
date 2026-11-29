@@ -1891,14 +1891,11 @@ async fn stored_variants_of_one_file_find_no_source_but_a_repeated_source_does()
             boundary: Boundary::Owed { from: 0 },
             hot_candidate: None,
         };
-        let rotation = Rotation {
-            links: [(
-                crate::services::tui_o::store::spool::source_key(&linked),
-                link,
-            )]
-            .into(),
-            successors: Default::default(),
-        };
+        let mut rotation = Rotation::default();
+        rotation.links.insert(
+            crate::services::tui_o::store::spool::source_key(&linked),
+            link,
+        );
         std::fs::write(&boundary, serde_json::to_vec(&rotation).unwrap()).unwrap();
         let source = |file| delivery_evidence::source(&f.root, channel, &f.source.path, file);
         let exact = file_identity(&std::fs::metadata(&f.source.path).unwrap());
