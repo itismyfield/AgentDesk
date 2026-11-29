@@ -249,31 +249,6 @@ impl SupervisedWorkerRegistry {
                 });
                 Ok(None)
             }
-            ServerWorkerId::CustodyNoticeOwner => {
-                let (Some(pool), Some(health_registry)) =
-                    (self.pg_pool.clone(), self.health_registry.clone())
-                else {
-                    self.log_skip(spec, "postgres pool or health registry unavailable");
-                    return Ok(None);
-                };
-                let Some(owner_key) = crate::services::discord::custody_notice_owner() else {
-                    self.log_skip(spec, "runtime root unavailable");
-                    return Ok(None);
-                };
-                self.register_tokio(spec, move || {
-                    let (pool, health_registry) = (pool.clone(), health_registry.clone());
-                    let owner_key = owner_key.clone();
-                    async move {
-                        super::super::outbox_worker::custody_notice_owner_loop(
-                            pool,
-                            health_registry,
-                            owner_key,
-                        )
-                        .await;
-                    }
-                });
-                Ok(None)
-            }
             ServerWorkerId::DelegationResultCards => {
                 let Some(pool) = self.pg_pool.clone() else {
                     self.log_skip(spec, "postgres pool unavailable");

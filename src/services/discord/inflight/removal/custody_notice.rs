@@ -14,10 +14,8 @@ use std::time::SystemTime;
 
 mod delivery;
 mod input_evidence;
-mod owner;
 pub(super) mod retention;
 pub(crate) use delivery::fence_custody_notice;
-pub(crate) use owner::{custody_notice_owner, expire_custody_notices};
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -77,7 +75,6 @@ pub(super) struct Notice {
     input_executed: bool,
     output_identified: bool,
     delivery: Option<TurnDelivery>,
-    preserved_at: Option<SystemTime>,
 }
 
 /// Starts the notice pass off the boot path over the provider's custody.
@@ -224,14 +221,6 @@ async fn needs_notice(pool: &PgPool, notice: &Notice) -> bool {
         return false;
     };
     if let NoticeKind::InputNotSent { channel, anchor } = kind {
-        // An episode first preserved past retention does not raise its input notice again.
-        let retention = crate::services::maintenance::runtime_retention::RETENTION;
-        if notice
-            .preserved_at
-            .is_some_and(|at| at + retention <= SystemTime::now())
-        {
-            return false;
-        }
         let turn_id = format!("discord:{channel}:{anchor}");
         match crate::db::turns::turn_completed(pool, &turn_id).await {
             Ok(true) => return false,
@@ -392,7 +381,6 @@ fn episode_notice(
         session,
         bot,
         text,
-        preserved_at: first_preserved_at(&dir),
         dir,
         kind,
         input_executed: evidence.input_executed,
@@ -403,16 +391,6 @@ fn episode_notice(
             evidence.input_not_sent
         },
     }))
-}
-
-/// When the episode's first revision was preserved; `None` when its manifest does not say.
-fn first_preserved_at(dir: &Path) -> Option<SystemTime> {
-    let revisions = fs::read_dir(dir).ok()?.flatten();
-    let indexed = revisions.filter_map(|rev| Some((revision_index(&rev.file_name())?, rev.path())));
-    let (_, first) = indexed.min_by_key(|(index, _)| *index)?;
-    let manifest = read_json(&first.join("manifest.json"))?;
-    let at = chrono::DateTime::parse_from_rfc3339(manifest["preserved_at"].as_str()?).ok()?;
-    Some(at.into())
 }
 
 /// `field` of the episode's first row or pending-start copy that names it.
