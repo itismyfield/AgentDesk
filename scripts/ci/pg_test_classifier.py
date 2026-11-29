@@ -1061,7 +1061,6 @@ def discover_pg_inventory(
                 items, more, was_known = lookup_items((*base, target[-1]), namespace, hops - 1)
                 found |= items
                 known |= was_known
-                evidence |= more
             if not found and not known and any(base not in known_modules for base in bases):
                 # The name may come from a glob source that was not loaded; only an opaque source still counts.
                 evidence = {(path, kind) for path, kind in evidence if kind != "missing"}
