@@ -41,10 +41,8 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
     tui_direct(&env, lost, true);
     super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
     let custody = custody(&env);
-    assert_eq!(
-        enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
-        3
-    );
+    let first = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    assert_eq!(first, 3);
 
     // A follower then executes each message; its settled record lands in the passive list.
     let mut frames = serde_json::json!({"version":3,"live":[],"planned":[],"passive":[]});
@@ -62,8 +60,10 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
             "retained_inputs":[],"terminal_identities":[{"identity":identity}]}))
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        let passive = value["passive"].as_array().unwrap().clone();
-        frames["passive"].as_array_mut().unwrap().extend(passive);
+        frames["passive"]
+            .as_array_mut()
+            .unwrap()
+            .extend(value["passive"].as_array().unwrap().clone());
     }
     fs::write(runtime.join("injected_frames.json"), frames.to_string()).unwrap();
 

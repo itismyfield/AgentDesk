@@ -615,7 +615,6 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
         frames.push(serde_json::from_slice(&fs::read(path).unwrap()).unwrap());
     }
     assert_eq!(frames[1]["passive"][0]["state"], "settled");
-    // One registry holds every attempt, as the runtime's injected_frames.json does.
     let mut merged = frames[0].clone();
     for frame in &frames[1..] {
         for list in ["live", "planned", "passive"] {
