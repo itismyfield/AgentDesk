@@ -743,7 +743,12 @@ pub(crate) async fn finish_text_intake_admission(
             if let Some(outcome) = enqueue_live_submission(deps, submission, false).await {
                 let site = "open_route_deferred";
                 let (http, shared) = (deps.http, deps.shared);
-                super::enqueue_loss::notify_if_lost(http, shared, ids, &outcome, site).await;
+                let verdict =
+                    super::enqueue_loss::notify_if_lost(http, shared, ids, &outcome, site);
+                // A pending owner admission is not done: an Err keeps the checkpoint unread.
+                if verdict.await == super::enqueue_loss::EnqueueVerdict::Pending {
+                    return Err(format!("open-route input {} awaits owner admission", ids.1).into());
+                }
             }
         }
         IntakeAdmission::DeferredTurnMode(prepared) => {

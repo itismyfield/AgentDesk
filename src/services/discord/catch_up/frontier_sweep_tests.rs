@@ -196,6 +196,7 @@ impl CatchUpDiscordApi for StrictApi {
                 merged: false,
                 refusal_reason: Some(EnqueueRefusalReason::ActorUnreachable),
                 persistence_error: None,
+                owner_pending: false,
             },
             Some(Hook::PreQueue) => {
                 queue(shared, provider, channel_id, message_id).await;

@@ -1161,6 +1161,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: None,
             persistence_error: None,
+            owner_pending: false,
         };
         assert!(catch_up_enqueue_accepted(&accepted));
 
@@ -1171,6 +1172,7 @@ mod catch_up_recovery_tests {
                 crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued,
             ),
             persistence_error: None,
+            owner_pending: false,
         };
         assert!(!catch_up_enqueue_accepted(&refused));
 
@@ -1179,6 +1181,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: None,
             persistence_error: Some("disk unavailable".to_string()),
+            owner_pending: false,
         };
         assert!(!catch_up_enqueue_accepted(&persistence_failed));
     }
@@ -2056,6 +2059,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: None,
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&accepted),
@@ -2067,6 +2071,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&duplicate),
@@ -2078,6 +2083,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: Some(EnqueueRefusalReason::AlreadyActiveTurn),
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&already_active),
@@ -2089,6 +2095,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: Some(EnqueueRefusalReason::AbsorbedByActiveTurn),
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&absorbed),
@@ -2100,6 +2107,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: Some(EnqueueRefusalReason::LastItemDedup),
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&last_item_dedup),
@@ -2114,6 +2122,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: Some(EnqueueRefusalReason::ActorUnreachable),
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&actor_unreachable),
@@ -2125,6 +2134,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: None,
             persistence_error: Some("disk unavailable".to_string()),
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&persistence_failed),
