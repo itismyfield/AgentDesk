@@ -206,19 +206,22 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_is_clamped_and_leaves_the_ladder_alone() {
+    fn retry_after_above_base_is_honoured_at_or_below_climbs_the_ladder() {
         let mut backoff = backoff();
         let t0 = Instant::now();
-        // Honoured as-is above the base, rounded up below it, clamped at max.
+        // Honoured as-is above the base and clamped at max, leaving the ladder alone.
         assert_eq!(backoff.record(limited(Some(300)), t0), secs(300));
         assert!(!backoff.should_attempt(t0 + secs(299)));
         assert!(backoff.should_attempt(t0 + secs(300)));
-        assert_eq!(backoff.record(limited(Some(5)), t0), secs(120));
         assert_eq!(backoff.record(limited(Some(86_400)), t0), secs(1800));
-        assert_eq!(backoff.consecutive_rate_limits(), 3);
-        // A header-driven hold never advances the exponential ladder: the next
-        // header-less 429 starts at the base, not at 240 s.
-        assert_eq!(backoff.record(limited(None), t0 + secs(1800)), secs(120));
+        // Zero or at/below the base is only a floor: each such 429 climbs the ladder to max.
+        let headers = [0, 5, 120, 0, 0, 0];
+        for (header, expected) in headers.into_iter().zip([120, 240, 480, 960, 1800, 1800]) {
+            assert_eq!(backoff.record(limited(Some(header)), t0), secs(expected));
+        }
+        assert_eq!(backoff.consecutive_rate_limits(), 8);
+        backoff.record(ClaudeSyncOutcome::Success, t0);
+        assert_eq!(backoff.record(limited(Some(0)), t0), secs(120));
     }
 
     /// The parser, plus the typed 429's anyhow round-trip and Display.
