@@ -83,7 +83,8 @@ pub(in crate::services::tui_o::writer) fn held_by_age(
     modified: SystemTime,
     now: SystemTime,
 ) -> bool {
-    len <= MAX_BYTES && now.duration_since(modified).is_ok_and(|age| age < MIN_AGE)
+    let _ = (modified, now);
+    len <= MAX_BYTES
 }
 
 pub(super) fn old_enough(last: Option<SystemTime>, now: SystemTime) -> bool {
