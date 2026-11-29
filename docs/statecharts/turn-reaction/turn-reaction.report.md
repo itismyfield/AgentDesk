@@ -8,7 +8,9 @@ Actions and their code:
 - `Start`: the mailbox turn start and `note_intake_turn_started*`.
 - `EndTui`: the native transcript terminator.
 - `PathB`: watcher Path B, `tmux_watcher.rs:2262`/`:2271`. It needs the live row and skips relay-ownership-only rows.
-- `Finalize`: the turn_bridge row clear. With `BridgeMarks` it is `delivery_epilogue.rs:335` or `o_pending.rs:121` first.
+- `Finalize`: the row clear. It has two sources and neither marks the input:
+  - A native-custody Claude turn: the bridge leaves at `turn_bridge/mod.rs:677-687` before terminal delivery, and `NativeCleanup::drive` (`turn_finalizer/terminal_handler.rs:784`) clears the row.
+  - Any other turn: the turn_bridge clear. With `BridgeMarks` it is `delivery_epilogue.rs:335` or `o_pending.rs:121` first.
 - `WriterEnd`: the O writer posting the anchor's answer and turn-end unit.
 - `PresenceIdle`: a level-polled idle reading, `turn_presence/supervisor.rs:449`, which is published only for an `Idle` reading, `activity.rs:727`.
 - `Evict`: the reconciler dropping a finished target, `turn_view_reconciler/store.rs:24-74`.
@@ -27,7 +29,7 @@ Rules:
 
 | cfg | owner | broken (before → after) | counterexample, checked against code |
 |---|---|---|---|
-| Current | watcher Path B only (bridge mark never fires, production evidence) | HourglassEventuallyClears | The bridge clears the row before Path B reads it, with or without an attached watcher. This matches the 2026-11-28 11:20Z log: the clear came at :35 and the watcher commit at :36, and the target is still pending. |
+| Current | watcher Path B only (the bridge mark is never reached on a native-custody turn) | HourglassEventuallyClears | The row is cleared before Path B reads it, with or without an attached watcher. In the trace, `WriterEnd` also comes after `Finalize`, so the O answer is posted after the row is gone. This matches two production runs. On 2026-11-28 11:20Z the clear came at :35 and the watcher commit at :36. On 2026-11-29 01:31Z the native clear came at :06, the watcher found no row at :08 and the O reply was anchored at :09. Both targets stay pending. |
 | BridgeMarks | Path B and the bridge both mark | DoneOnce | Path B completes, the target is evicted, then the bridge's completion runs on an unknown target. The cold path removes done and adds it again. |
 | PresenceLast | presence idle completes the last started anchor | HourglassEventuallyClears | Turn 2 starts before a poll sees idle, so turn 1's anchor is never completed. |
 | PresenceAllUnguarded | presence idle completes every O-ended anchor, unguarded | DoneOnce | Idle is re-read on every poll. After eviction, each later idle takes the cold path again. |
