@@ -423,7 +423,6 @@ impl SnapshotV2 {
             .filter(|entry| {
                 if pre_key_hold {
                     entry.notice.enqueued
-                        || matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
                 } else {
                     entry.notice.enqueued && entry.input.attempt.is_some()
                 }
