@@ -48,6 +48,7 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
     };
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
+        notice: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, before, |_| Completion::Submitted),
@@ -70,4 +71,58 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(handed.load(Ordering::SeqCst), 1, "the armed due woke it");
+}
+
+/// A first grant times its front: the 30 s notice goes out while the first leaf still waits, the
+/// rollback at 50 s keeps the grant's start, and the delivered original leaves no notice state.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn the_first_attempt_is_told_at_thirty_seconds_from_its_grant() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 7_272_796;
+    let _on = owner_input::force_pre_key_hold_for_test(channel);
+    let start = super::NOTICE_START;
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = owner(&registry, channel, 1).await;
+    super::super::test_clock::pin(channel, start);
+    let (notice, calls) = super::recorded(|_| super::answered(Ok(Some(904))));
+    let looks = Arc::new(AtomicUsize::new(0));
+    let first = looks.clone();
+    let before = move |_: &Front| {
+        let cold = first.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if cold {
+                tokio::time::sleep(Duration::from_secs(50)).await;
+            }
+        }) as Pin<Box<dyn Future<Output = ()> + Send>>
+    };
+    let answers = AtomicUsize::new(0);
+    let answer = move |_: &str| match answers.fetch_add(1, Ordering::SeqCst) {
+        0 => Completion::ReadinessHeld("cold_window".into()),
+        _ => Completion::Submitted,
+    };
+    let drive = Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, before, answer),
+        settled: None,
+        notice: Some(notice),
+    });
+    wake(drive.clone());
+    super::at(channel, start, 29_900).await;
+    assert!(calls.lock().unwrap().is_empty());
+    super::at(channel, start, 30_100).await;
+    assert_eq!(
+        super::posts(&calls),
+        [format!("{start}:1")],
+        "told during the first leaf"
+    );
+    super::at(channel, start, 51_000).await;
+    let held = snapshot(&mailbox).await;
+    assert_eq!(held["readiness_holds"][0]["started_at_ms"], start, "{held}");
+    assert_eq!(held["items"].as_array().map(Vec::len), Some(1), "{held}");
+    wake(drive);
+    let delivered = settled(&mailbox).await;
+    assert!(delivered["readiness_holds"].is_null(), "{delivered}");
+    assert!(delivered["hold_notices"].is_null(), "{delivered}");
+    assert_eq!(looks.load(Ordering::SeqCst), 2);
 }

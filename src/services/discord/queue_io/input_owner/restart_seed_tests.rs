@@ -121,6 +121,7 @@ async fn restart_seed_needs_an_adopted_owner_and_no_other_ingress_admits_its_sou
     let handoff: super::super::drive::Handoff =
         Arc::new(|_| Box::pin(async { Err("left queued".into()) }));
     let drive = Arc::new(Drive {
+        notice: None,
         mailbox: mailbox.clone(),
         channel,
         handoff,

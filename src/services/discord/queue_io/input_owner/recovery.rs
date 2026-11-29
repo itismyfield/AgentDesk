@@ -46,10 +46,20 @@ pub(crate) async fn recover(
 }
 
 /// When the owner's head is next due to be retained, for a backstop that wakes once at that time
-/// instead of polling; `None` while nothing is due.
-pub(crate) async fn settle_due(handle: &ChannelMailboxHandle) -> Result<Option<u64>, String> {
+/// instead of polling; `None` while nothing is due. Only a drive that sends delay notices waits
+/// for their due.
+pub(crate) async fn settle_due(
+    handle: &ChannelMailboxHandle,
+    notices: bool,
+) -> Result<Option<u64>, String> {
     handle
-        .v2_request(|slot| Ok(slot.as_ref().and_then(|owner| owner.settle_due())))
+        .v2_request(move |slot| {
+            let owner = slot.as_ref();
+            Ok(owner.and_then(|owner| match notices {
+                true => owner.settle_due(),
+                false => owner.deadline_due(),
+            }))
+        })
         .await
 }
 

@@ -227,6 +227,7 @@ fn owner_drive_codex_delivers_draft_busy_and_unknown_turn_once() {
         });
         let (settle_send, settle_receive) = std::sync::mpsc::channel();
         let drive = Arc::new(Drive {
+            notice: None,
             mailbox: rig.mailbox.clone(),
             channel: rig.channel,
             handoff,
@@ -1098,6 +1099,23 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
             } else {
                 assert!(state["readiness_holds"].is_null());
             }
+            // The timed hold is told at 30 s and 2 min, once each, and stays at 11 min; the
+            // modal's wait is told nothing.
+            let told = rig.mailbox.v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let mut told = Vec::new();
+                for at in [40_000, 130_000, 670_000] {
+                    if let Some(claimed) = owner.claim_hold_notice(at)? {
+                        owner.finish_hold_notice(&claimed, Some(9_002))?;
+                        told.push(claimed.stage);
+                    }
+                }
+                owner.tick(670_000)?;
+                Ok((told, owner.front().is_some()))
+            });
+            let told = rig.runtime.block_on(told).unwrap();
+            let stages: &[u8] = if timed { &[1, 2] } else { &[] };
+            assert_eq!((told.0.as_slice(), told.1), (stages, true), "{reason}");
         }
     }
 }

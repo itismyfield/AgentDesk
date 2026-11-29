@@ -17,7 +17,9 @@ use crate::services::discord::queue_io::input_owner::effect::{
     self, BusyClaude, BusyCodex, BusyCodexHerdr, Clock, CodexInput, Completion, PreparedPayload,
 };
 use crate::services::discord::queue_io::input_owner::origin::{Execution, InputOrigin};
-use crate::services::discord::queue_io::input_owner::{held_watch, pump, restart_seed, target};
+use crate::services::discord::queue_io::input_owner::{
+    delay_notice, held_watch, pump, restart_seed, target,
+};
 use crate::services::discord::router::intake_dispatch::WRITER_HELD;
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -174,6 +176,7 @@ pub(in crate::services::discord) fn owner_drive(
         (mailbox.clone(), provider.as_str().to_string()),
     );
     let drains = pool.clone();
+    let notice = runtime.clone().map(delay_notice::DelayNotice::discord);
     #[cfg(unix)]
     let restart = runtime.clone();
     let handoff: Handoff = std::sync::Arc::new(move |front| {
@@ -379,6 +382,7 @@ pub(in crate::services::discord) fn owner_drive(
         channel,
         handoff,
         settled,
+        notice,
     })
 }
 

@@ -21,6 +21,7 @@ impl Owner {
         if !next.readiness_holds.is_empty() && self.snapshot.uncapped() {
             next.prune_readiness_holds();
         }
+        next.prune_hold_notices();
         if self.pending.is_some() {
             return Err("commit unknown: recovery required".into());
         }

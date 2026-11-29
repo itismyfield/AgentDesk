@@ -11,7 +11,7 @@ const READINESS_HOLD_MS: u64 = 10_000;
 const HOLD_DEADLINE_MS: u64 = 600_000;
 
 /// Why a first reserve records its original's hold: the wait is counted from that grant.
-const FIRST_ATTEMPT: &str = "first_attempt";
+pub(super) const FIRST_ATTEMPT: &str = "first_attempt";
 
 /// Why a start waiting before any reserve keeps its hold: no read proved a live turn or readiness.
 #[cfg(unix)]
@@ -137,7 +137,7 @@ impl Owner {
     }
 
     /// The start of the episode a grant opened for `original`, while it is still uncapped.
-    fn granted_start(&self, original: &PendingQueueItem) -> Option<u64> {
+    pub(super) fn granted_start(&self, original: &PendingQueueItem) -> Option<u64> {
         let (member, started) = self.granted.as_ref()?;
         (uncapped(original) && *member == refused::refused_member(original)).then_some(*started)
     }

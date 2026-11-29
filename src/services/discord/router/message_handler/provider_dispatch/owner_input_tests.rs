@@ -438,6 +438,7 @@ impl Rig {
             })
         });
         let drive = Drive {
+            notice: None,
             mailbox: self.mailbox.clone(),
             channel: self.channel,
             handoff,

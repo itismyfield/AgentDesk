@@ -616,6 +616,7 @@ async fn delivered(
         let (woken, wake) = tokio::sync::oneshot::channel();
         let woken = Arc::new(std::sync::Mutex::new(Some(woken)));
         let drive = Arc::new(drive::Drive {
+            notice: None,
             mailbox: mailbox.clone(),
             channel,
             handoff: Arc::new(move |_| {
@@ -840,6 +841,7 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
     let second = Arc::new(std::sync::Mutex::new(Some(attached(target))));
     let (m, a, session) = (mailbox.clone(), attempt, logical.clone());
     let drive = Arc::new(drive::Drive {
+        notice: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: Arc::new(move |front| {

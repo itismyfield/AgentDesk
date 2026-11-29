@@ -15,6 +15,7 @@ mod commit;
 pub(crate) mod control;
 pub(crate) mod decision;
 mod effort_continue;
+pub(crate) mod hold_notice;
 mod migration;
 pub(crate) mod origin;
 pub(crate) mod projection;
@@ -207,6 +208,7 @@ impl Owner {
                 refused_inputs: vec![],
                 readiness_holds: vec![],
                 unkeyed_attempts: vec![],
+                hold_notices: vec![],
                 refused_fronts: vec![],
                 terminal_identities: vec![],
                 source_bindings: Vec::new(),

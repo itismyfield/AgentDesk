@@ -41,8 +41,15 @@ impl Owner {
         Ok(successor)
     }
 
-    /// When `tick` next settles: the head's retention, or the front's readiness or retry due.
+    /// When `tick` next settles: the head's retention, the front's readiness or retry due, or the
+    /// held original's next delay notice.
     pub(crate) fn settle_due(&self) -> Option<u64> {
+        let notice = self.hold_notice_due();
+        [self.deadline_due(), notice].into_iter().flatten().min()
+    }
+
+    /// `settle_due` without the delay notices, for a drive that has no notice sender.
+    pub(crate) fn deadline_due(&self) -> Option<u64> {
         // An uncapped hold names no due: nothing leaves the front at it.
         let front = self.front_hold().filter(|_| !self.snapshot.uncapped());
         let front = front.map(|hold| hold.due_at_ms);

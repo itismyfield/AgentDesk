@@ -497,6 +497,16 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
                 .cloned()
                 .unwrap_or_default();
             assert_eq!(held.len(), holds, "row {row}: {state}");
+            if reason == MODAL {
+                // A person's screen ended the episode: no delay notice is due or claimed after it.
+                let claimed = mailbox.v2_request(|slot| {
+                    let owner = slot.as_mut().ok_or("owner absent")?;
+                    let due = owner.hold_notice_due();
+                    let early = owner.claim_hold_notice(31_000)?;
+                    Ok((due, early, owner.claim_hold_notice(900_000)?))
+                });
+                assert_eq!(claimed.await.unwrap(), (None, None, None), "row {row}");
+            }
             let Some(hold) = held.first() else { continue };
             match row {
                 3 => assert_eq!(hold["cause"], "first_attempt", "counted from its grant"),

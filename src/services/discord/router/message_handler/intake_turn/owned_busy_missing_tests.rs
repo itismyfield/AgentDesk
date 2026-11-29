@@ -152,6 +152,7 @@ async fn a_confirmed_missing_working_pane_ends_its_watch_without_dropping_the_fr
     let probe = recoverable_probe(&host, &observation, None, &mailbox, Some(&front))
         .expect("a concrete target has a probe");
     let drive = std::sync::Arc::new(Drive {
+        notice: None,
         mailbox: mailbox.clone(),
         channel: channel.get(),
         handoff: std::sync::Arc::new(|_| {
@@ -309,15 +310,29 @@ async fn readiness_at_resolved_host(bound: bool) {
     );
     mailbox
         .v2_request(move |s| {
-            let owner = s.as_ref().unwrap();
+            let owner = s.as_mut().unwrap();
             assert!(same_front(&front, owner.front().as_ref()));
             if bound {
                 let hold = owner
                     .front_hold()
-                    .expect("a readiness hold does not require a probe");
+                    .expect("a readiness hold does not require a probe")
+                    .clone();
                 // The hold times the wait and is no due: nothing takes its front out there.
                 assert_eq!(hold.due_at_ms - hold.started_at_ms, 600_000);
-                assert!(owner.settle_due().is_none());
+                assert!(owner.deadline_due().is_none());
+                // Its delay notices are: 30 s and 2 min, each once, and the front stays at 11 min.
+                let start = hold.started_at_ms;
+                assert_eq!(owner.settle_due(), Some(start + 30_000));
+                let mut told = Vec::new();
+                for at in [30_000, 120_000, 660_000] {
+                    if let Some(claimed) = owner.claim_hold_notice(start + at)? {
+                        owner.finish_hold_notice(&claimed, Some(9_001))?;
+                        told.push(claimed.stage);
+                    }
+                }
+                assert_eq!(told, [1, 2]);
+                owner.tick(start + 660_000)?;
+                assert!(same_front(&front, owner.front().as_ref()));
             } else {
                 assert!(owner.front_hold().is_none());
                 assert!(owner.settle_due().is_none());
