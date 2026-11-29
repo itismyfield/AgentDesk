@@ -1,4 +1,4 @@
-//! Splits a unit's payload exactly as Legacy does before posting and digests the pieces.
+//! Splits a unit's payload into the trimmed pieces O posts and digests them.
 
 use sha2::{Digest, Sha256};
 

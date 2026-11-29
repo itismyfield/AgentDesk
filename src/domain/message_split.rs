@@ -233,13 +233,16 @@ pub fn needs_multiple_messages(text: &str) -> bool {
     discord_message_units(text) > DISCORD_MSG_LIMIT
 }
 
-/// Legacy split pieces and their UTF-16 unit counts, reused unchanged by the output shadow.
+/// Legacy split pieces trimmed as Discord stores content, with their UTF-16 unit counts.
+/// A blank piece is dropped because Discord refuses an empty message.
 pub(crate) fn split_for_shadow(text: &str) -> Vec<(String, usize)> {
-    let with_units = |piece: String| {
-        let units = discord_message_units(&piece);
-        (piece, units)
-    };
-    split_message(text).into_iter().map(with_units).collect()
+    let with_units = |piece: &str| (piece.to_owned(), discord_message_units(piece));
+    let pieces = split_message(text);
+    let trimmed = pieces.iter().map(|piece| piece.trim());
+    trimmed
+        .filter(|piece| !piece.is_empty())
+        .map(with_units)
+        .collect()
 }
 
 #[cfg(test)]
