@@ -68,7 +68,6 @@ enum ServerWorkerId {
     RateLimitSync,
     MaintenanceScheduler,
     MessageOutbox,
-    CustodyNoticeOwner,
     DelegationResultCards,
     ScheduledMessages,
     KakaoCalendar,
@@ -197,7 +196,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -272,24 +271,6 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
         execution_scope: WorkerExecutionScope::LeaderOnly,
         health_owner: "message_outbox row state and delivery tracing",
         notes: "Waits three seconds for Discord runtime readiness before polling with adaptive backoff",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::CustodyNoticeOwner,
-        name: "custody_notice_owner_loop",
-        kind: WorkerKind::TokioTask,
-        target: "outbox_worker::custody_notice_owner_loop",
-        responsibility: "Send the input-not-sent custody notices this node owns, on every node",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 41,
-        restart_policy: WorkerRestartPolicy::RestartableWithBudget(
-            DEFAULT_WORKER_LOCAL_RESTART_BUDGET,
-        ),
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::WorkerLocal,
-        health_owner: "message_outbox boot custody notice rows and delivery tracing",
-        notes: "Claims only custody notices stamped with this node's owner key; the leader \
-                message outbox loop keeps every other row and the GC",
     },
     WorkerSpec {
         id: ServerWorkerId::DelegationResultCards,

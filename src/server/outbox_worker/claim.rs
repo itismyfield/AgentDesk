@@ -7,32 +7,10 @@ fn routing_reclaim_seconds() -> i64 {
     routing::RECLAIM_SECONDS
 }
 
-/// Which rows one drain may claim.
-#[derive(Clone, Debug)]
-pub(in crate::server) enum ClaimScope {
-    /// The leader loop: every row but an input notice another host owns.
-    General { owner_key: Option<String> },
-    /// The owner drain: only the custody notices this host owns.
-    CustodyOwner(String),
-}
-
-impl ClaimScope {
-    pub(in crate::server) fn general() -> Self {
-        Self::General {
-            owner_key: crate::services::discord::custody_notice_owner(),
-        }
-    }
-}
-
 pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
     pool: &PgPool,
     claim_owner: &str,
-    scope: &ClaimScope,
 ) -> Vec<PendingMessageOutboxRow> {
-    let (owner_key, owned_only) = match scope {
-        ClaimScope::General { owner_key } => (owner_key.as_deref(), false),
-        ClaimScope::CustodyOwner(owner_key) => (Some(owner_key.as_str()), true),
-    };
     let rows = match sqlx::query(
         "WITH capability AS MATERIALIZED (
             SELECT set_config('agentdesk.outbox_image_consumer_v1', 'enabled', true)
@@ -40,7 +18,7 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
 
             SELECT id, attachment_data IS NOT NULL AS image
               FROM message_outbox CROSS JOIN capability
-             WHERE ((
+             WHERE (
                     status = 'pending'
                     AND (
                         next_attempt_at IS NULL
@@ -53,11 +31,7 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
                         claimed_at IS NULL
                         OR claimed_at <= NOW() - ((CASE WHEN source = $3 THEN $4 ELSE $1 END)::bigint * INTERVAL '1 second')
                     )
-                ))
-               AND CASE WHEN $6 THEN source = 'boot_custody_notice'
-                                     AND reason_code = 'boot_custody.notice'
-                                     AND custody_notice_owner = $5
-                        ELSE custody_notice_owner IS NULL OR custody_notice_owner = $5 END
+                )
              ORDER BY id ASC
              FOR UPDATE SKIP LOCKED
              LIMIT 10
@@ -83,8 +57,6 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
     .bind(claim_owner)
     .bind(routing::SOURCE)
     .bind(routing_reclaim_seconds())
-    .bind(owner_key)
-    .bind(owned_only)
     .fetch_all(pool)
     .await
     {

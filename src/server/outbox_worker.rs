@@ -2,9 +2,8 @@
 
 pub(super) mod claim;
 
-use super::outbox_actionable_delivery;
+use super::{drain_message_outbox_batch_once, outbox_actionable_delivery};
 use crate::services::discord::health::HealthRegistry;
-use claim::ClaimScope;
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -80,51 +79,8 @@ pub(super) async fn message_outbox_loop(
     }
 }
 
-/// Sends this node's own custody notices on every node, leader or not; never runs the GC.
-pub(super) async fn custody_notice_owner_loop(
-    pg_pool: Arc<PgPool>,
-    health_registry: Arc<HealthRegistry>,
-    owner_key: String,
-) {
-    use std::time::Duration;
-    crate::services::legacy_body_census::ensure_ready().await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let claim_owner = format!(
-        "custody-notice-owner:{}:{}",
-        std::env::var("HOSTNAME").unwrap_or_else(|_| "local".to_string()),
-        std::process::id()
-    );
-    let scope = ClaimScope::CustodyOwner(owner_key);
-    let mut poll_interval = Duration::from_millis(500);
-    loop {
-        tokio::time::sleep(poll_interval).await;
-        let claimed = super::drain_message_outbox_batch_scoped(
-            pg_pool.as_ref(),
-            Some(claim_owner.as_str()),
-            &scope,
-            |row| {
-                let (health_registry, pg_pool) = (health_registry.clone(), pg_pool.clone());
-                async move {
-                    outbox_actionable_delivery::deliver(&health_registry, pg_pool.as_ref(), &row)
-                        .await
-                }
-            },
-        )
-        .await;
-        poll_interval = if claimed == 0 {
-            poll_interval.mul_f64(1.5).min(Duration::from_secs(5))
-        } else {
-            Duration::from_millis(500)
-        };
-    }
-}
-
 /// One stale-row GC pass of the leader loop; returns the held, failed and sent rows pruned.
 pub(crate) async fn gc_outbox_once(pool: &PgPool) -> Result<(u64, u64, u64), sqlx::Error> {
-    let stale = super::MESSAGE_OUTBOX_CLAIM_STALE_SECS;
-    if let Err(error) = crate::services::discord::expire_custody_notices(pool, stale).await {
-        tracing::warn!("[outbox] custody notice expiry failed: {error}");
-    }
     crate::services::message_outbox::gc_stale_outbox_rows(pool).await
 }
 
@@ -147,20 +103,6 @@ pub(crate) async fn drain_message_outbox_once(
         }
     })
     .await
-}
-
-/// One leader-loop batch: every row except an input notice another host owns.
-pub(super) async fn drain_message_outbox_batch_once<F, Fut>(
-    pg_pool: &PgPool,
-    claim_owner: Option<&str>,
-    deliver: F,
-) -> usize
-where
-    F: FnMut(super::PendingMessageOutboxRow) -> Fut,
-    Fut: std::future::Future<Output = (String, String)>,
-{
-    let scope = ClaimScope::general();
-    super::drain_message_outbox_batch_scoped(pg_pool, claim_owner, &scope, deliver).await
 }
 
 pub(super) async fn fence_delivery(
