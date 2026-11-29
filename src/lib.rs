@@ -139,6 +139,9 @@ mod server;
 // (with a residual count) to be retired subtree-by-subtree.
 mod services;
 
+#[cfg(feature = "test-support")]
+pub use services::routines::agent_executor::test_support as routine_agent_executor_test_support;
+
 /// Opaque capability for a resolved Claude executable.
 ///
 /// ```compile_fail
@@ -253,7 +256,7 @@ use adk_runtime::utils;
 pub(crate) use adk_runtime::auto_queue_log;
 
 #[cfg(test)]
-mod high_risk_recovery;
+pub(crate) use ke_services_test_host::high_risk_recovery;
 
 use anyhow::{Context, Result};
 
@@ -302,7 +305,19 @@ include!("config/runtime_root_guard/test_process.rs");
 #[cfg(test)]
 mod ke_assembly_test_host;
 #[cfg(test)]
+mod ke_auto_queue_test_host;
+#[cfg(all(test, unix))]
+mod ke_auto_queue_unix_test_host;
+#[cfg(test)]
+mod ke_engine_test_host;
+#[cfg(all(test, unix))]
+mod ke_engine_unix_test_host;
+#[cfg(test)]
 mod ke_routines_tests;
+#[cfg(test)]
+mod ke_services_test_host;
+#[cfg(all(test, unix))]
+mod ke_services_unix_test_host;
 #[cfg(test)]
 mod krx_claude_tests;
 #[cfg(test)]

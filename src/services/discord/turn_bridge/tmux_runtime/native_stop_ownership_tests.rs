@@ -4,18 +4,6 @@ use crate::services::discord::turn_finalizer::{FinalizeContext, TerminalEvent, T
 use crate::services::discord::{self as discord, inflight::RelayOwnerKind};
 use std::time::Duration;
 
-type Step = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
-thread_local! {
-    static AFTER_NATIVE: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
-}
-
-pub(in super::super) async fn after_native() {
-    let step = AFTER_NATIVE.with_borrow_mut(Option::take);
-    if let Some(step) = step {
-        step.await;
-    }
-}
-
 async fn native_finished(shared: &Arc<SharedData>, channel: ChannelId, token: &Arc<CancelToken>) {
     let result = begin_user_stop(shared, &ProviderKind::Claude, channel, true, "!stop").await;
     let CommandStop::Native(stop) = result else {
@@ -272,7 +260,7 @@ fn a2b_bridge_to_watcher_race_checks_bridge_before_watcher() {
         let (pause, _tx) = paused_bridge(&shared, channel, &token, false).await;
         token.native_stop.completed();
         let (other_shared, other_token) = (shared.clone(), token.clone());
-        super::super::super::native_stop::AFTER_BRIDGE_PROBE.with_borrow_mut(|step| {
+        crate::services::discord::turn_bridge::tmux_runtime::native_stop_probe_test_support::AFTER_BRIDGE_PROBE.with_borrow_mut(|step| {
             *step = Some(Box::pin(async move {
                 let generation = other_shared.restart.current_generation;
                 assert!(
@@ -473,7 +461,7 @@ fn a2b_watcher_query_rechecks_row_episode_nonce() {
         let (pause, _tx) = paused_bridge(&shared, channel, &token, false).await;
         token.native_stop.completed();
         assert!(pause.abort_and_wait(Duration::from_secs(8)).await);
-        super::super::super::native_stop::AFTER_BRIDGE_PROBE.with_borrow_mut(|step| {
+        crate::services::discord::turn_bridge::tmux_runtime::native_stop_probe_test_support::AFTER_BRIDGE_PROBE.with_borrow_mut(|step| {
             *step = Some(Box::pin(async move {
                 let mut row =
                     inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
@@ -504,9 +492,9 @@ fn a3b_actor_replaced_during_last_token_probe_never_receives_escape() {
         start(&shared, channel, &token).await;
         native_inflight_row(channel, &token, session);
         let (other_shared, other_token) = (shared.clone(), token.clone());
-        super::super::super::native_stop::AFTER_TOKEN_PROBE.with_borrow_mut(|step| {
+        crate::services::discord::turn_bridge::tmux_runtime::native_stop_probe_test_support::AFTER_TOKEN_PROBE.with_borrow_mut(|step| {
             *step = Some(Box::pin(async move {
-                super::super::super::native_stop::AFTER_TOKEN_PROBE.with_borrow_mut(|step| {
+                crate::services::discord::turn_bridge::tmux_runtime::native_stop_probe_test_support::AFTER_TOKEN_PROBE.with_borrow_mut(|step| {
                     *step = Some(Box::pin(async move {
                         other_shared.mailboxes.remove_fixture_for_test(channel);
                         start(&other_shared, channel, &other_token).await;

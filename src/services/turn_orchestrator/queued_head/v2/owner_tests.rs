@@ -1,11 +1,21 @@
-use super::super::super::{ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext};
-use super::*;
 use crate::config::TestRuntimeRootGuard;
-use crate::services::discord::health::turn_deliver::inject::queued_owner::v2_effect;
-use crate::services::discord::health::turn_deliver::inject::queued_reconcile::v2_settle_exact;
+use crate::services::discord::health::v2_effect;
+use crate::services::discord::health::v2_settle_exact;
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::pending_queue_persistence::{
+    PendingQueueItem, pending_queue_file_path,
+};
+use crate::services::turn_orchestrator::queued_head::{
+    self, HeadPhase,
+    v2::{Fault, Owner, source_admission, sources},
+    v2_types::*,
+};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
+};
 use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -45,12 +55,7 @@ fn payload() -> PreparedPayload {
 }
 
 fn path(channel: u64) -> PathBuf {
-    super::super::pending_queue_file_path(
-        &ProviderKind::Claude,
-        "v2-owner",
-        ChannelId::new(channel),
-    )
-    .unwrap()
+    pending_queue_file_path(&ProviderKind::Claude, "v2-owner", ChannelId::new(channel)).unwrap()
 }
 
 fn owner(channel: u64) -> Owner {
@@ -325,11 +330,7 @@ fn v2_restart_adopts_reserved_and_unknown_without_reset_or_resend() {
             restored.tick(31_000).unwrap();
             drop(restored);
             let context = QueuePersistenceContext::new(&ProviderKind::Claude, "v2-owner", None);
-            let catalog =
-                super::super::super::pending_queue_persistence::queued_recovery::read_catalog(
-                    &context.provider,
-                    &context.token_hash,
-                );
+            let catalog = queued_head::read_catalog(&context.provider, &context.token_hash);
             assert!(
                 catalog.snapshots.contains_key(&ChannelId::new(channel)),
                 "metadata-only catalog keeps retained channels"
@@ -454,7 +455,7 @@ fn v2_retained_snapshot_cost_is_measured_without_compacting_originals() {
         let mut next = owner.snapshot.clone();
         next.retained_inputs = vec![template.clone(); count];
         owner.fault = Fault::AfterRename;
-        owner.commit(next).unwrap();
+        owner.commit_for_tests(next).unwrap();
         let bytes = std::fs::metadata(&owner.path).unwrap().len();
         println!(
             "RETAINED_COST R={count} snapshot_bytes={bytes} candidate_full_compare_bytes={bytes} candidate_readback_bytes={bytes}"
@@ -630,14 +631,14 @@ fn v2_legacy_restore_uses_positive_reserved_proof_and_retains_unknown_without_le
         let mut original = item(100);
         original.created_at_wall_time_ms = Some(12345);
         let intervention =
-            super::super::super::pending_queue_persistence::pending_queue_item_to_intervention(
+            crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_item_to_intervention(
                 original.clone(),
                 std::time::SystemTime::now(),
                 std::time::Instant::now(),
             );
-        let canonical = super::super::canonical_item(&intervention, ChannelId::new(7272));
-        let meta = super::super::SnapshotMeta {
-            head_injection: Some(super::super::PersistedHeadInjection {
+        let canonical = queued_head::canonical_item(&intervention, ChannelId::new(7272));
+        let meta = queued_head::SnapshotMeta {
+            head_injection: Some(queued_head::PersistedHeadInjection {
                 identity: sources::identity(&original),
                 original: canonical,
                 phase,
@@ -645,7 +646,7 @@ fn v2_legacy_restore_uses_positive_reserved_proof_and_retains_unknown_without_le
             }),
             ..Default::default()
         };
-        let raw = super::super::snapshot_json(vec![original], Some(&meta)).unwrap();
+        let raw = queued_head::snapshot_json(vec![original], Some(&meta)).unwrap();
         let file = path(channel);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, raw).unwrap();

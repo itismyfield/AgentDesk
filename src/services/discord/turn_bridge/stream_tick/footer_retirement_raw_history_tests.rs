@@ -1,10 +1,19 @@
-use super::super::provider_output_guard_tests::CapturingGateway;
-use super::*;
 use crate::services::discord::inflight::{InflightTurnIdentity, save_inflight_state};
 use crate::services::discord::placeholder_live_events::footer_activity_tests::{
     START, six_tool_fixture,
 };
+use crate::services::discord::turn_bridge::single_message_footer::build_bridge_single_message_panel_status_block;
+use crate::services::discord::turn_bridge::stream_tick::{
+    output::{refresh_streaming_response, run_rollover_loop},
+    provider_output_guard_tests::CapturingGateway,
+    runtime,
+};
+use crate::services::discord::{SharedData, gateway::TurnGateway, inflight::InflightTurnState};
+use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{BodyClaim, test_override};
+use poise::serenity_prelude::{ChannelId, MessageId};
+use std::ops::ControlFlow;
+use std::sync::Arc;
 
 struct History {
     sends: Vec<String>,
@@ -266,7 +275,7 @@ async fn failed_rollover_records_the_freeze_and_restored_body_but_not_the_anchor
             module_path!(),
             "::failed_rollover_records_the_freeze_and_restored_body_but_not_the_anchor"
         )
-        .trim_start_matches("agentdesk::"),
+        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
     ) {
         return;
     }

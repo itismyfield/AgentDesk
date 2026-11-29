@@ -256,7 +256,7 @@ mod tests {
             hot_reload: false,
             ..crate::config::PoliciesConfig::default()
         };
-        PolicyEngine::new(&config).unwrap()
+        PolicyEngine::new_without_pg_for_tests(&config).unwrap()
     }
 
     // ── Registration check ───────────────────────────────────────────────

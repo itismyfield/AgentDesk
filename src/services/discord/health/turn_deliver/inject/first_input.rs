@@ -59,7 +59,7 @@ async fn submit<O: Send + 'static>(
 #[path = "first_input/pg_tests.rs"]
 pub(in crate::services) mod pg_tests;
 
-pub(in crate::services) async fn v2_cold_bootstrap<O: Send + 'static>(
+pub(crate) async fn v2_cold_bootstrap<O: Send + 'static>(
     mailbox: &ChannelMailboxHandle,
     now: u64,
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,

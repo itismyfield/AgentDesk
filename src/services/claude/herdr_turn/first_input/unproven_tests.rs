@@ -350,7 +350,10 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             .block_on(effect::run(&mailbox, Arc::new(|| 10_000), leaf))
             .unwrap();
         if let Some(moved) = moved {
-            crate::test_support::wait::join_within(moved, crate::test_support::wait::WAIT_CAP);
+            adk_test_support::test_support::wait::join_within(
+                moved,
+                adk_test_support::test_support::wait::WAIT_CAP,
+            );
         }
         let read = || {
             runtime
