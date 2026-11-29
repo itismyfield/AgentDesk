@@ -12,7 +12,7 @@ use crate::services::discord::{
 use crate::services::provider::ProviderKind;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
-    native::{Disposition, Outcome},
+    native::{Disposition, Intent, Outcome},
 };
 use crate::services::tui_o::{
     ownership::OwnershipGate,
@@ -627,7 +627,14 @@ fn registered(
         "original":{"author_id":7}, "payload":{"frame":"Fixture prompt"}
     });
     registry.prepare(SESSION, &input).unwrap();
-    registry.prepare_native(SESSION, ticket).unwrap();
+    registry
+        .prepare_native_intent(
+            SESSION,
+            &ticket.key,
+            ticket.channel_id,
+            &Intent::Primary(episode.clone()),
+        )
+        .unwrap();
     evidence.disposition = disposition.clone();
     let mut outcome = Outcome {
         disposition,
@@ -648,15 +655,16 @@ fn registered(
 
 #[tokio::test]
 async fn native_reaction_recovers_only_missing_executed_work_within_72_hours() {
-    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path();
     let fixture = Fixture::new(
-        dir.path(),
+        root,
         vec![body("answer", "Answer."), result()],
         End::Captured,
         false,
     )
     .await;
-    let registry_path = dir.path().join("frames.json");
+    let registry_path = root.join("runtime/injected_frames.json");
     let registry = Registry::at(registry_path.clone());
     for (age, nonce, disposition) in [
         (3 * DAY, "boundary", Disposition::Executed),
@@ -676,26 +684,26 @@ async fn native_reaction_recovers_only_missing_executed_work_within_72_hours() {
             "retained_inputs":[], "terminal_identities":[{"identity":proof.ticket.key["identity"]}]})).unwrap();
         if nonce == "existing" {
             let work = store::Work::from_evidence(&proof, NOW - 20, None, true).unwrap();
-            assert!(store::create(dir.path(), &work).unwrap());
+            assert!(store::create(root, &work).unwrap());
         }
         if nonce == "unreadable" {
-            let unreadable = store::path(dir.path(), CHANNEL, snowflake(NOW - age), nonce);
+            let unreadable = store::path(root, CHANNEL, snowflake(NOW - age), nonce);
             fs::create_dir_all(unreadable.parent().unwrap()).unwrap();
             fs::write(&unreadable, b"unreadable record").unwrap();
         }
     }
     let before = fs::read(&registry_path).unwrap();
-    assert_eq!(recover::scan(dir.path(), &registry, NOW).unwrap(), 1);
-    assert_eq!(recover::scan(dir.path(), &registry, NOW).unwrap(), 0);
-    let boundary = store::path(dir.path(), CHANNEL, snowflake(NOW - 3 * DAY), "boundary");
+    assert_eq!(recover::scan(root, &registry, NOW).unwrap(), 1);
+    assert_eq!(recover::scan(root, &registry, NOW).unwrap(), 0);
+    let boundary = store::path(root, CHANNEL, snowflake(NOW - 3 * DAY), "boundary");
     let work = store::load(&boundary).unwrap().unwrap();
     assert!(work.recovered && work.captured.is_none());
-    let existing = store::path(dir.path(), CHANNEL, snowflake(NOW - 1), "existing");
+    let existing = store::path(root, CHANNEL, snowflake(NOW - 1), "existing");
     assert_eq!(
         store::load(&existing).unwrap().unwrap().captured_ms,
         NOW - 20
     );
-    let unreadable = store::path(dir.path(), CHANNEL, snowflake(NOW - 2), "unreadable");
+    let unreadable = store::path(root, CHANNEL, snowflake(NOW - 2), "unreadable");
     assert!(store::load(&unreadable).is_err());
     assert_eq!(fs::read(unreadable).unwrap(), b"unreadable record");
     assert_eq!(fs::read(registry_path).unwrap(), before);
@@ -703,15 +711,16 @@ async fn native_reaction_recovers_only_missing_executed_work_within_72_hours() {
 
 #[tokio::test]
 async fn native_reaction_uses_all_three_custody_handoffs() {
-    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path();
     let fixture = Fixture::new(
-        dir.path(),
+        root,
         vec![body("answer", "Answer."), result()],
         End::Captured,
         false,
     )
     .await;
-    let registry = Registry::at(dir.path().join("frames.json"));
+    let registry = Registry::at(root.join("runtime/injected_frames.json"));
     let primary = snowflake(NOW);
     let mut row = InflightTurnState::new(
         ProviderKind::Claude,
@@ -728,7 +737,7 @@ async fn native_reaction_uses_all_three_custody_handoffs() {
         0,
     );
     row.turn_nonce = Some(NONCE.into());
-    let owns = |held| owner::owns_row(dir.path(), &registry, &row, std::future::ready(held));
+    let owns = |held| owner::owns_row(root, &registry, &row, std::future::ready(held));
     assert!(!owns(false).await.unwrap());
     assert!(owns(true).await.unwrap(), "active finalizer custody");
     let path = fixture.create(NOW);
@@ -752,13 +761,13 @@ async fn native_reaction_uses_all_three_custody_handoffs() {
     let mut other = row.clone();
     other.turn_nonce = Some("other-turn".into());
     assert!(
-        !owner::owns_row(dir.path(), &registry, &other, std::future::ready(false))
+        !owner::owns_row(root, &registry, &other, std::future::ready(false))
             .await
             .unwrap()
     );
     other.provider = "codex".into();
     assert!(
-        !owner::owns_row(dir.path(), &registry, &other, std::future::ready(true))
+        !owner::owns_row(root, &registry, &other, std::future::ready(true))
             .await
             .unwrap()
     );
