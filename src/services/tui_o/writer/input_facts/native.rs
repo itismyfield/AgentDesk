@@ -203,7 +203,7 @@ mod projection {
     use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
     use std::io;
 
-    use fold::{reduce, same_body};
+    use fold::{BodyIndex, reduce, same_body};
     mod notice_absorption;
     #[cfg(test)]
     use std::io::Write;

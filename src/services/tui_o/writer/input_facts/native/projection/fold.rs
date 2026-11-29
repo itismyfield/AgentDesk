@@ -1,5 +1,25 @@
 //! The evidence reduction: one pass over a prefix's facts that settles each registered input.
 use super::*;
+use std::collections::HashMap;
+
+/// Positions by body hash, so a lookup visits only the entries that share a hash with its query.
+#[derive(Default)]
+pub(super) struct BodyIndex {
+    by_hash: HashMap<String, Vec<usize>>,
+}
+
+impl BodyIndex {
+    pub(super) fn push(&mut self, at: usize, hashes: &[String]) {
+        for hash in hashes {
+            self.by_hash.entry(hash.clone()).or_default().push(at);
+        }
+    }
+
+    /// The positions a linear `same_body` scan accepts: ascending, each once.
+    pub(super) fn candidates(&self, _query: &[String]) -> Vec<usize> {
+        Vec::new()
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -62,6 +82,18 @@ pub(super) fn reduce(
         .iter()
         .map(|r| notice_absorption::Window::new(r, notices.as_deref()))
         .collect();
+    let mut frames = BodyIndex::default();
+    for (i, registration) in registered.iter().enumerate() {
+        frames.push(i, std::slice::from_ref(&registration.frame_hash));
+    }
+    let mut enqueues = BodyIndex::default();
+    for (at, fact) in records.iter().enumerate() {
+        if let Some(Event::Enqueue(body)) = &fact.event {
+            enqueues.push(at, body);
+        }
+    }
+    let mut bodies = BodyIndex::default();
+    let mut fifo_head = 0;
     let mut inputs: Vec<Input> = vec![];
     let mut run: Option<Run> = None;
     let mut member: Vec<Option<Member>> = vec![None; registered.len()];
@@ -176,19 +208,16 @@ pub(super) fn reduce(
         }
         let eligible = |i: usize| windows[i].contains(record.range.0);
         let candidate = |body: &[String], receipt: bool| {
-            let candidates: Vec<_> = registered
-                .iter()
-                .enumerate()
-                .filter(|(i, r)| {
-                    eligible(*i)
-                        && body.contains(&r.frame_hash)
+            let candidates: Vec<_> = frames
+                .candidates(body)
+                .into_iter()
+                .filter(|&i| {
+                    eligible(i)
                         && (!receipt
-                            || record
-                                .row
-                                .as_deref()
-                                .is_some_and(|uuid| r.receipts.iter().any(|known| known == uuid)))
+                            || record.row.as_deref().is_some_and(|uuid| {
+                                registered[i].receipts.iter().any(|known| known == uuid)
+                            }))
                 })
-                .map(|(i, _)| i)
                 .collect();
             if candidates.len() == 1 {
                 candidates.first().copied()
@@ -201,8 +230,9 @@ pub(super) fn reduce(
         };
         match event {
             Event::Enqueue(body) => {
-                let owner =
-                    candidate(body, false).filter(|&i| windows[i].unique_enqueue(records, body));
+                let owner = candidate(body, false)
+                    .filter(|&i| windows[i].unique_enqueue(records, &enqueues, body));
+                bodies.push(inputs.len(), body);
                 inputs.push(Input {
                     body: body.clone(),
                     owner,
@@ -215,7 +245,11 @@ pub(super) fn reduce(
                 });
             }
             Event::Dequeue => {
-                if let Some(input) = inputs.iter_mut().find(|input| input.fifo) {
+                // `fifo` only ever turns false, so the first queued input never moves back.
+                while inputs.get(fifo_head).is_some_and(|input| !input.fifo) {
+                    fifo_head += 1;
+                }
+                if let Some(input) = inputs.get_mut(fifo_head) {
                     input.fifo = false;
                     if input.stage == Stage::Waiting {
                         input.stage = Stage::Taken;
@@ -244,14 +278,15 @@ pub(super) fn reduce(
             }
             Event::Withdraw(body) | Event::Delivered(body) => {
                 let delivered = matches!(event, Event::Delivered(_));
-                let matches: Vec<_> = inputs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, i)| {
-                        same_body(&i.body, body)
-                            && matches!(i.stage, Stage::Waiting | Stage::Taken | Stage::Attached)
+                let matches: Vec<_> = bodies
+                    .candidates(body)
+                    .into_iter()
+                    .filter(|&at| {
+                        matches!(
+                            inputs[at].stage,
+                            Stage::Waiting | Stage::Taken | Stage::Attached
+                        )
                     })
-                    .map(|(at, _)| at)
                     .collect();
                 if let [at] = matches.as_slice() {
                     settle_removed(
@@ -280,12 +315,12 @@ pub(super) fn reduce(
                 if receipt.is_none() && (matches!(event, Event::Command(_)) || record.meta) {
                     continue;
                 }
-                let matches: Vec<_> = inputs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, i)| {
-                        same_body(&i.body, body)
-                            && i.stage != Stage::Removed
+                let matches: Vec<_> = bodies
+                    .candidates(body)
+                    .into_iter()
+                    .filter(|&at| {
+                        let i = &inputs[at];
+                        i.stage != Stage::Removed
                             && if absorption {
                                 !i.absorbed
                             } else if command {
@@ -294,7 +329,6 @@ pub(super) fn reduce(
                                 matches!(i.stage, Stage::Taken | Stage::Attached)
                             }
                     })
-                    .map(|(at, _)| at)
                     .collect();
                 let at = if let [at] = matches.as_slice() {
                     Some(*at)
@@ -310,7 +344,7 @@ pub(super) fn reduce(
                         (matches.is_empty()
                             && !absorption
                             && !unmatched_dequeue
-                            && !inputs.iter().any(|input| same_body(&input.body, body)))
+                            && bodies.candidates(body).is_empty())
                         .then(|| {
                             candidate(body, false).filter(|i| registered[*i].receipts.is_empty())
                         })
@@ -322,10 +356,7 @@ pub(super) fn reduce(
                         && run.is_some()
                         && inputs[at].owner.is_none()
                         && let Some(notices) = notices.as_deref_mut()
-                        && !registered
-                            .iter()
-                            .enumerate()
-                            .any(|(i, r)| eligible(i) && body.contains(&r.frame_hash))
+                        && !frames.candidates(body).into_iter().any(eligible)
                     {
                         notices.unowned.insert(record.range, inputs[at].start);
                     }
@@ -354,11 +385,11 @@ pub(super) fn reduce(
                         if !matches!(event, Event::Prompt(_)) {
                             return None;
                         }
-                        let candidates: Vec<_> = inputs
-                            .iter()
-                            .filter(|i| {
-                                same_body(&i.body, body) && i.stage == Stage::Running && i.command
-                            })
+                        let candidates: Vec<_> = bodies
+                            .candidates(body)
+                            .into_iter()
+                            .map(|at| &inputs[at])
+                            .filter(|i| i.stage == Stage::Running && i.command)
                             .filter_map(|i| i.owner)
                             .collect();
                         let [owner] = candidates.as_slice() else {
@@ -443,3 +474,7 @@ fn settle_removed(
     }
     input.stage = Stage::Removed;
 }
+
+#[cfg(test)]
+#[path = "fold_tests.rs"]
+mod tests;

@@ -916,4 +916,5 @@ fn native_8148_receipt_current_remove_keeps_the_next_dequeue_with_its_input() {
     assert_eq!(receipts[0].record().1, "second");
 }
 
+mod fold_index_tests;
 pub(crate) mod terminal_tests;
