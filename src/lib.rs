@@ -270,6 +270,7 @@ pub fn run_from_args() -> Result<()> {
     services::discord::install_codex_absence_reader();
     services::discord::install_engine_probes();
     services::discord::outbound::install_engine_ports();
+    services::discord::settings::install_dispatch_ports();
     // A failure-marker handoff restarts this executable as a short-lived writer.
     // Dispatch it before Clap so no public/hidden CLI surface is needed and the
     // writer can outlive the one-shot hook relay process that launched it.
@@ -298,6 +299,8 @@ pub fn run_from_args() -> Result<()> {
 #[cfg(test)]
 include!("config/runtime_root_guard/test_process.rs");
 
+#[cfg(test)]
+mod ke_assembly_test_host;
 #[cfg(test)]
 mod ke_routines_tests;
 #[cfg(test)]
@@ -333,6 +336,8 @@ pub mod campaign_adapter {
     pub use crate::db::server_campaigns::evidence_store;
     pub use crate::domain::campaign::lifecycle::{HoldReason, NextAction, StepKey};
     pub use crate::domain::campaign::{pipeline, pipeline_fields};
+    #[cfg(any(test, feature = "test-support"))]
+    pub use crate::services::campaign_execution::stage_fsm;
     pub use crate::services::campaign_execution::{
         adk_adapter, adk_observe, adk_profile, adk_resources, adk_workspace, candidate_seal,
         ci_exception, deploy_observe, effect_envelope, evidence, evidence_gate, execution_pin,

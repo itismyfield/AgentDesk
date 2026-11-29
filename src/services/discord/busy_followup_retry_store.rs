@@ -6,16 +6,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::services::discord::runtime_store;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
-
-use super::{Intervention, MailboxEnqueueOutcome, SharedData, mailbox_requeue_intervention_front};
-use serenity::model::id::{ChannelId, MessageId, UserId};
+use crate::services::turn_orchestrator::Intervention;
+use serenity::model::id::{ChannelId, MessageId};
 
 pub(in crate::services::discord) mod draft_release_watch;
 #[cfg(test)]
 mod hold_release_tests;
 mod inflight_row;
 pub(in crate::services::discord) mod policy;
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord) mod sweep_test_support;
 pub(crate) use inflight_row::FollowupRetryRow;
 pub(crate) use policy::{BacklogLayers, LayerSnapshot, RetryClass, parked_only};
 use policy::{CheckedInputView, SourceRead, read_source_in_root};
@@ -245,78 +245,6 @@ fn save_in_root(
         &input_file_path_in_root(root, provider, channel_id, user_msg_id),
         &json,
     )
-}
-
-/// Front-restore an inflight Claude TUI follow-up that failed before submission;
-/// it predates queued interventions, and the deferred kickoff prevents hot loops.
-pub(in crate::services::discord) async fn requeue_inflight_for_followup_retry(
-    shared: &std::sync::Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    inflight_state: &dyn FollowupRetryRow,
-) -> MailboxEnqueueOutcome {
-    // Boxed so the futures of callers that await a retry stay small.
-    Box::pin(requeue_inflight(
-        shared,
-        provider,
-        channel_id,
-        inflight_state,
-    ))
-    .await
-}
-
-async fn requeue_inflight(
-    shared: &std::sync::Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    inflight_state: &dyn FollowupRetryRow,
-) -> MailboxEnqueueOutcome {
-    let user_msg_id = inflight_state.user_msg_id();
-    let retry_user_msg_id = inflight_state.effective_busy_followup_retry_user_msg_id();
-    if user_msg_id == 0 || inflight_state.user_text().trim().is_empty() {
-        return MailboxEnqueueOutcome::default();
-    }
-    let message_id = MessageId::new(user_msg_id);
-    let retry_message_id = MessageId::new(retry_user_msg_id);
-    let queued_generation = shared.restart.current_generation;
-    // Every merged id rides along so catch-up never recovers one twice. Row order stays because
-    // the text fallback maps lines to ids by position; a missing primary or retry goes last.
-    let mut source_message_ids: Vec<MessageId> = inflight_state
-        .source_message_ids()
-        .iter()
-        .filter(|id| **id != 0)
-        .map(|id| MessageId::new(*id))
-        .collect();
-    source_message_ids.extend([message_id, retry_message_id]);
-    let mut seen = std::collections::HashSet::new();
-    source_message_ids.retain(|id| seen.insert(*id));
-    let source_message_queued_generations = source_message_ids
-        .iter()
-        .map(|&source_id| {
-            if source_id == message_id && inflight_state.followup_preserve_on_cancel() {
-                SourceMessageQueuedGeneration::user_instruction(source_id, queued_generation)
-            } else {
-                SourceMessageQueuedGeneration::new(source_id, queued_generation)
-            }
-        })
-        .collect();
-    let intervention = Intervention {
-        author_id: UserId::new(inflight_state.request_owner_user_id()),
-        author_is_bot: false,
-        message_id,
-        queued_generation,
-        source_message_ids,
-        source_message_queued_generations,
-        source_text_segments: Vec::new(),
-        text: inflight_state.user_text().to_owned(),
-        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: inflight_state.followup_reply_context().clone(),
-        has_reply_boundary: inflight_state.followup_has_reply_boundary(),
-        merge_consecutive: inflight_state.followup_merge_consecutive(),
-        pending_uploads: inflight_state.followup_pending_uploads().clone(),
-    };
-    mailbox_requeue_intervention_front(shared, provider, channel_id, intervention).await
 }
 
 pub(in crate::services::discord) fn load(
@@ -727,8 +655,8 @@ fn clear_if_current(
 
 #[cfg(test)]
 mod tests {
+    use super::sweep_test_support::{legacy, with_root};
     use super::*;
-    use crate::services::discord::InflightTurnState;
 
     fn record_busy_retry_at(
         provider: &ProviderKind,
@@ -739,27 +667,6 @@ mod tests {
     ) -> Result<BusyRetryDecision, String> {
         let ids = (channel_id, user_msg_id, notice_message_id);
         record_retry_at(provider, ids, &[], (0, now_ms), None)
-    }
-
-    fn legacy(notice_message_id: u64, count: u32, first_ms: u64) -> BusyFollowupRetryState {
-        let json = serde_json::json!({
-            "notice_message_id": notice_message_id,
-            "busy_retry_count": count,
-            "first_busy_retry_at_ms": first_ms,
-        });
-        serde_json::from_value(json).expect("legacy record")
-    }
-
-    fn with_root(test: impl FnOnce()) {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let root = tempfile::tempdir().expect("runtime root");
-        let _guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        test();
     }
 
     #[test]
@@ -878,51 +785,6 @@ mod tests {
             assert_eq!(unrelated.user_msg_id, unrelated_head_id);
             assert!(unrelated.state.is_none());
             assert!(!state_is_capped(unrelated.state));
-        });
-    }
-
-    /// A terminal answer unties the card but keeps spent retries; age alone never deletes them or
-    /// an unreadable record, while an unspent binding ages out.
-    #[test]
-    fn sweeps_delete_only_unspent_bindings_however_old() {
-        with_root(|| {
-            let provider = ProviderKind::Claude;
-            let root = runtime_store::discord_busy_followup_retries_root().expect("store root");
-            let now = 1_000 + 25 * 60 * 60 * 1_000;
-            let channel = root.join("claude/48884");
-            let seed = |id: u64, state: &BusyFollowupRetryState| {
-                save_in_root(&root, &provider, 48_884, id, state).expect("seed");
-            };
-            seed(48_885, &legacy(900, 1, 1_000));
-            seed(48_886, &legacy(901, 0, 1_000));
-            let capped = BusyFollowupRetryState::charge(None, 902, 300_000, 1_000, None);
-            seed(48_887, &capped);
-            fs::write(channel.join("48888.json"), b"{").expect("unreadable record");
-            let mut answered = InflightTurnState::new(
-                provider.clone(),
-                48_884,
-                None,
-                7,
-                48_887,
-                902,
-                "answered".into(),
-                None,
-                None,
-                None,
-                None,
-                0,
-            );
-            answered.busy_followup_retry_user_msg_id = 48_887;
-            release_notice(&provider, ChannelId::new(48_884), &answered);
-            let capped = BusyFollowupRetryState {
-                notice_bound: false,
-                ..capped
-            };
-            assert_eq!(sweep_expired_in_root_at(&root, now), 1);
-            assert!(load_in_root(&root, &provider, 48_884, 48_885).is_some());
-            assert!(load_in_root(&root, &provider, 48_884, 48_886).is_none());
-            assert_eq!(load_in_root(&root, &provider, 48_884, 48_887), Some(capped));
-            assert!(channel.join("48888.json").exists());
         });
     }
 

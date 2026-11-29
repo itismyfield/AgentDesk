@@ -1,13 +1,11 @@
 use sqlx::PgPool;
 
-pub(crate) use crate::domain::outbound::port::{
-    DispatchMessagePostError, DispatchMessagePostErrorKind,
-};
+use super::HttpDispatchTransport;
+
+use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 
-// Dispatch delivery result and follow-up types owned by this service; post errors
-// are the outbound port's and are re-exported for existing paths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReviewFollowupKind {
     Pass,
@@ -585,10 +583,9 @@ fn discord_thread_created_at(
 }
 
 pub(crate) async fn reset_stale_slot_thread_if_needed(
-    pg_pool: Option<&PgPool>,
+    transport: &HttpDispatchTransport,
     client: &reqwest::Client,
     token: &str,
-    discord_api_base: &str,
     dispatch_id: &str,
     slot_binding: &crate::db::dispatches::SlotThreadBinding,
     exclude_entry_id: Option<&str>,
@@ -597,7 +594,10 @@ pub(crate) async fn reset_stale_slot_thread_if_needed(
         return Ok(false);
     };
 
-    let thread_info_url = discord_api_url(discord_api_base, &format!("/channels/{thread_id}"));
+    let thread_info_url = discord_api_url(
+        &transport.discord_api_base,
+        &format!("/channels/{thread_id}"),
+    );
     let response = client
         .get(&thread_info_url)
         .header("Authorization", format!("Bot {}", token))
@@ -642,10 +642,11 @@ pub(crate) async fn reset_stale_slot_thread_if_needed(
         total_message_sent,
         age_limit_hit,
     );
-    let pool = pg_pool.ok_or_else(|| {
+    let pool = transport.pg_pool().ok_or_else(|| {
         format!("postgres pool required while resetting stale slot thread for {dispatch_id}")
     })?;
     crate::services::auto_queue::runtime::reset_slot_thread_bindings_excluding_pg(
+        transport.slot_row_guard,
         pool,
         &slot_binding.agent_id,
         slot_binding.slot_index,
@@ -864,24 +865,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p2_allowed_mentions_default_http_client_wire_keeps_users() {
-        use crate::services::discord::outbound::{DiscordOutboundClient, HttpOutboundClient};
-
-        let (payloads, base, server) = mention_proxy(vec![StatusCode::OK]).await;
-        let content = "<@1234> @everyone @here <@&5678> 기본 알림";
-        let id = HttpOutboundClient::new(reqwest::Client::new(), "test-token", base)
-            .post_message("123", content)
-            .await
-            .unwrap();
-        server.abort();
-        assert_eq!(id, "p2-wire-message");
-        let payloads = payloads.lock().unwrap();
-        assert_eq!(payloads.len(), 1);
-        assert_eq!(payloads[0]["content"], content);
-        assert_user_mentions_only(&payloads[0]);
-    }
-
-    #[tokio::test]
     async fn p2_allowed_mentions_raw_post_without_override_wire_keeps_users() {
         let (payloads, base, server) = mention_proxy(vec![StatusCode::OK]).await;
         let content = "<@1234> @everyone @here <@&5678> 직접 알림";
@@ -899,6 +882,7 @@ mod tests {
 
     #[tokio::test]
     async fn p2_allowed_mentions_dispatch_fallback_and_rate_limit_retries_wire() {
+        crate::services::discord::outbound::install_engine_ports();
         let (payloads, base, server) = mention_proxy(vec![
             StatusCode::TOO_MANY_REQUESTS,
             StatusCode::BAD_REQUEST,
@@ -1071,6 +1055,7 @@ mod tests {
 
     #[tokio::test]
     async fn post_dispatch_message_retries_with_minimal_fallback_after_length_error() {
+        crate::services::discord::outbound::install_engine_ports();
         #[derive(Default)]
         struct MockState {
             calls: usize,

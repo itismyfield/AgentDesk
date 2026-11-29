@@ -3,12 +3,26 @@ use super::*;
 use crate::services::turn_orchestrator::registry_purge::retry_while_closed;
 use crate::services::turn_orchestrator::{QueueIdentity, TakeHeadCondition};
 
+pub(super) mod busy_followup_retry;
 #[cfg(unix)]
 mod canary_workspace;
 pub(super) mod kickoff;
 
 #[cfg(test)]
 pub(in crate::services::discord) mod input_effect_tests;
+
+#[cfg(all(feature = "test-support", not(test)))]
+const _: fn() = || {
+    use crate::services::discord::busy_followup_retry_store::sweep_test_support as s;
+    let with_root: fn(fn()) = s::with_root;
+    let _ = (
+        s::legacy,
+        with_root,
+        s::save_in_root,
+        s::load_in_root,
+        s::sweep_expired_in_root_at,
+    );
+};
 
 type DispatchLeaseHandle = Arc<crate::services::turn_orchestrator::DispatchLease>;
 

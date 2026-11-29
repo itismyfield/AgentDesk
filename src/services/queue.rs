@@ -6,11 +6,11 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
 use crate::domain::session_identity::tmux_name_from_session_key;
-use crate::services::engine_runtime::health_port::QueueCancelPort;
+use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
+use crate::services::engine_runtime::health_port::{QueueCancelPort, TurnStopPort};
 use crate::services::provider::ProviderKind;
-use crate::services::service_error::{ErrorCode, ServiceError, ServiceResult};
 use crate::services::turn_lifecycle::{
-    ForceKillRow, LifecycleStopPort, TurnLifecycleTarget, force_kill_turn_without_cancel_event,
+    ForceKillRow, TurnLifecycleTarget, force_kill_turn_without_cancel_event,
     stop_turn_preserving_queue_without_cancel_event,
 };
 use poise::serenity_prelude::ChannelId;
@@ -22,7 +22,7 @@ mod http_force;
 
 pub(super) use cancel_effects::force_purge_and_settle;
 #[cfg(any(test, feature = "test-support"))]
-pub(super) use cancel_effects::force_purge_channel_mailbox;
+pub(crate) use cancel_effects::force_purge_channel_mailbox;
 pub(crate) use cancel_effects::schedule_post_cancel_queue_drain;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use cancel_effects::set_pre_purge_hook_for_test;
@@ -34,18 +34,18 @@ pub(crate) use cancel_effects::settle_v2_drops;
 /// terminate.
 #[cfg(unix)]
 pub(crate) trait CancelRegistry:
-    LifecycleStopPort + QueueCancelPort + crate::services::turn_orchestrator::HttpTerminate
+    TurnStopPort + QueueCancelPort + crate::services::turn_orchestrator::HttpTerminate
 {
 }
 #[cfg(unix)]
 impl<T> CancelRegistry for T where
-    T: LifecycleStopPort + QueueCancelPort + crate::services::turn_orchestrator::HttpTerminate
+    T: TurnStopPort + QueueCancelPort + crate::services::turn_orchestrator::HttpTerminate
 {
 }
 #[cfg(not(unix))]
-pub(crate) trait CancelRegistry: LifecycleStopPort + QueueCancelPort {}
+pub(crate) trait CancelRegistry: TurnStopPort + QueueCancelPort {}
 #[cfg(not(unix))]
-impl<T: LifecycleStopPort + QueueCancelPort> CancelRegistry for T {}
+impl<T: TurnStopPort + QueueCancelPort> CancelRegistry for T {}
 
 #[derive(Clone)]
 pub struct QueueService {

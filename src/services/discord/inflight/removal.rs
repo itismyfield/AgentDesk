@@ -872,6 +872,7 @@ mod custody_notice;
 pub(in crate::services::discord) use boot_reaper::reap_inflight_rows_at_boot_blocking;
 #[cfg(test)]
 use boot_reaper::*;
+pub(crate) use custody_notice::fence_custody_notice;
 #[cfg(all(test, unix))]
 pub(super) fn receipt_boundary_reap(root: &Path, provider: &ProviderKind) -> usize {
     reap_inflight_rows_at_boot_in_root(root, provider).reaped_stale
@@ -1233,6 +1234,19 @@ mod nondestructive_loader_tests {
             self.root.path().join("runtime").join("discord_inflight")
         }
 
+        #[cfg(unix)]
+        pub(super) async fn with_root<T>(
+            &self,
+            root: &Path,
+            run: impl std::future::Future<Output = T>,
+        ) -> T {
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                root,
+            );
+            run.await
+        }
+
         /// Writes `state` verbatim into the Claude directory, `age` seconds old.
         pub(super) fn seed(&self, state: &InflightTurnState, age: i64) -> PathBuf {
             let path = inflight_state_path(&self.dir(), &CLAUDE, state.channel_id);
@@ -1309,6 +1323,7 @@ mod nondestructive_loader_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn archive_defer_probe_reads_only_the_probed_thread() {
         let env = Env::new();
+        crate::services::discord::install_engine_probes();
         let mut other = row(5_996_101, Some("AgentDesk-claude-p4r-b"));
         other.born_generation = G;
         let other = env.seed(&other, 0);

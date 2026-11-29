@@ -1956,10 +1956,9 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     observability instrumentation at the rereview/reopen/transition
     attribution sites — no route/behavior change).
   - `src/server/routes/docs.rs` was decomposed by #3836 into a thin route
-    facade plus `src/server/routes/docs/{guides,inventory,taxonomy}.rs` and
-    ordered endpoint inventory parts under
-    `src/server/routes/docs/inventory/endpoints/`; keep new API-docs data in
-    those child modules and preserve `scripts/check_api_docs_coverage.py`.
+    facade plus `src/server/routes/docs/{guides,inventory,taxonomy}.rs`. The
+    ordered endpoint inventory is in `docs/data/api-endpoints.json`. Keep
+    new endpoint data there and preserve `scripts/check_api_docs_coverage.py`.
   - `src/server/routes/escalation.rs` (giant review surface; +3 from #4486 UtilityBotRole alias typing, mechanical/non-behavioral).
   - `src/server/routes/review_verdict/decision_route.rs` was decomposed in
     #3038 slice 1 and S1-relocated into a 26-line route shim delegating to
@@ -1996,11 +1995,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 - canonical_modules: `src/cli/*.rs`.
 - legacy_modules: none.
 - do_not_edit_without_migration_plan (giant-file):
-  - `src/cli/migrate.rs` is the retired postgres-cutover facade (now below the
-    giant-file threshold; bugfix only).
   - `src/cli/doctor/orchestrator.rs` (giant review surface).
-  - `src/cli/migrate/apply.rs` (giant review surface; +1 from #3690 AgentDef preferred_intake_node_labels literal; +6 from #3697 OpenClaw --write-db non-leader roster-sync gate).
-  - `src/cli/migrate/{plan.rs (1513), source.rs (1612)}`.
   - `src/cli/{init.rs (1448), client.rs (2955), direct.rs (1781),
     dcserver.rs (1560)}`.
   - `src/cli/provider_cli/mod.rs` (giant review surface).
@@ -2450,9 +2445,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/direct.rs`
 - `src/cli/doctor/orchestrator.rs`
 - `src/cli/init.rs`
-- `src/cli/migrate/apply.rs`
-- `src/cli/migrate/plan.rs`
-- `src/cli/migrate/source.rs`
 - `src/cli/provider_cli/mod.rs`
 - `src/config.rs`
 - `src/db/auto_queue/entries.rs`
@@ -2485,6 +2477,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/codex.rs`
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
+- `src/services/discord/health.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/health/turn_deliver/inject.rs`
 - `src/services/discord/outbound/turn_output_controller.rs`
@@ -2517,6 +2510,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/routines/store.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
+- `src/services/tui_input/human_frame/history/v2/native.rs`
 - `src/services/tui_o/writer/input_facts/native.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`

@@ -57,6 +57,7 @@ mod model_catalog;
 mod model_picker_interaction;
 pub(crate) mod monitoring_status;
 pub(crate) use adk_runtime::services::discord::org_schema;
+#[cfg(test)]
 pub(crate) mod org_writer;
 pub(crate) mod outbound;
 mod placeholder_cleanup;
@@ -65,7 +66,7 @@ mod placeholder_live_events;
 mod placeholder_sweeper;
 pub(crate) mod prompt_builder;
 mod queue_dispatch;
-mod queue_io;
+pub(crate) mod queue_io;
 mod queue_marker;
 mod queue_overflow_dlq;
 mod queue_reactions;
@@ -110,6 +111,8 @@ pub(crate) use receipt_settle::settle_v2_drops;
 pub(crate) mod restart_report;
 mod router;
 mod runtime_bootstrap;
+#[cfg(all(test, unix))]
+pub(crate) use runtime_bootstrap::shared_data_without_policy_for_tests;
 pub(crate) use runtime_bootstrap::{GatewayReleaseError, request_gateway_release};
 pub(in crate::services::discord) mod semantic_boundaries;
 mod skills_scan;
@@ -172,11 +175,12 @@ pub(crate) use test_fixtures::resume_owner_channel_for_tests;
 #[cfg(all(test, unix))]
 pub(crate) use test_fixtures::revoke_notice_author_for_test;
 
-mod tmux_error_detect;
+#[cfg(unix)]
+use adk_engine::services::discord::tmux_error_detect;
 mod turn_completion_events;
 mod turn_end_summary;
 pub(in crate::services::discord) mod turn_end_wip_warning;
-pub(crate) use tmux_error_detect::{ProviderProseDiagnostic, classify_provider_prose_diagnostic};
+
 mod live_bridge;
 #[cfg(unix)]
 mod tmux_lifecycle;
@@ -347,7 +351,7 @@ pub(crate) use inflight::lock_inflight_state_path;
 pub(crate) use inflight::open_tui_thread_hints;
 #[cfg(test)]
 use inflight::save_inflight_state;
-pub(crate) use inflight::{clear_inflight_state, policy_op};
+pub(crate) use inflight::{clear_inflight_state, fence_custody_notice, policy_op};
 use placeholder_controller::queued_card_gate::{self, QueuedCardDisposition, QueuedCardTeardown};
 use poise::serenity_prelude as serenity;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
@@ -841,7 +845,8 @@ mod queue_exit_feedback_reconciler_tests {
     }
 }
 
-pub(in crate::services::discord) use busy_followup_retry_store::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
+#[cfg(test)]
+pub(in crate::services::discord) use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
 
 #[cfg(test)]
 mod followup_retry_requeue_tests {
@@ -914,7 +919,12 @@ mod followup_retry_requeue_tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            let shared = make_shared_data_for_tests();
+            let mut shared = make_shared_data_for_tests();
+            let generation = 91;
+            Arc::get_mut(&mut shared)
+                .unwrap()
+                .restart
+                .current_generation = generation;
             let provider = ProviderKind::Claude;
             let channel_id = ChannelId::new(3_752_001);
             let user_msg_id = MessageId::new(3_752_101);
@@ -936,6 +946,16 @@ mod followup_retry_requeue_tests {
             let intervention = &snapshot.intervention_queue[0];
             assert_eq!(intervention.author_id, UserId::new(42));
             assert_eq!(intervention.message_id, user_msg_id);
+            assert_eq!(intervention.queued_generation, generation);
+            let source_generations: Vec<_> = intervention
+                .source_message_queued_generations
+                .iter()
+                .map(|source| (source.message_id, source.queued_generation))
+                .collect();
+            assert_eq!(
+                source_generations,
+                vec![(user_msg_id, generation), (retry_user_msg_id, generation)]
+            );
             assert_eq!(
                 intervention.source_message_ids,
                 vec![user_msg_id, retry_user_msg_id],

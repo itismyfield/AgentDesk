@@ -1,6 +1,6 @@
 use super::super::queued_head::compat::{self, SnapshotRead};
 use super::{
-    ChannelId, Instant, PendingQueueRecovery, ProviderKind, STALE_PENDING_QUEUE_TMP_AGE,
+    ChannelId, Instant, MessageId, PendingQueueRecovery, ProviderKind, STALE_PENDING_QUEUE_TMP_AGE,
     SystemTime, cleanup_stale_pending_queue_tmp_files_in_dir, fs,
     pending_dispatch_marker_channel_id, pending_queue_items_to_interventions, pending_queue_root,
 };
@@ -105,8 +105,7 @@ pub(crate) fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<Chan
 pub(crate) struct V2HeldSources {
     /// Queued, attempted or retained inputs the owner still owes a delivery.
     pub(crate) owed: Vec<u64>,
-    /// Inputs only the settled history holds: the owner confirmed their delivery, or refused them
-    /// for good and never sends them again.
+    /// Inputs settled, refused for good, or retained after the owner's delivery obligation ended.
     pub(crate) delivered: Vec<u64>,
 }
 
@@ -125,21 +124,25 @@ pub(crate) fn v2_held_sources(
         [] => vec![item.message_id],
         ids => ids.to_vec(),
     };
-    let inputs = snapshot.head_injection.iter();
-    let inputs = inputs.chain(snapshot.retained_inputs.iter().map(|entry| &entry.input));
-    let attempted = inputs.flat_map(|input| {
-        let followers = input
-            .payload
-            .iter()
-            .flat_map(|payload| payload.followers.iter());
-        std::iter::once(&input.original).chain(followers)
-    });
-    let owed: Vec<u64> = snapshot
+    let attempted = snapshot
+        .head_injection
+        .iter()
+        .flat_map(|input| input.members());
+    let mut owed: Vec<u64> = snapshot
         .items
         .iter()
         .chain(attempted)
         .flat_map(ids)
         .collect();
+    let mut delivered = Vec::new();
+    for entry in &snapshot.retained_inputs {
+        let held = if entry.owed_to_owner() {
+            &mut owed
+        } else {
+            &mut delivered
+        };
+        held.extend(entry.input.members().flat_map(ids));
+    }
     let settled = snapshot.terminal_identities.iter();
     let refused = (snapshot.refused_inputs.iter().flat_map(|r| &r.members))
         .chain(snapshot.refused_fronts.iter().flat_map(|r| &r.members));
@@ -147,8 +150,33 @@ pub(crate) fn v2_held_sources(
         .chain(refused.map(|member| &member.identity))
         .flat_map(|identity| identity.sources.iter().map(|s| s.message_id));
     // An id still owed stays owed even when an earlier delivery of it settled.
-    let delivered = settled.filter(|id| !owed.contains(id)).collect();
+    delivered.extend(settled);
+    delivered.retain(|id| !owed.contains(id));
     V2HeldSources { owed, delivered }
+}
+
+pub(crate) fn queue_holds_source(
+    provider: &ProviderKind,
+    token_hash: &str,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<bool, String> {
+    let path = super::pending_queue_file_path(provider, token_hash, channel)
+        .ok_or_else(|| "pending queue root unavailable".to_owned())?;
+    let content = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    };
+    let snapshot = compat::inspect(&content)?;
+    Ok(match snapshot {
+        SnapshotRead::Legacy(items, _) => items.iter().any(|item| {
+            item.message_id == message.get() || item.source_message_ids.contains(&message.get())
+        }),
+        SnapshotRead::ReadOnlyV2(v2) => {
+            v2.holds_input() || v2.unfinished_handoff.is_some() || !v2.source_bindings.is_empty()
+        }
+    })
 }
 
 pub(crate) fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalog {
@@ -168,7 +196,7 @@ pub(crate) fn read_catalog(provider: &ProviderKind, token_hash: &str) -> Snapsho
         }
     };
     for entry in entries {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let entry = scan_fault::take(&dir, scan_fault::Point::Entry).map_or(entry, Err);
         let entry = match entry {
             Ok(entry) => entry,
@@ -212,7 +240,7 @@ pub(crate) fn read_catalog(provider: &ProviderKind, token_hash: &str) -> Snapsho
 }
 
 fn read_queue_dir(dir: &super::Path) -> io::Result<fs::ReadDir> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(error) = scan_fault::take(dir, scan_fault::Point::ReadDir) {
         return Err(error);
     }
@@ -233,7 +261,7 @@ pub(super) fn report_scan_errors(provider: &ProviderKind, errors: &[String]) {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod scan_fault {
     use std::cell::RefCell;
     use std::io;
@@ -250,12 +278,15 @@ mod scan_fault {
         static ARMED: RefCell<Option<Fault>> = const { RefCell::new(None) };
     }
 
+    #[cfg(test)]
     pub(super) struct Guard(Option<Fault>);
 
+    #[cfg(test)]
     pub(super) fn arm(dir: &Path, point: Point, kind: io::ErrorKind) -> Guard {
         Guard(ARMED.with(|armed| armed.replace(Some((dir.to_owned(), point, kind)))))
     }
 
+    #[cfg(test)]
     impl Drop for Guard {
         fn drop(&mut self) {
             ARMED.with(|armed| armed.replace(self.0.take()));

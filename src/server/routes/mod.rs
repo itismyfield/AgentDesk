@@ -79,6 +79,7 @@ pub(crate) mod skills_manifest_audit;
 pub mod state;
 pub mod stats;
 pub mod termination_events;
+mod transcript_rotation;
 mod turn_lease;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
 #[cfg(unix)]
@@ -363,7 +364,7 @@ mod audit_explicit_auth_routes_tests {
         config.policies.dir = temp.path().join("empty-policies");
         config.policies.hot_reload = false;
         std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let engine = PolicyEngine::new_with_pg(&config, None).unwrap();
+        let engine = PolicyEngine::new(&config).unwrap();
         let routes = [
             ("/kanban-cards/card/rereview", "{}", "rereview"),
             (
