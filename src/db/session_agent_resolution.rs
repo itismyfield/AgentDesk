@@ -205,12 +205,8 @@ async fn resolve_agent_id_from_thread_parent_pg(
     parent_channel_id: Option<&str>,
     session_key: Option<&str>,
 ) -> Option<String> {
-    if let Some(parent_channel_id) = normalize_thread_channel_id(parent_channel_id)
-        && let Some(agent_id) =
-            resolve_agent_id_from_exact_channel_pg(pool, &parent_channel_id).await
-    {
-        return Some(agent_id);
-    }
+    // MUTANT: parent channel id resolution removed.
+    let _ = parent_channel_id;
     resolve_agent_id_from_parent_session_pg(pool, session_key?).await
 }
 
