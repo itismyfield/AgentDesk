@@ -157,6 +157,19 @@ mod tests {
     }
 
     #[test]
+    fn matches_claude_code_mode_resume_refusal() {
+        let off = "This session was started in Code Mode (experimental), which is off, so it can't be resumed.";
+        assert!(stream_error_has_stale_resume_error("", off));
+        let model = r#"{"type":"result","is_error":true,"result":"This session was started in Code Mode, so it can’t be resumed. To resume it with Opus 5.5, --model opus"}"#;
+        assert!(result_event_has_stale_resume_error(
+            &serde_json::from_str(model).unwrap()
+        ));
+        assert!(!contains_stale_resume_error_text(
+            "This agent can't be resumed. Start a new agent instead."
+        ));
+    }
+
+    #[test]
     fn matches_codex_stale_phrases() {
         // Codex phrasing varies across releases. The matcher captures the
         // tight substrings that don't collide with codex internal strings

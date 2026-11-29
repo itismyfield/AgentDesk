@@ -939,6 +939,7 @@ mod live_reader;
 mod never_attached;
 mod pending;
 use pending::pending_source;
+pub mod resume_strikes;
 pub mod retry_probe;
 use live_reader::read_to_provider_terminal;
 pub use retry_probe::take as take_retry_probe;
