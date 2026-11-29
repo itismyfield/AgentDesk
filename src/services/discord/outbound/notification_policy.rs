@@ -80,7 +80,7 @@ pub(crate) fn suppresses_push(
     }
     match class {
         NoticeClass::Progress => true,
-        NoticeClass::Unrequested => in_quiet_hours(now),
+        NoticeClass::Unrequested => true,
         NoticeClass::Answer | NoticeClass::Reminder => false,
     }
 }
