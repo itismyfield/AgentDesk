@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tokio::sync::mpsc;
+use tracing::Instrument as _;
 
 use super::events;
 use super::helpers::matches_filters;
@@ -14,7 +15,7 @@ use super::pg_io::{
     insert_events_pg, insert_events_pg_row_isolated, insert_quality_events_pg,
     insert_quality_events_pg_row_isolated, insert_snapshots_pg,
 };
-use super::retention::run_retention_sweep;
+use super::retention::spawn_retention_sweep;
 use super::{
     AnalyticsFilters, EVENT_BATCH_SIZE, EVENT_FLUSH_INTERVAL, ObservabilityRuntime, QueuedEvent,
     QueuedQualityEvent, RETENTION_SWEEP_INTERVAL, SNAPSHOT_FLUSH_INTERVAL, SnapshotRow,
@@ -121,7 +122,7 @@ async fn worker_loop(
                 if deferrable_flush_should_yield(&runtime, &mut last_pressure_log, "retention sweep") {
                     continue;
                 }
-                run_retention_sweep(&runtime).await;
+                spawn_retention_sweep(&runtime);
             }
         }
     }
@@ -268,7 +269,10 @@ async fn flush_counter_snapshots(runtime: &Arc<ObservabilityRuntime>) {
 
     let handles = storage_handles(runtime);
     if let Some(pool) = handles.pg_pool.as_ref() {
-        match insert_snapshots_pg(pool, &snapshots).await {
+        match insert_snapshots_pg(pool, &snapshots)
+            .instrument(crate::logging::pg_census::path("observability.flush"))
+            .await
+        {
             Ok(()) => return,
             Err(error) => {
                 tracing::warn!("[observability] postgres snapshot flush failed: {error}");

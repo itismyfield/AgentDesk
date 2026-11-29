@@ -27,6 +27,9 @@ pub(super) struct ProviderHealthSnapshot {
     /// readiness reads it as proof the restriction is all.
     #[serde(skip_serializing_if = "Option::is_none")]
     tui_output_gateway_channels: Option<usize>,
+    /// Standby reasons this node's configured role makes normal; they do not move `status`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    role_expected_reasons: Vec<String>,
 }
 
 pub(super) struct ProviderProbe {
@@ -55,12 +58,15 @@ struct ProviderProbeSignals {
     /// This node leaves some of the provider's writer channels to the gateway, cannot tell, or
     /// refuses the provider's intake outright.
     tui_output_requires_gateway: bool,
+    /// The node is configured as a runner, so a non-gateway role is its job, not a failover.
+    role_expected_standby: bool,
 }
 
 struct ProviderHealthClassification {
     status: HealthStatus,
     fully_recovered: bool,
     degraded_reasons: Vec<String>,
+    role_expected_reasons: Vec<String>,
 }
 
 /// Counts and classifies a provider from its mailbox reads: only answered reads are counted,
@@ -140,6 +146,7 @@ pub(super) fn probe_provider(
             queue_depth,
             recovering_channels,
             tui_output_requires_gateway: gateway_channels != Some(0),
+            role_expected_standby: super::role_expected::configured_runner(),
         },
     );
 
@@ -162,6 +169,7 @@ pub(super) fn probe_provider(
             last_turn_at,
             remint_fence_cells: entry.shared.mailboxes.remint_fence_cells(),
             tui_output_gateway_channels: gateway_channels.filter(|count| *count > 0),
+            role_expected_reasons: classification.role_expected_reasons,
         },
         status: classification.status,
         // A channel that did not answer may be recovering, so recovery is not claimed.
@@ -182,20 +190,28 @@ fn classify_provider(
     let mut status = HealthStatus::Healthy;
     let mut fully_recovered = true;
     let mut degraded_reasons = Vec::new();
+    let mut gateway_absent = Vec::new();
 
     if role.requires_gateway_connection() && !signals.connected {
         status = status.worsen(HealthStatus::Unhealthy);
         degraded_reasons.push(format!("provider:{provider_name}:disconnected"));
     } else if role == ProviderRuntimeRole::Standby {
-        status = status.worsen(HealthStatus::Degraded);
-        degraded_reasons.push(format!("provider:{provider_name}:gateway_standby"));
+        gateway_absent.push(format!("provider:{provider_name}:gateway_standby"));
     }
     if signals.tui_output_requires_gateway {
-        status = status.worsen(HealthStatus::Degraded);
-        degraded_reasons.push(format!(
+        gateway_absent.push(format!(
             "provider:{provider_name}:{}",
             crate::services::tui_o::topology::TUI_OUTPUT_REQUIRES_GATEWAY
         ));
+    }
+    // A configured runner leaves the gateway to the hub by design; elsewhere its absence degrades.
+    let role_expected = signals.role_expected_standby && role != ProviderRuntimeRole::Gateway;
+    let mut role_expected_reasons = Vec::new();
+    if role_expected {
+        role_expected_reasons = gateway_absent;
+    } else if !gateway_absent.is_empty() {
+        status = status.worsen(HealthStatus::Degraded);
+        degraded_reasons.extend(gateway_absent);
     }
     if signals.restart_pending {
         status = status.worsen(HealthStatus::Unhealthy);
@@ -244,6 +260,7 @@ fn classify_provider(
         status,
         fully_recovered,
         degraded_reasons,
+        role_expected_reasons,
     }
 }
 
@@ -321,6 +338,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{ProviderProbeSignals, classify_provider};
+    use crate::services::discord::health::role_expected::set_configured_runner_for_tests;
     use crate::services::discord::health::{
         HealthRegistry, HealthStatus, ProviderRuntimeRole, RECONCILE_STALL_AFTER,
         build_health_snapshot,
@@ -343,6 +361,7 @@ mod tests {
                 queue_depth: 0,
                 recovering_channels: 0,
                 tui_output_requires_gateway: false,
+                role_expected_standby: false,
             },
         );
 
@@ -365,6 +384,7 @@ mod tests {
                 queue_depth: 3,
                 recovering_channels: 1,
                 tui_output_requires_gateway: false,
+                role_expected_standby: false,
             },
         );
 
@@ -550,6 +570,7 @@ mod tests {
                 queue_depth: 3,
                 recovering_channels: 1,
                 tui_output_requires_gateway: false,
+                role_expected_standby: false,
             },
         );
 
@@ -600,6 +621,111 @@ mod tests {
         }
     }
 
+    /// A configured runner's standby and writer-channel restriction are its role: health stays
+    /// healthy, the reasons move aside, and every other axis still degrades.
+    #[test]
+    fn configured_runner_standby_is_healthy_but_masks_no_other_axis() {
+        let idle = ProviderProbeSignals {
+            connected: false,
+            tui_output_requires_gateway: true,
+            role_expected_standby: true,
+            ..reconcile_pending_signals(Duration::ZERO)
+        };
+        for role in [ProviderRuntimeRole::Standby, ProviderRuntimeRole::Worker] {
+            let result = classify_provider(
+                "claude",
+                role,
+                ProviderProbeSignals {
+                    reconcile_done: true,
+                    ..idle
+                },
+            );
+            assert_eq!(result.status, HealthStatus::Healthy, "{role:?}");
+            assert!(result.degraded_reasons.is_empty(), "{role:?}");
+            assert!(
+                result
+                    .role_expected_reasons
+                    .contains(&"provider:claude:tui_output_requires_gateway".to_string()),
+                "{role:?}"
+            );
+        }
+        let standby = classify_provider(
+            "claude",
+            ProviderRuntimeRole::Standby,
+            ProviderProbeSignals {
+                reconcile_done: true,
+                ..idle
+            },
+        );
+        assert_eq!(
+            standby.role_expected_reasons,
+            [
+                "provider:claude:gateway_standby",
+                "provider:claude:tui_output_requires_gateway",
+            ]
+        );
+
+        let restarting = classify_provider(
+            "claude",
+            ProviderRuntimeRole::Standby,
+            ProviderProbeSignals {
+                restart_pending: true,
+                ..idle
+            },
+        );
+        assert_eq!(restarting.status, HealthStatus::Unhealthy);
+        assert_eq!(
+            restarting.degraded_reasons,
+            [
+                "provider:claude:restart_pending",
+                "provider:claude:reconcile_in_progress",
+            ]
+        );
+
+        let gateway = classify_provider("claude", ProviderRuntimeRole::Gateway, idle);
+        assert_eq!(gateway.status, HealthStatus::Unhealthy);
+        assert!(
+            gateway
+                .degraded_reasons
+                .contains(&"provider:claude:disconnected".to_string())
+        );
+    }
+
+    /// The snapshot reads the configured role: a runner's idle standby is healthy and lists the
+    /// reason it set aside, while the same standby elsewhere stays degraded.
+    #[tokio::test]
+    async fn snapshot_follows_the_configured_runner_role() {
+        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let registry = HealthRegistry::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        registry.register_standby("codex".to_string(), shared).await;
+        for runner in [true, false] {
+            let _role = set_configured_runner_for_tests(runner);
+            let (status, json, own) = snapshot_apart_from_process_alarms(&registry).await;
+            let provider = &json["providers"][0];
+            if runner {
+                assert!(own.is_empty(), "{own:?}");
+                assert_eq!(
+                    provider["role_expected_reasons"],
+                    serde_json::json!(["provider:codex:gateway_standby"])
+                );
+            } else {
+                assert_eq!(own, ["provider:codex:gateway_standby"]);
+                assert!(
+                    provider.get("role_expected_reasons").is_none(),
+                    "{provider}"
+                );
+            }
+            // Concurrent tests raise process-global writer alarms; only they may degrade it beyond `own`.
+            let expected = if json["degraded_reasons"].as_array().unwrap().is_empty() {
+                HealthStatus::Healthy
+            } else {
+                HealthStatus::Degraded
+            };
+            assert_eq!(status, expected, "runner={runner} {json}");
+        }
+    }
+
     fn reconcile_pending_signals(reconcile_age: Duration) -> ProviderProbeSignals {
         ProviderProbeSignals {
             connected: true,
@@ -610,6 +736,7 @@ mod tests {
             queue_depth: 0,
             recovering_channels: 0,
             tui_output_requires_gateway: false,
+            role_expected_standby: false,
         }
     }
 

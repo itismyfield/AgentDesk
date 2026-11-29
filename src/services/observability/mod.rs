@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -59,10 +59,9 @@ pub use relay_signal_alert::{
 pub(super) const EVENT_BATCH_SIZE: usize = 64;
 pub(super) const EVENT_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) const SNAPSHOT_FLUSH_INTERVAL: Duration = Duration::from_secs(15);
-// #2049 Finding 9: hourly retention sweep on observability tables. Defaults
-// are conservative; tunable via `ADK_OBSERVABILITY_*_RETENTION_DAYS` env.
+// Hourly retention sweep. Windows are tunable via `ADK_OBSERVABILITY_*_RETENTION_DAYS`.
 pub(super) const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
-pub(super) const DEFAULT_OBSERVABILITY_EVENT_RETENTION_DAYS: i64 = 90;
+pub(super) const DEFAULT_OBSERVABILITY_EVENT_RETENTION_DAYS: i64 = 30;
 pub(super) const DEFAULT_QUALITY_EVENT_RETENTION_DAYS: i64 = 90;
 pub(super) const DEFAULT_COUNTER_SNAPSHOT_RETENTION_DAYS: i64 = 7;
 pub(super) const DEFAULT_COUNTER_LIMIT: usize = 200;
@@ -364,6 +363,7 @@ pub(super) struct ObservabilityRuntime {
     pub(super) counters: DashMap<CounterKey, Arc<CounterBucket>>,
     pub(super) storage: Mutex<StorageHandles>,
     pub(super) sender: Mutex<Option<mpsc::UnboundedSender<WorkerMessage>>>,
+    pub(super) sweep_running: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
