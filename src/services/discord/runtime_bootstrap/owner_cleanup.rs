@@ -1,5 +1,6 @@
 //! Local control work is independent of provider execution and the gateway role.
 use super::*;
+use crate::services::claude_tui::hook_relay::failure_sweep;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup;
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -16,6 +17,11 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
         async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
+                if provider == ProviderKind::Claude
+                    && let Some(root) = crate::config::runtime_root()
+                {
+                    drop(failure_sweep::sweep_due(root, "claude", chrono::Utc::now()));
+                }
                 publish_routing_owner(&shared, &provider).await;
                 if let Err(error) = cleanup::advance_pending(&pool, provider.as_str()).await {
                     tracing::warn!(%error,"stored owner transition remains pending");

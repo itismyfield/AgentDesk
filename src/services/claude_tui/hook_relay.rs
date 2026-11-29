@@ -16,8 +16,7 @@ use crate::services::claude_tui::hook_server::relay_receipts::{
 };
 use crate::services::claude_tui::memento_feedback;
 
-#[cfg(test)]
-mod failure_sweep;
+pub(crate) mod failure_sweep;
 mod ordered_queue;
 #[cfg(all(test, target_os = "linux"))]
 mod reaping_tests;
@@ -859,23 +858,21 @@ fn drain_hook_relay_failure_markers_at(
         };
         match serde_json::from_str::<HookRelayFailureMarker>(&contents) {
             Ok(marker) if marker_is_stale(&marker, now) => {
-                let _ = std::fs::remove_file(&path);
+                failure_sweep::forget_logged(&path, Some(&marker), "stale");
             }
             Ok(marker)
                 if marker.provider == expected_provider && marker.session_id == session_id =>
             {
-                let _ = std::fs::remove_file(&path);
+                failure_sweep::forget_logged(&path, Some(&marker), "session drain");
                 markers.push(marker);
             }
             Ok(_) => {}
             Err(error) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %error,
-                    provider = expected_provider,
-                    "invalid tui hook relay failure marker"
+                failure_sweep::forget_logged(
+                    &path,
+                    None,
+                    &format!("invalid marker for {expected_provider}: {error}"),
                 );
-                let _ = std::fs::remove_file(&path);
             }
         }
     }
