@@ -146,6 +146,11 @@ pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// RED stub: registration does not advertise the running build yet.
+pub fn registration_capabilities(capabilities: &Value) -> Value {
+    capabilities.clone()
+}
+
 pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     let mut capabilities = base.as_object().cloned().unwrap_or_default();
     super::readiness::publish(&mut capabilities);
