@@ -11,14 +11,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use crate::domain::campaign::model::{CampaignControl, CampaignState};
+
 use crate::{
     db::server_campaigns as store,
     error::{AppError, AppResult, ErrorCode},
-    services::campaign_execution::{
-        model::{CampaignControl, CampaignState},
-        view,
-    },
 };
+
+use crate::services::campaign_execution::view;
 
 use super::AppState;
 

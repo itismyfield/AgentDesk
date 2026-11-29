@@ -17,12 +17,12 @@ use crate::{
     dispatch::test_support::DispatchPostgresTestDb,
     domain::campaign::{
         decision_item::{ApprovalBinding, ForumApproval},
+        model::{CampaignControl, Command, CommandEnvelope},
         workflow_options::ApprovalGate,
     },
     services::campaign_execution::{
         commands,
-        control::{self, tests as domain},
-        model::{CampaignControl, Command, CommandEnvelope},
+        control::{self, test_support as domain},
     },
 };
 
@@ -40,7 +40,12 @@ fn app(pool: Option<PgPool>) -> (Router, tempfile::TempDir) {
     config.server.auth_token = Some(TOKEN.into());
     std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = AppState {
-        engine: crate::engine::PolicyEngine::new_with_pg(&config, None).unwrap(),
+        engine: crate::engine::PolicyEngine::new_with_pg(
+            &config,
+            None,
+            crate::services::discord::health::slot_row_host_refusal,
+        )
+        .unwrap(),
         config: Arc::new(config),
         pg_pool: pool,
         broadcast_tx: crate::eventbus::new_broadcast(),
