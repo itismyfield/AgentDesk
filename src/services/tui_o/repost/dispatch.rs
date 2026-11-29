@@ -277,7 +277,6 @@ impl Started {
         if let DispatchEnd::Sent(report) = &end {
             writer.record(report).await;
         }
-        warn_unconfirmed(&self.grant, &end);
         o_piece_attempts::settle(pool, &self.grant, result).await?;
         if let (DispatchEnd::Sent(report), Some(envelope)) = (&end, &self.envelope)
             && let WireOutcome::Created(created) = &report.outcome
