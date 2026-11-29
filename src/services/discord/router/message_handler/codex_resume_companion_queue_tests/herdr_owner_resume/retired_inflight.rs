@@ -154,21 +154,26 @@ pub(super) fn automatic_resume(
         "the exact inflight row is watched before discovery"
     );
 
+    let ObservedDrive {
+        drive,
+        claimed,
+        settled,
+        pass,
+    } = observed_drive(intake);
     if matches!(order, Order::RequeueFirst) {
         requeue_retained(intake);
-        let first = observed_drive(intake);
         {
             let _entered = intake.runtime.enter();
-            drive::wake(first.drive.clone());
+            drive::wake(drive.clone());
         }
-        assert_same_front(recv_within(&first.claimed, LIMIT), original);
-        let refused = recv_within(&first.settled, LIMIT).unwrap_err();
+        assert_same_front(recv_within(&claimed, LIMIT), original);
+        let refused = recv_within(&settled, LIMIT).unwrap_err();
         assert!(
             refused.contains("another turn's durable inflight row holds channel")
                 || refused == "NotSent(\"turn_not_started\")",
             "{refused}"
         );
-        recv_within(&first.pass, LIMIT);
+        recv_within(&pass, LIMIT);
         assert_eq!(fx.rig.sends().len(), prior_sends);
         assert_eq!(pathful_row(nonce).turn_nonce, prepared.turn_nonce);
     } else {
@@ -179,12 +184,6 @@ pub(super) fn automatic_resume(
         requeue_retained(intake);
     }
 
-    let ObservedDrive {
-        drive,
-        claimed,
-        settled,
-        pass,
-    } = observed_drive(intake);
     let previous = set_owner_wake_for_tests(
         ChannelId::new(CHANNEL),
         Some(Arc::new(move || drive::wake(drive.clone()))),
