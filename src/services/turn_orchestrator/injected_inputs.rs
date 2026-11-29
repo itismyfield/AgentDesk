@@ -338,15 +338,21 @@ fn release(state: &mut ChannelMailboxState, ticket: &InjectionTicket) {
     }
 }
 
+/// Whether a `Preserve` clear discards the busy-injection reservation: an unnamed one, or one whose
+/// ID the running turn does not hold.
+pub(super) fn clear_discards_reservation(
+    state: &ChannelMailboxState,
+    protected: &[MessageId],
+) -> bool {
+    (state.injection_reserved.as_ref())
+        .is_some_and(|(id, _)| !id.is_some_and(|id| protected.contains(&id)))
+}
+
 pub(super) fn discard_waiting_reservation(
     state: &mut ChannelMailboxState,
     protected: &[MessageId],
 ) -> (Option<MessageId>, bool) {
-    if state
-        .injection_reserved
-        .as_ref()
-        .is_some_and(|(id, _)| id.is_some_and(|id| protected.contains(&id)))
-    {
+    if !clear_discards_reservation(state, protected) {
         return (None, false);
     }
     match state.injection_reserved.take() {

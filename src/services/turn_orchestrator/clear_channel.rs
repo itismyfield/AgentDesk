@@ -254,7 +254,10 @@ pub(super) fn clear_channel_state(
 }
 
 /// The IDs a running turn holds, which a `Preserve` clear keeps.
-fn running_turn_ids(active: Option<MessageId>, absorbed: &[MessageId]) -> Vec<MessageId> {
+pub(super) fn running_turn_ids(
+    active: Option<MessageId>,
+    absorbed: &[MessageId],
+) -> Vec<MessageId> {
     active.into_iter().chain(absorbed.iter().copied()).collect()
 }
 
@@ -267,8 +270,8 @@ fn reserved_ids(
 }
 
 impl super::ChannelMailboxSnapshot {
-    /// Whether a `Preserve` clear of this mailbox discards anything from memory: a queued input or
-    /// a dispatch reservation with an ID the running turn does not hold.
+    /// Whether a `Preserve` clear of this mailbox discards anything from memory: a queued input, a
+    /// dispatch reservation with an ID the running turn does not hold, or the injection reservation.
     pub(crate) fn preserve_clear_takes_anything(&self) -> bool {
         let protected = running_turn_ids(
             self.active_user_message_id,
@@ -282,6 +285,7 @@ impl super::ChannelMailboxSnapshot {
             &self.pending_user_dispatch_source_ids,
         );
         queued.chain(reserved).any(|id| !protected.contains(&id))
+            || self.clear_takes_injection_reservation
     }
 }
 

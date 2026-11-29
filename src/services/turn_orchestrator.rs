@@ -348,6 +348,8 @@ pub(crate) struct ChannelMailboxSnapshot {
     pub(crate) pending_user_dispatch_source_ids: Vec<MessageId>,
     /// #6035 — see the same-named field on `ChannelMailboxState`.
     pub(crate) active_absorbed_source_ids: Vec<MessageId>,
+    /// Whether a `Preserve` clear would discard the busy-injection reservation, judged in the actor.
+    pub(crate) clear_takes_injection_reservation: bool,
     pub(crate) claim_observation: ClaimObservation,
     pub(crate) pending_user_dispatch_since: Option<Instant>,
     pub(crate) pending_user_dispatch_lease_held_by_caller: bool,
