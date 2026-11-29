@@ -12,7 +12,7 @@ use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::logging::observation::{Change, Observations};
 use crate::services::tmux_turn_liveness::cleanup_host::{
-    CleanupHostRefusal, confirm_legacy_tmux_key_pg,
+    CleanupHostRefusal, confirm_idle_cleanup_key_pg,
 };
 
 use super::{
@@ -111,7 +111,7 @@ pub(crate) async fn kill_tmux_session_impl(
         (provider.as_ref().map(|provider| provider.as_str())).or(session_provider.as_deref());
 
     // The owner checks the host before its first probe or write, whatever the reason.
-    let host = confirm_legacy_tmux_key_pg(pool, session_key).await;
+    let host = confirm_idle_cleanup_key_pg(pool, session_key).await;
     static OBSERVATIONS: LazyLock<Observations<String, Option<CleanupHostRefusal>>> =
         LazyLock::new(Observations::default);
     let change = OBSERVATIONS.record(session_key.to_owned(), host.as_ref().err().copied());
