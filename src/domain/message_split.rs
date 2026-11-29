@@ -238,7 +238,7 @@ pub fn needs_multiple_messages(text: &str) -> bool {
 pub(crate) fn split_for_shadow(text: &str) -> Vec<(String, usize)> {
     let with_units = |piece: &str| (piece.to_owned(), discord_message_units(piece));
     let pieces = split_message(text);
-    let trimmed = pieces.iter().map(|piece| piece.trim());
+    let trimmed = pieces.iter().map(|piece| piece.trim_start());
     trimmed
         .filter(|piece| !piece.is_empty())
         .map(with_units)
