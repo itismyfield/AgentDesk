@@ -213,13 +213,8 @@ pub(in crate::services::discord) async fn mailbox_cancel_all_waiting(
                         .map_or_else(|| "전달 직전 입력(본문 없음)".into(), |i| i.text.clone()),
                 })
                 .collect();
-            let events = (originals.into_iter())
-                .filter_map(|(_, original)| original)
-                .map(|intervention| QueueExitEvent {
-                    intervention,
-                    kind: QueueExitKind::Cancelled,
-                })
-                .collect();
+            drop(originals);
+            let events = result.queue_exit_events;
             let failed = &result.persistence.failed;
             (
                 CancelAllReport {
