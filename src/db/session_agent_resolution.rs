@@ -207,7 +207,8 @@ async fn resolve_agent_id_from_thread_parent_pg(
 ) -> Option<String> {
     if let Some(parent_channel_id) = normalize_thread_channel_id(parent_channel_id)
         && let Some(agent_id) =
-            resolve_agent_id_from_exact_channel_pg(pool, &parent_channel_id).await
+            // MUTANT: parent channel id falls back to partial matches.
+            resolve_agent_id_from_channel_name_pg(pool, &parent_channel_id).await
     {
         return Some(agent_id);
     }
