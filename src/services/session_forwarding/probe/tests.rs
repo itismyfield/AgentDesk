@@ -224,9 +224,12 @@ async fn tokenless_probe_receiver_loopback_fixture_is_detectable() {
     assert_eq!(observed[0].strength, "Loopback");
 }
 
+#[cfg(unix)]
 const OLD_SHA: &str = "e592ab6f03a120b8e915eb557092b68f096d7f17";
+#[cfg(unix)]
 const NEW_SHA: &str = "c8d2f74fc5c581888b966cfe663241a7b00af823";
 
+#[cfg(unix)]
 async fn listed_builds(
     state: &crate::app_state::AppState,
 ) -> (serde_json::Value, serde_json::Value) {
@@ -243,6 +246,7 @@ async fn listed_builds(
 
 /// A peer still on a binary that predates the build advertisement shows its verified build in the
 /// same listing, but only while its detailed health answers for the boot its registry row names.
+#[cfg(unix)]
 #[tokio::test]
 async fn cluster_nodes_show_a_peer_build_only_for_its_registered_boot_pg() {
     let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
