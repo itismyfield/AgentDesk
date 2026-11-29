@@ -215,8 +215,8 @@ pub(in crate::services::discord) fn mirror_host_for_lookup(
     if unrecognized_marker {
         evidence.host_marker = HostWitness::Absent;
     }
-    let input = SessionTargetInput::SessionKey(session_key.to_string());
-    match resolve_session_target(input, &KeyedEvidence(evidence)).host {
+    let (host, _) = resolve_keyed(Some(session_key), evidence, None);
+    match host {
         TargetHost::Known {
             kind: HostKind::Tmux,
             ..
@@ -273,6 +273,22 @@ fn keyed_evidence(
     (evidence, has_tmux_target)
 }
 
+/// The one keyed resolve behind the mirror probe and the teardown gate: the host it
+/// found, and the guard's answer when `change` asks to clear the legacy session.
+fn resolve_keyed(
+    session_key: Option<&str>,
+    evidence: SessionTargetEvidence,
+    change: Option<StateChange>,
+) -> (
+    TargetHost,
+    Option<Result<ClearedHostSession, impl std::fmt::Debug>>,
+) {
+    let input = SessionTargetInput::SessionKey(session_key.unwrap_or_default().to_string());
+    let target = resolve_session_target(input, &KeyedEvidence(evidence));
+    let cleared = change.map(|change| clear_legacy_session(&target, change));
+    (target.host, cleared)
+}
+
 fn resolve_lookup(
     lookup: &HostedLookup,
     provider: &ProviderKind,
@@ -294,21 +310,21 @@ fn resolve_lookup(
         && tmux_or_absent(&evidence.inflight_locator)
         && !evidence.runtime_kind_unrecognized
         && observed != Some(HostLiveness::ProbeError);
-    let input = SessionTargetInput::SessionKey(session_key.unwrap_or_default().to_string());
-    let target = resolve_session_target(input, &KeyedEvidence(evidence));
+    let change = StateChange::Automatic {
+        effect: AutomaticEffect::Kill,
+        observed,
+    };
+    let (host, Some(result)) = resolve_keyed(session_key, evidence, Some(change)) else {
+        unreachable!("a teardown always asks the guard");
+    };
     let is_tmux = has_tmux_target
         && matches!(
-            &target.host,
+            &host,
             TargetHost::Known {
                 kind: HostKind::Tmux,
                 ..
             }
         );
-    let change = StateChange::Automatic {
-        effect: AutomaticEffect::Kill,
-        observed,
-    };
-    let result = clear_legacy_session(&target, change);
     let changed = log_state::changed(
         (
             provider.as_str(),
@@ -320,7 +336,7 @@ fn resolve_lookup(
         result
             .as_ref()
             .err()
-            .map(|verdict| (format!("{verdict:?}"), row_missing, target.host.clone())),
+            .map(|verdict| (format!("{verdict:?}"), row_missing, host.clone())),
     );
     let verdict = match result {
         Ok(session) => KeyedTeardown::Cleared(session),
@@ -332,7 +348,7 @@ fn resolve_lookup(
                     session_key,
                     ?verdict,
                     row_missing,
-                    host = ?target.host,
+                    host = ?host,
                     "host guard refused the keyed teardown"
                 );
             }
