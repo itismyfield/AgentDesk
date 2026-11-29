@@ -138,6 +138,75 @@ async fn advance_pending_without_held_rows_reads_once() {
 }
 
 #[tokio::test]
+async fn advance_pending_admits_first_held_after_empty_pass_pg() {
+    use crate::db::intake_outbox;
+    use crate::logging::pg_census::tests::count_statements;
+    use owner_record::{plan, snapshot};
+
+    const CHANNEL: &str = "73369209";
+    const PROVIDER: &str = "claude";
+    const TARGET: &str = "mac-b";
+    let f = snapshot::tests::Fixture::new(CHANNEL).await;
+    let (result, statements) = count_statements(advance_pending(&f.pool, PROVIDER)).await;
+    result.unwrap();
+    assert_eq!(statements, 1, "the empty pass checks for held rows once");
+
+    sqlx::query("UPDATE worker_nodes SET last_heartbeat_at=NOW()-INTERVAL '10 minutes' WHERE instance_id='mac-a'")
+        .execute(&f.pool).await.unwrap();
+    let open = intake_outbox::insert_pending(
+        &f.pool,
+        &output::tests::payload(CHANNEL, "7336920901", TARGET),
+        1,
+        None,
+    )
+    .await
+    .unwrap();
+    let id = OwnerIdentity::new(PROVIDER, CHANNEL);
+    let mut context = f.context();
+    context.gateway = Some(TARGET.into());
+    let observed = f.observe(&id, &context).await;
+    let held = custody::stage(
+        &f.pool,
+        custody::StageRequest {
+            payload: &output::tests::payload(CHANNEL, "7336920902", TARGET),
+            home_revision: observed.raw_revision,
+            wait_generation: None,
+            grace_seconds: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let mut tx = f.pool.begin().await.unwrap();
+    let stored = plan::save_on_tx(&mut tx, &id, held, &observed)
+        .await
+        .unwrap()
+        .expect("the first held delivery has a promotion plan");
+    tx.commit().await.unwrap();
+    assert_eq!(stored.target, TARGET);
+
+    sqlx::query("UPDATE intake_outbox SET status='done' WHERE id=$1")
+        .bind(open)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    advance_pending(&f.pool, PROVIDER).await.unwrap();
+
+    let row: (String, String, String) = sqlx::query_as(
+        "SELECT routing_state,status,target_instance_id FROM intake_outbox WHERE id=$1",
+    )
+    .bind(held)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    f.finish().await;
+    assert_eq!(
+        (row.0.as_str(), row.1.as_str(), row.2.as_str()),
+        ("admitted", "pending", TARGET),
+        "the next pass admits the stored delivery without another input"
+    );
+}
+
+#[tokio::test]
 async fn owner_cleanup_fixed_deadline_busy_and_unavailable_release_only_new_source_pg() {
     let fx = Fixture::new(73369201).await;
     let first = fx.row().await;

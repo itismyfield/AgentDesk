@@ -297,24 +297,23 @@ pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
     use tracing::Instrument as _;
+    use tracing::instrument::WithSubscriber as _;
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::fmt::writer::MakeWriter;
     use tracing_subscriber::layer::SubscriberExt as _;
 
     pub(crate) async fn count_statements<T>(future: impl Future<Output = T>) -> (T, u64) {
+        const PATH: &str = "owner_cleanup.advance_pending";
         let census = Census::new(4_096);
         test_capture::pin_callsite_interest();
-        let _default =
-            tracing::subscriber::set_default(tracing_subscriber::registry().with(census.layer()));
-        let result = future
-            .instrument(path("owner_cleanup.advance_pending"))
+        let result = async { future.instrument(path(PATH)).await }
+            .with_subscriber(tracing_subscriber::registry().with(census.layer()))
             .await;
         let statements = census
             .snapshot()
             .paths
-            .values()
-            .map(|row| row.statements)
-            .sum();
+            .get(PATH)
+            .map_or(0, |row| row.statements);
         (result, statements)
     }
 
