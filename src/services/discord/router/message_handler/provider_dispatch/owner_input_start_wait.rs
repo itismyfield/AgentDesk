@@ -24,6 +24,29 @@ impl Observed {
     }
 }
 
+impl super::Wait {
+    /// The read that holds this waiting start; it decides whether the start's delay clock runs.
+    pub(super) fn cause(&self) -> Option<Screen> {
+        match self {
+            Self::Event(cause) | Self::Watch(cause, _) => Some(*cause),
+            Self::Go | Self::Reject(_) => None,
+        }
+    }
+}
+
+/// The durable hold a start reads before any reserve: a prior process's Herdr row or an unread one
+/// is unproven (`Unknown`) and read first; any other row AgentDesk did not start is a turn's.
+pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Screen> {
+    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
+    use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
+    if holds_rest(provider, channel) {
+        return Some(Screen::Unknown);
+    }
+    load_inflight_state_read_only(provider, channel)
+        .is_some_and(|row| row.turn_source != TurnSource::Managed)
+        .then_some(Screen::Blocked)
+}
+
 /// Whether a start of `origin` runs under the channel's key; `None`: a routine's own context says.
 /// An effort continuation resumes the channel's own session.
 pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
@@ -173,6 +196,7 @@ async fn execution_alive(host: &TurnHost) -> bool {
 
 /// How a start that read its channel's execution waits: Ready goes on, a refusal is settled after
 /// claim, and anything else is watched by `observe` itself, so each look asks the recovery again.
+/// The watch carries the read that held the start, an unrecovered execution's as `Unknown`.
 pub(super) fn wait(
     observed: Observed,
     shared: &Shared,
@@ -180,25 +204,27 @@ pub(super) fn wait(
     context: &Value,
 ) -> super::Wait {
     let mut said = None;
-    match observed {
+    let cause = match observed {
         Observed::Native(Screen::Ready) => return super::Wait::Go,
         Observed::Reject(reason) => return super::Wait::Reject(reason),
-        Observed::Unrecovered(reason) => note(channel, &reason, &mut said),
-        _ => {}
-    }
+        Observed::Unrecovered(reason) => {
+            note(channel, &reason, &mut said);
+            Screen::Unknown
+        }
+        Observed::Native(screen) => screen,
+        Observed::Legacy | Observed::Refused => Screen::Unknown,
+    };
     let (shared, context) = (shared.clone(), context.clone());
-    super::Wait::Watch(
-        Screen::Unknown,
-        Box::new(move || {
-            tokio::runtime::Handle::current().block_on(async {
-                let observed = observe(&shared, channel, &context).await;
-                if let Observed::Unrecovered(reason) = &observed {
-                    note(channel, reason, &mut said);
-                }
-                observed.native().unwrap_or(Screen::Ready)
-            })
-        }),
-    )
+    let read = move || {
+        tokio::runtime::Handle::current().block_on(async {
+            let observed = observe(&shared, channel, &context).await;
+            if let Observed::Unrecovered(reason) = &observed {
+                note(channel, reason, &mut said);
+            }
+            observed.native().unwrap_or(Screen::Ready)
+        })
+    };
+    super::Wait::Watch(cause, Box::new(read))
 }
 
 /// A waiting recovery's reason reaches info once per change; a repeated one stays at debug.

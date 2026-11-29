@@ -247,20 +247,23 @@ pub(in crate::services::discord) fn owner_drive(
                         .await
                 }
                 Ok(_) => {
+                    let mut cause = Screen::Blocked;
                     let active = match mailbox.has_active_turn().await {
-                        // Without a registry this read considers only a durable external holder.
-                        Ok(false) if !synthetic => Ok(
-                            crate::services::discord::health::external_turn_hold_for_start(
-                                None, &provider, channel,
-                            )
-                            .await
-                            .is_some(),
-                        ),
+                        // A person's start also waits behind a durable external holder.
+                        Ok(false) if !synthetic => {
+                            let hold = start_wait::durable_hold(&provider, channel);
+                            cause = hold.unwrap_or(cause);
+                            Ok(hold.is_some())
+                        }
                         active => active,
                     };
                     match active {
                         // A routine, scheduled, HTTP or Decision start completes only on its own turn.
-                        Ok(true) if !origin.joins_running_turn() => Err(START_WAITS.into()),
+                        Ok(true) if !origin.joins_running_turn() => {
+                            use held_watch::readiness::start_clock;
+                            start_clock(&mailbox, channel, &original, cause).await;
+                            Err(START_WAITS.into())
+                        }
                         Ok(true) => {
                             let transition = runtime.as_ref().map(|shared| {
                                 shared
@@ -745,6 +748,7 @@ mod preclaim_wait;
 mod start_wait;
 
 /// Why a start waits unclaimed: a later event wakes it, or a read of its pane's native turn does.
+/// Either carries the read that holds it: only a live turn's (`Blocked`) stops its delay clock.
 enum Wait {
     Go,
     Event(Screen),
@@ -760,14 +764,10 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
     {
         return Wait::Event(Screen::Unknown);
     }
-    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
     use crate::services::discord::turn_presence::activity::{Activity, activity_now};
     let (provider, id) = (&shared.provider, channel.get());
-    let rest = crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
-    let row = load_inflight_state_read_only(provider, id)
-        .is_some_and(|row| row.turn_source != TurnSource::Managed);
-    if row || rest(provider, id) {
-        return Wait::Event(Screen::Unknown);
+    if let Some(cause) = start_wait::durable_hold(provider, id) {
+        return Wait::Event(cause);
     }
     match start_wait::observe(shared, channel, context).await {
         start_wait::Observed::Legacy => {}
@@ -776,9 +776,10 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
         observed => return start_wait::wait(observed, shared, channel, context),
     }
     if crate::services::tui_o::turn_mode::transcript_turns(id) {
-        let busy = activity_now(shared, provider, channel).await.activity != Activity::Idle;
-        if busy {
-            return Wait::Event(Screen::Unknown);
+        match activity_now(shared, provider, channel).await.activity {
+            Activity::Busy => return Wait::Event(Screen::Blocked),
+            Activity::Unknown => return Wait::Event(Screen::Unknown),
+            Activity::Idle => {}
         }
         // The activity read the channel's own pane; a start bound for another pane reads that one.
         return match start_target(shared, channel, context).await {
@@ -826,16 +827,14 @@ async fn start_target(
 /// wakes the drive, whose next look reads that pane.
 fn named_wait(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
     let (shared, context) = (shared.clone(), context.clone());
-    Wait::Watch(
-        Screen::Unknown,
-        Box::new(move || {
-            let pane = super::super::headless_turn::owner_start_pane(&shared, channel, &context);
-            match tokio::runtime::Handle::current().block_on(pane) {
-                Ok(_) => Screen::Ready,
-                Err(_) => Screen::Unknown,
-            }
-        }),
-    )
+    let read = move || {
+        let pane = super::super::headless_turn::owner_start_pane(&shared, channel, &context);
+        match tokio::runtime::Handle::current().block_on(pane) {
+            Ok(_) => Screen::Ready,
+            Err(_) => Screen::Unknown,
+        }
+    };
+    Wait::Watch(Screen::Unknown, Box::new(read))
 }
 
 /// A start's read of its own pane: a running or unreadable native turn holds it with a watch of
@@ -844,7 +843,7 @@ fn native_wait(provider: &ProviderKind, target: NativeTarget) -> Wait {
     let provider = provider.clone();
     let read = move || native_read(&provider, &target);
     match read() {
-        Screen::Blocked | Screen::Unknown => Wait::Watch(Screen::Unknown, Box::new(read)),
+        cause @ (Screen::Blocked | Screen::Unknown) => Wait::Watch(cause, Box::new(read)),
         Screen::Ready | Screen::Gone => Wait::Go,
     }
 }
@@ -948,6 +947,9 @@ async fn start_idle(
         Some(_) => Wait::Go,
         None => Wait::Go,
     };
+    if let Some(cause) = wait.cause() {
+        held_watch::readiness::start_clock(&mailbox, channel.get(), &front, cause).await;
+    }
     if let Wait::Watch(_, read) = wait {
         crate::services::discord::queue_io::input_owner::held_watch::arm(channel.get(), read);
         hold_start(&mailbox, channel, &front).await;
@@ -1219,6 +1221,8 @@ pub(super) fn execute_owned(
                 turn.channel_id,
                 probe,
             );
+            use held_watch::readiness::start_clock_blocking as start_clock;
+            start_clock(&mailbox, turn.channel_id, claim.front(), screen);
             let _ = settled.send(Err(START_WAITS.into()));
             return Err(START_WAITS.into());
         }

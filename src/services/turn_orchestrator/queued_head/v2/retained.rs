@@ -43,7 +43,9 @@ impl Owner {
 
     /// When `tick` next settles: the head's retention, or the front's readiness or retry due.
     pub(crate) fn settle_due(&self) -> Option<u64> {
-        let front = self.front_hold().map(|hold| hold.due_at_ms);
+        // An uncapped hold names no due: nothing leaves the front at it.
+        let front = self.front_hold().filter(|_| !self.snapshot.uncapped());
+        let front = front.map(|hold| hold.due_at_ms);
         let front = [front, self.retry_due()].into_iter().flatten().min();
         self.head_due().or(front)
     }
@@ -195,6 +197,11 @@ impl Owner {
         }
         if pre_key_hold {
             next.remember_unkeyed_attempt(key, now);
+        }
+        // A wait behind a person's screen or a live turn is not timed: the episode ends here.
+        if pre_key_hold && !readiness {
+            next.end_episode(&refused::refused_member(&head.original));
+            self.granted = None;
         }
         let attempt = &key.attempt;
         (next.admission_binds)
