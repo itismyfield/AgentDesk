@@ -881,6 +881,8 @@ mod herdr_owner_resume {
     use std::sync::{Arc, Mutex, atomic::Ordering};
     use std::time::Duration;
 
+    mod retired_inflight;
+
     use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
     use crate::services::discord::queue_io::input_owner::drive;
     use crate::services::herdr_launch::unplaced::QUIET;
@@ -904,12 +906,14 @@ mod herdr_owner_resume {
         BeforeAttach,
         BeforeKey(PreKeyRecovery),
         AfterKey,
+        AfterKeyKeepsInflight,
     }
 
     #[derive(Clone, Copy)]
     enum PreKeyRecovery {
         Hold,
         Requeue,
+        RetiredSettlement(retired_inflight::Order),
     }
 
     fn start(
@@ -961,7 +965,21 @@ mod herdr_owner_resume {
         front: OwnerFront,
         prior: (&str, &str),
         lose_before_attach: bool,
+        key_reply: Option<KeyReply>,
+    ) -> (std::thread::JoinHandle<Result<(), String>>, String, Started) {
+        launch_using(fx, prior, lose_before_attach, key_reply, |signal| {
+            start(fx, intake, front, Some(signal))
+        })
+    }
+
+    fn launch_using(
+        fx: &Fixture,
+        prior: (&str, &str),
+        lose_before_attach: bool,
         mut key_reply: Option<KeyReply>,
+        start_caller: impl FnOnce(
+            mpsc::Sender<Result<(), String>>,
+        ) -> std::thread::JoinHandle<Result<(), String>>,
     ) -> (std::thread::JoinHandle<Result<(), String>>, String, Started) {
         let (command, command_seen) = mpsc::channel();
         let (allow_evidence, allowed) = mpsc::channel();
@@ -980,7 +998,7 @@ mod herdr_owner_resume {
             }
         });
         let mut events = fx.ingress.state.subscribe();
-        let caller = start(fx, intake, front, Some(launch_signal));
+        let caller = start_caller(launch_signal);
         crate::test_support::wait::recv_within(&command_seen, LIMIT)
             .expect("the owner starts its successor before the binding read can fail");
         let HostedRecord::Known(pending) = fx.record() else {
@@ -1237,7 +1255,8 @@ mod herdr_owner_resume {
             front.clone(),
             (&old_nonce, &previous.session),
             matches!(loss, PaneLoss::BeforeAttach),
-            matches!(loss, PaneLoss::AfterKey).then_some(KeyReply { sent, reply }),
+            matches!(loss, PaneLoss::AfterKey | PaneLoss::AfterKeyKeepsInflight)
+                .then_some(KeyReply { sent, reply }),
         );
         assert_ne!(started.session, previous.session);
         let assert_fence_released = || {
@@ -1324,6 +1343,18 @@ mod herdr_owner_resume {
                     PreKeyRecovery::Requeue => {
                         retain_and_requeue(&fx, &intake, &front, &nonce, &started);
                     }
+                    PreKeyRecovery::RetiredSettlement(order) => {
+                        retired_inflight::automatic_resume(
+                            &fx,
+                            &intake,
+                            &front,
+                            &nonce,
+                            &started,
+                            after_command,
+                            order,
+                        );
+                        return;
+                    }
                 }
                 periodic_retire(&fx, &intake);
                 assert!(snapshot(&intake)["retry"]["wait"].is_null());
@@ -1336,7 +1367,7 @@ mod herdr_owner_resume {
                     after_command,
                 );
             }
-            PaneLoss::AfterKey => {
+            PaneLoss::AfterKey | PaneLoss::AfterKeyKeepsInflight => {
                 crate::test_support::wait::recv_within(&key_seen, LIMIT);
                 assert_fence_released();
                 assert_eq!(fx.rig.sends().len(), after_command + 2);
@@ -1350,7 +1381,11 @@ mod herdr_owner_resume {
                 intake
                     .runtime
                     .block_on(wait_for_idle_turn_to_unwind(&intake));
-                periodic_retire(&fx, &intake);
+                if matches!(loss, PaneLoss::AfterKeyKeepsInflight) {
+                    retired_inflight::keeps_keyed_episode(&fx, &intake, &nonce);
+                } else {
+                    periodic_retire(&fx, &intake);
+                }
                 assert!(tick_and_grant(&intake, &front).is_none());
                 let state = snapshot(&intake);
                 assert_eq!(state["retained_inputs"][0]["reason"]["kind"], "unconfirmed");
@@ -1398,6 +1433,17 @@ mod herdr_owner_resume {
         nonce: &str,
         started: &Started,
     ) {
+        retain_without_key(fx, intake, front, nonce, started, true);
+    }
+
+    fn retain_without_key(
+        fx: &Fixture,
+        intake: &Intake,
+        front: &OwnerFront,
+        nonce: &str,
+        started: &Started,
+        requeue: bool,
+    ) {
         use crate::services::discord::queue_io::input_owner::{effect, pump};
         let prepared = effect::PreparedPayload {
             frame: front.1.text.clone(),
@@ -1443,12 +1489,24 @@ mod herdr_owner_resume {
                         json!(original)
                     );
                     assert!(state["retry"]["wait"].is_null());
-                    assert_eq!(owner.requeue_known_not_sent()?.len(), 1);
+                    if requeue {
+                        assert_eq!(owner.requeue_known_not_sent()?.len(), 1);
+                    }
                     Ok(())
                 })
                 .await
                 .unwrap();
         });
+    }
+
+    fn requeue_retained(intake: &Intake) {
+        intake
+            .runtime
+            .block_on(intake.mailbox.v2_request(|slot| {
+                assert_eq!(slot.as_mut().unwrap().requeue_known_not_sent()?.len(), 1);
+                Ok(())
+            }))
+            .unwrap();
     }
 
     fn assert_successor(
