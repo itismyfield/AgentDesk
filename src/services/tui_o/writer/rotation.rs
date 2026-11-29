@@ -57,9 +57,11 @@ mod codex_fresh;
 mod current;
 #[path = "fork_lineage.rs"]
 mod fork_lineage;
+mod idle_reader;
 mod owe;
 mod source_refresh;
 use current::Current;
+use idle_reader::RetiredWatch;
 pub(crate) mod provenance;
 #[path = "rotation/reader_count.rs"]
 mod reader_count;
@@ -132,6 +134,7 @@ pub struct Sources<B> {
     /// Clear ends published for this channel, and whether they must be matched again.
     clear_notice: watch::Receiver<u64>,
     clear_due: bool,
+    codex_end_due: bool,
     reader_config: Option<ReaderConfig>,
     producer_absent: bool,
     last_wall: Option<SystemTime>,
@@ -308,6 +311,7 @@ impl<B: BindingEvents> Sources<B> {
             refreshed: Vec::new(),
             clear_notice: crate::services::tui_o::store::clear_end::subscribe(channel),
             clear_due: false,
+            codex_end_due: false,
             replayed: super::ReplaySummary::default(),
             reader_config: None,
             producer_absent: false,
@@ -741,7 +745,7 @@ impl<B: BindingEvents> Sources<B> {
         let Some(reader) = self.readers.iter_mut().find(|r| r.source == *source) else {
             return Err(halt("an attached source has no reader"));
         };
-        (reader.watch_until, reader.quiet) = (None, None);
+        (reader.retired_watch, reader.quiet) = (None, None);
         if reader.capture.is_none() {
             let cursor = writer.store().cursor(source).cloned();
             let cursor = cursor.ok_or_else(|| halt("retired source lost its cursor"))?;
