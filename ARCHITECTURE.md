@@ -2011,6 +2011,7 @@ src/
 │   │   │   │   ├── restart_channel_tests.rs
 │   │   │   │   └── restart_refusal_tests.rs
 │   │   │   ├── root_replaced/
+│   │   │   │   ├── no_key_inflight.rs
 │   │   │   │   └── preclaim.rs
 │   │   │   ├── http_force.rs
 │   │   │   ├── http_force_e08_tests.rs
@@ -2638,6 +2639,9 @@ src/
 │   │   │   ├── message_handler/
 │   │   │   │   ├── attachments/
 │   │   │   │   │   └── busy_inject.rs
+│   │   │   │   ├── codex_resume_companion_queue_tests/
+│   │   │   │   │   └── herdr_owner_resume/
+│   │   │   │   │       └── retired_inflight.rs
 │   │   │   │   ├── headless_turn/
 │   │   │   │   │   ├── process_mailbox/
 │   │   │   │   │   │   ├── bridge_tests.rs
