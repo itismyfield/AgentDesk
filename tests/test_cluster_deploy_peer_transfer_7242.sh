@@ -21,7 +21,8 @@ extract_function() {
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for fn in _peer_binary_platform _peer_binary_platform_difference _peer_binary_signature _verify_peer_binary \
     _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
-    _deploy_peer_env_prelude _deploy_to_one_peer _spawn_detached_helper; do
+    _deploy_peer_env_prelude _deploy_to_one_peer _spawn_detached_helper \
+    _emit_terminal_deploy_marker; do
     body="$(extract_function "$fn")"
     [ -z "$body" ] || eval "$body"
     printf '%s\n' "$body" >>"$WORK/functions.sh"
@@ -30,6 +31,12 @@ done
 cat >"$WORK/tools/uname" <<'STUB'
 #!/usr/bin/env bash
 case "${1:-}" in -m) echo "${FAKE_ARCH:-arm64}";; *) echo Darwin;; esac
+STUB
+cat >"$WORK/tools/hostname" <<'STUB'
+#!/usr/bin/env bash
+[ "$#" -eq 1 ] && [ "$1" = -s ] || exit 2
+echo hostname >>"$TRACE"
+echo "${FIXTURE_HOSTNAME:-fixture-receiver}"
 STUB
 cat >"$WORK/tools/rustc" <<'STUB'
 #!/usr/bin/env bash
@@ -70,7 +77,21 @@ remote="${*: -1}"
 remote="${remote#bash -lc }"
 remote="$(eval "printf '%s' $remote")"
 case "$remote" in
-    *'git merge'*) echo presync >>"$TRACE"; exit 0 ;;
+    *'git merge'*)
+        echo presync >>"$TRACE"
+        guard='if ! grep -Fq "echo '
+        if [[ "$remote" == *"$guard"* ]]; then
+            mkdir -p "$WORK/presynced/scripts"
+            if [ "${OLD_PEER_CHECKOUT:-0}" = 1 ]; then
+                printf '#!/usr/bin/env bash\n' >"$WORK/presynced/scripts/deploy-release.sh"
+            else
+                cp "$DEPLOY_SH" "$WORK/presynced/scripts/deploy-release.sh"
+            fi
+            cd "$WORK/presynced"
+            exec bash -c "$guard${remote##*"$guard"}"
+        fi
+        exit 0
+        ;;
     *_extract_yaml_server_port_shell*) printf '%s\n' "$PEER_ROOT" 18742; exit 0 ;;
 esac
 export FAKE_ARCH="${PEER_ARCH:-arm64}" FAKE_RUSTC="${PEER_RUSTC:-1.92.0}" FAKE_MACOS="${PEER_MACOS:-15.6}"
@@ -78,6 +99,10 @@ export FAKE_SIGNATURE="${PEER_SIGNATURE:-ok}"
 case "$remote" in
     *'bash scripts/deploy-release.sh'*)
         [ "${LAUNCH_FAIL:-0}" != 1 ] || exit 255
+        if [ -n "${EXPECTED_PEER_FALLBACK:-}" ] \
+            && [[ "$remote" != *" AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=$EXPECTED_PEER_FALLBACK "* ]]; then
+            exit 2
+        fi
         export FAKE_MACOS="${PEER_RUNTIME_MACOS:-$FAKE_MACOS}" BUILD_NODE=build
         ;;
     *_cleanup_peer_binary*) echo remote-cleanup >>"$TRACE" ;;
@@ -136,7 +161,7 @@ chmod +x "$WORK/tools/"*
 cat >"$WORK/good-binary" <<'BIN'
 #!/usr/bin/env bash
 [ "${1:-}" = build-info ] || exit 9
-printf '{"fixture": true}\n'
+printf '{"fixture": true, "schema": 1, "o_ledger_operator_resume": false, "o_tui_writer": false}\n'
 exit 0
 BIN
 chmod +x "$WORK/good-binary"
@@ -159,6 +184,29 @@ promote = promote_start + source.split(promote_start, 1)[1]
 (work / 'leader-promote-block').write_text(promote.split('# Swap policies with nothing fallible', 1)[0])
 smoke = source.split('# >>> BEGIN smoke-disposition region', 1)[1].split('\n', 1)[1]
 (work / 'smoke-block').write_text(smoke.split('# <<< END smoke-disposition region', 1)[0])
+# Retain the entry point and dispatch, but end before any actual local staging.
+prefix = source.split('# Stage agent prompt files', 1)[0]
+entry = 'if _self_hosted_release_session; then'
+dry = 'if [ "$DEPLOY_TEST_MODE" = "1" ]; then'
+assert prefix.count(entry) == prefix.count(dry) == 1
+prefix = prefix.replace(entry, '. "$WORK/entry-stubs.sh"\n' + entry)
+# Within this isolated prefix, fake work replaces activation and all resource probes.
+prefix = prefix.replace(dry, 'if false; then')
+(work / 'entry.sh').write_text(prefix + '''
+if [ "${FIXTURE_CLUSTER_ENTRY:-0}" = 1 ]; then
+    STAGING_PHASE_STARTED="$SECONDS"
+    . "$WORK/leader-stage-block"
+    _pin_cluster_target_to_built_source
+    if [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then
+        cp "$STAGED_BINARY" "$ADK_REL/bin/installed-fixture"
+    fi
+    echo leader-ready >>"$TRACE"
+    _finish_cluster_stage "$@"
+fi
+_clean_release_build_cache_after_staging
+echo stage >>"$TRACE"
+echo restart >>"$TRACE"
+''')
 PY
 mkdir -p "$WORK/repo/scripts"
 cat >"$WORK/repo/scripts/build_token.py" <<'PY'
@@ -169,6 +217,11 @@ import sys
 
 from release_source import record, write
 
+if sys.argv[1] == '--validate-deploy-lock-timeout':
+    print(sys.argv[2])
+    sys.exit(0)
+if sys.argv[1] == '--release-source':
+    Path(sys.argv[2]).parent.mkdir(parents=True, exist_ok=True)
 rc = subprocess.call(sys.argv[sys.argv.index('--') + 1:])
 if rc == 0 and sys.argv[1] == '--release-source':
     binary, metadata, target = sys.argv[2:5]
@@ -176,6 +229,52 @@ if rc == 0 and sys.argv[1] == '--release-source':
 sys.exit(rc)
 PY
 cp "$ROOT/scripts/release_source.py" "$WORK/repo/scripts/"
+mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/policies" "$WORK/repo/dashboard"
+cp "$ROOT/scripts/lib/"*.sh "$WORK/repo/scripts/lib/"
+cp "$ROOT/scripts/_deploy_policy_generation.sh" "$WORK/repo/scripts/"
+cp "$WORK/entry.sh" "$WORK/repo/scripts/entry.sh"
+cat >"$WORK/entry-stubs.sh" <<'STUB'
+. "$ROOT/scripts/_defaults.sh"
+DEPLOY_RUN_STARTED="$SECONDS"
+_acquire_release_deploy_lock() { echo lock >>"$TRACE"; }
+_finalize_detached_helper() { :; }
+tmux() {
+    [ "$1" = new-session ] || return 2
+    printf '%s\n' "${*: -1}" >"$WORK/entry-helper-path"
+    echo helper >>"$TRACE"
+}
+_resolve_release_server_port() { echo 1; }
+wait_for_release_runtime_boot() { :; }
+curl() { return 1; }
+_check_repo_remote_freshness() { :; }
+_migration_floor_may_advance() { return 1; }
+setup_sccache_env() { return 1; }
+_ensure_dashboard_dependencies() { echo dependencies >>"$TRACE"; }
+_resolve_default_release_binary() {
+    [ "$PWD" = "$REPO" ] || return 1
+    echo "$WORK/built"
+}
+_cleanup_owned_pg_tunnel_preflight() { :; }
+_rollback_pg_tunnel_migration() { :; }
+_preflight_builder_pids() { :; }
+_preflight_cpu_count() { echo 4; }
+_preflight_loadavg_1min() { echo "$FAKE_LOAD"; }
+_preflight_mem_pressure_level() { echo 1; }
+_preflight_high_cpu_processes() { :; }
+_preflight_deploy_target_pids() { :; }
+sign_binary_with_fallback() { echo leader-sign >>"$TRACE"; }
+xattr() { :; }
+_wait_for_peer_deploy_verdict() { echo peer-health >>"$TRACE"; }
+git() {
+    case "$3" in
+        rev-parse) echo "$EXPECTED_SHA" ;;
+        merge-base|status) return 0 ;;
+        *) return 2 ;;
+    esac
+}
+npm() { echo dashboard-build >>"$TRACE"; return 19; }
+STUB
+export ROOT
 cat >"$WORK/defaults.sh" <<'STUB'
 _preflight_resource_contention() { :; }
 STUB
@@ -188,7 +287,9 @@ REPO="$WORK/repo" ADK_REL="$PEER_ROOT" SCRIPT_DIR="$WORK/repo/scripts"
 DEPLOY_PEER_INVOCATION=1 DEPLOY_TARGET_SHA="$EXPECTED_SHA" DEPLOY_BUILD_PROFILE=release
 DEPLOY_LOCK_TIMEOUT_SECS=1 DEPLOY_BUILT_SOURCE_SHA="" DEPLOY_RUN_STARTED="$SECONDS"
 SOURCE_RECORD=""
-if declare -F _cleanup_peer_binary >/dev/null; then trap _cleanup_peer_binary EXIT; fi
+. "$WORK/defaults.sh"
+setup_sccache_env() { return 1; }
+trap '_emit_terminal_deploy_marker "$?"; _cleanup_peer_binary' EXIT
 _ensure_dashboard_dependencies() { :; }
 _check_repo_remote_freshness() { :; }
 _external_artifact_would_skip_o_writer() { return 1; }
@@ -210,6 +311,8 @@ POST_DEPLOY_SMOKE_EVIDENCE=fixture
 . "$WORK/smoke-block"
 DRIVER
 chmod +x "$WORK/repo/scripts/deploy-release.sh"
+cp -R "$WORK/repo" "$WORK/detached-repo"
+cp "$WORK/entry.sh" "$WORK/detached-repo/scripts/deploy-release.sh"
 cat >"$WORK/leader-driver.sh" <<'DRIVER'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -218,6 +321,8 @@ REPO="$WORK/repo" ADK_REL="$WORK/leader" SCRIPT_DIR="$WORK/repo/scripts"
 DEPLOY_PEER_INVOCATION=0 DEPLOY_TARGET_SHA="$EXPECTED_SHA" DEPLOY_BUILD_PROFILE=release
 DEPLOY_LOCK_TIMEOUT_SECS=1 DEPLOY_BUILT_SOURCE_SHA="" DEPLOY_RUN_STARTED="$SECONDS"
 SOURCE_RECORD=""
+. "$WORK/defaults.sh"
+setup_sccache_env() { return 1; }
 DEPLOY_SSH_CONNECT_TIMEOUT=1
 export BUILD_NODE=leader-build
 unset DEPLOY_BINARY_PLATFORM DEPLOY_PEER_BINARY_SOURCE
@@ -258,10 +363,15 @@ run_case() (
     local scenario=$1
     export PEER_ARCH=arm64 PEER_RUSTC=1.92.0 PEER_MACOS=15.6 PEER_SIGNATURE=ok
     export TRANSFER_FAIL=0 CORRUPT="" LAUNCH_FAIL=0
-    unset PEER_RUNTIME_MACOS PEER_RUNTIME_HEAD
+    unset PEER_RUNTIME_MACOS PEER_RUNTIME_HEAD EXPECTED_PEER_FALLBACK
     unset AGENTDESK_DEPLOY_BINARY AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR
     case "$scenario" in
         success|codesign-verbosity|stages|concurrency|detach|leader-staged|leader-live|unavailable) ;;
+        default-success) export EXPECTED_PEER_FALLBACK=0 ;;
+        fallback-value-not-one) export CORRUPT=hash EXPECTED_PEER_FALLBACK=true ;;
+        no-fallback) export CORRUPT=hash ;;
+        no-fallback-old-checkout) export OLD_PEER_CHECKOUT=1 ;;
+        no-fallback-unavailable) ;;
         launch-fail) export LAUNCH_FAIL=1 ;;
         peer-platform) export PEER_RUNTIME_MACOS=14.0 ;;
         head-target) export PEER_RUNTIME_HEAD=old-head ;;
@@ -274,6 +384,12 @@ run_case() (
         transfer) export TRANSFER_FAIL=1 ;;
         *) fail "unknown case $scenario" ;;
     esac
+    case "$scenario" in
+        default-success|no-fallback*) unset AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK ;;
+        fallback-value-not-one) export AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=true ;;
+        *) export AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=1 ;;
+    esac
+    export AGENTDESK_DEPLOY_TEST_MODE=1
     : >"$TRACE"
     cp "$WORK/good-binary" "$WORK/leader/bin/signed"
     REPO="$WORK/repo" ADK_REL="$WORK/leader" SCRIPT_DIR="$WORK/repo/scripts"
@@ -317,7 +433,8 @@ run_case() (
         mkdir -p "$WORK/helper"
         cat >"$WORK/helper/deploy-release.sh" <<'PROBE'
 #!/usr/bin/env bash
-printf '%s\n' "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" >"$WORK/helper-result"
+printf '%s\n' "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" "${AGENTDESK_DEPLOY_ALL_NODES:-}" \
+    "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-}" >"$WORK/helper-result"
 PROBE
         chmod +x "$WORK/helper/deploy-release.sh"
         # shellcheck disable=SC2329
@@ -327,10 +444,15 @@ PROBE
         DEPLOY_LOCK_FILE="$WORK/lock" DEPLOY_LOCK_TIMEOUT_SECS=1
         DEPLOY_PEER_VERDICT_TIMEOUT_SECS=1 DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
         BUNDLE_ID=fixture PLIST_REL=fixture
+        DEPLOY_ALL_NODES=1
+        AGENTDESK_DEPLOY_BUILD_ANYWHERE=1
         AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR="$PEER_ROOT/bin/.peer-transfer.123456"
         _spawn_detached_helper >"$WORK/$scenario.log" 2>&1
-        env -u AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR bash "$(cat "$WORK/helper-path")"
-        [ "$(cat "$WORK/helper-result")" = "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" ] || fail "detached helper lost peer artifact"
+        env -u AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR -u AGENTDESK_DEPLOY_ALL_NODES -u AGENTDESK_DEPLOY_BUILD_ANYWHERE \
+            bash "$(cat "$WORK/helper-path")"
+        [ "$(sed -n '1p' "$WORK/helper-result")" = "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" ] || fail "detached helper lost peer artifact"
+        [ "$(sed -n '2p' "$WORK/helper-result")" = 1 ] || fail "detached helper lost cluster deployment scope"
+        [ "$(sed -n '3p' "$WORK/helper-result")" = 1 ] || fail "detached helper lost build host override"
         echo "PASS $scenario"
         exit 0
     fi
@@ -340,11 +462,27 @@ PROBE
             bash "$WORK/leader-driver.sh" "$scenario" >"$WORK/$scenario.log" 2>&1 || deploy_rc=$?
             ;;
         *)
-            [ "$scenario" != unavailable ] || unset DEPLOY_PEER_BINARY_SOURCE
+            if [[ "$scenario" == *unavailable ]]; then unset DEPLOY_PEER_BINARY_SOURCE; fi
             echo leader-smoke >>"$TRACE"
             _deploy_to_one_peer peer >"$WORK/$scenario.log" 2>&1 || deploy_rc=$?
             ;;
     esac
+    if [[ "$scenario" == no-fallback* || "$scenario" = fallback-value-not-one ]]; then
+        local reason='verification failed: SHA256'
+        case "$scenario" in
+            no-fallback-unavailable) reason='artifact unavailable' ;;
+            no-fallback-old-checkout) reason='target checkout does not support binary-only peer deploys' ;;
+        esac
+        if [ -n "${AGENTDESK_TEST_LOG_DIR:-}" ]; then
+            cp "$WORK/$scenario.log" "$AGENTDESK_TEST_LOG_DIR/$scenario.log"
+            cp "$TRACE" "$AGENTDESK_TEST_LOG_DIR/$scenario.trace"
+        fi
+        [ "$deploy_rc" = 1 ] && grep -q "DEPLOY_FAILED_PEER: $reason" "$WORK/$scenario.log" \
+            && ! grep -Ex 'build|activate' "$TRACE" \
+            || fail "$scenario rc=$deploy_rc: $(cat "$WORK/$scenario.log" "$TRACE")"
+        echo "PASS $scenario"
+        exit 0
+    fi
     if [ "$scenario" = launch-fail ]; then
         [ "$deploy_rc" != 0 ] || fail "$scenario reported success"
         grep -qx transfer "$TRACE" || fail "$scenario did not transfer before launch"
@@ -363,7 +501,8 @@ PROBE
     grep -qx activate "$TRACE" || fail "$scenario did not activate"
     grep -qx peer-smoke "$TRACE" || fail "$scenario skipped peer smoke"
     grep -qx peer-health "$TRACE" || fail "$scenario skipped peer health"
-    if [ "$scenario" = success ] || [ "$scenario" = codesign-verbosity ] || [ "$scenario" = stages ] || [ "$scenario" = witness-mismatch ] || [[ "$scenario" == leader-* ]]; then
+    if [[ "$scenario" == success || "$scenario" == default-success || "$scenario" == codesign-verbosity \
+        || "$scenario" == stages || "$scenario" == witness-mismatch || "$scenario" == leader-* ]]; then
         grep -qx transfer "$TRACE" || fail "$scenario did not transfer"
         ! grep -qx build "$TRACE" || fail "$scenario rebuilt on peer"
         cmp -s "$WORK/good-binary" "$PEER_ROOT/bin/agentdesk" || fail "$scenario activated different bytes"
@@ -418,12 +557,213 @@ PY
     echo "PASS $scenario"
 )
 
+run_entry_case() (
+    local scenario=$1 rc=0 expected_rc=1 reason='load average' expected_builds=0
+    local release="$WORK/leader" repo="$WORK/repo" entry=scripts/entry.sh
+    local stdout="$WORK/$scenario.log" helper
+    local -a args=()
+    if [[ "$scenario" == detached-root-* ]]; then
+        release="$WORK/custom release"
+        repo="$WORK/detached-repo"
+        entry=scripts/deploy-release.sh
+    elif [[ "$scenario" == reject-* ]]; then
+        release="$WORK/$scenario"
+    fi
+    local source="$release/bin/agentdesk"
+    export AGENTDESK_DEPLOY_TEST_MODE=1 AGENTDESK_DEPLOY_NO_DETACH=1
+    export AGENTDESK_DEPLOY_SKIP_FRESHNESS=1 AGENTDESK_DEPLOY_MAX_LOADAVG=5
+    export AGENTDESK_ROOT_DIR="$release" AGENTDESK_REPO_DIR="$repo"
+    export HOME="$WORK/home/$scenario"
+    export FAKE_LOAD=9
+    unset TMUX TMUX_PANE FIXTURE_HOSTNAME AGENTDESK_DEPLOY_DETACHED_CHILD
+    unset AGENTDESK_DEPLOY_PEERS AGENTDESK_DEPLOY_PEERS_FILE
+    unset AGENTDESK_CONFIG AGENTDESK_DEPLOY_BINARY AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR AGENTDESK_DEPLOY_TARGET_SHA
+    unset AGENTDESK_DEPLOY_PEER_INVOCATION AGENTDESK_DEPLOY_ALL_NODES AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK
+    unset AGENTDESK_DEPLOY_BUILD_ANYWHERE AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS
+    : >"$TRACE"
+    mkdir -p "$HOME" "$release/"{bin,dashboard/dist,runtime,config}
+    local builder_file="$release/config/deploy-builder.txt" peers_file="$release/config/deploy-peers.txt"
+    rm -f "$builder_file" "$peers_file" "$WORK/entry-helper-path"
+    printf '<html></html>\n' >"$release/dashboard/dist/index.html"
+    printf '%s\n' "${EXPECTED_SHA//0/1}" >"$release/dashboard/dist/.build-commit"
+    cp "$WORK/good-binary" "$source"
+    python3 "$WORK/repo/scripts/release_source.py" seal "$source" "$EXPECTED_SHA" aarch64-apple-darwin
+    case "$scenario" in
+        external-with-peers|external-explicit-cluster)
+            export FAKE_LOAD=1 FIXTURE_CLUSTER_ENTRY=1
+            export AGENTDESK_DEPLOY_BINARY="$WORK/good-binary"
+            printf 'peer\n' >"$peers_file"
+            printf 'fixture-builder\n' >"$builder_file"
+            if [ "$scenario" = external-explicit-cluster ]; then
+                args=(--all-nodes)
+                reason='AGENTDESK_DEPLOY_BINARY cannot be tied to the source the peers receive'
+            else
+                expected_rc=0 reason='phase=release-staging'
+            fi
+            ;;
+        detached-root-*)
+            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
+            export TMUX=fixture AGENTDESK_REPORT_CHANNEL_ID=1 AGENTDESK_REPORT_PROVIDER=fixture
+            export AGENTDESK_DEPLOY_DELAY_SECS=0
+            printf 'fixture-builder\n' >"$builder_file"
+            mkdir -p "$HOME/.adk/release/dashboard"
+            cp -R "$release/dashboard/dist" "$HOME/.adk/release/dashboard/"
+            if [ "$scenario" = detached-root-mismatch ]; then
+                reason='Run deploy-release.sh on fixture-builder to send its binary to this host'
+            else
+                expected_rc=0 expected_builds=1 reason='Building release binary'
+                if [ "$scenario" = detached-root-match ]; then
+                    export FIXTURE_HOSTNAME=fixture-builder
+                else
+                    export AGENTDESK_DEPLOY_BUILD_ANYWHERE=1
+                fi
+            fi
+            ;;
+        reject-peers-only|reject-check-role)
+            export FAKE_LOAD=1 TMUX=fixture AGENTDESK_REPORT_CHANNEL_ID=1 AGENTDESK_REPORT_PROVIDER=fixture
+            args=("--${scenario#reject-}")
+            expected_rc=2 reason="${args[0]} is no longer supported"
+            ;;
+        builder-unconfigured|builder-mismatch|builder-override)
+            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
+            expected_rc=0 expected_builds=1 reason='Building release binary'
+            if [ "$scenario" != builder-unconfigured ]; then
+                printf '# fixture builder\n\n  fixture-builder  # short hostname\n' >"$builder_file"
+            fi
+            if [ "$scenario" = builder-mismatch ]; then
+                expected_rc=1 expected_builds=0
+                reason='Run deploy-release.sh on fixture-builder to send its binary to this host'
+            elif [ "$scenario" = builder-override ]; then
+                export AGENTDESK_DEPLOY_BUILD_ANYWHERE=1
+            fi
+            ;;
+        cluster-default|cluster-disabled|cluster-no-file|cluster-empty-file)
+            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1 FIXTURE_CLUSTER_ENTRY=1 BUILD_NODE=leader-build
+            export AGENTDESK_PEER_REPO_DIR="$WORK/repo"
+            case "$scenario" in
+                cluster-default|cluster-disabled) printf '# fixture peers\n  peer  # local alias\n' >"$peers_file" ;;
+                cluster-empty-file) : >"$peers_file" ;;
+            esac
+            if [ "$scenario" = cluster-disabled ]; then
+                export AGENTDESK_DEPLOY_ALL_NODES=0
+            fi
+            expected_rc=0
+            reason='Building release binary'
+            ;;
+        high-load-install|high-load-dashboard)
+            printf 'fixture-builder\n' >"$builder_file"
+            export AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_TARGET_SHA="$EXPECTED_SHA"
+            local compatibility signature
+            compatibility="$(REPO="$WORK/repo" _peer_binary_platform)"
+            signature="$(_peer_binary_signature "$source")"
+            export AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR
+            AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR="$(mktemp -d "$WORK/leader/bin/.peer-transfer.XXXXXX")"
+            cp "$source" "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR/agentdesk"
+            python3 - "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" "$EXPECTED_SHA" "$compatibility" "$signature" <<'PYMANIFEST'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+directory, sha, platform, signature = sys.argv[1:]
+root = Path(directory)
+binary = (root / "agentdesk").read_bytes()
+(root / "manifest.json").write_text(json.dumps(dict(
+    format=1, source_sha=sha, platform=platform, signature=signature,
+    profile="release", size=len(binary), sha256=hashlib.sha256(binary).hexdigest())))
+PYMANIFEST
+            if [ "$scenario" = high-load-install ]; then
+                expected_rc=0
+                reason='verified; using signed release binary'
+            else
+                rm -f "$release/dashboard/dist/.build-commit"
+            fi
+            ;;
+        high-load-source) ;;
+        peer-leg-no-artifact)
+            export AGENTDESK_DEPLOY_PEER_INVOCATION=1 FAKE_LOAD=1
+            reason='DEPLOY_FAILED_PEER: no signed binary received'
+            ;;
+        *) fail "unknown entry case $scenario" ;;
+    esac
+    (cd "$repo" && bash "$entry" "${args[@]}") >"$stdout" 2>&1 || rc=$?
+    if [[ "$scenario" == detached-root-* ]]; then
+        [ "$rc" = 0 ] && [ -f "$WORK/entry-helper-path" ] || fail "$scenario did not create a fixture helper"
+        helper="$(cat "$WORK/entry-helper-path")"
+        env -u TMUX -u AGENTDESK_ROOT_DIR -u AGENTDESK_DEPLOY_BUILD_ANYWHERE bash "$helper" >>"$stdout" 2>&1 || rc=$?
+        cat "${helper%.sh}.log" >>"$stdout"
+    fi
+    if [ -n "${AGENTDESK_TEST_LOG_DIR:-}" ]; then
+        mkdir -p "$AGENTDESK_TEST_LOG_DIR"
+        cp "$stdout" "$AGENTDESK_TEST_LOG_DIR/$scenario.log"
+        cp "$TRACE" "$AGENTDESK_TEST_LOG_DIR/$scenario.trace"
+    fi
+    [ "$rc" = "$expected_rc" ] && grep -q -- "$reason" "$stdout" \
+        || fail "$scenario rc=$rc expected=$expected_rc: $(cat "$stdout" "$TRACE")"
+    case "$scenario" in
+        external-with-peers)
+            cmp -s "$WORK/good-binary" "$release/bin/installed-fixture" || fail "$scenario did not install the external binary"
+            grep -qx restart "$TRACE" || fail "$scenario did not reach activation"
+            ! grep -Ex 'hostname|presync|transfer' "$TRACE" || fail "$scenario used the builder check or dispatched a peer"
+            ;;
+        detached-root-match|detached-root-override)
+            grep -qx restart "$TRACE" || fail "$scenario did not reach activation"
+            ;;
+        reject-*)
+            [ ! -s "$TRACE" ] && [ ! -d "$release/runtime/self_hosted_deploy" ] \
+                || fail "$scenario reached deploy or generated a helper"
+            ;;
+        cluster-*)
+            [ "$(grep -cx leader-build "$TRACE" || true)" = 1 ] || fail "$scenario expected one initiating build"
+            grep -qx restart "$TRACE" || fail "$scenario did not complete the initiating deploy"
+            if [ "$scenario" = cluster-default ]; then
+                grep -q 'Cluster Deploy Complete' "$stdout" || fail "$scenario did not complete the peer leg"
+                grep -qx transfer "$TRACE" || fail "$scenario did not transfer the signed binary"
+                [ "$(grep -cx activate "$TRACE" || true)" = 1 ] || fail "$scenario did not activate exactly one peer"
+                grep -qx peer-health "$TRACE" || fail "$scenario did not verify the peer verdict"
+                cmp -s "$WORK/good-binary" "$PEER_ROOT/bin/agentdesk" || fail "$scenario installed different peer bytes"
+            else
+                ! grep -Ex 'presync|transfer|activate|peer-health' "$TRACE" || fail "$scenario dispatched a peer"
+            fi
+            ;;
+        high-load-dashboard)
+            grep -q 'verified; using signed release binary' "$stdout" || fail "$scenario checked load before binary selection"
+            ! grep -qx dependencies "$TRACE" || fail "$scenario reached dependency installation"
+            ;;
+        high-load-install)
+            grep -qx restart "$TRACE" || fail "$scenario did not reach activation"
+            ! grep -qx dependencies "$TRACE" || fail "$scenario installed dashboard dependencies"
+            ! grep -qx hostname "$TRACE" || fail "$scenario checked the build host while installing a binary"
+            ;;
+        builder-unconfigured|builder-override)
+            grep -qx restart "$TRACE" || fail "$scenario did not reach activation"
+            ;;
+        *) ! grep -Ex 'stage|restart' "$TRACE" || fail "$scenario reached local staging or restart" ;;
+    esac
+    [ "$(grep -cx build "$TRACE" || true)" = "$expected_builds" ] || fail "$scenario expected $expected_builds source builds"
+    ! grep -qx dashboard-build "$TRACE" || fail "$scenario unexpectedly built the dashboard"
+    echo "PASS $scenario"
+)
+
+run_scenario() {
+    case "$1" in
+        builder-*|cluster-*|external-*|detached-root-*|reject-*|high-load-*|peer-leg-no-artifact) run_entry_case "$1" ;;
+        *) run_case "$1" ;;
+    esac
+}
+
 if [ "$#" -gt 0 ]; then
-    run_case "$1"
+    run_scenario "$1"
 else
     count=0
-    for scenario in success codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target; do
-        run_case "$scenario"
+    for scenario in success codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target \
+        cluster-default cluster-disabled cluster-no-file cluster-empty-file \
+        builder-unconfigured builder-mismatch builder-override \
+        external-with-peers external-explicit-cluster detached-root-mismatch detached-root-match detached-root-override \
+        reject-peers-only reject-check-role \
+        high-load-install high-load-source high-load-dashboard no-fallback no-fallback-unavailable no-fallback-old-checkout \
+        default-success fallback-value-not-one peer-leg-no-artifact; do
+        run_scenario "$scenario"
         count=$((count + 1))
     done
     echo "peer transfer: $count passed, 0 failed, 0 skipped"

@@ -258,6 +258,7 @@ fn evidence_item(
     settlement.validate(registration)?;
     let open = evidence_open(settlement);
     Ok(native::EvidenceRegistration {
+        devices: Vec::new(),
         namespace: registration.namespace.clone(),
         candidate: open && !settlement.extra.contains_key("foreign_prompt_barrier"),
         not_sent: settlement.not_sent(),
