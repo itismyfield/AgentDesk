@@ -2072,6 +2072,7 @@ thread-host/ThreadHostS1bMutCacheOnly.cfg	ThreadHostS1b	HerdrInputUnderConsent,L
 thread-host/ThreadHostS1bMutConsentAlways.cfg	ThreadHostS1b	S1bChildInputKeepsMain,TmuxInputNotConsentHeld	-
 thread-host/ThreadHostS1bMutConsentSkip.cfg	ThreadHostS1b	HerdrInputUnderConsent	-
 thread-host/ThreadHostS1bMutInflightAdmission.cfg	ThreadHostS1b	-	NoDurableRowStall
+thread-host/ThreadHostS1bMutInflightAdmissionRestart.cfg	ThreadHostS1b	-	NoDurableRowStall
 thread-host/ThreadHostS1bMutInflightCurrentMarker.cfg	ThreadHostS1b	NoWrongInflightUnlink	-
 thread-host/ThreadHostS1bMutInflightNoEpisode.cfg	ThreadHostS1b	NoWrongInflightUnlink	-
 thread-host/ThreadHostS1bMutInflightNoNotSent.cfg	ThreadHostS1b	NoWrongInflightUnlink	-
@@ -2127,6 +2128,7 @@ thread-host/ThreadHostS1bS2InflightBefore.cfg	ThreadHostS1b	-	NoDurableRowStall
 thread-host/ThreadHostS1bS2InflightBeforeRestart.cfg	ThreadHostS1b	-	NoDurableRowStall
 thread-host/ThreadHostS1bS2InflightProtected.cfg	ThreadHostS1b	-	-
 thread-host/ThreadHostS1bS2InflightStillAdmitted.cfg	ThreadHostS1b	-	-
+thread-host/ThreadHostS1bS2InflightStillAdmittedRestart.cfg	ThreadHostS1b	-	-
 thread-host/ThreadHostS1bS2MainAll.cfg	ThreadHostS1b	NewThreadFollowsParent	-
 thread-host/ThreadHostS1bS2MainFresh.cfg	ThreadHostS1b	NewThreadFollowsParent	-
 thread-host/ThreadHostS1bS2NaiveAll.cfg	ThreadHostS1b	NoInputRefused	EventuallyReleased,FirstInputResolves,SlotRotates

@@ -1376,16 +1376,13 @@ mod herdr_owner_resume {
                 let state = snapshot(&intake);
                 assert_eq!(state["head_injection"]["phase"], "may_have_sent", "{state}");
                 fx.rig.show_panes(&[]);
+                fx.rig.foreground(&[]);
                 fx.rig.exists(20, false);
                 release.send(()).unwrap();
                 assert!(crate::test_support::wait::join_within(first, LIMIT).is_err());
-                intake
-                    .runtime
-                    .block_on(wait_for_idle_turn_to_unwind(&intake));
+                periodic_retire(&fx, &intake);
                 if matches!(loss, PaneLoss::AfterKeyKeepsInflight) {
                     retired_inflight::keeps_keyed_episode(&fx, &intake, &nonce);
-                } else {
-                    periodic_retire(&fx, &intake);
                 }
                 assert!(tick_and_grant(&intake, &front).is_none());
                 let state = snapshot(&intake);
@@ -1446,6 +1443,7 @@ mod herdr_owner_resume {
         requeue: bool,
     ) {
         use crate::services::discord::queue_io::input_owner::{effect, pump};
+        use crate::services::tui_input::human_frame::history::v2::Registry;
         let prepared = effect::PreparedPayload {
             frame: front.1.text.clone(),
             sources: vec![front.1.message_id.to_string()],
@@ -1490,6 +1488,8 @@ mod herdr_owner_resume {
                         json!(original)
                     );
                     assert!(state["retry"]["wait"].is_null());
+                    // Project the synthetic refusal while its exact NotSent is still retained.
+                    owner.sync_history(&Registry::runtime()?)?;
                     if requeue {
                         assert_eq!(owner.requeue_known_not_sent()?.len(), 1);
                     }

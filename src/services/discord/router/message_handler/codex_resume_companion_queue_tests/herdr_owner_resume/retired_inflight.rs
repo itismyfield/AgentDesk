@@ -3,9 +3,14 @@ use super::{
     discord, drive, json, launch_using, mpsc, periodic_retire, placed_attach, requeue_retained,
     retain_without_key, set_owner_wake_for_tests, snapshot, source_retry_drive,
 };
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookup, HostedLookupKey, HostedObservation, load_hosted_execution_pg,
+};
+use crate::services::discord::herdr_terminate::root_replaced::{Recovery, result_for_test};
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::queue_io::input_owner::drive::Drive;
 use crate::test_support::wait::{join_within, recv_within};
+use futures::FutureExt;
 use poise::serenity_prelude::ChannelId;
 use std::sync::{Arc, atomic::Ordering};
 
@@ -28,12 +33,54 @@ fn pathful_row(nonce: &str) -> InflightTurnState {
 
 pub(super) fn keeps_keyed_episode(fx: &Fixture, intake: &Intake, nonce: &str) {
     let prepared = pathful_row(nonce);
-    periodic_retire(fx, intake);
-    periodic_retire(fx, intake);
+    assert_eq!(
+        intake.runtime.block_on(intake.mailbox.has_active_turn()),
+        Ok(true)
+    );
+    let retired = retired_observation(fx, &prepared);
+
+    // A restarted recovery pass has no in-memory actor for the interrupted keyed turn.
+    let mut recovered = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+    let setup = Arc::get_mut(&mut recovered).unwrap();
+    setup.token_hash.clone_from(&intake.shared.token_hash);
+    setup.restart.current_generation = intake.shared.restart.current_generation + 1;
+    setup.restart.reconcile_done.store(true, Ordering::Release);
+    {
+        let _entered = fx.rt.enter();
+        discord::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared(
+            &recovered,
+            &ProviderKind::Claude,
+        );
+    }
+    assert_eq!(
+        result_for_test(&retired),
+        Some(Recovery::Held(
+            "native primary no-key evidence changed".into()
+        ))
+    );
     let kept = pathful_row(nonce);
     assert_eq!(kept.turn_nonce, prepared.turn_nonce);
     assert_eq!(kept.started_at, prepared.started_at);
     assert_eq!(kept.save_generation, prepared.save_generation);
+}
+
+fn retired_observation(fx: &Fixture, prepared: &InflightTurnState) -> HostedObservation {
+    let key = prepared.session_key.as_deref().unwrap();
+    match fx.rt.block_on(load_hosted_execution_pg(
+        &fx.pool,
+        HostedLookupKey::SessionKey(key),
+    )) {
+        HostedLookup::Found(retired) => retired,
+        other => panic!("retired row lookup: {other:?}"),
+    }
+}
+
+fn assert_removed(watch: inflight::row_removed::Watch, retired: &HostedObservation) {
+    assert!(
+        watch.removed().now_or_never().is_some(),
+        "Retired recovery must unlink the no-key row: {:?}",
+        result_for_test(retired),
+    );
 }
 
 struct ObservedDrive {
@@ -100,6 +147,12 @@ pub(super) fn automatic_resume(
     retain_without_key(fx, intake, original, nonce, started, false);
     periodic_retire(fx, intake);
     assert_eq!(pathful_row(nonce).turn_nonce, prepared.turn_nonce);
+    let retired = retired_observation(fx, &prepared);
+    let mut removed = inflight::row_removed::watch(&ProviderKind::Claude, CHANNEL).unwrap();
+    assert!(
+        removed.is_some(),
+        "the exact inflight row is watched before discovery"
+    );
 
     if matches!(order, Order::RequeueFirst) {
         requeue_retained(intake);
@@ -120,10 +173,7 @@ pub(super) fn automatic_resume(
         assert_eq!(pathful_row(nonce).turn_nonce, prepared.turn_nonce);
     } else {
         discovery(intake);
-        assert!(
-            row().is_none(),
-            "Retired recovery must unlink the no-key row"
-        );
+        assert_removed(removed.take().unwrap(), &retired);
         discovery(intake);
         assert_eq!(snapshot(intake)["items"], json!([]));
         requeue_retained(intake);
@@ -143,10 +193,9 @@ pub(super) fn automatic_resume(
     let (worker, successor_nonce, successor) =
         launch_using(fx, (nonce, &started.session), false, None, |failure| {
             discovery(intake);
-            assert!(
-                row().is_none(),
-                "Retired recovery must unlink the no-key row"
-            );
+            if let Some(removed) = removed {
+                assert_removed(removed, &retired);
+            }
             let claimed = recv_within(&claimed, LIMIT);
             assert_same_front(claimed, original);
             std::thread::spawn(move || {

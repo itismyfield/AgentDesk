@@ -349,6 +349,8 @@ the actual row and wake guards.
 | `S2InflightAfterRestart` | 12,498 | GREEN with up to two restarts and admission quiet |
 | `S2InflightStillAdmitted` | 356 | GREEN after same-nonce admission is withheld |
 | `MutInflightAdmission` | 88 | RED on `NoDurableRowStall` with the admission left in place |
+| `S2InflightStillAdmittedRestart` | 6,668 | GREEN with admission and up to two restarts |
+| `MutInflightAdmissionRestart` | 3,420 | RED on `NoDurableRowStall` with the same restart bound |
 | `S2InflightProtected` | 18,508 | GREEN for safety with a replacement episode and current restart marker |
 | `MutInflightNoWake` | 356 | RED on `NoDurableRowStall` even when the row is removed |
 | `MutInflightNoRetired` | 55 | RED on `NoWrongInflightUnlink` |
@@ -364,3 +366,7 @@ The mutant keeps that admission and stutters after `ForeignRowHoldsOwner` with a
 nonce, a queued original, the same pathful row, and zero submissions. The exact quiet
 guard remains in `herdr_terminate/root_replaced.rs`. Directory sync retains the common
 removal path's best-effort contract.
+
+The two admission-and-restart configs use the same `LostAfterReserve` entry. A restart
+can clear process-local admission, and the check also includes paths where no restart
+arrives to rescue a withheld successor.
