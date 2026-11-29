@@ -45,7 +45,7 @@ fn refused(reason: String, wait: Wait, pre_key_hold: bool) -> Completion {
     owner_input::vetoed(&reason);
     match wait {
         Wait::Turn => Completion::Held(reason),
-        Wait::Unproven if pre_key_hold => Completion::ReadinessHeld(reason),
+        Wait::Unproven if pre_key_hold => Completion::Held(reason),
         Wait::Unproven => Completion::Held(reason),
         Wait::Never => Completion::NotSent(reason),
     }
