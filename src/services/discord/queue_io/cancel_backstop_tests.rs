@@ -931,7 +931,15 @@ mod waiting_input_cancel {
 
     /// A mailbox without a V2 owner mid-turn on `ACTIVE`, holding one input merged from `MERGED`.
     async fn legacy_rig(channel: u64, pool: Option<sqlx::PgPool>) -> Rig {
-        let registry = Arc::new(HealthRegistry::new());
+        legacy_rig_in(Arc::new(HealthRegistry::new()), channel, pool).await
+    }
+
+    /// `legacy_rig` on a runtime registered in `registry`, beside any runtimes already there.
+    async fn legacy_rig_in(
+        registry: Arc<HealthRegistry>,
+        channel: u64,
+        pool: Option<sqlx::PgPool>,
+    ) -> Rig {
         let shared = register_inject_runtime(&registry, &[channel], pool).await;
         let _ = shared.http.cached_bot_token.set("Bot test-token".into());
         let channel = ChannelId::new(channel);
@@ -969,6 +977,15 @@ mod waiting_input_cancel {
         }
 
         async fn post(&self, pool: &sqlx::PgPool, body: &str) -> (StatusCode, serde_json::Value) {
+            self.post_as(pool, body, Some("application/json")).await
+        }
+
+        async fn post_as(
+            &self,
+            pool: &sqlx::PgPool,
+            body: &str,
+            content_type: Option<&str>,
+        ) -> (StatusCode, serde_json::Value) {
             use tower::ServiceExt;
             let registry = Some(self.registry.clone());
             let app = crate::services::discord::herdr_terminate::route_tests::app(
@@ -978,7 +995,10 @@ mod waiting_input_cancel {
             );
             let uri = format!("/channels/{}/queued-inputs/cancel", self.channel.get());
             let request = axum::http::Request::builder().method("POST").uri(uri);
-            let request = request.header("content-type", "application/json");
+            let request = match content_type {
+                Some(value) => request.header("content-type", value),
+                None => request,
+            };
             let mut request = request
                 .body(axum::body::Body::from(body.to_owned()))
                 .unwrap();
@@ -1092,6 +1112,119 @@ mod waiting_input_cancel {
         assert_eq!(legacy.queued().await, [MERGED.to_vec()]);
         assert!(legacy.banned().is_empty());
         legacy.assert_turn_runs().await;
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// A legacy clear answered through the protected router: every merged original removed, each
+    /// with its 🚫 and audit row, and the running turn left alone.
+    async fn assert_cleared(
+        rig: &Rig,
+        pool: &sqlx::PgPool,
+        reply: (StatusCode, serde_json::Value),
+    ) {
+        let (status, body) = reply;
+        assert_eq!(
+            (status, &body["outcome"], &body["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("cancelled"),
+                &serde_json::json!(2)
+            ),
+            "{body}"
+        );
+        assert_eq!(removed_ids(&body), MERGED);
+        assert!(rig.queued().await.is_empty());
+        let mut banned = rig.banned();
+        banned.sort_unstable();
+        assert_eq!(banned, MERGED);
+        assert_eq!(rig.discarded_rows(pool).await, MERGED);
+        rig.assert_turn_runs().await;
+    }
+
+    /// A POST with no body, with only whitespace, or with `{}` clears every waiting input, as
+    /// `/cancel-queued` without an ID does.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_accepts_an_empty_or_blank_body_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let cases = [
+            (7_849_790, "", None),
+            (7_849_791, " \n\t", Some("application/json")),
+            (7_849_792, "{}", Some("application/json")),
+        ];
+        for (channel, body, content_type) in cases {
+            let rig = legacy_rig(channel, Some(pool.clone())).await;
+            let reply = rig.post_as(&pool, body, content_type).await;
+            assert_cleared(&rig, &pool, reply).await;
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// After a restart the bot's runtime has no mailbox for the channel, only the queue file it
+    /// kept; the clear still finds that runtime and removes every input in the file.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_cancels_a_queue_kept_only_on_disk_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let before = busy_rig(7_849_800, Some(pool.clone())).await;
+        let handle = before.shared.mailbox(before.channel);
+        assert!(
+            handle
+                .v2_request(|slot| Ok(slot.take().is_some()))
+                .await
+                .unwrap()
+        );
+        let registry = Arc::new(HealthRegistry::new());
+        let shared =
+            register_inject_runtime(&registry, &[before.channel.get()], Some(pool.clone()));
+        let shared = shared.await;
+        let _ = shared.http.cached_bot_token.set("Bot test-token".into());
+        assert!(shared.mailboxes.peek(before.channel).is_none());
+        let after = Rig {
+            registry,
+            shared,
+            channel: before.channel,
+            token: Arc::new(CancelToken::new()),
+        };
+        let (status, body) = after.post(&pool, "{}").await;
+        let ids = ITEMS.map(|item| item.1);
+        assert_eq!(
+            (status, &body["outcome"], &body["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("cancelled"),
+                &serde_json::json!(3)
+            ),
+            "{body}"
+        );
+        assert_eq!(removed_ids(&body), ids);
+        let mut banned = after.banned();
+        banned.sort_unstable();
+        assert_eq!(banned, [ids[0], ids[1]]);
+        assert_eq!(after.discarded_rows(&pool).await, ids);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// Two runtimes under one provider name both hold a mailbox for the channel; the one whose
+    /// channels include it is cancelled through, not refused as ambiguous.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_picks_the_owning_runtime_of_two_with_one_name_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let registry = Arc::new(HealthRegistry::new());
+        let other = register_inject_runtime(&registry, &[7_849_811], Some(pool.clone())).await;
+        let rig = legacy_rig_in(registry, 7_849_810, Some(pool.clone())).await;
+        let probe = other.mailbox(rig.channel);
+        let held = other.mailboxes.peek(rig.channel);
+        assert!(held.is_some_and(|held| held.same_actor(&probe)));
+        let reply = rig.post(&pool, "{}").await;
+        assert_cleared(&rig, &pool, reply).await;
         pool.close().await;
         db.drop().await;
     }
