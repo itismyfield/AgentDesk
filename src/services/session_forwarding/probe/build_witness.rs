@@ -1,6 +1,5 @@
-//! Running build per node for the cluster listing. A row without the build advertisement (an
-//! older binary) is filled from that peer's own detailed health over the pinned trusted target,
-//! and only when that health answers for the boot the row was registered by.
+//! Running build per node for the cluster listing; rows from older binaries are filled from the
+//! peer's own detailed health, and only when it answers for the boot the row was registered by.
 use super::super::trusted_target::build_trusted_target;
 use super::super::{ForwardCallerContext, trusted_request};
 use serde_json::{Value, json};
