@@ -3,7 +3,7 @@
 //! ~31% of polls in production.
 //!
 //! Policy: success → base interval (120 s), counters reset; 429 with a usable `Retry-After` →
-//! that long, clamped to the max; 429 without one → exponential 120/240/480 s … capped at 30 min;
+//! that long when above the base (≤ max); otherwise → exponential 120/240/480 s … capped at 30 min;
 //! any other error → base interval. Only the Claude fetch is skipped while `not_before` is in the
 //! future. That 30-minute ceiling is the *no-pressure* one: while the cached telemetry still
 //! defers dispatch the caller drops the hold ([`ClaudeSyncBackoff::release_hold`]), so the leg
@@ -66,7 +66,7 @@ pub(crate) enum ClaudeSyncOutcome {
 pub(crate) struct ClaudeSyncBackoff {
     base: Duration,
     max: Duration,
-    /// Exponential delay to apply on the *next* 429 without `Retry-After`.
+    /// Exponential delay for the *next* 429 without an above-base `Retry-After`.
     next_exponential: Duration,
     consecutive_rate_limits: u32,
     not_before: Option<Instant>,
@@ -125,8 +125,8 @@ impl ClaudeSyncBackoff {
             ClaudeSyncOutcome::RateLimited { retry_after } => {
                 self.consecutive_rate_limits = self.consecutive_rate_limits.saturating_add(1);
                 let delay = match retry_after {
-                    Some(retry_after) => retry_after.clamp(self.base, self.max),
-                    None => {
+                    Some(retry_after) if retry_after > self.base => retry_after.min(self.max),
+                    _ => {
                         let delay = self.next_exponential.min(self.max);
                         self.next_exponential = delay.saturating_mul(2).min(self.max);
                         delay
