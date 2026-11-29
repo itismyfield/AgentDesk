@@ -972,6 +972,7 @@ pub(super) async fn list_sessions(
                 model, tokens, cwd, to_char(last_heartbeat, 'YYYY-MM-DD HH24:MI:SS') AS last_heartbeat
          FROM sessions
          WHERE status IN ('connected', 'turn_active', 'awaiting_bg', 'awaiting_user', 'idle', 'working')
+           AND closed_at IS NULL
          ORDER BY id",
     )
     .fetch_all(pool)
