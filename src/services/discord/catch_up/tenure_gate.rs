@@ -4,6 +4,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
+
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 
@@ -20,6 +22,9 @@ struct Tenure {
     seq: u64,
     settled: bool,
     armed: bool,
+    /// Wall time of the first refusal in this tenure, and the span it waited once settled.
+    deferred_at: Option<DateTime<Utc>>,
+    waited: Option<(DateTime<Utc>, DateTime<Utc>)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,6 +52,8 @@ pub(in crate::services::discord) fn begin(shared: &SharedData, preferred: Option
         seq,
         settled: false,
         armed: false,
+        deferred_at: None,
+        waited: None,
     });
 }
 
@@ -63,6 +70,8 @@ pub(in crate::services::discord) fn restart(shared: &SharedData) {
         tenure.started = Instant::now();
         tenure.settled = false;
         tenure.seq += 1;
+        tenure.deferred_at = None;
+        tenure.waited = None;
     }
 }
 
@@ -82,6 +91,24 @@ pub(in crate::services::discord) fn retry_may_take(
     match cell(shared).as_ref() {
         None => true,
         Some(tenure) => !gate_lost(tenure, provider) && tenure.settled,
+    }
+}
+
+/// `reference` moved back by the part of the message's life this tenure spent waiting to settle;
+/// a message already past the age limit when the wait began stays past it.
+pub(super) fn credited_reference(
+    shared: &SharedData,
+    reference: DateTime<Utc>,
+    created: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let Some((from, to)) = cell(shared).as_ref().and_then(|t| t.waited) else {
+        return reference;
+    };
+    let overlap = to.min(reference) - from.max(created);
+    if overlap > chrono::Duration::zero() {
+        reference - overlap
+    } else {
+        reference
     }
 }
 
@@ -113,9 +140,11 @@ fn decide(
 }
 
 /// `Ok` when history catch-up may run now, `Err(Some(wait))` when it may after `wait`.
+/// `(wall, instant)` is the sweep clock's sample.
 async fn history_allowed(
     shared: &SharedData,
     provider: &ProviderKind,
+    (wall, instant): (DateTime<Utc>, Instant),
 ) -> Result<(), Option<Duration>> {
     let (preferred_id, age, seq) = match cell(shared).as_ref() {
         None => return Ok(()),
@@ -123,7 +152,7 @@ async fn history_allowed(
         Some(tenure) if tenure.settled => return Ok(()),
         Some(tenure) => (
             tenure.preferred_instance_id.clone(),
-            tenure.started.elapsed(),
+            instant.saturating_duration_since(tenure.started),
             tenure.seq,
         ),
     };
@@ -148,11 +177,19 @@ async fn history_allowed(
     let row = nodes.iter().find(|node| {
         node.get("instance_id").and_then(serde_json::Value::as_str) == Some(preferred_id.as_str())
     });
-    match decide(row, provider, age, chrono::Utc::now()) {
+    let decision = decide(row, provider, age, Utc::now());
+    let mut guard = cell(shared);
+    // The read awaited PG: a restart or a closed gate since then makes its answer stale.
+    let Some(tenure) = guard
+        .as_mut()
+        .filter(|t| t.seq == seq && !gate_lost(t, provider))
+    else {
+        return Err(None);
+    };
+    match decision {
         Decision::Settle => {
-            if let Some(tenure) = cell(shared).as_mut().filter(|t| t.seq == seq) {
-                tenure.settled = true;
-            }
+            tenure.settled = true;
+            tenure.waited = tenure.deferred_at.map(|from| (from, wall));
             tracing::info!(
                 provider = provider.as_str(),
                 tenure_secs = age.as_secs(),
@@ -160,17 +197,40 @@ async fn history_allowed(
             );
             Ok(())
         }
-        Decision::Wait(wait) => Err(Some(wait)),
-        Decision::Deny => Err(None),
+        Decision::Wait(wait) => {
+            tenure.deferred_at.get_or_insert(wall);
+            Err(Some(wait))
+        }
+        Decision::Deny => {
+            tenure.deferred_at.get_or_insert(wall);
+            Err(None)
+        }
     }
 }
 
-/// The first gate of every sweep: boot, periodic and queue-drain retry.
+fn system_sample() -> (DateTime<Utc>, Instant) {
+    (Utc::now(), Instant::now())
+}
+
+/// The first gate of every sweep, timed by the sweep's own clock.
+pub(super) async fn sweep_allowed_at(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    clock: &dyn super::clock::CatchUpClock,
+) -> bool {
+    history_allowed(shared, provider, clock.sample())
+        .await
+        .is_ok()
+}
+
+/// [`sweep_allowed_at`] on the system clock.
 pub(in crate::services::discord) async fn sweep_allowed(
     shared: &SharedData,
     provider: &ProviderKind,
 ) -> bool {
-    history_allowed(shared, provider).await.is_ok()
+    history_allowed(shared, provider, system_sample())
+        .await
+        .is_ok()
 }
 
 /// Boot catch-up; a provisional tenure runs it once more when it would settle.
@@ -179,7 +239,7 @@ pub(in crate::services::discord) async fn boot_catch_up(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
-    match history_allowed(shared, provider).await {
+    match history_allowed(shared, provider, system_sample()).await {
         Ok(()) => super::catch_up_missed_messages(http, shared, provider).await,
         Err(Some(wait)) => {
             let Some(seq) = cell(shared).as_ref().map(|t| t.seq) else {
