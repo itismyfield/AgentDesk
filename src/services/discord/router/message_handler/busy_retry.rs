@@ -244,17 +244,21 @@ async fn note_busy_result_routed(
         if !seen.insert(message) {
             continue;
         }
-        let resolve = super::super::super::resolve_thread_parent;
-        let parent = match (result, parent, shared.http.cached_serenity_ctx.get()) {
+        let read = crate::services::discord::session_runtime::checked_thread_parent;
+        let (parent, parent_unread) = match (result, parent, shared.http.cached_serenity_ctx.get())
+        {
             (Err(_), None, Some(ctx))
                 if resolve_missing_parent
                     && !super::super::intake_gate::busy_inject::queued_head_covers(
                         channel, None,
                     ) =>
             {
-                resolve(&ctx.http, channel).await.map(|(id, _)| id)
+                match read(&ctx.http, channel).await {
+                    Ok(parent) => (parent, None),
+                    Err(error) => (None, Some(error)),
+                }
             }
-            (_, parent, _) => parent,
+            (_, parent, _) => (parent, None),
         };
         let target = TurnViewTarget::intake_user_message(channel, message);
         let identity = TurnViewIdentity::IntakeShared;
@@ -284,7 +288,15 @@ async fn note_busy_result_routed(
                             }))
                         })
                         .await
-                        .unwrap_or(false);
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(
+                                channel_id = channel.get(),
+                                message_id = message.get(),
+                                %error,
+                                "busy result marker skipped: owner queue unreadable"
+                            );
+                            false
+                        });
                     if queued {
                         let owner = TurnViewOwner::for_message(channel, message, generation);
                         view.note_queue_marker_added(
@@ -308,7 +320,17 @@ async fn note_busy_result_routed(
                     .await;
                 }
             }
-            Err(_) => {}
+            // Outside the queued head the legacy path shows the result; only a failed read is told.
+            Err(_) => {
+                if let Some(error) = parent_unread {
+                    tracing::warn!(
+                        channel_id = channel.get(),
+                        message_id = message.get(),
+                        %error,
+                        "busy result marker skipped: thread parent unreadable"
+                    );
+                }
+            }
         }
     }
 }

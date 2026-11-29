@@ -166,8 +166,8 @@ pub(in crate::services::discord::router) async fn handback_originals(
     channel: ChannelId,
     front: &crate::services::discord::queue_io::input_owner::drive::Front,
 ) -> Vec<crate::services::turn_orchestrator::PendingQueueItem> {
-    let front = front.clone();
-    shared
+    let (front, message) = (front.clone(), front.1.message_id);
+    let read = shared
         .mailbox(channel)
         .v2_request(move |slot| {
             let Some(owner) = slot.as_ref() else {
@@ -182,8 +182,16 @@ pub(in crate::services::discord::router) async fn handback_originals(
             }
             Ok(std::iter::once(front.1).chain(owner.followers()).collect())
         })
-        .await
-        .unwrap_or_default()
+        .await;
+    read.unwrap_or_else(|error| {
+        tracing::warn!(
+            channel_id = channel.get(),
+            message_id = message,
+            %error,
+            "busy handback originals unreadable"
+        );
+        Vec::new()
+    })
 }
 
 /// Whether a thread may take a message its gated parent passed on; a parent injection that owns

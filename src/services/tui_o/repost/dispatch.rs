@@ -277,6 +277,7 @@ impl Started {
         if let DispatchEnd::Sent(report) = &end {
             writer.record(report).await;
         }
+        warn_unconfirmed(&self.grant, &end);
         o_piece_attempts::settle(pool, &self.grant, result).await?;
         if let (DispatchEnd::Sent(report), Some(envelope)) = (&end, &self.envelope)
             && let WireOutcome::Created(created) = &report.outcome
@@ -314,4 +315,30 @@ impl Started {
         }
         Ok(end)
     }
+}
+
+/// Every end but a created post spends the slot without a confirmed post; told before the settle.
+fn warn_unconfirmed(grant: &SlotGrant, end: &DispatchEnd) {
+    let (end, detail) = match end {
+        DispatchEnd::NotAdmitted => ("not_admitted", String::new()),
+        DispatchEnd::Withdrawn(reason) => ("withdrawn", reason.clone()),
+        DispatchEnd::Sent(report) => match &report.outcome {
+            WireOutcome::Created(_) => return,
+            WireOutcome::Refused(status) => ("refused", status.to_string()),
+            WireOutcome::Throttled => ("throttled", String::new()),
+            WireOutcome::Uncertain(why) => ("uncertain", why.clone()),
+            WireOutcome::Withheld(why) => ("withheld", why.clone()),
+            WireOutcome::Unsent(why) => ("unsent", why.clone()),
+            WireOutcome::TimedOut => ("timed_out", String::new()),
+        },
+    };
+    tracing::warn!(
+        channel = grant.key().unit().channel_id,
+        key = ?grant.key(),
+        slot = grant.slot(),
+        end,
+        detail,
+        confirmed = false,
+        "[tui_o] re-post slot ended without a confirmed post"
+    );
 }
