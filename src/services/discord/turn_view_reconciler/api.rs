@@ -498,8 +498,7 @@ pub(in crate::services::discord) async fn capture_intake_pending(
 }
 
 /// Marks the message done or failed only while it is the expected execution's hourglass.
-// No production caller until the native reaction settle lands.
-#[cfg_attr(not(test), expect(dead_code))]
+#[cfg_attr(all(not(test), not(unix)), expect(dead_code))]
 pub(in crate::services::discord) async fn note_intake_turn_terminal_if_pending(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

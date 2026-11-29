@@ -2404,6 +2404,11 @@ turn-reaction/SettleOutsideClear.cfg	TurnReaction	-	-
 turn-reaction/SettlePromoted.cfg	TurnReaction	-	-
 turn-reaction/SettleRerun.cfg	TurnReaction	-	-
 turn-reaction/SettleUnguarded.cfg	TurnReaction	NoMarkAfterOutsideClear	-
+turn-reaction/WorkEvictsLive.cfg	ReactionWork	LiveSurvivesCapacity	-
+turn-reaction/WorkLedgerOrFileOnly.cfg	ReactionWork	CustodyHandoff	-
+turn-reaction/WorkLifecycle.cfg	ReactionWork	-	-
+turn-reaction/WorkRecoveryTooLate.cfg	ReactionWork	RecoveryWithinWindow	-
+turn-reaction/WorkTombstoneEarlyGc.cfg	ReactionWork	NoTombstoneResurrection	-
 turn-reaction/WriterEnd.cfg	TurnReaction	-	HourglassEventuallyClears,SuccessfulInputEventuallyDone
 turn-reaction/WriterEndBridgeClear.cfg	TurnReaction	-	SuccessfulInputEventuallyDone
 turn-reaction/WrongEpisodePending.cfg	TurnReaction	NoForeignEpisodeCompletion	-
