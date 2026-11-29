@@ -174,3 +174,156 @@ async fn a_confirmed_missing_working_pane_ends_its_watch_without_dropping_the_fr
             .unwrap()
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_resolved_bound_herdr_input_without_a_probe_records_readiness_due_pg() {
+    readiness_at_resolved_host(true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unknown_hosted_record_is_refused_before_readiness_hold_pg() {
+    readiness_at_resolved_host(false).await;
+}
+
+async fn readiness_at_resolved_host(bound: bool) {
+    const KEY: &str = "claude/discord_0123456789abcdef/mac-mini:held-no-probe";
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let channel = ChannelId::new(if bound { 84591201 } else { 84591202 });
+    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    let logical = "held-no-probe";
+    let _switch =
+        crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel.get());
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("mac-mini"),
+        &[(channel.get(), "mac-mini")],
+    );
+    let _admission = crate::services::herdr_admission::force_for_test(
+        crate::services::herdr_admission::Admission::new(true, None),
+    );
+    let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+    let (store, era) =
+        crate::services::herdr_launch::o_store_for_test(root.path(), &[channel.get()]);
+    store
+        .open_channel(&era, channel.get())
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(1)
+        .unwrap();
+    let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
+        channel.get(),
+        crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+    )]);
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut owner = crate::db::dispatched_sessions::hosted_execution::test_support::owner(
+        &channel.get().to_string(),
+    );
+    owner.discord_token_hash = shared.token_hash.clone();
+    owner.owner_node = "mac-mini".into();
+    owner.logical_key = logical.into();
+    owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+    let record = crate::db::dispatched_sessions::hosted_execution::test_support::record(
+        &owner,
+        "held-no-probe-nonce",
+        HostedState::Bound,
+    );
+    let raw = if bound {
+        serde_json::to_value(record).unwrap()
+    } else {
+        json!({"schema":99})
+    };
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash,
+                               channel_id, hosted_execution)
+         VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)",
+    )
+    .bind(KEY)
+    .bind(&shared.token_hash)
+    .bind(channel.get().to_string())
+    .bind(raw)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let host = crate::services::turn_host::for_turn(
+        Some(&pool),
+        &ProviderKind::Claude,
+        channel.get(),
+        Some(KEY),
+    )
+    .await;
+    if bound {
+        assert!(matches!(&host, TurnHost::Herdr(plan)
+            if matches!(plan.row.as_ref().map(|row| &row.record),
+                Some(crate::db::dispatched_sessions::hosted_execution::HostedRecord::Known(record))
+                    if record.state == HostedState::Bound)));
+    } else {
+        assert!(matches!(
+            &host,
+            TurnHost::Refused(HerdrRefusal::HostedRowUnreadable { .. })
+        ));
+    }
+    let mailbox = shared.mailbox(channel);
+    mailbox
+        .v2_adopt(
+            crate::config::runtime_root()
+                .unwrap()
+                .join(format!("runtime/t12-{}.json", channel.get())),
+            "t12".into(),
+        )
+        .await
+        .unwrap();
+    let original = serde_json::from_value(json!({
+        "author_id":7,"message_id":channel.get()+100,"channel_id":channel.get(),
+        "text":"before first key","queued_generation":1
+    }))
+    .unwrap();
+    mailbox
+        .v2_admit_ticket(original, "t12".into())
+        .await
+        .unwrap();
+    let front = mailbox
+        .v2_request(|s| Ok(s.as_ref().unwrap().front().unwrap()))
+        .await
+        .unwrap();
+    // The row survives host selection but the old recorded endpoint supplies no gated target.
+    let observed = claude_handoff::observe_busy(channel.get(), logical, &host, &shared.token_hash);
+    assert_eq!(
+        observed.state(),
+        if bound {
+            BusyState::Held
+        } else {
+            BusyState::Idle
+        }
+    );
+    assert!(recoverable_probe(&host, &observed, None, &mailbox, Some(&front)).is_none());
+    assert!(
+        running(
+            Some(&shared),
+            &mailbox,
+            (&ProviderKind::Claude, InputOrigin::Discord),
+            (channel.get(), logical, &host),
+            &front,
+        )
+        .await
+        .is_err()
+    );
+    mailbox
+        .v2_request(move |s| {
+            let owner = s.as_ref().unwrap();
+            assert!(same_front(&front, owner.front().as_ref()));
+            if bound {
+                let hold = owner
+                    .front_hold()
+                    .expect("a readiness hold does not require a probe");
+                assert_eq!(owner.settle_due(), Some(hold.due_at_ms));
+            } else {
+                assert!(owner.front_hold().is_none());
+                assert!(owner.settle_due().is_none());
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+}

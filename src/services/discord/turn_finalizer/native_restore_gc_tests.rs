@@ -162,3 +162,105 @@ async fn native_8148_control_not_sent_restores_original_without_native_boot_debt
     );
     drop(custody);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
+    use crate::services::claude_tui::owner_input::{force_pre_key_hold_for_test, vetoed};
+    use crate::services::discord::queue_io::input_owner::effect::{Completion, run};
+    use crate::services::tui_input::human_frame::history::v2::native::{Episode, Ticket};
+    use crate::services::turn_orchestrator::{
+        ChannelMailboxRegistry, QueuePersistenceContext, v2_queue,
+    };
+    use serde_json::json;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().join("runtime");
+    let channel = ChannelId::new(8_459_901);
+    let _switch = force_pre_key_hold_for_test(channel.get());
+    let fixture = Fixture::at(root.join("warm-source.json"), channel.get(), true);
+    let persistent = QueuePersistenceContext::new(&ProviderKind::Claude, "unkeyed", None);
+    let (path, namespace) = v2_queue(&persistent, channel).unwrap();
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(channel);
+    mailbox.v2_adopt(path, namespace.clone()).await.unwrap();
+    let id = 8_000_000_000_008_459u64;
+    let original = serde_json::from_value(json!({
+        "author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],
+        "queued_generation":1,"text":"original no-key prompt",
+    }))
+    .unwrap();
+    mailbox
+        .v2_admit_ticket(original, "unkeyed".into())
+        .await
+        .unwrap();
+    let mut attempt = fixture.ticket.key["attempt"].clone();
+    attempt["target"]["root"] = json!("/test");
+    let input = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().unwrap();
+            owner.reserve(
+                serde_json::from_value(attempt).unwrap(),
+                serde_json::from_value(json!({
+                    "frame":"original no-key prompt","digest":"fixture","attribution":{}
+                }))
+                .unwrap(),
+            )?;
+            Ok(owner.json()?["head_injection"].clone())
+        })
+        .await
+        .unwrap();
+    let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
+    let history = Registry::at(root.join("injected_frames.json"));
+    history.prepare(&namespace, &input).unwrap();
+    let ticket = Ticket {
+        source: Some(history.source(&namespace, &key).unwrap()),
+        key,
+        channel_id: channel.get(),
+        extra: Default::default(),
+        owning_episode: Some(Episode {
+            user_message_id: id,
+            turn_nonce: "owner-episode".into(),
+            generation: 1,
+            extra: Default::default(),
+        }),
+    };
+    history.prepare_native(&namespace, &ticket).unwrap();
+    let record = history.native_boot_record(&namespace, &ticket).unwrap();
+    inflight::persist_native_boot_record_off_worker(root.clone(), record)
+        .await
+        .unwrap();
+    assert_eq!(
+        run(
+            &mailbox,
+            Arc::new(|| 1_000),
+            Box::new(|_| {
+                vetoed("Modal");
+                Ok(Completion::Held("Modal".into()))
+            })
+        )
+        .await,
+        Ok(Completion::NotSent("Modal".into()))
+    );
+    // The native record is still the pre-settlement copy when boot loads it.
+    assert!(
+        history
+            .native_settlement(&namespace, &ticket)
+            .unwrap()
+            .extra
+            .get("not_sent")
+            .is_none()
+    );
+    drop((mailbox, registry));
+    let boot = BootInputs::prepare_off_worker(root, 2).await.unwrap();
+    assert!(
+        boot.inputs.is_empty(),
+        "exact owner proof opens the native boot gate"
+    );
+    assert_eq!(
+        history
+            .native_settlement(&namespace, &ticket)
+            .unwrap()
+            .extra["not_sent"],
+        true
+    );
+}

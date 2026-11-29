@@ -1029,3 +1029,75 @@ fn a_codex_start_only_refusal_keeps_custody_and_releases_buffer_and_ledger() {
     assert_eq!(after["retained_inputs"], json!([]), "{after}");
     assert_eq!(after["items"], json!([]), "{after}");
 }
+
+#[test]
+fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let ready =
+        include_str!("../../../../../../tests/fixtures/tui_input/codex-status-sol-80-idle.ansi");
+    let modal = format!("Approval required?\n1. Yes\n2. No\n{}", ready.trim_start());
+    for (offset, reason, timed) in [
+        (1, "PaneUnavailable", true),
+        (2, "LoadFailed", true),
+        (3, "Modal", false),
+        (4, "invalid_prompt", false),
+    ] {
+        let channel = 8_459_260 + offset;
+        let _switch =
+            crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel);
+        let rig = codex_rig_on(&format!("s1a-codex-{offset}"), channel, true);
+        if reason == "LoadFailed" {
+            rig.mark("fail-load", "");
+        }
+        if matches!(reason, "PaneUnavailable" | "Modal") {
+            let shim = rig.f.root.path().join("tmux");
+            let original = rig.f.root.path().join("tmux-pre-key");
+            let screen = rig.f.root.path().join("modal");
+            fs::write(&screen, &modal).unwrap();
+            fs::rename(&shim, &original).unwrap();
+            let capture = if reason == "Modal" {
+                format!("cat '{}'; exit 0", screen.display())
+            } else {
+                "exit 1".into()
+            };
+            fs::write(&shim, format!(
+                "#!/bin/sh\ncase \"$*\" in *capture-pane*) {capture} ;; esac\nexec '{}' \"$@\"\n",
+                original.display(),
+            )).unwrap();
+            fs::set_permissions(&shim, fs::metadata(&original).unwrap().permissions()).unwrap();
+        }
+        let front = rig.granted_front();
+        let claim = rig.claim(&front).unwrap();
+        let provider = ProviderKind::Codex;
+        let registration = rig.registration(
+            &provider,
+            target::Phase::Idle,
+            &rig.transcript(),
+            Execution::LocalTui,
+        );
+        let (settled, _) = tokio::sync::oneshot::channel();
+        let outcome = rig.with_turn(&provider, Some(&rig.name), |mut turn, sender| {
+            if reason == "invalid_prompt" {
+                turn.prompt = "\0invalid";
+            }
+            execute_front(turn, sender, claim, registration, settled)
+        });
+        assert!(
+            outcome.as_ref().is_err_and(|error| error.contains(reason)),
+            "{outcome:?}"
+        );
+        assert!(rig.events().is_empty());
+        let state = rig.snapshot();
+        assert!(state["head_injection"].is_null(), "{state}");
+        if reason == "invalid_prompt" {
+            assert_eq!(state["items"], json!([]));
+        } else {
+            assert_eq!(state["items"][0]["message_id"], rig.original.message_id);
+            if timed {
+                assert_eq!(state["readiness_holds"][0]["started_at_ms"], 10_000);
+            } else {
+                assert!(state["readiness_holds"].is_null());
+            }
+        }
+    }
+}

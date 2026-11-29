@@ -743,3 +743,28 @@ impl NotSentProof {
         Ok(self.reason)
     }
 }
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+static PRE_KEY_HOLD_TEST_CHANNELS: std::sync::LazyLock<Mutex<std::collections::HashSet<u64>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// Enables the staged policy for one test channel, including its actor and leaf threads.
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub fn force_pre_key_hold_for_test(channel: u64) -> impl Drop {
+    struct Reset(u64);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PRE_KEY_HOLD_TEST_CHANNELS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&self.0);
+        }
+    }
+    assert!(
+        PRE_KEY_HOLD_TEST_CHANNELS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(channel)
+    );
+    Reset(channel)
+}

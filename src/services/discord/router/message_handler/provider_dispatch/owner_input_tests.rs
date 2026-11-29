@@ -291,7 +291,7 @@ impl Rig {
         self.runtime.block_on(granted).unwrap()
     }
 
-    fn registration(
+    pub(super) fn registration(
         &self,
         provider: &ProviderKind,
         phase: target::Phase,
@@ -343,7 +343,7 @@ impl Rig {
         }
     }
 
-    fn with_turn(
+    pub(super) fn with_turn(
         &self,
         provider: &ProviderKind,
         pane: Option<&str>,

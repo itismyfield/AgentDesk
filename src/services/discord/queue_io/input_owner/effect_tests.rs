@@ -198,3 +198,235 @@ fn an_owned_paste_beside_an_unparkable_draft_notices_its_original_once() {
         assert!(raised.iter().all(|at_post| at_post == &applied), "{chip:?}");
     }
 }
+
+#[test]
+fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
+    use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    for (channel, moved) in [(8_459_221, false), (8_459_222, true)] {
+        warm_pre_key_hold(&runtime, channel, moved);
+    }
+    for (offset, reason, leaf, proven, permanent) in [
+        (
+            1,
+            "preparation window ended",
+            Completion::Refused as fn(String) -> Completion,
+            true,
+            false,
+        ),
+        (2, "writer_unbound", Completion::NotSent, true, false),
+        (3, "owner_refused", Completion::NotSent, true, false),
+        (4, "InvalidInput", Completion::NotSent, true, true),
+        (5, "no proof", Completion::NotSent, false, false),
+    ] {
+        let channel = 8_459_200 + offset;
+        let _switch = owner_input::force_pre_key_hold_for_test(channel);
+        let registry = ChannelMailboxRegistry::default();
+        let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+        let result = runtime.block_on(async {
+            v2_cold_fixture(
+                &mailbox,
+                root.path().join(format!("effect-{channel}.json")),
+                json!({"nonce":format!("no-key-{channel}"),"provider":"claude",
+                       "target":{"host":"herdr","owner":"fixture","root":"/test","execution_nonce":"boot"},
+                       "source":{"kind":"pre_source","expected_session_id":null,
+                                 "expected_transcript":null,"binding_watermark":null}}),
+                "fixture original".into(),
+                channel,
+            )
+            .await
+            .unwrap();
+            let result = run(
+                &mailbox,
+                Arc::new(|| 1_000),
+                Box::new(move |_| {
+                    if proven {
+                        owner_input::vetoed(reason);
+                    }
+                    Ok(leaf(reason.into()))
+                }),
+            )
+            .await
+            .unwrap();
+            let snapshot = mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
+            (result, snapshot)
+        });
+        let (completion, snapshot) = result;
+        if !proven {
+            assert!(matches!(completion, Completion::WriteUncertain(_)));
+            assert_eq!(snapshot["head_injection"]["phase"], "unknown");
+        } else if permanent {
+            assert_eq!(
+                snapshot["retained_inputs"][0]["input"]["original"]["text"],
+                "fixture original"
+            );
+        } else {
+            assert_eq!(snapshot["items"][0]["text"], "fixture original");
+            assert_eq!(snapshot["retained_inputs"], json!([]));
+            assert_eq!(snapshot["readiness_holds"][0]["started_at_ms"], 1_000);
+        }
+    }
+}
+
+fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: bool) {
+    use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view};
+    use crate::services::claude_tui::readiness::tests::{Rig, after_first_look, daemon_restart};
+    use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
+    use std::io::Write;
+    use std::time::Duration;
+
+    let _switch = owner_input::force_pre_key_hold_for_test(channel);
+    let rig = Rig::new();
+    rig.assistant("old answer");
+    rig.terminal();
+    daemon_restart(&rig.session);
+    let tmux = ScriptedTmux::new(&view("", false));
+    tmux.set_dead(false);
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+    let attempt = json!({"nonce":format!("warm-{channel}"),"provider":"claude",
+        "target":{"host":"tmux","owner":rig.session,
+            "root":crate::services::tmux_common::current_tmux_owner_marker(),
+            "execution_nonce":rig.ctx.execution_nonce},
+        "source":{"kind":"pre_source","expected_session_id":null,
+            "expected_transcript":null,"binding_watermark":null}});
+    let queue = crate::config::runtime_root()
+        .unwrap()
+        .join(format!("runtime/warm-{channel}.json"));
+    runtime
+        .block_on(v2_cold_fixture(
+            &mailbox,
+            queue,
+            attempt,
+            "warm original".into(),
+            channel,
+        ))
+        .unwrap();
+
+    let move_source = moved.then(|| {
+        let (path, native) = (rig.path.clone(), rig.ctx.expected_native_session_id.clone());
+        after_first_look(&rig.session, move || {
+            let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+            writeln!(file, "{}", json!({"type":"ai-title","sessionId":native})).unwrap();
+        })
+    });
+    let pane = busy_inject::Pane::with_program(
+        &rig.session,
+        crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
+            "tmux".into(),
+        ),
+    )
+    .unwrap();
+    let send = idle_claude(
+        pane,
+        rig.session.clone(),
+        channel,
+        Arc::new(crate::services::provider::CancelToken::new()),
+    );
+    let leaf: Leaf = Box::new(move |frame| {
+        let budget = Some(Duration::from_millis(900));
+        crate::services::claude_tui::input::FOLLOWUP_TIMEOUT_FOR_TESTS
+            .with(|slot| slot.set(budget));
+        let result = send(frame);
+        crate::services::claude_tui::input::FOLLOWUP_TIMEOUT_FOR_TESTS.with(|slot| slot.set(None));
+        result
+    });
+    let result = runtime
+        .block_on(run(&mailbox, Arc::new(|| 10_000), leaf))
+        .unwrap();
+    if let Some(move_source) = move_source {
+        crate::test_support::wait::join_within(move_source, crate::test_support::wait::WAIT_CAP);
+    }
+    let cause = if moved { "Refused" } else { "Retained" };
+    assert!(matches!(result, Completion::NotSent(reason) if reason.contains(cause)));
+    assert!(tmux.sends().is_empty());
+    let snapshot = runtime
+        .block_on(mailbox.v2_request(|slot| slot.as_ref().unwrap().json()))
+        .unwrap();
+    assert_eq!(snapshot["items"][0]["text"], "warm original");
+    assert_eq!(snapshot["readiness_holds"][0]["started_at_ms"], 10_000);
+    assert_eq!(snapshot["retained_inputs"], json!([]));
+}
+
+#[test]
+fn a_claude_busy_pane_failure_is_a_timed_hold_and_a_modal_or_copy_mode_waits_untimed() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    use crate::services::claude_tui::host_input::{BusyOperation, InputTarget};
+    use std::os::unix::fs::PermissionsExt;
+
+    for (offset, reason, intercept, timed) in [
+        (
+            1,
+            "PaneUnavailable",
+            r#"*pane_dead*) printf '1\n'; exit 0 ;;"#,
+            true,
+        ),
+        (2, "ScreenUnread", r#"*capture-pane*) exit 1 ;;"#, true),
+        (3, "LoadFailed", r#"*load-buffer*) exit 1 ;;"#, true),
+        (
+            4,
+            "Modal",
+            r#"*capture-pane*) printf 'Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to select · Esc to cancel\n'; exit 0 ;;"#,
+            false,
+        ),
+        (
+            5,
+            "CopyMode",
+            r#"*pane_in_mode*) printf '1\n'; exit 0 ;;"#,
+            false,
+        ),
+    ] {
+        let channel = 8_459_240 + offset;
+        let _switch = owner_input::force_pre_key_hold_for_test(channel);
+        let dir = drafted_pane("", None);
+        let script = dir.path().join("fault-tmux");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in {intercept} esac\nexec '{}' \"$@\"\n",
+                dir.path().join("tmux").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let session = format!("s1a-claude-busy-{offset}");
+        let nonce = busy_inject::fresh_nonce();
+        let leaf = BusyClaude {
+            probe_guard: None,
+            operation: BusyOperation::new_for_test(
+                InputTarget::legacy_tmux_for_test(&session),
+                crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
+                    script,
+                ),
+                &busy_inject::TIMING,
+                false,
+                Arc::new(crate::services::provider::CancelToken::new()),
+                None,
+            )
+            .unwrap(),
+            session,
+            transcript: dir.path().join("transcript.jsonl"),
+            channel,
+            source: "discord".into(),
+            author: "200".into(),
+            name: "ann".into(),
+            nonce: nonce.clone(),
+            text: "held question".into(),
+            draft_notice: None,
+        }
+        .leaf();
+        let frame = busy_inject::frame("discord", "200", "ann", &nonce, "held question");
+        let result = leaf(frame);
+        let expected = if timed {
+            Completion::ReadinessHeld
+        } else {
+            Completion::Held
+        };
+        assert_eq!(result, Ok(expected(reason.into())), "{reason}");
+    }
+}
