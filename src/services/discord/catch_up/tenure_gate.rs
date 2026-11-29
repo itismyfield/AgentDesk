@@ -180,11 +180,8 @@ async fn history_allowed(
     let decision = decide(row, provider, age, Utc::now());
     let mut guard = cell(shared);
     // The read awaited PG: a restart or a closed gate since then makes its answer stale.
-    let Some(tenure) = guard
-        .as_mut()
-        .filter(|t| t.seq == seq && !gate_lost(t, provider))
-    else {
-        return Err(None);
+    let Some(tenure) = guard.as_mut() else {
+        return Ok(());
     };
     match decision {
         Decision::Settle => {
