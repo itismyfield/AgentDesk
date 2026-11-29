@@ -9,8 +9,8 @@
 | --- | --- | --- | --- | --- |
 | `GET` | `/` | `runner_entry` | `src/server/web_surface.rs:57` | `src/server/web_surface.rs:51` |
 | `GET` | `/api/activity-heatmap` | `analytics::activity_heatmap` | `src/server/routes/analytics.rs:325` | `src/server/routes/domains/analytics.rs:14` |
-| `GET` | `/api/agents` | `agents_crud::list_agents` | `src/server/routes/agents_crud.rs:399` | `src/server/routes/domains/agents.rs:16` |
-| `POST` | `/api/agents` | `agents_crud::create_agent` | `src/server/routes/agents_crud.rs:437` | `src/server/routes/domains/agents.rs:16` |
+| `GET` | `/api/agents` | `agents_crud::list_agents` | `src/server/routes/agents_crud.rs:400` | `src/server/routes/domains/agents.rs:16` |
+| `POST` | `/api/agents` | `agents_crud::create_agent` | `src/server/routes/agents_crud.rs:438` | `src/server/routes/domains/agents.rs:16` |
 | `GET` | `/api/agents/diag/{identifier}` | `agents::agent_diag` | `src/server/routes/agents.rs:162` | `src/server/routes/domains/agents.rs:21` |
 | `POST` | `/api/agents/setup` | `agents_setup::setup_agent` | `src/server/routes/agents_setup.rs:112` | `src/server/routes/domains/agents.rs:20` |
 | `DELETE` | `/api/agents/{id}` | `agents_crud::delete_agent` | `src/server/routes/agents_crud.rs:919` | `src/server/routes/domains/agents.rs:22` |
