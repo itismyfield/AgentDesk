@@ -872,6 +872,7 @@ mod custody_notice;
 pub(in crate::services::discord) use boot_reaper::reap_inflight_rows_at_boot_blocking;
 #[cfg(test)]
 use boot_reaper::*;
+pub(crate) use custody_notice::fence_custody_notice;
 #[cfg(all(test, unix))]
 pub(super) fn receipt_boundary_reap(root: &Path, provider: &ProviderKind) -> usize {
     reap_inflight_rows_at_boot_in_root(root, provider).reaped_stale
@@ -1231,6 +1232,19 @@ mod nondestructive_loader_tests {
 
         pub(super) fn dir(&self) -> PathBuf {
             self.root.path().join("runtime").join("discord_inflight")
+        }
+
+        #[cfg(unix)]
+        pub(super) async fn with_root<T>(
+            &self,
+            root: &Path,
+            run: impl std::future::Future<Output = T>,
+        ) -> T {
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                root,
+            );
+            run.await
         }
 
         /// Writes `state` verbatim into the Claude directory, `age` seconds old.
