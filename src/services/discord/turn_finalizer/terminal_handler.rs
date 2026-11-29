@@ -336,6 +336,7 @@ pub(in crate::services::discord) struct NativeAdmission {
     pub(in crate::services::discord) evidence:
         crate::services::tui_o::writer::input_facts::native::Evidence,
     registrations_fingerprint: String,
+    devices: Vec<u64>,
     pub(in crate::services::discord) cleanup: Option<(TurnKey, Arc<CancelToken>)>,
 }
 
@@ -371,6 +372,7 @@ impl NativeAdmission {
         Ok(Self {
             evidence,
             registrations_fingerprint: observed.registrations_fingerprint.clone(),
+            devices: observed.devices.clone(),
             cleanup,
         })
     }
@@ -500,7 +502,9 @@ impl NativePrepared {
             .into_iter()
             .filter(|r| {
                 r.ticket.channel_id == observed.binding.channel_id
-                    && (r.ticket.source.is_none() || r.matches(&observed.binding))
+                    && (r.ticket.source.is_none()
+                        || r.ticket
+                            .matches_binding(&observed.binding, &observed.devices))
             })
             .collect();
         let fingerprint =
@@ -580,6 +584,7 @@ pub(in crate::services::discord) struct NativeCleanup {
     admission: NativeAdmission,
     row: Option<super::super::inflight::InflightTurnState>,
     pub(in crate::services::discord) started_before: std::time::Instant,
+    source_fence: Option<native_supply::SourceFence>,
 }
 
 #[cfg(unix)]
@@ -613,6 +618,7 @@ impl NativeCleanup {
             admission,
             row,
             started_before,
+            source_fence: None,
         })
     }
 
@@ -695,12 +701,28 @@ impl NativeCleanup {
     ) -> Result<Settlement, String> {
         let evidence = &self.admission.evidence;
         let outcome = self.outcome()?;
-        history.record_native_outcome_at_stamp(
-            &evidence.namespace,
-            &evidence.ticket,
-            &outcome,
-            &self.admission.registrations_fingerprint,
-        )?;
+        let record = || {
+            history.record_scoped_native_outcome_at_stamp(
+                &evidence.namespace,
+                &evidence.ticket,
+                &outcome,
+                (
+                    &self.admission.registrations_fingerprint,
+                    &self.admission.devices,
+                ),
+            )
+        };
+        match &self.source_fence {
+            Some(fence)
+                if history
+                    .native_settlement(&evidence.namespace, &evidence.ticket)?
+                    .outcome
+                    .is_none() =>
+            {
+                fence.commit(record)?
+            }
+            _ => record()?,
+        };
         let saved =
             prepare_saved_notice(history, &evidence.namespace, &evidence.ticket, shared).await?;
         if saved.outcome.as_ref() != Some(&outcome) {

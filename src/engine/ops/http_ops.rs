@@ -1,4 +1,9 @@
 use rquickjs::{Ctx, Function, Object, Result as JsResult};
+use std::time::{Duration, Instant};
+
+#[path = "http_ops/loopback.rs"]
+mod loopback;
+use loopback::{HttpFailure, invoke_localhost_before, loopback_http_request_inner};
 
 // ── HTTP ops ────────────────────────────────────────────────────
 //
@@ -117,12 +122,13 @@ fn invoke_localhost_get(url: &str) -> String {
         Ok(timeout) => timeout,
         Err(message) => return format!(r#"{{"error":"{}"}}"#, escape_for_json(&message)),
     };
-    std::thread::spawn(
-        move || match loopback_http_request_inner(&parsed, "", timeout, "GET") {
+    std::thread::spawn(move || {
+        match loopback_http_request_inner(&parsed, "", || Instant::now() + timeout, "GET", || true)
+        {
             Ok(body) => body,
-            Err(message) => format!(r#"{{"error":"{}"}}"#, escape_for_json(&message)),
-        },
-    )
+            Err(error) => format!(r#"{{"error":"{}"}}"#, escape_for_json(&error.message())),
+        }
+    })
     .join()
     .unwrap_or_else(|_| r#"{"error":"thread panic"}"#.to_string())
 }
@@ -160,99 +166,8 @@ fn loopback_http_post_inner(
     body: &str,
     timeout: std::time::Duration,
 ) -> Result<String, String> {
-    loopback_http_request_inner(url, body, timeout, "POST")
-}
-
-fn loopback_http_request_inner(
-    url: &url::Url,
-    body: &str,
-    timeout: std::time::Duration,
-    method: &str,
-) -> Result<String, String> {
-    use std::io::{Read, Write};
-
-    let request_target = request_target(url)?;
-    let authority = url.authority();
-    if authority.is_empty() || contains_ctl(authority) {
-        return Err("unsafe request authority".to_string());
-    }
-
-    let addrs = url
-        .socket_addrs(|| Some(80))
-        .map_err(|e| format!("resolve {authority}: {e}"))?;
-
-    // Total-deadline anchor: the per-read socket timeout below bounds each
-    // `read` syscall, NOT the whole exchange — a peer dribbling one byte per
-    // read window would extend the call indefinitely. Checking elapsed time
-    // against this deadline before every read bounds the worst case at
-    // `timeout + one read window` (≤ 2×timeout) without re-arming
-    // `set_read_timeout` mid-stream, which is the exact syscall-after-peer-
-    // close that EINVALs on macOS (see the #4251 note on
-    // `loopback_http_post`). It also caps the combined connect attempts below.
-    let deadline = std::time::Instant::now() + timeout;
-
-    let mut stream = connect_first_reachable(&addrs, deadline)?;
-
-    // Set the socket timeouts exactly once, immediately after connect while
-    // the fd is guaranteed valid, and never touch them again (see the #4251
-    // note on `loopback_http_post`). std rejects a zero-duration timeout with
-    // EINVAL, so clamp up to at least 1ms.
-    let socket_timeout = timeout.max(std::time::Duration::from_millis(1));
-    stream
-        .set_read_timeout(Some(socket_timeout))
-        .map_err(|e| format!("set_read_timeout: {e}"))?;
-    stream
-        .set_write_timeout(Some(socket_timeout))
-        .map_err(|e| format!("set_write_timeout: {e}"))?;
-
-    let head = if method == "POST" {
-        build_request_head(&request_target, authority, body.len())
-    } else {
-        build_request_head_for_method(&request_target, authority, body.len(), method)
-    };
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(body.as_bytes()))
-        .and_then(|()| stream.flush())
-        .map_err(|e| format!("write request: {e}"))?;
-
-    let mut raw: Vec<u8> = Vec::with_capacity(1024);
-    let mut buf = [0u8; 8192];
-    let mut header_end: Option<usize> = None;
-    let mut content_length: Option<usize> = None;
-    loop {
-        if header_end.is_none() {
-            if let Some(pos) = find_subslice(&raw, b"\r\n\r\n") {
-                header_end = Some(pos + 4);
-                content_length = parse_content_length(&raw[..pos]);
-            }
-        }
-        // Early exit once the declared body has fully arrived, so a peer that
-        // ignores `Connection: close` cannot make us block until the read
-        // timeout.
-        if let (Some(he), Some(cl)) = (header_end, content_length) {
-            if raw.len() >= he.saturating_add(cl) {
-                return build_response(&raw, he, Some(cl));
-            }
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err("response deadline exceeded".to_string());
-        }
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                raw.extend_from_slice(&buf[..n]);
-                if raw.len() > MAX_RESPONSE_BYTES {
-                    return Err("response exceeds 8 MiB cap".to_string());
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(format!("read response: {e}")),
-        }
-    }
-    let he =
-        header_end.ok_or_else(|| "incomplete response: missing header terminator".to_string())?;
-    build_response(&raw, he, content_length)
+    loopback_http_request_inner(url, body, || Instant::now() + timeout, "POST", || true)
+        .map_err(HttpFailure::message)
 }
 
 /// Build the request line target (`path[?query]`) and fail closed if it
@@ -291,34 +206,6 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
-}
-
-/// Try every resolved address until one connects, all under the caller's
-/// total deadline (codex #4391 r3-1: macOS resolves `localhost` to `::1`
-/// before `127.0.0.1`; taking only the first address made an IPv4-only
-/// loopback server unreachable — ureq looped the list too).
-fn connect_first_reachable(
-    addrs: &[std::net::SocketAddr],
-    deadline: std::time::Instant,
-) -> Result<std::net::TcpStream, String> {
-    if addrs.is_empty() {
-        return Err("no socket address for target".to_string());
-    }
-    let mut last_error = String::new();
-    for addr in addrs {
-        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
-            return Err(if last_error.is_empty() {
-                "connect deadline exceeded".to_string()
-            } else {
-                format!("connect deadline exceeded (last attempt: {last_error})")
-            });
-        };
-        match std::net::TcpStream::connect_timeout(addr, remaining) {
-            Ok(stream) => return Ok(stream),
-            Err(e) => last_error = format!("connect {addr}: {e}"),
-        }
-    }
-    Err(last_error)
 }
 
 /// Request head for the loopback POST. Deliberately `HTTP/1.0`: a compliant
@@ -468,9 +355,19 @@ fn ureq_localhost_post(url: &str, body: &str, timeout: std::time::Duration) -> S
 
 #[cfg(test)]
 mod tests {
+    use super::loopback::connect_first_reachable;
     use super::*;
+    use crate::engine::loader::{
+        ArmedDeadline, install_policy_interrupt_handler, new_eval_deadline_slot,
+    };
+    use crate::test_support::wait::await_within;
+    use crate::utils::bridge_deadline::ScopedBridgeDeadline;
+    use rquickjs::{Context, Runtime};
+    use serde_json::{Value, json};
     use std::io::{Read, Write};
+    use std::net::TcpListener;
     use std::time::{Duration, Instant};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     #[test]
     fn policy_http_get_uses_read_only_loopback_transport_and_js_registration() {
@@ -828,11 +725,11 @@ mod tests {
         let deadline = Instant::now()
             .checked_sub(Duration::from_millis(5))
             .unwrap();
-        let stream = connect_first_reachable(&[good], deadline);
-        assert!(
-            matches!(&stream, Err(message) if message == "connect deadline exceeded"),
-            "a passed deadline must stop the walk, got {:?}",
-            stream.map(|_| ())
+        assert_eq!(
+            connect_first_reachable(&[good], deadline)
+                .unwrap_err()
+                .message(),
+            "connect deadline exceeded"
         );
     }
 
@@ -1020,6 +917,625 @@ mod tests {
         assert_eq!(escape_for_json("line\nbreak"), "line\\nbreak");
         assert_eq!(escape_for_json("\u{0001}"), "\\u0001");
     }
+
+    const CLUSTER: &str = "/api/cluster/nodes";
+    const CANDIDATES: &str = "/api/sessions/idle-cleanup-candidates";
+    const SLOW: &str = "/api/sessions/slow/kill-tmux";
+    const READY: &str = "/api/sessions/ready/kill-tmux";
+    const SERVER_WAIT_CAP: Duration = Duration::from_secs(8);
+
+    #[test]
+    fn loopback_read_timeout_has_a_canonical_deadline_error() {
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/silent", silent.local_addr().unwrap());
+        let _deadline = ScopedBridgeDeadline::new(Duration::from_millis(50));
+        let reply: Value = serde_json::from_str(&invoke_localhost_post(&url, "{}")).unwrap();
+        assert_eq!(reply, json!({"error": "response deadline exceeded"}));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn quickjs_idle_kill_settles_deadline_and_resumes_after_the_slow_post() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            tokio::time::timeout(SERVER_WAIT_CAP, serve_ticks(listener))
+                .await
+                .expect("both ticks must reach the loopback server")
+        });
+        let runtime = Runtime::new().unwrap();
+        let ctx = Context::full(&runtime).unwrap();
+        let slot = new_eval_deadline_slot();
+        install_policy_interrupt_handler(&runtime, slot.clone(), None);
+
+        ctx.with(|ctx| {
+        ctx.globals().set("port", port).unwrap();
+        ctx.eval::<(), _>(r#"
+            var warnings = [], errors = [], infos = [];
+            var timeouts = {};
+            var rows = ["slow", "ready"].map(function(key, index) {
+                return {
+                    session_key: key, provider: "claude", instance_id: null,
+                    last_seen_at: "2000-01-01T00:00:00Z",
+                    idle_cursor_at: "2000-01-01T00:00:00Z", idle_cursor_id: String(index + 1)
+                };
+            });
+            var agentdesk = {
+                config: { get: function() { return port; } },
+                db: { query: function(sql, params) {
+                    if (sql.startsWith("SELECT DISTINCT")) return [{ instance_id: null }];
+                    if (sql.indexOf("::bigint") >= 0) return rows.slice(Number(params[params.length - 1]));
+                    return rows;
+                } },
+                log: {
+                    warn: function(line) { warnings.push(line); },
+                    error: function(line) { errors.push(line); },
+                    info: function(line) { infos.push(line); }
+                }
+            };
+            var module = { exports: {} };
+        "#).unwrap();
+        register_http_ops(&ctx).unwrap();
+        ctx.eval::<(), _>(include_str!("../../../policies/timeouts/idle-kill-owners.js")).unwrap();
+        ctx.eval::<(), _>(r#"
+            var createOwnerGuard = module.exports;
+            var require = function(name) {
+                if (name !== "./idle-kill-owners") throw Error(name);
+                return createOwnerGuard;
+            };
+            module = { exports: {} };
+        "#).unwrap();
+        ctx.eval::<(), _>(include_str!("../../../policies/timeouts/idle-kill.js")).unwrap();
+        ctx.eval::<(), _>(r#"
+            module.exports(timeouts, {
+                loadAgentDirectory: function() { return []; },
+                backfillMissingSessionAgentIds: function() {},
+                parseSessionThreadId: function() { return null; },
+                resolveSessionAgentContext: function() { return {}; }
+            });
+        "#).unwrap();
+    });
+        let tick = || {
+            ctx.with(|ctx| {
+                let _deadline = ArmedDeadline::new(&slot, Duration::from_millis(750));
+                ctx.eval::<(), _>("timeouts._section_O();")
+                    .expect("tick must return before QuickJS interrupts");
+            })
+        };
+        let logs = |name| ctx.with(|ctx| ctx.eval::<Vec<String>, _>(name).unwrap());
+
+        tick();
+        assert_eq!(
+            logs("warnings"),
+            ["[idle-kill] kill-tmux deadline reached; remaining=1"]
+        );
+        assert!(logs("errors").is_empty());
+        assert!(logs("infos").is_empty());
+
+        tick();
+        assert_eq!(logs("warnings").len(), 1);
+        assert!(logs("errors").is_empty());
+        assert!(
+            logs("infos")
+                .iter()
+                .any(|line| line.contains("Killed idle tmux") && line.ends_with("ready"))
+        );
+        drop(ctx);
+        drop(runtime);
+        await_within(server, SERVER_WAIT_CAP).await.unwrap();
+    }
+
+    async fn serve_ticks(listener: tokio::net::TcpListener) {
+        let mut stalled = None;
+        let keys = json!({ "keys": ["slow", "ready"] });
+        let remaining = json!({ "keys": ["ready"] });
+        let cluster = json!({
+            "cluster": { "configured_forward_owner_ids": [], "local_instance_id": null },
+            "nodes": [],
+        });
+        for (method, path, request, reply) in [
+            ("GET", CLUSTER, Value::Null, Some(cluster.clone())),
+            (
+                "POST",
+                CANDIDATES,
+                keys,
+                Some(json!({
+                    "decisions": {"slow": {"supported": true}, "ready": {"supported": true}}
+                })),
+            ),
+            ("POST", SLOW, Value::Null, None),
+            ("GET", CLUSTER, Value::Null, Some(cluster)),
+            (
+                "POST",
+                CANDIDATES,
+                remaining,
+                Some(json!({
+                    "decisions": {"ready": {"supported": true}}
+                })),
+            ),
+            (
+                "POST",
+                READY,
+                Value::Null,
+                Some(json!({
+                    "ok": true, "tmux_was_alive": true, "tmux_killed": true,
+                })),
+            ),
+        ] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert_eq!(line, format!("{method} {path} HTTP/1.0\r\n"));
+            let mut body_len = 0;
+            loop {
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(len) = line.strip_prefix("Content-Length: ") {
+                    body_len = len.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; body_len];
+            stream.read_exact(&mut body).await.unwrap();
+            if !request.is_null() {
+                assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), request);
+            }
+            if let Some(reply) = reply {
+                let body = reply.to_string();
+                let reply = format!(
+                    "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            } else {
+                stalled = Some(stream);
+            }
+        }
+        drop(stalled);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_kill_db_work_deadline_settles_and_resumes_pg() {
+        use axum::{
+            Json, Router,
+            extract::Path,
+            routing::{get, post},
+        };
+        use std::sync::{Arc, Mutex};
+
+        use crate::db::auto_queue::test_support::TestPostgresDb;
+
+        let database = TestPostgresDb::create().await;
+        let pool = database.connect_and_migrate_with_max_connections(4).await;
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let capture_requests = requests.clone();
+        let router = Router::new()
+        .route(
+            CLUSTER,
+            get(|| async {
+                Json(json!({
+                    "cluster": { "configured_forward_owner_ids": [], "local_instance_id": null },
+                    "nodes": [],
+                }))
+            }),
+        )
+        .route(
+            CANDIDATES,
+            post(|Json(body): Json<Value>| async move {
+                let decisions: serde_json::Map<_, _> = body["keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|key| (key.as_str().unwrap().to_owned(), json!({"supported": true})))
+                    .collect();
+                Json(json!({ "decisions": decisions }))
+            }),
+        )
+        .route(
+            "/api/sessions/{key}/kill-tmux",
+            post(move |Path(key): Path<String>| {
+                let requests = capture_requests.clone();
+                async move {
+                    requests.lock().unwrap().push(key);
+                    Json(json!({"ok": true, "tmux_was_alive": true, "tmux_killed": true}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (stop, shutdown) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown.await;
+                })
+                .await
+                .unwrap();
+        });
+        let policy_pool = pool.clone();
+        let checks = tokio::spawn(async move {
+            for phase in ["agent", "owner", "page", "aux"] {
+                requests.lock().unwrap().clear();
+                let runtime = Runtime::new().unwrap();
+                let ctx = Context::full(&runtime).unwrap();
+                let slot = new_eval_deadline_slot();
+                install_policy_interrupt_handler(&runtime, slot.clone(), None);
+                ctx.with(|ctx| {
+                    ctx.globals().set("port", port).unwrap();
+                    ctx.globals().set("phase", phase).unwrap();
+                    load_pg_idle_policy(&ctx, policy_pool.clone());
+                    let tick = || {
+                        let _deadline = ArmedDeadline::new(&slot, Duration::from_millis(900));
+                        ctx.eval::<(), _>("timeouts._section_O();")
+                            .unwrap_or_else(|error| {
+                                panic!("{phase}: QuickJS tick failed: {error}")
+                            });
+                    };
+
+                    tick();
+                    assert!(ctx.eval::<bool, _>("delayed").unwrap(), "{phase}");
+                    assert_eq!(
+                        ctx.eval::<Vec<String>, _>("warnings").unwrap(),
+                        ["[idle-kill] kill-tmux deadline reached; remaining=unknown"],
+                        "{phase}",
+                    );
+                    assert_eq!(ctx.eval::<usize, _>("errors.length").unwrap(), 0, "{phase}");
+                    let before: &[&str] = if phase == "aux" { &["slow"] } else { &[] };
+                    assert_eq!(requests.lock().unwrap().as_slice(), before, "{phase}");
+
+                    tick();
+                    assert_eq!(
+                        ctx.eval::<usize, _>("warnings.length").unwrap(),
+                        1,
+                        "{phase}"
+                    );
+                    assert_eq!(ctx.eval::<usize, _>("errors.length").unwrap(), 0, "{phase}");
+                    assert_eq!(
+                        requests.lock().unwrap().as_slice(),
+                        ["slow", "ready"],
+                        "{phase}"
+                    );
+                });
+            }
+        });
+        let checked = await_within(checks, Duration::from_secs(20)).await;
+        let _ = stop.send(());
+        await_within(server, SERVER_WAIT_CAP).await.unwrap();
+        await_within(pool.close(), SERVER_WAIT_CAP).await;
+        await_within(database.drop(), SERVER_WAIT_CAP).await;
+        checked.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tick5min_reserves_idle_settlement_during_slow_g_pg() {
+        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::engine::{hooks::Hook, loader::load_single_policy};
+        use std::path::Path;
+
+        let database = TestPostgresDb::create().await;
+        let pool = database.connect_and_migrate_with_max_connections(2).await;
+        let policy_pool = pool.clone();
+        let checks = tokio::spawn(async move {
+            let runtime = Runtime::new().unwrap();
+            let ctx = Context::full(&runtime).unwrap();
+            let slot = new_eval_deadline_slot();
+            install_policy_interrupt_handler(&runtime, slot.clone(), None);
+            ctx.with(|ctx| {
+            ctx.eval::<(), _>(r#"
+                var warnings = [], gQueries = 0, slowG = true, ownerGets = 0, killPosts = 0;
+                var resumedSections = 0;
+                var agentdesk = {
+                    log: {
+                        info: function() {},
+                        warn: function(line) { warnings.push(line); },
+                        debug: function() {}
+                    },
+                    config: {get: function(key) { return key === "server_port" ? 8791 : 45; }},
+                    pipeline: {
+                        getConfig: function() { return {}; },
+                        kickoffState: function() { return "requested"; },
+                        nextGatedTarget: function() { return "in_progress"; }
+                    },
+                    http: {
+                        get: function() {
+                            ownerGets++;
+                            return {cluster: {local_instance_id: null, configured_forward_owner_ids: []}, nodes: []};
+                        },
+                        post: function(url) {
+                            if (url.indexOf("idle-cleanup-candidates") >= 0) {
+                                return {decisions: {slow: {supported: true}}};
+                            }
+                            killPosts++;
+                            return {ok: true, skipped_provider_activity_guard: true};
+                        }
+                    }
+                };
+            "#).unwrap();
+            super::super::db_ops::register_db_ops(&ctx, Some(policy_pool.clone())).unwrap();
+            ctx.eval::<(), _>(r#"
+                var withWorkDeadline = agentdesk.withWorkDeadline;
+                agentdesk.withWorkDeadline = function(reserve, work) {
+                    var cutoffAfterO = !slowG && ++resumedSections === 4;
+                    return withWorkDeadline(reserve, work) || cutoffAfterO;
+                };
+                var query = agentdesk.db.query;
+                agentdesk.db.query = function(sql, params, reserve) {
+                    if (sql.indexOf("FROM task_dispatches WHERE status IN") >= 0) {
+                        gQueries++;
+                        if (slowG) return query("SELECT 1 FROM pg_sleep(1.5)", [], reserve);
+                    }
+                    if (sql.indexOf("idle_cursor_at") >= 0) {
+                        return [{
+                            session_key: "slow", provider: "claude", instance_id: null,
+                            idle_cursor_at: "2000-01-01T00:00:00Z", idle_cursor_id: "1"
+                        }];
+                    }
+                    return [];
+                };
+            "#).unwrap();
+        });
+            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("policies/timeouts.js");
+            let policy = load_single_policy(&ctx, &file).unwrap();
+            ctx.with(|ctx| {
+                let tick = |budget| {
+                    let _armed = ArmedDeadline::new(&slot, budget);
+                    let function = policy.hooks[&Hook::OnTick5min]
+                        .clone()
+                        .restore(&ctx)
+                        .unwrap();
+                    function
+                        .call::<_, ()>(())
+                        .expect("onTick5min must return without a QuickJS interrupt");
+                    assert!(crate::utils::bridge_deadline::current_work_deadline().is_none());
+                };
+
+                tick(Duration::from_millis(900));
+                assert_eq!(ctx.eval::<i32, _>("gQueries").unwrap(), 1);
+                assert_eq!(ctx.eval::<i32, _>("ownerGets + killPosts").unwrap(), 0);
+                assert_eq!(
+                    ctx.eval::<Vec<String>, _>("warnings").unwrap(),
+                    ["[idle-kill] kill-tmux deadline reached; remaining=unknown"],
+                );
+
+                ctx.eval::<(), _>("slowG = false;").unwrap();
+                tick(Duration::from_secs(5));
+                assert_eq!(ctx.eval::<i32, _>("gQueries").unwrap(), 2);
+                assert_eq!(ctx.eval::<i32, _>("resumedSections").unwrap(), 4);
+                assert_eq!(ctx.eval::<i32, _>("killPosts").unwrap(), 1);
+                assert_eq!(ctx.eval::<i32, _>("warnings.length").unwrap(), 1);
+            });
+        });
+        let checked = await_within(checks, Duration::from_secs(20)).await;
+        await_within(pool.close(), SERVER_WAIT_CAP).await;
+        await_within(database.drop(), SERVER_WAIT_CAP).await;
+        checked.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tick5min_excludes_hosted_records_in_candidate_sql_pg() {
+        use axum::{
+            Json, Router,
+            extract::Path,
+            routing::{get, post},
+        };
+        use std::sync::{Arc, Mutex};
+
+        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedState,
+            test_support::{TOKEN, owner, record, wire},
+        };
+        use crate::engine::{hooks::Hook, loader::load_single_policy};
+
+        const LEGACY: &str = "fixture:AgentDesk-claude-legacy";
+        let database = TestPostgresDb::create().await;
+        let pool = database.connect_and_migrate_with_max_connections(4).await;
+        let hosted = (1..=192)
+            .map(|index| {
+                let identity = owner(&(800000 + index).to_string());
+                wire(&record(
+                    &identity,
+                    &format!("hosted-{index}"),
+                    HostedState::Bound,
+                ))
+            })
+            .collect();
+        let inserted = sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, last_heartbeat, identity_kind,
+                              discord_token_hash, channel_id, instance_id, hosted_execution)
+         SELECT 'fixture:AgentDesk-claude-hosted-' || n, 'claude', 'idle',
+                NOW() - INTERVAL '8 hours', 'discord_channel', $1,
+                (800000 + n)::text, 'test-node', execution
+         FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS hosted(execution, n)",
+        )
+        .bind(TOKEN)
+        .bind(Value::Array(hosted))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(inserted.rows_affected(), 192);
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, last_heartbeat, identity_kind,
+                              discord_token_hash, channel_id, instance_id)
+         VALUES ($1, 'claude', 'idle', NOW() - INTERVAL '7 hours',
+                 'discord_channel', $2, '801000', 'fixture-local')",
+        )
+        .bind(LEGACY)
+        .bind(TOKEN)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let candidates = Arc::new(Mutex::new(Vec::new()));
+        let kills = Arc::new(Mutex::new(Vec::new()));
+        let captured_candidates = candidates.clone();
+        let captured_kills = kills.clone();
+        let router = Router::new()
+            .route(
+                CLUSTER,
+                get(|| async {
+                    Json(json!({
+                        "cluster": {
+                            "local_instance_id": "fixture-local",
+                            "configured_forward_owner_ids": ["test-node"],
+                            "lease_ttl_secs": 60,
+                        },
+                        "nodes": [{"instance_id": "test-node", "status": "online",
+                                   "last_heartbeat_at": chrono::Utc::now().to_rfc3339()}],
+                    }))
+                }),
+            )
+            .route(
+                CANDIDATES,
+                post(move |Json(body): Json<Value>| {
+                    let candidates = captured_candidates.clone();
+                    async move {
+                        let keys = body["keys"].clone();
+                        candidates.lock().unwrap().push(keys.clone());
+                        if keys != json!([LEGACY]) {
+                            return Json(
+                                json!({"deadline_exceeded": true, "request_started": true}),
+                            );
+                        }
+                        Json(json!({"decisions": {(LEGACY): {"supported": true}}}))
+                    }
+                }),
+            )
+            .route(
+                "/api/sessions/{key}/kill-tmux",
+                post(move |Path(key): Path<String>| {
+                    let kills = captured_kills.clone();
+                    async move {
+                        kills.lock().unwrap().push(key);
+                        Json(json!({"ok": true, "skipped_provider_activity_guard": true}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (stop, shutdown) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown.await;
+                })
+                .await
+                .unwrap();
+        });
+        let policy_pool = pool.clone();
+        let checks = tokio::spawn(async move {
+            let runtime = Runtime::new().unwrap();
+            let context = Context::full(&runtime).unwrap();
+            let slot = new_eval_deadline_slot();
+            install_policy_interrupt_handler(&runtime, slot.clone(), None);
+            context.with(|ctx| {
+                ctx.globals().set("port", port).unwrap();
+                ctx.eval::<(), _>(
+                    r#"
+                var warnings = [];
+                var agentdesk = {
+                    log: {warn: function(line) { warnings.push(line); },
+                          debug: function() {}, info: function() {}},
+                    config: {get: function(key) { return key === "server_port" ? port : 45; }},
+                    pipeline: {
+                        getConfig: function() { return {}; },
+                        kickoffState: function() { return "requested"; },
+                        nextGatedTarget: function() { return "in_progress"; }
+                    }
+                };
+            "#,
+                )
+                .unwrap();
+                super::super::db_ops::register_db_ops(&ctx, Some(policy_pool)).unwrap();
+                register_http_ops(&ctx).unwrap();
+            });
+            let file =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("policies/timeouts.js");
+            let policy = load_single_policy(&context, &file).unwrap();
+            context.with(|ctx| {
+                let _deadline = ArmedDeadline::new(&slot, Duration::from_secs(5));
+                policy.hooks[&Hook::OnTick5min]
+                    .clone()
+                    .restore(&ctx)
+                    .unwrap()
+                    .call::<_, ()>(())
+                    .unwrap();
+                assert!(ctx.eval::<Vec<String>, _>("warnings").unwrap().is_empty());
+            });
+        });
+        let result = await_within(checks, SERVER_WAIT_CAP).await;
+        let _ = stop.send(());
+        await_within(server, SERVER_WAIT_CAP).await.unwrap();
+        await_within(pool.close(), SERVER_WAIT_CAP).await;
+        await_within(database.drop(), SERVER_WAIT_CAP).await;
+        assert_eq!(candidates.lock().unwrap().as_slice(), [json!([LEGACY])]);
+        assert_eq!(kills.lock().unwrap().as_slice(), [LEGACY]);
+        result.unwrap();
+    }
+
+    fn load_pg_idle_policy(ctx: &rquickjs::Ctx<'_>, pool: sqlx::PgPool) {
+        ctx.eval::<(), _>(
+            r#"
+        var warnings = [], errors = [];
+        var timeouts = {}, delayed = false;
+        var agentdesk = {
+            config: { get: function() { return port; } },
+            log: {
+                warn: function(line) { warnings.push(line); },
+                error: function(line) { errors.push(line); },
+                debug: function() {}, info: function() {}
+            }
+        };
+        var module = { exports: {} };
+    "#,
+        )
+        .unwrap();
+        register_http_ops(ctx).unwrap();
+        super::super::db_ops::register_db_ops(ctx, Some(pool)).unwrap();
+        ctx.eval::<(), _>(include_str!(
+            "../../../policies/timeouts/idle-kill-owners.js"
+        ))
+        .unwrap();
+        ctx.eval::<(), _>(r#"
+        var createOwnerGuard = module.exports;
+        var require = function(name) {
+            if (name !== "./idle-kill-owners") throw Error(name);
+            return createOwnerGuard;
+        };
+        var query = agentdesk.db.query;
+        agentdesk.db.query = function(sql, params, reserveMs) {
+            var stage = sql.indexOf("FROM agents") >= 0 ? "agent" :
+                sql.indexOf("SELECT DISTINCT") === 0 ? "owner" :
+                sql.indexOf("idle_cursor_at") >= 0 ? "page" :
+                sql.indexOf("FROM task_dispatches") >= 0 ? "aux" : "backfill";
+            if (!delayed && phase === stage) {
+                delayed = true;
+                return query("SELECT 1 AS delayed FROM pg_sleep(1.5)", [], reserveMs);
+            }
+            if (stage === "page") {
+                var after = sql.indexOf("::bigint") >= 0 ? Number(params[params.length - 1]) : 0;
+                return query("SELECT * FROM (VALUES " +
+                    "('slow', 'claude', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z', '1', 'fake-dispatch')," +
+                    "('ready', 'claude', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z', '2', NULL)" +
+                    ") AS fixture(session_key, provider, last_seen_at, idle_cursor_at, idle_cursor_id, active_dispatch_id) " +
+                    "WHERE idle_cursor_id::bigint > ? ORDER BY idle_cursor_id", [after], reserveMs);
+            }
+            if (stage === "owner") return query("SELECT NULL::text AS instance_id", [], reserveMs);
+            return query("SELECT 1 WHERE FALSE", [], reserveMs);
+        };
+        module = { exports: {} };
+    "#).unwrap();
+        ctx.eval::<(), _>(include_str!("../../../policies/lib/timeouts-helpers.js"))
+            .unwrap();
+        ctx.eval::<(), _>("var helpers = module.exports; module = { exports: {} };")
+            .unwrap();
+        ctx.eval::<(), _>(include_str!("../../../policies/timeouts/idle-kill.js"))
+            .unwrap();
+        ctx.eval::<(), _>("module.exports(timeouts, helpers);")
+            .unwrap();
+    }
 }
 
 pub(super) fn register_http_ops<'js>(ctx: &Ctx<'js>) -> JsResult<()> {
@@ -1040,16 +1556,38 @@ pub(super) fn register_http_ops<'js>(ctx: &Ctx<'js>) -> JsResult<()> {
         })?,
     )?;
 
+    http_obj.set(
+        "__request_before_raw",
+        Function::new(
+            ctx.clone(),
+            |url: String, body: String, reserve_ms: u32, post: bool| {
+                invoke_localhost_before(
+                    &url,
+                    body,
+                    Duration::from_millis(u64::from(reserve_ms)),
+                    post,
+                )
+            },
+        )?,
+    )?;
+
     ad.set("http", http_obj)?;
 
     let _: rquickjs::Value = ctx.eval(
         r#"
         (function() {
-            agentdesk.http.get = function(url) {
+            agentdesk.http.get = function(url, reserveMs) {
+                if (reserveMs > 0) {
+                    return JSON.parse(agentdesk.http.__request_before_raw(url, "", reserveMs, false));
+                }
                 return JSON.parse(agentdesk.http.__get_raw(url));
             };
-            agentdesk.http.post = function(url, body) {
-                return JSON.parse(agentdesk.http.__post_raw(url, JSON.stringify(body)));
+            agentdesk.http.post = function(url, body, reserveMs) {
+                var payload = JSON.stringify(body);
+                if (reserveMs > 0) {
+                    return JSON.parse(agentdesk.http.__request_before_raw(url, payload, reserveMs, true));
+                }
+                return JSON.parse(agentdesk.http.__post_raw(url, payload));
             };
         })();
     "#,
