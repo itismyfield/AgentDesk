@@ -372,11 +372,9 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
                 break;
             };
             let oldest_id = oldest.id;
-            let oldest_at = *oldest_id.created_at();
-            let oldest_age_secs =
-                tenure_gate::credited_reference(shared, scan_wall_time, oldest_at)
-                    .signed_duration_since(oldest_at)
-                    .num_seconds();
+            let oldest_age_secs = scan_wall_time
+                .signed_duration_since(*oldest_id.created_at())
+                .num_seconds();
             match recent_page_decision(
                 pages_fetched,
                 Some(oldest_age_secs),
@@ -516,11 +514,8 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         let text = msg.content.trim().to_string();
         let intervention_text = catch_up_intervention_text(&text, msg.author.bot);
         let msg_ts = msg.id.created_at();
-        let age_reference = tenure_gate::credited_reference(
-            shared,
-            catch_up_message_age_reference_time(scan_wall_time, scan_instant, retry_state),
-            *msg_ts,
-        );
+        let age_reference =
+            catch_up_message_age_reference_time(scan_wall_time, scan_instant, retry_state);
         let age_secs = age_reference.signed_duration_since(*msg_ts).num_seconds();
         let view = CatchUpMessageView {
             message_id: msg.id.get(),

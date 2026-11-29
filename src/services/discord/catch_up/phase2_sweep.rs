@@ -325,7 +325,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             current_bot_user_id,
             &*evidence.existing_ids,
             progress.phase2_checkpoint,
-            tenure_gate::credited_reference(shared, phase2_age_reference, *msg.id.created_at()),
+            phase2_age_reference,
         ) {
             Phase2PreGate::Skip => {
                 progress.stats.skipped += 1;
