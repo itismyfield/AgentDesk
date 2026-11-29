@@ -60,6 +60,8 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `message_outbox` (status='sent')       | 7 days                                      | `DELETE`                                                     | `storage.db_retention`            | Weekly   |
 | PG `auto_queue_entries` (`done`/`skipped`/`failed`/`user_cancelled`, run `completed`/`cancelled`) | 30 days (on `completed_at`) | `DELETE`                       | `storage.db_retention`            | Weekly   |
 | PG `agent_quality_event`                  | 90 days                                     | `DELETE`, adding the deleted `turn_*` events to `turn_analytics_monthly_aggregate` in the same statement | observability retention sweep | Hourly   |
+| PG `observability_events`                 | 30 days by default (`ADK_OBSERVABILITY_EVENT_RETENTION_DAYS`, 0 disables) | `DELETE` on `created_at` in batches of 5,000, skipping locked rows and pausing between batches on pool pressure or after 30 seconds | observability retention sweep | Hourly |
+| PG `machine_resource_samples`             | 7 days by default (`ADK_MACHINE_RESOURCE_RETENTION_DAYS`, 1–3650 days) | `DELETE` on `observed_at_ms` in batches of 1,000 | Hub machine sample retention | On startup or promotion, then hourly |
 | PG `session_transcripts`                  | 90 days                                     | Copy to archive table, then `DELETE`                         | `storage.db_retention`            | Weekly   |
 | PG `session_transcripts_archive`          | 180 days in total after the original `created_at`; time kept after archiving depends on when the weekly job runs | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
 | PG `runtime_decisions` (supervisor audit log) | 90 days                                  | `DELETE` (on `created_at`)                                   | `storage.db_retention`            | Weekly   |
@@ -90,7 +92,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `intake_outbox` (terminal statuses)    | `done` 7 days; `unknown`/`failed_pre_accept`/`failed_post_accept` 30 days; held custody (`routing_state='held'`) and replay-only receipt rows never count | Count candidates only (`intake_outbox:candidates=N`, per-status `status_candidates`; a COUNT ended by its 30 s `statement_timeout` or an operator cancel reports `candidates_cancelled`); no `DELETE` yet | `storage.db_retention` | Weekly |
 | PG `prompt_manifest_layers`               | 30 days                                     | `UPDATE full_content = NULL, is_truncated = TRUE` (preserves hashes) | `storage.prompt_manifest_retention`| Daily    |
 | PG `kanban_cards`                         | **Forever**                                 | None — intentional permanent history                         | —                                 | —        |
-| `dcserver.stdout.log`                         | 100 MB × 10 files by default            | Internal dcserver tracing writer rotates before append; launchd stdout/stderr are bootstrap-only | Built into `logging.rs` startup    | Continuous |
+| `dcserver.stdout.log`                         | 100 MB × 10 files by default            | Internal dcserver tracing writer rotates before append. Launchd stdout/stderr receive startup and error output only, with no periodic heartbeat. | Built into `logging.rs` startup    | Continuous |
 
 Job implementations live under `src/services/maintenance/jobs/`; the production
 leader-only wrappers are registered by `src/server/maintenance`. Prompt-manifest
