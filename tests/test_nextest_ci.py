@@ -2257,6 +2257,28 @@ pub async fn open() { TestPostgresDb::create().await; }
         self.assertEqual((problems, set(pg) & {"krx_tests::production_and_enum", "krx_tests::pure"}), ([], set()))
         self.assertEqual(self.run_cli(), (0, ""))
 
+    def test_an_unresolved_test_support_item_behind_a_wildcard_import_is_a_problem(self):
+        self.rt_tree("pub use rt::services::cluster;\n")
+        head = ("use crate::services::cluster::snapshot::{self, tests::*};\n"
+                "#[test]\nfn reaches_fixture() { let _f = Fixture::new(); }\n"
+                "#[test]\nfn production_and_enum() { snapshot::seal(); let _ = Mode::Fast; }\n#[test]\nfn pure() {}\n")
+        self.tree({"src/krx_tests.rs": head + "#[test]\nfn opens_macro_fixture() { open_fixture(); }\n"})
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual(problems, ["unresolved-test-support-item: krx_tests::opens_macro_fixture: "
+                                    "rt::services::cluster::snapshot::tests::open_fixture: may be made by a macro "
+                                    "in this wildcard-imported test-support module; import it by name"])
+        self.assertIn("krx_tests::reaches_fixture", pg)
+        self.assertFalse({"krx_tests::production_and_enum", "krx_tests::pure"} & set(pg))
+        rc, err = self.run_cli()
+        self.assertEqual(rc, 1)
+        self.assertIn("unresolved-test-support-item: krx_tests::opens_macro_fixture", err)
+        self.tree({"src/krx_tests.rs": head})
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual(problems, [])
+        self.assertIn("krx_tests::reaches_fixture", pg)
+        self.assertFalse({"krx_tests::production_and_enum", "krx_tests::pure"} & set(pg))
+        self.assertEqual(self.run_cli(), (0, ""))
+
     def test_one_cargo_key_naming_two_workspace_packages_fails_closed(self):
         self.rt_tree("pub use rt::services::cluster;\n")
         self.tree({"Cargo.toml": '[package]\nname = "x"\n[workspace]\nmembers = ["crates/rt", "crates/other"]\n'
