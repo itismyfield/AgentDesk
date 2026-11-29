@@ -105,6 +105,11 @@ fn env_retention_days(var: &str, default_days: i64) -> i64 {
         .unwrap_or(default_days)
 }
 
+#[cfg(test)]
+pub(crate) fn legacy_env_retention_days_for_test(var: &str, default_days: i64) -> i64 {
+    env_retention_days(var, default_days)
+}
+
 async fn prune_table_by_created_at(pool: &PgPool, table: &'static str, days: i64) {
     // `table` is sourced from a `&'static str` whitelist — never user input.
     let sql =
@@ -152,5 +157,43 @@ async fn prune_table_by_snapshot_at(pool: &PgPool, table: &'static str, days: i6
                 "[observability] retention sweep on {table} failed (days={days}): {error}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{TestEnvVarGuard, test_env_lock::acquire_shared_test_env_lock};
+    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
+
+    #[tokio::test]
+    async fn observability_event_sweep_deletes_in_batches_and_resumes_pg() {
+        let _env = acquire_shared_test_env_lock();
+        let _event_days = TestEnvVarGuard::remove_after_shared_test_env_lock(
+            "ADK_OBSERVABILITY_EVENT_RETENTION_DAYS",
+        );
+        let db = DispatchPostgresTestDb::create("observability_retention", "event retention").await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO observability_events (event_type, created_at)
+             SELECT 'old', NOW() - make_interval(days => age)
+             FROM generate_series(31, 34) AS age
+             UNION ALL SELECT 'locked', NOW() - INTERVAL '35 days'
+             UNION ALL SELECT 'recent', NOW() - INTERVAL '29 days'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sweep_pool(&pool).await;
+        let remaining: Vec<String> =
+            sqlx::query_scalar("SELECT event_type FROM observability_events ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, ["recent"]);
+
+        pool.close().await;
+        db.drop().await;
     }
 }

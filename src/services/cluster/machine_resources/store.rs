@@ -199,18 +199,40 @@ mod tests {
                 .len(),
             3
         );
-        let old = now - (HISTORY_RETENTION_DAYS + 1) * 86_400_000;
-        record(&pool, "runner-a", &sample(old)).await.unwrap();
-        assert_eq!(purge_expired(&pool).await.unwrap(), 1);
+        let old = now - 8 * 86_400_000;
+        let retained = now - 6 * 86_400_000;
+        sqlx::query(
+            "INSERT INTO machine_resource_samples (instance_id, observed_at_ms, expires_at_ms, resources)
+             SELECT 'runner-a', $1::bigint + i, $1 + i + 30000, '{}'::jsonb
+             FROM generate_series(0, 2499) AS i",
+        )
+        .bind(old)
+        .execute(&pool)
+        .await
+        .unwrap();
+        record(&pool, "runner-a", &sample(retained)).await.unwrap();
+        purge_expired(&pool).await.unwrap();
+
+        let remaining_old: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM machine_resource_samples WHERE observed_at_ms <= $1",
+        )
+        .bind(old + 2499)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining_old, 0);
         assert_eq!(
             history(&pool, "runner-b", now - 1, now, 10).await.unwrap(),
             vec![sample(now)]
         );
-        assert!(
-            history(&pool, "runner-a", old, old, 10)
-                .await
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            history(&pool, "runner-a", retained, now, 10).await.unwrap(),
+            vec![
+                sample(retained),
+                sample(now - 20_000),
+                sample(now - 10_000),
+                sample(now)
+            ]
         );
         pool.close().await;
         db.drop().await;
