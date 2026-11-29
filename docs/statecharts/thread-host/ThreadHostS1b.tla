@@ -47,7 +47,7 @@ VARIABLES entry, proof, cache, restarted, sinceRestart, restored,
           evidenced, attachWait, settledAnswers,
           inflight, preparedEpisode, rowHasPath, noKeyProof, inflightAnyKey,
           rowReplaced, restartMarker, settlementLease, badUnlink, badMarkerClear,
-          ownerRunnable, unsentDebt, bootWakePending
+          ownerRunnable, unsentDebt, bootWakePending, admittedNonce
 
 vars == <<entry, proof, cache, restarted, sinceRestart, restored,
           restartHost, tmuxOp, relaunch, consent, sync>>
@@ -60,7 +60,7 @@ corevars == <<vars, s2vars, w2vars, w3vars, w4vars>>
 rowvars == <<inflight, preparedEpisode, rowHasPath, noKeyProof, inflightAnyKey,
              rowReplaced, restartMarker, settlementLease, badUnlink, badMarkerClear>>
 drivevars == <<ownerRunnable, unsentDebt, bootWakePending>>
-allvars == <<corevars, rowvars, drivevars>>
+allvars == <<corevars, rowvars, drivevars, admittedNonce>>
 
 Threads == {"LiveTmux", "DeadTmux", "ProbeFail", "HerdrBound", "Unresolved", "SlotGc", "LegacyKey"}
 KeyHolders == {"SlotGc", "LegacyKey"}
@@ -149,7 +149,7 @@ S2Entries == {"NewThread", "FreshAfterKill", "ResumeTmux", "TmuxParentThread",
               "LostAfterKey", "LostCommandShellUsed"} \union ReplacedEntries \union AttachEntries
 HerdrParentS2 == S2Entries \ {"TmuxParentThread"}
 InflightEnabled == Mode \in {"S2InflightBefore", "S2InflightAfter", "S2InflightProtected",
-                             "S2InflightStillAdmitted",
+                             "S2InflightStillAdmitted", "MutInflightAdmission",
                              "MutInflightNoRetired", "MutInflightNoNotSent",
                              "MutInflightNoEpisode", "MutInflightCurrentMarker", "MutInflightNoWake"}
 TrackedInput == InflightEnabled /\ entry \in {"LostAfterReserve", "LostAfterKey"}
@@ -200,6 +200,7 @@ S2Init == /\ exec = CASE entry \in {"FreshAfterKill", "ResumeTmux"} -> "LegacyDe
           /\ rowHasPath = FALSE /\ inflightAnyKey = FALSE /\ rowReplaced = FALSE
           /\ restartMarker = 0 /\ settlementLease = FALSE /\ badUnlink = FALSE /\ badMarkerClear = FALSE
           /\ ownerRunnable = FALSE /\ unsentDebt = NoEpisode /\ bootWakePending = FALSE
+          /\ admittedNonce = 0
 
 Init == /\ entry \in Entries
         /\ proof \in {"Ok", "Pending"}
@@ -259,9 +260,9 @@ SyncRead == /\ entry \in Threads /\ sync = "None"
 Next == CmdRestart \/ CmdTmuxOp \/ CmdRelaunch \/ Input \/ Turn \/ Restart \/ BootRestore
         \/ SyncRead
 
-Spec == Init /\ [][Next /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars, rowvars, drivevars>>]_allvars
-        /\ WF_allvars(CmdRestart /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars, rowvars, drivevars>>) /\ WF_allvars(CmdTmuxOp /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars, rowvars, drivevars>>)
-        /\ WF_allvars(CmdRelaunch /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars, rowvars, drivevars>>) /\ WF_allvars(Input /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars, rowvars, drivevars>>)
+Spec == Init /\ [][Next /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars, rowvars, drivevars, admittedNonce>>]_allvars
+        /\ WF_allvars(CmdRestart /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars, rowvars, drivevars, admittedNonce>>) /\ WF_allvars(CmdTmuxOp /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars, rowvars, drivevars, admittedNonce>>)
+        /\ WF_allvars(CmdRelaunch /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars, rowvars, drivevars, admittedNonce>>) /\ WF_allvars(Input /\ UNCHANGED <<s2vars, w2vars, w3vars, w4vars, rowvars, drivevars, admittedNonce>>)
 
 TmuxThread == entry \in {"LiveTmux", "DeadTmux"}
 
@@ -738,9 +739,19 @@ ExactRetired == preparedEpisode.nonce > 0 /\ exec = "Retired"
 ProvenNotSent == preparedEpisode.nonce > 0 /\ noKeyProof = preparedEpisode /\ ~inflightAnyKey
 CurrentEpisode == HasInflight /\ inflight = preparedEpisode
 SafeUnlink == ExactRetired /\ ProvenNotSent /\ CurrentEpisode
-\* The successful cold attach admits this nonce. The placed Missing CAS leaves that
-\* process-local admission in place, so the Retired quiet check continues to hold.
-AdmissionQuiet == Mode # "S2InflightStillAdmitted" \/ preparedEpisode = NoEpisode
+TrackAdmission == Mode \in {"S2InflightStillAdmitted", "MutInflightAdmission"}
+AdmissionQuiet == admittedNonce = 0
+
+\* The cold attach admits the execution that has the prepared row.
+AdmitPrepared == RecordInflight
+    /\ admittedNonce' = IF TrackAdmission /\ gen = 1 THEN gen ELSE admittedNonce
+
+\* PlacedMissingRetire models a Written CAS. A different admission stays in place.
+RetirePlacedOwner == PlacedMissingRetire
+    /\ admittedNonce' = (IF Mode # "MutInflightAdmission" /\ admittedNonce = gen
+                          THEN 0 ELSE admittedNonce)
+    /\ UNCHANGED <<rowvars, drivevars>>
+
 ExactQueuedUnsent == unsentDebt.nonce > 0 /\ unsentDebt = preparedEpisode
                      /\ unsentDebt.nonce = gen /\ inq = "Queued"
 
@@ -816,21 +827,24 @@ MarkCurrentRestart ==
     /\ UNCHANGED <<corevars, inflight, preparedEpisode, rowHasPath, noKeyProof, inflightAnyKey,
                    rowReplaced, settlementLease, badUnlink, badMarkerClear, drivevars>>
 
-S2Unchanged(action) == action /\ UNCHANGED <<rowvars, drivevars>>
-NextS2 == LaunchOwner \/ KeyOwner \/ SettleOwner \/ RestartOwner
-          \/ RecordInflight \/ RecordNotSent \/ RequeueOwner
-          \/ RetiredSettleInflight \/ ConsumePriorRestartMarker \/ ReleaseSettlementLease
-          \/ WakeRetainedOwner \/ ForeignRowHoldsOwner \/ BootDriveRetainedOwner
-          \/ ReplaceEpisode \/ MarkCurrentRestart
+S2Unchanged(action) == action /\ UNCHANGED <<rowvars, drivevars, admittedNonce>>
+KeepAdmission(action) == action /\ UNCHANGED admittedNonce
+RestartInFlight == RestartOwner /\ admittedNonce' = 0
+NextS2 == KeepAdmission(LaunchOwner \/ KeyOwner \/ SettleOwner)
+          \/ RestartInFlight \/ AdmitPrepared \/ RetirePlacedOwner
+          \/ KeepAdmission(RecordNotSent \/ RequeueOwner
+             \/ RetiredSettleInflight \/ ConsumePriorRestartMarker \/ ReleaseSettlementLease
+             \/ WakeRetainedOwner \/ ForeignRowHoldsOwner \/ BootDriveRetainedOwner
+             \/ ReplaceEpisode \/ MarkCurrentRestart)
           \/ S2Unchanged(OrdinaryReady \/ GateRefused \/ ReadRecovers \/ ReadRefused \/ Create
              \/ Resolve \/ Bind \/ Rejudge \/ Reserve \/ SubmitTmux
              \/ Idle \/ ReleaseIdle \/ Gc \/ SlotReset \/ DispatchReset \/ BootNoGate
              \/ BootRetireDead \/ RelayRetire \/ OtherServe \/ CmdRestartVacant
-             \/ ResidueClose \/ PaneVanishes \/ PlacedMissingRetire \/ Successor \/ ArchiveThread
+             \/ ResidueClose \/ PaneVanishes \/ Successor \/ ArchiveThread
              \/ WaitForAttach \/ ReleaseAttachWait \/ RecordNonceWait \/ RestoreReservedAtBoot)
 SpecS2 == Init /\ [][NextS2]_allvars
-          /\ WF_allvars(LaunchOwner) /\ WF_allvars(KeyOwner) /\ WF_allvars(SettleOwner)
-          /\ WF_allvars(RecordInflight) /\ WF_allvars(RecordNotSent) /\ WF_allvars(RequeueOwner)
+          /\ WF_allvars(KeepAdmission(LaunchOwner)) /\ WF_allvars(KeepAdmission(KeyOwner)) /\ WF_allvars(KeepAdmission(SettleOwner))
+          /\ WF_allvars(AdmitPrepared) /\ WF_allvars(KeepAdmission(RecordNotSent)) /\ WF_allvars(KeepAdmission(RequeueOwner))
           /\ WF_allvars(S2Unchanged(OrdinaryReady)) /\ WF_allvars(S2Unchanged(ReadRecovers))
           /\ WF_allvars(S2Unchanged(Create)) /\ WF_allvars(S2Unchanged(Resolve))
           /\ WF_allvars(S2Unchanged(Bind)) /\ WF_allvars(S2Unchanged(SubmitTmux))
@@ -840,13 +854,13 @@ SpecS2 == Init /\ [][NextS2]_allvars
           /\ WF_allvars(S2Unchanged(BootNoGate)) /\ WF_allvars(S2Unchanged(BootRetireDead))
           /\ WF_allvars(S2Unchanged(RelayRetire)) /\ WF_allvars(S2Unchanged(OtherServe))
           /\ WF_allvars(S2Unchanged(CmdRestartVacant)) /\ WF_allvars(S2Unchanged(ResidueClose))
-          /\ WF_allvars(S2Unchanged(PlacedMissingRetire)) /\ WF_allvars(S2Unchanged(EvidencedPaneVanishes))
+          /\ WF_allvars(RetirePlacedOwner) /\ WF_allvars(S2Unchanged(EvidencedPaneVanishes))
           /\ WF_allvars(S2Unchanged(WaitForAttach)) /\ WF_allvars(S2Unchanged(ReleaseAttachWait))
-          /\ WF_allvars(S2Unchanged(RecordNonceWait)) /\ WF_allvars(RestartOwner /\ entry = "LostReservedAtBoot")
+          /\ WF_allvars(S2Unchanged(RecordNonceWait)) /\ WF_allvars(RestartInFlight /\ entry = "LostReservedAtBoot")
           /\ WF_allvars(S2Unchanged(RestoreReservedAtBoot))
-          /\ WF_allvars(RetiredSettleInflight) /\ WF_allvars(ConsumePriorRestartMarker)
-          /\ WF_allvars(ReleaseSettlementLease) /\ WF_allvars(WakeRetainedOwner)
-          /\ WF_allvars(ForeignRowHoldsOwner) /\ WF_allvars(BootDriveRetainedOwner)
+          /\ WF_allvars(KeepAdmission(RetiredSettleInflight)) /\ WF_allvars(KeepAdmission(ConsumePriorRestartMarker))
+          /\ WF_allvars(KeepAdmission(ReleaseSettlementLease)) /\ WF_allvars(KeepAdmission(WakeRetainedOwner))
+          /\ WF_allvars(KeepAdmission(ForeignRowHoldsOwner)) /\ WF_allvars(KeepAdmission(BootDriveRetainedOwner))
 
 NoRestart == restarts2 = 0
 NoWrongInflightUnlink == ~badUnlink /\ ~badMarkerClear

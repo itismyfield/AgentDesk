@@ -328,7 +328,8 @@ The physical Missing witness and CAS stay in the placed resolver. The owner hold
 
 ### S2b-1 Retired no-key inflight settlement
 
-The product baseline is `169549ce267cd1b01c404d846b21262fed8fe068`. A primary can reserve an input
+The product baseline is `169549ce267cd1b01c404d846b21262fed8fe068`. The implementation is
+`b91269d8ee64ba085bd0c926827a48190be8fcdb`. A primary can reserve an input
 without sending a key while its inflight row already names the expected transcript. Physical
 retirement and no-key settlement can occur in either order. The remaining inflight row can use
 up the queue wake by barring the same original from starting a successor.
@@ -346,20 +347,20 @@ the actual row and wake guards.
 | `S2InflightAfter` | 502 | GREEN, including `NoDurableRowStall`, with admission quiet |
 | `S2InflightBeforeRestart` | 792 | RED on `NoDurableRowStall` |
 | `S2InflightAfterRestart` | 12,498 | GREEN with up to two restarts and admission quiet |
-| `S2InflightStillAdmitted` | 88 | RED on `NoDurableRowStall` with the existing admission guard |
+| `S2InflightStillAdmitted` | 356 | GREEN after same-nonce admission is withheld |
+| `MutInflightAdmission` | 88 | RED on `NoDurableRowStall` with the admission left in place |
 | `S2InflightProtected` | 18,508 | GREEN for safety with a replacement episode and current restart marker |
 | `MutInflightNoWake` | 356 | RED on `NoDurableRowStall` even when the row is removed |
-| `MutInflightNoRetired` | 52 | RED on `NoWrongInflightUnlink` |
-| `MutInflightNoNotSent` | 92 | RED on `NoWrongInflightUnlink` |
-| `MutInflightNoEpisode` | 770 | RED on `NoWrongInflightUnlink` |
-| `MutInflightCurrentMarker` | 664 | RED on `NoWrongInflightUnlink` |
+| `MutInflightNoRetired` | 55 | RED on `NoWrongInflightUnlink` |
+| `MutInflightNoNotSent` | 91 | RED on `NoWrongInflightUnlink` |
+| `MutInflightNoEpisode` | 774 | RED on `NoWrongInflightUnlink` |
+| `MutInflightCurrentMarker` | 655 | RED on `NoWrongInflightUnlink` |
 
-`S2InflightStillAdmitted` models the cold attach that admits the current nonce
-(`tui_prompt_relay/herdr_source.rs:164–189`). The placed Missing resolver changes the
-PG state to Retired (`herdr_launch/unplaced/placed.rs:147–165`). Its periodic caller keeps
-the admission (`recovery_engine/herdr_reader.rs:390–419`). The existing Retired quiet check
-holds an admitted execution (`herdr_terminate/root_replaced.rs:311–341,448–459`).
-After `ForeignRowHoldsOwner`, the admitted mode can stutter with a Retired nonce,
-a queued original, the same pathful row, and zero submissions. The nominal GREEN modes
-assume admission has already been withheld. Product implementation is pending resolution of
-that boundary. Directory sync retains the common removal path's best-effort contract.
+The cold attach admits the prepared nonce (`tui_prompt_relay/herdr_source.rs:164–189`).
+`RetirePlacedOwner` projects the successful placed Missing CAS and the same-nonce
+withhold (`herdr_launch/unplaced/placed.rs`, `herdr_launch/retire.rs`).
+On the prior model the `S2InflightStillAdmitted` config was RED in 88 states.
+The mutant keeps that admission and stutters after `ForeignRowHoldsOwner` with a Retired
+nonce, a queued original, the same pathful row, and zero submissions. The exact quiet
+guard remains in `herdr_terminate/root_replaced.rs`. Directory sync retains the common
+removal path's best-effort contract.
