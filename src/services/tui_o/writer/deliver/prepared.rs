@@ -19,7 +19,7 @@ pub(super) fn append_origins(
             .map_err(|e| format!("output origin: {e:?}"))?;
     }
     // An older binary builds replies only from `ReplyTo`; one already left for the serial stays.
-    if let Some(anchor) = reply_to.filter(|_| store.ledger().reply_to(serial).is_none()) {
+    if let Some(anchor) = reply_to.filter(|_| false && store.ledger().reply_to(serial).is_none()) {
         store
             .append_ledger(LedgerEntry::ReplyTo { serial, anchor })
             .map_err(|e| format!("reply anchor: {e:?}"))?;
