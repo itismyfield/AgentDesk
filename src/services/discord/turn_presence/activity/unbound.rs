@@ -462,14 +462,10 @@ fn decide_unbound(
     }) {
         return Verdict::Hold("watcher_unbound");
     }
-    // Only a name in AgentDesk's tmux namespace can be this channel's session under a name its
+    // Only a name in this provider's tmux namespace can be this channel's session under a name its
     // own evidence lacks; a session it names or owns already held above.
-    let namespace = format!(
-        "{}-",
-        crate::domain::provider::naming::tmux_session_prefix()
-    );
     if names.iter().any(|name| {
-        name.starts_with(&namespace)
+        in_provider_namespace(name, &candidates.provider)
             && !matches!(owners.get(name), Some(Some(owner)) if *owner != candidates.channel)
     }) {
         return Verdict::Hold("owner_unresolved");
@@ -485,6 +481,13 @@ fn decide_unbound(
         return Verdict::Hold("candidate_unresolved");
     }
     Verdict::Absent(Absence::LocalInventory)
+}
+
+/// Whether `name` is an AgentDesk session of `provider`; a provider-less legacy name belongs to the
+/// default channel provider, as the name decoder reads it.
+pub(super) fn in_provider_namespace(name: &str, provider: &ProviderKind) -> bool {
+    crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name(name)
+        .is_some_and(|(owner, _)| owner == *provider)
 }
 
 // Keep the existing read-only resolver adapter and its witnesses in one module.
@@ -535,11 +538,11 @@ fn local_registration(config: &Config, channel: u64, provider: &ProviderKind) ->
 #[cfg(test)]
 mod dormancy_tests;
 #[cfg(test)]
-#[path = "unbound/unit_tests.rs"]
-mod tests;
-#[cfg(test)]
 #[path = "unbound/owner_namespace_tests.rs"]
 mod owner_namespace_tests;
+#[cfg(test)]
+#[path = "unbound/unit_tests.rs"]
+mod tests;
 
 mod binding_metadata;
 mod cross_runtime_owners;

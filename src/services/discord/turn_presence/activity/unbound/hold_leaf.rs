@@ -67,10 +67,6 @@ impl HoldLeaf {
         owners: &BTreeMap<String, Option<u64>>,
     ) -> Self {
         let candidates = candidates.as_ref().ok();
-        let namespace = format!(
-            "{}-",
-            crate::domain::provider::naming::tmux_session_prefix()
-        );
         let (inventory, names) = match inventory {
             Inventory::Sessions(names) => ("sessions", names.as_slice()),
             Inventory::Empty(_) => ("empty", &[][..]),
@@ -87,7 +83,7 @@ impl HoldLeaf {
             exact_matches_canonical: exact == canonical,
             inventory,
             unresolved_owners: (names.iter())
-                .filter(|name| name.starts_with(&namespace))
+                .filter(|name| candidates.is_some_and(|c| in_provider_namespace(name, &c.provider)))
                 .filter(|name| !matches!(owners.get(*name), Some(Some(_))))
                 .cloned()
                 .collect(),

@@ -52,7 +52,9 @@ fn same_provider_and_legacy_names_still_hold() {
     let unowned = ProviderKind::Claude.build_tmux_session_name("unowned");
     let legacy = format!("{}-legacyname", tmux_session_prefix());
     let elsewhere = ProviderKind::Claude.build_tmux_session_name("elsewhere");
-    let owned = [(elsewhere.clone(), Some(CHANNEL + 1))].into_iter().collect();
+    let owned = [(elsewhere.clone(), Some(CHANNEL + 1))]
+        .into_iter()
+        .collect();
     assert_eq!(
         [
             decide(Scope::LocalInventory, vec![unowned], &BTreeMap::new()),
