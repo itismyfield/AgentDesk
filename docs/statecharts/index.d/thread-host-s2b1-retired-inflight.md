@@ -1,0 +1,2 @@
+key: thread-host-s2b1-retired-inflight
+| Thread host S2b-1 Retired inflight settlement | `169549ce267cd1b01c404d846b21262fed8fe068` | `NoDurableRowStall` breaks before settlement, with the completion wake removed, and while the retired nonce remains admitted. `NoWrongInflightUnlink` breaks when the exact guards are removed. | d7 projection is GREEN when admission is quiet. The cold attach admission has a separate RED config. [Report](thread-host/thread-host-s1b.report.md#s2b-1-retired-no-key-inflight-settlement) |

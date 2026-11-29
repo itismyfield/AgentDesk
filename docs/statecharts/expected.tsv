@@ -2071,6 +2071,11 @@ thread-host/ThreadHostS1bMutBootForgetsUnsent.cfg	ThreadHostS1b	KnownUnsentResum
 thread-host/ThreadHostS1bMutCacheOnly.cfg	ThreadHostS1b	HerdrInputUnderConsent,LiveTmuxRelaunchApplies,TmuxThreadTmuxOpsAdmitted,UnknownRunsNoHost	-
 thread-host/ThreadHostS1bMutConsentAlways.cfg	ThreadHostS1b	S1bChildInputKeepsMain,TmuxInputNotConsentHeld	-
 thread-host/ThreadHostS1bMutConsentSkip.cfg	ThreadHostS1b	HerdrInputUnderConsent	-
+thread-host/ThreadHostS1bMutInflightCurrentMarker.cfg	ThreadHostS1b	NoWrongInflightUnlink	-
+thread-host/ThreadHostS1bMutInflightNoEpisode.cfg	ThreadHostS1b	NoWrongInflightUnlink	-
+thread-host/ThreadHostS1bMutInflightNoNotSent.cfg	ThreadHostS1b	NoWrongInflightUnlink	-
+thread-host/ThreadHostS1bMutInflightNoRetired.cfg	ThreadHostS1b	NoWrongInflightUnlink	-
+thread-host/ThreadHostS1bMutInflightNoWake.cfg	ThreadHostS1b	-	NoDurableRowStall
 thread-host/ThreadHostS1bMutKeyDropped.cfg	ThreadHostS1b	SlotRotationProceeds	-
 thread-host/ThreadHostS1bMutNoStageGate.cfg	ThreadHostS1b	S1bChildInputKeepsMain,TmuxInputNotConsentHeld,TmuxThreadNoHerdrOp,TmuxThreadTmuxOpsAdmitted	-
 thread-host/ThreadHostS1bMutOnlyAttachWaitResumes.cfg	ThreadHostS1b	KnownUnsentResumesFresh	FirstInputResolves
@@ -2115,6 +2120,12 @@ thread-host/ThreadHostS1bS2BootReservedResume.cfg	ThreadHostS1b	-	-
 thread-host/ThreadHostS1bS2ExecAll.cfg	ThreadHostS1b	-	-
 thread-host/ThreadHostS1bS2ExecMain.cfg	ThreadHostS1b	NoInputRefused,RetiredFollowsHerdr	FirstInputResolves
 thread-host/ThreadHostS1bS2ExecNaive.cfg	ThreadHostS1b	LiveTmuxStaysTmux,NoInputRefused,SeedMatchesBound	EventuallyReleased,FirstInputResolves,SlotRotates
+thread-host/ThreadHostS1bS2InflightAfter.cfg	ThreadHostS1b	-	-
+thread-host/ThreadHostS1bS2InflightAfterRestart.cfg	ThreadHostS1b	-	-
+thread-host/ThreadHostS1bS2InflightBefore.cfg	ThreadHostS1b	-	NoDurableRowStall
+thread-host/ThreadHostS1bS2InflightBeforeRestart.cfg	ThreadHostS1b	-	NoDurableRowStall
+thread-host/ThreadHostS1bS2InflightProtected.cfg	ThreadHostS1b	-	-
+thread-host/ThreadHostS1bS2InflightStillAdmitted.cfg	ThreadHostS1b	-	NoDurableRowStall
 thread-host/ThreadHostS1bS2MainAll.cfg	ThreadHostS1b	NewThreadFollowsParent	-
 thread-host/ThreadHostS1bS2MainFresh.cfg	ThreadHostS1b	NewThreadFollowsParent	-
 thread-host/ThreadHostS1bS2NaiveAll.cfg	ThreadHostS1b	NoInputRefused	EventuallyReleased,FirstInputResolves,SlotRotates
