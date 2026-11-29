@@ -8,12 +8,16 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use tokio::sync::mpsc;
 
+use crate::utils::retention_days::env_positive_retention_days;
+
 pub const HISTORY_WINDOW_MS: i64 = 15 * 60 * 1_000;
 pub const HISTORY_DEFAULT_LIMIT: i64 = 120;
 pub const HISTORY_MAX_LIMIT: i64 = 240;
+/// Maximum query window in days, independent of sample storage retention.
 pub const HISTORY_RETENTION_DAYS: i64 = 90;
 pub(crate) const HISTORY_CLEANUP_BATCH: i64 = 1_000;
 const HISTORY_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const HISTORY_CLEANUP_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(15);
 const PENDING_SAMPLES: usize = 8;
@@ -27,50 +31,92 @@ pub(crate) fn spawn_recorder(
 ) -> mpsc::Sender<Value> {
     let (sender, mut receiver) = mpsc::channel(PENDING_SAMPLES);
     tokio::spawn(async move {
-        let mut cleanup = tokio::time::interval(HISTORY_CLEANUP_INTERVAL);
-        cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let cleanup = tokio::spawn(maintain_history(pool.clone(), hub_active));
         let mut last_error: Option<Instant> = None;
-        loop {
-            tokio::select! {
-                sample = receiver.recv() => {
-                    let Some(sample) = sample else { break; };
-                    if crate::db::postgres::background_should_yield(&pool) { continue; }
-                    let result = tokio::time::timeout(WRITE_TIMEOUT, record(&pool, &instance_id, &sample)).await;
-                    let failure = match result {
-                        Ok(Ok(())) => None,
-                        Ok(Err(error)) => Some(error.to_string()),
-                        Err(_) => Some("database write timed out".to_owned()),
-                    };
-                    if let Some(message) = failure
-                        && last_error.is_none_or(|last| last.elapsed() >= ERROR_LOG_INTERVAL)
-                    {
-                        tracing::warn!(instance_id, "[cluster] machine sample persistence failed: {message}");
-                        last_error = Some(Instant::now());
-                    }
-                }
-                _ = cleanup.tick() => {
-                    if !hub_active.load(Ordering::Acquire)
-                        || crate::db::postgres::background_should_yield(&pool) { continue; }
-                    match tokio::time::timeout(CLEANUP_TIMEOUT, async {
-                        loop {
-                            if !hub_active.load(Ordering::Acquire)
-                                || crate::db::postgres::background_should_yield(&pool)
-                                || purge_expired(&pool).await? < HISTORY_CLEANUP_BATCH as u64
-                            {
-                                return Ok::<(), sqlx::Error>(());
-                            }
-                            tokio::task::yield_now().await;
-                        }
-                    }).await {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(error)) => tracing::warn!("[cluster] machine sample retention failed: {error}"),
-                        Err(_) => tracing::warn!("[cluster] machine sample retention timed out"),
-                    }
-                }
+        while let Some(sample) = receiver.recv().await {
+            if crate::db::postgres::background_should_yield(&pool) {
+                continue;
+            }
+            let result =
+                tokio::time::timeout(WRITE_TIMEOUT, record(&pool, &instance_id, &sample)).await;
+            let failure = match result {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(_) => Some("database write timed out".to_owned()),
+            };
+            if let Some(message) = failure
+                && last_error.is_none_or(|last| last.elapsed() >= ERROR_LOG_INTERVAL)
+            {
+                tracing::warn!(
+                    instance_id,
+                    "[cluster] machine sample persistence failed: {message}"
+                );
+                last_error = Some(Instant::now());
             }
         }
+        cleanup.abort();
     });
     sender
+}
+
+fn sample_retention_days() -> i64 {
+    env_positive_retention_days("ADK_MACHINE_RESOURCE_RETENTION_DAYS", 7)
+}
+
+async fn maintain_history(pool: PgPool, hub_active: Arc<AtomicBool>) {
+    let days = sample_retention_days();
+    let mut tick = tokio::time::interval(HISTORY_CLEANUP_POLL_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_drained: Option<Instant> = None;
+    loop {
+        tick.tick().await;
+        if !hub_active.load(Ordering::Acquire)
+            || last_drained.is_some_and(|last| last.elapsed() < HISTORY_CLEANUP_INTERVAL)
+        {
+            continue;
+        }
+        if drain_expired(&pool, days, &hub_active).await {
+            last_drained = Some(Instant::now());
+        }
+        tick.reset();
+    }
+}
+
+async fn drain_expired(pool: &PgPool, retention_days: i64, hub_active: &AtomicBool) -> bool {
+    let mut deleted = 0;
+    while retention_days > 0 && hub_active.load(Ordering::Acquire) {
+        if crate::db::postgres::background_should_yield(pool) {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        }
+        let batch = match tokio::time::timeout(CLEANUP_TIMEOUT, purge_expired(pool, retention_days))
+            .await
+        {
+            Ok(Ok(batch)) => batch,
+            Ok(Err(error)) => {
+                tracing::warn!("[cluster] machine sample retention failed: {error}");
+                return false;
+            }
+            Err(_) => {
+                tracing::warn!("[cluster] machine sample retention timed out");
+                return false;
+            }
+        };
+        deleted += batch;
+        if batch < HISTORY_CLEANUP_BATCH as u64 {
+            if !hub_active.load(Ordering::Acquire) {
+                return false;
+            }
+            tracing::info!(
+                deleted,
+                retention_days,
+                "[cluster] machine sample retention drained"
+            );
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
 }
 
 pub(crate) async fn record(
@@ -127,10 +173,10 @@ pub async fn history(
     Ok(samples)
 }
 
-pub(crate) async fn purge_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
+async fn purge_expired(pool: &PgPool, retention_days: i64) -> Result<u64, sqlx::Error> {
     let cutoff_ms = chrono::Utc::now()
         .timestamp_millis()
-        .saturating_sub(HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1_000);
+        .saturating_sub(retention_days * 24 * 60 * 60 * 1_000);
     sqlx::query(
         "WITH expired AS (
              SELECT ctid FROM machine_resource_samples
@@ -172,12 +218,19 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_machine_history_is_durable_ordered_deduplicated_and_retained() {
+        let days = {
+            let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+            let _retention = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock(
+                "ADK_MACHINE_RESOURCE_RETENTION_DAYS",
+            );
+            sample_retention_days()
+        };
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "machine_history",
             "machine resource history",
         )
         .await;
-        let pool = db.connect_and_migrate().await;
+        let pool = db.connect_and_migrate_with_max_connections(12).await;
         let now = chrono::Utc::now().timestamp_millis();
         let sample = |at| {
             json!({"observed_at_ms": at, "expires_at_ms": at + 30_000,
@@ -211,7 +264,14 @@ mod tests {
         .await
         .unwrap();
         record(&pool, "runner-a", &sample(retained)).await.unwrap();
-        purge_expired(&pool).await.unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                drain_expired(&pool, days, &AtomicBool::new(true)),
+            )
+            .await
+            .expect("sample retention should finish in the test database")
+        );
 
         let remaining_old: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM machine_resource_samples WHERE observed_at_ms <= $1",
@@ -236,5 +296,6 @@ mod tests {
         );
         pool.close().await;
         db.drop().await;
+        assert_eq!(HISTORY_CLEANUP_POLL_INTERVAL, Duration::from_secs(60));
     }
 }

@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use sqlx::{AssertSqlSafe, PgPool};
 
+use crate::utils::retention_days::env_retention_days_or_off;
+
 use super::worker::storage_handles;
 use super::{
     DEFAULT_COUNTER_SNAPSHOT_RETENTION_DAYS, DEFAULT_OBSERVABILITY_EVENT_RETENTION_DAYS,
@@ -26,15 +28,15 @@ pub(super) async fn run_retention_sweep(runtime: &Arc<ObservabilityRuntime>) {
 }
 
 pub async fn sweep_pool(pool: &PgPool) {
-    let event_days = env_retention_days(
+    let event_days = env_retention_days_or_off(
         "ADK_OBSERVABILITY_EVENT_RETENTION_DAYS",
         DEFAULT_OBSERVABILITY_EVENT_RETENTION_DAYS,
     );
-    let quality_days = env_retention_days(
+    let quality_days = env_retention_days_or_off(
         "ADK_OBSERVABILITY_QUALITY_RETENTION_DAYS",
         DEFAULT_QUALITY_EVENT_RETENTION_DAYS,
     );
-    let snapshot_days = env_retention_days(
+    let snapshot_days = env_retention_days_or_off(
         "ADK_OBSERVABILITY_COUNTER_SNAPSHOT_RETENTION_DAYS",
         DEFAULT_COUNTER_SNAPSHOT_RETENTION_DAYS,
     );
@@ -95,19 +97,6 @@ pub async fn prune_quality_events_with_turn_rollup(
     .fetch_one(pool)
     .await?;
     Ok(deleted as u64)
-}
-
-fn env_retention_days(var: &str, default_days: i64) -> i64 {
-    std::env::var(var)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<i64>().ok())
-        .filter(|value| *value >= 0)
-        .unwrap_or(default_days)
-}
-
-#[cfg(test)]
-pub(crate) fn legacy_env_retention_days_for_test(var: &str, default_days: i64) -> i64 {
-    env_retention_days(var, default_days)
 }
 
 async fn prune_table_by_created_at(pool: &PgPool, table: &'static str, days: i64) {
