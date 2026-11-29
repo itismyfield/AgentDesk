@@ -187,9 +187,6 @@ async fn held(drive: &Drive, message: u64) -> bool {
 /// The owner's unattempted front, granted in the same actor turn that read it. After a failed
 /// handoff whose right the queue neither spent nor revoked the front has not moved: none is.
 async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
-    // The staged pre-key hold policy times a front's wait from its grant; off, no clock is read.
-    let episode = crate::services::claude_tui::owner_input::pre_key_hold_enabled(drive.channel)
-        .then(|| chrono::Utc::now().timestamp_millis().max(0) as u64);
     let granted = drive
         .mailbox
         .v2_request(move |slot| {
@@ -203,9 +200,6 @@ async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
                 && !owner.grant_front(front)?
             {
                 return Ok(None);
-            }
-            if let (Some(front), Some(now)) = (&front, episode) {
-                owner.open_episode(front, now);
             }
             Ok(front)
         })
