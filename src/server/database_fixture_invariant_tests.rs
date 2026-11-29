@@ -107,8 +107,8 @@ mod tests {
         ),
         ("server::routes::stats", include_str!("routes/stats.rs")),
         (
-            "services::discord",
-            include_str!("../services/discord/mod.rs"),
+            "services::discord::idle_cleanup_selector_tests",
+            include_str!("../services/discord/idle_cleanup_selector_tests.rs"),
         ),
         (
             "services::discord::runtime_bootstrap::gateway_handback_integration_tests",
