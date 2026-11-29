@@ -2437,6 +2437,8 @@ src/
 │   │   │   │   ├── outcome.rs
 │   │   │   │   ├── owner.rs
 │   │   │   │   └── placeholder.rs
+│   │   │   ├── herdr_server_replaced/
+│   │   │   │   └── attempts.rs
 │   │   │   ├── legacy_restart_replay/
 │   │   │   │   └── proof_tests.rs
 │   │   │   ├── manual_rebind/
