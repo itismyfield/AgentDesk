@@ -16,6 +16,8 @@ use crate::services::claude_tui::hook_server::relay_receipts::{
 };
 use crate::services::claude_tui::memento_feedback;
 
+#[cfg(test)]
+mod failure_sweep;
 mod ordered_queue;
 #[cfg(all(test, target_os = "linux"))]
 mod reaping_tests;
@@ -2156,5 +2158,48 @@ mod tests {
 
         assert!(drain_hook_relay_failure_markers_at("claude", "session-1", Utc::now()).is_empty());
         assert!(!stale_path.exists());
+    }
+
+    #[tokio::test]
+    async fn failure_sweep_reports_and_removes_aged_markers_once_an_hour() {
+        let root = tempfile::tempdir().unwrap();
+        let marker_dir = marker_dir_under_root(root.path(), "claude");
+        let now = Utc::now();
+        std::fs::create_dir_all(&marker_dir).unwrap();
+        let [older, old, recent] = [12, 11, 0].map(|minutes| {
+            let path = marker_dir.join(format!("{minutes}.json"));
+            let marker = HookRelayFailureMarker {
+                provider: "claude".to_string(),
+                event: "Stop".to_string(),
+                session_id: "unmatched-session".to_string(),
+                endpoint: "http://127.0.0.1:49152".to_string(),
+                error: "connection refused".to_string(),
+                recorded_at: now - chrono::TimeDelta::minutes(minutes),
+            };
+            std::fs::write(&path, serde_json::to_vec(&marker).unwrap()).unwrap();
+            path
+        });
+
+        {
+            let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+            assert!(drain_hook_relay_failure_markers_at("claude", "other-session", now).is_empty());
+            assert!(older.is_file() && old.is_file() && recent.is_file());
+        }
+
+        let sweep = |time| failure_sweep::sweep_due(root.path().to_owned(), "claude", time);
+        assert_eq!(
+            sweep(now).unwrap().await.unwrap(),
+            2,
+            "legacy drain left all three unmatched markers; the first sweep should report two"
+        );
+        assert!(!older.exists() && !old.exists() && recent.is_file());
+
+        let half_hour = now + chrono::TimeDelta::minutes(30);
+        assert!(sweep(half_hour).is_none());
+        assert!(recent.is_file());
+
+        let next_hour = now + chrono::TimeDelta::minutes(61);
+        assert_eq!(sweep(next_hour).unwrap().await.unwrap(), 1);
+        assert!(!recent.exists());
     }
 }
