@@ -96,7 +96,6 @@ async fn deliver_marked(
         allow_unbound_internal_channel: true,
         trusted_internal_outbox: true,
         channel_owner_provider: Some(provider.clone()),
-        channel_runtime_selection: selection,
         image_attachment: attachment,
         ..Default::default()
     };
