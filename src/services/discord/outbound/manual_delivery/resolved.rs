@@ -164,6 +164,7 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
             ));
     let request_source = request.notification.source;
     let send = send_resolved_with_origin(client, dedup, request, options.output_origin.as_ref());
+    let send = super::super::notification_policy::source_scoped(request_source, send);
     if options.trusted_internal_outbox {
         let tag = crate::services::message_outbox::body_census::delivery_tag(
             request_source,

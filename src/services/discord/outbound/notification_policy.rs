@@ -123,6 +123,18 @@ pub fn scoped<F: std::future::Future>(
     SCOPE.scope(class, send)
 }
 
+/// A direct send of `source` posts under its outbox class unless an outer [`scoped`] send (the
+/// outbox, which also knows the reason code) already classified it.
+pub fn source_scoped<F: std::future::Future>(
+    source: &str,
+    send: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let class = SCOPE
+        .try_with(|class| *class)
+        .unwrap_or_else(|_| outbox_class(source, None));
+    scoped(class, send)
+}
+
 pub fn progress<F: std::future::Future>(send: F) -> impl std::future::Future<Output = F::Output> {
     scoped(NoticeClass::Progress, send)
 }

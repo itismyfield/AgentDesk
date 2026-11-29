@@ -287,7 +287,13 @@ where
     Fut: Future<Output = Result<Value, String>>,
 {
     let state = build_app_state(with_health_registry).await?;
-    let value = operation(state).await?;
+    let channels = state.config.discord.secretary_channels.clone();
+    let value = crate::services::discord::outbound::notification_policy::pinned(
+        channels,
+        chrono::Utc::now(),
+        operation(state),
+    )
+    .await?;
     print_json(&value);
     Ok(())
 }
