@@ -66,6 +66,13 @@ impl Reboot {
 
     /// A Herdr launch of S in `mode` on the pane: its context, nonce marker, listing and binding.
     fn launch(&self, mode: &str) -> BindingContext {
+        let context = self.prepare_launch(mode);
+        register_launched_tmux_runtime_binding(&self.tmux, claude(&self.path, &self.s));
+        context
+    }
+
+    /// The execution is listed before its SessionStart is logged or it attaches.
+    fn prepare_launch(&self, mode: &str) -> BindingContext {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let context = BindingContext {
             schema: 1,
@@ -89,7 +96,6 @@ impl Reboot {
         fs::write(marker, &nonce).unwrap();
         install_herdr_execution(&self.tmux, &nonce);
         admit_herdr_execution(&self.tmux, &nonce);
-        register_launched_tmux_runtime_binding(&self.tmux, claude(&self.path, &self.s));
         context
     }
 
@@ -257,6 +263,38 @@ fn a_retire_without_a_device_change_resumes_as_before() {
     assert_eq!(
         start.execution_nonce.as_deref(),
         Some(b.execution_nonce.as_str())
+    );
+}
+
+#[test]
+fn a_late_herdr_resume_start_breaks_the_never_started_streak() {
+    use crate::services::claude::herdr_turn::{resume_strikes, start_log_read};
+
+    let pane = Reboot::bound();
+    let (logical, session) = (pane.tmux.as_str(), pane.s.as_str());
+    resume_strikes::retired(logical, session).unwrap();
+    assert!(resume_strikes::resumable(None, CHANNEL, logical, session));
+
+    let mut hooks = pane.ingress.state.subscribe();
+    release_herdr_execution(logical, &pane.a);
+    let resumed = pane.prepare_launch("resume");
+    let started = || start_log_read(CHANNEL, logical, &resumed.execution_nonce, session).unwrap();
+    assert!(!started());
+    let waited = pane
+        .ingress
+        .runtime
+        .block_on(async { tokio::time::timeout(std::time::Duration::ZERO, hooks.recv()).await });
+    assert!(waited.is_err(), "the initial SessionStart wait timed out");
+    drop(hooks);
+
+    assert_eq!(pane.resumed_start(&resumed), 202);
+    assert!(started(), "the Pending execution's start is now logged");
+
+    release_herdr_execution(logical, &resumed.execution_nonce);
+    resume_strikes::retired(logical, session).unwrap();
+    assert!(
+        resume_strikes::resumable(None, CHANNEL, logical, session),
+        "a single miss after the late start must still permit resume"
     );
 }
 
