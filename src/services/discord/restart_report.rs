@@ -645,9 +645,6 @@ async fn flush_restart_reports_with_clock<C>(
                 continue;
             }
         }
-        if !expired && report.next_delivery_at.is_some_and(|next| gate_at < next) {
-            continue;
-        }
         let channel_id = serenity::ChannelId::new(report.channel_id);
         let settings_snapshot = shared.settings.read().await.clone();
         let is_dm = matches!(
