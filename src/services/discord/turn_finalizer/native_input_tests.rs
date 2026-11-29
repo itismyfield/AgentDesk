@@ -5947,7 +5947,7 @@ mod renumber {
             .unwrap()
             .restart
             .current_generation = 2;
-        super::super::native_prepare::BootInputs::prepare(&root, 2)
+        crate::services::discord::turn_finalizer::native_prepare::BootInputs::prepare(&root, 2)
             .unwrap()
             .restore(&shared)
             .await
