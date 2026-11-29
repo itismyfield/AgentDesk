@@ -12,7 +12,7 @@ impl LedgerState {
         self.reply_tos.get(&serial).copied()
     }
 
-    /// Whether an earlier serial already replied to `anchor`.
+    /// Whether a serial already replied to `anchor`; one still before its `Prepared` is reused first.
     pub(crate) fn replied(&self, anchor: u64) -> bool {
         self.reply_tos.values().any(|old| *old == anchor)
     }

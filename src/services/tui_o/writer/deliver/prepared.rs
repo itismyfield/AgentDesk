@@ -40,6 +40,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     /// The anchor the piece replies to, durable before it is returned; `Err` keeps it owed.
     pub(super) async fn reply_for(&mut self, piece: &PieceWork) -> Result<Option<u64>, Step> {
+        // A `ReplyTo` left durable without its `Prepared` stays that serial's reply.
+        let ledger = self.store.ledger();
+        if let Some(anchor) = ledger.reply_to(ledger.next_serial()) {
+            return Ok(Some(anchor));
+        }
         let coord = match &piece.reply {
             Some(ReplyRef::At(coord)) => coord,
             Some(ReplyRef::Fixed(anchor)) => return Ok(Some(*anchor)),
