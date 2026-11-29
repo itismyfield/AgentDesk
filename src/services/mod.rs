@@ -108,7 +108,7 @@ pub(crate) use adk_runtime::services::provider_teardown;
 pub mod queue;
 pub mod qwen;
 pub mod qwen_tmux_wrapper;
-// Scheduling contracts remain unavailable to runtime callers until activation.
+// The ROOT restart-report tests share this scheduler probe.
 #[cfg(test)]
 pub(crate) mod recovery_defer;
 pub(crate) use adk_runtime::services::release_source;
@@ -138,6 +138,8 @@ pub use adk_runtime::services::tmux_diagnostics;
 pub(crate) mod tmux_turn_liveness;
 pub mod tmux_wrapper;
 pub mod tool_output_guard;
+#[cfg(test)]
+pub(crate) mod transcript_rotation;
 // Output track: the shadow and the dormant writer store, each behind an off-by-default flag.
 pub(crate) mod tui_o {
     pub(crate) mod cutover {

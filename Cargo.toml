@@ -6,7 +6,7 @@ description = "AI agent orchestration platform"
 license = "MIT"
 
 [workspace]
-members = ["crates/adk-base", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support"]
+members = ["crates/adk-base", "crates/adk-engine", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support"]
 resolver = "3"
 
 [lib]
@@ -39,10 +39,11 @@ type_complexity = "deny"
 [features]
 # Test-only items KE·DL·ROOT tests reach once KRX is its own crate (#7353 KRX-TS). Off by default; the
 # upper packages enable it as a dev-dependency only, so release builds never see it.
-test-support = ["dep:adk-test-support", "tokio/test-util"]
+test-support = ["adk-runtime/test-support", "dep:adk-test-support", "tokio/test-util"]
 
 [dependencies]
 adk-base = { path = "crates/adk-base" }
+adk-engine = { path = "crates/adk-engine" }
 adk-runtime = { path = "crates/adk-runtime" }
 adk-test-support = { path = "crates/adk-test-support", optional = true }
 adk-store = { path = "crates/adk-store" }
@@ -70,7 +71,6 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-json5 = "0.4"
 toml_edit = { version = "=0.25.17", default-features = false, features = ["parse"] }
 
 # Utils
@@ -88,6 +88,7 @@ anyhow = "1"
 thiserror = "2"
 dirs = "6.0.0"
 glob = "0.3"
+same-file = "1"
 which = "8.0.2"
 # 0.37 supports the project's Rust 1.94 toolchain; collect only host resources.
 sysinfo = { version = "0.37", default-features = false, features = ["system", "disk", "network"] }
@@ -124,6 +125,9 @@ croner = "3.0.1"
 tempfile = "3"
 
 
+[target.'cfg(unix)'.dependencies]
+socket2 = "0.6"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
@@ -132,6 +136,7 @@ plist = "1.8"
 
 [dev-dependencies]
 adk-base = { path = "crates/adk-base", features = ["test-support"] }
+adk-engine = { path = "crates/adk-engine", features = ["test-support"] }
 adk-runtime = { path = "crates/adk-runtime", features = ["test-support"] }
 adk-test-support = { path = "crates/adk-test-support" }
 flate2 = "1"
@@ -148,6 +153,10 @@ debug = "line-tables-only"
 debug = false
 # Keep dependencies unstripped so macOS can load proc-macro dylibs.
 strip = false
+
+# Tests hash the debug test binary (hundreds of MB); unoptimized SHA-256 takes tens of seconds.
+[profile.dev.package.sha2]
+opt-level = 3
 
 [profile.dev.build-override]
 # Keep proc-macros loadable on macOS when checks disable debug information.

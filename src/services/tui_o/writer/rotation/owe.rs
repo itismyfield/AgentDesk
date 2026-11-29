@@ -3,10 +3,11 @@
 
 use std::collections::VecDeque;
 
-use super::fork_lineage::{Class, RowIds};
 use super::{
     BindingEvents, BindingRecord, BindingTarget, Boundary, CaptureBatch, CleanupWitness, Derived,
-    Fingerprint, Instant, SourceCapture, Sources, SystemTime, UnitDeriver, claude_boundary,
+    Fingerprint, Instant, RetiredWatch, SourceCapture, Sources, SystemTime, UnitDeriver,
+    claude_boundary,
+    fork_lineage::{Class, RowIds},
 };
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId};
 use crate::services::tui_o::store::rotation::SourceLink;
@@ -140,17 +141,25 @@ impl<B: BindingEvents> Sources<B> {
         record: &CapturedRecord,
     ) -> Result<super::super::input_notices::NoticeOrigin, String> {
         let events = self.bindings.binding_events_since(self.channel, 0)?;
+        let refreshed = events.iter().any(|event| {
+            self.checkpoint.is_some_and(|seq| event.seq <= seq)
+                && event.source_refresh().is_some_and(|(_, new)| new == source)
+        });
+        let attached = |bound: &SourceId| {
+            bound == source
+                || (refreshed && crate::services::tui_o::shadow::capture::same_file(bound, source))
+        };
         let matches_source = |event: &super::BindingEvent| match &event.record {
             BindingRecord::Bound {
                 new: BindingTarget::Source(bound),
                 ..
-            } => bound == source,
+            } => attached(bound),
             BindingRecord::Bound {
                 new: BindingTarget::Pending { .. },
                 ..
             } => events.iter().any(|resolved| {
                 matches!(&resolved.record, BindingRecord::Resolved { resolves_seq, source: bound }
-                    if *resolves_seq == event.seq && bound == source)
+                    if *resolves_seq == event.seq && attached(bound))
             }),
             _ => false,
         };
@@ -221,7 +230,8 @@ impl<B: BindingEvents> Sources<B> {
 
 pub(super) struct Reader {
     pub(super) source: SourceId,
-    /// `None` once a retired source's watch has ended or its file is gone.
+    pub(super) key: String,
+    /// Retained only while reading or explicitly watching a retired descriptor.
     pub(super) capture: Option<SourceCapture>,
     /// A batch the full spool refused; it is retried before the source is read again.
     pub(super) pending: Option<CaptureBatch>,
@@ -230,8 +240,7 @@ pub(super) struct Reader {
     pub(super) quiet: Option<(u64, Instant)>,
     pub(super) rotated_at: Option<Instant>,
     pub(super) growth_alarmed: bool,
-    /// Set while retired: the source is only stat-watched until then.
-    pub(super) watch_until: Option<Instant>,
+    pub(super) retired_watch: Option<RetiredWatch>,
     /// The old source's length at its rotation; its successor waits until it is read and spooled.
     pub(super) drain_to: Option<u64>,
     pub(super) dormant: Option<Instant>,
@@ -243,6 +252,7 @@ pub(super) struct Reader {
 impl Reader {
     pub(super) fn new(source: SourceId, capture: Option<SourceCapture>) -> Self {
         Self {
+            key: source_key(&source),
             source,
             capture,
             pending: None,
@@ -250,7 +260,7 @@ impl Reader {
             quiet: None,
             rotated_at: None,
             growth_alarmed: false,
-            watch_until: None,
+            retired_watch: None,
             drain_to: None,
             dormant: None,
             idle: None,
@@ -261,11 +271,14 @@ impl Reader {
     }
 
     pub(super) fn reading(&self) -> bool {
-        self.capture.is_some() && self.watch_until.is_none()
+        self.capture.is_some() && self.retired_watch.is_none()
     }
 
     pub(super) fn backlog_end(&self) -> Option<u64> {
-        let capture = self.capture.as_ref().filter(|_| self.watch_until.is_none());
+        let capture = self
+            .capture
+            .as_ref()
+            .filter(|_| self.retired_watch.is_none());
         capture.and_then(|capture| capture.file_len().ok())
     }
 }
@@ -275,6 +288,7 @@ struct QuietOffer {
     origin: super::super::input_notices::NoticeOrigin,
     binding_tail: u64,
     capture: Fingerprint,
+    devices: Vec<u64>,
     registry_revisions: Vec<u64>,
     anchors_settled: bool,
 }
@@ -347,7 +361,7 @@ impl NativeSources {
     /// Runs and their anchors for the source as analysed, once no receipt is left to record.
     fn settle_anchors(
         &self,
-        channel: u64,
+        (channel, devices): (u64, &[u64]),
         source: &SourceId,
         registrations: Vec<super::super::input_facts::native::Registration>,
     ) -> bool {
@@ -358,11 +372,15 @@ impl NativeSources {
         let registrations: Vec<_> = registrations
             .into_iter()
             .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
+            .map(|mut registration| {
+                registration.devices.extend_from_slice(devices);
+                registration
+            })
             .collect();
         let Ok(fingerprint) = registrations_fingerprint(&registrations) else {
             return false;
         };
-        let key = (projection.through(), fingerprint);
+        let key = (projection.through(), format!("{fingerprint}:{devices:?}"));
         self.anchors
             .settle(source, key, || projection.memberships(&registrations))
     }
@@ -375,7 +393,7 @@ impl NativeSources {
 
     fn observe(
         &self,
-        channel: u64,
+        (channel, devices): (u64, &[u64]),
         source: &SourceId,
         origin: &super::super::input_notices::NoticeOrigin,
         snapshot: super::super::actor::native_input::Snapshot,
@@ -398,6 +416,10 @@ impl NativeSources {
         let registrations: Vec<_> = snapshot
             .registrations
             .into_iter()
+            .map(|mut registration| {
+                registration.devices.extend_from_slice(devices);
+                registration
+            })
             .filter(|r| {
                 r.ticket.channel_id == channel && (r.ticket.source.is_none() || r.matches(&binding))
             })
@@ -406,6 +428,7 @@ impl NativeSources {
         Ok((
             Observation {
                 binding,
+                devices: devices.to_vec(),
                 generation: snapshot.generation,
                 binding_seq: origin.binding_seq,
                 revision: self.revision,
@@ -510,24 +533,16 @@ impl<B: BindingEvents> Sources<B> {
     #[cfg(unix)]
     fn native_idle(&self, source: &SourceId) -> bool {
         // The typed port rechecks the latest binding; Current is a resume-time history hint.
-        self.readers
-            .iter()
-            .find(|r| &r.source == source)
-            .is_some_and(|reader| {
-                reader.pending.is_none()
-                    && reader.capture.as_ref().is_some_and(|capture| {
-                        self.native
-                            .as_ref()
-                            .and_then(|n| n.seeds.get(source))
-                            .is_some_and(|seed| {
-                                seed.projection().is_ok_and(|seed| {
-                                    seed.idle()
-                                        && seed.through() == capture.captured_through()
-                                        && capture.read_through() == seed.through()
-                                        && capture.file_len().ok() == Some(seed.through())
-                                })
-                            })
-                    })
+        self.native
+            .as_ref()
+            .and_then(|native| native.seeds.get(source))
+            .is_some_and(|seed| {
+                seed.projection().is_ok_and(|seed| {
+                    seed.idle()
+                        && self
+                            .complete_native_capture(source, seed.through())
+                            .is_some()
+                })
             })
     }
 
@@ -584,7 +599,8 @@ impl<B: BindingEvents> Sources<B> {
         let native = self.native.as_ref()?;
         let origin = self.native_origin(source, record, None).ok()?;
         let snapshot = port.inner.snapshot(origin).await.ok()?;
-        for ticket in snapshot.registrations {
+        for mut ticket in snapshot.registrations {
+            ticket.devices.clone_from(&observed.devices);
             let receipted = ticket.candidate && !ticket.receipts.is_empty();
             let Some(held) = ticket.ticket.source.clone().filter(|_| receipted) else {
                 continue;
@@ -608,7 +624,13 @@ impl<B: BindingEvents> Sources<B> {
                 }
             };
             let snapshot = port.inner.snapshot(origin.clone()).await.ok()?;
-            let closed = native.observe(self.channel, source, &origin, snapshot, Some(&raw));
+            let closed = native.observe(
+                (self.channel, &observed.devices),
+                source,
+                &origin,
+                snapshot,
+                Some(&raw),
+            );
             return closed.ok().map(|(closed, _)| (closed, raw));
         }
         None
@@ -618,15 +640,25 @@ impl<B: BindingEvents> Sources<B> {
     #[cfg(unix)]
     fn complete_native_capture(&self, source: &SourceId, through: u64) -> Option<Fingerprint> {
         let reader = self.readers.iter().find(|r| &r.source == source)?;
-        let capture = reader
-            .capture
-            .as_ref()
-            .filter(|_| reader.pending.is_none())?;
-        let fingerprint = capture.fingerprint().ok()?;
-        (through == capture.captured_through()
-            && through == capture.read_through()
-            && through == fingerprint.len)
-            .then_some(fingerprint)
+        if reader.pending.is_some() {
+            return None;
+        }
+        let fingerprint = match &reader.capture {
+            Some(capture)
+                if through == capture.captured_through() && through == capture.read_through() =>
+            {
+                capture.fingerprint().ok()?
+            }
+            None if matches!(
+                reader.retired_watch,
+                Some(RetiredWatch::Path | RetiredWatch::PathUntil(_))
+            ) =>
+            {
+                Fingerprint::path(source).ok()?
+            }
+            _ => return None,
+        };
+        (through == fingerprint.len).then_some(fingerprint)
     }
 
     #[cfg(unix)]
@@ -639,6 +671,8 @@ impl<B: BindingEvents> Sources<B> {
             .map(|r| r.source.clone())
             .collect();
         for source in sources {
+            let devices = self.rotation.devices(&source).to_vec();
+            let scope = (self.channel, devices.as_slice());
             let Some(native) = &mut self.native else {
                 return;
             };
@@ -663,6 +697,7 @@ impl<B: BindingEvents> Sources<B> {
                     quiet.origin.record.end == through
                         && quiet.binding_tail == binding_tail
                         && capture.as_ref() == Some(&quiet.capture)
+                        && quiet.devices == devices
                 });
             let (origin, known) = match quiet {
                 Some(quiet) => (
@@ -704,7 +739,7 @@ impl<B: BindingEvents> Sources<B> {
             };
             let mut kept = snapshot.registrations.clone();
             let Ok((mut observed, mut barriers)) =
-                native.observe(self.channel, &source, &origin, snapshot, None)
+                native.observe(scope, &source, &origin, snapshot, None)
             else {
                 continue;
             };
@@ -715,7 +750,7 @@ impl<B: BindingEvents> Sources<B> {
                 && let Some(capture) = capture
                 && binding_tail != u64::MAX
             {
-                let anchors_settled = native.settle_anchors(self.channel, &source, kept);
+                let anchors_settled = native.settle_anchors(scope, &source, kept);
                 let Some(seed) = self
                     .native
                     .as_mut()
@@ -727,6 +762,7 @@ impl<B: BindingEvents> Sources<B> {
                     origin,
                     binding_tail,
                     capture,
+                    devices,
                     registry_revisions,
                     anchors_settled,
                 });
@@ -748,8 +784,7 @@ impl<B: BindingEvents> Sources<B> {
                 let Ok(snapshot) = port.inner.snapshot(origin.clone()).await else {
                     continue;
                 };
-                let Ok((current, _)) =
-                    native.observe(self.channel, &source, &origin, snapshot, None)
+                let Ok((current, _)) = native.observe(scope, &source, &origin, snapshot, None)
                 else {
                     continue;
                 };
@@ -766,8 +801,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 };
                 kept = snapshot.registrations.clone();
-                let Ok(fresh) = native.observe(self.channel, &source, &origin, snapshot, None)
-                else {
+                let Ok(fresh) = native.observe(scope, &source, &origin, snapshot, None) else {
                     continue;
                 };
                 (observed, barriers) = fresh;
@@ -775,7 +809,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
             }
-            native.settle_anchors(self.channel, &source, kept);
+            native.settle_anchors(scope, &source, kept);
             for proof in &barriers {
                 let Some(target) = proof.ticket.source.as_ref().map(|s| &s.target) else {
                     continue;
@@ -787,7 +821,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 };
                 let Ok((mut current, mut current_barriers)) =
-                    native.observe(self.channel, &source, &origin, snapshot, None)
+                    native.observe(scope, &source, &origin, snapshot, None)
                 else {
                     continue;
                 };
@@ -839,8 +873,7 @@ impl<B: BindingEvents> Sources<B> {
                 let raw = raw
                     .as_ref()
                     .and_then(|(_, raw)| self.reuse_raw_witness(&source, raw));
-                let Ok((current, _)) =
-                    native.observe(self.channel, &source, &origin, snapshot, raw)
+                let Ok((current, _)) = native.observe(scope, &source, &origin, snapshot, raw)
                 else {
                     break;
                 };
@@ -873,8 +906,7 @@ impl<B: BindingEvents> Sources<B> {
                 let Some(native) = &self.native else {
                     continue;
                 };
-                let Ok((mut current, _)) =
-                    native.observe(self.channel, &source, &origin, snapshot, None)
+                let Ok((mut current, _)) = native.observe(scope, &source, &origin, snapshot, None)
                 else {
                     continue;
                 };

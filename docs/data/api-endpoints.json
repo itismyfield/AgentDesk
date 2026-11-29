@@ -6334,6 +6334,39 @@
   },
   {
     "category": "dispatches",
+    "description": "Read-only idle-cleanup capability check for a page of up to 64 session keys. It kills nothing and changes no rows: for each key it answers whether the session's current owner host could run idle cleanup now. Rows owned by another cluster node are checked on that node within a 2 s budget; a key with no answer stays refused. 400 for more than 64 keys or an empty key, 503 when PostgreSQL or the candidate rows are unavailable.",
+    "example": {
+      "request": {
+        "body": {
+          "keys": [
+            "claude/hash123/mac-mini:AgentDesk-example-channel-01"
+          ]
+        }
+      },
+      "response": {
+        "decisions": {
+          "claude/hash123/mac-mini:AgentDesk-example-channel-01": {
+            "supported": true
+          }
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "keys": {
+        "description": "Session keys to check (at most 64, none empty). The reply maps each key to {supported, reason}; reason is a refusal code such as host_row_missing_or_conflict, host_owner_unavailable or session_forward_owner_conflict and is omitted when supported.",
+        "location": "body",
+        "required": true,
+        "type": "array"
+      }
+    },
+    "path": "/api/sessions/idle-cleanup-candidates",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
     "description": "Rebind a channel to a previous provider session (resume its conversation). With session_id (+optional cwd) forces that session; without either, auto-selects the channel workspace's most recent prior session.",
     "error_example": {
       "request": {
@@ -10115,6 +10148,60 @@
       }
     },
     "path": "/api/sessions/{session_key}/reconcile-stale-turn",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Read the transcript rotation handoff for a session. Returns {\"rotation\": null} when no request exists, otherwise op_id, native_session_id, requested_at, expires_at, state (requested, staged, closed) and the stored body and receipt when available. Ticket material is omitted and responses carry Cache-Control: no-store. 404 when runtime.transcript_rotation_soft_bytes is unset.",
+    "method": "GET",
+    "params": {
+      "key": {
+        "description": "Session key or a registered alias of the session (same resolution as the session hook APIs).",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/sessions/{key}/rotation-handoff",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Submit the handoff body for a transcript rotation ticket. 200 returns op_id, the hex SHA-256 digest of the exact UTF-8 body and the original stored_at; an identical retry returns the same receipt. 409 for a different body or request identity, 410 for a closed ticket without a stored receipt, 503 while the mailbox is recovering (retryable). 404 when runtime.transcript_rotation_soft_bytes is unset.",
+    "method": "POST",
+    "params": {
+      "body": {
+        "description": "Handoff text stored durably for the next session.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "key": {
+        "description": "Session key or a registered alias of the session (same resolution as the session hook APIs).",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "native_session_id": {
+        "description": "Provider native session id the request was issued for.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "op_id": {
+        "description": "Rotation operation id from the request.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "ticket": {
+        "description": "One-time ticket that authorizes one body for this request.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/sessions/{key}/rotation-handoff",
     "subcategory": "sessions"
   },
   {
