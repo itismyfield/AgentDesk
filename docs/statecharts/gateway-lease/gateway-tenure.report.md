@@ -63,6 +63,18 @@ P asks for the gateway, N queues from history, N hands back (release, then self-
 
 Observed on 11-28 13:26Z (mac-mini log): acquire, `CATCH-UP phase2: recovered 1`, `owner front not delivered … owner_front_not_admitted`, `persisted 13 pending queue item(s) before self-fence`. That is the MainNoExec result. A run of a restored item on N is a code path, not an observation: mac-mini could not run Claude.
 
+## Catch-up age window (GatewayTenureAge)
+
+A second small model, [GatewayTenureAge.tla](GatewayTenureAge.tla), counts time in 30 s units: the tenure first refuses history,
+settles T = 150 s later (`SETTLE_AFTER`, `catch_up/tenure_gate.rs`), and the first sweep runs within one 60 s poll (`spawns.rs:526`).
+Phase 1 drops a message older than 300 s (`catch_up.rs` `max_age`, `classification.rs` TooOld) and its frontier hides it from phase 2.
+
+| cfg | Credit | result |
+|---|---|---|
+| GatewayTenureAgeBefore | the sweep sees the raw age | RED `NoTenureAgeOut`: a message 300 s old when the tenure first refused is 450 s old at the settled sweep and ages out |
+| GatewayTenureAgeAfter | the sweep subtracts the part of the message's life spent in the wait | GREEN `NoTenureAgeOut`, `NoRevival` (a message already past 300 s apart from the wait still ages out) |
+
 ## Not modelled
 
-The sweep's own steps (the tenure is checked when a sweep starts), two live gateways while N re-acquires, the handback breaker, the catch-up age window, and an operator restart of a refused P. The one-time cleanup is modelled only as the rejected r3 archive; the r4 cleanup only lists files.
+The sweep's own steps (the tenure is checked when a sweep starts), two live gateways while N re-acquires, the handback breaker,
+and an operator restart of a refused P. The one-time cleanup is modelled only as the rejected r3 archive; the r4 cleanup only lists files.
