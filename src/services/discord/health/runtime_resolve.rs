@@ -347,33 +347,11 @@ pub(crate) async fn custody_input_notice_shared(
 
 async fn rest_input_policy_fallback(
     owner: Result<(Arc<SharedData>, bool), DirectChannelSelectError>,
-    candidates: &[(usize, Arc<SharedData>)],
-    channel_id: ChannelId,
-    provider: &ProviderKind,
+    _candidates: &[(usize, Arc<SharedData>)],
+    _channel_id: ChannelId,
+    _provider: &ProviderKind,
 ) -> Option<Arc<SharedData>> {
-    match owner {
-        Ok((shared, _)) => return Some(shared),
-        // Ambiguous, unregistered and vanished owners stay refused.
-        Err(DirectChannelSelectError::Unresolved(_)) => {}
-        Err(_) => return None,
-    }
-    let mut accepted = None;
-    for (_, shared) in candidates {
-        let Some(http) = shared.serenity_http_or_token_fallback() else {
-            continue;
-        };
-        let settings = shared.settings.read().await.clone();
-        let allowed =
-            crate::services::discord::session_runtime::validate_rest_channel_routing_with_parent(
-                &http, provider, &settings, channel_id, None,
-            )
-            .await
-            .is_ok();
-        if allowed && accepted.replace(shared.clone()).is_some() {
-            return None;
-        }
-    }
-    accepted
+    owner.ok().map(|(shared, _)| shared)
 }
 
 async fn unbound_single_runtime_allowed(shared: &SharedData) -> bool {
