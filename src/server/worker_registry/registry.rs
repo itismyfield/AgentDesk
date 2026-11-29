@@ -256,7 +256,9 @@ impl SupervisedWorkerRegistry {
                     self.log_skip(spec, "postgres pool or health registry unavailable");
                     return Ok(None);
                 };
-                let Some(owner_key) = crate::services::discord::custody_notice_owner() else {
+                let Some(owner_key) =
+                    crate::services::discord::custody_notice_owner().filter(|_| false)
+                else {
                     self.log_skip(spec, "runtime root unavailable");
                     return Ok(None);
                 };
