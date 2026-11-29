@@ -11,7 +11,7 @@ async fn a2_foreign_spawn_nonce_only_change_rejects_saved_idle_publication_pg() 
         return;
     }
     let fixture = Fixture::connect_and_migrate_fixture(69_184_121, ProviderKind::Claude).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let marker = marker_path(&fixture.foreign_name, "spawn_nonce");
     assert!(marker.starts_with(fixture.rig.root.path()));
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
@@ -116,7 +116,7 @@ async fn a2_foreign_receipt_only_self_change_rejects_saved_idle_publication_pg()
         return;
     }
     let fixture = Fixture::connect_and_migrate_fixture(69_184_122, ProviderKind::Claude).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let pool = fixture.rig.shared.pg_pool.as_ref().unwrap();
     let key = adk_session::build_namespaced_session_key(
         &fixture.foreign[0].token_hash,

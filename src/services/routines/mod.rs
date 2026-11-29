@@ -14,7 +14,7 @@ pub mod discord_log;
 pub(crate) mod discord_port;
 pub mod execution_mode;
 pub mod fresh_session_reaper;
-mod legacy_body_census;
+pub(crate) mod legacy_body_census;
 pub mod loader;
 pub mod migrated;
 pub mod provider_choice;
@@ -49,9 +49,6 @@ pub(crate) fn fresh_context_guaranteed(
 ) -> bool {
     provider_turn_started && execution_strategy == "fresh"
 }
-
-#[cfg(test)]
-mod failure_escalation_pg_tests;
 
 #[cfg(test)]
 mod tests {

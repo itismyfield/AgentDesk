@@ -135,7 +135,7 @@ async fn routing_orphan_tmux_alive(
 /// `ProbeError` must NOT be mistaken for death, so it preserves the row instead
 /// of permitting the budget force-clear that would tear down a live, recoverable
 /// re-bound pane.
-async fn cleanup_routing_orphaned_inflight(
+pub(in crate::services::discord) async fn cleanup_routing_orphaned_inflight(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -159,9 +159,7 @@ async fn cleanup_routing_orphaned_inflight(
     // actionable once the row is being finalized — clear it so a later boot does
     // not re-enter the restart path for a channel this bot no longer routes.
     // Idempotent when none exists.
-    let restart_report =
-        crate::services::discord::restart_report::load_restart_report(provider, state.channel_id);
-    crate::services::discord::restart_report::clear_loaded_restart_report(restart_report.as_ref());
+    (shared.runtime_ports.clear_restart_report_for_orphan)(provider, state.channel_id);
     let text = super::interrupted_recovery_message(state, &state.full_response);
     let outcome = super::relay_recovery_body_notice(http, shared, provider, state, &text).await;
     dispose_recovery_relay_outcome(
@@ -177,10 +175,6 @@ async fn cleanup_routing_orphaned_inflight(
     )
     .await;
 }
-
-#[cfg(test)]
-#[path = "routing_orphan_tests.rs"]
-mod host_guard_tests;
 
 /// #3869 codex-rework regression: the orphaned-row cleanup must derive its
 /// DESTRUCTIVE `tmux_alive` disposition guard from the THREE-state pane probe.

@@ -47,7 +47,7 @@ async fn wakes(rig: &herdr::P11TerminationRig, clear: bool) -> (usize, usize) {
     let expected = super::e08::identity::unbound(rig, &node);
     let mailbox = handle.clone();
     let bound = (request, expected);
-    let registry = &node.registry;
+    let registry = node.registry.as_ref();
     let (result, _) = terminate_for_http(registry, node.pool.clone(), bound, "test", move |_| {
         async move {
             if clear {
@@ -114,7 +114,8 @@ async fn claude_retire_withholds_same_nonce_admission_pg() {
         };
         dedupe::install_herdr_execution(&logical, listed);
         dedupe::admit_herdr_execution(&logical, listed);
-        let retired = super::super::super::retire_confirmed(&pool, &row, &bound).await;
+        let retired =
+            crate::services::discord::herdr_terminate::retire_confirmed(&pool, &row, &bound).await;
         assert_eq!(retired, Ok(()), "{listed}");
         let kept = dedupe::herdr_claim_admission(&logical, true).is_ok();
         assert_eq!(kept, admitted, "listed {listed}");

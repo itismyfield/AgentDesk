@@ -90,10 +90,10 @@ pub struct RoutineSessionController {
 }
 
 #[derive(Debug, Clone)]
-struct RoutineSessionTarget {
+pub(crate) struct RoutineSessionTarget {
     agent_id: String,
-    provider: ProviderKind,
-    channel_id: ChannelId,
+    pub(crate) provider: ProviderKind,
+    pub(crate) channel_id: ChannelId,
     session_id: Option<i64>,
     session_key: Option<String>,
     tmux_session: String,
@@ -282,7 +282,7 @@ impl RoutineSessionController {
 
     /// Resolves a recovered run's exact owned session; its recorded provider and claimed thread
     /// route teardown without following a later definition change.
-    async fn resolve_fresh_target_for_name(
+    pub(crate) async fn resolve_fresh_target_for_name(
         &self,
         routine: &RoutineRecord,
         ownership_token: &str,
@@ -601,7 +601,7 @@ impl RoutineSessionController {
     }
 }
 
-fn ensure_fresh_routine(routine: &RoutineRecord) -> Result<()> {
+pub(crate) fn ensure_fresh_routine(routine: &RoutineRecord) -> Result<()> {
     if routine.execution_strategy == "fresh" {
         Ok(())
     } else {
@@ -627,7 +627,10 @@ fn routine_agent_id(routine: &RoutineRecord, context: &str) -> Result<String> {
         })
 }
 
-fn fresh_teardown_agent_id(routine: &RoutineRecord, result_json: Option<&Value>) -> Result<String> {
+pub(crate) fn fresh_teardown_agent_id(
+    routine: &RoutineRecord,
+    result_json: Option<&Value>,
+) -> Result<String> {
     if let Some(agent_id) = string_field(result_json, "agent_id") {
         return Ok(agent_id.to_string());
     }
@@ -643,7 +646,7 @@ fn string_field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-fn fresh_teardown_thread_channel_id(
+pub(crate) fn fresh_teardown_thread_channel_id(
     routine: &RoutineRecord,
     result_json: Option<&Value>,
 ) -> Option<u64> {
@@ -667,7 +670,7 @@ fn fresh_teardown_thread_channel_id(
         })
 }
 
-fn tmux_name_from_session_key(session_key: &str) -> Option<&str> {
+pub(crate) fn tmux_name_from_session_key(session_key: &str) -> Option<&str> {
     session_key
         .split_once(':')
         .map(|(_, tmux_name)| tmux_name)
@@ -679,7 +682,7 @@ fn tmux_name_from_session_key(session_key: &str) -> Option<&str> {
 /// local tmux kill: the bare `<tmux>` name is deterministic, so a same-named
 /// LIVE local session could be an unrelated process on this host (#3022 P1).
 /// A bare token (no `host:` prefix) is treated as local.
-fn session_key_is_remote_owned(ownership_token: &str, local_host: &str) -> bool {
+pub(crate) fn session_key_is_remote_owned(ownership_token: &str, local_host: &str) -> bool {
     ownership_token
         .split_once(':')
         .map(|(host, _)| host.trim())
@@ -691,7 +694,7 @@ fn parse_discord_channel_id(value: &str) -> Option<u64> {
     value.trim().parse::<u64>().ok()
 }
 
-fn fresh_teardown_fallback_tmux_session_name(
+pub(crate) fn fresh_teardown_fallback_tmux_session_name(
     routine: &RoutineRecord,
     agent_id: &str,
     provider: &ProviderKind,
@@ -708,173 +711,3 @@ pub fn provider_clear_behavior(provider: &ProviderKind) -> &'static str {
         "runtime mailbox clear only; provider has no managed tmux reset hook"
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::test_support::routine_with_thread;
-    use super::*;
-    use crate::services::discord::health::routine_ports::build_routine_session_controller;
-    use serde_json::json;
-
-    async fn routine_truth_result(remote: bool) {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('agent-1', 'queue truth', 'claude', '6038771')").execute(&pool).await.unwrap();
-        let controller = build_routine_session_controller(Arc::new(pool.clone()), None);
-        let routine = routine_with_thread(if remote { "fresh" } else { "persistent" }, None);
-        let result = if remote {
-            controller
-                .teardown_fresh_session_by_name(
-                    &routine,
-                    "other-host:AgentDesk-queue-truth",
-                    "test",
-                )
-                .await
-                .unwrap()
-        } else {
-            let key = "fixture-host:queue-truth";
-            sqlx::query("INSERT INTO sessions (session_key, agent_id, provider, status) VALUES ($1,'agent-1','claude','idle')")
-                .bind(key).execute(&pool).await.unwrap();
-            seed_started_control_session(&pool, &routine, "claude", "6038771", key).await;
-            controller
-                .control_persistent_session(&routine, RoutineSessionCommand::Reset, "test", None)
-                .await
-                .unwrap()
-        };
-        if remote {
-            assert_eq!(result.lifecycle_path, "skipped_remote_owned_session");
-        }
-        let body = serde_json::to_value(result).unwrap();
-        assert_eq!(body.get("queue_preserved"), Some(&Value::Null));
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn queue_truth_routine_reset_reports_unknown_pg() {
-        routine_truth_result(false).await;
-    }
-
-    #[tokio::test]
-    async fn queue_truth_routine_remote_teardown_reports_unknown_pg() {
-        routine_truth_result(true).await;
-    }
-
-    #[test]
-    fn tmux_name_from_session_key_uses_suffix_after_host() {
-        assert_eq!(
-            tmux_name_from_session_key("host:AgentDesk-codex-sandbox-cdx"),
-            Some("AgentDesk-codex-sandbox-cdx")
-        );
-        assert_eq!(tmux_name_from_session_key("missing-separator"), None);
-        assert_eq!(tmux_name_from_session_key("host:"), None);
-    }
-
-    #[test]
-    fn session_key_remote_owned_gates_local_tmux_kill() {
-        // Full key whose host differs from this node → remote-owned, skip kill.
-        assert!(session_key_is_remote_owned(
-            "other-node:AgentDesk-codex-sandbox-cdx",
-            "this-node"
-        ));
-        // Full key written by this node → local, kill proceeds.
-        assert!(!session_key_is_remote_owned(
-            "this-node:AgentDesk-codex-sandbox-cdx",
-            "this-node"
-        ));
-        // Bare token (no host prefix) is treated as local.
-        assert!(!session_key_is_remote_owned(
-            "AgentDesk-codex-sandbox-cdx",
-            "this-node"
-        ));
-        // Empty host prefix is not a remote namespace claim.
-        assert!(!session_key_is_remote_owned(":AgentDesk-bare", "this-node"));
-        // Hostname comparison ignores surrounding whitespace.
-        assert!(!session_key_is_remote_owned(
-            "this-node:AgentDesk-x",
-            " this-node "
-        ));
-    }
-
-    #[test]
-    fn provider_clear_behavior_documents_supported_reset_paths() {
-        assert!(provider_clear_behavior(&ProviderKind::Claude).contains("/clear"));
-        assert!(provider_clear_behavior(&ProviderKind::Codex).contains("managed process"));
-        assert!(provider_clear_behavior(&ProviderKind::OpenCode).contains("mailbox clear only"));
-    }
-
-    #[test]
-    fn fresh_teardown_fallback_tmux_name_matches_spawn_time_routine_label() {
-        let provider = ProviderKind::Claude;
-        let mut routine = routine_with_thread("fresh", Some("1485506232256168011"));
-        routine.name = "Token Daily Report".to_string();
-        routine.agent_id = Some("claude".to_string());
-
-        let result_json = json!({ "agent_id": "claude" });
-        let agent_id = fresh_teardown_agent_id(&routine, Some(&result_json)).expect("agent id");
-        let spawn_time =
-            provider.build_tmux_session_name(&routine_agent_session_name(&routine.name, &agent_id));
-        let teardown_time =
-            fresh_teardown_fallback_tmux_session_name(&routine, &agent_id, &provider);
-
-        assert_eq!(teardown_time, spawn_time);
-
-        let old_channel_thread_fallback =
-            provider.build_tmux_session_name("1481478222-t1485506232256168011");
-        assert_ne!(teardown_time, old_channel_thread_fallback);
-    }
-
-    #[test]
-    fn fresh_teardown_prefers_routine_thread_and_never_primary_channel() {
-        let routine = routine_with_thread("fresh", Some("300"));
-        let result = json!({
-            "channel_id": "200",
-            "parent_channel_id": "100",
-            "discord_thread_id": "200"
-        });
-        assert_eq!(
-            fresh_teardown_thread_channel_id(&routine, Some(&result)),
-            Some(300)
-        );
-
-        let routine = routine_with_thread("fresh", None);
-        let primary_result = json!({
-            "channel_id": "100",
-            "parent_channel_id": "100"
-        });
-        assert_eq!(
-            fresh_teardown_thread_channel_id(&routine, Some(&primary_result)),
-            None
-        );
-
-        let thread_result = json!({
-            "channel_id": "200",
-            "parent_channel_id": "100"
-        });
-        assert_eq!(
-            fresh_teardown_thread_channel_id(&routine, Some(&thread_result)),
-            Some(200)
-        );
-
-        let metadata_fallback = json!({
-            "channel_id": "100",
-            "parent_channel_id": "100",
-            "discord_thread_id": "400"
-        });
-        assert_eq!(
-            fresh_teardown_thread_channel_id(&routine, Some(&metadata_fallback)),
-            Some(400)
-        );
-    }
-
-    #[test]
-    fn fresh_teardown_rejects_persistent_routine() {
-        let routine = routine_with_thread("persistent", Some("300"));
-        assert!(ensure_fresh_routine(&routine).is_err());
-    }
-}
-
-#[cfg(test)]
-mod provider_choice_tests;
