@@ -125,7 +125,11 @@ impl ClaudeSyncBackoff {
             ClaudeSyncOutcome::RateLimited { retry_after } => {
                 self.consecutive_rate_limits = self.consecutive_rate_limits.saturating_add(1);
                 let delay = match retry_after {
-                    Some(retry_after) if retry_after > self.base => retry_after.min(self.max),
+                    Some(retry_after) if retry_after > self.base => {
+                        self.next_exponential =
+                            self.next_exponential.min(self.max).saturating_mul(2).min(self.max);
+                        retry_after.min(self.max)
+                    }
                     _ => {
                         let delay = self.next_exponential.min(self.max);
                         self.next_exponential = delay.saturating_mul(2).min(self.max);
