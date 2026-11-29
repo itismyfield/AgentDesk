@@ -206,7 +206,9 @@ async fn resolve_agent_id_from_thread_parent_pg(
     {
         return Some(agent_id);
     }
-    resolve_agent_id_from_parent_session_pg(pool, session_key?).await
+    // MUTANT: parent-session resolution removed.
+    let _ = (resolve_agent_id_from_parent_session_pg, session_key);
+    None
 }
 
 async fn load_session_context_pg(
