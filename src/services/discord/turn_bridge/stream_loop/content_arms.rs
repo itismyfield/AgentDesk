@@ -37,9 +37,6 @@ pub(super) async fn handle_stream_content_message(
 ) -> StreamContentArmOutcome {
     if matches!(message, StreamContentArmMessage::Text { .. } | StreamContentArmMessage::Done { .. })
         && super::super::native_input::enabled() && super::super::native_input::reject_legacy_body(ctx.shared_owned, ctx.provider, state.inflight_state, ctx.cancel_token, state.full_response).await {
-        // The rejected body takes the offset that measured it, so no later save pairs "" with N.
-        *state.response_sent_offset = 0;
-        state.inflight_state.response_sent_offset = 0;
         return StreamContentArmOutcome::ContinueDraining;
     }
     let shared_owned = Arc::clone(ctx.shared_owned);
