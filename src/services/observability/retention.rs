@@ -131,7 +131,7 @@ async fn prune_events_batched(
             "DELETE FROM observability_events WHERE ctid IN (
                  SELECT ctid FROM observability_events
                  WHERE created_at < NOW() - ($1::bigint || ' days')::interval
-                 ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED
+                 ORDER BY created_at LIMIT $2 FOR UPDATE
              )",
         )
         .bind(days)
