@@ -641,7 +641,8 @@ src/
 │   ├── auto_queue_tests.rs
 │   ├── intake_stage.rs
 │   ├── intake_timing.rs
-│   └── intake_timing_tests.rs
+│   ├── intake_timing_tests.rs
+│   └── observation.rs
 ├── reconcile/
 │   └── boot_lease_tests.rs
 ├── runtime_layout/
@@ -2046,8 +2047,11 @@ src/
 │   │   │   ├── ke_session_tests.rs
 │   │   │   └── ke_tests.rs
 │   │   ├── host_liveness/
+│   │   │   ├── probe_log/
+│   │   │   │   └── log_tests.rs
 │   │   │   ├── krx_discord_dl_tests.rs
-│   │   │   └── krx_discord_dl_unix_tests.rs
+│   │   │   ├── krx_discord_dl_unix_tests.rs
+│   │   │   └── probe_log.rs
 │   │   ├── host_teardown_gate/
 │   │   │   └── test_support.rs
 │   │   ├── inflight/
