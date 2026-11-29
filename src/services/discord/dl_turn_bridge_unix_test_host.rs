@@ -8,3 +8,6 @@ mod session_stop_tests;
 
 #[path = "turn_bridge/resume_pin_tests.rs"]
 mod resume_pin_tests;
+
+#[path = "turn_bridge/tmux_runtime/judged_stop_tests.rs"]
+mod judged_stop_tests;

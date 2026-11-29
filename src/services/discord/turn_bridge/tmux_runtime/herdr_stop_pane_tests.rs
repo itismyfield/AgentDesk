@@ -1,7 +1,13 @@
 //! Real Codex and Claude screens through `/stop`, the Herdr socket's `pane.read` and Escape.
 
+use super::super::codex_stop_delivery_hook_test_support::TestBindingRoot;
+use super::super::codex_stop_delivery_test_support::{Case, Switch};
+use super::super::stop_host::tests::Fixture;
 use super::*;
 use crate::services::discord::commands::stop::run_slash_stop;
+use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
+use crate::services::tui_prompt_dedupe as dedupe;
+use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -375,9 +381,9 @@ fn herdr_claude_stop_reads_a_tool_turn_past_trailing_session_metadata() {
     let probe = include_str!(
         "../../../../../tests/fixtures/tui_input/claude-herdr-sleep90-update-notice.txt"
     );
-    let pane = super::super::super::claude_stop_pane::legacy_evidence(probe);
-    let fenced = super::super::super::claude_stop_pane::veto(probe);
-    let foreground = super::super::super::claude_stop_pane::foreground_tool_running(probe);
+    let pane = super::super::claude_stop_pane::legacy_evidence(probe);
+    let fenced = super::super::claude_stop_pane::veto(probe);
+    let foreground = super::super::claude_stop_pane::foreground_tool_running(probe);
     let judged = (
         claude_tui_stop_pane_evidence(probe),
         pane.1,

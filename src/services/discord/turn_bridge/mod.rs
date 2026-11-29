@@ -267,8 +267,7 @@ pub(in crate::services::discord) fn spawn_turn_bridge_with_pin(
     let _bridge_task = super::task_supervisor::spawn_observed("discord_turn_bridge", async move {
         let _bridge_lifetime = bridge_lifetime;
         let _original_registration = original_registration;
-        #[cfg(test)]
-        #[cfg(unix)]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         cancel_backstop_test_support::pause(bridge.channel_id).await;
         let channel_id = bridge.channel_id;
         let provider = bridge.provider.clone();
@@ -970,15 +969,14 @@ pub(in crate::services::discord) fn spawn_turn_bridge_with_pin(
 
         // completion_tx is sent automatically by CompletionGuard on drop
     }.instrument(bridge_span));
-    #[cfg(test)]
-    #[cfg(unix)]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     cancel_backstop_test_support::record(probe_channel, _bridge_task.abort_handle());
     #[cfg(all(any(test, feature = "test-support"), unix))]
     resume_pin_tests::observe_bridge_completion(probe_channel, _bridge_task);
 }
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) mod cancel_backstop_test_support;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(crate) mod cancel_backstop_test_support;
 #[cfg(test)]
 pub(in crate::services::discord) use terminal_outcome_delivery::custody_test_adapter;
 #[cfg(all(any(test, feature = "test-support"), unix))]

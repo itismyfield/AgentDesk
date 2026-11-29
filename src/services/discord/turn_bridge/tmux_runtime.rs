@@ -13,14 +13,22 @@ use std::time::Duration;
 // async orchestration + session-teardown logic stays here and reaches the
 // moved items by their original bare names via these glob/explicit re-imports.
 mod claude_stop_delivery;
-mod claude_stop_identity;
+pub(crate) mod claude_stop_identity;
 mod claude_stop_pane;
 mod native_stop;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(crate) mod native_stop_probe_test_support;
 pub(in crate::services::discord) use native_stop::NativeStop;
 #[cfg(unix)]
-mod codex_stop_delivery;
+pub(crate) mod codex_stop_delivery;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(crate) mod codex_stop_delivery_hook_test_support;
+#[cfg(all(test, unix))]
+pub(crate) mod codex_stop_delivery_test_support;
 mod interrupt_policy;
 pub(in crate::services::discord) mod judged_stop;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(crate) mod judged_stop_test_support;
 mod owned_input_stop;
 mod pid_exit;
 mod process_backend_cancel;

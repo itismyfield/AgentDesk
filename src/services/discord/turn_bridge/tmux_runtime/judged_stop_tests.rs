@@ -7,13 +7,23 @@ use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::super::stop_host::tests::{
+use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::turn_bridge::tmux_runtime::TmuxCleanupPolicy;
+use crate::services::discord::turn_bridge::tmux_runtime::judged_stop::{
+    ChannelStop, CommandStop, begin_command_stop, begin_user_stop,
+};
+use crate::services::discord::turn_bridge::tmux_runtime::judged_stop_test_support::{
+    AFTER_DECISION, AFTER_NATIVE, BEFORE_CANCEL, judge_next_as,
+};
+use crate::services::discord::turn_bridge::tmux_runtime::stop_host::StopTarget;
+use crate::services::discord::turn_bridge::tmux_runtime::stop_host::tests::{
     FakeHerdr, Fixture, Mark, NOT_TMUX, SERVERS, Server, bound_token, generating_turn,
     herdr_target, mark, run,
 };
-use super::*;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::{SharedData, inflight};
 use crate::services::engine_runtime::health_port::InflightDisposition;
+use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
+use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::HostMutation;
 use crate::services::turn_lifecycle::TurnLifecycleTarget;
 
@@ -786,29 +796,6 @@ fn c1_offline_closed_verdict_uses_failed_handle_not_registry_replacement() {
     });
 }
 
-type StopHook = Box<dyn FnOnce()>;
-
-thread_local! {
-    /// Runs once between a stop's judge and its cancel on this thread.
-    static BEFORE_CANCEL: std::cell::RefCell<Option<StopHook>> = const { std::cell::RefCell::new(None) };
-    /// Runs once after the mailbox's decision reaches the stop on this thread.
-    static AFTER_DECISION: std::cell::RefCell<Option<StopHook>> = const { std::cell::RefCell::new(None) };
-}
-
-pub(super) fn before_stop_cancel() {
-    if let Some(hook) = BEFORE_CANCEL.with_borrow_mut(Option::take) {
-        hook();
-    }
-}
-
-/// The decision as the stop branches on it.
-pub(super) fn after_stop_decision(decision: StopCancel) -> StopCancel {
-    if let Some(hook) = AFTER_DECISION.with_borrow_mut(Option::take) {
-        hook();
-    }
-    decision
-}
-
 /// The ordering a user stop meets its Herdr turn's prepare in.
 #[derive(Clone, Copy, Debug)]
 enum Order {
@@ -901,6 +888,13 @@ fn a_stop_judged_before_its_herdr_turn_prepared_never_cancels_it() {
     use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
     let _fx = Fixture::new();
     run(async {
+        use crate::services::discord::turn_bridge::tmux_runtime::judged_stop_test_support::{
+            after_herdr_judge, after_native,
+        };
+        use futures::FutureExt as _;
+
+        assert!(after_herdr_judge().now_or_never().is_some());
+        assert!(after_native().now_or_never().is_some());
         let (shared, _registry) = runtime().await;
         HERDR_CANCEL_OVERRIDE.set(Some(true));
         let met = |cell: u64, order| {
@@ -1013,7 +1007,7 @@ fn preserve_stop_unconfirmed_keeps_token_and_inflight() {
 mod native_contract;
 
 #[path = "native_stop_ownership_tests.rs"]
-pub(super) mod ownership;
+mod ownership;
 
 #[path = "native_stop_gate_tests.rs"]
 mod gate;

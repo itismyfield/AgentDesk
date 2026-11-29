@@ -20,3 +20,7 @@ mod stop_host_tests;
 #[cfg(unix)]
 #[path = "turn_bridge/runtime_handoff_loop/codex_replacement_tests.rs"]
 mod codex_replacement_tests;
+
+#[cfg(unix)]
+#[path = "turn_bridge/tmux_runtime/codex_stop_delivery_tests.rs"]
+mod codex_stop_delivery_tests;

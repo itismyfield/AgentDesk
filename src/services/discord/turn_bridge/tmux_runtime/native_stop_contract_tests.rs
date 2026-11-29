@@ -3,7 +3,7 @@ use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::turn_bridge::bridge_entry_persist::entry_abort_mailbox_tests::{
     Shown, seed_context,
 };
-use crate::services::discord::turn_bridge::cancel_backstop_test_support::BridgePause;
+use crate::services::discord::turn_bridge::cancel_backstop_test_support::{BridgePause, pause};
 use crate::services::discord::{self as discord, Data};
 use poise::serenity_prelude as serenity;
 use std::io::Write;
@@ -84,6 +84,9 @@ pub(super) async fn paused_bridge(
     let mut context = seed_context("", row);
     context.provider = ProviderKind::Claude;
     context.is_external_input_tui_direct = direct;
+    use futures::FutureExt as _;
+
+    assert!(pause(channel).now_or_never().is_some());
     let pause = BridgePause::install(channel);
     let (tx, rx) = std::sync::mpsc::channel();
     discord::turn_bridge::spawn_turn_bridge(shared.clone(), token.clone(), rx, context);
@@ -843,7 +846,7 @@ fn preserve_stop_unconfirmed_native_api_reports_delivery_state() {
             let session = format!("native-unconfirmed-api-recovery-{n}");
             // A token with no proof of its own input is the case the long tail stands for.
             let (token, transcript) = match n {
-                3 => super::super::super::stop_host::tests::unpinned_generating_turn(&fx, &session),
+                3 => crate::services::discord::turn_bridge::tmux_runtime::stop_host::tests::unpinned_generating_turn(&fx, &session),
                 _ => generating_turn(&fx, &session),
             };
             if n == 3 {
@@ -853,7 +856,7 @@ fn preserve_stop_unconfirmed_native_api_reports_delivery_state() {
                 let reply = serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"x".repeat(300_000)}]}});
                 std::fs::write(&transcript, format!("{reply}\n")).unwrap();
                 assert!(
-                    super::super::super::claude_stop_delivery::ClaudeStopTurnIdentity::capture(
+                    crate::services::discord::turn_bridge::tmux_runtime::claude_stop_identity::ClaudeStopTurnIdentity::capture(
                         transcript.to_str().unwrap()
                     )
                     .is_none(),

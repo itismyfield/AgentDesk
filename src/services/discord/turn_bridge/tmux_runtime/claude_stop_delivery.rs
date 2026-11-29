@@ -535,8 +535,8 @@ async fn interrupt_observed_claude_session(
         };
     };
 
-    #[cfg(all(test, unix))]
-    super::native_stop::after_identity_probe(&session_name);
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    super::native_stop_probe_test_support::after_identity_probe(&session_name);
 
     // Token stops retain their generation fence; session stops re-read O's bound parent turn.
     // Interactive Escape holds the composer lock before either delivery check.

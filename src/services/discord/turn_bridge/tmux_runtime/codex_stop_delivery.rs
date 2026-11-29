@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(any(test, feature = "test-support"))]
+use super::codex_stop_delivery_hook_test_support as test_hooks;
+
 use super::claude_stop_delivery::{
     ClaudeStopDeliveryReservation, ClaudeStopTurnIdentity, ClaudeTuiInterruptPhase,
     classify_tui_interrupt_phase, claude_tui_stop_pane_evidence,
@@ -161,26 +164,8 @@ fn source_matches(
 }
 
 #[cfg(test)]
-struct TestBindingRoot(Option<PathBuf>);
-#[cfg(test)]
-impl TestBindingRoot {
-    fn enter(root: Option<&Path>) -> Self {
-        use crate::services::tui_prompt_dedupe::binding_events as events;
-        let old = events::test_root();
-        events::set_test_root(root);
-        Self(old)
-    }
-}
-#[cfg(test)]
-impl Drop for TestBindingRoot {
-    fn drop(&mut self) {
-        crate::services::tui_prompt_dedupe::binding_events::set_test_root(self.0.as_deref());
-    }
-}
-
-#[cfg(test)]
-#[path = "codex_stop_delivery_tests.rs"]
-mod tests;
+#[path = "herdr_stop_pane_tests.rs"]
+mod herdr_stop_pane;
 
 #[path = "codex_stop_idle_evidence.rs"]
 mod idle_evidence;
@@ -291,7 +276,7 @@ pub(in crate::services::discord) fn herdr_marked(name: &str) -> bool {
 
 /// The eligibility check and the intent write in one call, for executor tests without a mailbox.
 #[cfg(test)]
-pub(super) fn admit_herdr_command(
+pub(crate) fn admit_herdr_command(
     token: &Arc<CancelToken>,
     current: Option<&Arc<CancelToken>>,
     provider: &ProviderKind,
@@ -331,7 +316,7 @@ pub(in crate::services::discord) struct StopObservation {
 }
 
 impl HerdrNotSent {
-    fn reason(self) -> &'static str {
+    pub(crate) fn reason(self) -> &'static str {
         use HerdrNotSent::*;
         match self {
             Idle => "idle",
@@ -414,7 +399,7 @@ impl HerdrStop {
 
 /// A user stop on a Herdr turn: judged eligible without a write, admitted by the mailbox only
 /// while `token` is the channel's turn, then at most one Escape. It never cancels or cleans up.
-pub(super) async fn herdr_command_stop(
+pub(crate) async fn herdr_command_stop(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     channel: poise::serenity_prelude::ChannelId,
@@ -455,10 +440,10 @@ pub(super) async fn herdr_command_stop_on_row(
     let admitted = mailbox
         .admit_herdr_user_stop_if_current(token.clone(), reason.to_string())
         .await;
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     if admitted.token.is_some() && !admitted.already_stopping {
-        tests::cut::reached(tests::cut::Cut::IntentRecorded, None);
-        tests::after_herdr_intent().await;
+        test_hooks::reached(test_hooks::Cut::IntentRecorded, None);
+        test_hooks::after_herdr_intent().await;
     }
     let stop = match admitted.token {
         None => HerdrStop::Refused(HerdrNotSent::Generation),
@@ -466,8 +451,8 @@ pub(super) async fn herdr_command_stop_on_row(
         Some(token) => HerdrStop::Requested(match shared.pg_pool.as_ref() {
             Some(pool) => match interrupt_herdr_on_row(pool, &token, provider, expected).await {
                 HerdrDelivery::NotSent(HerdrNotSent::Pending) => {
-                    #[cfg(all(test, unix))]
-                    tests::before_late_stop().await;
+                    #[cfg(all(any(test, feature = "test-support"), unix))]
+                    test_hooks::before_late_stop().await;
                     late_stop(shared, pool, &token, provider, channel, expected).await
                 }
                 delivery => delivery,
@@ -516,7 +501,7 @@ async fn late_stop(
         channel,
         expected: expected.cloned(),
         handle: tokio::runtime::Handle::current(),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         enabled: crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE
             .with(std::cell::Cell::get),
     };
@@ -567,7 +552,7 @@ struct LateRun {
     channel: poise::serenity_prelude::ChannelId,
     expected: Option<AgentHerdrStop>,
     handle: tokio::runtime::Handle,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     enabled: Option<bool>,
 }
 
@@ -577,7 +562,7 @@ impl LateRun {
             let (Some(shared), Some(token)) = (self.data.upgrade(), self.actor.upgrade()) else {
                 return;
             };
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             let previous =
                 crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE
                     .replace(self.enabled);
@@ -591,7 +576,7 @@ impl LateRun {
                 self.expected.as_ref(),
             );
             let delivery = self.handle.block_on(attempt);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE
                 .set(previous);
             tracing::info!(
@@ -610,7 +595,7 @@ impl LateRun {
 }
 
 #[cfg(test)]
-pub(super) async fn interrupt_herdr(
+pub(crate) async fn interrupt_herdr(
     pool: &sqlx::PgPool,
     token: &Arc<CancelToken>,
     provider: &ProviderKind,
@@ -675,7 +660,7 @@ async fn interrupt_herdr_on_row(
         return HerdrDelivery::NotSent(Holder);
     }
     let (token, provider) = (token.clone(), provider.clone());
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let binding_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
     let enabled = herdr_cancel_enabled();
     if !enabled {
@@ -684,14 +669,14 @@ async fn interrupt_herdr_on_row(
     let attempted = Arc::new(AtomicBool::new(false));
     let writer_attempted = attempted.clone();
     // Tests capture the writer's events on the caller's thread-local subscriber.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     tokio::task::spawn_blocking(move || {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let _trace = tracing::dispatcher::set_default(&dispatch);
-        #[cfg(test)]
-        let _root = TestBindingRoot::enter(binding_root.as_deref());
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
+        let _root = test_hooks::TestBindingRoot::enter(binding_root.as_deref());
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE
             .set(Some(enabled));
         let result = deliver(
@@ -702,7 +687,7 @@ async fn interrupt_herdr_on_row(
             &record.execution_nonce,
             &writer_attempted,
         );
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE.set(None);
         result
     })
@@ -773,8 +758,8 @@ fn deliver(
             own.inspect_err(|_| unread.set("own_turn"))?;
         }
         let identity_current = || identity.as_ref().is_none_or(TurnIdentity::current);
-        #[cfg(all(test, unix))]
-        if let Some(action) = tests::AFTER_IDENTITY.lock().unwrap().take() {
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        if let Some(action) = test_hooks::AFTER_IDENTITY.lock().unwrap().take() {
             action();
         }
         let write = || {
@@ -870,16 +855,16 @@ fn deliver(
                 Ok(HostMutation::Indeterminate(_)) => Ok(HerdrDelivery::Indeterminate),
                 _ => Err(Gate),
             };
-            #[cfg(all(test, unix))]
-            if let Some(action) = tests::take_after_send() {
+            #[cfg(all(any(test, feature = "test-support"), unix))]
+            if let Some(action) = test_hooks::take_after_send() {
                 action();
             }
             let delivered = match generation.generation.take() {
                 Some(generation) => generation.commit_success(result),
                 None => result,
             };
-            #[cfg(all(test, unix))]
-            tests::cut::reached(tests::cut::Cut::EscapeReturned, Some(delivered));
+            #[cfg(all(any(test, feature = "test-support"), unix))]
+            test_hooks::reached(test_hooks::Cut::EscapeReturned, Some(delivered));
             delivered
         };
         match provider {
