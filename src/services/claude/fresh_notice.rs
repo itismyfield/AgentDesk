@@ -46,6 +46,31 @@ pub(super) fn announce(
     );
 }
 
+/// Logs that `requested` starts fresh because its last resumes ended before it started, and posts
+/// the channel the one notice of that lost session.
+pub(super) fn announce_unresumable(pool: Option<&sqlx::PgPool>, channel: u64, requested: &str) {
+    tracing::warn!(
+        channel_id = channel,
+        requested_session_id = requested,
+        resumed = false,
+        reason = %"resume_never_started",
+        "Claude resume never started twice in a row; launching a fresh session instead"
+    );
+    let Some(short) = claim(channel, requested) else {
+        return;
+    };
+    let content = format!(
+        "♻️ 이전 세션 {short}을 이어받지 못해 새 세션으로 시작했습니다. 이전 대화 맥락은 이어지지 않습니다."
+    );
+    crate::services::message_outbox::enqueue_lifecycle_notification_best_effort(
+        pool,
+        &format!("channel:{channel}"),
+        Some(&format!("claude_resume_lost:{requested}")),
+        REASON,
+        &content,
+    );
+}
+
 /// Logs that the thread's stored session `requested` has no hook-verified binding to resume under,
 /// and posts the channel one notice that the turn starts fresh with the thread's recent messages.
 pub async fn announce_unverified(pool: Option<&sqlx::PgPool>, channel: u64, requested: &str) {

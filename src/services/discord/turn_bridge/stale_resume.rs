@@ -9,7 +9,8 @@
 ///
 /// Two provider surfaces are covered:
 ///   - **claude CLI**: emits `"Error: No conversation found ..."` when its
-///     local `~/.claude/projects/.../<id>.jsonl` session file is missing.
+///     local `~/.claude/projects/.../<id>.jsonl` session file is missing, and
+///     `"… started in Code Mode …, so it can't be resumed"` on a launch without Code Mode.
 ///   - **codex CLI**: emits `"session not found"`, `"could not find session"`,
 ///     `"Failed to resume"` and similar phrases when its rollout/session
 ///     store has GC'd the id.
@@ -61,7 +62,11 @@ pub(super) fn contains_stale_resume_error_text(text: &str) -> bool {
         // never produced/updated a matching rollout transcript for that resume.
         "timeout waiting for codex resumed rollout transcript",
     ];
-    STALE_PHRASES.iter().any(|p| lower.contains(p))
+    // Claude CLI refuses a Code Mode session on a launch without Code Mode ("This session was
+    // started in Code Mode …, so it can't be resumed"); the generic part alone also names agents.
+    let code_mode_refusal =
+        lower.contains("code mode") && lower.replace('\u{2019}', "'").contains("can't be resumed");
+    code_mode_refusal || STALE_PHRASES.iter().any(|p| lower.contains(p))
 }
 
 pub fn result_event_has_stale_resume_error(value: &serde_json::Value) -> bool {

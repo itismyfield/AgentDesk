@@ -10,8 +10,8 @@ fn launch_error(stage: &str, error: String) -> String {
     }
 }
 
-/// The session a launch resumes: the turn's own one while it last ran under the overlay's account,
-/// its transcript exists under the overlay's home and O reads that file; otherwise a new one.
+/// The session a launch resumes: the turn's own one under the overlay's account, not given up on
+/// after never-started resumes, whose transcript exists there and O reads; otherwise a new one.
 fn resumed_session(
     turn: &HerdrTurn<'_>,
     overlay: &ProviderAuthOverlay,
@@ -24,6 +24,9 @@ fn resumed_session(
     let logical = &turn.owner.logical_key;
     let profile = &overlay.profile_id;
     if !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)? {
+        return Ok(None);
+    }
+    if !super::resume_strikes::resumable(Some(turn.pool), turn.channel_id, logical, session) {
         return Ok(None);
     }
     let working_dir = Path::new(turn.working_dir);
@@ -168,6 +171,9 @@ pub(super) fn launched_source(
     )
     .map_err(|e| super::retry_probe::armed(turn, &session_id, e))
     .map_err(|e| launch_error("session_start", e))?;
+    if resumed.is_some() {
+        super::resume_strikes::started(logical, &session_id);
+    }
     if let Some(captured) = fence {
         runtime
             .block_on(provider_resume_fence::release_pg(turn.pool, &captured))
