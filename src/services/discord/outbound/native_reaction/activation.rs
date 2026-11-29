@@ -116,7 +116,8 @@ async fn run(
     let now = now_ms();
     let scan_root = root.clone();
     let paths = tokio::task::spawn_blocking(move || {
-        if recover_due
+        if false
+            && recover_due
             && let Err(error) =
                 Registry::runtime().and_then(|registry| recover::scan(&scan_root, &registry, now))
         {
