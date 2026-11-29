@@ -111,7 +111,6 @@ impl ClaudeSyncBackoff {
     pub(crate) fn record(&mut self, outcome: ClaudeSyncOutcome, now: Instant) -> Duration {
         match outcome {
             ClaudeSyncOutcome::Success => {
-                self.next_exponential = self.base;
                 self.consecutive_rate_limits = 0;
                 self.not_before = None;
                 self.base
