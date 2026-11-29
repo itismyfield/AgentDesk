@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::writer::deliver::Step;
 use crate::services::tui_o::writer::input_facts::native::Projection;
 use crate::services::tui_o::writer::input_facts::native::tests::{Fixture, close, queue, user};
@@ -109,8 +110,8 @@ fn tool(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
     item
 }
 
-/// A Discord input absorbed into a TUI-opened turn, with or without its queued command: only its
-/// first answer replies to it, never earlier text, a tool card or the tail line; one joined mark.
+/// An input absorbed into a TUI-opened turn, in any absorption order: only its first answer replies
+/// to it, never earlier or blank text, a tool card or the tail line; one joined mark.
 #[tokio::test]
 async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
     for order in 0..3 {
@@ -130,8 +131,13 @@ async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
         let (mut writer, anchors) = (harness.writer(), Anchors::default());
         writer.attach_reply_anchors(anchors.clone());
         settle(&f, &anchors, &registrations(&f, &[("b", B)]));
+        let Derived::Piece(mut blank) = piece(&f, "blank", first.clone()) else {
+            unreachable!("a piece")
+        };
+        blank.payload = " \n".into();
         for item in [
             piece(&f, "zero", early),
+            Derived::Piece(blank),
             tool(&f, "card", first.clone()),
             piece(&f, "first", first),
             piece(&f, "last", last.clone()),
@@ -141,36 +147,84 @@ async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
         }
         assert_eq!(
             *harness.port.reply_to.lock().unwrap(),
-            [None, None, Some(B), None, None],
+            [None, None, None, Some(B), None, None],
             "order={order}"
         );
         assert_eq!(*harness.port.joined.lock().unwrap(), [B], "order={order}");
     }
 }
 
-/// Two inputs joined into one run each get one reply, on the first answer after each.
+/// Joined inputs take answers first in, first out: each gets one reply on the first answer not
+/// given to an earlier input, and one left without an answer keeps only its joined mark.
 #[tokio::test]
 async fn each_joined_input_gets_one_reply() {
-    let f = Fixture::new();
-    f.register("b", "first");
-    f.register("c", "second");
-    f.append(&[
-        user("external", "TUI"),
-        queue("enqueue", "first"),
-        absorbed("first"),
-    ]);
-    let one = append(&f, &[answer("one")]);
-    f.append(&[queue("enqueue", "second"), absorbed("second")]);
-    let two = append(&f, &[answer("two"), close()]);
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let (mut writer, anchors) = (harness.writer(), Anchors::default());
-    writer.attach_reply_anchors(anchors.clone());
-    settle(&f, &anchors, &registrations(&f, &[("b", B), ("c", A)]));
-    for (key, at) in [("one", one), ("two", two)] {
-        assert_eq!(writer.deliver(&piece(&f, key, at)).await, Step::Done);
+    // Whether an answer comes between the two inputs, and how many answers follow the second.
+    for (between, after, expected) in [
+        (true, 1, &[Some(B), Some(A)][..]),
+        (false, 1, &[Some(B)][..]),
+        (false, 2, &[Some(B), Some(A)][..]),
+    ] {
+        let f = Fixture::new();
+        f.register("b", "first");
+        f.register("c", "second");
+        f.append(&[
+            user("external", "TUI"),
+            queue("enqueue", "first"),
+            absorbed("first"),
+        ]);
+        let one = between.then(|| append(&f, &[answer("one")]));
+        let mut answers: Vec<_> = one.into_iter().collect();
+        f.append(&[queue("enqueue", "second"), absorbed("second")]);
+        answers.extend((0..after).map(|i| append(&f, &[answer(&format!("a{i}"))])));
+        f.append(&[close()]);
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let (mut writer, anchors) = (harness.writer(), Anchors::default());
+        writer.attach_reply_anchors(anchors.clone());
+        settle(&f, &anchors, &registrations(&f, &[("b", B), ("c", A)]));
+        for (i, at) in answers.into_iter().enumerate() {
+            let item = piece(&f, &format!("p{i}"), at);
+            assert_eq!(writer.deliver(&item).await, Step::Done);
+        }
+        let case = format!("between={between} after={after}");
+        assert_eq!(*harness.port.reply_to.lock().unwrap(), expected, "{case}");
+        assert_eq!(*harness.port.joined.lock().unwrap(), [B, A], "{case}");
     }
-    assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(B), Some(A)]);
+}
+
+/// A stop between a piece's `ReplyTo` and its `Prepared`: after restart that serial still posts as
+/// the reply whether or not analysis caught up, and the next answer posts plain.
+#[tokio::test]
+async fn reply_to_left_before_its_prepared_still_replies_after_restart() {
+    for settled in [true, false] {
+        let f = Fixture::new();
+        f.register("b", "ours");
+        f.append(&[
+            user("external", "TUI"),
+            queue("enqueue", "ours"),
+            absorbed("ours"),
+        ]);
+        let (one, two) = (append(&f, &[answer("one")]), append(&f, &[answer("two")]));
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let orphan = LedgerEntry::ReplyTo {
+            serial: 0,
+            anchor: B,
+        };
+        harness.channel().append_ledger(orphan).unwrap();
+        let (mut writer, anchors) = (harness.writer(), Anchors::default());
+        writer.attach_reply_anchors(anchors.clone());
+        if settled {
+            settle(&f, &anchors, &registrations(&f, &[("b", B)]));
+        }
+        for (key, at) in [("one", one), ("two", two)] {
+            assert_eq!(writer.deliver(&piece(&f, key, at)).await, Step::Done);
+        }
+        assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(B), None]);
+        let ledger = writer.store().ledger();
+        let replies = (ledger.violation(), ledger.reply_to(0), ledger.reply_to(1));
+        assert_eq!(replies, (None, Some(B), None), "settled={settled}");
+    }
 }
 
 /// A row equal to the frame only after trimming, or with an image beside its text, has no exact
