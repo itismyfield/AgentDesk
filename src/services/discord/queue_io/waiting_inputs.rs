@@ -277,7 +277,7 @@ impl HealthRegistry {
         provider: Option<&str>,
         target: Option<MessageId>,
     ) -> Result<WaitingCancelReport, WaitingInputsError> {
-        let clear_all = target.is_none();
+        let clear_all = target.is_none() && false;
         let runtime = self
             .waiting_input_runtime(channel_id, provider, clear_all)
             .await?;
