@@ -1757,9 +1757,8 @@ mod waiting_input_cancel {
         let _ = shared.http.cached_bot_token.set("Bot test-token".into());
         let channel = ChannelId::new(channel);
         let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, channel);
-        let reserved = shared
-            .mailbox(channel)
-            .reserve_injection(message, None, persistence);
+        let mailbox = shared.mailbox(channel);
+        let reserved = mailbox.reserve_injection(message, None, persistence);
         let reserved = reserved.await;
         assert!(
             matches!(
