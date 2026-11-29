@@ -1046,7 +1046,7 @@ def discover_pg_inventory(
         found, evidence, known = set(by_path.get((target[:-1], target[-1]), set())), set(), False
         if target[0] in unloaded:
             evidence.add((target, "unloaded"))
-        if not found and namespace == "type" and target in known_modules:
+        if not found and target in known_modules:
             # A module fills the type namespace only; a value of the same name is still looked up.
             lookup_memo[memo] = (frozenset(), frozenset(), False)
             return lookup_memo[memo]
