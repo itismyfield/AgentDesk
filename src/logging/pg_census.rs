@@ -204,12 +204,8 @@ impl Visit for SqlxFields {
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
 }
 
-fn fingerprint(value: &str) -> u64 {
-    // Keep the same key across processes so window deltas can be combined across nodes.
-    let hash = blake3::hash(value.as_bytes());
-    let mut first = [0; 8];
-    first.copy_from_slice(&hash.as_bytes()[..8]);
-    u64::from_be_bytes(first)
+fn fingerprint(_: &str) -> u64 {
+    0
 }
 
 #[derive(Default)]
