@@ -324,7 +324,7 @@ impl Fixture {
 
 async fn clear_race(id: u64, kick_before_exit: bool) {
     let fixture = Fixture::connect_and_migrate_fixture(id, ProviderKind::Claude).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let (before, release_before) =
         install_owner_race_pause(fixture.rig.channel, "watcher_before_release");
     let (after, release_after) =
@@ -493,7 +493,7 @@ async fn a2_closed_bound_read_survives_clear_until_watcher_release_pg() {
         return;
     }
     let fixture = Fixture::connect_and_migrate_fixture(69_184_113, ProviderKind::Claude).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     use futures::FutureExt as _;
     assert!(
         crate::services::discord::queue_dispatch::kickoff::owner_race_pause(
@@ -554,7 +554,7 @@ async fn a2_turn_start_route_requires_foreign_owner_then_starts_once_pg() {
         INPUT_EFFECT_PROBE.lock().unwrap().is_some(),
         "missing owner entered a provider"
     );
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let (started, body) = post_start(&fixture.app, "a2-route").await;
     assert_eq!(started, axum::http::StatusCode::OK, "{body}");
     assert_eq!(body["status"], "started");
@@ -649,7 +649,7 @@ async fn canary_conflict_holds(local_conflict: bool, foreign_self: bool, failed_
         .try_init()
         .unwrap();
     let fixture = Fixture::connect_and_migrate_fixture(CANARY_CHANNEL, ProviderKind::Codex).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let claimed_name = if failed_herdr {
         CANARY_TMUX
     } else {

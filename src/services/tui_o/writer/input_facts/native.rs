@@ -90,16 +90,30 @@ pub use crate::services::tui_input::human_frame::history::v2::native::{
 };
 
 #[cfg(unix)]
+use crate::services::tui_input::human_frame::history::v2::native::same_registered_file;
+
+#[cfg(unix)]
 impl Registration {
     pub fn matches(&self, binding: &SourceBinding) -> bool {
+        self.ticket.matches_binding(binding, &self.devices)
+    }
+}
+
+#[cfg(unix)]
+impl Ticket {
+    pub fn matches_binding(&self, binding: &SourceBinding, devices: &[u64]) -> bool {
         binding.provider == super::ShadowProvider::Claude
-            && self.ticket.channel_id == binding.channel_id
-            && self.ticket.source.as_ref().is_some_and(|s| {
+            && self.channel_id == binding.channel_id
+            && self.source.as_ref().is_some_and(|s| {
                 s.provider == "claude"
                     && s.session_id == binding.source.session_id
                     && s.transcript == binding.source.path
-                    && s.file == [binding.source.dev, binding.source.ino]
-                    && s.target == self.ticket.key["attempt"]["target"]
+                    && same_registered_file(
+                        s.file,
+                        [binding.source.dev, binding.source.ino],
+                        devices,
+                    )
+                    && s.target == self.key["attempt"]["target"]
                     && s.target["execution_nonce"]
                         .as_str()
                         .is_some_and(|n| !n.is_empty())
@@ -117,6 +131,7 @@ pub struct Observation {
     pub revision: u64,
     pub through: u64,
     pub registrations_fingerprint: String,
+    pub devices: Vec<u64>,
     /// A verified raw EOF closer at `through`; it never moves `through` itself.
     pub terminal: Option<terminal::RawWitness>,
     pub evidence: Vec<Evidence>,

@@ -28,7 +28,9 @@ pub(in crate::services::discord) use host_recovery_guard::{
     KeyedTeardown, clear_channel_session, keyed_is_legacy_tmux, keyed_teardown, teardown_for_lookup,
 };
 #[cfg(unix)]
-pub(in crate::services::discord) use host_recovery_guard::{marker_witness, with_inflight_row};
+pub(in crate::services::discord) use host_recovery_guard::{
+    marker_witness, mirror_host_for_lookup, with_inflight_row,
+};
 #[cfg(test)]
 mod invariant_test_capture;
 mod model;
@@ -152,6 +154,7 @@ use self::rebind_reap::{
     reap_dead_watcher_rebind_origin_locked_in_root, should_reap_dead_watcher_rebind_origin,
 };
 mod removal;
+pub(crate) use removal::fence_custody_notice;
 #[cfg(all(test, unix))]
 use removal::persist_native_boot_record;
 #[cfg(any(test, feature = "test-support"))]

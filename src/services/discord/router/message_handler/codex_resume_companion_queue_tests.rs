@@ -666,10 +666,11 @@ fn codex_resume_companion_unregistered_discovery_pass_publishes() {
         let before = fixture.queue_identity().await;
         fixture.cold_memory();
         assert_eq!(fixture.fold().pending.len(), 2);
-        crate::services::discord::tui_prompt_relay::rehydration::run_codex_rehydrate_pass_for_tests(
+        crate::services::discord::tui_prompt_relay::rehydration::codex_marker::run_codex_rehydrate_pass_on_blocking_pool_for_tests(
             fixture.shared(),
             &fixture.install.session,
-        );
+        )
+        .await;
         fixture.assert_settled();
         assert_eq!(fixture.queue_identity().await, before);
         fixture.assert_queue_one().await;

@@ -57,4 +57,5 @@ pub mod session_transcripts;
 #[path = "test_support/status_check.rs"]
 pub mod status_check_test_support;
 pub(crate) mod timestamps;
+pub mod transcript_rotation_requests;
 pub mod turns;
