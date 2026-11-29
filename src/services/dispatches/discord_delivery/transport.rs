@@ -1086,6 +1086,7 @@ mod tests {
     #[tokio::test]
     async fn s2b1_duplicate_archive_requires_confirmed_tmux_parent_and_legacy_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
+        crate::services::discord::install_engine_probes();
         let database = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = database.connect_and_migrate().await;
         let patches = Arc::new(AtomicUsize::new(0));
