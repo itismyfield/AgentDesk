@@ -34,6 +34,41 @@ use crate::services::tui_o::repost::send::{
 };
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 
+/// WARN lines written on this thread while the guard lives.
+#[derive(Clone, Default)]
+struct Warns(Arc<StdMutex<Vec<u8>>>);
+
+impl std::io::Write for Warns {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Warns {
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        crate::logging::test_capture::pin_callsite_interest();
+        let sink = self.clone();
+        let fmt = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN);
+        tracing::subscriber::set_default(fmt.with_writer(move || sink.clone()).finish())
+    }
+    fn count(&self, end: &str) -> usize {
+        let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        let unconfirmed =
+            |line: &&str| line.contains("re-post slot ended without a confirmed post");
+        let ended = format!("end=\"{end}\"");
+        text.lines()
+            .filter(unconfirmed)
+            .filter(|line| line.contains(&ended))
+            .count()
+    }
+}
+
 /// Holds the lease while alive; the writer's `held` counts live holds.
 #[derive(Debug)]
 struct TestLease(Arc<AtomicUsize>);
@@ -413,6 +448,8 @@ async fn f5_t02_t25_gate_lost_after_grant_keeps_the_spent_slot_pg() {
     let pool = db.connect_and_migrate().await;
     let dir = tempfile::tempdir().unwrap();
     let key = admit_on(&pool, &mut sidecar(&dir), &[(3, "t25")], "piece").await[0].clone();
+    let warns = Warns::default();
+    let _capture = warns.capture();
     let run = holder("a");
     let mut runner = runner(&pool, &run);
     let mut writer = TestWriter::new();
@@ -452,6 +489,11 @@ async fn f5_t02_t25_gate_lost_after_grant_keeps_the_spent_slot_pg() {
     let last = runner.try_next_dispatch(&mut writer, intent);
     assert_eq!(turn_step(&last.await.unwrap()), TurnStep::Done);
     assert_eq!(slots(&pool, &key).await.len(), 3);
+    // Both spent slots without a confirmed post are told.
+    assert_eq!(
+        (warns.count("not_admitted"), warns.count("uncertain")),
+        (1, 1)
+    );
     pool.close().await;
     db.drop().await;
 }
@@ -521,6 +563,8 @@ async fn f5_t06_first_transport_poll_and_wire_guard_pg() {
     let mut runner = runner(&pool, &run);
     let mut writer = TestWriter::new();
     let epoch = writer.gate.acquired();
+    let warns = Warns::default();
+    let _capture = warns.capture();
 
     // The first poll already sees this send's Prepared at the admitted epoch.
     let intent = DispatchIntent::Auto(evidence(&pool, &keys[0], &run).await);
@@ -563,6 +607,7 @@ async fn f5_t06_first_transport_poll_and_wire_guard_pg() {
     let end = started.finish(&mut writer, &pool).await.unwrap();
     assert!(matches!(end, DispatchEnd::Withdrawn(_)), "{end:?}");
     assert_eq!((wire.posts(), writer.prepared().len()), (0, 1));
+    assert_eq!((warns.count("unsent"), warns.count("withdrawn")), (1, 1));
     pool.close().await;
     db.drop().await;
 }

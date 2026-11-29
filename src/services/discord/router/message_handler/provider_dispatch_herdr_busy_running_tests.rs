@@ -166,3 +166,93 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
         });
     }
 }
+
+/// WARN lines written on this thread into `logs` while the guard lives.
+fn warn_capture(logs: &Arc<std::sync::Mutex<Vec<u8>>>) -> tracing::subscriber::DefaultGuard {
+    crate::logging::test_capture::pin_callsite_interest();
+    let logs = logs.clone();
+    let fmt = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN);
+    let sink = move || Sink(logs.clone());
+    tracing::subscriber::set_default(fmt.with_writer(sink).finish())
+}
+
+struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn warned(logs: &Arc<std::sync::Mutex<Vec<u8>>>, message: &str) -> usize {
+    let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    text.matches(message).count()
+}
+
+/// An unsent front whose owner queue cannot be read gets no queue marker, and says why.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unsent_front_warns_when_the_owner_queue_cannot_be_read() {
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = poise::serenity_prelude::ChannelId::new(8_516_201);
+    shared.mailboxes.insert_reply_dropping_for_test(channel);
+    let item = json!({"author_id": 7, "message_id": 8_516_201_001u64, "text": "held"});
+    let before = shared.turn_view_reconciler.ops().len();
+    let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let _capture = warn_capture(&logs);
+        let unsent = Err("NotSent(\"busy\")".to_string());
+        let note = crate::services::discord::router::message_handler::busy_retry::note_unsent_front;
+        let originals = [serde_json::from_value(item).unwrap()];
+        note(&shared, &ProviderKind::Claude, channel, &originals, &unsent).await;
+    }
+    shared.mailboxes.remove_fixture_for_test(channel);
+    assert_eq!(
+        shared.turn_view_reconciler.ops().len(),
+        before,
+        "no queue marker"
+    );
+    let message = "busy result marker skipped: owner queue unreadable";
+    assert_eq!(warned(&logs, message), 1);
+}
+
+/// Only a failed thread-parent read is told; an ordinary channel with no parent stays quiet.
+#[tokio::test(flavor = "current_thread")]
+async fn busy_result_warns_only_when_the_thread_parent_read_fails() {
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::{
+        self, DiscordMockState,
+    };
+    let (plain, failing) = (8_516_202u64, 8_516_203u64);
+    let mock = DiscordMockState::new();
+    mock.allow_channel(plain);
+    mock.fail_channel(failing);
+    let (proxy, gateway, _server) = discord_mock::start(mock).await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let unsent = Err("NotSent(\"busy\")".to_string());
+    let note = crate::services::discord::router::message_handler::busy_retry::note_busy_result;
+    let message = "busy result marker skipped: thread parent unreadable";
+    for (channel, expected) in [(plain, 0), (failing, 1)] {
+        let before = warned(&logs, message);
+        let _capture = warn_capture(&logs);
+        let fallback = [format!("{channel}001")];
+        let channel = poise::serenity_prelude::ChannelId::new(channel);
+        note(
+            &shared,
+            &ProviderKind::Claude,
+            channel,
+            &[],
+            &fallback,
+            &unsent,
+        )
+        .await;
+        assert_eq!(warned(&logs, message) - before, expected, "{channel}");
+    }
+}

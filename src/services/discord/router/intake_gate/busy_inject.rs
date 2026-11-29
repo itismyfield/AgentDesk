@@ -518,6 +518,59 @@ mod tests {
         assert_eq!(ops, [('📬', true)]);
     }
 
+    /// A handback whose owner cannot be read has no originals to show, and says why.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn handback_originals_warns_when_the_owner_is_unreachable() {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let channel = ChannelId::new(8_516_101);
+        shared.mailboxes.insert_reply_dropping_for_test(channel);
+        let item =
+            serde_json::json!({"author_id": 7, "message_id": 8_516_101_001u64, "text": "held"});
+        let front = (None, serde_json::from_value(item).unwrap());
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let originals = {
+            let _capture = warn_capture(&logs);
+            handback_originals(&shared, channel, &front).await
+        };
+        shared.mailboxes.remove_fixture_for_test(channel);
+        assert!(originals.is_empty());
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            logs.matches("busy handback originals unreadable").count(),
+            1,
+            "{logs}"
+        );
+    }
+
+    /// WARN lines written on this thread into `logs` while the guard lives.
+    #[cfg(unix)]
+    fn warn_capture(
+        logs: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    ) -> tracing::subscriber::DefaultGuard {
+        crate::logging::test_capture::pin_callsite_interest();
+        let logs = logs.clone();
+        let fmt = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN);
+        let sink = move || Sink(logs.clone());
+        tracing::subscriber::set_default(fmt.with_writer(sink).finish())
+    }
+
+    #[cfg(unix)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    #[cfg(unix)]
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// Only `*` or a list of channel ids opens the gate; anything unreadable keeps it shut.
     #[test]
     fn the_gate_opens_only_on_all_or_a_readable_channel_list() {

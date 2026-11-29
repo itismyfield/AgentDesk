@@ -374,3 +374,63 @@ async fn a_host_that_starts_no_server_keeps_the_existing_server_path_pg() {
     assert_eq!(fx.row().await, Some(before), "the row is kept");
     fx.close().await;
 }
+
+/// WARN lines written on this thread while the guard lives.
+#[derive(Clone, Default)]
+struct Warns(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Warns {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Warns {
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        crate::logging::test_capture::pin_callsite_interest();
+        let sink = self.clone();
+        let fmt = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN);
+        tracing::subscriber::set_default(fmt.with_writer(move || sink.clone()).finish())
+    }
+    fn recovery(&self) -> usize {
+        let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        text.matches("herdr_server_replaced recovery").count()
+    }
+}
+
+/// A replaced server whose recovery keeps failing warns on the second and tenth failure only.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failing_server_replacement_recovery_warns_twice_at_most_pg() {
+    let fx = Fx::new().await;
+    fx.bound().await;
+    let _listener = UnixListener::bind(fx.socket()).unwrap();
+    let current = fx.current();
+    fx.grant(ServerWitness {
+        pid: current.pid + 1,
+        ..current
+    });
+    let channel = ChannelId::new(CHANNEL);
+    let warns = Warns::default();
+    let _capture = warns.capture();
+    for _ in 0..11 {
+        assert!(owner::hold_queue(&fx.shared, &ProviderKind::Claude, channel).await);
+        let settled = async || match RECOVERING.lock().unwrap().contains(&CHANNEL) {
+            true => Err("recovery still running".to_string()),
+            false => Ok(()),
+        };
+        let wait = crate::test_support::wait::poll_within(
+            settled,
+            crate::test_support::wait::WAIT_CAP,
+            "recovery settles",
+        );
+        wait.await.unwrap();
+    }
+    assert_eq!(warns.recovery(), 2);
+    fx.close().await;
+}
