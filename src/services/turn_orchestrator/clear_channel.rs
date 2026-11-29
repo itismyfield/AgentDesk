@@ -240,11 +240,15 @@ pub(super) fn clear_channel_state(
     let mut persistence = write_cleared_files(state, channel_id, &persistence, disk_trusted);
     persistence.not_waiting = not_waiting;
     persistence.count_unknown = marker_unreadable || queue_unreadable || unknown_reservation;
+    let removed_inputs = (queue_exit_events.iter())
+        .map(|event| event.intervention.clone())
+        .collect();
     ClearChannelResult {
         removed_token,
         queue_exit_events,
         discarded_message_ids,
         persistence,
+        removed_inputs,
     }
 }
 

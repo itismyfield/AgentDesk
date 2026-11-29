@@ -23,8 +23,14 @@ pub struct WaitingInputsQuery {
 #[derive(Debug, Default, Deserialize)]
 pub struct CancelWaitingInputsBody {
     /// One waiting input; absent cancels every waiting input, as `/cancel-queued` without an ID.
+    /// An explicit `null` stays `Some(Null)` so it is refused instead of clearing everything.
+    #[serde(default, deserialize_with = "present")]
     pub message_id: Option<Value>,
     pub provider: Option<String>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(raw: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(raw).map(Some)
 }
 
 fn refusal(status: StatusCode, error: impl Into<String>) -> Reply {
@@ -99,7 +105,7 @@ pub async fn cancel_queued_inputs(
         (Err(reply), _) | (_, Err(reply)) => return reply,
     };
     let target = match body.message_id {
-        None | Some(Value::Null) => None,
+        None => None,
         Some(raw) => {
             let id = match &raw {
                 Value::String(text) => text.trim().parse::<u64>().ok(),

@@ -200,28 +200,24 @@ pub(in crate::services::discord) async fn mailbox_cancel_all_waiting(
             let mut ids = result.discarded_message_ids;
             ids.sort_unstable();
             ids.dedup();
-            let queued = ids
-                .into_iter()
-                .map(|id| {
-                    let original = result
-                        .queue_exit_events
-                        .iter()
-                        .map(|e| &e.intervention)
-                        .find(|i| i.message_id == id || i.source_message_ids.contains(&id));
-                    CancelledInput {
-                        author: original.map_or(0, |i| i.author_id.get()),
-                        bot: original.is_some_and(|i| i.author_is_bot),
-                        id: id.get(),
-                        text: original.map_or_else(
-                            || "전달 직전 입력(본문 없음)".into(),
-                            |i| {
-                                i.source_text_segments()
-                                    .into_iter()
-                                    .find(|segment| segment.message_id == id)
-                                    .map_or_else(|| i.text.clone(), |segment| segment.text)
-                            },
-                        ),
-                    }
+            let originals: Vec<_> = (ids.iter())
+                .map(|id| (*id, waiting_inputs::original(&result.removed_inputs, *id)))
+                .collect();
+            let queued = (originals.iter())
+                .map(|(id, original)| CancelledInput {
+                    author: original.as_ref().map_or(0, |i| i.author_id.get()),
+                    bot: original.as_ref().is_some_and(|i| i.author_is_bot),
+                    id: id.get(),
+                    text: original
+                        .as_ref()
+                        .map_or_else(|| "전달 직전 입력(본문 없음)".into(), |i| i.text.clone()),
+                })
+                .collect();
+            let events = (originals.into_iter())
+                .filter_map(|(_, original)| original)
+                .map(|intervention| QueueExitEvent {
+                    intervention,
+                    kind: QueueExitKind::Cancelled,
                 })
                 .collect();
             let failed = &result.persistence.failed;
@@ -240,7 +236,7 @@ pub(in crate::services::discord) async fn mailbox_cancel_all_waiting(
                     count_unknown: result.persistence.count_unknown,
                     ..Default::default()
                 },
-                result.queue_exit_events,
+                events,
             )
         }
         Err(error) => {

@@ -387,6 +387,8 @@ pub(crate) struct ClearChannelResult {
     pub(crate) discarded_message_ids: Vec<MessageId>,
     /// The writes that needed their retry or never landed; the clear itself always commits.
     pub(crate) persistence: clear_channel::ClearPersistence,
+    /// The waiting inputs this clear removed, for a full cancel's own 🚫 and audit rows.
+    pub(crate) removed_inputs: Vec<Intervention>,
 }
 
 pub(crate) struct CancelActiveTurnResult {
@@ -975,14 +977,7 @@ impl ChannelMailboxHandle {
 
     #[cfg(test)]
     pub(crate) async fn clear(&self, persistence: QueuePersistenceContext) -> ClearChannelResult {
-        self.clear_or_refused(persistence)
-            .await
-            .unwrap_or(ClearChannelResult {
-                removed_token: None,
-                queue_exit_events: Vec::new(),
-                discarded_message_ids: Vec::new(),
-                persistence: Default::default(),
-            })
+        self.clear_or_refused(persistence).await.unwrap_or_default()
     }
 
     /// #2706: queue-only purge. Drains the intervention queue without

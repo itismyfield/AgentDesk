@@ -4,13 +4,16 @@ use crate::db::turns::TerminalOutcome;
 use crate::services::turn_orchestrator::{
     ChannelMailboxState, ClearChannelResult, QueuePersistenceContext,
     clear_channel::ActivePolicy,
-    clear_pending_user_dispatch,
+    clear_pending_user_dispatch, pending_queue_item_to_intervention,
     pending_queue_persistence::{
         load_channel_pending_dispatch_marker_checked, remove_channel_pending_dispatch_marker,
     },
     release_active_turn_anchor,
 };
 use poise::serenity_prelude::{ChannelId, MessageId};
+
+/// Source IDs a clear discarded and the inputs that carried them.
+type Cleared = (Vec<MessageId>, Vec<PendingQueueItem>);
 
 /// Legacy and unreadable files keep their existing replacement path. A parsed V2 file always
 /// clears through its owner, including the scratch state used when no mailbox is registered.
@@ -65,7 +68,7 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
             .ok_or("no V2 owner")?
             .clear_all(keep, active)
     });
-    let cleared: Result<Vec<MessageId>, String> = cleared.or_else(|error| {
+    let cleared: Result<Cleared, String> = cleared.or_else(|error| {
         tracing::warn!(%error, "V2 clear will readopt the queue and retry once");
         // An explicit clear may replace a stale owner, but still publishes through the same CAS.
         let (path, namespace) = state
@@ -87,11 +90,18 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
         Ok(discarded)
     });
     match cleared {
-        Ok(mut discarded) => {
+        Ok((mut discarded, items)) => {
+            let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
+            let mut removed: Vec<_> = (items.into_iter())
+                .map(|item| pending_queue_item_to_intervention(item, now, instant))
+                .collect();
             let (provider, token) = (&persistence.provider, persistence.token_hash.as_str());
             match load_channel_pending_dispatch_marker_checked(provider, token, channel) {
-                Ok(Some((marker, _))) => discarded
-                    .extend(std::iter::once(marker.message_id).chain(marker.source_message_ids)),
+                Ok(Some((marker, _))) => {
+                    discarded.extend(std::iter::once(marker.message_id));
+                    discarded.extend(marker.source_message_ids.iter().copied());
+                    removed.push(marker);
+                }
                 Ok(None) => {}
                 Err(error) => {
                     tracing::warn!(%error, "clear could not read the dispatch marker");
@@ -99,7 +109,9 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
                 }
             }
             for item in state.intervention_queue.drain(..) {
-                discarded.extend(std::iter::once(item.message_id).chain(item.source_message_ids));
+                discarded.extend(std::iter::once(item.message_id));
+                discarded.extend(item.source_message_ids.iter().copied());
+                removed.push(item);
             }
             discarded.extend(state.pending_user_dispatch);
             discarded.extend(state.pending_user_dispatch_source_ids.iter().copied());
@@ -125,6 +137,11 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
                     .retain(|id| !discarded.contains(id));
                 state.remint_fence.note_discarded(&discarded);
             }
+            removed.retain(|item| {
+                (std::iter::once(&item.message_id).chain(&item.source_message_ids))
+                    .any(|id| discarded.contains(id))
+            });
+            result.removed_inputs = removed;
             result.discarded_message_ids = discarded;
             super::super::release_for_clear(state, persistence);
             state.remint_fence.begin_clear();
@@ -155,7 +172,7 @@ impl Owner {
         &mut self,
         protected: &[MessageId],
         active: ActivePolicy,
-    ) -> Result<Vec<MessageId>, String> {
+    ) -> Result<Cleared, String> {
         self.recover()?;
         let mut next = self.snapshot.clone();
         let at = origin::now_ms();
@@ -191,7 +208,7 @@ impl Owner {
         for input in inputs {
             next.owe_attempt(&input, TerminalOutcome::Cancelled, at);
         }
-        let mut discarded: Vec<_> = next
+        let mut removed: Vec<PendingQueueItem> = next
             .items
             .iter()
             .skip(kept)
@@ -200,14 +217,14 @@ impl Owner {
                     .iter()
                     .flat_map(|entry| entry.input.members()),
             )
-            .map(sources::identity)
+            .cloned()
             .collect();
         if let Some(pending) = next
             .effort_restart
             .as_ref()
             .and_then(|intent| intent.pending())
         {
-            discarded.push(sources::identity(&pending.original));
+            removed.push(pending.original.clone());
         }
         // An armed, protected input keeps all members and their exact attempt for late settlement.
         next.items.truncate(kept);
@@ -239,10 +256,10 @@ impl Owner {
         self.held = None;
         self.unacknowledged.clear();
         self.project_slots();
-        Ok(discarded
-            .into_iter()
+        let ids = (removed.iter().map(sources::identity))
             .flat_map(|identity| identity.sources)
             .map(|source| MessageId::new(source.message_id))
-            .collect())
+            .collect();
+        Ok((ids, removed))
     }
 }
