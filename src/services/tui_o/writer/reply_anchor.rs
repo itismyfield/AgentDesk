@@ -1,5 +1,5 @@
-//! The Discord message a piece replies to: the native run holding the piece's record, then that
-//! run's opener input, else its first joined input. Resolved right before `Prepared`.
+//! The Discord inputs a piece may reply to: those of the native run holding the piece's record
+//! that precede it, the durable or opener anchor first. Resolved right before `Prepared`.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -34,7 +34,8 @@ pub(crate) struct RunAnchor {
     /// The closing record's end; `None` while the run is open.
     pub(crate) end: Option<u64>,
     pub(crate) opener: Option<u64>,
-    pub(crate) joined: Vec<u64>,
+    /// Each joined anchor with the start of the record that placed it, in record order.
+    pub(crate) joined: Vec<(u64, u64)>,
     pub(crate) contested: bool,
 }
 
@@ -60,11 +61,13 @@ pub(crate) enum Reply {
     Wait,
     /// Settled with no anchor for the piece's run, or no native view of its source.
     Unbound,
-    /// `record` is set while `binding` is not yet durable; `marks` are joined inputs not yet marked.
+    /// `record` is set while `binding` is not yet durable; `marks` are joined inputs not yet marked;
+    /// `inputs` are the run's anchors placed at or before the piece, earliest first.
     To {
         binding: AnchorBinding,
         record: bool,
         marks: Vec<u64>,
+        inputs: Vec<u64>,
     },
 }
 
@@ -173,17 +176,28 @@ impl Anchors {
         let marks: Vec<u64> = run
             .joined
             .iter()
-            .copied()
+            .map(|(j, _)| *j)
             .filter(|j| !marked.contains(j))
             .collect();
         // A durable anchor outlives a later analysis that no longer names it.
         let anchor = pin
             .map(|pin| pin.anchor)
             .or(run.opener)
-            .or(run.joined.first().copied());
+            .or(run.joined.first().map(|(j, _)| *j));
         let Some(anchor) = anchor else {
             return Reply::Unbound;
         };
+        // An anchor the analysis does not place as joined stands at the run start.
+        let placed = |a: u64| run.joined.iter().find(|(j, _)| *j == a).map(|(_, p)| *p);
+        let mut inputs = vec![(placed(anchor).unwrap_or(run.start), anchor)];
+        inputs.extend(
+            run.joined
+                .iter()
+                .filter(|(j, _)| *j != anchor)
+                .map(|(j, p)| (*p, *j)),
+        );
+        inputs.retain(|(p, _)| *p <= at);
+        inputs.sort_by_key(|(p, _)| *p);
         let mut joined = marked.to_vec();
         joined.extend(&marks);
         Reply::To {
@@ -195,6 +209,7 @@ impl Anchors {
             },
             record: pin.is_none() || !marks.is_empty(),
             marks,
+            inputs: inputs.into_iter().map(|(_, a)| a).collect(),
         }
     }
 }

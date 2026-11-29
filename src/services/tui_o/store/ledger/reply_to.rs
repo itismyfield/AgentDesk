@@ -12,6 +12,11 @@ impl LedgerState {
         self.reply_tos.get(&serial).copied()
     }
 
+    /// Whether an earlier serial already replied to `anchor`.
+    pub(crate) fn replied(&self, anchor: u64) -> bool {
+        self.reply_tos.values().any(|old| *old == anchor)
+    }
+
     /// As an output origin: only for the next serial, before its `Prepared`, never replaced.
     pub(super) fn replay_reply_to(&mut self, serial: u64, anchor: u64) {
         let replaced = self
