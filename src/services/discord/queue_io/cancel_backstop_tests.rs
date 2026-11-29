@@ -738,6 +738,7 @@ mod waiting_input_cancel {
     use crate::services::discord::health::register_inject_runtime;
     use crate::services::discord::queue_io::waiting_inputs::WaitingCancelReport;
     use crate::services::provider::CancelToken;
+    use crate::services::turn_orchestrator::queued_head::v2::Owner;
     use crate::services::turn_orchestrator::{
         ActiveTurnKind, pending_queue_item_to_intervention, v2_queue,
     };
@@ -986,6 +987,18 @@ mod waiting_input_cancel {
             body: &str,
             content_type: Option<&str>,
         ) -> (StatusCode, serde_json::Value) {
+            let uri = format!("/channels/{}/queued-inputs/cancel", self.channel.get());
+            self.call(pool, "POST", uri, body, content_type).await
+        }
+
+        async fn call(
+            &self,
+            pool: &sqlx::PgPool,
+            method: &str,
+            uri: String,
+            body: &str,
+            content_type: Option<&str>,
+        ) -> (StatusCode, serde_json::Value) {
             use tower::ServiceExt;
             let registry = Some(self.registry.clone());
             let app = crate::services::discord::herdr_terminate::route_tests::app(
@@ -993,8 +1006,7 @@ mod waiting_input_cancel {
                 registry,
                 Some(pool.clone()),
             );
-            let uri = format!("/channels/{}/queued-inputs/cancel", self.channel.get());
-            let request = axum::http::Request::builder().method("POST").uri(uri);
+            let request = axum::http::Request::builder().method(method).uri(uri);
             let request = match content_type {
                 Some(value) => request.header("content-type", value),
                 None => request,
@@ -1163,33 +1175,133 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// After a restart the bot's runtime has no mailbox for the channel, only the queue file it
-    /// kept; the clear still finds that runtime and removes every input in the file.
+    /// A runtime of the same bot started on the queue file `before` left, with no mailbox for the
+    /// channel yet, as a restart finds it; `before` keeps running without its V2 owner.
+    async fn restarted(before: &Rig, pool: &sqlx::PgPool) -> Rig {
+        let registry = Arc::new(HealthRegistry::new());
+        let channels = [before.channel.get()];
+        let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
+        let _ = shared.http.cached_bot_token.set("Bot test-token".into());
+        assert!(shared.mailboxes.peek(before.channel).is_none());
+        Rig {
+            registry,
+            shared,
+            channel: before.channel,
+            token: Arc::new(CancelToken::new()),
+        }
+    }
+
+    /// `busy_rig`'s V2 queue after `shape` ran on its owner, left on disk only: the owner is taken
+    /// off, and the old runtime, a restarted one and the snapshot `shape` left are returned.
+    async fn kept_on_disk(
+        channel: u64,
+        pool: &sqlx::PgPool,
+        shape: impl FnOnce(&mut Owner) -> Result<(), String> + Send + 'static,
+    ) -> (Rig, Rig, serde_json::Value) {
+        let before = busy_rig(channel, Some(pool.clone())).await;
+        let handle = before.shared.mailbox(before.channel);
+        let left = handle.v2_request(move |slot| {
+            let mut owner = slot.take().ok_or("fixture needs the V2 owner")?;
+            shape(&mut owner)?;
+            owner.json()
+        });
+        let left = left.await.unwrap();
+        let after = restarted(&before, pool).await;
+        (before, after, left)
+    }
+
+    /// An armed head over the user input on `pane`, the bot and synthetic inputs waiting behind it.
+    fn arm_user_input(owner: &mut Owner, pane: &str) -> Result<(), String> {
+        let attempt = serde_json::from_value(serde_json::json!({"nonce": "armed-849701",
+            "provider": "claude", "target": {"host": "tmux", "owner": pane,
+            "root": "/test", "execution_nonce": "execution"}, "source": {"kind": "existing",
+            "session_id": "native", "transcript": "/test/log", "file": [1, 2], "offset": 0}}));
+        let attempt = attempt.map_err(|error| error.to_string())?;
+        let user = ITEMS[0].1;
+        let prepared = move |item: &crate::services::turn_orchestrator::PendingQueueItem| {
+            (item.message_id == user).then(|| (String::new(), item.text.clone()))
+        };
+        let key = owner.reserve_unit(attempt, prepared)?;
+        owner.arm(&key, 0).map(drop)
+    }
+
+    impl Rig {
+        async fn get(&self, pool: &sqlx::PgPool) -> (StatusCode, serde_json::Value) {
+            let uri = format!("/channels/{}/queued-inputs", self.channel.get());
+            self.call(pool, "GET", uri, "", None).await
+        }
+
+        fn listed(body: &serde_json::Value) -> Vec<u64> {
+            let inputs = body["inputs"].as_array().cloned().unwrap_or_default();
+            let ids = inputs.iter().map(|input| input["message_id"].as_str());
+            ids.map(|id| id.unwrap_or_default().parse().unwrap_or(0))
+                .collect()
+        }
+
+        async fn owner_json(&self) -> serde_json::Value {
+            let handle = self.shared.mailbox(self.channel);
+            let json = handle.v2_request(|slot| slot.as_ref().ok_or("no V2 owner")?.json());
+            json.await.unwrap()
+        }
+    }
+
+    /// Bound admission records a snapshot holds against an attempt rather than a queue slot.
+    fn attempt_binds(snapshot: &serde_json::Value) -> Vec<serde_json::Value> {
+        let binds = snapshot["admission_binds"].as_array().cloned();
+        let binds = binds.unwrap_or_default().into_iter();
+        binds
+            .filter(|bind| bind["at"].to_string().contains("attempt"))
+            .collect()
+    }
+
+    /// A restarted runtime with only the queue file lists every input in it, cancels one by ID with
+    /// its 🚫 and audit row, and a later restart does not bring that input back.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_lists_and_cancels_one_input_of_a_queue_kept_only_on_disk_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (before, after, _) = kept_on_disk(7_849_800, &pool, |_| Ok(())).await;
+        let [(_, user, _), (_, bot, _), (_, synthetic, _)] = ITEMS;
+        let (status, listed) = after.get(&pool).await;
+        assert_eq!(
+            (status, &listed["count"]),
+            (StatusCode::OK, &serde_json::json!(3)),
+            "{listed}"
+        );
+        assert_eq!(Rig::listed(&listed), [synthetic, bot, user]);
+        let one = format!(r#"{{"message_id":"{bot}"}}"#);
+        let (status, body) = after.post(&pool, &one).await;
+        assert_eq!(
+            (status, &body["outcome"], &body["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("cancelled"),
+                &serde_json::json!(1)
+            ),
+            "{body}"
+        );
+        assert_eq!(removed_ids(&body), [bot]);
+        assert_eq!(body["remaining"], serde_json::json!(2), "{body}");
+        assert_eq!(after.banned(), [bot]);
+        assert_eq!(after.discarded_rows(&pool).await, [bot]);
+        let (_, listed) = after.get(&pool).await;
+        assert_eq!(Rig::listed(&listed), [synthetic, user]);
+        let again = restarted(&after, &pool).await;
+        let (_, listed) = again.get(&pool).await;
+        assert_eq!(Rig::listed(&listed), [synthetic, user], "{listed}");
+        drop(before);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// The same queue left on disk, cleared without an ID, removes every input in the file.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_cancels_a_queue_kept_only_on_disk_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let before = busy_rig(7_849_800, Some(pool.clone())).await;
-        let handle = before.shared.mailbox(before.channel);
-        assert!(
-            handle
-                .v2_request(|slot| Ok(slot.take().is_some()))
-                .await
-                .unwrap()
-        );
-        let registry = Arc::new(HealthRegistry::new());
-        let shared =
-            register_inject_runtime(&registry, &[before.channel.get()], Some(pool.clone()));
-        let shared = shared.await;
-        let _ = shared.http.cached_bot_token.set("Bot test-token".into());
-        assert!(shared.mailboxes.peek(before.channel).is_none());
-        let after = Rig {
-            registry,
-            shared,
-            channel: before.channel,
-            token: Arc::new(CancelToken::new()),
-        };
+        let (before, after, _) = kept_on_disk(7_849_805, &pool, |_| Ok(())).await;
         let (status, body) = after.post(&pool, "{}").await;
         let ids = ITEMS.map(|item| item.1);
         assert_eq!(
@@ -1202,10 +1314,136 @@ mod waiting_input_cancel {
             "{body}"
         );
         assert_eq!(removed_ids(&body), ids);
+        assert_eq!(body["remaining"], serde_json::json!(0), "{body}");
         let mut banned = after.banned();
         banned.sort_unstable();
         assert_eq!(banned, [ids[0], ids[1]]);
         assert_eq!(after.discarded_rows(&pool).await, ids);
+        drop(before);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// A V2 file left holding only a retained input an earlier clear already cancelled: a clear on
+    /// the restarted runtime removes nothing and reports nothing removed.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_skips_retained_inputs_an_earlier_clear_cancelled_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (before, after, left) = kept_on_disk(7_849_806, &pool, |owner| {
+            arm_user_input(owner, "cancel-pane-retained")?;
+            owner.tick(u64::MAX / 4)?;
+            owner.clear_waiting().map(drop)
+        })
+        .await;
+        let retained = left["retained_inputs"].as_array().cloned();
+        let retained = retained.unwrap_or_default();
+        assert_eq!(
+            retained.len(),
+            1,
+            "fixture must retain the user input: {left}"
+        );
+        assert_eq!(retained[0]["notice"]["kind"], "cleared", "{left}");
+        assert_eq!(left["items"], serde_json::json!([]), "{left}");
+        let (status, body) = after.post(&pool, "{}").await;
+        assert_eq!(
+            (status, &body["outcome"], &body["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("not_waiting"),
+                &serde_json::json!(0)
+            ),
+            "{body}"
+        );
+        assert!(after.banned().is_empty());
+        assert!(after.discarded_rows(&pool).await.is_empty());
+        drop(before);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// A V2 file left with an armed head and inputs waiting behind it: a clear on the restarted
+    /// runtime removes only the waiting inputs and keeps the head, its attempt and its binds.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_keeps_the_armed_head_of_an_unadopted_queue_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (before, after, left) = kept_on_disk(7_849_807, &pool, |owner| {
+            arm_user_input(owner, "cancel-pane-armed")
+        })
+        .await;
+        let [(_, user, _), (_, bot, _), (_, synthetic, _)] = ITEMS;
+        assert_eq!(
+            left["head_injection"]["original"]["message_id"], user,
+            "{left}"
+        );
+        let (status, body) = after.post(&pool, "{}").await;
+        assert_eq!(
+            (status, &body["outcome"], &body["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("cancelled"),
+                &serde_json::json!(2)
+            ),
+            "{body}"
+        );
+        assert_eq!(removed_ids(&body), [bot, synthetic]);
+        assert_eq!(after.banned(), [bot]);
+        let kept = after.owner_json().await;
+        assert_eq!(kept["head_injection"], left["head_injection"], "{kept}");
+        assert_eq!(attempt_binds(&kept), attempt_binds(&left), "{kept}");
+        drop(before);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// Two providers serve the channel; one holds a waiting input and the other only a V2 file left
+    /// empty. A request naming no provider is answered by the one with the input.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_list_picks_the_provider_with_an_input_over_an_empty_queue_file_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let registry = Arc::new(HealthRegistry::new());
+        let channel = 7_849_808;
+        let codex = crate::services::discord::health::register_inject_runtime_for_provider(
+            &registry,
+            &[channel],
+            Some(pool.clone()),
+            ProviderKind::Codex,
+        )
+        .await;
+        let persistence =
+            queue_persistence_context(&codex, &ProviderKind::Codex, ChannelId::new(channel));
+        let (path, namespace) = v2_queue(&persistence, ChannelId::new(channel)).unwrap();
+        let handle = codex.mailbox(ChannelId::new(channel));
+        handle.v2_adopt(path.clone(), namespace).await.unwrap();
+        let item = serde_json::from_value(serde_json::json!({"author_id": 7,
+            "message_id": ITEMS[0].1, "source_message_ids": [ITEMS[0].1],
+            "channel_id": channel, "queued_generation": 5, "text": "codex input"}));
+        let context = serde_json::json!({"origin": "headless"});
+        let admitted =
+            handle.v2_admit_ticket_with_context(item.unwrap(), "t-codex".into(), context);
+        admitted.await.unwrap();
+        let emptied = handle.v2_request(|slot| {
+            let mut owner = slot.take().ok_or("no V2 owner")?;
+            owner.clear_waiting().map(drop)
+        });
+        emptied.await.unwrap();
+        assert!(path.exists(), "fixture must leave an empty V2 file");
+        let claude = legacy_rig_in(registry, channel, Some(pool.clone())).await;
+        let (status, listed) = claude.get(&pool).await;
+        assert_eq!(
+            (status, &listed["provider"], &listed["count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("claude"),
+                &serde_json::json!(1)
+            ),
+            "{listed}"
+        );
         pool.close().await;
         db.drop().await;
     }
