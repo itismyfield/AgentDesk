@@ -46,7 +46,7 @@ pub fn cases(bot_id: u64) -> Vec<(String, String)> {
     ];
     let mut out = Vec::new();
     for (name, text) in samples {
-        for (index, (piece, _)) in split_for_shadow(text.trim()).into_iter().enumerate() {
+        for (index, piece, _) in split_for_shadow(text.trim()) {
             out.push((format!("{name}#{index}"), piece));
         }
     }

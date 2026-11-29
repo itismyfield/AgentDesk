@@ -414,9 +414,8 @@ impl UnitDeriver {
         }
         let work: Vec<_> = match (planned, content) {
             (UnitPlan::Pieces(_), UnitContent::Payload(text)) => {
-                let pieces = split_for_shadow(text.trim()).into_iter().enumerate();
-                let piece = |(index, (payload, _)): (usize, (String, usize))| {
-                    let index = u32::try_from(index).unwrap_or(u32::MAX);
+                let pieces = split_for_shadow(text.trim()).into_iter();
+                let piece = |(index, payload, _): (u32, String, usize)| {
                     Derived::Piece(PieceWork {
                         output_origin: None,
                         unit_key: unit_key.clone(),

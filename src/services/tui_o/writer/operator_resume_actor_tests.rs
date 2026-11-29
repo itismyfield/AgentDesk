@@ -90,7 +90,7 @@ async fn operator_resume_middle_piece_and_following_output_survive_actor_restart
         let sent = harness.port.posts();
         let mut expected: Vec<_> = crate::domain::message_split::split_for_shadow(&body)
             .into_iter()
-            .map(|(payload, _)| payload)
+            .map(|(_, payload, _)| payload)
             .collect();
         if provider == ShadowProvider::Codex {
             expected.push("-# ✅ 완료".into());

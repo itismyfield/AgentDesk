@@ -346,7 +346,7 @@ fn derivation_splits_each_unit_once_and_excludes_or_blocks_the_rest() {
         payloads,
         expected
             .into_iter()
-            .map(|(text, _)| text)
+            .map(|(_, text, _)| text)
             .collect::<Vec<_>>()
     );
     assert!(
@@ -640,4 +640,84 @@ async fn a_gateway_return_ends_the_pause_in_process_health() {
     harness.gate.uncertain();
     assert_eq!(writer.deliver(&piece("m2", "b")).await, Step::NoGateway);
     assert_eq!(health_reasons(), paused);
+}
+
+/// A ledger from the untrimmed split names pieces by split index, so the outcome of a blank piece
+/// that is now dropped never settles the body after it.
+#[tokio::test(start_paused = true)]
+async fn untrimmed_split_ledger_never_settles_the_body_after_a_dropped_blank_piece() {
+    let body = format!("{}\n{}\nB tail", "A".repeat(1985), " ".repeat(1995));
+    for state in ["posted", "unresolved", "rejected", "authorized", "open"] {
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let line = row("msg_blank", &body);
+        let (end, line) = (line.len() as u64, line[..line.len() - 1].to_vec());
+        let record = CapturedRecord {
+            start: 0,
+            end,
+            line,
+        };
+        let work = UnitDeriver::new(CHANNEL, ShadowProvider::Claude).derive(&record);
+        let Some(Derived::Piece(first)) = work.first() else {
+            panic!("{work:?}")
+        };
+        let mut channel = harness.channel();
+        let mut append = |entry| channel.append_ledger(entry).unwrap();
+        for (serial, payload) in [(0, "A".repeat(1985)), (1, " ".repeat(1990))] {
+            let (unit_key, piece_index) = (first.unit_key.clone(), serial as u32);
+            append(LedgerEntry::Prepared {
+                serial,
+                unit_key,
+                piece_index,
+                payload,
+                anchor_id: 100,
+                epoch: 1,
+                local_retry: None,
+                notice_origin: None,
+            });
+            if serial == 0 {
+                append(LedgerEntry::Posted {
+                    serial,
+                    msg_id: 900,
+                    confirmation: None,
+                });
+            }
+        }
+        match state {
+            "posted" => append(LedgerEntry::Posted {
+                serial: 1,
+                msg_id: 901,
+                confirmation: None,
+            }),
+            "unresolved" => append(LedgerEntry::Unresolved {
+                serial: 1,
+                reason: "withheld".into(),
+            }),
+            "open" => {
+                harness.port.say(BOT + 1, "user");
+            }
+            _ => append(LedgerEntry::Rejected {
+                serial: 1,
+                status: 400,
+            }),
+        }
+        drop(channel);
+        if state == "authorized" {
+            harness
+                .store
+                .record_operator_resume(CHANNEL, 1, "operator", "restored")
+                .unwrap();
+        }
+        let mut writer = harness.writer();
+        for item in &work {
+            assert_eq!(writer.deliver(item).await, Step::Done, "{state}");
+        }
+        assert_eq!(harness.port.posts(), ["B tail"], "{state}: sent once");
+        let latest = writer.store().ledger().latest_piece(&first.unit_key, 2);
+        let outcome = latest.and_then(|(_, piece)| piece.outcome.clone());
+        assert!(
+            matches!(outcome, Some(PieceOutcome::Posted(_))),
+            "{state}: {outcome:?}"
+        );
+    }
 }

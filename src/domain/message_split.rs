@@ -233,14 +233,18 @@ pub fn needs_multiple_messages(text: &str) -> bool {
     discord_message_units(text) > DISCORD_MSG_LIMIT
 }
 
-/// Legacy split pieces trimmed as Discord stores content, with their UTF-16 unit counts.
-/// A blank piece is dropped because Discord refuses an empty message.
-pub(crate) fn split_for_shadow(text: &str) -> Vec<(String, usize)> {
-    let with_units = |piece: &str| (piece.to_owned(), discord_message_units(piece));
+/// Legacy split pieces trimmed as Discord stores content, as (legacy index, payload, UTF-16 units).
+/// A blank piece is dropped but keeps its index, so ledger rows keep naming the same piece.
+pub(crate) fn split_for_shadow(text: &str) -> Vec<(u32, String, usize)> {
+    let with_units = |(index, piece): (usize, &str)| {
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        (index, piece.to_owned(), discord_message_units(piece))
+    };
     let pieces = split_message(text);
-    let trimmed = pieces.iter().map(|piece| piece.trim());
-    trimmed
-        .filter(|piece| !piece.is_empty())
+    pieces
+        .iter()
+        .map(String::as_str)
+        .enumerate()
         .map(with_units)
         .collect()
 }
@@ -251,21 +255,27 @@ mod tests {
 
     #[test]
     fn shadow_pieces_drop_the_edge_and_blank_whitespace_discord_trims() {
-        let a = "a".repeat(1980);
+        let a = "a".repeat(1985);
         let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-        for text in [
-            format!("{a}\n\n{}", "b".repeat(100)),
-            format!("{a}\n  - item"),
-            format!("{a}\n{}\nb", " ".repeat(1995)),
+        for (text, kept) in [
+            (format!("{a}\n\n{}", "b".repeat(100)), [0, 1]),
+            (format!("{a}\n  - item"), [0, 1]),
+            (format!("{a}\n{}\nb", " ".repeat(1995)), [0, 2]),
         ] {
             let pieces = split_for_shadow(&text);
-            assert!(pieces.len() > 1, "{text:?} must split");
-            for (piece, units) in &pieces {
+            let indices: Vec<_> = pieces.iter().map(|(index, ..)| *index).collect();
+            assert_eq!(indices, kept, "a dropped blank piece keeps its split index");
+            for (_, piece, units) in &pieces {
                 assert!(!piece.is_empty() && piece.trim() == piece, "{piece:?}");
                 assert_eq!(*units, discord_message_units(piece));
             }
-            let joined: Vec<_> = pieces.iter().map(|(piece, _)| piece.as_str()).collect();
+            let joined: Vec<_> = pieces.iter().map(|(_, piece, _)| piece.as_str()).collect();
             assert_eq!(words(&joined.join(" ")), words(&text), "no content is lost");
         }
+        assert!(
+            split_for_shadow(&format!("{a}\n  - item"))[1]
+                .1
+                .starts_with("- item")
+        );
     }
 }

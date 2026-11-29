@@ -27,6 +27,7 @@ pub(in crate::services::discord) struct Port {
     pub on_get: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub get_once: AtomicUsize,
     transform: bool,
+    trim: bool,
 }
 impl DiscordPort for Port {
     fn bot_id(&self) -> u64 {
@@ -43,6 +44,8 @@ impl DiscordPort for Port {
             author_id: 42,
             content: if self.transform {
                 format!("transformed: {content}")
+            } else if self.trim {
+                content.trim().to_owned()
             } else {
                 content
             },
@@ -157,6 +160,8 @@ enum PostEvidence {
     Legacy,
     Exact,
     Transformed,
+    /// Discord trims edge whitespace from what it stores.
+    Trimmed,
 }
 
 impl Fixture {
@@ -268,6 +273,12 @@ impl Fixture {
             ),
         )
         .await
+    }
+
+    async fn trimmed(channel: u64, bodies: &[&str]) -> Self {
+        let evidence = (0, false, false, PostEvidence::Trimmed);
+        let (provider, prefix) = (ProviderKind::Claude, Some((0, true)));
+        Self::new_scoped(channel, provider, bodies, 0, None, prefix, evidence).await
     }
 
     async fn new_scoped(
@@ -394,6 +405,7 @@ impl Fixture {
             on_get: Mutex::new(None),
             get_once: AtomicUsize::new(0),
             transform: evidence == PostEvidence::Transformed,
+            trim: evidence == PostEvidence::Trimmed,
         });
         let mut writer = ChannelWriter::new(channel_store, gate, port.clone(), Lease, Alarms);
         for piece in work {
@@ -2022,7 +2034,7 @@ async fn pieces_split_at_paragraph_and_list_edges_are_confirmed_and_prove_the_ep
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let body = format!("{}\n\n{}\n  - item", "a".repeat(1980), "b".repeat(1985));
-    let f = Fixture::confirmed_with_prefix(744600, &[&body], 0, false).await;
+    let f = Fixture::trimmed(744600, &[&body]).await;
     let plan = f.plan();
     let local = fixture_local(&f).unwrap();
     assert_eq!(plan.pieces.len(), 3);

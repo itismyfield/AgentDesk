@@ -26,17 +26,17 @@ pub fn plan(content: &UnitContent) -> Result<UnitPlan, String> {
     digest_pieces(split_for_shadow(payload)).map(UnitPlan::Pieces)
 }
 
-/// Digests split pieces; a piece over the Discord unit limit blocks the whole unit.
-pub fn digest_pieces(pieces: Vec<(String, usize)>) -> Result<Vec<PieceDigest>, String> {
-    let digest = |(index, (piece, units)): (usize, (String, usize))| {
+/// Digests split pieces under their split index; an oversized piece blocks the whole unit.
+pub fn digest_pieces(pieces: Vec<(u32, String, usize)>) -> Result<Vec<PieceDigest>, String> {
+    let digest = |(index, piece, units): (u32, String, usize)| {
         if units > DISCORD_MSG_LIMIT {
             return Err(format!("split piece {index} has {units} UTF-16 units"));
         }
         Ok(PieceDigest {
-            index: u32::try_from(index).unwrap_or(u32::MAX),
+            index,
             units: u32::try_from(units).unwrap_or(u32::MAX),
             sha256: hex::encode(Sha256::digest(piece.as_bytes())),
         })
     };
-    pieces.into_iter().enumerate().map(digest).collect()
+    pieces.into_iter().map(digest).collect()
 }
