@@ -1071,9 +1071,8 @@ def discover_pg_inventory(
                 head = target[:cut]
                 reexport = use_aliases.get(head[:-1], {}).get(head[-1])
                 heads = [reexport] if reexport and reexport != head else []
-                if not heads and cut < len(target):
-                    # Globs count only where no named import of this segment shadows them.
-                    heads = [(*base, head[-1]) for base in glob_bases(head[:-1])
+                if True:
+                    heads += [(*base, head[-1]) for base in glob_bases(head[:-1])
                              if (*base, head[-1]) in known_modules or head[-1] in use_aliases.get(base, {})
                              or base[:1] and base[0] in unloaded]
                 for rewritten in heads:
