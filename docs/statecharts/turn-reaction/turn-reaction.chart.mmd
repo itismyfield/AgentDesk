@@ -1,0 +1,95 @@
+---
+title: "Claude O channel: who turns an input's hourglass into done"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Watcher attached
+    lg1: No watcher
+    lg2: Breaks DoneOnlyAfterWholePost or FailedRunNeverDone
+    lg3: Path to the DoneOnlyAfterWholePost or FailedRunNeverDone or HourglassEventuallyClears or SuccessfulInputEventuallyDone bug
+    lg4: Repeats forever, so HourglassEventuallyClears or SuccessfulInputEventuallyDone breaks
+  }
+  class lg0 blue
+  class lg1 tan
+  class lg2 breaks
+  class lg3 bugPath
+  class lg4 repeats
+  s0: watcher | turn1 waiting none | turn2 non-native waiting none
+  s1: no watcher | turn1 waiting none | turn2 waiting none
+  s2: watcher | turn1 error waiting none | turn2 non-native waiting none
+  s3: watcher | turn1 running pending | turn2 non-native waiting none
+  s4: no watcher | turn1 running pending | turn2 waiting none
+  s5: watcher | turn1 error running pending | turn2 non-native waiting none
+  s6: watcher | turn1 TUI ended pending | turn2 non-native waiting none
+  s7: no watcher | turn1 TUI ended pending | turn2 waiting none
+  s8: watcher | turn1 error TUI ended pending | turn2 non-native waiting none
+  s9: watcher | turn1 TUI ended done pathB-ran | turn2 non-native waiting none
+  s10: no watcher | turn1 row cleared pending | turn2 waiting none
+  s11: watcher | turn1 error TUI ended done pathB-ran | turn2 non-native waiting none
+  s12: no watcher | turn1 row cleared pending posted-part | turn2 waiting none
+  s13: no watcher | turn1 row cleared pending posted-all | turn2 waiting none
+  s14: no watcher | turn1 row cleared pending posted-all | turn2 running pending
+  s15: no watcher | turn1 row cleared pending posted-all | turn2 TUI ended pending
+  s16: no watcher | turn1 row cleared pending posted-all | turn2 TUI ended pending posted-part
+  s17: no watcher | turn1 row cleared pending posted-all | turn2 row cleared pending posted-part
+  s18: no watcher | turn1 row cleared pending posted-all | turn2 row cleared pending posted-all
+  [*] --> s0
+  [*] --> s1
+  [*] --> s2
+  s0 --> s3: mailbox starts the next input (hourglass on a user input)
+  s1 --> s4: mailbox starts the next input (hourglass on a user input)
+  s2 --> s5: mailbox starts the next input (hourglass on a user input)
+  s3 --> s6: the Claude turn ends
+  s4 --> s7: the Claude turn ends
+  s5 --> s8: the Claude turn ends
+  s6 --> s9: watcher Path B runs from the row or its pre-relay copy
+  s7 --> s10: the row is cleared (native cleanup or the bridge's end)
+  s8 --> s11: watcher Path B runs from the row or its pre-relay copy
+  s10 --> s12: O posts part of the run
+  s12 --> s13: O posts the rest of the run
+  s13 --> s14: mailbox starts the next input (hourglass on a user input)
+  s14 --> s15: the Claude turn ends
+  s15 --> s16: O posts part of the run
+  s16 --> s17: the row is cleared (native cleanup or the bridge's end)
+  s17 --> s18: O posts the rest of the run
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 blue
+  class s0 bugPath
+  class s1 tan
+  class s1 bugPath
+  class s2 blue
+  class s2 bugPath
+  class s3 blue
+  class s3 bugPath
+  class s4 tan
+  class s4 bugPath
+  class s5 blue
+  class s5 bugPath
+  class s6 blue
+  class s6 bugPath
+  class s7 tan
+  class s7 bugPath
+  class s8 blue
+  class s8 bugPath
+  class s9 blue
+  class s9 breaks
+  class s9 bugPath
+  class s10 tan
+  class s10 bugPath
+  class s11 blue
+  class s11 breaks
+  class s11 bugPath
+  class s12 tan
+  class s12 bugPath
+  class s13 tan
+  class s13 bugPath
+  class s14 tan
+  class s14 bugPath
+  class s15 tan
+  class s15 bugPath
+  class s16 tan
+  class s16 bugPath
+  class s17 tan
+  class s17 bugPath
+  class s18 tan
+  class s18 repeats

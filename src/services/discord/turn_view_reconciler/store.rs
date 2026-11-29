@@ -1,5 +1,14 @@
 use super::*;
 
+/// Why a persisted target could not be read as the current state.
+#[derive(Debug)]
+pub(super) enum PersistedReadError {
+    /// The record cannot be this target's state; the unguarded reader deletes it.
+    Invalid(PathBuf),
+    /// The file or its reaction identity cannot be read right now.
+    Unavailable,
+}
+
 impl TurnViewReconciler {
     pub(super) fn target_lock(&self, target: TurnViewTarget) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self
@@ -257,8 +266,31 @@ impl TurnViewReconciler {
         shared: &SharedData,
         source: &'static str,
     ) -> Option<AppliedTarget> {
-        let path = Self::persisted_target_path(target)?;
-        let text = fs::read_to_string(&path).ok()?;
+        match self.read_persisted_target(target, shared, source) {
+            Ok(found) => found,
+            Err(PersistedReadError::Invalid(path)) => {
+                let _ = fs::remove_file(&path);
+                None
+            }
+            Err(PersistedReadError::Unavailable) => None,
+        }
+    }
+
+    /// Reads the persisted target without deleting anything; `Ok(None)` is a missing record.
+    pub(super) fn read_persisted_target(
+        &self,
+        target: TurnViewTarget,
+        shared: &SharedData,
+        source: &'static str,
+    ) -> Result<Option<AppliedTarget>, PersistedReadError> {
+        let Some(path) = Self::persisted_target_path(target) else {
+            return Ok(None);
+        };
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(PersistedReadError::Unavailable),
+        };
         let record = match serde_json::from_str::<PersistedTargetState>(&text) {
             Ok(record) => record,
             Err(error) => {
@@ -268,8 +300,7 @@ impl TurnViewReconciler {
                     source,
                     "turn view persisted reaction state was malformed; deleting"
                 );
-                let _ = fs::remove_file(&path);
-                return None;
+                return Err(PersistedReadError::Invalid(path));
             }
         };
         if !matches!(
@@ -293,8 +324,7 @@ impl TurnViewReconciler {
                 source,
                 "turn view persisted reaction state did not match target; deleting"
             );
-            let _ = fs::remove_file(&path);
-            return None;
+            return Err(PersistedReadError::Invalid(path));
         }
         let Some(recorded_applied) = TurnViewState::from_str(&record.applied) else {
             tracing::warn!(
@@ -303,14 +333,14 @@ impl TurnViewReconciler {
                 source,
                 "turn view persisted reaction state had unknown applied value; deleting"
             );
-            let _ = fs::remove_file(&path);
-            return None;
+            return Err(PersistedReadError::Invalid(path));
         };
         if recorded_applied == TurnViewState::None {
-            let _ = fs::remove_file(&path);
-            return None;
+            return Err(PersistedReadError::Invalid(path));
         }
-        let identity = self.resolve_persisted_identity(&record, shared, source)?;
+        let Some(identity) = self.resolve_persisted_identity(&record, shared, source) else {
+            return Err(PersistedReadError::Unavailable);
+        };
         // Old display versions retain their original letters after the pending marker changes.
         let mut legacy_queue_reactions = Vec::new();
         if record.version <= QUEUED_MARKER_ONLY_STATE_VERSION && recorded_applied.is_queue_marker()
@@ -336,7 +366,7 @@ impl TurnViewReconciler {
             record.start_attempt_id.map(TurnStartAttempt),
         );
         target.legacy_queue_reactions = legacy_queue_reactions;
-        Some(target)
+        Ok(Some(target))
     }
 
     pub(super) fn persist_target(
@@ -397,13 +427,21 @@ impl TurnViewReconciler {
         }
     }
 
-    pub(super) fn delete_persisted_target(&self, target: TurnViewTarget, source: &'static str) {
+    /// Deletes the persisted target; a record that is already gone is a success.
+    pub(super) fn try_delete_persisted_target(
+        target: TurnViewTarget,
+    ) -> Result<(), (PathBuf, std::io::Error)> {
         let Some(path) = Self::persisted_target_path(target) else {
-            return;
+            return Ok(());
         };
-        if let Err(error) = fs::remove_file(&path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err((path, error)),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn delete_persisted_target(&self, target: TurnViewTarget, source: &'static str) {
+        if let Err((path, error)) = Self::try_delete_persisted_target(target) {
             tracing::warn!(
                 path = %path.display(),
                 error = %error,
