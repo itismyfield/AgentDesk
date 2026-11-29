@@ -1512,13 +1512,9 @@ mod waiting_input_cancel {
         banned.sort_unstable();
         twin.sort_unstable();
         assert_eq!(banned, twin);
-        assert!(!banned.is_empty(), "a user input gets its 🚫");
         let rows = api.discarded_rows(pool).await;
         assert_eq!(rows, slash.discarded_rows(pool).await);
-        assert!(
-            !rows.is_empty() && rows.iter().all(|id| expected.contains(id)),
-            "{rows:?}"
-        );
+        assert!(rows.iter().all(|id| expected.contains(id)), "{rows:?}");
         let snapshots = (api.owner_json().await, slash.owner_json().await);
         let (status, again) = api.post(pool, "{}").await;
         assert_eq!(
@@ -1533,8 +1529,6 @@ mod waiting_input_cancel {
         let again = mailbox_cancel_all_waiting(&slash.shared, &ProviderKind::Claude, slash.channel);
         let again = again.await;
         assert_eq!(again.queued.len() + again.retained.len(), 0);
-        api.assert_turn_runs().await;
-        slash.assert_turn_runs().await;
         snapshots
     }
 
@@ -1577,6 +1571,10 @@ mod waiting_input_cancel {
         retain_unconfirmed(&slash).await;
         let user = ITEMS[0].1;
         let (after, twin) = clear_like_the_slash_command(&api, &slash, &pool, &[user]).await;
+        assert_eq!(api.banned(), [user]);
+        assert_eq!(api.discarded_rows(&pool).await, [user]);
+        api.assert_turn_runs().await;
+        slash.assert_turn_runs().await;
         for snapshot in [&after, &twin] {
             let retained = snapshot["retained_inputs"]
                 .as_array()
@@ -1591,26 +1589,140 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// A queue whose only waiting inputs share one primary ID, which the picker hides as
-    /// ambiguous: the HTTP clear takes both the way the slash clear does.
+    /// Two inputs admitted under one synthetic primary ID (the namespace the source fence leaves
+    /// open), which the picker hides as ambiguous: the HTTP clear takes both as the slash clear does.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_inputs_sharing_one_primary_id_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let shared_id = 1_000_000_000_000_849_721;
+        let shared_id = crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 849_721;
         let twice = [(7, shared_id, false), (7, shared_id, false)];
         let api = busy_rig_of(7_849_822, Some(pool.clone()), &twice).await;
         let slash = busy_rig_of(7_849_823, Some(pool.clone()), &twice).await;
-        let picker = api.registry.waiting_inputs(api.channel, None).await;
-        assert!(
-            picker.is_ok_and(|(_, inputs)| inputs.is_empty()),
-            "fixture must hide both inputs from the picker"
-        );
+        for rig in [&api, &slash] {
+            let handle = rig.shared.mailbox(rig.channel);
+            let shape = handle.v2_request(|slot| {
+                let owner = slot.as_ref().ok_or("fixture needs the V2 owner")?;
+                Ok((owner.snapshot.items.len(), owner.cancelable().len()))
+            });
+            assert_eq!(
+                shape.await.unwrap(),
+                (2, 0),
+                "both wait, the picker offers neither"
+            );
+        }
         let expected = [shared_id, shared_id];
         clear_like_the_slash_command(&api, &slash, &pool, &expected).await;
+        assert!(api.banned().is_empty(), "a synthetic ID gets no reaction");
+        api.assert_turn_runs().await;
+        slash.assert_turn_runs().await;
         pool.close().await;
         db.drop().await;
+    }
+
+    /// A V1 mailbox whose last input was dequeued for dispatch but not yet claimed, holding only the
+    /// reservation; the lease is returned so the reservation outlives the fixture.
+    async fn reserved_rig(
+        channel: u64,
+        pool: Option<sqlx::PgPool>,
+    ) -> (
+        Rig,
+        Option<Arc<crate::services::turn_orchestrator::DispatchLease>>,
+    ) {
+        let registry = Arc::new(HealthRegistry::new());
+        let shared = register_inject_runtime(&registry, &[channel], pool).await;
+        let _ = shared.http.cached_bot_token.set("Bot test-token".into());
+        let channel = ChannelId::new(channel);
+        let handle = shared.mailbox(channel);
+        let item = serde_json::from_value(serde_json::json!({"author_id": 7,
+            "message_id": RESERVED, "source_message_ids": [RESERVED], "channel_id": channel.get(),
+            "queued_generation": 5, "text": "reserved input"}));
+        let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
+        let input = pending_queue_item_to_intervention(item.unwrap(), now, instant);
+        let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, channel);
+        assert!(handle.enqueue(input, persistence.clone()).await.enqueued);
+        let taken = handle.take_next_soft(persistence).await;
+        let id = taken
+            .intervention
+            .as_ref()
+            .map(|item| item.message_id.get());
+        assert_eq!(id, Some(RESERVED), "fixture must dequeue the input");
+        let snapshot = handle.snapshot().await;
+        assert!(snapshot.intervention_queue.is_empty());
+        assert_eq!(
+            snapshot.pending_user_dispatch,
+            Some(MessageId::new(RESERVED))
+        );
+        let rig = Rig {
+            registry,
+            shared,
+            channel,
+            token: Arc::new(CancelToken::new()),
+        };
+        (rig, taken.dispatch_lease)
+    }
+
+    const RESERVED: u64 = 1_000_000_000_000_849_731;
+
+    /// An input dequeued for dispatch but not yet claimed by a turn: the HTTP clear takes its
+    /// reservation as the slash clear does, and both mailboxes are left without one.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_takes_a_dequeued_unclaimed_input_like_the_slash_clear_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (api, api_lease) = reserved_rig(7_849_825, Some(pool.clone())).await;
+        let (slash, slash_lease) = reserved_rig(7_849_826, Some(pool.clone())).await;
+        clear_like_the_slash_command_v1(&api, &slash, &pool).await;
+        for rig in [&api, &slash] {
+            let snapshot = rig.shared.mailbox(rig.channel).snapshot().await;
+            assert_eq!(
+                snapshot.pending_user_dispatch, None,
+                "the reservation is released"
+            );
+            assert!(snapshot.intervention_queue.is_empty());
+        }
+        drop((api_lease, slash_lease));
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// `clear_like_the_slash_command` for a V1 mailbox, which has no V2 owner snapshot to return.
+    async fn clear_like_the_slash_command_v1(api: &Rig, slash: &Rig, pool: &sqlx::PgPool) {
+        let (status, body) = api.post(pool, "{}").await;
+        assert_eq!(
+            (status, &body["outcome"], &body["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("cancelled"),
+                &serde_json::json!(1)
+            ),
+            "{body}"
+        );
+        assert_eq!(removed_ids(&body), [RESERVED]);
+        let cleared =
+            mailbox_cancel_all_waiting(&slash.shared, &ProviderKind::Claude, slash.channel);
+        let cleared = cleared.await;
+        let ids: Vec<u64> = (cleared.queued.iter().chain(&cleared.retained))
+            .map(|input| input.id)
+            .collect();
+        assert_eq!(ids, [RESERVED]);
+        assert_eq!(api.banned(), slash.banned());
+        let rows = api.discarded_rows(pool).await;
+        assert_eq!(rows, slash.discarded_rows(pool).await);
+        let (status, again) = api.post(pool, "{}").await;
+        assert_eq!(
+            (status, &again["outcome"], &again["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("not_waiting"),
+                &serde_json::json!(0)
+            ),
+            "{again}"
+        );
+        let again = mailbox_cancel_all_waiting(&slash.shared, &ProviderKind::Claude, slash.channel);
+        assert_eq!(again.await.queued.len(), 0);
     }
 
     /// A misspelt key is refused, not read as an ID-less clear: the queue, its reactions and its
