@@ -252,7 +252,7 @@ pub(in crate::services::discord) fn owner_drive(
                         // A person's start also waits behind a durable external holder.
                         Ok(false) if !synthetic => {
                             let hold = start_wait::durable_hold(&provider, channel);
-                            cause = hold.unwrap_or(cause);
+                            cause = hold.map_or(cause, |_| Screen::Blocked);
                             Ok(hold.is_some())
                         }
                         active => active,
