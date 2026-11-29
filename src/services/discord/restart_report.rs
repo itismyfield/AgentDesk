@@ -544,18 +544,8 @@ fn consume_report_for_routing_failure(
     report: &RestartCompletionReport,
     reason: BotChannelRoutingGuardFailure,
 ) {
-    if !reason.is_expected_cross_bot_skip()
-        && matches!(
-            compare_delete(path, &report.attempt),
-            Ok(SettleOutcome::Settled)
-        )
-    {
-        tracing::warn!(
-            provider = %report.provider,
-            channel_id = report.channel_id,
-            attempt = %report.attempt.as_str(),
-            "restart report provider mismatch"
-        );
+    if !reason.is_expected_cross_bot_skip() {
+        let _ = compare_delete(path, &report.attempt);
     }
 }
 pub(super) async fn flush_restart_reports(
