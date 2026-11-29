@@ -880,8 +880,8 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                         "  [{ts}] 🔐 GATEWAY-LEASE: {} re-acquired singleton lease after transient loss",
                         provider_for_lease.display_name()
                     );
-                    tenure_gate::restart(&shared_for_lease);
                     gate.reacquired();
+                    tenure_gate::restart(&shared_for_lease);
                     shared_for_lease.restart.gateway_lease_diagnostics.adopted();
                     current_lease = Some(new_lease);
                 }
