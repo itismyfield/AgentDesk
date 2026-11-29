@@ -291,7 +291,6 @@ mod create_monotonic_host_tests {
 mod stall_recovery_synthetic_carry_forward_reclaim_tests {
     use tempfile::TempDir;
 
-    use crate::config::set_agentdesk_root_for_test;
     use crate::services::discord::inflight::{
         InflightTurnIdentity, RelayOwnerKind, load_inflight_states_for_test,
         refresh_inflight_last_offset_if_matches_identity_in_root, save_inflight_state_in_root,
@@ -313,7 +312,10 @@ mod stall_recovery_synthetic_carry_forward_reclaim_tests {
         // The refresh path records inflight-invariant observability via the
         // PROCESS-WIDE runtime root (#3293 guard) — pin it to the tempdir so a
         // standalone/parallel run never resolves the live release root.
-        let _env_reset = set_agentdesk_root_for_test(temp.path());
+        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            temp.path(),
+        );
         let relay_last_offset: u64 = 2_821_677;
         let committed_frontier: u64 = 2_838_484;
         // Drive the ACTUAL production carry-forward helper (not an inline copy) so
