@@ -520,6 +520,7 @@ fn an_unrestored_identity_warns_once_when_the_owner_refuses_its_front_pg() {
         assert_eq!(fx.rig.sends().len(), before);
         let warnings = logs.front_warnings();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].split_whitespace().next(), Some("WARN"));
         assert!(
             warnings[0].contains(&format!("message_id={message}")),
             "{warnings:?}"
