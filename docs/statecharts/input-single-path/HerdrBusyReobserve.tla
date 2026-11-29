@@ -113,7 +113,7 @@ RHIdleUnresolved == Scenario \in {"idle-unresolved", "idle-never-resolved"}
 RHNoHolderBusy == Scenario \in {"no-holder-busy", "no-holder-busy-idle"} \/ RHIdleUnresolved
 RHTmux == Scenario \in {"tmux-meta", "tmux-meta-reboot", "tmux-retry-due", "tmux-late-follower"}
           \/ RHScreenHold
-RHInit == r = [phase |-> IF RHTmux THEN "queued" ELSE "restart",
+RHInitial == [phase |-> IF RHTmux THEN "queued" ELSE "restart",
     age |-> 0, elapsed |-> 0, visible |-> FALSE, retried |-> FALSE,
     nonce |-> 1, native |-> 1, inode |-> 1, front |-> 1, generation |-> 1,
     afterLaunch |-> Scenario \notin {"new-incarnation", "old-reply"},
@@ -129,6 +129,7 @@ RHInit == r = [phase |-> IF RHTmux THEN "queued" ELSE "restart",
     dueStored |-> FALSE, armed |-> FALSE, other |-> "none", cbFired |-> FALSE,
     busyKeys |-> 0, fallbackIdle |-> FALSE, keyValid |-> FALSE,
     changed |-> FALSE, replayed |-> FALSE, reason |-> "none"]
+RHInit == r = RHInitial
 Inc5(x) == IF x < 5 THEN x + 1 ELSE 5
 Inc10(x) == IF x < 10 THEN x + 1 ELSE 10
 RHIdentity == r.nonce = 1 /\ r.native = 1 /\ r.inode = 1 /\ r.pinned
@@ -145,7 +146,7 @@ RHOwner == r.owned /\ r.front = 1 /\ r.generation = 1
 RHSameFront == /\ (r.front = 1 \/ Mutant = "IgnoreFront")
                /\ (r.generation = 1 \/ Mutant = "IgnoreGeneration")
 \* "Unwired" is S1 restoration and the owner deadline without the Busy-held entry wiring.
-RHFixed == Policy \in {"Fixed", "Unwired"}
+RHFixed == Policy \in {"Fixed", "Unwired", "CurrentStart"}
 RHWired == Policy = "Fixed"
 RHUnstarted == r.phase \in {"held", "waking", "reserved"}
 RHReason == IF RHExact THEN "deadline" ELSE Scenario
@@ -388,4 +389,118 @@ RHResolvedDelivers == [](Scenario = "idle-unresolved" /\ r.phase = "held" /\ r.s
                          => <>(r.phase = "done"))
 \* Without the driver premise a healthy pane delivers or loses only the due race, never evidence.
 RHHealthyOrDeadline == <>(r.phase = "done" \/ (r.phase = "explained" /\ r.reason = "deadline"))
+
+R3HReasons ==
+ {"execution_dead","output_not_ready","modal","jsonl_unknown","source_missing"}
+R3HReason ==
+ CASE Scenario = "unread" -> "execution_dead"
+   [] Scenario = "output" -> "output_not_ready"
+   [] Scenario \in {"modal","modal-clears"} -> "modal"
+   [] Scenario = "source" -> "source_missing"
+   [] OTHER -> "jsonl_unknown"
+
+R3HSeed ==
+ [RHInitial EXCEPT
+  !.complete = Scenario \notin {"quiet","source","unread"},
+  !.pinned = Scenario # "source",
+  !.screen = Scenario \notin {"modal","modal-clears","unread"}]
+R3HExtra ==
+ [heldReason |-> R3HReason,
+  output |-> Scenario # "output",
+  modal |-> Scenario \in {"modal","modal-clears"},
+  busy |-> Scenario = "busy",
+  readable |-> Scenario # "unread",
+  repaired |-> FALSE]
+R3HInit ==
+ r = [k \in DOMAIN R3HSeed \cup DOMAIN R3HExtra |->
+       IF k \in DOMAIN R3HExtra THEN R3HExtra[k] ELSE R3HSeed[k]]
+
+R3HSafe == RHExact /\ r.output /\ ~r.modal /\ ~r.busy /\ r.readable
+R3HAllowed == R3HSafe \/ Mutant = "TrustUnknown"
+
+R3HCurrentStart == Policy = "CurrentStart" /\ Entry \in {"synthetic","decision"}
+R3HCurrentLook ==
+ /\ R3HCurrentStart /\ r.phase = "held" /\ ~r.visible /\ ~r.busy
+ /\ r' = [r EXCEPT !.visible = TRUE]
+R3HLook ==
+ IF R3HCurrentStart THEN R3HCurrentLook ELSE (RHFirstKeep /\ ~r.busy)
+R3HRestore == RHRestoreWake /\ R3HAllowed
+R3HReserve == RHIdleReserve /\ R3HAllowed
+R3HArm == RHArm /\ R3HAllowed
+R3HExpire == RHExpire /\ (~r.busy \/ Mutant = "ExpireBusy")
+R3HLeafExpire == RHLeafExpire /\ (~r.busy \/ Mutant = "ExpireBusy")
+
+R3HRepair ==
+ /\ Policy = "Fixed" /\ Mutant # "NoRepair"
+ /\ Scenario \in {"quiet","source","output","modal-clears"}
+ /\ r.phase = "held" /\ r.visible /\ ~r.repaired
+ /\ r' = [r EXCEPT !.complete = TRUE, !.pinned = TRUE,
+          !.screen = TRUE, !.output = TRUE, !.modal = FALSE, !.repaired = TRUE]
+
+R3HBoundary ==
+ /\ r.busy /\ r.phase \in {"held","waking","reserved"}
+ /\ r' = [r EXCEPT !.busy = FALSE, !.complete = TRUE,
+          !.pinned = TRUE, !.screen = TRUE, !.readable = TRUE]
+
+R3HRace ==
+ /\ Scenario = "race" /\ r.phase = "reserved"
+ /\ r.permit /\ r.keys = 0 /\ r.gate /\ ~r.changed
+ /\ \E c \in {"nonce","source","busy","modal"} :
+      r' = [r EXCEPT !.changed = TRUE, !.proof = FALSE,
+             !.nonce = IF c = "nonce" THEN 2 ELSE @,
+             !.native = IF c = "source" THEN 2 ELSE @,
+             !.busy = @ \/ c = "busy",
+             !.modal = @ \/ c = "modal"]
+
+R3HReturn ==
+ /\ r.phase \in {"waking","reserved"} /\ r.keys = 0 /\ r.gate
+ /\ ~R3HSafe /\ Mutant \notin {"TrustUnknown","SkipFinalRecheck"}
+ /\ r' = [r EXCEPT !.phase = "held", !.proof = FALSE,
+          !.permit = FALSE, !.reserved = FALSE]
+
+R3HWrite ==
+ /\ r.permit /\ r.keys = 0 /\ r.gate
+ /\ (Scenario # "race" \/ r.changed)
+ /\ (R3HAllowed \/ Mutant = "SkipFinalRecheck")
+ /\ r' = [r EXCEPT !.keys = 1, !.permit = FALSE,
+          !.keyValid = @ /\ R3HSafe,
+          !.phase = IF r.phase = "reserved" THEN "done" ELSE @]
+
+R3HTrust ==
+ /\ Mutant = "TrustUnknown" /\ r.phase = "held" /\ ~r.readable /\ ~r.complete
+ /\ r' = [r EXCEPT !.complete = TRUE, !.pinned = TRUE, !.screen = TRUE]
+
+R3HBusyDue ==
+ /\ Mutant = "ExpireBusy" /\ r.phase = "held" /\ r.busy /\ ~r.visible
+ /\ r' = [r EXCEPT !.visible = TRUE, !.dueStored = TRUE,
+          !.armed = TRUE, !.age = 1, !.elapsed = 1]
+
+R3HNext ==
+ RHEnter \/ RHBusyEntry \/ R3HLook \/ R3HRestore \/ R3HReserve \/ R3HArm
+ \/ RHTick \/ R3HExpire \/ R3HLeafExpire
+ \/ RHNoticeEnqueue \/ RHNoticeAck
+ \/ R3HRepair \/ R3HBoundary \/ R3HRace \/ R3HReturn \/ R3HWrite
+ \/ R3HTrust \/ R3HBusyDue
+
+R3HSpec ==
+ /\ R3HInit /\ [][R3HNext]_vars
+ /\ WF_vars(RHEnter) /\ WF_vars(RHBusyEntry) /\ WF_vars(R3HLook)
+ /\ WF_vars(R3HRestore) /\ WF_vars(R3HReserve) /\ WF_vars(R3HArm)
+ /\ WF_vars(RHTick) /\ WF_vars(R3HExpire) /\ WF_vars(R3HLeafExpire)
+ /\ WF_vars(RHNoticeEnqueue) /\ WF_vars(RHNoticeAck)
+ /\ WF_vars(R3HReturn) /\ WF_vars(R3HWrite)
+ /\ WF_vars(R3HTrust) /\ WF_vars(R3HBusyDue) /\ WF_vars(R3HRace)
+R3HRepairSpec == R3HSpec /\ WF_vars(R3HRepair)
+R3HBoundarySpec == R3HRepairSpec /\ WF_vars(R3HBoundary)
+
+R3HNoBusyLoss == r.busy => (r.keys = 0 /\ r.refusals = 0)
+R3HReasonStable == r.heldReason = R3HReason
+R3HNoUnsafeKey == r.keys = 0 \/ r.keyValid
+R3HNeverDelivered == r.keys = 0
+R3HLookReached == <>r.visible
+R3HNoInventedDeadline ==
+ R3HCurrentStart => (~r.dueStored /\ ~r.armed /\ r.age = 0)
+R3HSafety ==
+ RHTypeOK /\ RHOneDisposition /\ RHOneNoticeRecord /\ RHNoRequeue
+ /\ RHRunningContract /\ R3HNoBusyLoss /\ R3HNoUnsafeKey
 =============================================================================

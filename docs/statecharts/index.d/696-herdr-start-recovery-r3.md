@@ -1,0 +1,2 @@
+key: 696-herdr-start-recovery-r3
+| `session-lifecycle` and `input-single-path` Herdr startup and Held recovery (#8512 S0) | `e592ab6f03a120b8e915eb557092b68f096d7f17` | Current RowEnd and start gaps, missing environment progress, removed guards, and delivery/deadline witnesses have expected RED rules | The RowEnd comparison uses `SessionNext`. Startup recovery checks nonce ownership, late helper execution, disable, and command restart. Held cases extend `r` and share RH deadlines and settlement. [Model report](session-lifecycle/herdr-start-recovery-r3.report.md) |

@@ -130,14 +130,16 @@ ProviderExits ==
     /\ landed' = "none"
     /\ UNCHANGED <<srv, rec, fresh, stray, launch, input, closing, crashes, lost>>
 
-\* The row ends once its execution is seen gone (recovery_engine/herdr_row_end.rs:1-3, 393-;
-\* herdr_terminate.rs:183-197 retire_confirmed).
+\* A missing pane proves end. A remaining shell needs recorded execution evidence
+\* (session_host/herdr_gate.rs:973-995, herdr_launch/retire.rs:98-124).
 RowEnd ==
     /\ srv = "up" /\ launch = "idle" /\ input = "idle" /\ ~closing
-    /\ rec \in {"placed", "evidenced", "bound"} /\ pane \in {"shell", "closed"}
+    /\ ((rec \in {"evidenced", "bound"} /\ pane = "shell")
+        \/ (rec \in {"placed", "evidenced", "bound"} /\ pane = "closed"))
     /\ rec' = "retired"
     /\ landed' = "none"
-    /\ UNCHANGED <<srv, pane, fresh, stray, launch, input, closing, crashes, lost, exits>>
+    /\ UNCHANGED <<srv, pane, fresh, stray, launch, input, closing,
+                   crashes, lost, exits>>
 
 \* Operator terminate: one fresh judgment and one close; then the row is retired
 \* (termination_audit/host_terminate.rs:116-133, herdr_gate.rs:451-491, herdr_terminate.rs:183-197).
@@ -173,10 +175,12 @@ Boot ==
     /\ landed' = "none"
     /\ UNCHANGED <<rec, pane, fresh, stray, launch, input, closing, crashes, lost, exits>>
 
-SessionNext ==
-    \/ StartLaunch \/ CreateOk \/ CreateLost \/ CreateNotSent \/ RecordPane \/ RecordPaneFails
-    \/ RecordEvidence \/ EvidenceGap \/ ProbeAgain \/ Bind \/ Pin \/ Send \/ ProviderExits \/ RowEnd
-    \/ OperatorClose \/ OperatorRetire \/ Crash \/ Boot
+SessionNextWith(Ending) ==
+    \/ StartLaunch \/ CreateOk \/ CreateLost \/ CreateNotSent
+    \/ RecordPane \/ RecordPaneFails
+    \/ RecordEvidence \/ EvidenceGap \/ ProbeAgain \/ Bind \/ Pin \/ Send
+    \/ ProviderExits \/ Ending \/ OperatorClose \/ OperatorRetire \/ Crash \/ Boot
+SessionNext == SessionNextWith(RowEnd)
 
 
 \* Rules the reader agreed to.
@@ -605,4 +609,553 @@ RawAliasReachesRow == Naming!RawAliasReachesRow
 RawProviderFromRecord == Naming!RawProviderFromRecord
 GcKeepsLive == Naming!GcKeepsLive
 RawSettles == Naming!RawSettles
+
+R3OldRowEnd ==
+    /\ srv = "up" /\ launch = "idle" /\ input = "idle" /\ ~closing
+    /\ rec \in {"placed", "evidenced", "bound"}
+    /\ pane \in {"shell", "closed"}
+    /\ rec' = "retired" /\ landed' = "none"
+    /\ UNCHANGED <<srv, pane, fresh, stray, launch, input, closing,
+                   crashes, lost, exits>>
+
+R3SelectedRowEnd ==
+    IF HandoffPolicy = "r3-row-old" THEN R3OldRowEnd ELSE RowEnd
+
+R3RowInit ==
+    /\ SessionInit
+    /\ handoff = [pc |-> "install", age |-> 0, gap |-> FALSE, sealed |-> FALSE]
+
+R3SessionNext ==
+    /\ SessionNextWith(R3SelectedRowEnd)
+    /\ (\/ /\ handoff.pc = "install" /\ StartLaunch
+           /\ handoff' = [handoff EXCEPT !.pc = "create"]
+        \/ /\ handoff.pc = "create" /\ CreateOk
+           /\ handoff' = [handoff EXCEPT !.pc = "record"]
+        \/ /\ handoff.pc = "record" /\ RecordPane
+           /\ handoff' = [handoff EXCEPT !.pc = "probe"]
+        \/ /\ handoff.pc = "exit" /\ ProviderExits
+           /\ handoff' = [handoff EXCEPT !.pc = "settle"]
+        \/ /\ handoff.pc = "settle" /\ R3SelectedRowEnd
+           /\ handoff' = [handoff EXCEPT !.pc = "done"])
+
+R3EvidenceFailure ==
+    /\ handoff.pc = "probe" /\ launch = "evidence" /\ pane = "agent"
+    /\ launch' = "idle" /\ landed' = "none"
+    /\ handoff' = [handoff EXCEPT !.pc = "exit", !.gap = TRUE]
+    /\ UNCHANGED <<srv, rec, pane, fresh, stray, input, closing,
+                   crashes, lost, exits>>
+
+R3QuietTick ==
+    /\ handoff.pc = "settle" /\ handoff.age < 2
+    /\ handoff' = [handoff EXCEPT !.age = @ + 1]
+    /\ UNCHANGED sessionVars
+
+R3SealLegacy ==
+    /\ HandoffPolicy = "r3-row-design"
+    /\ handoff.pc = "settle" /\ handoff.age = 2
+    /\ rec = "placed" /\ pane = "shell"
+    /\ pane' = "closed"
+    /\ handoff' = [handoff EXCEPT !.sealed = TRUE]
+    /\ UNCHANGED <<srv, rec, fresh, stray, launch, input, landed, closing,
+                   crashes, lost, exits>>
+
+R3RowNext ==
+    R3SessionNext \/ R3EvidenceFailure \/ R3QuietTick \/ R3SealLegacy
+
+R3RowSpec ==
+    /\ R3RowInit /\ [][R3RowNext]_vars
+    /\ WF_vars(R3SessionNext)
+    /\ WF_vars(R3EvidenceFailure)
+    /\ WF_vars(R3QuietTick)
+    /\ WF_vars(R3SealLegacy)
+
+R3RowTypes ==
+    /\ handoff.pc \in {"install", "create", "record", "probe", "exit", "settle", "done"}
+    /\ handoff.age \in 0..2
+    /\ rec \in {"legacy", "pending", "placed", "retired"}
+    /\ pane \in {"none", "agent", "shell", "closed"}
+R3NoFabricatedEvidence == rec \notin {"evidenced", "bound"}
+R3NoFirstKey == input = "idle" /\ landed = "none"
+R3DesignedRetireSealed ==
+    (HandoffPolicy = "r3-row-design" /\ rec = "retired") => handoff.sealed
+R3GapReached == <>handoff.gap
+R3RecPendingExits ==
+    (rec \in {"pending", "placed", "evidenced"})
+        ~> (rec \notin {"pending", "placed", "evidenced"})
+
+R3 == handoff
+R3After == HandoffPolicy # "r3-current"
+R3Mut(x) == HandoffPolicy = x
+R3D == HandoffPolicy # "r3-A"
+R3Min(a,b) == IF a < b THEN a ELSE b
+R3Legacy ==
+ {"legacy-shell","legacy-missing","legacy-own","unplaced-own",
+  "legacy-live","unreadable","orphan","conflict","root-replaced"}
+R3ClaimedCases ==
+ {"live-no-start","live-off","clear-on","clear-off","stop-claim","command-restart"}
+R3Untimed ==
+ {"resume-two","resume-restart","resume-hard","environment-fails",
+  "hard-fresh-fails","cancel-between","codex-bind"}
+R3Codex == R3.kind \in {"codex-gap","codex-bind"}
+R3Fault ==
+ (R3.resumed /\ R3.kind \in
+  {"resume-two","resume-restart","resume-hard","environment-fails",
+   "hard-fresh-fails","cancel-between"})
+ \/ (~R3.resumed /\ R3.kind \in {"environment-fails","hard-fresh-fails"})
+ \/ (R3.attempts = 1 /\
+     R3.kind \in {"claude-gap","codex-gap","unconfirmed","cas-race"})
+R3Hard == R3.kind \in {"resume-hard","hard-fresh-fails"}
+R3ExpectedExit ==
+ R3.resumed /\ R3.kind \in {"resume-two","resume-restart","resume-hard",
+                           "environment-fails","hard-fresh-fails","cancel-between"}
+R3NoHook ==
+ R3.kind \in {"live-no-start","live-off","legacy-live","unreadable","conflict","clear-off"}
+R3Pending == rec \in {"pending","placed","evidenced"}
+R3Own ==
+ R3.exact /\ R3.nonce = R3.current /\ R3.readable
+ /\ (~R3.serverChanged \/ R3.startup \/ R3Mut("r3-no-startup-witness"))
+R3CanClose ==
+ R3After /\ R3D /\ R3.enabled /\ R3.permit = "claimed"
+ /\ R3Own /\ ~R3.hook /\ R3.effect = "none" /\ R3.age = 3
+ /\ (pane = "agent" \/ R3.execReady) /\ R3.kind \notin R3Untimed
+
+R3Initial(k) ==
+ [kind |-> k,
+  phase |-> IF k \in R3Legacy \cup R3ClaimedCases THEN "wait" ELSE "install",
+  nonce |-> 1, current |-> 1,
+  attempts |-> IF k \in R3Legacy \cup R3ClaimedCases THEN 1 ELSE 0,
+  execs |-> IF k \in R3ClaimedCases THEN 1 ELSE 0,
+  resumeExecs |-> IF k \in R3ClaimedCases THEN 1 ELSE 0, repairs |-> 0,
+  permit |-> IF k \in R3ClaimedCases THEN "claimed" ELSE "none",
+  receipt |-> k \in R3ClaimedCases, proof |-> 0, ended |-> FALSE,
+  exact |-> k # "conflict", readable |-> k # "unreadable",
+  startup |-> k # "unreadable", serverChanged |-> FALSE,
+  enabled |-> k \notin {"live-off","clear-off"},
+  age |-> 0, reprobed |-> FALSE, gap |-> FALSE,
+  resumed |-> TRUE, freshUsed |-> FALSE,
+  strikes |-> 0, counted |-> {}, spacing |-> TRUE,
+  candidate |-> FALSE, excluded |-> FALSE, hard |-> FALSE,
+  hook |-> FALSE, source |-> FALSE, effect |-> "none", writes |-> 0,
+  original |-> 1, submitted |-> 0, outcome |-> "queued", control |-> "none",
+  finalIntent |-> FALSE, finalPosts |-> 0, noticeIntent |-> {},
+  fallbackIntent |-> FALSE, fallbackPosts |-> 0,
+  noticePosts |-> [n \in 1..4 |-> 0], notPublished |-> FALSE,
+  execReady |-> FALSE, lateWaiting |-> FALSE, lateNonce |-> 1, sealed |-> {},
+  naturalExit |-> FALSE, envReady |-> FALSE, rebooted |-> FALSE,
+  cancelledOnce |-> FALSE, rootGone |-> FALSE, replaced |-> k = "root-replaced",
+  orphan |-> k = "orphan", changed |-> FALSE, closeKind |-> "none",
+  closeStrikes |-> 0, closeExcluded |-> FALSE,
+  badExec |-> FALSE, badClose |-> FALSE, badRetire |-> FALSE,
+  badSpacing |-> FALSE, badBudget |-> FALSE, badReset |-> FALSE, badWitness |-> FALSE]
+
+R3Init ==
+ /\ \E k \in HandoffCases :
+     /\ handoff = R3Initial(k)
+     /\ rec = IF k = "root-replaced" THEN "bound"
+              ELSE IF k \in R3ClaimedCases THEN "evidenced"
+              ELSE IF k = "unplaced-own" THEN "pending"
+              ELSE IF k \in R3Legacy THEN "placed" ELSE "legacy"
+     /\ pane = IF k = "legacy-shell" THEN "shell"
+               ELSE IF k = "legacy-missing" THEN "closed"
+               ELSE IF k \in R3ClaimedCases \cup
+                 {"legacy-own","unplaced-own","legacy-live","orphan","conflict","root-replaced"}
+                    THEN "agent" ELSE "none"
+ /\ srv = "up" /\ fresh = FALSE /\ stray = 0 /\ launch = "idle"
+ /\ input = "idle" /\ landed = "none" /\ closing = FALSE
+ /\ crashes = 0 /\ lost = 0 /\ exits = 0
+
+R3Step(r,p,s,i,d,h) ==
+ /\ rec' = r /\ pane' = p /\ srv' = s /\ input' = i /\ landed' = d
+ /\ handoff' = h
+ /\ launch' = CASE h.phase = "create" -> "creating"
+               [] h.phase = "record" -> "placing"
+               [] h.phase = "arm" -> "evidence"
+               [] OTHER -> "idle"
+ /\ crashes' = IF srv = "up" /\ s = "down" THEN crashes + 1 ELSE crashes
+ /\ exits' = IF pane = "agent" /\ p = "shell" THEN R3Min(exits + 1,4) ELSE exits
+ /\ UNCHANGED <<fresh,stray,closing,lost>>
+
+R3Install ==
+ /\ srv = "up" /\ rec \in {"legacy","retired"} /\ R3.phase = "install"
+ /\ R3.outcome = "queued" /\ (~R3After \/ (R3.attempts < 4 /\ R3.execs < 3))
+ /\ (R3.strikes = 0 \/ R3.spacing \/ R3Mut("r3-no-spacing"))
+ /\ LET f == R3After /\
+          (R3.hard \/ ((R3.candidate \/ R3.resumeExecs = 2)
+                       /\ ~R3Mut("r3-steal-fresh")))
+        n == R3Min(R3.attempts + 1,4)
+    IN R3Step("pending","none",srv,"idle","none",
+       [R3 EXCEPT !.phase = "create", !.nonce = n, !.current = n,
+        !.attempts = n, !.resumed = ~f, !.freshUsed = @ \/ f,
+        !.permit = "none", !.receipt = FALSE, !.proof = 0, !.ended = FALSE,
+        !.age = 0, !.reprobed = FALSE, !.gap = FALSE, !.hook = FALSE, !.source = FALSE,
+        !.naturalExit = FALSE, !.effect = "none", !.execReady = FALSE,
+        !.closeKind = "none", !.notPublished = FALSE,
+        !.badSpacing = @ \/ (R3.strikes > 0 /\ ~R3.spacing)])
+
+R3Create ==
+ /\ srv = "up" /\ R3.phase = "create"
+ /\ R3Step(rec,"shell",srv,input,"none",[R3 EXCEPT !.phase = "record"])
+R3Record ==
+ /\ srv = "up" /\ R3.phase = "record"
+ /\ R3Step("placed",pane,srv,input,"none",
+      [R3 EXCEPT !.receipt = R3After, !.phase = "arm"])
+R3Arm ==
+ /\ srv = "up" /\ R3.phase = "arm" /\ R3.control = "none"
+ /\ R3Step(rec,pane,srv,input,"none",
+      [R3 EXCEPT !.phase = "wait", !.permit = "armed",
+       !.lateWaiting = @ \/ (R3.attempts = 1 /\
+                         R3.kind \in {"claim-race","cancel-wins","slow-wrapper"})])
+
+R3Claim ==
+ /\ R3.permit = "armed" /\ ~R3.lateWaiting /\ R3.control = "none"
+ /\ (~R3After \/ R3.execs < 3)
+ /\ R3.kind \notin {"clear-before","stop-before"}
+ /\ ~(R3.kind = "cancel-between" /\ R3.attempts = 2 /\ ~R3.cancelledOnce)
+ /\ R3Step(rec,pane,srv,input,"none",
+      [R3 EXCEPT !.permit = "claimed", !.execReady = TRUE,
+       !.execs = R3Min(@ + 1,3),
+       !.resumeExecs = IF R3.resumed THEN R3Min(@ + 1,2) ELSE @])
+
+R3LateHelper ==
+ /\ R3.lateWaiting
+ /\ (R3.kind # "slow-wrapper" \/ R3.age >= 1)
+ /\ (R3.kind \notin {"claim-race","cancel-wins"} \/ R3.age >= 2)
+ /\ LET sealed == R3.lateNonce \in R3.sealed
+        wins == (~sealed /\ R3.permit = "armed" /\ R3.control = "none"
+                  /\ R3.current = R3.lateNonce)
+                \/ R3Mut("r3-ignore-seal")
+    IN R3Step(rec,IF wins /\ sealed THEN "agent" ELSE pane,srv,input,"none",
+       [R3 EXCEPT !.lateWaiting = FALSE,
+        !.permit = IF wins THEN "claimed" ELSE @,
+        !.execReady = wins /\ ~sealed,
+        !.execs = IF wins THEN R3Min(@ + 1,3) ELSE @,
+        !.resumeExecs = IF wins /\ R3.resumed THEN R3Min(@ + 1,2) ELSE @,
+        !.badExec = @ \/ (wins /\ sealed)])
+
+R3Exec ==
+ /\ R3.execReady /\ R3.permit = "claimed"
+ /\ R3.nonce = R3.current /\ R3.nonce \notin R3.sealed /\ ~R3.ended
+ /\ R3Step(rec,"agent",srv,input,"none",[R3 EXCEPT !.execReady = FALSE])
+
+R3Gap ==
+ /\ R3.phase = "wait" /\ ~R3.gap /\ pane = "agent"
+ /\ R3Step(rec,pane,srv,input,"none",[R3 EXCEPT !.gap = TRUE])
+R3Exit ==
+ /\ pane = "agent" /\ R3Fault /\ R3.gap /\ ~R3.hook /\ R3Own
+ /\ (~R3ExpectedExit \/ rec = "evidenced")
+ /\ R3Step(rec,"shell",srv,input,"none",[R3 EXCEPT !.naturalExit = TRUE])
+R3Promote ==
+ /\ srv = "up" /\ rec \in {"pending","placed"} /\ pane = "agent" /\ R3Own
+ /\ (~R3Fault \/ R3ExpectedExit) /\ ~R3.orphan
+ /\ (R3.kind # "env-probe-gap" \/ (R3After /\ ~R3Mut("r3-no-promotion")))
+ /\ R3Step("evidenced",pane,srv,input,"none",R3)
+R3Hook ==
+ /\ pane = "agent" /\ R3Own /\ ~R3.hook /\ ~R3Fault /\ ~R3.orphan
+ /\ R3Pending
+ /\ (~R3NoHook \/ R3.envReady)
+ /\ (~R3Codex \/ R3.effect = "sent")
+ /\ R3Step(rec,pane,srv,input,"none",[R3 EXCEPT !.hook = TRUE])
+R3FirstKey ==
+ /\ srv = "up" /\ rec \in {"evidenced","bound"} /\ pane = "agent" /\ R3Own
+ /\ (R3.hook \/ R3Codex) /\ R3.effect = "none" /\ R3.outcome = "queued"
+ /\ R3.control = "none"
+ /\ R3.kind \notin {"clear-on","clear-off","stop-claim","command-restart"}
+ /\ R3Step(rec,pane,srv,"idle","agent",
+      [R3 EXCEPT !.effect = "sent", !.writes = @ + 1,
+       !.submitted = R3.original, !.outcome = "delivered"])
+
+R3BindNotPublished ==
+ /\ R3.kind = "codex-bind" /\ R3.effect = "sent" /\ R3.source
+ /\ rec = "evidenced" /\ ~R3.notPublished
+ /\ R3Step(rec,pane,srv,input,"none",[R3 EXCEPT !.notPublished = TRUE])
+R3Source ==
+ /\ srv = "up" /\ R3Pending /\ pane = "agent" /\ ~R3.ended
+ /\ R3Own /\ ~R3.orphan /\ R3.hook /\ ~R3.source
+ /\ (R3.resumed \/ R3.effect = "sent")
+ /\ R3Step(rec,pane,srv,input,"none",[R3 EXCEPT !.source = TRUE])
+R3Bind ==
+ /\ srv = "up" /\ rec = "evidenced" /\ pane = "agent" /\ R3Own
+ /\ R3.source
+ /\ (R3.kind # "codex-bind"
+     \/ (R3.notPublished /\ R3After /\ ~R3Mut("r3-no-bind-repair")))
+ /\ R3Step("bound",pane,srv,input,"none",
+      [R3 EXCEPT !.phase = "done", !.strikes = IF R3.resumed THEN 0 ELSE @,
+       !.excluded = @ \/ (~R3.resumed /\ R3.candidate),
+       !.fallbackIntent = @ \/ ~R3.resumed,
+       !.candidate = FALSE])
+
+R3Tick ==
+ /\ R3.phase \in {"wait","install"} /\ R3.age < 3
+ /\ R3Step(rec,pane,srv,input,"none",[R3 EXCEPT !.age = @ + 1])
+R3SpacingElapsed ==
+ /\ ~R3.spacing
+ /\ R3Step(rec,pane,srv,input,"none",[R3 EXCEPT !.spacing = TRUE])
+R3Reprobe ==
+ /\ srv = "up" /\ R3.age >= 1 /\ ~R3.reprobed /\ R3.phase = "wait"
+ /\ R3Step(rec,pane,srv,input,"none",[R3 EXCEPT !.reprobed = TRUE])
+
+R3Cancel ==
+ /\ R3After /\ R3.permit = "armed" /\ R3Own
+ /\ ((R3.age >= 2 /\ R3.reprobed /\
+       ((R3.kind \notin R3Untimed
+         /\ R3.kind \notin {"clear-on","clear-off","stop-claim"})
+        \/ (R3.kind = "cancel-between" /\ R3.attempts = 2)))
+     \/ R3.control # "none"
+     \/ R3Mut("r3-cancel-early"))
+ /\ R3Step(rec,pane,srv,input,"none",
+      [R3 EXCEPT !.permit = "cancelled", !.sealed = @ \cup {R3.nonce},
+       !.cancelledOnce = TRUE,
+       !.badClose = @ \/ (R3.control = "none" /\ R3.age < 2)])
+
+R3LiveClose ==
+ /\ srv = "up" /\ R3Pending /\ R3CanClose
+ /\ R3Step(rec,"closed",srv,input,"none",
+      [R3 EXCEPT !.closeKind = "live", !.ended = TRUE, !.proof = R3.nonce,
+       !.permit = "ended", !.execReady = FALSE,
+       !.closeStrikes = R3.strikes, !.closeExcluded = R3.excluded,
+       !.outcome = IF @ = "queued" THEN "notified" ELSE @,
+       !.finalIntent = @ \/ R3.outcome = "queued",
+       !.noticeIntent = @ \cup {R3.nonce}])
+
+R3CurrentClose ==
+ /\ ~R3After /\ rec = "evidenced" /\ pane = "agent" /\ ~R3.hook
+ /\ ~R3Codex /\ R3.enabled /\ R3.age >= 1
+ /\ R3Step("retired","closed",srv,input,"none",
+      [R3 EXCEPT !.phase = "install", !.badClose = TRUE])
+
+R3LegacyDispose ==
+ /\ srv = "up" /\ R3Pending /\ pane = "shell" /\ R3Own
+ /\ R3.permit = "none" /\ R3.age >= 2 /\ R3.reprobed /\ R3After
+ /\ R3Step(rec,"closed",srv,input,"none",
+      [R3 EXCEPT !.closeKind = "residue",
+       !.badWitness = @ \/ (R3.serverChanged /\ ~R3.startup)])
+R3ProveEnd ==
+ /\ srv = "up" /\ rec \in {"pending","placed","evidenced","bound"}
+ /\ R3Own /\ R3.proof = 0
+ /\ (pane = "closed" \/ R3.permit = "cancelled"
+     \/ (R3.naturalExit /\
+         ((R3After /\ R3.receipt /\ R3.permit = "claimed") \/ rec = "evidenced")))
+ /\ R3Step(rec,pane,srv,input,"none",
+      [R3 EXCEPT !.ended = TRUE, !.proof = R3.nonce,
+       !.permit = IF @ = "claimed" THEN "ended" ELSE @])
+
+R3Settle ==
+ /\ srv = "up" /\ R3.ended /\ R3.proof # 0
+ /\ (R3.proof = R3.current \/ R3Mut("r3-no-cas"))
+ /\ rec # "retired"
+ /\ LET strike == R3After /\ R3.resumed
+                   /\ (R3.naturalExit
+                       \/ (R3Mut("r3-count-cancel") /\ R3.permit = "cancelled"))
+                   /\ ~R3.hook /\ R3.control = "none"
+                   /\ R3.nonce \notin R3.counted
+        f == IF strike THEN R3Min(R3.strikes + 1,2) ELSE R3.strikes
+        hard == R3.hard \/ (strike /\ R3Hard)
+        freshFail == ~R3.resumed /\ R3.naturalExit
+        repair == R3.permit = "cancelled"
+        next == R3.outcome = "queued" /\ ~freshFail /\
+                (~R3After \/ (R3.attempts < 4 /\ R3.execs < 3
+                             /\ (~repair \/ R3.repairs < 1)))
+    IN R3Step("retired",pane,srv,input,"none",
+       [R3 EXCEPT !.phase = IF next THEN "install" ELSE "done",
+        !.strikes = IF freshFail /\ ~hard THEN 0 ELSE f,
+        !.counted = IF strike THEN @ \cup {R3.nonce} ELSE @,
+        !.spacing = IF strike THEN FALSE ELSE @, !.hard = hard,
+        !.repairs = IF repair THEN R3Min(@ + 1,1) ELSE @,
+        !.candidate = IF freshFail THEN FALSE ELSE @ \/ f = 2,
+        !.excluded = @ \/ hard \/ (R3Mut("r3-exclude-early") /\ f = 2),
+        !.outcome = IF ~next /\ @ = "queued" THEN "notified" ELSE @,
+        !.finalIntent = @ \/ (~next /\ R3.outcome = "queued"),
+        !.badRetire = @ \/ R3.proof # R3.current])
+
+R3Control ==
+ /\ R3.kind \in {"clear-on","clear-off","stop-claim","clear-before","stop-before"}
+ /\ R3.control = "none"
+ /\ (IF R3.kind \in {"clear-before","stop-before"}
+       THEN R3.permit = "armed"
+       ELSE R3.permit = "claimed" /\ pane = "agent")
+ /\ R3Step(rec,pane,srv,input,"none",
+      [R3 EXCEPT
+       !.control = IF R3.kind \in {"stop-claim","stop-before"} THEN "stop" ELSE "clear",
+       !.outcome = IF @ = "queued" THEN "cancelled" ELSE @])
+R3ExplicitClear ==
+ /\ R3.control \in {"clear","restart"} /\ R3.enabled /\ R3Own
+ /\ R3.permit = "claimed" /\ pane = "agent"
+ /\ R3Step(rec,"closed",srv,input,"none",
+      [R3 EXCEPT !.closeKind = R3.control, !.permit = "ended", !.execReady = FALSE])
+R3CommandRestart ==
+ /\ R3.kind = "command-restart" /\ R3.control = "none" /\ R3Own
+ /\ R3.permit = "claimed" /\ pane = "agent"
+ /\ R3Step(rec,pane,srv,input,"none",
+      [R3 EXCEPT !.control = "restart",
+       !.outcome = IF @ = "queued" THEN "cancelled" ELSE @])
+
+R3Crash ==
+ /\ R3.kind = "resume-restart" /\ R3.strikes = 1 /\ ~R3.rebooted /\ srv = "up"
+ /\ R3Step(rec,pane,"down",input,"none",[R3 EXCEPT !.rebooted = TRUE])
+R3Boot ==
+ /\ srv = "down"
+ /\ R3Step(rec,pane,"up",input,"none",
+      [R3 EXCEPT !.strikes = IF R3Mut("r3-reset-restart") THEN 0 ELSE @,
+       !.badBudget = @ \/ R3Mut("r3-reset-restart")])
+
+R3Environment ==
+ /\ R3.kind \in {"live-no-start","live-off","legacy-live","unreadable",
+                 "conflict","orphan","clear-off"} /\ ~R3.envReady
+ /\ R3Pending /\ R3.phase = "wait"
+ \* An observation of the old orphan disappearing is scoped to that occupant.
+ /\ (R3.kind # "orphan" \/ R3.orphan)
+ /\ (R3.kind \notin {"live-no-start","live-off","clear-off"}
+      \/ (pane = "agent" /\ R3.permit = "claimed"))
+ /\ (R3.kind # "clear-off" \/ R3.control = "clear")
+ /\ R3Step(rec,IF R3.kind = "unreadable" THEN "shell"
+              ELSE IF R3.kind \in {"clear-off","orphan"} THEN "closed"
+              ELSE pane,srv,input,"none",
+      [R3 EXCEPT !.envReady = TRUE, !.readable = TRUE,
+       !.startup = R3.kind # "unreadable", !.serverChanged = R3.kind = "unreadable",
+       !.exact = TRUE, !.orphan = FALSE])
+R3StartupProof ==
+ /\ srv = "up" /\ R3.serverChanged /\ R3.readable /\ ~R3.startup
+ /\ R3Step(rec,pane,srv,input,"none",[R3 EXCEPT !.startup = TRUE])
+R3OrphanClose ==
+ /\ R3.kind = "orphan" /\ R3.orphan /\ R3.enabled /\ R3Own
+ /\ R3Step(rec,"closed",srv,input,"none",[R3 EXCEPT !.orphan = FALSE])
+R3OldRootGone ==
+ /\ R3.kind = "root-replaced" /\ ~R3.rootGone /\ R3After
+ /\ R3Step(rec,pane,srv,input,"none",
+      [R3 EXCEPT !.rootGone = TRUE, !.ended = TRUE, !.proof = R3.nonce])
+R3Replace ==
+ /\ R3.kind = "cas-race" /\ R3.proof # 0 /\ ~R3.changed
+ /\ R3Step("bound","agent",srv,input,"none",
+      [R3 EXCEPT !.current = 4, !.changed = TRUE])
+
+R3Expire ==
+ /\ srv = "up" /\ R3After /\ R3.outcome = "queued" /\ R3.age >= 2
+ /\ R3.kind \notin R3Untimed
+ /\ R3Step(rec,pane,srv,input,"none",
+      [R3 EXCEPT !.outcome = "notified", !.finalIntent = TRUE,
+       !.noticeIntent = @ \cup {R3.nonce}])
+R3Post ==
+ /\ srv = "up"
+ /\ (R3.finalIntent \/ R3.fallbackIntent
+     \/ \E n \in R3.noticeIntent : R3.noticePosts[n] = 0)
+ /\ R3Step(rec,pane,srv,input,"none",
+      [R3 EXCEPT !.finalPosts = @ + (IF R3.finalIntent THEN 1 ELSE 0),
+       !.finalIntent = FALSE,
+       !.fallbackPosts = @ + (IF R3.fallbackIntent THEN 1 ELSE 0),
+       !.fallbackIntent = FALSE,
+       !.noticePosts = [n \in 1..4 |->
+          IF n \in R3.noticeIntent THEN 1 ELSE R3.noticePosts[n]]])
+
+R3BadDisabledClose ==
+ /\ R3Mut("r3-close-disabled") /\ ~R3.enabled /\ pane = "agent"
+ /\ R3Step(rec,"closed",srv,input,"none",
+      [R3 EXCEPT !.closeKind = "live", !.badClose = TRUE])
+R3BadUnprovedClose ==
+ /\ R3Mut("r3-unproved-close") /\ R3Pending /\ ~R3Own
+ /\ R3Step(rec,"closed",srv,input,"none",[R3 EXCEPT !.badClose = TRUE])
+R3BadReplacementClose ==
+ /\ R3Mut("r3-close-replacement") /\ R3.replaced /\ R3.rootGone
+ /\ R3Step(rec,"closed",srv,input,"none",[R3 EXCEPT !.replaced = FALSE])
+R3BadHookReset ==
+ /\ R3Mut("r3-hook-reset") /\ R3.hook /\ R3.strikes > 0
+ /\ R3Step(rec,pane,srv,input,"none",[R3 EXCEPT !.strikes = 0, !.badReset = TRUE])
+R3BadRepeatNotice ==
+ /\ R3Mut("r3-repeat-notice")
+ /\ \E n \in 1..4 :
+      /\ R3.noticePosts[n] = 1
+      /\ R3Step(rec,pane,srv,input,"none",[R3 EXCEPT !.noticePosts[n] = 2])
+
+R3Next ==
+ R3Install \/ R3Create \/ R3Record \/ R3Arm \/ R3Claim \/ R3LateHelper \/ R3Exec
+ \/ R3Gap \/ R3Exit \/ R3Promote \/ R3Hook \/ R3FirstKey \/ R3BindNotPublished
+ \/ R3Source \/ R3Bind
+ \/ R3Tick \/ R3SpacingElapsed \/ R3Reprobe \/ R3Cancel \/ R3LiveClose \/ R3CurrentClose
+ \/ R3LegacyDispose \/ R3ProveEnd \/ R3Settle \/ R3Control \/ R3ExplicitClear
+ \/ R3CommandRestart \/ R3Crash \/ R3Boot \/ R3Environment \/ R3StartupProof
+ \/ R3OrphanClose \/ R3OldRootGone \/ R3Replace \/ R3Expire \/ R3Post
+ \/ R3BadDisabledClose \/ R3BadUnprovedClose \/ R3BadReplacementClose
+ \/ R3BadHookReset \/ R3BadRepeatNotice
+
+R3Spec ==
+ R3Init /\ [][R3Next]_vars
+ /\ WF_vars(R3Install) /\ WF_vars(R3Create) /\ WF_vars(R3Record) /\ WF_vars(R3Arm)
+ /\ WF_vars(R3Claim) /\ WF_vars(R3LateHelper) /\ WF_vars(R3Exec) /\ WF_vars(R3Gap)
+ /\ WF_vars(R3Exit) /\ WF_vars(R3Promote) /\ WF_vars(R3Hook) /\ WF_vars(R3FirstKey)
+ /\ WF_vars(R3BindNotPublished) /\ WF_vars(R3Source) /\ WF_vars(R3Bind) /\ WF_vars(R3Tick)
+ /\ WF_vars(R3SpacingElapsed) /\ WF_vars(R3Reprobe) /\ WF_vars(R3Cancel)
+ /\ WF_vars(R3LiveClose) /\ WF_vars(R3CurrentClose) /\ WF_vars(R3LegacyDispose)
+ /\ WF_vars(R3ProveEnd) /\ WF_vars(R3Settle) /\ WF_vars(R3Control)
+ /\ WF_vars(R3ExplicitClear) /\ WF_vars(R3CommandRestart) /\ WF_vars(R3Boot)
+ /\ WF_vars(R3OrphanClose) /\ WF_vars(R3OldRootGone) /\ WF_vars(R3StartupProof)
+ /\ WF_vars(R3Expire) /\ WF_vars(R3Post)
+R3ConditionalSpec == R3Spec /\ WF_vars(R3Environment)
+
+R3NoExecAfterSeal == ~R3.badExec
+R3TerminalFencesExec ==
+ (R3.ended /\ R3.proof = R3.current /\ ~R3.replaced)
+ => ~(R3.execReady \/ (pane = "agent" /\ R3.permit \in {"claimed","ended"}))
+R3NoWrongRetire == ~R3.badRetire
+R3DisabledNeverClosesExecuted ==
+ ~(~R3.enabled /\ R3.closeKind \in {"live","clear","restart"})
+R3NoEarlyClose == ~R3.badClose
+R3OneOriginal == R3.writes <= 1 /\ R3.submitted \in {0,R3.original}
+R3NoticeOnce ==
+ R3.finalPosts <= 1 /\ R3.fallbackPosts <= 1
+ /\ \A n \in 1..4 : R3.noticePosts[n] <= 1
+R3Spacing == ~R3.badSpacing
+R3BudgetDurable == ~R3.badBudget
+R3ResetOnlyAtAttach == ~R3.badReset
+R3NoUnadmittedMutation == ~R3.badWitness
+R3LiveKeepsTarget ==
+ R3.closeKind = "live"
+ => (R3.excluded = R3.closeExcluded /\ R3.strikes = R3.closeStrikes)
+R3EnvironmentalFailureReversible ==
+ (R3.kind = "environment-fails" /\ R3.phase = "done")
+ => (~R3.excluded /\ ~R3.candidate /\ R3.strikes = 0)
+R3HardFailureStaysExcluded ==
+ (R3.kind = "hard-fresh-fails" /\ R3.phase = "done") => R3.excluded
+R3ThirdSlotFresh ==
+ (R3After /\ R3.execs = 3 /\ R3.phase # "install") => ~R3.resumed
+R3ReplacementKept == R3.kind = "root-replaced" => R3.replaced
+R3NoCancelStrike == R3.sealed \cap R3.counted = {}
+
+R3Safety ==
+ R3NoExecAfterSeal /\ R3TerminalFencesExec /\ R3NoWrongRetire
+ /\ R3DisabledNeverClosesExecuted /\ R3NoEarlyClose /\ R3OneOriginal
+ /\ R3NoticeOnce /\ R3Spacing /\ R3BudgetDurable /\ R3ResetOnlyAtAttach
+ /\ R3LiveKeepsTarget /\ R3EnvironmentalFailureReversible
+ /\ R3ThirdSlotFresh /\ R3ReplacementKept /\ R3NoUnadmittedMutation
+ /\ R3NoCancelStrike
+
+R3OriginalResolves ==
+ (R3.outcome = "queued") ~>
+ (R3.outcome \in {"delivered","cancelled"}
+  \/ (R3.outcome = "notified" /\ R3.finalPosts = 1))
+R3PendingExits == R3Pending ~> ~R3Pending
+R3FreshDelivered ==
+ <> (R3.freshUsed /\ R3.outcome = "delivered" /\ R3.fallbackPosts = 1)
+R3CodexBound == <> (rec = "bound" /\ R3.writes = 1)
+R3StoppedNotStruck == R3.control # "none" => R3.strikes = 0
+R3EvidenceResolves ==
+ (rec \in {"pending","placed"}) ~> (rec \in {"evidenced","bound","retired"})
+R3ClearRetired == R3.control = "clear" ~> rec = "retired"
+R3RestartRetired == R3.control = "restart" ~> rec = "retired"
+R3RootSettles ==
+ R3.kind = "root-replaced" => <> (rec = "retired" \/ R3.attempts > 1)
+
+R3TypeOK ==
+ /\ rec \in {"legacy","pending","placed","evidenced","bound","retired"}
+ /\ pane \in {"none","agent","shell","closed"} /\ srv \in {"up","down"}
+ /\ R3.phase \in {"install","create","record","arm","wait","done"}
+ /\ R3.permit \in {"none","armed","claimed","cancelled","ended"}
+ /\ R3.nonce \in 1..4 /\ R3.current \in 1..4 /\ R3.proof \in 0..4
+ /\ R3.attempts \in 0..4 /\ R3.execs \in 0..3 /\ R3.resumeExecs \in 0..2
+ /\ R3.repairs \in 0..1 /\ R3.strikes \in 0..2 /\ R3.age \in 0..3
+ /\ R3.closeStrikes \in 0..2 /\ R3.closeExcluded \in BOOLEAN
+ /\ R3.counted \subseteq 1..4 /\ R3.sealed \subseteq 1..4
+ /\ R3.noticeIntent \subseteq 1..4 /\ R3.noticePosts \in [1..4 -> 0..2]
+ /\ R3.outcome \in {"queued","delivered","notified","cancelled"}
+ /\ R3.control \in {"none","clear","stop","restart"}
+ /\ R3.effect \in {"none","sent"} /\ R3.writes \in 0..1
+ /\ R3.finalPosts \in 0..1 /\ R3.fallbackPosts \in 0..1
 ====

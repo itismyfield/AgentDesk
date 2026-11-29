@@ -66,6 +66,8 @@ python3 scripts/ci/statechart_index.py --output docs/statecharts/index.generated
 Open the generated index alongside this README for working relative links. The PR and main
 contracts jobs publish the full tables and an index change summary as an artifact named `statechart-index-*`.
 
+The [Herdr startup and Held recovery entry](index.d/696-herdr-start-recovery-r3.md) covers the three RowEnd comparisons, nonce-scoped startup and settlement, and first-key rechecks in the existing Held model. The lifecycle and Held fixtures share the expected-rule manifest with the two MissingBound regressions.
+
 The [clear-authorities integration row](index.d/650-input-single-path-clear-authorities.md) records the
 historical **41ace S2-before** public-Ready/invalid-certificate scenario and DualCoupled
 counterexample. Latest B1 public readiness requires a current certificate,
