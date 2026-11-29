@@ -18,7 +18,7 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
 
             SELECT id, attachment_data IS NOT NULL AS image
               FROM message_outbox CROSS JOIN capability
-             WHERE (
+             WHERE ((
                     status = 'pending'
                     AND (
                         next_attempt_at IS NULL
@@ -31,7 +31,8 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
                         claimed_at IS NULL
                         OR claimed_at <= NOW() - ((CASE WHEN source = $3 THEN $4 ELSE $1 END)::bigint * INTERVAL '1 second')
                     )
-                )
+                ))
+               AND (custody_notice_owner IS NULL OR custody_notice_owner = $5)
              ORDER BY id ASC
              FOR UPDATE SKIP LOCKED
              LIMIT 10
@@ -57,6 +58,7 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
     .bind(claim_owner)
     .bind(routing::SOURCE)
     .bind(routing_reclaim_seconds())
+    .bind(crate::services::discord::custody_notice_owner())
     .fetch_all(pool)
     .await
     {

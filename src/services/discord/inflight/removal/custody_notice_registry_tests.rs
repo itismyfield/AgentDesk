@@ -9,7 +9,7 @@ use super::*;
 use std::sync::Arc;
 
 // Contract: once a follower delivers a message, its kept refused copy raises no input notice and a
-// queued one is cancelled before send; undelivered input and lost output keep their notices.
+// queued one is cancelled before send, on any host; undelivered input and lost output still go.
 #[tokio::test(flavor = "current_thread")]
 async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
@@ -64,15 +64,28 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
     let frames = serde_json::json!({"version":3,"live":[],"planned":[],"passive":passive});
     fs::write(runtime.join("injected_frames.json"), frames.to_string()).unwrap();
 
-    let shared = Arc::new(pool.clone());
+    // A host without the copy sends only shared-validated output; input waits for its owner.
+    let (shared, remote) = (Arc::new(pool.clone()), tempfile::tempdir().unwrap());
+    let label = "send-custody-notices";
+    env.with_root(remote.path(), async {
+        for _ in 0..3 {
+            drain_message_outbox_once(&shared, &registry, label).await;
+        }
+    })
+    .await;
+    let remote_posts = mock.posts().len();
     for _ in 0..3 {
-        drain_message_outbox_once(&shared, &registry, "send-custody-notices").await;
+        drain_message_outbox_once(&shared, &registry, label).await;
     }
     let again = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
     let posts = mock.posts();
     let entries = rows(&pool).await;
     finish(db, pool).await;
 
+    assert_eq!(
+        remote_posts, 1,
+        "only the output notice leaves another host"
+    );
     assert_eq!(again, 0, "a withdrawn input notice is not queued again");
     let mut states: Vec<_> = entries
         .iter()

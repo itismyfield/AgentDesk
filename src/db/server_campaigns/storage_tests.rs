@@ -1113,6 +1113,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         (202, &["table:decision_requests", "table:decision_options"]),
         (203, &["table:transcript_rotation_requests"]),
         (204, &["column:message_outbox.custody_notice_validated"]),
+        (205, &["column:message_outbox.custody_notice_owner"]),
     ];
     assert_eq!(
         expected

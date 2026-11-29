@@ -1,6 +1,6 @@
 use super::{
     INPUT_NOT_SENT_WARNING, Notice, NoticeKind, episode_markers, needs_notice, notice_or_warn,
-    read_episode_marker,
+    owner, read_episode_marker,
 };
 use crate::services::discord::{ProviderKind, runtime_store};
 use crate::services::maintenance::runtime_retention;
@@ -97,7 +97,7 @@ async fn enqueue_notice(
     tx: &mut Transaction<'_, Postgres>,
     notice: &Notice,
 ) -> Result<i64, OutboxEnqueueError> {
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
+    let id = enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
         tx,
         OutboxMessage {
             target: &notice.target,
@@ -108,7 +108,11 @@ async fn enqueue_notice(
             session_key: Some(&notice.session),
         },
     )
-    .await
+    .await?;
+    if matches!(notice.kind, Some(NoticeKind::InputNotSent { .. })) {
+        owner::stamp(tx, id).await?;
+    }
+    Ok(id)
 }
 
 pub(super) async fn reconcile(
@@ -202,7 +206,11 @@ pub(crate) async fn fence_custody_notice(
                 OutboxEnqueueError::Database(error) => error,
                 other => sqlx::Error::Protocol(other.to_string()),
             })?,
-        None => Verdict::Unresolved,
+        // Only the host holding the copy and registry may judge an input notice.
+        None => match owner::release_remote_input(pool, id, lease).await? {
+            true => return Ok(DeliveryFenceOutcome::Fenced),
+            false => Verdict::Unresolved,
+        },
     };
     let allowed = match verdict {
         Verdict::Ready(approved_id) => approved_id == id,

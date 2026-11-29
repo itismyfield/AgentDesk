@@ -583,16 +583,21 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
     let root = env.dir().parent().unwrap().to_path_buf();
     let (ns, channel) = ("native-fixture", 81_505_000);
     let mut frames: Vec<serde_json::Value> = Vec::new();
-    for (message, step) in [(1, "no"), (1, "ran"), (2, "no"), (2, "member"), (3, "no")] {
+    // Not delivery: key evidence alone, an execution in another channel or of another provider.
+    let steps = "1:no 1:ran 2:no 2:member 3:no 4:no 4:key 5:no 5:elsewhere 6:no 6:codex";
+    for (message, step) in steps.split(' ').filter_map(|step| step.split_once(':')) {
+        let message: u64 = message.parse().unwrap();
         let path = root.join(format!("history-{step}-{message}.json"));
         let target =
             serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
-        let primary = step != "ran";
-        let f = Fixture::at_message(path.clone(), channel, channel + message, primary, target);
+        let ran = matches!(step, "ran" | "elsewhere" | "codex");
+        let at = channel + if step == "elsewhere" { 100 } else { 0 };
+        let f = Fixture::at_message(path.clone(), at, channel + message, !ran, target);
         let h = &f.history;
         match step {
             "no" => h.native_not_sent_blocking(ns, &f.ticket).unwrap(),
-            "ran" => {
+            "key" => h.note_native_any_key(ns, &f.ticket).unwrap(),
+            _ if ran => {
                 let outcome = Fixture::outcome(Disposition::Executed);
                 assert!(h.record_native_outcome(ns, &f.ticket, &outcome).unwrap());
                 assert!(h.ack_native_cleanup(ns, &f.ticket, &outcome).unwrap());
@@ -611,8 +616,14 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
                     .unwrap();
             }
         }
-        frames.push(serde_json::from_slice(&fs::read(path).unwrap()).unwrap());
+        let mut frame: serde_json::Value =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        if step == "codex" {
+            frame["passive"][0]["registration"]["key"]["attempt"]["provider"] = "codex".into();
+        }
+        frames.push(frame);
     }
+    assert_eq!(frames[1]["passive"][0]["state"], "settled");
     let mut merged = frames[0].clone();
     for frame in &frames[1..] {
         for list in ["live", "planned", "passive"] {
@@ -634,5 +645,5 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
         })
         .collect();
     warned.sort_unstable();
-    assert_eq!(warned, [Some(channel + 3)]);
+    assert_eq!(warned, [3, 4, 5, 6].map(|message| Some(channel + message)));
 }
