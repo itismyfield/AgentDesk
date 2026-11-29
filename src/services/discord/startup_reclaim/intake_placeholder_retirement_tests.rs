@@ -196,3 +196,102 @@ async fn runtime_hygiene_startup_reclaim_keeps_uncertain_pending_start_owners() 
     assert_eq!(deleted, 1);
     drop(root);
 }
+
+// An O channel keeps queue cards, response anchors and bound notices from orphan reclaim; a
+// released channel keeps the earlier policy, with or without an inflight row naming its kind.
+#[tokio::test]
+async fn orphan_reclaim_keeps_o_owned_cards_anchors_and_notices_only_on_o_channels() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::health::test_support::{MockDiscord, message_json};
+    use crate::services::discord::{busy_followup_retry_store, inflight, runtime_store as rs};
+    use crate::services::tui_o::cutover::test_override;
+    use crate::services::tui_prompt_dedupe::{
+        TuiPromptAnchor, clear_prompt_anchor_for_response, record_prompt_anchor,
+    };
+    const CH: u64 = 848_301;
+    let [card, anchor, notice, unowned] = [848_311, 848_312, 848_313, 848_314];
+    let provider = ProviderKind::Claude;
+    for (released, row) in [(false, false), (true, false), (true, true)] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _boot = match released {
+            false => test_override::force_channels(&[(CH, ClaudeTui)]),
+            true => test_override::force_candidates(&[(CH, ClaudeTui)]),
+        };
+        if released {
+            let release =
+                |boot: Option<&_>| boot.unwrap().candidate(CH).unwrap().release_for_test(CH);
+            test_override::with_channels(release);
+        }
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let cards =
+            serde_json::json!([{"user_message_id": 848_398, "placeholder_message_id": card}]);
+        let cards_path = rs::discord_queued_placeholders_root().unwrap();
+        let cards_path = cards_path.join(format!("claude/{}/{CH}.json", shared.token_hash));
+        std::fs::create_dir_all(cards_path.parent().unwrap()).unwrap();
+        std::fs::write(cards_path, cards.to_string()).unwrap();
+        record_prompt_anchor("claude", "reclaim-anchor", CH, anchor);
+        busy_followup_retry_store::bind_notice_if_absent(&provider, CH, 848_399, notice).unwrap();
+        if row {
+            let mut state = inflight::InflightTurnState::new(
+                provider.clone(),
+                CH,
+                None,
+                0,
+                848_397,
+                848_396,
+                String::new(),
+                None,
+                None,
+                None,
+                None,
+                0,
+            );
+            state.runtime_kind = Some(ClaudeTui);
+            let path =
+                inflight::inflight_state_path(&rs::discord_inflight_root().unwrap(), &provider, CH);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+        }
+        let spinner = super::super::formatting::build_processing_status_block("⠋");
+        let page: Vec<_> = [
+            (card, "..."),
+            (anchor, "..."),
+            (notice, spinner.as_str()),
+            (unowned, "..."),
+        ]
+        .map(|(id, text)| message_json(id, CH, 7, text, "2020-01-01T00:00:00Z"))
+        .into();
+        let page = serde_json::Value::Array(page);
+        let discord = MockDiscord::start_with(Arc::new(move |method, path| {
+            (method == axum::http::Method::GET && path.ends_with("/messages"))
+                .then(|| (200, page.clone()))
+        }))
+        .await;
+        reclaim_orphan_placeholders(
+            &discord.http,
+            &shared,
+            &provider,
+            CH,
+            7,
+            1_700_000_000,
+            &HashSet::new(),
+        )
+        .await;
+        let slot = TuiPromptAnchor {
+            channel_id: CH,
+            message_id: anchor,
+        };
+        clear_prompt_anchor_for_response("claude", "reclaim-anchor", slot);
+        let calls = discord.calls_for(CH);
+        let deleted: Vec<u64> = calls
+            .iter()
+            .filter_map(|c| c.strip_prefix("DELETE ")?.rsplit('/').next()?.parse().ok())
+            .collect();
+        let expected = if released {
+            vec![card, anchor, notice, unowned]
+        } else {
+            vec![unowned]
+        };
+        assert_eq!(deleted, expected, "released={released} row={row}");
+    }
+}

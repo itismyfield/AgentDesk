@@ -809,9 +809,21 @@ fn prepare_pending_bind_for_drain(
 /// for the next pass. Returns the number of records cleared this pass.
 pub(in crate::services::discord) async fn drain(
     http: &Arc<serenity::Http>,
+    shared: &Arc<crate::services::discord::SharedData>,
+    provider: &ProviderKind,
+    token_hash: &str,
+) -> usize {
+    drain_with(http, shared, provider, token_hash, |_| {}).await
+}
+
+/// `drain` with `before_last_check` run for each candidate between its first inflight read and
+/// the last ownership check, where a late owner can appear.
+async fn drain_with(
+    http: &Arc<serenity::Http>,
     _shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     token_hash: &str,
+    mut before_last_check: impl FnMut(u64),
 ) -> usize {
     let pending = {
         let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
@@ -878,6 +890,7 @@ pub(in crate::services::discord) async fn drain(
         if !stranded_orphan_drain_should_delete(inflight_state.as_ref(), panel_msg_id) {
             continue;
         }
+        before_last_check(panel_msg_id);
         let channel = serenity::ChannelId::new(channel_id);
         let message = serenity::MessageId::new(panel_msg_id);
         let delete_result = channel.delete_message(http, message).await;
