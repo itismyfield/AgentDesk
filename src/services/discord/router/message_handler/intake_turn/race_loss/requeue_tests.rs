@@ -639,3 +639,61 @@ async fn owner_return_preserves_marker_rejects_wrong_lease_and_runs_once() {
     shared.mailboxes.remove_fixture_for_test(channel);
     shared.mailboxes.remove_fixture_for_test(other);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_race_loss_refusal_asks_once_for_a_lost_input_but_not_for_a_duplicate() {
+    use crate::services::turn_orchestrator::{QueuePersistenceContext, QueuedRoute};
+    let root = tempfile::tempdir().unwrap();
+    let _env = crate::config::set_agentdesk_root_for_test(root.path());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let (channel, message) = (ChannelId::new(8_515_201), MessageId::new(8_515_202));
+    let mock = crate::services::discord::health::test_support::MockDiscord::start().await;
+    let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
+    let (mailbox, item) = (
+        shared.mailbox(channel),
+        user_intervention(message.get(), "requeued"),
+    );
+    assert!(mailbox.enqueue(item, ctx.clone()).await.enqueued);
+    let mut notices = Vec::new();
+    for clear in [false, true, false] {
+        if clear {
+            let cleared = mailbox.discard_waiting_or_refused(ctx.clone()).await;
+            assert!(cleared.unwrap().discarded_message_ids.contains(&message));
+        }
+        let route = QueuedRoute {
+            target: channel,
+            parent: None,
+            role: None,
+        };
+        let result = handle_race_loss_enqueue(
+            &mock.http,
+            &shared,
+            "fixture",
+            &ProviderKind::Claude,
+            channel,
+            channel,
+            TurnKind::Foreground,
+            UserId::new(1),
+            message,
+            "requeued",
+            &None,
+            false,
+            false,
+            &[],
+            false,
+            &None,
+            None,
+            false,
+            QueuedIntakeCause::RaceLoss,
+            route,
+        );
+        assert!(result.await.is_ok());
+        let lost = |request: &&String| request.contains("큐에 넣지 못해");
+        notices.push(mock.requests_for(channel.get()).iter().filter(lost).count());
+    }
+    assert_eq!(
+        notices,
+        [0, 1, 1],
+        "only the clear-dropped input is asked, once"
+    );
+}
