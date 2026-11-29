@@ -365,6 +365,17 @@ mod health_classification_tests {
         assert_ne!(standby.summary, standby.raw);
     }
 
+    /// The writer-channel restriction is classified with standby, not left to the catch-all.
+    #[test]
+    fn tui_gateway_reason_is_classified_with_standby() {
+        let reason = classify_degraded_reason("provider:codex:tui_output_requires_gateway");
+
+        assert_eq!(reason.subsystem, "provider_runtime");
+        assert_eq!(reason.severity, Severity::Warning);
+        assert!(reason.summary.contains("codex"));
+        assert_ne!(reason.summary, reason.raw);
+    }
+
     #[test]
     fn disk_low_free_bytes_reason_formats_bytes() {
         let reason = classify_degraded_reason("disk_low_free_bytes:104857600");
