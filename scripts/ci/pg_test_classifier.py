@@ -11,6 +11,7 @@ fail when part of the tree cannot be analysed.
 from __future__ import annotations
 
 import argparse
+import bisect
 from dataclasses import dataclass
 from functools import lru_cache
 import json
@@ -341,14 +342,15 @@ def _edge_boundary(clean: str, opening: int, counter: list[int] | None = None) -
 def _mask_nested_items(
     body: str, counter: list[int] | None = None
 ) -> str:
-    """Blank block-local functions/impls so their seeds do not taint a test."""
+    """Blank block-local functions/impls so their seeds do not taint a test; a fn keeps `fn name` so a call to
+    it still reads as bound."""
     spans: list[tuple[int, int]] = []
     for pattern in (_FN, _IMPL):
         for match in pattern.finditer(body):
             opening = match.end() - 1 if pattern is _IMPL else _function_body_opening(body, match.end())
             if opening is None:
                 continue
-            spans.append((match.start(), _matching_brace(body, opening, counter) + 1))
+            spans.append((match.start() if pattern is _IMPL else match.end(), _matching_brace(body, opening, counter) + 1))
     masked = list(body)
     for start, end in spans:
         masked[start:end] = ("\n" if char == "\n" else " " for char in masked[start:end])
@@ -472,6 +474,109 @@ def _scope_at(offset: int, ranges: Iterable[ModuleRange]) -> tuple[str, ...]:
 
 def _inside_test_region(offset: int, ranges: Iterable[ModuleRange], external: bool) -> bool:
     return external or any(item.is_test and item.start < offset < item.end for item in ranges)
+
+
+def _module_level(clean: str, ranges: list[ModuleRange]):
+    """Predicate: an offset sits directly in a module (or an item macro there), not in a fn, impl, trait or block."""
+    opens = [match.start() for match in re.finditer(r"\{", clean)]
+    closes = [match.start() for match in re.finditer(r"\}", clean)]
+    macros = [(match.end() - 1, _matching_brace(clean, match.end() - 1)) for match in re.finditer(r"!\s*\{", clean)]
+
+    def module_level(offset: int) -> bool:
+        depth = bisect.bisect(opens, offset) - bisect.bisect(closes, offset)
+        return depth - sum(start < offset < end for start, end in macros) == len(_scope_at(offset, ranges))
+    return module_level
+
+
+def _in_scope(clean: str, start: int, offset: int, stops: str = "") -> bool:
+    """Whether ``offset`` is reached from ``start`` without leaving the enclosing group or crossing a stop at depth 0."""
+    depth = 0
+    for char in clean[start:offset]:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif depth == 0 and char in stops:
+            return False
+    return True
+
+
+def _block_holds(clean: str, offset: int, later: int) -> bool:
+    """Whether the block holding ``later`` also holds the earlier ``offset``."""
+    depth = lowest = 0
+    for char in clean[offset:later]:
+        depth += (char in "([{") - (char in ")]}")
+        lowest = min(lowest, depth)
+    return depth == lowest
+
+
+def _scan_to(clean: str, start: int, stops: str) -> int:
+    """Offset of the first stop at depth 0 from ``start``, or the end."""
+    depth = 0
+    for index in range(start, len(clean)):
+        char = clean[index]
+        if char in stops and depth == 0:
+            return index
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth < 0:
+                return index
+    return len(clean)
+
+
+_IN = re.compile(r"\bin\b")
+
+
+_BINDER = re.compile(r"\b(?P<kw>(?:if|while)\s+let|let|for)\b|(?P<closure>(?:^|[=(,{;]|\bmove|\breturn)\s*\|)|=>")
+
+
+_ATTRIBUTE = re.compile(r"#!?\s*\[")
+
+
+def _in_attribute(clean: str, offset: int) -> bool:
+    """Whether ``offset`` is inside a `#[…]` / `#![…]` attribute."""
+    start = max((match.end() for match in _ATTRIBUTE.finditer(clean, 0, offset)), default=None)
+    return start is not None and _in_scope(clean, start, offset)
+
+
+def _bound_at(clean: str, name: str, offset: int) -> bool:
+    """Whether a pattern binds ``name`` with a scope covering ``offset``: `let`, `if/while let`, `for`, a
+    closure parameter, or a match arm. A name in the binding's own initializer is not bound by it."""
+    named = re.compile(rf"(?<![.:\w]){re.escape(name)}\b(?!\s*(?:\(|::|!|\{{))")
+    for item in re.finditer(rf"\bfn\s+{re.escape(name)}\b", clean):
+        # A block-local fn is visible in its whole block, before or after its declaration.
+        if item.start() < offset and _in_scope(clean, item.start(), offset):
+            return True
+        if item.start() > offset and _block_holds(clean, offset, item.start()):
+            return True
+    for match in _BINDER.finditer(clean, 0, offset):
+        if match.group("kw"):
+            keyword = match.group("kw")
+            if keyword == "for":
+                end = _IN.search(clean, match.end(), offset)
+                if not end:
+                    continue
+                pattern, block = clean[match.end():end.start()], _scan_to(clean, end.end(), "{")
+            else:
+                equals = _scan_to(clean, match.end(), "=;")
+                pattern = clean[match.end():equals]
+                block = equals if clean[equals:equals + 1] == ";" else _scan_to(
+                    clean, equals + 1, "{" if keyword != "let" else ";")
+            if named.search(pattern) and block < offset and _in_scope(clean, block + 1, offset):
+                return True
+        elif match.group("closure"):
+            end = clean.find("|", match.end(), offset)
+            if end >= 0 and named.search(clean[match.end():end]) and _in_scope(clean, end + 1, offset, ",;"):
+                return True
+        else:
+            arm = max(clean.rfind(",", 0, match.start()), clean.rfind("{", 0, match.start()))
+            if named.search(clean[arm + 1:match.start()]) and _in_scope(clean, match.end(), offset, ","):
+                return True
+    return False
 
 
 def _external_test_files(repo_root: Path, inventory: rust_test_sources.Inventory,
@@ -625,8 +730,9 @@ def discover_pg_inventory(
     unloaded = set(workspace_crates) - set(dependencies)
     # Test-support modules (cfg(test) or test files) of every loaded crate; see support_gap().
     test_modules: set[tuple[str, ...]] = set()
-    # Every item a loaded file declares, test or production, so a declared item is never unresolved.
-    declared: set[tuple[tuple[str, ...], str]] = set()
+    # (module, name) -> namespaces ("value", "type") of the module-level items a loaded file declares, test or
+    # production; methods, nested fns and block items are not module items.
+    declared: dict[tuple[tuple[str, ...], str], set[str]] = {}
     # Test-support modules whose exports include macro-made items.
     opaque_modules: set[tuple[str, ...]] = set()
     # (unloaded last-flag, *path) -> (first test or "", reason, evidence kind); filled only by settle().
@@ -702,10 +808,13 @@ def discover_pg_inventory(
             return (*reached_base, *tail)
 
         known_modules.update(logical_at(*_scope_at(item.start + 1, ranges)) for item in ranges)
-        declared.update((logical_at(*_scope_at(match.start(), ranges)), match.group("name"))
-                        for pattern in (_FN, _TYPE_ITEM, _CONST) for match in pattern.finditer(clean))
-        declared.update((logical_at(*_scope_at(match.start(), ranges)), match.group(1))
-                        for match in _STRUCT.finditer(clean))
+        module_level = _module_level(clean, ranges)
+        for pattern, namespaces in ((_FN, ("value",)), (_CONST, ("value",)), (_STRUCT, ("value", "type")),
+                                    (_TYPE_ITEM, ("type",))):
+            for match in pattern.finditer(clean):
+                if module_level(match.start()) and not match.group(0).startswith("macro_rules"):
+                    declared.setdefault((logical_at(*_scope_at(match.start(), ranges)), match.group(1)),
+                                        set()).update(namespaces)
         test_modules.update({logical_at()} if external else set())
         test_modules.update(logical_at(*_scope_at(item.start + 1, ranges)) for item in ranges
                             if _inside_test_region(item.start + 1, ranges, external))
@@ -879,49 +988,73 @@ def discover_pg_inventory(
     # One frame per reference being resolved: [evidence, resolved to a declared item].
     traces: list[list] = []
 
-    def support_gap(target: tuple[str, ...]) -> str | None:
+    def declares(module: tuple[str, ...], name: str, namespace: str | None) -> bool:
+        """Whether a module-level item of ``namespace`` (any when None) has this name."""
+        found = declared.get((module, name), set())
+        return bool(found) if namespace is None else namespace in found
+
+    def support_gap(target: tuple[str, ...], namespace: str | None) -> str | None:
         """Why a path no re-export rewrites stays unresolved, when it reaches test support; else None.
 
-        "declared": an item exists but is not indexed (tuple struct, production item); "opaque": the module's
+        "declared": the path runs through a type, so it names an associated item; "opaque": the module's
         exports are not fully visible (item macros, glob of an unknown module); "missing": a fully visible
         module lacks the name."""
         module, name = target[:-1], target[-1]
-        if target in known_modules or not any(module[:cut] in test_modules for cut in range(1, len(module) + 1)):
+        if target in known_modules:
             return None
-        sources = [module, *glob_bases(module)]
-        # A path through a declared item (`Type::Variant`, an associated item) names something real.
-        if any((source, name) in declared for source in sources) or any(
-                target[:cut] not in known_modules and (target[:cut - 1], target[cut - 1]) in declared
-                for cut in range(2, len(target))):
-            return "declared"
-        if any(source in opaque_modules for source in sources) or any(
-                source not in known_modules for source in sources[1:]):
+        for cut in range(2, len(target)):
+            prefix = target[:cut]
+            if prefix not in known_modules and declares(prefix[:-1], prefix[-1], None):
+                # Through a type: an associated item. Through a value only: Rust looks the head up in the
+                # type namespace, so the path names something else (`uuid::Uuid` beside a `fn uuid`).
+                return "declared" if declares(prefix[:-1], prefix[-1], "type") else None
+        if not any(module[:cut] in test_modules for cut in range(1, len(module) + 1)):
+            return None
+        if module in opaque_modules or any(source not in known_modules for source in glob_bases(module)):
             return "opaque"
         return "missing"
 
-    def lookup(target: tuple[str, ...], probe: bool = False) -> set[tuple[tuple[str, ...], str, str]]:
+    def lookup(target: tuple[str, ...], probe: bool = False, namespace: str | None = None
+               ) -> set[tuple[tuple[str, ...], str, str]]:
         """Items at a path; its unresolved evidence joins the current trace. A glob probe may find the name
         elsewhere, so a visible module merely lacking it is no evidence."""
-        found, evidence, known = lookup_items(target)
+        found, evidence, known = lookup_items(target, namespace)
         if traces:
             traces[-1][1] |= known
             traces[-1][0].update((path, "dead" if not probe and kind in ("missing", "opaque") else kind)
                                  for path, kind in evidence if not (probe and kind == "missing"))
         return set(found)
 
-    def lookup_items(target: tuple[str, ...], hops: int = 8) -> tuple[frozenset, frozenset, bool]:
+    def lookup_items(target: tuple[str, ...], namespace: str | None = None, hops: int = 8
+                     ) -> tuple[frozenset, frozenset, bool]:
         """Items at a path, following `use` re-exports of the path or of any module it passes through."""
-        if target in lookup_memo:
-            return lookup_memo[target]
-        lookup_memo[target] = (frozenset(), frozenset(), False)
+        memo = (target, namespace, hops)
+        if memo in lookup_memo:
+            return lookup_memo[memo]
+        lookup_memo[memo] = (frozenset(), frozenset(), False)
         found, evidence, known = set(by_path.get((target[:-1], target[-1]), set())), set(), False
         if target[0] in unloaded:
             evidence.add((target, "unloaded"))
-        if not found and hops and len(target) > 1:
-            # `pub use other::module::*` re-exports every item of that module under this path.
-            for base in glob_bases(target[:-1]):
-                found |= by_path.get((base, target[-1]), set())
-        if not found and hops:
+        if not found and target in known_modules:
+            # A module names no item; whoever asked falls back or reports through its own path.
+            lookup_memo[memo] = (frozenset(), frozenset(), False)
+            return lookup_memo[memo]
+        # The module's own item or named import shadows its globs.
+        known = not found and declares(target[:-1], target[-1], namespace)
+        shadowed = found or known or target[-1] in use_aliases.get(target[:-1], {})
+        if not shadowed and hops and len(target) > 1:
+            # `pub use other::module::*` re-exports every item of that module under this path; each source
+            # keeps the evidence of its own lookup.
+            bases = glob_bases(target[:-1])
+            for base in bases:
+                items, more, was_known = lookup_items((*base, target[-1]), namespace, hops - 1)
+                found |= items
+                known |= was_known
+                evidence |= more
+            if not found and not known and any(base not in known_modules for base in bases):
+                # The name may come from a glob source that was not loaded; only an opaque source still counts.
+                evidence = {(path, kind) for path, kind in evidence if kind != "missing"}
+        if not found and not known and hops:
             # Each prefix may pass through a named re-export or a `use …::*` of the module above it.
             for cut in range(len(target), 0, -1):
                 head = target[:cut]
@@ -931,7 +1064,7 @@ def discover_pg_inventory(
                           if (*base, head[-1]) in known_modules or head[-1] in use_aliases.get(base, {})
                           or base[:1] and base[0] in unloaded]
                 for rewritten in heads:
-                    items, more, was_known = lookup_items((*rewritten, *target[cut:]), hops - 1)
+                    items, more, was_known = lookup_items((*rewritten, *target[cut:]), namespace, hops - 1)
                     found |= items
                     known |= was_known
                     # A re-export naming the item itself claims it exists, so its absence is definite.
@@ -941,29 +1074,30 @@ def discover_pg_inventory(
                 if heads:
                     break
             else:
-                gap = support_gap(target)
+                gap = support_gap(target, namespace)
                 known = gap == "declared"
                 if gap and not known:
                     evidence.add((target, gap))
-        lookup_memo[target] = (frozenset(found), frozenset(evidence), known)
-        return lookup_memo[target]
+        # A resolved path has nothing unresolved left to report.
+        lookup_memo[memo] = (frozenset(found), frozenset() if found or known else frozenset(evidence), known)
+        return lookup_memo[memo]
 
-    def resolve(module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=()
+    def resolve(module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=(), namespace=None
                 ) -> set[tuple[tuple[str, ...], str, str]]:
         bindings = {**use_aliases.get(module, {}), **(local_aliases or {})}
         if "::" in raw:
             parts = tuple(part for part in raw.split("::") if part)
             alias = bindings.get(parts[0]) if parts else None
             target = (*alias, *parts[1:]) if alias else absolute_path(module, raw)
-            return lookup(target) if target else set()
+            return lookup(target, namespace=namespace) if target else set()
         if raw in (local_aliases or {}):
-            return lookup(local_aliases[raw])
+            return lookup(local_aliases[raw], namespace=namespace)
         targets = set(by_path.get((module, raw), set()))
         alias = bindings.get(raw)
         if alias:
-            targets.update(lookup(alias))
+            targets.update(lookup(alias, namespace=namespace))
         for base in glob_bases(module, local_wildcards):
-            targets.update(lookup((*base, raw), probe=True))
+            targets.update(lookup((*base, raw), probe=True, namespace=namespace))
         return targets
 
     def canonical_module(path: tuple[str, ...], hops: int = 8) -> tuple[str, ...]:
@@ -990,11 +1124,10 @@ def discover_pg_inventory(
         sources = (module, *glob_bases(module, local_wildcards)) if call is not None else ()
         if call is not None and "::" not in raw and raw not in _KEYWORDS and raw != "drop" and raw not in call[1] \
                 and not raw[:1].isupper() and raw not in (local_aliases or {}) and not any(
-                (source, raw) in declared or raw in use_aliases.get(source, {}) for source in sources) \
-                and not re.search(r"#!?\s*\[\s*$", call[0][:call[2]]) and not re.search(
-                rf"(?:\b(?:let|for)\s+(?:mut\s+)?|\bfn\s+|[|(,]\s*(?:mut\s+)?)\b{re.escape(raw)}\b|\b{re.escape(raw)}\s*:", call[0]):
-            # `call` is (calling body, its parameters, call offset); a name the caller binds, declares, imports
-            # by name, or uses as an attribute is not the glob's.
+                declares(source, raw, "value") or raw in use_aliases.get(source, {}) for source in sources) \
+                and not _in_attribute(call[0], call[2]) and not _bound_at(call[0], raw, call[2]):
+            # `call` is (calling body, its parameters, call offset); a name the caller binds in scope, declares
+            # as a value, imports by name, or uses as an attribute is not the glob's.
             opaque = "may be made by a macro in this wildcard-imported test-support module; import it by name"
         else:
             opaque = None
@@ -1020,10 +1153,10 @@ def discover_pg_inventory(
         ``a::b::TestDatabase`` receiver. Individual qualifier segments are never
         reinterpreted in the caller's module.
         """
-        targets = set(resolve(module, raw, local_aliases, local_wildcards))
+        targets = set(resolve(module, raw, local_aliases, local_wildcards, "value"))
         receiver, separator, method = raw.rpartition("::")
         if separator and not targets:
-            owners = resolve(module, receiver, local_aliases, local_wildcards)
+            owners = resolve(module, receiver, local_aliases, local_wildcards, "type")
             # A resolved receiver settles the reference even when the method is not indexed.
             if traces:
                 traces[-1][1] |= bool(owners)
@@ -1059,7 +1192,7 @@ def discover_pg_inventory(
             traces.append([set(), False])
             if call.re is _UFCS_CALL and not methods:
                 path = call.group("type")
-                found = resolve(module, path, local_aliases, local_wildcards)
+                found = resolve(module, path, local_aliases, local_wildcards, "type")
             else:
                 path = call.group("path") if call.re is _CALL else call.group("type") + "::" + call.group("method")
                 found = resolve_call(module, path, local_aliases, local_wildcards, methods)

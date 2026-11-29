@@ -2189,7 +2189,8 @@ pub async fn open() { TestPostgresDb::create().await; }
                        "use crate::db::TestPostgresDb;\npub struct Fixture { pub db: TestPostgresDb }\n"
                        "impl Fixture {\n    pub fn new() -> Self { Fixture { db: TestPostgresDb::create() } }\n}\n"
                        "pub fn open_db() -> TestPostgresDb { TestPostgresDb::create() }\n"
-                       "pub enum Mode { Fast }\nfixture_fn!(open_fixture);\n"})
+                       "pub enum Mode { Fast }\nimpl Mode {\n    pub fn parse() -> Self { Mode::Fast }\n}\n"
+                       "pub struct Marker;\nimpl Marker {\n    pub fn open_fixture() {}\n}\nfixture_fn!(open_fixture);\n"})
 
     def run_cli(self, unloaded=False):
         """(exit code, stderr) of `classify` with the real exemptions cleared; `unloaded` drops every dependency."""
@@ -2281,7 +2282,8 @@ pub async fn open() { TestPostgresDb::create().await; }
         self.assertEqual(self.run_cli(), (0, ""))
 
     # form -> (root `services`, rt `services` or None, rt module holding `cluster`, test-file import,
-    #          a call that resolves to a PG fixture, a call that reaches test support but cannot resolve, dep key)
+    #          a call that resolves to a PG fixture, a call that reaches test support but cannot resolve, dep key).
+    # The unresolvable `open_fixture` is macro-made beside a same-name method `Marker::open_fixture`.
     REACH_FORMS = {
         "glob re-export": ("pub use rt::services::*;\n", None, "services", "tests;", "tests::Fixture::new()",
                            "tests::open_fixture()", "rt"),
@@ -2291,6 +2293,13 @@ pub async fn open() { TestPostgresDb::create().await; }
                                        "open_fixture()", "rt"),
         "macro fixture imported by name": ("pub use rt::services::cluster;\n", None, "services",
                                            "tests::{open_db, open_fixture};", "open_db()", "open_fixture()", "rt"),
+        "call as an argument": ("pub use rt::services::cluster;\n", None, "services", "tests::*;", "open_db()",
+                                "let _ = Some(open_fixture())", "rt"),
+        "call shadowed by its result": ("pub use rt::services::cluster;\n", None, "services", "tests::*;", "open_db()",
+                                        "let open_fixture = open_fixture()", "rt"),
+        "facade glob of test support": ("pub use rt::services::cluster;\npub use rt::services::cluster::snapshot::tests::*;\n",
+                                        None, "services", "tests;", "crate::services::open_db()",
+                                        "crate::services::open_fixture()", "rt"),
         "unknown module in test support": ("pub use rt::services::cluster;\n", None, "services", "tests;",
                                            "tests::open_db()", "tests::generated::open()", "rt"),
         "alias as glob source": ("pub use rt::services::*;\n", "pub use crate::implementation as facade;\n"
@@ -2302,7 +2311,9 @@ pub async fn open() { TestPostgresDb::create().await; }
 
     def test_a_reach_into_test_support_is_pg_when_resolved_and_a_problem_otherwise(self):
         controls = ("#[test]\nfn controls() { snapshot::seal(); let _ = snapshot::tests::Mode::Fast; "
-                    "snapshot::tests::Mode::parse(); let f = || (); f(); drop(()); }\n#[test]\nfn pure() {}\n")
+                    "snapshot::tests::Mode::parse(); snapshot::tests::Marker::open_fixture(); let f = || (); f(); "
+                    "for f in [f] { f(); } drop(()); local(); fn local() {} #[cfg(not(unix))] let _ = 1; }\n"
+                    "#[test]\nfn pure() {}\n")
         for form, (root, rt_services, cluster, imports, resolved, unresolved, dep) in self.REACH_FORMS.items():
             with self.subTest(form):
                 self.rt_tree(root, dep, cluster)
