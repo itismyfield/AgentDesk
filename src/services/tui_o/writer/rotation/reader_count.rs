@@ -1,7 +1,9 @@
 //! The reader count health alarms on: readers that may still be written. An old source whose
 //! execution a later one replaced in its pane is left out while fully read.
+//! The retention alarm also leaves out such Claude sources that the age policy alone will release.
 
 use super::*;
+use crate::services::tui_o::writer::actor::automatic_age;
 use crate::services::tui_o::writer::actor::codex_retention::{Bind, last_bind, superseded};
 
 /// Per old source key and hop seq: whether a later execution replaced its writer.
@@ -19,17 +21,21 @@ impl<B: BindingEvents> Sources<B> {
     ) {
         let raw = self.readers.iter().filter(|r| r.reading()).count();
         self.judge_replaced(writer);
-        let left_out: Vec<_> = (self.readers.iter())
+        let left_out: Vec<&Reader> = (self.readers.iter())
             .filter(|r| r.reading() && self.replaced_and_read(r))
-            .map(|r| source_key(&r.source))
             .collect();
         let count = raw - left_out.len();
+        let now = SystemTime::now();
+        let stalled: Vec<_> = (left_out.into_iter())
+            .filter(|r| !(self.provider == ShadowProvider::Claude && held_by_age(r, now)))
+            .map(|r| source_key(&r.source))
+            .collect();
         if count > MAX_READERS && !self.readers_alarmed {
             writer.alarm(WriterAlarm::TooManyReaders { count });
         }
         self.readers_alarmed = count > MAX_READERS;
         writer.reconcile_reader_count(count);
-        writer.reconcile_retained_readers(raw, &left_out);
+        writer.reconcile_retained_readers(raw, &stalled);
     }
 
     /// Judges every hop again once the log tail moved, a hop is new or the log cannot be watched;
@@ -104,6 +110,13 @@ impl<B: BindingEvents> Sources<B> {
             && (reader.capture.as_ref())
                 .is_some_and(|c| c.file_len().ok() == Some(c.captured_through()))
     }
+}
+
+/// A stat failure keeps the source counted.
+fn held_by_age(reader: &Reader, now: SystemTime) -> bool {
+    (reader.capture.as_ref())
+        .and_then(|c| c.fingerprint().ok())
+        .is_some_and(|fp| automatic_age::held_by_age(fp.len, fp.modified, now))
 }
 
 /// Every bind of `key` ran in `pane` before the hop, under a nonce the pane's latest known

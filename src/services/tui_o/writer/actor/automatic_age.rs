@@ -79,11 +79,11 @@ fn claude_dialogue(bytes: &[u8]) -> Option<SystemTime> {
 
 /// Whether time alone can release a fully read source: its age is readable and still short.
 pub(in crate::services::tui_o::writer) fn held_by_age(
-    _len: u64,
-    _modified: SystemTime,
-    _now: SystemTime,
+    len: u64,
+    modified: SystemTime,
+    now: SystemTime,
 ) -> bool {
-    false
+    len <= MAX_BYTES && now.duration_since(modified).is_ok_and(|age| age < MIN_AGE)
 }
 
 pub(super) fn old_enough(last: Option<SystemTime>, now: SystemTime) -> bool {
