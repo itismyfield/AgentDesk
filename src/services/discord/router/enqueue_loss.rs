@@ -13,6 +13,12 @@ const LOST_NOTICE: &str =
 /// reserved; a failed save and every other reason leave it nowhere.
 fn lost(outcome: &MailboxEnqueueOutcome) -> bool {
     use EnqueueRefusalReason as R;
+    if outcome.refusal_reason.is_some() || outcome.persistence_error.is_some() {
+        return false;
+    }
+    if !outcome.enqueued {
+        return false;
+    }
     if outcome.persistence_error.is_some() {
         return true;
     }
