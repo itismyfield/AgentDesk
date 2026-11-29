@@ -1,9 +1,9 @@
 //! A stop judged against a fresh writer's first-key gate and its not yet pinned input.
-use super::super::super::stop_host::tests::unpinned_generating_turn;
 use super::native_contract::running;
 use super::*;
 use crate::services::claude_tui::host_input::InputRun;
 use crate::services::claude_tui::input::UserReceipt;
+use crate::services::discord::turn_bridge::tmux_runtime::stop_host::tests::unpinned_generating_turn;
 use std::io::Write;
 
 fn append(path: &std::path::Path, line: serde_json::Value) {

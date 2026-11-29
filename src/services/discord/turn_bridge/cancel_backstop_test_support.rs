@@ -35,7 +35,7 @@ pub(super) fn record(channel: ChannelId, handle: AbortHandle) {
     owned.changed.notify_waiters();
 }
 
-pub(super) async fn pause(channel: ChannelId) {
+pub(crate) async fn pause(channel: ChannelId) {
     let Some(owned) = BRIDGES.get(&channel).map(|slot| slot.value().clone()) else {
         return;
     };

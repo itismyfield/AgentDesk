@@ -1,6 +1,11 @@
 //! Recorder boundaries and the exact ownership token carried across boot recovery.
-use super::*;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
+use crate::services::routines::agent_executor::RoutineAgentExecutor;
+use crate::services::routines::store::{ClaimedRoutineRun, RecoveredRoutineRun, RoutineStore};
+use chrono::Utc;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::sync::Arc;
 
 const THREAD: &str = "7157";
 const TMUX: &str = "AgentDesk-claude-receipt-boot-target";

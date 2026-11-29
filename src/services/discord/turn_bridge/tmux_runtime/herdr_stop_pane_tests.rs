@@ -1,11 +1,25 @@
 //! Real Codex and Claude screens through `/stop`, the Herdr socket's `pane.read` and Escape.
 
-use super::*;
 use crate::services::discord::commands::stop::run_slash_stop;
+use crate::services::discord::turn_bridge::tmux_runtime::claude_stop_delivery::claude_tui_stop_pane_evidence;
+use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery::{
+    HerdrDelivery, HerdrNotSent, HerdrStop,
+};
+use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery_hook_test_support::TestBindingRoot;
+use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery_test_support::{
+    Case, Switch, capture_stop_events,
+};
+use crate::services::discord::turn_bridge::tmux_runtime::stop_host::tests::Fixture;
+use crate::services::provider::ProviderKind;
+use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
+use crate::services::tui_prompt_dedupe as dedupe;
+use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::Ordering};
 
 const WORKING: &str = "\x1b[2m•\x1b[0m \x1b[1mWorking\x1b[0m \x1b[2m(3s • esc to interrupt)\x1b[0m";
 /// Herdr 0.9.3's own `format: "ansi"` rendering of the 46-column Working screen, rows LF-joined.
@@ -375,9 +389,12 @@ fn herdr_claude_stop_reads_a_tool_turn_past_trailing_session_metadata() {
     let probe = include_str!(
         "../../../../../tests/fixtures/tui_input/claude-herdr-sleep90-update-notice.txt"
     );
-    let pane = super::super::super::claude_stop_pane::legacy_evidence(probe);
-    let fenced = super::super::super::claude_stop_pane::veto(probe);
-    let foreground = super::super::super::claude_stop_pane::foreground_tool_running(probe);
+    let pane =
+        crate::services::discord::turn_bridge::tmux_runtime::claude_stop_pane::legacy_evidence(
+            probe,
+        );
+    let fenced = crate::services::discord::turn_bridge::tmux_runtime::claude_stop_pane::veto(probe);
+    let foreground = crate::services::discord::turn_bridge::tmux_runtime::claude_stop_pane::foreground_tool_running(probe);
     let judged = (
         claude_tui_stop_pane_evidence(probe),
         pane.1,

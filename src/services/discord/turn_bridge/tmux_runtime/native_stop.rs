@@ -245,8 +245,8 @@ impl NativeStop {
         let binding_before = token.tmux_session_name();
         // Delegation registers watcher debt before the bridge drops its guard.
         let live_bridge = live_bridge_owner(provider, channel, token);
-        #[cfg(all(test, unix))]
-        after_bridge_probe().await;
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        super::native_stop_probe_test_support::after_bridge_probe().await;
         let watcher_pending = if live_bridge {
             false
         } else {
@@ -417,8 +417,8 @@ impl NativeStop {
             .ok()
             .flatten()
             .is_some_and(|token| Arc::ptr_eq(&token, &self.token));
-        #[cfg(all(test, unix))]
-        after_token_probe().await;
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        super::native_stop_probe_test_support::after_token_probe().await;
         let same_actor = self
             .shared
             .mailbox_peek(self.channel)
@@ -553,72 +553,5 @@ struct Completion(Arc<crate::services::provider::native_stop::Attempt>);
 impl Drop for Completion {
     fn drop(&mut self) {
         self.0.complete(false);
-    }
-}
-
-#[cfg(all(test, unix))]
-static AFTER_IDENTITY_PROBE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-
-#[cfg(all(test, unix))]
-struct IdentityProbeRegistration(String);
-
-#[cfg(all(test, unix))]
-impl Drop for IdentityProbeRegistration {
-    fn drop(&mut self) {
-        AFTER_IDENTITY_PROBE.lock().unwrap().remove(&self.0);
-    }
-}
-
-#[cfg(all(test, unix))]
-pub(super) fn identity_probe_rendezvous(session: &str) -> impl std::future::Future<Output = ()> {
-    let (signal, observed) = tokio::sync::oneshot::channel();
-    assert!(
-        AFTER_IDENTITY_PROBE
-            .lock()
-            .unwrap()
-            .insert(session.to_owned(), signal)
-            .is_none()
-    );
-    let registration = IdentityProbeRegistration(session.to_owned());
-    async move {
-        let _registration = registration;
-        observed
-            .await
-            .expect("the stop finished its identity probe");
-    }
-}
-
-#[cfg(all(test, unix))]
-pub(super) fn after_identity_probe(session: &str) {
-    let signal = AFTER_IDENTITY_PROBE.lock().unwrap().remove(session);
-    if let Some(signal) = signal {
-        let _ = signal.send(());
-    }
-}
-
-#[cfg(all(test, unix))]
-type OwnerProbe = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
-
-#[cfg(all(test, unix))]
-thread_local! {
-    pub(super) static AFTER_BRIDGE_PROBE: std::cell::RefCell<Option<OwnerProbe>> = const { std::cell::RefCell::new(None) };
-    pub(super) static AFTER_TOKEN_PROBE: std::cell::RefCell<Option<OwnerProbe>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(all(test, unix))]
-async fn after_bridge_probe() {
-    let step = AFTER_BRIDGE_PROBE.with_borrow_mut(Option::take);
-    if let Some(step) = step {
-        step.await;
-    }
-}
-
-#[cfg(all(test, unix))]
-async fn after_token_probe() {
-    let step = AFTER_TOKEN_PROBE.with_borrow_mut(Option::take);
-    if let Some(step) = step {
-        step.await;
     }
 }
