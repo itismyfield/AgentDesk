@@ -100,17 +100,24 @@ fn piece(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
     })
 }
 
-/// A Discord input absorbed into a TUI-opened turn, with or without its queued command, gets the
-/// merged answer as a reply, one joined mark, and no answer of its own.
+/// A tool card or turn tail line: the same coordinate under a tool unit.
+fn tool(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
+    let mut item = piece(f, key, range);
+    if let Derived::Piece(work) = &mut item {
+        work.unit_key.kind = crate::services::tui_o::shadow::UnitKind::Tool;
+    }
+    item
+}
+
+/// A Discord input absorbed into a TUI-opened turn, with or without its queued command: only its
+/// first answer replies to it, never earlier text, a tool card or the tail line; one joined mark.
 #[tokio::test]
 async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
     for order in 0..3 {
         let f = Fixture::new();
         f.register("b", "ours");
-        f.append(&[
-            user("external", "direct TUI input"),
-            queue("enqueue", "ours"),
-        ]);
+        let early = append(&f, &[user("external", "direct TUI input"), answer("zero")]);
+        f.append(&[queue("enqueue", "ours")]);
         match order {
             0 => f.append(&[absorbed("ours"), command("command", "ours")]),
             1 => f.append(&[command("command", "ours"), absorbed("ours")]),
@@ -123,16 +130,47 @@ async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
         let (mut writer, anchors) = (harness.writer(), Anchors::default());
         writer.attach_reply_anchors(anchors.clone());
         settle(&f, &anchors, &registrations(&f, &[("b", B)]));
-        assert_eq!(writer.deliver(&piece(&f, "first", first)).await, Step::Done);
-        assert_eq!(writer.deliver(&piece(&f, "last", last)).await, Step::Done);
-        assert_eq!(harness.port.posts(), ["first", "last"], "order={order}");
+        for item in [
+            piece(&f, "zero", early),
+            tool(&f, "card", first.clone()),
+            piece(&f, "first", first),
+            piece(&f, "last", last.clone()),
+            tool(&f, "tail", last),
+        ] {
+            assert_eq!(writer.deliver(&item).await, Step::Done, "order={order}");
+        }
         assert_eq!(
             *harness.port.reply_to.lock().unwrap(),
-            [Some(B), Some(B)],
+            [None, None, Some(B), None, None],
             "order={order}"
         );
         assert_eq!(*harness.port.joined.lock().unwrap(), [B], "order={order}");
     }
+}
+
+/// Two inputs joined into one run each get one reply, on the first answer after each.
+#[tokio::test]
+async fn each_joined_input_gets_one_reply() {
+    let f = Fixture::new();
+    f.register("b", "first");
+    f.register("c", "second");
+    f.append(&[
+        user("external", "TUI"),
+        queue("enqueue", "first"),
+        absorbed("first"),
+    ]);
+    let one = append(&f, &[answer("one")]);
+    f.append(&[queue("enqueue", "second"), absorbed("second")]);
+    let two = append(&f, &[answer("two"), close()]);
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let (mut writer, anchors) = (harness.writer(), Anchors::default());
+    writer.attach_reply_anchors(anchors.clone());
+    settle(&f, &anchors, &registrations(&f, &[("b", B), ("c", A)]));
+    for (key, at) in [("one", one), ("two", two)] {
+        assert_eq!(writer.deliver(&piece(&f, key, at)).await, Step::Done);
+    }
+    assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(B), Some(A)]);
 }
 
 /// A row equal to the frame only after trimming, or with an image beside its text, has no exact
@@ -264,8 +302,8 @@ async fn untagged_opener_keeps_the_reply_when_its_answer_arrives_first() {
     assert_eq!(writer.store().ledger().reply_to(0), Some(A));
 }
 
-/// After a restart the anchor comes back: from a persisted receipt when no binding was recorded,
-/// and from the recorded binding even when the registrations no longer name it.
+/// After a restart a tool card's recorded binding gives the first answer its anchor though the
+/// registrations no longer name it; a later answer posts plain and the ledger replays unchanged.
 #[tokio::test]
 async fn restart_recovers_the_same_anchor_before_and_after_its_record() {
     let f = Fixture::new();
@@ -279,18 +317,22 @@ async fn restart_recovers_the_same_anchor_before_and_after_its_record() {
     let (mut writer, anchors) = (harness.writer(), Anchors::default());
     writer.attach_reply_anchors(anchors.clone());
     settle(&f, &anchors, &persisted);
-    assert_eq!(
-        writer.deliver(&piece(&f, "receipted", at.clone())).await,
-        Step::Done
-    );
-    assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(A)]);
+    let card = tool(&f, "card", at.clone());
+    assert_eq!(writer.deliver(&card).await, Step::Done);
     drop(writer);
     let (mut restarted, anchors) = (harness.writer(), Anchors::default());
     restarted.attach_reply_anchors(anchors.clone());
     settle(&f, &anchors, &[]);
+    for key in ["recorded", "later"] {
+        let item = piece(&f, key, at.clone());
+        assert_eq!(restarted.deliver(&item).await, Step::Done);
+    }
     assert_eq!(
-        restarted.deliver(&piece(&f, "recorded", at)).await,
-        Step::Done
+        *harness.port.reply_to.lock().unwrap(),
+        [None, Some(A), None]
     );
-    assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(A), Some(A)]);
+    drop(restarted);
+    let ledger = harness.writer().store().ledger().clone();
+    let replies = (ledger.violation(), ledger.reply_to(1), ledger.reply_to(2));
+    assert_eq!(replies, (None, Some(A), None));
 }
