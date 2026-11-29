@@ -12,9 +12,9 @@ use std::time::Duration;
 // OS-level PID-exit observation moved verbatim into sibling leaf modules; the
 // async orchestration + session-teardown logic stays here and reaches the
 // moved items by their original bare names via these glob/explicit re-imports.
-mod claude_stop_delivery;
+pub(crate) mod claude_stop_delivery;
 pub(crate) mod claude_stop_identity;
-mod claude_stop_pane;
+pub(crate) mod claude_stop_pane;
 mod native_stop;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) mod native_stop_probe_test_support;

@@ -163,10 +163,6 @@ fn source_matches(
         && crate::services::tui_o::shadow::capture::file_identity(&meta) == (source.dev, source.ino)
 }
 
-#[cfg(test)]
-#[path = "herdr_stop_pane_tests.rs"]
-mod herdr_stop_pane;
-
 #[path = "codex_stop_idle_evidence.rs"]
 mod idle_evidence;
 

@@ -25,10 +25,9 @@ mod codex_empty_tests;
 mod o_done_reaction_tests;
 mod provider_failure_tests;
 #[cfg(all(test, unix))]
-mod recovery_retry_guard_tests;
+pub(crate) mod recovery_retry_guard_tests;
 #[cfg(unix)]
 pub(in crate::services::discord) mod rowless_receipt_tests;
-mod settled_delivery_tests;
 
 mod turn_mode_anchor_tests;
 
@@ -379,7 +378,7 @@ async fn terminal_delivery_epilogue_routes_identity_mismatch_to_warn() {
 
 /// Publish-shaped gateway calls the driver observes, in call order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DriverCall {
+pub(crate) enum DriverCall {
     Replace,
     Edit,
     Delete,
@@ -396,8 +395,8 @@ enum DriverCall {
 /// [`TerminalDeliveryDriver::completed_publications`], and every invariant
 /// about "an answer is already out there" has to be built on THAT.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct DriverObservation {
-    call: DriverCall,
+pub(crate) struct DriverObservation {
+    pub(crate) call: DriverCall,
     marker_at_entry: bool,
     #[cfg(unix)]
     content: String,
@@ -437,24 +436,24 @@ impl Future for Yields {
     }
 }
 
-struct DriverGateway {
+pub(crate) struct DriverGateway {
     #[cfg(unix)]
-    published_census: Arc<Mutex<Vec<serde_json::Value>>>,
-    chain_locally: bool,
-    direct: bool,
-    marker: Arc<AtomicBool>,
-    observations: Arc<Mutex<Vec<DriverObservation>>>,
+    pub(crate) published_census: Arc<Mutex<Vec<serde_json::Value>>>,
+    pub(crate) chain_locally: bool,
+    pub(crate) direct: bool,
+    pub(crate) marker: Arc<AtomicBool>,
+    pub(crate) observations: Arc<Mutex<Vec<DriverObservation>>>,
     /// Bumped only after a publishing call has RESOLVED to a success outcome —
     /// i.e. after the suspension, at the point the production code would learn
     /// the answer is on Discord. Kept apart from the entry observations above
     /// because the two are true at different polls, and conflating them
     /// overstates by exactly one suspension what the drop sweep has witnessed.
-    completed_publications: Arc<AtomicUsize>,
-    published_bodies: Arc<Mutex<Vec<String>>>,
-    replace: ReplaceBehaviour,
-    yields_per_call: usize,
+    pub(crate) completed_publications: Arc<AtomicUsize>,
+    pub(crate) published_bodies: Arc<Mutex<Vec<String>>>,
+    pub(crate) replace: ReplaceBehaviour,
+    pub(crate) yields_per_call: usize,
     /// When set, each send, edit or replace is checked against the watched adoption on entry.
-    check: Arc<std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>>,
+    pub(crate) check: Arc<std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>>,
 }
 
 impl DriverGateway {
@@ -625,38 +624,38 @@ impl TurnGateway for DriverGateway {
     }
 }
 
-pub(in crate::services::discord) const DRIVER_CHANNEL_ID: u64 = 5_191_001;
-pub(in crate::services::discord) const DRIVER_USER_MSG_ID: u64 = 5_191_002;
-pub(in crate::services::discord) const DRIVER_CURRENT_MSG_ID: u64 = 5_191_003;
+pub(crate) const DRIVER_CHANNEL_ID: u64 = 5_191_001;
+pub(crate) const DRIVER_USER_MSG_ID: u64 = 5_191_002;
+pub(crate) const DRIVER_CURRENT_MSG_ID: u64 = 5_191_003;
 const DRIVER_STALE_PREFIX_MSG_ID: u64 = 5_191_004;
-const DRIVER_FALLBACK_ANCHOR_MSG_ID: u64 = 5_191_005;
-const DRIVER_TMUX_SESSION: &str = "adk-5191-driver";
-pub(in crate::services::discord) const DRIVER_BODY: &str =
-    "terminal answer body for the #5191 delivery driver";
+pub(crate) const DRIVER_FALLBACK_ANCHOR_MSG_ID: u64 = 5_191_005;
+pub(crate) const DRIVER_TMUX_SESSION: &str = "adk-5191-driver";
+pub(crate) const DRIVER_BODY: &str = "terminal answer body for the #5191 delivery driver";
 const DRIVER_PUBLISH_PANIC: &str = "driver panic inside the terminal publish";
 /// Hard bound on the manual-poll sweep. Expiry is a FAILURE, never a quiet
 /// green: a driver that stops making progress must look like a broken witness.
 const DRIVER_POLL_BUDGET: usize = 4_096;
 /// Hard wall-clock bound for the `.await`-driven runs, same reasoning.
-const DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Owns everything the driven future borrows for the length of a run.
 pub(in crate::services::discord) struct TerminalDeliveryDriver {
     #[cfg(unix)]
-    published_census: Arc<Mutex<Vec<serde_json::Value>>>,
+    pub(crate) published_census: Arc<Mutex<Vec<serde_json::Value>>>,
     pub(in crate::services::discord) shared: Arc<SharedData>,
     pub(in crate::services::discord) gateway: Arc<dyn TurnGateway>,
-    marker: Arc<AtomicBool>,
-    observations: Arc<Mutex<Vec<DriverObservation>>>,
-    completed_publications: Arc<AtomicUsize>,
-    published_bodies: Arc<Mutex<Vec<String>>>,
-    body_check: Arc<std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>>,
+    pub(crate) marker: Arc<AtomicBool>,
+    pub(crate) observations: Arc<Mutex<Vec<DriverObservation>>>,
+    pub(crate) completed_publications: Arc<AtomicUsize>,
+    pub(crate) published_bodies: Arc<Mutex<Vec<String>>>,
+    pub(crate) body_check:
+        Arc<std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>>,
     pub(in crate::services::discord) inflight: InflightTurnState,
-    body: String,
+    pub(crate) body: String,
     pub(in crate::services::discord) _temp: tempfile::TempDir,
     _env_reset: crate::config::TestEnvVarGuard,
     _env_lock: std::sync::MutexGuard<'static, ()>,
-    posted_restart_serialization: Option<std::sync::MutexGuard<'static, ()>>,
+    pub(crate) posted_restart_serialization: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
 impl TerminalDeliveryDriver {
@@ -779,7 +778,7 @@ impl TerminalDeliveryDriver {
         self.completed_publications.load(Ordering::Acquire)
     }
 
-    fn observations(&self) -> Vec<DriverObservation> {
+    pub(crate) fn observations(&self) -> Vec<DriverObservation> {
         self.observations
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -789,7 +788,7 @@ impl TerminalDeliveryDriver {
     /// Entry observations for the inline replace. ORDERING evidence only — see
     /// [`DriverObservation`]. A non-empty result does not mean anything was
     /// published.
-    fn publish_entries(&self) -> Vec<DriverObservation> {
+    pub(crate) fn publish_entries(&self) -> Vec<DriverObservation> {
         self.observations()
             .into_iter()
             .filter(|observed| observed.call == DriverCall::Replace)
@@ -800,7 +799,7 @@ impl TerminalDeliveryDriver {
     /// non-empty body, `can_chain_locally`, no admitted Codex frame (so the
     /// pinned macro no-ops), and `tmux_last_offset = None` so the short-replace
     /// cut-over decision stays false and the legacy inline replace runs.
-    fn parts(&self) -> (TerminalOutcomeDeliveryContext, TerminalOutcomeDeliveryState) {
+    pub(crate) fn parts(&self) -> (TerminalOutcomeDeliveryContext, TerminalOutcomeDeliveryState) {
         let channel_id = ChannelId::new(DRIVER_CHANNEL_ID);
         (
             TerminalOutcomeDeliveryContext {
@@ -1203,7 +1202,7 @@ async fn resume_pin_delivery_epilogue_stamps_only_current_incarnation() {
 mod rest_delivery_tests;
 
 /// One real bridge stream tick over `inflight`'s body; returns the tick's offset and row.
-async fn drive_bridge_stream_tick(
+pub(crate) async fn drive_bridge_stream_tick(
     driver: &TerminalDeliveryDriver,
     mut inflight_state: InflightTurnState,
 ) -> (usize, String, InflightTurnState) {

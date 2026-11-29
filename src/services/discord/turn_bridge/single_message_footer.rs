@@ -167,7 +167,7 @@ pub(super) async fn maybe_create_bridge_separate_status_panel_response<G: TurnGa
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_bridge_single_message_panel_status_block(
+pub(crate) fn build_bridge_single_message_panel_status_block(
     shared: &SharedData,
     channel_id: ChannelId,
     provider: &ProviderKind,

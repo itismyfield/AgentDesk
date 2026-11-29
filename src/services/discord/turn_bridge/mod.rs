@@ -1,7 +1,7 @@
 mod activity_heartbeat;
 pub(in crate::services::discord) mod before_start_stop;
 pub(in crate::services::discord) mod bridge_entry_persist;
-mod bridge_latency_spans;
+pub(crate) mod bridge_latency_spans;
 mod cancel_finalize_policy;
 pub(in crate::services::discord) mod chunk_compose;
 mod completion_guard;
@@ -15,7 +15,7 @@ pub(in crate::services::discord) mod followup_requeue;
 mod guards;
 pub(in crate::services::discord) mod headless_delivery;
 mod memory_lifecycle;
-mod output_lifecycle;
+pub(crate) mod output_lifecycle;
 mod panel_lifecycle;
 mod post_loop_finalize;
 mod recall_feedback;
@@ -24,10 +24,10 @@ pub(in crate::services::discord) mod recovery_text;
 pub(crate) mod replay_policy;
 mod response_delivery;
 pub(super) use response_delivery::stream_body_ownership_peek;
-#[cfg(test)]
-pub(in crate::services::discord) use response_delivery::{
-    STREAM_TEST_EVENTS, record_stream_test_event,
-};
+#[cfg(any(test, feature = "test-support"))]
+mod stream_trace_test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use stream_trace_test_support::{STREAM_TEST_EVENTS, record_stream_test_event};
 pub(in crate::services::discord) mod retry_prompt_store;
 mod retry_state;
 pub(in crate::services::discord) mod runtime_handoff_loop;
@@ -42,7 +42,7 @@ pub(in crate::services::discord) mod stream_loop;
 pub(crate) use stream_loop::types::terminal_prepare_test::{
     TERMINAL_PREPARE_TEST_HOOK, TerminalPrepareTestHook,
 };
-mod session_row_writer;
+pub(crate) mod session_row_writer;
 mod stream_receiver;
 pub(in crate::services::discord) mod stream_tick;
 mod streaming_edit_text;
@@ -56,7 +56,7 @@ mod thinking;
 pub(in crate::services::discord) mod tmux_runtime;
 mod turn_analytics;
 mod two_message_panel;
-mod watcher_handoff;
+pub(crate) mod watcher_handoff;
 mod watcher_orphan_cleanup;
 use super::gateway::TurnGateway;
 use super::outbound::restart_report_types::{RestartAttempt, RestartReportContext};

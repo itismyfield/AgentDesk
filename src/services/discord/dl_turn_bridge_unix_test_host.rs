@@ -11,3 +11,7 @@ mod resume_pin_tests;
 
 #[path = "turn_bridge/tmux_runtime/judged_stop_tests.rs"]
 mod judged_stop_tests;
+
+#[cfg(test)]
+#[path = "turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/recovery_retry_guard_tests/replay_turn_tests.rs"]
+mod replay_turn_tests;
