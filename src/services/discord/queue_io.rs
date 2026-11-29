@@ -154,17 +154,7 @@ pub(in crate::services::discord) async fn mailbox_cancel_all_waiting(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> CancelAllReport {
-    // An unadopted V2 file is adopted first so its waiting inputs clear like an adopted queue's.
-    let mailbox = match waiting_inputs::load_waiting_queue(shared, provider, channel_id).await {
-        Ok(mailbox) => mailbox,
-        Err(error) => {
-            return CancelAllReport {
-                error: Some(error),
-                count_unknown: true,
-                ..Default::default()
-            };
-        }
-    };
+    let mailbox = shared.mailbox(channel_id);
     let cleared = mailbox
         .v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose())
         .await;

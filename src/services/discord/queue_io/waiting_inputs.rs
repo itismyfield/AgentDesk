@@ -157,10 +157,13 @@ async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool
             &shared.token_hash,
             channel_id,
         );
-    if present == Some(0) && shared.mailboxes.peek(channel_id).is_none() {
-        return false;
+    if present.is_none_or(|files| files > 0) {
+        return true;
     }
-    let inputs = loaded_waiting_inputs(shared, &shared.provider, channel_id).await;
+    let Some(mailbox) = shared.mailboxes.peek(channel_id) else {
+        return false;
+    };
+    let inputs = list_waiting_inputs(&mailbox).await;
     !matches!(inputs, Ok(inputs) if inputs.is_empty())
 }
 
