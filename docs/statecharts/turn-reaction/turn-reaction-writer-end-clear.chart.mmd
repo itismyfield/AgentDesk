@@ -1,0 +1,79 @@
+---
+title: "Claude O channel: who turns an input's hourglass into done"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Watcher attached
+    lg1: No watcher
+    lg2: Path to the SuccessfulInputEventuallyDone bug
+    lg3: Repeats forever, so SuccessfulInputEventuallyDone breaks
+  }
+  class lg0 blue
+  class lg1 tan
+  class lg2 bugPath
+  class lg3 repeats
+  s0: no watcher | turn1 waiting none | turn2 waiting none
+  s1: watcher | turn1 waiting none | turn2 waiting none
+  s2: watcher | turn1 running pending | turn2 waiting none
+  s3: watcher | turn1 TUI ended pending | turn2 waiting none
+  s4: watcher | turn1 TUI ended pending posted owed | turn2 waiting none
+  s5: watcher | turn1 TUI ended none posted owed | turn2 waiting none
+  s6: watcher | turn1 row cleared none posted owed | turn2 waiting none
+  s7: watcher | turn1 row cleared none posted owed | turn2 running pending
+  s8: watcher | turn1 row cleared none pathB-ran posted owed | turn2 running pending
+  s9: watcher | turn1 row cleared none pathB-ran posted owed | turn2 TUI ended pending
+  s10: watcher | turn1 row cleared none pathB-ran posted owed | turn2 TUI ended pending posted owed
+  s11: watcher | turn1 row cleared none pathB-ran posted | turn2 TUI ended pending posted owed
+  s12: watcher | turn1 row cleared none pathB-ran posted | turn2 TUI ended done posted
+  s13: watcher | turn1 row cleared none pathB-ran posted | turn2 TUI ended done pathB-ran posted
+  s14: watcher | turn1 row cleared none pathB-ran posted | turn2 TUI ended none pathB-ran posted
+  s15: watcher | turn1 row cleared none pathB-ran posted | turn2 row cleared none pathB-ran posted
+  [*] --> s0
+  s0 --> s1: the legacy tmux watcher attaches (late or never)
+  s1 --> s2: mailbox starts the next input (hourglass on a user input)
+  s2 --> s3: the native Claude turn ends
+  s3 --> s4: O posts the run's last piece
+  s4 --> s5: the bridge's early neutral clear (only if the bridge runs delivery)
+  s5 --> s6: the row is cleared (native cleanup or the bridge's end)
+  s6 --> s7: mailbox starts the next input (hourglass on a user input)
+  s7 --> s8: watcher Path B completes from the row or its pre-relay copy
+  s8 --> s9: the native Claude turn ends
+  s9 --> s10: O posts the run's last piece
+  s10 --> s11: the owner completes the input
+  s11 --> s12: the owner completes the input
+  s12 --> s13: watcher Path B completes from the row or its pre-relay copy
+  s13 --> s13: the reconciler evicts the finished target
+  s13 --> s14: the bridge's early neutral clear (only if the bridge runs delivery)
+  s14 --> s15: the row is cleared (native cleanup or the bridge's end)
+  class s0 tan
+  class s0 bugPath
+  class s1 blue
+  class s1 bugPath
+  class s2 blue
+  class s2 bugPath
+  class s3 blue
+  class s3 bugPath
+  class s4 blue
+  class s4 bugPath
+  class s5 blue
+  class s5 bugPath
+  class s6 blue
+  class s6 bugPath
+  class s7 blue
+  class s7 bugPath
+  class s8 blue
+  class s8 bugPath
+  class s9 blue
+  class s9 bugPath
+  class s10 blue
+  class s10 bugPath
+  class s11 blue
+  class s11 bugPath
+  class s12 blue
+  class s12 bugPath
+  class s13 blue
+  class s13 bugPath
+  class s14 blue
+  class s14 bugPath
+  class s15 blue
+  class s15 repeats

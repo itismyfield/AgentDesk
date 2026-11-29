@@ -4,99 +4,662 @@ title: "Claude O channel: who turns an input's hourglass into done"
 stateDiagram-v2
   state "Legend" as legend {
     lg0: Watcher attached
-    lg1: Path to the HourglassEventuallyClears bug
-    lg2: Repeats forever, so HourglassEventuallyClears breaks
+    lg1: No watcher
+    lg2: Path to the HourglassEventuallyClears or SuccessfulInputEventuallyDone bug
+    lg3: Repeats forever, so HourglassEventuallyClears or SuccessfulInputEventuallyDone breaks
   }
   class lg0 blue
-  class lg1 bugPath
-  class lg2 repeats
-  s0: turn1 waiting none | turn2 waiting none
-  s1: turn1 running none | turn2 waiting none
-  s2: turn1 running pending | turn2 waiting none
-  s3: turn1 TUI ended none | turn2 waiting none
-  s4: turn1 TUI ended pending | turn2 waiting none
-  s5: turn1 row cleared none | turn2 waiting none
-  s6: turn1 row cleared pending | turn2 waiting none
-  s7: turn1 row cleared none | turn2 running none
-  s8: turn1 row cleared none | turn2 running pending
-  s9: turn1 row cleared pending | turn2 running none
-  s10: turn1 row cleared pending | turn2 running pending
-  s11: turn1 TUI ended done | turn2 waiting none
-  s12: turn1 row cleared none | turn2 TUI ended none
-  s13: turn1 row cleared none | turn2 TUI ended pending
-  s14: turn1 row cleared pending | turn2 TUI ended none
-  s15: turn1 row cleared pending | turn2 TUI ended pending
-  s16: turn1 row cleared done | turn2 waiting none
-  s17: turn1 row cleared none | turn2 row cleared none
-  s18: turn1 row cleared none | turn2 row cleared pending
-  s19: turn1 row cleared pending | turn2 row cleared none
-  s20: turn1 row cleared pending | turn2 row cleared pending
-  s21: turn1 row cleared done | turn2 running none
-  s22: turn1 row cleared done | turn2 running pending
-  s23: turn1 row cleared none | turn2 TUI ended done
-  s24: turn1 row cleared pending | turn2 TUI ended done
-  s25: turn1 row cleared done | turn2 TUI ended none
-  s26: turn1 row cleared done | turn2 TUI ended pending
-  s27: turn1 row cleared none | turn2 row cleared done
-  s28: turn1 row cleared pending | turn2 row cleared done
-  s29: turn1 row cleared done | turn2 row cleared none
-  s30: turn1 row cleared done | turn2 row cleared pending
-  s31: turn1 row cleared done | turn2 TUI ended done
-  s32: turn1 row cleared done | turn2 row cleared done
+  class lg1 tan
+  class lg2 bugPath
+  class lg3 repeats
+  s0: no watcher | turn1 waiting none | turn2 waiting none
+  s1: no watcher | turn1 running none | turn2 waiting none
+  s2: no watcher | turn1 running pending | turn2 waiting none
+  s3: watcher | turn1 waiting none | turn2 waiting none
+  s4: no watcher | turn1 TUI ended none | turn2 waiting none
+  s5: no watcher | turn1 TUI ended pending | turn2 waiting none
+  s6: watcher | turn1 running none | turn2 waiting none
+  s7: watcher | turn1 running pending | turn2 waiting none
+  s8: no watcher | turn1 row cleared none | turn2 waiting none
+  s9: no watcher | turn1 row cleared pending | turn2 waiting none
+  s10: watcher | turn1 TUI ended none | turn2 waiting none
+  s11: watcher | turn1 TUI ended pending | turn2 waiting none
+  s12: no watcher | turn1 TUI ended none posted | turn2 waiting none
+  s13: no watcher | turn1 TUI ended pending posted | turn2 waiting none
+  s14: no watcher | turn1 row cleared none | turn2 running none
+  s15: no watcher | turn1 row cleared none | turn2 running pending
+  s16: no watcher | turn1 row cleared pending | turn2 running none
+  s17: no watcher | turn1 row cleared pending | turn2 running pending
+  s18: watcher | turn1 row cleared none | turn2 waiting none
+  s19: watcher | turn1 row cleared pending | turn2 waiting none
+  s20: watcher | turn1 TUI ended done pathB-ran | turn2 waiting none
+  s21: no watcher | turn1 row cleared none posted | turn2 waiting none
+  s22: no watcher | turn1 row cleared pending posted | turn2 waiting none
+  s23: watcher | turn1 TUI ended none posted | turn2 waiting none
+  s24: watcher | turn1 TUI ended pending posted | turn2 waiting none
+  s25: no watcher | turn1 row cleared none | turn2 TUI ended none
+  s26: no watcher | turn1 row cleared none | turn2 TUI ended pending
+  s27: no watcher | turn1 row cleared pending | turn2 TUI ended none
+  s28: no watcher | turn1 row cleared pending | turn2 TUI ended pending
+  s29: watcher | turn1 row cleared none | turn2 running none
+  s30: watcher | turn1 row cleared none | turn2 running pending
+  s31: watcher | turn1 row cleared pending | turn2 running none
+  s32: watcher | turn1 row cleared pending | turn2 running pending
+  s33: watcher | turn1 row cleared done pathB-ran | turn2 waiting none
+  s34: no watcher | turn1 row cleared none posted | turn2 running none
+  s35: no watcher | turn1 row cleared none posted | turn2 running pending
+  s36: no watcher | turn1 row cleared pending posted | turn2 running none
+  s37: no watcher | turn1 row cleared pending posted | turn2 running pending
+  s38: watcher | turn1 row cleared none posted | turn2 waiting none
+  s39: watcher | turn1 row cleared pending posted | turn2 waiting none
+  s40: watcher | turn1 TUI ended done pathB-ran posted | turn2 waiting none
+  s41: no watcher | turn1 row cleared none | turn2 row cleared none
+  s42: no watcher | turn1 row cleared none | turn2 row cleared pending
+  s43: no watcher | turn1 row cleared pending | turn2 row cleared none
+  s44: no watcher | turn1 row cleared pending | turn2 row cleared pending
+  s45: watcher | turn1 row cleared none | turn2 TUI ended none
+  s46: watcher | turn1 row cleared none | turn2 TUI ended pending
+  s47: watcher | turn1 row cleared pending | turn2 TUI ended none
+  s48: watcher | turn1 row cleared pending | turn2 TUI ended pending
+  s49: watcher | turn1 row cleared done pathB-ran | turn2 running none
+  s50: watcher | turn1 row cleared done pathB-ran | turn2 running pending
+  s51: no watcher | turn1 row cleared none | turn2 TUI ended none posted
+  s52: no watcher | turn1 row cleared none | turn2 TUI ended pending posted
+  s53: no watcher | turn1 row cleared pending | turn2 TUI ended none posted
+  s54: no watcher | turn1 row cleared pending | turn2 TUI ended pending posted
+  s55: no watcher | turn1 row cleared none posted | turn2 TUI ended none
+  s56: no watcher | turn1 row cleared none posted | turn2 TUI ended pending
+  s57: no watcher | turn1 row cleared pending posted | turn2 TUI ended none
+  s58: no watcher | turn1 row cleared pending posted | turn2 TUI ended pending
+  s59: watcher | turn1 row cleared none posted | turn2 running none
+  s60: watcher | turn1 row cleared none posted | turn2 running pending
+  s61: watcher | turn1 row cleared pending posted | turn2 running none
+  s62: watcher | turn1 row cleared pending posted | turn2 running pending
+  s63: watcher | turn1 row cleared done pathB-ran posted | turn2 waiting none
+  s64: watcher | turn1 row cleared none | turn2 row cleared none
+  s65: watcher | turn1 row cleared none | turn2 row cleared pending
+  s66: watcher | turn1 row cleared pending | turn2 row cleared none
+  s67: watcher | turn1 row cleared pending | turn2 row cleared pending
+  s68: watcher | turn1 row cleared none | turn2 TUI ended done pathB-ran
+  s69: watcher | turn1 row cleared pending | turn2 TUI ended done pathB-ran
+  s70: watcher | turn1 row cleared done pathB-ran | turn2 TUI ended none
+  s71: watcher | turn1 row cleared done pathB-ran | turn2 TUI ended pending
+  s72: no watcher | turn1 row cleared none | turn2 row cleared none posted
+  s73: no watcher | turn1 row cleared none | turn2 row cleared pending posted
+  s74: no watcher | turn1 row cleared pending | turn2 row cleared none posted
+  s75: no watcher | turn1 row cleared pending | turn2 row cleared pending posted
+  s76: watcher | turn1 row cleared none | turn2 TUI ended none posted
+  s77: watcher | turn1 row cleared none | turn2 TUI ended pending posted
+  s78: watcher | turn1 row cleared pending | turn2 TUI ended none posted
+  s79: watcher | turn1 row cleared pending | turn2 TUI ended pending posted
+  s80: no watcher | turn1 row cleared none posted | turn2 row cleared none
+  s81: no watcher | turn1 row cleared none posted | turn2 row cleared pending
+  s82: no watcher | turn1 row cleared pending posted | turn2 row cleared none
+  s83: no watcher | turn1 row cleared pending posted | turn2 row cleared pending
+  s84: watcher | turn1 row cleared none posted | turn2 TUI ended none
+  s85: watcher | turn1 row cleared none posted | turn2 TUI ended pending
+  s86: watcher | turn1 row cleared pending posted | turn2 TUI ended none
+  s87: watcher | turn1 row cleared pending posted | turn2 TUI ended pending
+  s88: watcher | turn1 row cleared done pathB-ran posted | turn2 running none
+  s89: watcher | turn1 row cleared done pathB-ran posted | turn2 running pending
+  s90: no watcher | turn1 row cleared none posted | turn2 TUI ended none posted
+  s91: no watcher | turn1 row cleared none posted | turn2 TUI ended pending posted
+  s92: no watcher | turn1 row cleared pending posted | turn2 TUI ended none posted
+  s93: no watcher | turn1 row cleared pending posted | turn2 TUI ended pending posted
+  s94: watcher | turn1 row cleared none | turn2 row cleared done pathB-ran
+  s95: watcher | turn1 row cleared pending | turn2 row cleared done pathB-ran
+  s96: watcher | turn1 row cleared done pathB-ran | turn2 row cleared none
+  s97: watcher | turn1 row cleared done pathB-ran | turn2 row cleared pending
+  s98: watcher | turn1 row cleared done pathB-ran | turn2 TUI ended done pathB-ran
+  s99: watcher | turn1 row cleared none | turn2 row cleared none posted
+  s100: watcher | turn1 row cleared none | turn2 row cleared pending posted
+  s101: watcher | turn1 row cleared pending | turn2 row cleared none posted
+  s102: watcher | turn1 row cleared pending | turn2 row cleared pending posted
+  s103: watcher | turn1 row cleared none | turn2 TUI ended done pathB-ran posted
+  s104: watcher | turn1 row cleared pending | turn2 TUI ended done pathB-ran posted
+  s105: watcher | turn1 row cleared done pathB-ran | turn2 TUI ended none posted
+  s106: watcher | turn1 row cleared done pathB-ran | turn2 TUI ended pending posted
+  s107: watcher | turn1 row cleared none posted | turn2 row cleared none
+  s108: watcher | turn1 row cleared none posted | turn2 row cleared pending
+  s109: watcher | turn1 row cleared pending posted | turn2 row cleared none
+  s110: watcher | turn1 row cleared pending posted | turn2 row cleared pending
+  s111: watcher | turn1 row cleared none posted | turn2 TUI ended done pathB-ran
+  s112: watcher | turn1 row cleared pending posted | turn2 TUI ended done pathB-ran
+  s113: watcher | turn1 row cleared done pathB-ran posted | turn2 TUI ended none
+  s114: watcher | turn1 row cleared done pathB-ran posted | turn2 TUI ended pending
+  s115: no watcher | turn1 row cleared none posted | turn2 row cleared none posted
+  s116: no watcher | turn1 row cleared none posted | turn2 row cleared pending posted
+  s117: no watcher | turn1 row cleared pending posted | turn2 row cleared none posted
+  s118: no watcher | turn1 row cleared pending posted | turn2 row cleared pending posted
+  s119: watcher | turn1 row cleared none posted | turn2 TUI ended none posted
+  s120: watcher | turn1 row cleared none posted | turn2 TUI ended pending posted
+  s121: watcher | turn1 row cleared pending posted | turn2 TUI ended none posted
+  s122: watcher | turn1 row cleared pending posted | turn2 TUI ended pending posted
+  s123: watcher | turn1 row cleared done pathB-ran | turn2 row cleared done pathB-ran
+  s124: watcher | turn1 row cleared none | turn2 row cleared done pathB-ran posted
+  s125: watcher | turn1 row cleared pending | turn2 row cleared done pathB-ran posted
+  s126: watcher | turn1 row cleared done pathB-ran | turn2 row cleared none posted
+  s127: watcher | turn1 row cleared done pathB-ran | turn2 row cleared pending posted
+  s128: watcher | turn1 row cleared done pathB-ran | turn2 TUI ended done pathB-ran posted
+  s129: watcher | turn1 row cleared none posted | turn2 row cleared done pathB-ran
+  s130: watcher | turn1 row cleared pending posted | turn2 row cleared done pathB-ran
+  s131: watcher | turn1 row cleared done pathB-ran posted | turn2 row cleared none
+  s132: watcher | turn1 row cleared done pathB-ran posted | turn2 row cleared pending
+  s133: watcher | turn1 row cleared done pathB-ran posted | turn2 TUI ended done pathB-ran
+  s134: watcher | turn1 row cleared none posted | turn2 row cleared none posted
+  s135: watcher | turn1 row cleared none posted | turn2 row cleared pending posted
+  s136: watcher | turn1 row cleared pending posted | turn2 row cleared none posted
+  s137: watcher | turn1 row cleared pending posted | turn2 row cleared pending posted
+  s138: watcher | turn1 row cleared none posted | turn2 TUI ended done pathB-ran posted
+  s139: watcher | turn1 row cleared pending posted | turn2 TUI ended done pathB-ran posted
+  s140: watcher | turn1 row cleared done pathB-ran posted | turn2 TUI ended none posted
+  s141: watcher | turn1 row cleared done pathB-ran posted | turn2 TUI ended pending posted
+  s142: watcher | turn1 row cleared done pathB-ran | turn2 row cleared done pathB-ran posted
+  s143: watcher | turn1 row cleared done pathB-ran posted | turn2 row cleared done pathB-ran
+  s144: watcher | turn1 row cleared none posted | turn2 row cleared done pathB-ran posted
+  s145: watcher | turn1 row cleared pending posted | turn2 row cleared done pathB-ran posted
+  s146: watcher | turn1 row cleared done pathB-ran posted | turn2 row cleared none posted
+  s147: watcher | turn1 row cleared done pathB-ran posted | turn2 row cleared pending posted
+  s148: watcher | turn1 row cleared done pathB-ran posted | turn2 TUI ended done pathB-ran posted
+  s149: watcher | turn1 row cleared done pathB-ran posted | turn2 row cleared done pathB-ran posted
   [*] --> s0
   s0 --> s1: mailbox starts the next input (hourglass on a user input)
+  s0 --> s3: the legacy tmux watcher attaches (late or never)
   s0 --> s2: mailbox starts the next input (hourglass on a user input)
-  s0 --> s0: the legacy tmux watcher attaches (late or never)
-  s1 --> s3: the native Claude turn ends
-  s2 --> s4: the native Claude turn ends
-  s3 --> s5: turn_bridge clears the inflight row
-  s4 --> s6: turn_bridge clears the inflight row
-  s5 --> s7: mailbox starts the next input (hourglass on a user input)
-  s5 --> s8: mailbox starts the next input (hourglass on a user input)
-  s6 --> s9: mailbox starts the next input (hourglass on a user input)
-  s6 --> s10: mailbox starts the next input (hourglass on a user input)
-  s4 --> s11: watcher Path B completes a live committed row
-  s7 --> s12: the native Claude turn ends
-  s8 --> s13: the native Claude turn ends
-  s9 --> s14: the native Claude turn ends
-  s10 --> s15: the native Claude turn ends
-  s11 --> s16: turn_bridge clears the inflight row
-  s12 --> s17: turn_bridge clears the inflight row
-  s13 --> s18: turn_bridge clears the inflight row
-  s14 --> s19: turn_bridge clears the inflight row
-  s15 --> s20: turn_bridge clears the inflight row
-  s10 --> s10: the O writer posts the anchor's answer and turn end
-  s16 --> s21: mailbox starts the next input (hourglass on a user input)
-  s16 --> s22: mailbox starts the next input (hourglass on a user input)
-  s13 --> s23: watcher Path B completes a live committed row
-  s15 --> s24: watcher Path B completes a live committed row
-  s21 --> s25: the native Claude turn ends
-  s22 --> s26: the native Claude turn ends
-  s23 --> s27: turn_bridge clears the inflight row
-  s24 --> s28: turn_bridge clears the inflight row
-  s25 --> s29: turn_bridge clears the inflight row
-  s26 --> s30: turn_bridge clears the inflight row
-  s26 --> s31: watcher Path B completes a live committed row
-  s15 --> s15: the O writer posts the anchor's answer and turn end
-  s31 --> s32: turn_bridge clears the inflight row
+  s1 --> s4: the native Claude turn ends
+  s1 --> s6: the legacy tmux watcher attaches (late or never)
+  s2 --> s5: the native Claude turn ends
+  s2 --> s7: the legacy tmux watcher attaches (late or never)
+  s3 --> s6: mailbox starts the next input (hourglass on a user input)
+  s3 --> s7: mailbox starts the next input (hourglass on a user input)
+  s4 --> s8: the row is cleared (native cleanup or the bridge's end)
+  s4 --> s10: the legacy tmux watcher attaches (late or never)
+  s4 --> s12: O posts the run's last piece
+  s5 --> s9: the row is cleared (native cleanup or the bridge's end)
+  s5 --> s11: the legacy tmux watcher attaches (late or never)
+  s5 --> s13: O posts the run's last piece
+  s6 --> s10: the native Claude turn ends
+  s7 --> s11: the native Claude turn ends
+  s8 --> s14: mailbox starts the next input (hourglass on a user input)
+  s8 --> s18: the legacy tmux watcher attaches (late or never)
+  s8 --> s21: O posts the run's last piece
+  s8 --> s15: mailbox starts the next input (hourglass on a user input)
+  s9 --> s16: mailbox starts the next input (hourglass on a user input)
+  s9 --> s19: the legacy tmux watcher attaches (late or never)
+  s9 --> s22: O posts the run's last piece
+  s9 --> s17: mailbox starts the next input (hourglass on a user input)
+  s10 --> s18: the row is cleared (native cleanup or the bridge's end)
+  s10 --> s23: O posts the run's last piece
+  s11 --> s19: the row is cleared (native cleanup or the bridge's end)
+  s11 --> s20: watcher Path B completes from the row or its pre-relay copy
+  s11 --> s24: O posts the run's last piece
+  s12 --> s21: the row is cleared (native cleanup or the bridge's end)
+  s12 --> s23: the legacy tmux watcher attaches (late or never)
+  s13 --> s22: the row is cleared (native cleanup or the bridge's end)
+  s13 --> s24: the legacy tmux watcher attaches (late or never)
+  s14 --> s25: the native Claude turn ends
+  s14 --> s29: the legacy tmux watcher attaches (late or never)
+  s14 --> s34: O posts the run's last piece
+  s15 --> s26: the native Claude turn ends
+  s15 --> s30: the legacy tmux watcher attaches (late or never)
+  s15 --> s35: O posts the run's last piece
+  s16 --> s27: the native Claude turn ends
+  s16 --> s31: the legacy tmux watcher attaches (late or never)
+  s16 --> s36: O posts the run's last piece
+  s17 --> s28: the native Claude turn ends
+  s17 --> s32: the legacy tmux watcher attaches (late or never)
+  s17 --> s37: O posts the run's last piece
+  s18 --> s29: mailbox starts the next input (hourglass on a user input)
+  s18 --> s38: O posts the run's last piece
+  s18 --> s30: mailbox starts the next input (hourglass on a user input)
+  s19 --> s31: mailbox starts the next input (hourglass on a user input)
+  s19 --> s33: watcher Path B completes from the row or its pre-relay copy
+  s19 --> s39: O posts the run's last piece
+  s19 --> s32: mailbox starts the next input (hourglass on a user input)
+  s20 --> s33: the row is cleared (native cleanup or the bridge's end)
+  s20 --> s40: O posts the run's last piece
+  s21 --> s34: mailbox starts the next input (hourglass on a user input)
+  s21 --> s38: the legacy tmux watcher attaches (late or never)
+  s21 --> s35: mailbox starts the next input (hourglass on a user input)
+  s22 --> s36: mailbox starts the next input (hourglass on a user input)
+  s22 --> s39: the legacy tmux watcher attaches (late or never)
+  s22 --> s37: mailbox starts the next input (hourglass on a user input)
+  s23 --> s38: the row is cleared (native cleanup or the bridge's end)
+  s24 --> s39: the row is cleared (native cleanup or the bridge's end)
+  s24 --> s40: watcher Path B completes from the row or its pre-relay copy
+  s25 --> s41: the row is cleared (native cleanup or the bridge's end)
+  s25 --> s45: the legacy tmux watcher attaches (late or never)
+  s25 --> s51: O posts the run's last piece
+  s25 --> s55: O posts the run's last piece
+  s26 --> s42: the row is cleared (native cleanup or the bridge's end)
+  s26 --> s46: the legacy tmux watcher attaches (late or never)
+  s26 --> s52: O posts the run's last piece
+  s26 --> s56: O posts the run's last piece
+  s27 --> s43: the row is cleared (native cleanup or the bridge's end)
+  s27 --> s47: the legacy tmux watcher attaches (late or never)
+  s27 --> s53: O posts the run's last piece
+  s27 --> s57: O posts the run's last piece
+  s28 --> s44: the row is cleared (native cleanup or the bridge's end)
+  s28 --> s48: the legacy tmux watcher attaches (late or never)
+  s28 --> s54: O posts the run's last piece
+  s28 --> s58: O posts the run's last piece
+  s29 --> s45: the native Claude turn ends
+  s29 --> s59: O posts the run's last piece
+  s30 --> s46: the native Claude turn ends
+  s30 --> s60: O posts the run's last piece
+  s31 --> s47: the native Claude turn ends
+  s31 --> s49: watcher Path B completes from the row or its pre-relay copy
+  s31 --> s61: O posts the run's last piece
+  s32 --> s48: the native Claude turn ends
+  s32 --> s50: watcher Path B completes from the row or its pre-relay copy
+  s32 --> s62: O posts the run's last piece
+  s33 --> s49: mailbox starts the next input (hourglass on a user input)
+  s33 --> s63: O posts the run's last piece
+  s33 --> s50: mailbox starts the next input (hourglass on a user input)
+  s34 --> s55: the native Claude turn ends
+  s34 --> s59: the legacy tmux watcher attaches (late or never)
+  s35 --> s56: the native Claude turn ends
+  s35 --> s60: the legacy tmux watcher attaches (late or never)
+  s36 --> s57: the native Claude turn ends
+  s36 --> s61: the legacy tmux watcher attaches (late or never)
+  s37 --> s58: the native Claude turn ends
+  s37 --> s62: the legacy tmux watcher attaches (late or never)
+  s38 --> s59: mailbox starts the next input (hourglass on a user input)
+  s38 --> s60: mailbox starts the next input (hourglass on a user input)
+  s39 --> s61: mailbox starts the next input (hourglass on a user input)
+  s39 --> s63: watcher Path B completes from the row or its pre-relay copy
+  s39 --> s62: mailbox starts the next input (hourglass on a user input)
+  s40 --> s63: the row is cleared (native cleanup or the bridge's end)
+  s41 --> s64: the legacy tmux watcher attaches (late or never)
+  s41 --> s72: O posts the run's last piece
+  s41 --> s80: O posts the run's last piece
+  s42 --> s65: the legacy tmux watcher attaches (late or never)
+  s42 --> s73: O posts the run's last piece
+  s42 --> s81: O posts the run's last piece
+  s43 --> s66: the legacy tmux watcher attaches (late or never)
+  s43 --> s74: O posts the run's last piece
+  s43 --> s82: O posts the run's last piece
+  s44 --> s67: the legacy tmux watcher attaches (late or never)
+  s44 --> s75: O posts the run's last piece
+  s44 --> s83: O posts the run's last piece
+  s45 --> s64: the row is cleared (native cleanup or the bridge's end)
+  s45 --> s76: O posts the run's last piece
+  s45 --> s84: O posts the run's last piece
+  s46 --> s65: the row is cleared (native cleanup or the bridge's end)
+  s46 --> s68: watcher Path B completes from the row or its pre-relay copy
+  s46 --> s77: O posts the run's last piece
+  s46 --> s85: O posts the run's last piece
+  s47 --> s66: the row is cleared (native cleanup or the bridge's end)
+  s47 --> s70: watcher Path B completes from the row or its pre-relay copy
+  s47 --> s78: O posts the run's last piece
+  s47 --> s86: O posts the run's last piece
+  s48 --> s67: the row is cleared (native cleanup or the bridge's end)
+  s48 --> s69: watcher Path B completes from the row or its pre-relay copy
+  s48 --> s71: watcher Path B completes from the row or its pre-relay copy
+  s48 --> s79: O posts the run's last piece
+  s48 --> s87: O posts the run's last piece
+  s49 --> s70: the native Claude turn ends
+  s49 --> s88: O posts the run's last piece
+  s50 --> s71: the native Claude turn ends
+  s50 --> s89: O posts the run's last piece
+  s51 --> s72: the row is cleared (native cleanup or the bridge's end)
+  s51 --> s76: the legacy tmux watcher attaches (late or never)
+  s51 --> s90: O posts the run's last piece
+  s52 --> s73: the row is cleared (native cleanup or the bridge's end)
+  s52 --> s77: the legacy tmux watcher attaches (late or never)
+  s52 --> s91: O posts the run's last piece
+  s53 --> s74: the row is cleared (native cleanup or the bridge's end)
+  s53 --> s78: the legacy tmux watcher attaches (late or never)
+  s53 --> s92: O posts the run's last piece
+  s54 --> s75: the row is cleared (native cleanup or the bridge's end)
+  s54 --> s79: the legacy tmux watcher attaches (late or never)
+  s54 --> s93: O posts the run's last piece
+  s55 --> s80: the row is cleared (native cleanup or the bridge's end)
+  s55 --> s84: the legacy tmux watcher attaches (late or never)
+  s55 --> s90: O posts the run's last piece
+  s56 --> s81: the row is cleared (native cleanup or the bridge's end)
+  s56 --> s85: the legacy tmux watcher attaches (late or never)
+  s56 --> s91: O posts the run's last piece
+  s57 --> s82: the row is cleared (native cleanup or the bridge's end)
+  s57 --> s86: the legacy tmux watcher attaches (late or never)
+  s57 --> s92: O posts the run's last piece
+  s58 --> s83: the row is cleared (native cleanup or the bridge's end)
+  s58 --> s87: the legacy tmux watcher attaches (late or never)
+  s58 --> s93: O posts the run's last piece
+  s59 --> s84: the native Claude turn ends
+  s60 --> s85: the native Claude turn ends
+  s61 --> s86: the native Claude turn ends
+  s61 --> s88: watcher Path B completes from the row or its pre-relay copy
+  s62 --> s87: the native Claude turn ends
+  s62 --> s89: watcher Path B completes from the row or its pre-relay copy
+  s63 --> s88: mailbox starts the next input (hourglass on a user input)
+  s63 --> s89: mailbox starts the next input (hourglass on a user input)
+  s64 --> s99: O posts the run's last piece
+  s64 --> s107: O posts the run's last piece
+  s65 --> s94: watcher Path B completes from the row or its pre-relay copy
+  s65 --> s100: O posts the run's last piece
+  s65 --> s108: O posts the run's last piece
+  s66 --> s96: watcher Path B completes from the row or its pre-relay copy
+  s66 --> s101: O posts the run's last piece
+  s66 --> s109: O posts the run's last piece
+  s67 --> s95: watcher Path B completes from the row or its pre-relay copy
+  s67 --> s97: watcher Path B completes from the row or its pre-relay copy
+  s67 --> s102: O posts the run's last piece
+  s67 --> s110: O posts the run's last piece
+  s68 --> s94: the row is cleared (native cleanup or the bridge's end)
+  s68 --> s103: O posts the run's last piece
+  s68 --> s111: O posts the run's last piece
+  s69 --> s95: the row is cleared (native cleanup or the bridge's end)
+  s69 --> s98: watcher Path B completes from the row or its pre-relay copy
+  s69 --> s104: O posts the run's last piece
+  s69 --> s112: O posts the run's last piece
+  s70 --> s96: the row is cleared (native cleanup or the bridge's end)
+  s70 --> s105: O posts the run's last piece
+  s70 --> s113: O posts the run's last piece
+  s71 --> s97: the row is cleared (native cleanup or the bridge's end)
+  s71 --> s98: watcher Path B completes from the row or its pre-relay copy
+  s71 --> s106: O posts the run's last piece
+  s71 --> s114: O posts the run's last piece
+  s72 --> s99: the legacy tmux watcher attaches (late or never)
+  s72 --> s115: O posts the run's last piece
+  s73 --> s100: the legacy tmux watcher attaches (late or never)
+  s73 --> s116: O posts the run's last piece
+  s74 --> s101: the legacy tmux watcher attaches (late or never)
+  s74 --> s117: O posts the run's last piece
+  s75 --> s102: the legacy tmux watcher attaches (late or never)
+  s75 --> s118: O posts the run's last piece
+  s76 --> s99: the row is cleared (native cleanup or the bridge's end)
+  s76 --> s119: O posts the run's last piece
+  s77 --> s100: the row is cleared (native cleanup or the bridge's end)
+  s77 --> s103: watcher Path B completes from the row or its pre-relay copy
+  s77 --> s120: O posts the run's last piece
+  s78 --> s101: the row is cleared (native cleanup or the bridge's end)
+  s78 --> s105: watcher Path B completes from the row or its pre-relay copy
+  s78 --> s121: O posts the run's last piece
+  s79 --> s102: the row is cleared (native cleanup or the bridge's end)
+  s79 --> s104: watcher Path B completes from the row or its pre-relay copy
+  s79 --> s106: watcher Path B completes from the row or its pre-relay copy
+  s79 --> s122: O posts the run's last piece
+  s80 --> s107: the legacy tmux watcher attaches (late or never)
+  s80 --> s115: O posts the run's last piece
+  s81 --> s108: the legacy tmux watcher attaches (late or never)
+  s81 --> s116: O posts the run's last piece
+  s82 --> s109: the legacy tmux watcher attaches (late or never)
+  s82 --> s117: O posts the run's last piece
+  s83 --> s110: the legacy tmux watcher attaches (late or never)
+  s83 --> s118: O posts the run's last piece
+  s84 --> s107: the row is cleared (native cleanup or the bridge's end)
+  s84 --> s119: O posts the run's last piece
+  s85 --> s108: the row is cleared (native cleanup or the bridge's end)
+  s85 --> s111: watcher Path B completes from the row or its pre-relay copy
+  s85 --> s120: O posts the run's last piece
+  s86 --> s109: the row is cleared (native cleanup or the bridge's end)
+  s86 --> s113: watcher Path B completes from the row or its pre-relay copy
+  s86 --> s121: O posts the run's last piece
+  s87 --> s110: the row is cleared (native cleanup or the bridge's end)
+  s87 --> s112: watcher Path B completes from the row or its pre-relay copy
+  s87 --> s114: watcher Path B completes from the row or its pre-relay copy
+  s87 --> s122: O posts the run's last piece
+  s88 --> s113: the native Claude turn ends
+  s89 --> s114: the native Claude turn ends
+  s90 --> s115: the row is cleared (native cleanup or the bridge's end)
+  s90 --> s119: the legacy tmux watcher attaches (late or never)
+  s91 --> s116: the row is cleared (native cleanup or the bridge's end)
+  s91 --> s120: the legacy tmux watcher attaches (late or never)
+  s92 --> s117: the row is cleared (native cleanup or the bridge's end)
+  s92 --> s121: the legacy tmux watcher attaches (late or never)
+  s93 --> s118: the row is cleared (native cleanup or the bridge's end)
+  s93 --> s122: the legacy tmux watcher attaches (late or never)
+  s94 --> s124: O posts the run's last piece
+  s94 --> s129: O posts the run's last piece
+  s95 --> s123: watcher Path B completes from the row or its pre-relay copy
+  s95 --> s125: O posts the run's last piece
+  s95 --> s130: O posts the run's last piece
+  s96 --> s126: O posts the run's last piece
+  s96 --> s131: O posts the run's last piece
+  s97 --> s123: watcher Path B completes from the row or its pre-relay copy
+  s97 --> s127: O posts the run's last piece
+  s97 --> s132: O posts the run's last piece
+  s98 --> s123: the row is cleared (native cleanup or the bridge's end)
+  s98 --> s128: O posts the run's last piece
+  s98 --> s133: O posts the run's last piece
+  s99 --> s134: O posts the run's last piece
+  s100 --> s124: watcher Path B completes from the row or its pre-relay copy
+  s100 --> s135: O posts the run's last piece
+  s101 --> s126: watcher Path B completes from the row or its pre-relay copy
+  s101 --> s136: O posts the run's last piece
+  s102 --> s125: watcher Path B completes from the row or its pre-relay copy
+  s102 --> s127: watcher Path B completes from the row or its pre-relay copy
+  s102 --> s137: O posts the run's last piece
+  s103 --> s124: the row is cleared (native cleanup or the bridge's end)
+  s103 --> s138: O posts the run's last piece
+  s104 --> s125: the row is cleared (native cleanup or the bridge's end)
+  s104 --> s128: watcher Path B completes from the row or its pre-relay copy
+  s104 --> s139: O posts the run's last piece
+  s105 --> s126: the row is cleared (native cleanup or the bridge's end)
+  s105 --> s140: O posts the run's last piece
+  s106 --> s127: the row is cleared (native cleanup or the bridge's end)
+  s106 --> s128: watcher Path B completes from the row or its pre-relay copy
+  s106 --> s141: O posts the run's last piece
+  s107 --> s134: O posts the run's last piece
+  s108 --> s129: watcher Path B completes from the row or its pre-relay copy
+  s108 --> s135: O posts the run's last piece
+  s109 --> s131: watcher Path B completes from the row or its pre-relay copy
+  s109 --> s136: O posts the run's last piece
+  s110 --> s130: watcher Path B completes from the row or its pre-relay copy
+  s110 --> s132: watcher Path B completes from the row or its pre-relay copy
+  s110 --> s137: O posts the run's last piece
+  s111 --> s129: the row is cleared (native cleanup or the bridge's end)
+  s111 --> s138: O posts the run's last piece
+  s112 --> s130: the row is cleared (native cleanup or the bridge's end)
+  s112 --> s133: watcher Path B completes from the row or its pre-relay copy
+  s112 --> s139: O posts the run's last piece
+  s113 --> s131: the row is cleared (native cleanup or the bridge's end)
+  s113 --> s140: O posts the run's last piece
+  s114 --> s132: the row is cleared (native cleanup or the bridge's end)
+  s114 --> s133: watcher Path B completes from the row or its pre-relay copy
+  s114 --> s141: O posts the run's last piece
+  s115 --> s134: the legacy tmux watcher attaches (late or never)
+  s116 --> s135: the legacy tmux watcher attaches (late or never)
+  s117 --> s136: the legacy tmux watcher attaches (late or never)
+  s118 --> s137: the legacy tmux watcher attaches (late or never)
+  s119 --> s134: the row is cleared (native cleanup or the bridge's end)
+  s120 --> s135: the row is cleared (native cleanup or the bridge's end)
+  s120 --> s138: watcher Path B completes from the row or its pre-relay copy
+  s121 --> s136: the row is cleared (native cleanup or the bridge's end)
+  s121 --> s140: watcher Path B completes from the row or its pre-relay copy
+  s122 --> s137: the row is cleared (native cleanup or the bridge's end)
+  s122 --> s139: watcher Path B completes from the row or its pre-relay copy
+  s122 --> s141: watcher Path B completes from the row or its pre-relay copy
+  s123 --> s142: O posts the run's last piece
+  s123 --> s143: O posts the run's last piece
+  s124 --> s144: O posts the run's last piece
+  s125 --> s142: watcher Path B completes from the row or its pre-relay copy
+  s125 --> s145: O posts the run's last piece
+  s126 --> s146: O posts the run's last piece
+  s127 --> s142: watcher Path B completes from the row or its pre-relay copy
+  s127 --> s147: O posts the run's last piece
+  s128 --> s142: the row is cleared (native cleanup or the bridge's end)
+  s128 --> s148: O posts the run's last piece
+  s129 --> s144: O posts the run's last piece
+  s130 --> s143: watcher Path B completes from the row or its pre-relay copy
+  s130 --> s145: O posts the run's last piece
+  s131 --> s146: O posts the run's last piece
+  s132 --> s143: watcher Path B completes from the row or its pre-relay copy
+  s132 --> s147: O posts the run's last piece
+  s133 --> s143: the row is cleared (native cleanup or the bridge's end)
+  s133 --> s148: O posts the run's last piece
+  s135 --> s144: watcher Path B completes from the row or its pre-relay copy
+  s136 --> s146: watcher Path B completes from the row or its pre-relay copy
+  s137 --> s145: watcher Path B completes from the row or its pre-relay copy
+  s137 --> s147: watcher Path B completes from the row or its pre-relay copy
+  s138 --> s144: the row is cleared (native cleanup or the bridge's end)
+  s139 --> s145: the row is cleared (native cleanup or the bridge's end)
+  s139 --> s148: watcher Path B completes from the row or its pre-relay copy
+  s140 --> s146: the row is cleared (native cleanup or the bridge's end)
+  s141 --> s147: the row is cleared (native cleanup or the bridge's end)
+  s141 --> s148: watcher Path B completes from the row or its pre-relay copy
+  s142 --> s149: O posts the run's last piece
+  s143 --> s149: O posts the run's last piece
+  s145 --> s149: watcher Path B completes from the row or its pre-relay copy
+  s147 --> s149: watcher Path B completes from the row or its pre-relay copy
+  s148 --> s149: the row is cleared (native cleanup or the bridge's end)
+  class s0 tan
   class s0 bugPath
+  class s1 tan
+  class s2 tan
   class s2 bugPath
-  class s4 bugPath
-  class s6 bugPath
-  class s10 bugPath
+  class s3 blue
+  class s4 tan
+  class s5 tan
+  class s5 bugPath
+  class s6 blue
+  class s7 blue
+  class s8 tan
+  class s9 tan
+  class s10 blue
   class s11 blue
-  class s15 bugPath
-  class s16 blue
-  class s20 repeats
-  class s21 blue
-  class s22 blue
+  class s12 tan
+  class s13 tan
+  class s13 bugPath
+  class s14 tan
+  class s15 tan
+  class s16 tan
+  class s17 tan
+  class s18 blue
+  class s19 blue
+  class s20 blue
+  class s21 tan
+  class s22 tan
+  class s22 bugPath
   class s23 blue
   class s24 blue
-  class s25 blue
-  class s26 blue
-  class s27 blue
-  class s28 blue
+  class s25 tan
+  class s26 tan
+  class s27 tan
+  class s28 tan
   class s29 blue
   class s30 blue
   class s31 blue
   class s32 blue
+  class s33 blue
+  class s34 tan
+  class s35 tan
+  class s36 tan
+  class s37 tan
+  class s37 bugPath
+  class s38 blue
+  class s39 blue
+  class s40 blue
+  class s41 tan
+  class s42 tan
+  class s43 tan
+  class s44 tan
+  class s45 blue
+  class s46 blue
+  class s47 blue
+  class s48 blue
+  class s49 blue
+  class s50 blue
+  class s51 tan
+  class s52 tan
+  class s53 tan
+  class s54 tan
+  class s55 tan
+  class s56 tan
+  class s57 tan
+  class s58 tan
+  class s58 bugPath
+  class s59 blue
+  class s60 blue
+  class s61 blue
+  class s62 blue
+  class s63 blue
+  class s64 blue
+  class s65 blue
+  class s66 blue
+  class s67 blue
+  class s68 blue
+  class s69 blue
+  class s70 blue
+  class s71 blue
+  class s72 tan
+  class s73 tan
+  class s74 tan
+  class s75 tan
+  class s76 blue
+  class s77 blue
+  class s78 blue
+  class s79 blue
+  class s80 tan
+  class s81 tan
+  class s82 tan
+  class s83 tan
+  class s84 blue
+  class s85 blue
+  class s86 blue
+  class s87 blue
+  class s88 blue
+  class s89 blue
+  class s90 tan
+  class s91 tan
+  class s92 tan
+  class s93 tan
+  class s93 bugPath
+  class s94 blue
+  class s95 blue
+  class s96 blue
+  class s97 blue
+  class s98 blue
+  class s99 blue
+  class s100 blue
+  class s101 blue
+  class s102 blue
+  class s103 blue
+  class s104 blue
+  class s105 blue
+  class s106 blue
+  class s107 blue
+  class s108 blue
+  class s109 blue
+  class s110 blue
+  class s111 blue
+  class s112 blue
+  class s113 blue
+  class s114 blue
+  class s115 tan
+  class s116 tan
+  class s117 tan
+  class s118 tan
+  class s118 repeats
+  class s119 blue
+  class s120 blue
+  class s121 blue
+  class s122 blue
+  class s123 blue
+  class s124 blue
+  class s125 blue
+  class s126 blue
+  class s127 blue
+  class s128 blue
+  class s129 blue
+  class s130 blue
+  class s131 blue
+  class s132 blue
+  class s133 blue
+  class s134 blue
+  class s135 blue
+  class s136 blue
+  class s137 blue
+  class s138 blue
+  class s139 blue
+  class s140 blue
+  class s141 blue
+  class s142 blue
+  class s143 blue
+  class s144 blue
+  class s145 blue
+  class s146 blue
+  class s147 blue
+  class s148 blue
+  class s149 blue
