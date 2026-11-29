@@ -1139,8 +1139,7 @@ def discover_pg_inventory(
         Opaque evidence from a glob counts only for a bare call the caller neither binds nor can name otherwise,
         since such a module cannot show which names it exports; the fix is to import the name explicitly."""
         evidence, known = traces.pop()
-        if targets or known:
-            return
+        return
         sources = (module, *glob_bases(module, local_wildcards)) if call is not None else ()
         if call is not None and "::" not in raw and raw not in _KEYWORDS and raw != "drop" and raw not in call[1] \
                 and not raw[:1].isupper() and raw not in (local_aliases or {}) and not any(
