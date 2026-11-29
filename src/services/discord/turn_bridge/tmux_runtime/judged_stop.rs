@@ -86,8 +86,10 @@ impl ChannelStop {
             false => bound,
         };
         let mut stop = Self::judge_token(shared, provider, channel, handle, token, approved, name);
-        #[cfg(test)]
-        if let Some(target) = NEXT_TARGET.with_borrow_mut(Option::take) {
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        if let Some(target) =
+            super::judged_stop_test_support::NEXT_TARGET.with_borrow_mut(Option::take)
+        {
             stop.target = target;
         }
         if unbound {
@@ -190,7 +192,7 @@ impl ChannelStop {
     }
 
     /// A user stop's cancel as the mailbox decided it under the token's Herdr slot.
-    async fn cancel_user(&self) -> StopCancel {
+    pub(crate) async fn cancel_user(&self) -> StopCancel {
         if !self.same_actor() {
             return StopCancel::NotCurrent;
         }
@@ -287,17 +289,6 @@ impl ChannelStop {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// The verdict the next channel judge on this thread takes, as a Herdr turn will carry one.
-    static NEXT_TARGET: std::cell::RefCell<Option<StopTarget>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn judge_next_as(target: StopTarget) {
-    NEXT_TARGET.with_borrow_mut(|next| *next = Some(target));
-}
-
 /// The decision the existing guarded cancel reply carries.
 fn decision_of(result: &CancelActiveTurnResult) -> StopCancel {
     match (result.token.clone(), result.already_stopping) {
@@ -368,10 +359,8 @@ impl ChannelStop {
         channel: ChannelId,
         expected: &crate::services::agents::turn::AgentHerdrStop,
     ) -> Option<CommandStop> {
-        #[cfg(test)]
-        if let Some(step) = AFTER_HERDR_JUDGE.with_borrow_mut(Option::take) {
-            step.await;
-        }
+        #[cfg(any(test, feature = "test-support"))]
+        super::judged_stop_test_support::after_herdr_judge().await;
 
         let nonce = expected.turn_nonce.as_deref()?;
         let mailbox = shared.mailbox_peek(channel)?;
@@ -410,10 +399,8 @@ impl ChannelStop {
         let judgement = Self::judge(shared, provider, channel, None, false).await;
         #[cfg(unix)]
         if let Some(token) = herdr_turn(&judgement) {
-            #[cfg(test)]
-            if let Some(step) = AFTER_HERDR_JUDGE.with_borrow_mut(Option::take) {
-                step.await;
-            }
+            #[cfg(any(test, feature = "test-support"))]
+            super::judged_stop_test_support::after_herdr_judge().await;
             let stop = super::codex_stop_delivery::herdr_command_stop;
             return Some(CommandStop::Herdr(
                 stop(shared, provider, channel, token, "/stop").await,
@@ -422,15 +409,6 @@ impl ChannelStop {
         let _ = judgement;
         None
     }
-}
-
-#[cfg(all(test, unix))]
-type JudgedStep = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
-
-#[cfg(all(test, unix))]
-thread_local! {
-    /// A step the next Herdr user stop on this thread runs between its judge and its stop.
-    pub(in crate::services::discord) static AFTER_HERDR_JUDGE: std::cell::RefCell<Option<JudgedStep>> = const { std::cell::RefCell::new(None) };
 }
 
 async fn begin_stop(
@@ -481,14 +459,14 @@ async fn begin_stop(
     {
         return CommandStop::Native(native);
     }
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     {
-        tests::ownership::after_native().await;
-        tests::before_stop_cancel();
+        super::judged_stop_test_support::after_native().await;
+        super::judged_stop_test_support::before_stop_cancel();
     }
     let decision = stop.cancel_user().await;
-    #[cfg(all(test, unix))]
-    let decision = tests::after_stop_decision(decision);
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    let decision = super::judged_stop_test_support::after_stop_decision(decision);
     if matches!(decision, StopCancel::NotCurrent)
         && let Some(reason) = reason
         && let Some(native) = stop.rejudge_native(reason).await
@@ -535,7 +513,3 @@ fn herdr_turn(judgement: &ChannelJudgement) -> Option<&Arc<CancelToken>> {
     };
     stop.token.herdr_interrupt_state().map(|_| &stop.token)
 }
-
-#[cfg(all(test, unix))]
-#[path = "judged_stop_tests.rs"]
-mod tests;

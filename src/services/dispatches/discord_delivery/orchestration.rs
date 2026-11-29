@@ -283,7 +283,7 @@ async fn apply_dispatch_status_reaction_state(
 pub(crate) struct HttpDispatchTransport {
     announce_bot_token: Option<String>,
     pub(super) discord_api_base: String,
-    pub(super) thread_owner_user_id: Option<u64>,
+    pub(crate) thread_owner_user_id: Option<u64>,
     pg_pool: Option<PgPool>,
     pub(super) slot_row_guard: SlotRowGuard,
 }

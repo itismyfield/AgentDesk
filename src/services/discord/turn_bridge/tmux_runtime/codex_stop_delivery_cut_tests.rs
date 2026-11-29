@@ -3,20 +3,14 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::inflight::{self, InflightTurnIdentity, InflightTurnState};
+use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery::herdr_command_stop;
+use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery_hook_test_support::{
+    Cut, EXIT, Exit, PHASE, REACHED,
+};
 use crate::services::session_host::test_support::{InjectedLivenessGuard, InjectedPresenceGuard};
 use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
 use serde_json::Value;
 
-/// A boundary a stop reached in a cut child.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in super::super) enum Cut {
-    /// The mailbox recorded the stop's intent.
-    IntentRecorded,
-    /// The Escape write returned and its claim settled.
-    EscapeReturned,
-}
-
-const PHASE: &str = "ADK_CUT_PHASE";
 /// Set on a reference restore: it runs with settlement off, as production did before it.
 const REFERENCE: &str = "ADK_CUT_REFERENCE";
 const FILTER: &str = "restart_real_cutpoints_reach_their_runtime_boundaries_pg";
@@ -32,47 +26,6 @@ const CUTS: [(&str, u64); 5] = [
 const TRANSCRIPT: &str = "cut-transcript-answer";
 /// The completion body the row stored before its kind was admitted.
 const STORED: &str = "cut-stored-answer";
-
-static REACHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Ends a cut child at its own boundary with what that boundary saw.
-type Exit = Box<dyn FnOnce() + Send>;
-static EXIT: Mutex<Option<(Cut, Exit)>> = Mutex::new(None);
-
-/// The delivery word the stop's own log uses for `delivery`.
-fn word(delivery: Result<HerdrDelivery, HerdrNotSent>) -> &'static str {
-    let delivery = delivery.unwrap_or_else(HerdrDelivery::NotSent);
-    HerdrStop::Requested(delivery).observation().delivery
-}
-
-/// Records, in a cut child only, that the running stop reached `cut` and what it returned there.
-pub(in super::super) fn reached(cut: Cut, delivery: Option<Result<HerdrDelivery, HerdrNotSent>>) {
-    if std::env::var_os(PHASE).is_none() {
-        return;
-    }
-    let seen = match (cut, delivery) {
-        (Cut::IntentRecorded, _) => "intent_recorded".to_owned(),
-        (Cut::EscapeReturned, delivery) => {
-            let returned = delivery.map_or("none", word);
-            format!("escape_returned:{returned}")
-        }
-    };
-    REACHED.lock().unwrap().push(seen);
-    let exit = {
-        let mut slot = EXIT.lock().unwrap();
-        match slot.take() {
-            Some((at, exit)) if at == cut => Some(exit),
-            other => {
-                *slot = other;
-                None
-            }
-        }
-    };
-    // The child ends at the boundary itself, so nothing the stop does next is made durable.
-    if let Some(exit) = exit {
-        exit();
-    }
-}
 
 fn channel(n: u64) -> ChannelId {
     ChannelId::new(5_340_103_000 + n)

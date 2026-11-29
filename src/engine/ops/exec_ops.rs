@@ -39,8 +39,6 @@ fn policy_op_remove_row(path: &std::path::Path) -> PolicyOpRemoveOutcome {
 }
 
 #[cfg(test)]
-mod exec_allowlist_tests;
-#[cfg(test)]
 mod session_liveness_tests;
 
 fn exec_override_env_var(cmd: &str) -> String {
@@ -182,7 +180,7 @@ pub(crate) fn register_exec_ops<'js>(ctx: &Ctx<'js>) -> JsResult<()> {
     register_exec_ops_with_runner(ctx, run_exec_command)
 }
 
-fn register_exec_ops_with_runner<'js>(
+pub(crate) fn register_exec_ops_with_runner<'js>(
     ctx: &Ctx<'js>,
     runner: impl Fn(&str, &OsStr, &[String], u64) -> Result<Output, String> + 'js,
 ) -> JsResult<()> {
@@ -709,13 +707,13 @@ mod bridge_deadline_tests {
     async fn clamp_returns_error_after_deadline_elapses() {
         let _scope = ScopedBridgeDeadline::new(Duration::from_millis(20));
         let observe_at = std::time::Instant::now() + Duration::from_millis(40);
-        crate::test_support::wait::poll_within(
+        adk_test_support::test_support::wait::poll_within(
             async || {
                 (std::time::Instant::now() >= observe_at)
                     .then_some(())
                     .ok_or_else(|| "original observation time has not elapsed".into())
             },
-            crate::test_support::wait::WAIT_CAP,
+            adk_test_support::test_support::wait::WAIT_CAP,
             "original bridge observation time",
         )
         .await
@@ -739,13 +737,13 @@ mod bridge_deadline_tests {
     async fn session_tmux_timeout_returns_error_after_deadline_elapses() {
         let _scope = ScopedBridgeDeadline::new(Duration::from_millis(20));
         let observe_at = std::time::Instant::now() + Duration::from_millis(40);
-        crate::test_support::wait::poll_within(
+        adk_test_support::test_support::wait::poll_within(
             async || {
                 (std::time::Instant::now() >= observe_at)
                     .then_some(())
                     .ok_or_else(|| "original observation time has not elapsed".into())
             },
-            crate::test_support::wait::WAIT_CAP,
+            adk_test_support::test_support::wait::WAIT_CAP,
             "original bridge observation time",
         )
         .await

@@ -4,28 +4,30 @@
 
 use sqlx::PgPool;
 
+use super::bot_http::resolve_bot_http;
 use super::manual_delivery::{
     ManualDeliveryOutcome, SerenityManualOutboundClient, deliver_manual_dm_notification,
 };
 use super::send_gate::{
     ManualOutboundOptions, send_message_with_backends_and_delivery_id_for_caller,
 };
+use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
-use crate::services::discord::bot_role::UtilityBotRole;
-use crate::services::discord::health::{HealthRegistry, resolve_bot_http};
 use crate::services::discord::outbound::shared_outbound_deduper;
+use crate::services::discord::session_notice::ChannelRuntimeHttp;
+use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::message_outbox::source_registry::SendCallerClass;
 
-pub async fn handle_send<'a>(
-    registry: &HealthRegistry,
+pub(crate) async fn handle_send<'a>(
+    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     body: &str,
 ) -> (&'a str, String) {
     handle_send_with_caller(registry, pg_pool, body, SendCallerClass::LoopbackInternal).await
 }
 
-pub async fn handle_send_with_caller<'a>(
-    registry: &HealthRegistry,
+pub(crate) async fn handle_send_with_caller<'a>(
+    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     body: &str,
     caller_class: SendCallerClass,
@@ -118,7 +120,10 @@ fn parse_transcript_options(json: &serde_json::Value) -> ManualOutboundOptions {
 /// Handle POST /api/discord/send-dm — send a DM to a Discord user.
 /// Accepts JSON:
 /// {"user_id":"...", "content":"...", "bot":"announce|notify|claude|codex"}
-pub async fn handle_senddm(registry: &HealthRegistry, body: &str) -> (&'static str, String) {
+pub(crate) async fn handle_senddm(
+    registry: &(impl RuntimeHealth + ?Sized),
+    body: &str,
+) -> (&'static str, String) {
     let request = match parse_senddm_body(body) {
         Ok(request) => request,
         Err(error) => {
@@ -129,7 +134,13 @@ pub async fn handle_senddm(registry: &HealthRegistry, body: &str) -> (&'static s
         }
     };
 
-    let http = match resolve_bot_http(registry, &request.bot).await {
+    let http = match resolve_bot_http(
+        &request.bot,
+        |role| registry.utility_bot_http_clone(role),
+        async { registry.provider_bot_http(&request.bot).await },
+    )
+    .await
+    {
         Ok(h) => h,
         Err(resp) => {
             // #3643: a DM that resolves no bot HTTP handle (unknown/misconfigured
@@ -425,69 +436,7 @@ mod senddm_parse_tests {
 
 #[cfg(test)]
 mod handle_send_contract_tests {
-    //! #3038 Phase A characterization tests — pin the `/api/discord/send`
-    //! body-parsing 400 responses and the legacy `channel_id` fallback /
-    //! `channel:` prefixing behavior of `handle_send` before the health.rs
-    //! directory decomposition. All expectations capture current behavior
-    //! as-is (no seam; empty `HealthRegistry`).
-
-    use crate::services::discord::health::HealthRegistry;
-    use crate::services::message_outbox::source_registry::SendCallerClass;
-
-    use super::{handle_send, handle_send_with_caller, parse_transcript_options};
-
-    struct TestRuntimeRoot {
-        previous_root: Option<std::ffi::OsString>,
-        _temp: tempfile::TempDir,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl TestRuntimeRoot {
-        fn new() -> Self {
-            let lock = crate::config::shared_test_env_lock()
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            let previous_root = std::env::var_os("AGENTDESK_ROOT_DIR");
-            let temp = tempfile::tempdir().expect("temp runtime root"); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
-            unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-            Self {
-                previous_root,
-                _temp: temp,
-                _lock: lock,
-            }
-        }
-    }
-
-    impl Drop for TestRuntimeRoot {
-        fn drop(&mut self) {
-            match &self.previous_root {
-                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-            }
-        }
-    }
-
-    async fn assert_source_gate_body(
-        caller_class: SendCallerClass,
-        source: &str,
-        expected_status: &str,
-        expected_error: &str,
-    ) {
-        let _runtime_root = TestRuntimeRoot::new();
-        let registry = HealthRegistry::new();
-        let body = serde_json::json!({
-            "target": "channel:999999999999999999",
-            "content": "hi",
-            "source": source,
-        })
-        .to_string();
-
-        let (status, body) = handle_send_with_caller(&registry, None, &body, caller_class).await;
-        assert_eq!(status, expected_status);
-        let body: serde_json::Value = serde_json::from_str(&body).unwrap(); // agentdesk-audit: allow-unwrap — test response JSON should parse
-        assert_eq!(body["ok"], false);
-        assert_eq!(body["error"], expected_error);
-    }
+    use super::parse_transcript_options;
 
     #[test]
     fn transcript_recording_is_opt_in_and_accepts_both_json_spellings() {
@@ -514,124 +463,5 @@ mod handle_send_contract_tests {
             camel.transcript_source_label.as_deref(),
             Some("daily-briefing")
         );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn invalid_json_body_is_a_400_with_pinned_body() {
-        let registry = HealthRegistry::new();
-        let (status, body) = handle_send(&registry, None, "not json").await;
-        assert_eq!(status, "400 Bad Request");
-        assert_eq!(body, r#"{"ok":false,"error":"invalid JSON"}"#);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn missing_content_is_a_400_with_pinned_body() {
-        let _runtime_root = TestRuntimeRoot::new();
-        let registry = HealthRegistry::new();
-        let (status, body) = handle_send(&registry, None, r#"{"target":"channel:123"}"#).await;
-        assert_eq!(status, "400 Bad Request");
-        assert_eq!(body, r#"{"ok":false,"error":"content is required"}"#);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn missing_target_is_a_400_invalid_target() {
-        let _runtime_root = TestRuntimeRoot::new();
-        let registry = HealthRegistry::new();
-        let (status, body) = handle_send(&registry, None, r#"{"content":"hi"}"#).await;
-        assert_eq!(status, "400 Bad Request");
-        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body["ok"], false);
-        assert_eq!(
-            body["error"],
-            super::super::send_target::SEND_TARGET_CONTRACT
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn channel_id_fallback_reaches_target_resolution_like_explicit_target() {
-        let _runtime_root = TestRuntimeRoot::new();
-        let registry = HealthRegistry::new();
-        // Legacy `channel_id` (numeric, no `channel:` prefix) must be accepted
-        // via the fallback + prefixing path and produce the exact same
-        // downstream response as the explicit `target` spelling.
-        let (fallback_status, fallback_body) = handle_send(
-            &registry,
-            None,
-            r#"{"channel_id":"999999999999999999","content":"hi","source":"system"}"#,
-        )
-        .await;
-        let (explicit_status, explicit_body) = handle_send(
-            &registry,
-            None,
-            r#"{"target":"channel:999999999999999999","content":"hi","source":"system"}"#,
-        )
-        .await;
-        assert_eq!(fallback_status, explicit_status);
-        assert_eq!(fallback_body, explicit_body);
-        // Both spellings clear target parsing and reach the authorization
-        // ladder: on an empty registry the unmapped channel is rejected by
-        // the role-map gate, not by target parsing.
-        assert_eq!(fallback_status, "403 Forbidden");
-        assert_eq!(
-            fallback_body,
-            r#"{"ok":false,"error":"channel not in role-map"}"#
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn cli_caller_can_use_cli_sources_but_not_system() {
-        assert_source_gate_body(
-            SendCallerClass::Cli,
-            "agentdesk-cli",
-            "403 Forbidden",
-            "channel not in role-map",
-        )
-        .await;
-        assert_source_gate_body(
-            SendCallerClass::Cli,
-            "operator",
-            "403 Forbidden",
-            "channel not in role-map",
-        )
-        .await;
-        assert_source_gate_body(
-            SendCallerClass::Cli,
-            "system",
-            "403 Forbidden",
-            "source not allowed for this caller",
-        )
-        .await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn dashboard_unknown_and_loopback_use_caller_specific_source_gate() {
-        assert_source_gate_body(
-            SendCallerClass::Dashboard,
-            "dashboard",
-            "403 Forbidden",
-            "channel not in role-map",
-        )
-        .await;
-        assert_source_gate_body(
-            SendCallerClass::Dashboard,
-            "headless_turn",
-            "403 Forbidden",
-            "source not allowed for this caller",
-        )
-        .await;
-        assert_source_gate_body(
-            SendCallerClass::Unknown,
-            "slo_alerter",
-            "403 Forbidden",
-            "source not allowed for this caller",
-        )
-        .await;
-        assert_source_gate_body(
-            SendCallerClass::LoopbackInternal,
-            "headless_turn",
-            "403 Forbidden",
-            "channel not in role-map",
-        )
-        .await;
     }
 }

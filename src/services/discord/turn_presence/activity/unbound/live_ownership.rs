@@ -1,14 +1,14 @@
 //! Runtime membership and exact owner evidence pinned across asynchronous observations.
 use super::super::cross_runtime_owners::{OwnerEvidence, WatcherEvidence};
 use super::*;
-use crate::services::discord::health::{HealthRegistry, UnboundRuntimeSnapshot};
+use crate::services::discord::shared_state::health_ports::{RuntimeHealth, UnboundRuntimeSnapshot};
 use crate::services::discord::tmux_watcher_registry::{
     owner_observation_epoch, with_owner_publication,
 };
 
 #[derive(Clone)]
 pub(super) struct Membership {
-    registry: Option<Arc<HealthRegistry>>,
+    registry: Option<Arc<dyn RuntimeHealth>>,
     snapshot: UnboundRuntimeSnapshot,
 }
 
@@ -63,14 +63,21 @@ impl Membership {
 
     fn with_current<R>(&self, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
         match &self.registry {
-            Some(registry) => registry.with_unbound_membership(self.snapshot.generation, publish),
+            Some(registry) => {
+                let mut publish = Some(publish);
+                let mut result = None;
+                registry.with_unbound_membership(self.snapshot.generation, &mut || {
+                    result = publish.take().map(|publish| publish());
+                })?;
+                result.ok_or("membership")
+            }
             None => Ok(publish()),
         }
     }
 }
 
 #[derive(Clone)]
-pub(super) struct OwnerInputs {
+pub(in crate::services::discord) struct OwnerInputs {
     shared: Weak<SharedData>,
     membership: Membership,
     epoch: u64,
@@ -246,7 +253,7 @@ impl OwnerInputs {
         }
     }
 
-    pub(super) fn local_conflict(&self, name: &str) -> bool {
+    pub(in crate::services::discord) fn local_conflict(&self, name: &str) -> bool {
         self.evidence.local_conflict(name)
     }
 
@@ -254,7 +261,10 @@ impl OwnerInputs {
         matches!(self.nonces.get(name), Some(Ok(Some(bytes))) if bytes == nonce.as_bytes())
     }
 
-    pub(super) fn with_current<R>(&self, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
+    pub(in crate::services::discord) fn with_current<R>(
+        &self,
+        publish: impl FnOnce() -> R,
+    ) -> Result<R, &'static str> {
         let shared = self.shared.upgrade().ok_or("membership")?;
         if !self.membership.current_registry(&shared) {
             return Err("membership");
@@ -290,7 +300,7 @@ impl OwnerInputs {
         self.with_current(|| ()).map_err(rejected).is_ok()
     }
 
-    pub(super) fn files_current(&self) -> bool {
+    pub(in crate::services::discord) fn files_current(&self) -> bool {
         self.files_changed_field().is_none()
     }
 

@@ -31,7 +31,7 @@ use std::path::Path;
 mod idle_captured_response;
 #[cfg(unix)]
 pub(in crate::services::discord) use idle_captured_response::recover_idle_partial_response;
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub(in crate::services::discord) use idle_captured_response::recover_idle_partial_response_from_ready_source;
 
 #[path = "recovery_engine/status_panel.rs"]
@@ -59,7 +59,7 @@ mod phase_policy;
 #[path = "recovery_engine/terminal_watcher.rs"]
 mod terminal_watcher;
 #[path = "recovery_engine/tmux_probe.rs"]
-mod tmux_probe;
+pub(in crate::services::discord) mod tmux_probe;
 // #3479 item-2: behavior-preserving extraction of the inflight-state derivation
 // helper cluster (handoff message, ready-for-input probes, worktree info /
 // spawn-cwd derivation) into a leaf module.
@@ -86,7 +86,7 @@ mod manual_rebind_output_path;
 #[path = "recovery_engine/manual_rebind_override.rs"]
 mod manual_rebind_override;
 #[path = "recovery_engine/routing_orphan.rs"] // #3869 routing-orphan finalize
-mod routing_orphan;
+pub(in crate::services::discord) mod routing_orphan;
 #[path = "recovery_engine/terminal_text_idempotency.rs"]
 mod terminal_text_idempotency;
 // #3834: behavior-preserving extraction of the runtime-rediscovery recovery path
@@ -102,18 +102,18 @@ mod runtime;
 // are re-imported below so sibling modules and restart recovery call sites keep
 // their existing names.
 #[path = "recovery_engine/completion_delivery.rs"]
-mod completion_delivery;
+pub(in crate::services::discord) mod completion_delivery;
 // #3834 r2: behavior-preserving extraction of the restart-path inflight recovery
 // scan (`restore_inflight_turns`) plus its tmux retry/output-path helpers into a
 // leaf module. Entry points are re-exported below so external paths stay stable.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "recovery_engine/o_cut_recorder.rs"]
 pub(in crate::services::discord) mod o_cut_recorder;
 #[cfg(test)]
 #[path = "recovery_engine/o_recovery_cut_tests.rs"]
 mod o_recovery_cut_tests;
 #[path = "recovery_engine/restore_inflight.rs"]
-mod restore_inflight;
+pub(in crate::services::discord) mod restore_inflight;
 pub(crate) use completion_delivery::CapturedReadyDeliveryCommit;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_admitted_restart.rs"]
@@ -578,3 +578,11 @@ pub(crate) use restore_persist_outcome::codex_restart_output_for_tests;
 #[cfg(all(test, unix))]
 #[path = "recovery_engine/o_settlement_tests.rs"]
 pub(in crate::services::discord) mod o_settlement_tests;
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub(in crate::services::discord) fn interrupted_recovery_message_for_test(
+    row: &inflight::InflightTurnState,
+    text: &str,
+) -> String {
+    interrupted_recovery_message(row, text)
+}
