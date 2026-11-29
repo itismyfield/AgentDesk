@@ -738,7 +738,10 @@ mod waiting_input_cancel {
     use crate::services::discord::health::register_inject_runtime;
     use crate::services::discord::queue_io::waiting_inputs::WaitingCancelReport;
     use crate::services::provider::CancelToken;
-    use crate::services::turn_orchestrator::{ActiveTurnKind, v2_queue};
+    use crate::services::turn_orchestrator::{
+        ActiveTurnKind, pending_queue_item_to_intervention, v2_queue,
+    };
+    use axum::http::StatusCode;
 
     const ACTIVE: u64 = 1_000_000_000_000_849_700;
     const ITEMS: [(u64, u64, bool); 3] = [
@@ -920,6 +923,175 @@ mod waiting_input_cancel {
             .unwrap();
         assert_eq!(rows, ITEMS.map(|item| item.1.to_string()));
         rig.assert_turn_runs().await;
+        pool.close().await;
+        db.drop().await;
+    }
+
+    const MERGED: [u64; 2] = [1_000_000_000_000_849_711, 1_000_000_000_000_849_712];
+
+    /// A mailbox without a V2 owner mid-turn on `ACTIVE`, holding one input merged from `MERGED`.
+    async fn legacy_rig(channel: u64, pool: Option<sqlx::PgPool>) -> Rig {
+        let registry = Arc::new(HealthRegistry::new());
+        let shared = register_inject_runtime(&registry, &[channel], pool).await;
+        let _ = shared.http.cached_bot_token.set("Bot test-token".into());
+        let channel = ChannelId::new(channel);
+        let handle = shared.mailbox(channel);
+        let token = Arc::new(CancelToken::new());
+        let started = handle.try_start_turn(token.clone(), UserId::new(7), MessageId::new(ACTIVE));
+        assert!(started.await);
+        for id in MERGED {
+            let item = serde_json::from_value(serde_json::json!({"author_id": 7,
+                "message_id": id, "source_message_ids": [id], "channel_id": channel.get(),
+                "queued_generation": 5, "merge_consecutive": true, "text": format!("part {id}")}));
+            let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
+            let input = pending_queue_item_to_intervention(item.unwrap(), now, instant);
+            let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, channel);
+            assert!(handle.enqueue(input, persistence).await.enqueued);
+        }
+        let rig = Rig {
+            registry,
+            shared,
+            channel,
+            token,
+        };
+        assert_eq!(rig.queued().await, [MERGED.to_vec()], "fixture must merge");
+        rig
+    }
+
+    impl Rig {
+        /// Source IDs of each input in the mailbox's own queue.
+        async fn queued(&self) -> Vec<Vec<u64>> {
+            let snapshot = self.shared.mailbox(self.channel).snapshot().await;
+            let queue = snapshot.intervention_queue.iter();
+            queue
+                .map(|i| i.source_message_ids.iter().map(|id| id.get()).collect())
+                .collect()
+        }
+
+        async fn post(&self, pool: &sqlx::PgPool, body: &str) -> (StatusCode, serde_json::Value) {
+            use tower::ServiceExt;
+            let registry = Some(self.registry.clone());
+            let app = crate::services::discord::herdr_terminate::route_tests::app(
+                None,
+                registry,
+                Some(pool.clone()),
+            );
+            let uri = format!("/channels/{}/queued-inputs/cancel", self.channel.get());
+            let request = axum::http::Request::builder().method("POST").uri(uri);
+            let request = request.header("content-type", "application/json");
+            let mut request = request
+                .body(axum::body::Body::from(body.to_owned()))
+                .unwrap();
+            let peer: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20);
+            let body = serde_json::from_slice(&bytes.await.unwrap());
+            (status, body.unwrap_or_default())
+        }
+
+        async fn discarded_rows(&self, pool: &sqlx::PgPool) -> Vec<u64> {
+            let sql = "SELECT message_id FROM relay_dead_letter WHERE kind = \
+                       'cancel_queue_discard' AND channel_id = $1 ORDER BY message_id";
+            let rows: Vec<String> = sqlx::query_scalar(sql)
+                .bind(self.channel.get().to_string())
+                .fetch_all(pool)
+                .await
+                .unwrap();
+            rows.iter().map(|id| id.parse().unwrap()).collect()
+        }
+    }
+
+    fn removed_ids(body: &serde_json::Value) -> Vec<u64> {
+        let removed = body["removed"].as_array().cloned().unwrap_or_default();
+        let ids = removed.iter().map(|input| input["message_id"].as_str());
+        ids.map(|id| id.unwrap_or_default().parse().unwrap_or(0))
+            .collect()
+    }
+
+    /// A body-less clear through the protected router gives each original of a merged input on a
+    /// queue without a V2 owner its 🚫 and audit row, and the running turn goes on.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_marks_each_merged_original_on_a_legacy_queue_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let legacy = legacy_rig(7_849_760, Some(pool.clone())).await;
+        let (status, body) = legacy.post(&pool, "{}").await;
+        assert_eq!(
+            (status, &body["outcome"], &body["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("cancelled"),
+                &serde_json::json!(2)
+            ),
+            "{body}"
+        );
+        assert_eq!(removed_ids(&body), MERGED);
+        assert!(legacy.queued().await.is_empty());
+        let mut banned = legacy.banned();
+        banned.sort_unstable();
+        assert_eq!(banned, MERGED);
+        assert_eq!(legacy.discarded_rows(&pool).await, MERGED);
+        legacy.assert_turn_runs().await;
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// A body-less clear through the protected router gives each input of a V2 file the mailbox has
+    /// not adopted its 🚫 and audit row, and the running turn goes on.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_marks_each_input_of_an_unadopted_v2_queue_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let v2 = busy_rig(7_849_770, Some(pool.clone())).await;
+        let handle = v2.shared.mailbox(v2.channel);
+        let detached = handle.v2_request(|slot| Ok(slot.take().is_some()));
+        assert!(
+            detached.await.unwrap(),
+            "fixture must leave the V2 file unadopted"
+        );
+        let (status, body) = v2.post(&pool, "{}").await;
+        let ids = ITEMS.map(|item| item.1);
+        assert_eq!(
+            (status, &body["outcome"], &body["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("cancelled"),
+                &serde_json::json!(3)
+            ),
+            "{body}"
+        );
+        assert_eq!(removed_ids(&body), ids);
+        let mut banned = v2.banned();
+        banned.sort_unstable();
+        assert_eq!(
+            banned,
+            [ids[0], ids[1]],
+            "a synthetic author gets no reaction"
+        );
+        assert_eq!(v2.discarded_rows(&pool).await, ids);
+        v2.assert_turn_runs().await;
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// An explicit `null` ID is refused instead of clearing, and the queue keeps every input.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_cancel_refuses_a_null_message_id_and_keeps_the_queue_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let legacy = legacy_rig(7_849_780, Some(pool.clone())).await;
+        let (status, refused) = legacy.post(&pool, r#"{"message_id":null}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(legacy.queued().await, [MERGED.to_vec()]);
+        assert!(legacy.banned().is_empty());
+        legacy.assert_turn_runs().await;
         pool.close().await;
         db.drop().await;
     }
