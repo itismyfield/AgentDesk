@@ -3,7 +3,7 @@
 use super::{
     super::{
         o_delivery_evidence,
-        o_delivery_manifest::{self as manifest, Proof, Query, RawCloser},
+        o_delivery_manifest::{self as manifest, Query},
     },
     store::{Expiry, Locked, State, Work},
 };
@@ -34,12 +34,7 @@ async fn prove(
     let plan = tokio::time::timeout_at(
         deadline,
         tokio::task::spawn_blocking(move || {
-            let raw = work.raw.as_ref().map(|witness| RawCloser {
-                range: work.closer_range,
-                witness,
-                execution_nonce: &work.source.execution_nonce,
-            });
-            let plan = manifest::build_terminal(
+            let plan = manifest::build(
                 &build_root,
                 Query {
                     provider: &ProviderKind::Claude,
@@ -49,7 +44,6 @@ async fn prove(
                     range: work.range,
                 },
                 deadline,
-                Proof::Native(raw),
             )?;
             (plan.completed && plan.source.session_id == work.source.session).then_some(plan)
         }),
