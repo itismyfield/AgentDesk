@@ -49,9 +49,7 @@ impl WaitingInput {
 }
 
 /// Inputs `/cancel-queued` can pick, newest waiting first and retained ones after them.
-pub(in crate::services::discord) async fn list_waiting_inputs(
-    mailbox: &ChannelMailboxHandle,
-) -> Result<Vec<WaitingInput>, String> {
+async fn list_waiting_inputs(mailbox: &ChannelMailboxHandle) -> Result<Vec<WaitingInput>, String> {
     let request = mailbox.v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.cancelable())));
     if let Some(mut items) = request.await? {
         // Keep newest waiting inputs ahead of retained inputs before the choice limit.
@@ -77,6 +75,37 @@ pub(in crate::services::discord) async fn list_waiting_inputs(
             WaitingInput::new(author, item.message_id.get(), at, item.text, false)
         })
         .collect())
+}
+
+/// Brings a queue kept only on disk into the channel mailbox before it is read or cancelled: its
+/// owner adopts a V2 file, a legacy file is hydrated, and a queue already loaded stays as it is.
+pub(in crate::services::discord) async fn load_waiting_queue(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> Result<ChannelMailboxHandle, String> {
+    let mailbox = shared.mailbox(channel_id);
+    let persistence = queue_persistence_context(shared, provider, channel_id);
+    if mailbox.v2_adopt_kept_file(&persistence, channel_id).await? {
+        return Ok(mailbox);
+    }
+    let hydrated = crate::services::discord::mailbox_hydrate_pending_queue_from_disk(
+        shared, provider, channel_id,
+    );
+    match hydrated.await {
+        Ok(result) => result.persistence_error.map_or(Ok(mailbox), Err),
+        Err(refusal) => Err(format!("mailbox: {refusal:?}")),
+    }
+}
+
+/// The waiting inputs `/cancel-queued` and the HTTP API offer, read after `load_waiting_queue`.
+pub(in crate::services::discord) async fn loaded_waiting_inputs(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> Result<Vec<WaitingInput>, String> {
+    let mailbox = load_waiting_queue(shared, provider, channel_id).await?;
+    list_waiting_inputs(&mailbox).await
 }
 
 /// The removed input that carried `id`, narrowed to that one original and its own text.
@@ -119,8 +148,8 @@ pub(super) async fn record_cancelled(
     .await;
 }
 
-/// A queue or dispatch marker file on disk (kept across a restart or a purge), or a mailbox with
-/// inputs waiting; an unreadable file or mailbox counts so the cancel can report it.
+/// Whether the runtime holds an input waiting in the channel, read the way the cancel reads it; a
+/// queue file left empty does not count, and an unreadable queue does so the cancel can report it.
 async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool {
     let present =
         crate::services::turn_orchestrator::pending_queue_persistence::channel_queue_files_present(
@@ -128,13 +157,10 @@ async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool
             &shared.token_hash,
             channel_id,
         );
-    if present.is_none_or(|files| files > 0) {
-        return true;
-    }
-    let Some(mailbox) = shared.mailboxes.peek(channel_id) else {
+    if present == Some(0) && shared.mailboxes.peek(channel_id).is_none() {
         return false;
-    };
-    let inputs = list_waiting_inputs(&mailbox).await;
+    }
+    let inputs = loaded_waiting_inputs(shared, &shared.provider, channel_id).await;
     !matches!(inputs, Ok(inputs) if inputs.is_empty())
 }
 
@@ -153,7 +179,8 @@ pub(crate) struct WaitingCancelReport {
     pub(crate) provider: Option<String>,
     pub(crate) removed: Vec<WaitingInput>,
     pub(crate) removed_count: usize,
-    /// Waiting inputs read after the cancel; `None` when the mailbox did not answer.
+    /// Waiting inputs read after the cancel and a load of any queue kept only on disk; `None` when
+    /// the queue could not be read.
     pub(crate) remaining: Option<usize>,
     /// Inputs already on their way into a turn, which a clear leaves alone.
     pub(crate) kept: usize,
@@ -204,7 +231,7 @@ impl HealthRegistry {
         let Some((name, shared)) = self.waiting_input_runtime(channel_id, provider).await? else {
             return Ok((None, Vec::new()));
         };
-        let inputs = list_waiting_inputs(&shared.mailbox(channel_id)).await;
+        let inputs = loaded_waiting_inputs(&shared, &shared.provider, channel_id).await;
         let inputs = inputs.map_err(WaitingInputsError::Unreadable)?;
         Ok((Some(name), inputs))
     }
@@ -257,7 +284,7 @@ impl HealthRegistry {
             (None, 0) => "not_waiting",
             (None, _) => "cancelled",
         };
-        let remaining = list_waiting_inputs(&shared.mailbox(channel_id)).await;
+        let remaining = loaded_waiting_inputs(&shared, &kind, channel_id).await;
         report.remaining = remaining.ok().map(|inputs| inputs.len());
         report.provider = Some(name);
         Ok(report)

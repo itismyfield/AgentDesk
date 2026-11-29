@@ -53,6 +53,36 @@ impl ChannelMailboxHandle {
         self.v2_ensure(path, namespace).await
     }
 
+    /// Adopts the channel's queue file when it parses as V2 and nothing holds the channel yet, so
+    /// a queue kept only on disk answers through its owner; whether an owner then holds it.
+    pub(crate) async fn v2_adopt_kept_file(
+        &self,
+        persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
+        channel: poise::serenity_prelude::ChannelId,
+    ) -> Result<bool, String> {
+        let (path, namespace) = v2_queue(persistence, channel)?;
+        self.v2_turn(move |slot, v1_holds| {
+            if slot.is_some() {
+                return Ok(true);
+            }
+            let raw = match std::fs::read_to_string(&path) {
+                _ if v1_holds => return Ok(false),
+                Ok(raw) => raw,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error.to_string()),
+            };
+            if !matches!(
+                super::super::compat::inspect(&raw),
+                Ok(super::super::compat::SnapshotRead::ReadOnlyV2(_))
+            ) {
+                return Ok(false);
+            }
+            *slot = Some(Owner::adopt(path, namespace)?);
+            Ok(true)
+        })
+        .await
+    }
+
     pub(crate) async fn v2_request<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Option<Owner>) -> Result<T, String> + Send + 'static,

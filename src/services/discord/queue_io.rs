@@ -104,7 +104,16 @@ pub(in crate::services::discord) async fn mailbox_cancel_queued_primary_message(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> CancelQueuedMessageResult {
-    let mailbox = shared.mailbox(channel_id);
+    let mailbox = match waiting_inputs::load_waiting_queue(shared, provider, channel_id).await {
+        Ok(mailbox) => mailbox,
+        Err(error) => {
+            return CancelQueuedMessageResult {
+                removed: None,
+                queue_exit_events: Vec::new(),
+                persistence_error: Some(error),
+            };
+        }
+    };
     let result: CancelQueuedMessageResult = mailbox
         .cancel_queued_primary_message(
             crate::services::turn_orchestrator::QueuedCancelTarget::SingleSelection(message_id),
@@ -145,7 +154,17 @@ pub(in crate::services::discord) async fn mailbox_cancel_all_waiting(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> CancelAllReport {
-    let mailbox = shared.mailbox(channel_id);
+    // An unadopted V2 file is adopted first so its waiting inputs clear like an adopted queue's.
+    let mailbox = match waiting_inputs::load_waiting_queue(shared, provider, channel_id).await {
+        Ok(mailbox) => mailbox,
+        Err(error) => {
+            return CancelAllReport {
+                error: Some(error),
+                count_unknown: true,
+                ..Default::default()
+            };
+        }
+    };
     let cleared = mailbox
         .v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose())
         .await;
