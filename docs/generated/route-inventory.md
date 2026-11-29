@@ -62,8 +62,8 @@
 | `DELETE` | `/api/channels/{channel_id}/monitoring/{key}` | `monitoring::remove_monitoring` | `src/server/routes/monitoring.rs:52` | `src/server/routes/domains/runtime.rs:132` |
 | `PATCH` | `/api/channels/{id}` | `provider_auth_profiles::patch_channel_auth_profile` | `src/server/routes/provider_auth_profiles.rs:372` | `src/server/routes/domains/integrations.rs:70` |
 | `GET` | `/api/channels/{id}/queue` | `queue_api::list_channel_queue` | `src/server/routes/queue_api.rs:21` | `src/server/routes/domains/runtime.rs:111` |
-| `GET` | `/api/channels/{id}/queued-inputs` | `queued_inputs_api::list_queued_inputs` | `src/server/routes/queued_inputs_api.rs:72` | `src/server/routes/domains/runtime.rs:112` |
-| `POST` | `/api/channels/{id}/queued-inputs/cancel` | `queued_inputs_api::cancel_queued_inputs` | `src/server/routes/queued_inputs_api.rs:98` | `src/server/routes/domains/runtime.rs:116` |
+| `GET` | `/api/channels/{id}/queued-inputs` | `queued_inputs_api::list_queued_inputs` | `src/server/routes/queued_inputs_api.rs:73` | `src/server/routes/domains/runtime.rs:112` |
+| `POST` | `/api/channels/{id}/queued-inputs/cancel` | `queued_inputs_api::cancel_queued_inputs` | `src/server/routes/queued_inputs_api.rs:99` | `src/server/routes/domains/runtime.rs:116` |
 | `POST` | `/api/channels/{id}/relay-recovery` | `health_api::relay_recovery_handler` | `src/server/routes/health_api.rs:911` | `src/server/routes/domains/runtime.rs:124` |
 | `GET` | `/api/channels/{id}/watcher-state` | `queue_api::get_watcher_state` | `src/server/routes/queue_api.rs:273` | `src/server/routes/domains/runtime.rs:120` |
 | `GET` | `/api/claude-accounts` | `claude_accounts_api::get_claude_accounts` | `src/server/routes/claude_accounts_api.rs:16` | `src/server/routes/domains/integrations.rs:42` |
