@@ -6,22 +6,16 @@ use super::args::{
     CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
     DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction, DocsArgs,
     DoctorArgs, DoctorProfileArg, ForceKillArgs, GithubSyncArgs, IntakeOutboxAction, IsmcptoolArgs,
-    MigrateAction, MonitoringAction, PhaseAction, PhaseArgs, QueryAction, QueryArgs,
-    QwenTmuxWrapperArgs, ReportProvider, RestartDcserverArgs, ResumeArgs, ReviewDecisionArgs,
-    ReviewRecoverTargetArgs, ReviewVerdictArgs, SendArgs, SendToAgentArgs, ShowAction,
-    TerminationsArgs, TmuxWrapperArgs,
+    MonitoringAction, PhaseAction, PhaseArgs, QueryAction, QueryArgs, QwenTmuxWrapperArgs,
+    ReportProvider, RestartDcserverArgs, ResumeArgs, ReviewDecisionArgs, ReviewRecoverTargetArgs,
+    ReviewVerdictArgs, SendArgs, SendToAgentArgs, ShowAction, TerminationsArgs, TmuxWrapperArgs,
 };
+use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
-fn agent_handoff_channel_kind(
-    value: AgentHandoffChannelKindArg,
-) -> crate::services::discord::agent_handoff::AgentHandoffChannelKind {
+fn agent_handoff_channel_kind(value: AgentHandoffChannelKindArg) -> AgentHandoffChannelKind {
     match value {
-        AgentHandoffChannelKindArg::Cc => {
-            crate::services::discord::agent_handoff::AgentHandoffChannelKind::Cc
-        }
-        AgentHandoffChannelKindArg::Cdx => {
-            crate::services::discord::agent_handoff::AgentHandoffChannelKind::Cdx
-        }
+        AgentHandoffChannelKindArg::Cc => AgentHandoffChannelKind::Cc,
+        AgentHandoffChannelKindArg::Cdx => AgentHandoffChannelKind::Cdx,
     }
 }
 
@@ -77,6 +71,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::ReviewRecoverTarget(_)
         | Commands::Docs(_)
         | Commands::AutoQueue { .. }
+        | Commands::Decision(_)
         | Commands::ForceKill(_)
         | Commands::TurnLease(..)
         | Commands::GithubSync(_)
@@ -121,7 +116,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Ismcptool(_)
         | Commands::Addmcptool(_)
         | Commands::Deploy
-        | Commands::Migrate { .. }
         | Commands::ReleaseMigratePostgres
         | Commands::Herdr(..)
         | Commands::Show { .. } => false,
@@ -706,15 +700,13 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 exit_for_cli(super::doctor::cmd_doctor(options))
             }
         }
-        Commands::Migrate { action } => exit_for_cli(match action {
-            MigrateAction::Openclaw(args) => super::migrate::cmd_migrate_openclaw(args),
-        }),
         Commands::ReleaseMigratePostgres => exit_for_cli(super::direct::run_async(
             super::direct::cmd_release_migrate_postgres(),
         )),
         Commands::ProviderCli(args) => exit_for_cli(super::provider_cli::cmd_provider_cli(args)),
         Commands::Show { action } => exit_for_cli(handle_show(action)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
+        Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
         Commands::Health => exit_for_cli(super::client::cmd_health(json)),
         Commands::MachineCompare => exit_for_cli(super::client::cmd_machine_compare(json)),
         Commands::Activity(ActivityArgs {

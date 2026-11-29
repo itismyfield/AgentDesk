@@ -3,8 +3,8 @@ use serde_json::json;
 use super::*;
 use crate::domain::campaign::{definition, evidence_gate::StageAssessment};
 use crate::services::campaign_execution::{
-    control::{decide, tests as domain},
-    stage_fsm::tests as fsm,
+    control::{decide, test_support as domain},
+    stage_fsm::test_support as fsm,
 };
 
 pub(crate) fn step(state: &CampaignState, command: Command) -> CampaignState {

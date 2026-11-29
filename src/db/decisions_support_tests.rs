@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Inserts an approved event of `text` and its workflow row in `state`.
-pub(crate) async fn insert_event(
+pub async fn insert_event(
     pool: &PgPool,
     (kind, channel, actor): (EventKind, u64, u64),
     text: &str,
@@ -31,17 +31,24 @@ pub(crate) async fn insert_event(
     .execute(pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO decision_delivery_attempts (event_id, state) VALUES ($1, $2)")
-        .bind(event_id)
-        .bind(state)
-        .execute(pool)
-        .await
-        .unwrap();
+    // A started workflow is held by the node whose run moved it: here, this one.
+    let holder = (state != "not_started")
+        .then(crate::services::cluster::node_registry::resolve_self_instance_id_without_config);
+    sqlx::query(
+        "INSERT INTO decision_delivery_attempts (event_id, state, holder_instance_id)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(event_id)
+    .bind(state)
+    .bind(holder)
+    .execute(pool)
+    .await
+    .unwrap();
     event_id
 }
 
 /// The workflow row: state, whether normalization was used, the stored ticket, turn and detail.
-pub(crate) async fn row(
+pub async fn row(
     pool: &PgPool,
     event: Uuid,
 ) -> (String, bool, Option<String>, Option<String>, Option<String>) {

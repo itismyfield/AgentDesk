@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::*;
 #[cfg(unix)]
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::campaign_execution::control::tests as domain;
+use crate::services::campaign_execution::control::test_support as domain;
 #[cfg(unix)]
-use crate::services::campaign_execution::stage_fsm::tests as fsm;
+use crate::services::campaign_execution::stage_fsm::test_support as fsm;
 
 fn identity(boot: u128) -> HostGate {
     host_identity::from_observation(
@@ -464,8 +464,8 @@ async fn a_retained_phase_result_is_committed_once_and_then_acknowledged_pg() {
     use crate::domain::campaign::evidence::{EvidenceEnvelope, TuiPayload, TuiSubmission};
     use crate::domain::campaign::verification_run::{PhaseOutput, ProcessIdentity};
     use crate::services::campaign_execution::{
-        evidence_gate::tests::{REPO, workspace},
-        verification_run::tests as a1,
+        evidence_gate::test_support::{REPO, workspace},
+        verification_run::test_support as a1,
     };
 
     let db = TestPostgresDb::create().await;

@@ -1,62 +1,19 @@
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
-};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::claude::herdr_turn::{
     Attached, HerdrTurn, not_held, submit_for_test, submit_owned_for_test,
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
+use crate::services::discord::health::v2_cold_bootstrap;
+use crate::services::discord::health::v2_cold_fixture;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
-use crate::services::session_host::HerdrTarget;
-use crate::services::session_host::herdr_endpoints;
+use crate::services::krx_claude_tests::claude_herdr_first_input::{NONCE, bound_target};
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use std::sync::Arc;
 
-pub(crate) const NONCE: &str = "00112233445566778899aabbccddee01";
 fn pane(above: &str, input: &str) -> String {
     format!(
         "{above}\n\n────────────────────────────────────────────────────\n❯ {input}\n────────────────────────────────────────────────────\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
     )
-}
-
-pub(crate) fn bound_target(
-    rig: &HerdrRig,
-    logical: &str,
-    channel: u64,
-) -> (HostedOwner, HerdrTarget) {
-    let owner = HostedOwner {
-        provider: "claude".into(),
-        discord_token_hash: "hash".into(),
-        channel_id: channel.to_string(),
-        logical_key: logical.into(),
-        owner_node: NODE.into(),
-        runtime_root: "test".into(),
-    };
-    let record = HostedExecution {
-        schema: 1,
-        state: HostedState::Bound,
-        execution_nonce: NONCE.into(),
-        owner: owner.clone(),
-        location: Some(HostedLocation {
-            host: "herdr".into(),
-            execution_node: NODE.into(),
-            endpoint_config_key: KEY.into(),
-            socket_addr: rig.socket().display().to_string(),
-            named_session: SESSION.into(),
-            pane_id: PANE.into(),
-        }),
-        expected: Some(rig.expected(NONCE)),
-        source_ref: SourceRef {
-            runtime_root: "test".into(),
-            channel: channel.to_string(),
-            provider: "claude".into(),
-            logical_key: logical.into(),
-            execution_nonce: NONCE.into(),
-            initial_source: None,
-            baseline_event_seq: None,
-        },
-    };
-    (owner, herdr_endpoints().target(&record).unwrap())
 }
 
 #[test]
@@ -111,7 +68,7 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
         .connect_lazy("postgres://localhost/unused_cold_submit_test")
         .unwrap();
     let transcript = root.path().join("not-created.jsonl");
-    crate::services::claude_tui::readiness::tests::pre_source(logical, &transcript);
+    crate::services::claude_tui::readiness::test_support::pre_source(logical, &transcript);
     let prompt = "reply _ literal\nattachment + voice";
     let attached = Attached::for_test(
         NONCE.into(),
@@ -125,7 +82,7 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
     let (tx, rx) = std::sync::mpsc::channel();
     let registry = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(727398));
-    runtime.block_on(mailbox.v2_cold_fixture(root.path().join("herdr-owner.json"),serde_json::json!({"nonce":"claude-herdr-scope","provider":"claude","target":{"host":"herdr","owner":logical,"root":"test","execution_nonce":NONCE},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}),prompt.into(),727398)).unwrap();
+    runtime.block_on(v2_cold_fixture(&mailbox, root.path().join("herdr-owner.json"),serde_json::json!({"nonce":"claude-herdr-scope","provider":"claude","target":{"host":"herdr","owner":logical,"root":"test","execution_nonce":NONCE},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}),prompt.into(),727398)).unwrap();
     let socket = rig.socket().display().to_string();
     let commit_path = crate::config::runtime_root()
         .unwrap()
@@ -133,8 +90,11 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
     let effect_mailbox = mailbox.clone();
     let install_worker = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
     let (_, result) = runtime
-        .block_on(
-            mailbox.v2_cold_bootstrap(1, std::sync::Arc::new(|| 10000), move |frame| {
+        .block_on(v2_cold_bootstrap(
+            &mailbox,
+            1,
+            std::sync::Arc::new(|| 10000),
+            move |frame| {
                 assert!(
                     crate::services::tui_input::human_frame::history::v2::scoped_source().is_some(),
                     "actual Claude Herdr submit requires exact source scope"
@@ -144,7 +104,7 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
                     "actual Claude Herdr submit requires owner scope"
                 );
                 use crate::services::claude_tui::host_input::{HerdrInput, InputTransport};
-                let mut preparation = HerdrInput::new(attached.target_for_test());
+                let mut preparation = HerdrInput::new_for_test(attached.target_for_test());
                 InputTransport::load_buffer(&mut preparation, "memory-only", "not submitted")
                     .unwrap();
                 drop(preparation);
@@ -177,8 +137,10 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
                     cancel: None,
                 };
                 let _launching =
-                    crate::services::herdr_launch::clear_epoch::Launching::enter(&turn.owner)
-                        .unwrap();
+                    crate::services::herdr_launch::clear_epoch::Launching::enter_for_test(
+                        &turn.owner,
+                    )
+                    .unwrap();
                 let _clear = clear_first.then(|| {
                     crate::services::herdr_launch::clear_epoch::begin_clear(
                         &turn.owner.provider,
@@ -190,9 +152,9 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
                 let _check = clear_checked.then(|| {
                     let saved = saved_clear.clone();
                     let owner = turn.owner.clone();
-                    crate::services::herdr_launch::clear_epoch::tests::watch(
+                    crate::services::herdr_launch::clear_epoch::test_support::watch(
                         &turn.owner,
-                        crate::services::herdr_launch::clear_epoch::tests::Point::Checked,
+                        crate::services::herdr_launch::clear_epoch::test_support::Point::Checked,
                         move || {
                             *saved.lock().unwrap() =
                                 Some(crate::services::herdr_launch::clear_epoch::begin_clear(
@@ -227,7 +189,7 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
                                 &owner.discord_token_hash,
                                 1,
                             );
-                            crate::test_support::wait::join_within(
+                            adk_test_support::test_support::wait::join_within(
                                 std::thread::spawn(move || {
                                     install_worker();
                                     let _runtime = runtime.enter();
@@ -262,8 +224,8 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
                     }
                     result
                 }
-            }),
-        )
+            },
+        ))
         .unwrap();
     let owner_snapshot = runtime
         .block_on(mailbox.v2_request(|s| s.as_ref().unwrap().json()))

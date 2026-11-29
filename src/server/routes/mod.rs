@@ -18,6 +18,9 @@ pub mod campaigns;
 pub mod claude_accounts_api;
 pub mod cluster;
 pub mod cron_api;
+mod decisions;
+#[cfg(test)]
+mod decisions_tests;
 pub mod departments;
 pub mod discord;
 pub mod dispatched_sessions;
@@ -76,6 +79,7 @@ pub(crate) mod skills_manifest_audit;
 pub mod state;
 pub mod stats;
 pub mod termination_events;
+mod transcript_rotation;
 mod turn_lease;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
 #[cfg(unix)]
@@ -360,7 +364,7 @@ mod audit_explicit_auth_routes_tests {
         config.policies.dir = temp.path().join("empty-policies");
         config.policies.hot_reload = false;
         std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let engine = PolicyEngine::new_with_pg(&config, None).unwrap();
+        let engine = PolicyEngine::new(&config).unwrap();
         let routes = [
             ("/kanban-cards/card/rereview", "{}", "rereview"),
             (
@@ -801,6 +805,9 @@ fn response_is_json(response: &Response) -> bool {
         .map(|value| value.starts_with("application/json"))
         .unwrap_or(false)
 }
+
+#[cfg(all(test, unix))]
+pub(crate) use herdr_terminate::tests::app as herdr_terminate_test_app;
 
 #[cfg(test)]
 pub(crate) use queue_api::forwarding_tests::{

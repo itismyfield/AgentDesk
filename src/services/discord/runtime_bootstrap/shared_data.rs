@@ -1,4 +1,13 @@
 use super::*;
+use crate::services::discord::shared_state::RuntimePorts;
+
+pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    catch_up_retry_sweep: crate::services::discord::catch_up::catch_up_missed_messages_for_retry,
+    announce_restart: crate::services::discord::restart_report::announce_restart,
+    clear_restart_report: crate::services::discord::restart_report::clear_restart_report,
+    clear_restart_report_for_orphan:
+        crate::services::discord::restart_report::clear_restart_report_for_orphan,
+};
 
 /// #3479 Item 3: runtime services/handles/backends consumed by the SharedData
 /// builder. Field names match the original arguments so the builder body stays
@@ -64,7 +73,7 @@ pub(super) fn run_bot_build_shared_data(
         pg_pool,
         engine,
     } = services;
-    crate::engine::ops::turn_ops::set_global_health_registry(&health_registry);
+    crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
     let ProcessLifecycleCounters {
         global_active,
         global_finalizing,
@@ -253,7 +262,7 @@ pub(super) fn run_bot_build_shared_data(
             cached_bot_token: tokio::sync::OnceCell::new(),
         },
         token_hash,
-        health_registry: Arc::downgrade(&health_registry),
+        health_registry: (&health_registry).into(),
         known_slash_commands: tokio::sync::OnceCell::new(),
         // #2448: capacity 256 gives ~hundreds of in-flight turns headroom
         // before a slow listener triggers `RecvError::Lagged`. The standby
@@ -268,7 +277,52 @@ pub(super) fn run_bot_build_shared_data(
         readopted_mailbox_ledger:
             crate::services::discord::readopted_mailbox_ledger::ReadoptedMailboxLedger::default(),
         router_ports: crate::services::discord::router::ROUTER_PORTS,
+        runtime_ports: RUNTIME_PORTS,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn shared_data_without_policy_for_tests(
+    registry: &Arc<health::HealthRegistry>,
+    pg_pool: Option<sqlx::PgPool>,
+    #[cfg(unix)] owner_wake: Option<fn(&Arc<SharedData>, ChannelId)>,
+) -> Arc<SharedData> {
+    let shared = run_bot_build_shared_data(
+        DiscordBotSettings::default(),
+        &ProviderKind::Claude,
+        RuntimeServices {
+            initial_skills: Vec::new(),
+            token_hash: "registry-bootstrap".to_owned(),
+            api_port: 9,
+            health_registry: registry.clone(),
+            pg_pool,
+            engine: None,
+        },
+        ProcessLifecycleCounters {
+            global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+        },
+        UiFeatureFlags {
+            two_message_panel_enabled: false,
+        },
+        RestoredSessionState {
+            model_overrides: &[],
+            node_overrides: &[],
+            fast_mode_channels: &[],
+            fast_mode_reset_entries: &[],
+            fast_mode_reset_channels: &[],
+            codex_goals_channels: &[],
+            codex_goals_reset_channels: &[],
+        },
+    );
+    #[cfg(unix)]
+    let mut shared = shared;
+    #[cfg(unix)]
+    if let Some(wake) = owner_wake {
+        Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = wake;
+    }
+    shared
 }
 
 #[cfg(test)]
@@ -283,7 +337,7 @@ mod tests {
                 .0
                 .take()
                 .unwrap_or_else(|| Arc::new(health::HealthRegistry::new()));
-            crate::engine::ops::turn_ops::set_global_health_registry(&restored);
+            crate::services::discord::health::runtime_registry::publish_runtime_registry(&restored);
             runtime_store::set_process_generation_for_tests(None);
         }
     }
@@ -291,7 +345,8 @@ mod tests {
     #[test]
     fn shared_data_publishes_runtime_registry_without_policy_engine() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let _restore = RestoreRegistry(crate::engine::ops::turn_ops::health_registry());
+        let _restore =
+            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
         let registry = Arc::new(health::HealthRegistry::new());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -299,45 +354,37 @@ mod tests {
             .unwrap();
         let _entered = runtime.enter();
         let allocations = EngineRuntime::record_allocations_for_tests();
-        let shared = run_bot_build_shared_data(
-            DiscordBotSettings::default(),
-            &ProviderKind::Claude,
-            RuntimeServices {
-                initial_skills: Vec::new(),
-                token_hash: "registry-bootstrap".to_owned(),
-                api_port: 9,
-                health_registry: registry.clone(),
-                pg_pool: None,
-                engine: None,
-            },
-            ProcessLifecycleCounters {
-                global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-                global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-                shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
-            },
-            UiFeatureFlags {
-                two_message_panel_enabled: false,
-            },
-            RestoredSessionState {
-                model_overrides: &[],
-                node_overrides: &[],
-                fast_mode_channels: &[],
-                fast_mode_reset_entries: &[],
-                fast_mode_reset_channels: &[],
-                codex_goals_channels: &[],
-                codex_goals_reset_channels: &[],
-            },
+        let shared = shared_data_without_policy_for_tests(
+            &registry,
+            None,
+            #[cfg(unix)]
+            None,
         );
         assert_original_engine_allocation(allocations, &shared);
         assert!(shared.policy.engine.is_none());
-        let published = crate::engine::ops::turn_ops::health_registry()
+        let published = crate::services::discord::health::runtime_registry::runtime_registry()
             .expect("runtime registry must be published without a policy engine");
         assert!(Arc::ptr_eq(&published, &registry));
-        let shared_registry = shared
-            .health_registry
-            .upgrade()
+        let shared_registry = health::registry_for(&shared)
             .expect("caller retains its registry while the runtime lives");
         assert!(Arc::ptr_eq(&shared_registry, &registry));
+        use crate::services::engine_runtime::health_port::{
+            RuntimeRegistryPort, published_runtime_registry,
+        };
+        let port = published_runtime_registry().expect("KE must see the published runtime");
+        let expected: Arc<dyn RuntimeRegistryPort> = registry.clone();
+        assert!(Arc::ptr_eq(&port, &expected));
+
+        let replacement = Arc::new(health::HealthRegistry::new());
+        crate::services::discord::health::runtime_registry::publish_runtime_registry(&replacement);
+        let replacement_port: Arc<dyn RuntimeRegistryPort> = replacement.clone();
+        assert!(Arc::ptr_eq(
+            &published_runtime_registry().unwrap(),
+            &replacement_port,
+        ));
+        drop(replacement_port);
+        drop(replacement);
+        assert!(published_runtime_registry().is_none());
     }
 
     fn assert_original_engine_allocation(
@@ -447,7 +494,8 @@ mod tests {
     #[tokio::test]
     async fn engine_runtime_both_constructors_preserve_pool_and_policy_pg() {
         let root = crate::config::TestRuntimeRootGuard::new();
-        let restore = RestoreRegistry(crate::engine::ops::turn_ops::health_registry());
+        let restore =
+            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
         let Some(base) = crate::db::postgres::postgres_test_database_url_base() else {
             eprintln!("SKIP: PostgreSQL fixture is not configured");
             return;
@@ -468,13 +516,11 @@ mod tests {
         let original_size = pool.size();
         for configured in [None, Some(pool.clone())] {
             let policy = configured.as_ref().map(|_| {
-                let config = crate::config::Config {
-                    policies: crate::config::PoliciesConfig {
-                        dir: root.path().join("empty-policies"),
-                        hot_reload: false,
-                        ..crate::config::PoliciesConfig::default()
-                    },
-                    ..crate::config::Config::default()
+                let mut config = crate::config::Config::default();
+                config.policies = crate::config::PoliciesConfig {
+                    dir: root.path().join("empty-policies"),
+                    hot_reload: false,
+                    ..crate::config::PoliciesConfig::default()
                 };
                 crate::engine::PolicyEngine::new(&config).unwrap()
             });
@@ -573,7 +619,8 @@ mod tests {
     #[tokio::test]
     async fn core_and_mailboxes_keep_the_same_lock_values_and_actor() {
         let root = crate::config::TestRuntimeRootGuard::new();
-        let restore = RestoreRegistry(crate::engine::ops::turn_ops::health_registry());
+        let restore =
+            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
         let shared = make_shared_data_for_tests_with_storage(None);
         assert_engine_runtime_identity(&shared);
         assert!(shared.engine.core.lock().await.sessions.is_empty());
@@ -625,7 +672,10 @@ mod tests {
         let canonical: &crate::services::engine_runtime::session::EngineSession = session;
         assert_eq!(canonical.session_id.as_deref(), Some("retained-session"));
         assert_eq!(canonical.pending_uploads.as_ptr(), upload_storage);
-        assert_eq!(canonical.pending_uploads[0], "retained-upload");
+        assert_eq!(
+            canonical.pending_uploads[0],
+            crate::services::cluster::attachment_transfer::uploads::Upload::from("retained-upload")
+        );
         assert_eq!(canonical.born_generation, 81);
         drop(core);
         assert!(through_engine.hard_stop().await.removed_token.is_some());
@@ -636,7 +686,8 @@ mod tests {
     #[tokio::test]
     async fn mailboxes_keep_one_registry_and_the_live_actor() {
         let root = crate::config::TestRuntimeRootGuard::new();
-        let restore = RestoreRegistry(crate::engine::ops::turn_ops::health_registry());
+        let restore =
+            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
         let shared = make_shared_data_for_tests_with_storage(None);
         assert!(std::ptr::eq(&shared.mailboxes, &shared.engine.mailboxes));
         assert!(shared.engine.mailboxes.snapshot_all().await.is_empty());
@@ -665,7 +716,8 @@ mod tests {
     #[tokio::test]
     async fn watcher_registry_and_lease_keep_one_engine_identity() {
         let root = crate::config::TestRuntimeRootGuard::new();
-        let restore = RestoreRegistry(crate::engine::ops::turn_ops::health_registry());
+        let restore =
+            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
         let shared = make_shared_data_for_tests_with_storage(None);
         assert_engine_runtime_identity(&shared);
         let registry: &crate::services::engine_runtime::relay_state::RegistryState =

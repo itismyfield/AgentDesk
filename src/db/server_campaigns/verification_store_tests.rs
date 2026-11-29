@@ -1,3 +1,4 @@
+use crate::campaign_adapter::stage_fsm::test_support as fsm;
 use crate::db::server_campaigns::*;
 use crate::domain::campaign::evidence::{
     EvidenceEnvelope, EvidenceStatus, TuiPayload, TuiSubmission,
@@ -10,10 +11,9 @@ use crate::domain::campaign::verification_run::{
     plan_scope,
 };
 use crate::services::campaign_execution::{
-    control::tests as domain,
-    evidence_gate::tests::{REPO, workspace},
-    stage_fsm::tests as fsm,
-    verification_run::tests as a1,
+    control::test_support as domain,
+    evidence_gate::test_support::{REPO, workspace},
+    verification_run::test_support as a1,
 };
 use crate::services::krx_db_tests::server_campaigns_storage::{
     Harness, applied, envelope, execute, send, stop,

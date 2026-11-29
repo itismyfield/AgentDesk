@@ -4,8 +4,11 @@ use crate::domain::campaign::evidence::EvidenceEnvelope;
 use crate::domain::campaign::evidence::EvidenceStatus;
 use crate::domain::campaign::evidence_gate::GATE_RULE_VERSION;
 use crate::services::campaign_execution::{
-    control::tests as domain,
-    evidence_gate::tests::{OUTPUT, claim, seal, workspace},
+    control::test_support as domain,
+    evidence_gate::{
+        test_support::{claim, workspace},
+        tests::{OUTPUT, seal},
+    },
 };
 use crate::services::krx_db_tests::server_campaigns_storage::Harness;
 use sqlx::PgPool;

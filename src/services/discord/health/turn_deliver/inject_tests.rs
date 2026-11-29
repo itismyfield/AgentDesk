@@ -10,7 +10,8 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 pub(crate) use super::inject::test_hook as inject_hook;
 use super::inject::{self, InjectMode, test_hook};
-use super::{HumanInputDelivery, HumanInputRequest, deliver_human_input};
+use super::{HumanInputRequest, deliver_human_input};
+use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
@@ -105,7 +106,7 @@ impl InjectPane {
     pub(crate) const TRANSCRIPT: &str = "0b5ac7e2-6d1f-4a3e-9c84-2f7d1e6a9b30.jsonl";
 
     pub(crate) fn new(channel: u64, mode: &str) -> Self {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/busy-inject-tmp");
+        let root = Path::new(crate::runtime_layout::REPO_ROOT).join("target/busy-inject-tmp");
         fs::create_dir_all(&root).unwrap();
         let pane = Self {
             dir: tempfile::tempdir_in(root).unwrap(),
@@ -2021,7 +2022,7 @@ impl std::io::Write for LogSink {
 async fn deliver_logged(
     registry: &HealthRegistry,
     channel: u64,
-) -> (Result<HumanInputDelivery, super::HumanInputError>, String) {
+) -> (Result<HumanInputDelivery, HumanInputError>, String) {
     let request = HumanInputRequest {
         channel_id: ChannelId::new(channel),
         provider: ProviderKind::Claude,

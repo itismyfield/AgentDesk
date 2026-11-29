@@ -35,22 +35,22 @@ use super::SharedData;
 // #3041 P1-0: dormant lease types for the *Delivery messages below (mod.rs §2-§3).
 use super::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome};
 
-mod actor_state;
+pub(in crate::services::discord) mod actor_state;
 #[cfg(unix)]
 pub(in crate::services::discord) mod native_prepare;
 use actor_state::{panic_payload_summary, resolve_ledger_key};
 pub(in crate::services::discord) mod cleanup;
-mod completion_admission;
+pub(in crate::services::discord) mod completion_admission;
 mod completion_admission_actor;
 pub(in crate::services::discord) mod completion_signal;
 mod delivery_lease;
-mod episode;
-mod finalize;
+pub(in crate::services::discord) mod episode;
+pub(in crate::services::discord) mod finalize;
 mod finalize_context;
 mod guarded_finish_residue;
-mod reconcile;
-mod terminal_handler;
-mod watcher_backstop;
+pub(in crate::services::discord) mod reconcile;
+pub(in crate::services::discord) mod terminal_handler;
+pub(in crate::services::discord) mod watcher_backstop;
 
 pub(in crate::services::discord) use cleanup::SyntheticClaimSnapshot;
 // #3479 r9: completion-signal enum + pure derivation extracted; re-exported so
@@ -340,7 +340,7 @@ pub(in crate::services::discord) enum PolicyCloseOutcome {
 /// owning task drains the `mpsc`; all public methods are cheap
 /// submit-or-await wrappers.
 pub(in crate::services::discord) struct TurnFinalizer {
-    tx: mpsc::UnboundedSender<FinalizeMsg>,
+    pub(in crate::services::discord) tx: mpsc::UnboundedSender<FinalizeMsg>,
     guarded_finish_residues: guarded_finish_residue::GuardedFinishResidues,
 }
 
@@ -803,11 +803,12 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
 /// `handle_terminal` to panic so the live actor loop (single-threaded test
 /// runtime → same thread as the spawned actor task) exercises the real
 /// `catch_unwind` containment path.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod test_panic_hook {
     use std::cell::Cell;
 
     thread_local! {
+        #[cfg(test)]
         static ARMED: Cell<bool> = const { Cell::new(false) };
         // #3866: a SEPARATE one-shot fired from INSIDE `do_finalize` (after the
         // caller flipped the entry Pending->Finalizing), so a test can prove the
@@ -820,6 +821,7 @@ mod test_panic_hook {
     /// Arm the next (and only the next) `handle_terminal` to panic at the TOP,
     /// before `resolve_ledger_key` / the phase flip — exercises only the actor
     /// loop's outer guard (no ledger mutation runs).
+    #[cfg(test)]
     pub(super) fn arm_once() {
         ARMED.with(|a| a.set(true));
     }
@@ -833,6 +835,7 @@ mod test_panic_hook {
     }
 
     /// Consume the one-shot arm and panic if set.
+    #[cfg(test)]
     pub(super) fn maybe_panic() {
         if ARMED.with(|a| a.replace(false)) {
             panic!("injected finalize side-effect panic (#3866 test)");
@@ -849,7 +852,7 @@ mod test_panic_hook {
 
 /// Arms this thread's next `do_finalize` to panic, so a caller outside the finalizer can drive a
 /// terminal that is acknowledged `AlreadyFinalized` with its token still held.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn arm_finalize_panic_once_for_test() {
     test_panic_hook::arm_in_finalize_once();
 }

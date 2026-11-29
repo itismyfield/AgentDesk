@@ -4,19 +4,27 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use poise::serenity_prelude::ChannelId;
+use poise::serenity_prelude::{ChannelId, Http};
 use sqlx::PgPool;
 
 use super::{HeadlessAgentTurnReservation, HealthRegistry};
+use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::SharedData;
-use crate::services::discord::admin_host_guard::ManagedResetVerdict;
-use crate::services::discord::relay_recovery::{self, AxisBSite};
+#[cfg(unix)]
+use crate::services::discord::herdr_terminate::{
+    OperatorTerminate, RetiredExclusion,
+    http_force::{Expected, Released, terminate_for_http},
+};
+use crate::services::discord::host_defer_gate;
+use crate::services::discord::relay_recovery;
+use crate::services::discord::shared_state::health_ports::{
+    ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
+};
 use crate::services::discord::zombie_foreground_release;
-use crate::services::discord::{host_defer_gate, host_teardown_gate};
 use crate::services::engine_runtime::health_port::{
-    AppHealth, AppHealthBinding, FinishCancelledMailboxResult, HeadlessDmTurnStart,
-    HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart, QueueCancelPort,
-    ResumeRuntimePort, RoutineProcessPort, SlotResetPort, StaleSweepPort,
+    AppHealth, AppHealthBinding, AxisBSite, FinishCancelledMailboxResult, HeadlessDmTurnStart,
+    HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart, QueueCancelPort, ResumePorts,
+    ResumeRuntimePort, RoutineProcessPort, StaleSweepPort,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
@@ -90,7 +98,7 @@ impl StaleSweepPort<AxisBSite> for HealthRegistry {
         site: AxisBSite,
     ) -> BoxFuture<'a, bool> {
         Box::pin(relay_recovery::automatic_stale_sweep_warrants(
-            Some(self),
+            self,
             session_key,
             provider_name,
             site,
@@ -230,6 +238,26 @@ impl ResumeRuntimePort for HealthRegistry {
         ))
     }
 
+    fn session_transition_completion(
+        shared: &Arc<SharedData>,
+        channel_id: ChannelId,
+    ) -> impl Send + '_ {
+        shared.session_transition_completion(channel_id)
+    }
+
+    fn acquire_session_transition(
+        shared: &SharedData,
+        channel_id: ChannelId,
+    ) -> BoxFuture<'_, Option<tokio::sync::OwnedMutexGuard<()>>> {
+        Box::pin(async move {
+            shared
+                .session_transition_locks
+                .acquire(channel_id)
+                .await
+                .ok()
+        })
+    }
+
     fn retain_resume_runtime_owner_before_teardown(
         shared: &SharedData,
         channel_id: ChannelId,
@@ -261,46 +289,106 @@ impl ResumeRuntimePort for HealthRegistry {
             retain_runtime_owner,
         ))
     }
+}
 
-    fn resume_host_refusal<'a>(
-        pool: &'a PgPool,
-        provider: Option<&'a ProviderKind>,
-        channel_id: Option<ChannelId>,
-        session_key: &'a str,
-        tmux_name: &'a str,
-    ) -> BoxFuture<'a, Option<String>> {
-        Box::pin(host_defer_gate::resume_host_refusal(
-            pool,
-            provider,
-            channel_id,
-            session_key,
-            tmux_name,
+pub(crate) fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_, HealthRegistry> {
+    ResumePorts {
+        registry,
+        host_refusal: |pool, provider, channel, key, tmux| {
+            Box::pin(host_defer_gate::resume_host_refusal(
+                pool, provider, channel, key, tmux,
+            ))
+        },
+    }
+}
+
+pub(in crate::services::discord) fn registry_for(
+    shared: &SharedData,
+) -> Option<Arc<HealthRegistry>> {
+    let registry: Arc<dyn std::any::Any + Send + Sync> = shared.health_registry()?;
+    Arc::downcast(registry).ok()
+}
+
+impl ChannelRuntimeLookup for HealthRegistry {
+    fn shared_for_provider_on_channel<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        channel: ChannelId,
+    ) -> BoxFuture<'a, Option<Arc<SharedData>>> {
+        Box::pin(HealthRegistry::shared_for_provider_on_channel(
+            self, provider, channel,
         ))
     }
 }
 
-impl SlotResetPort for HealthRegistry {
-    type Verdict = ManagedResetVerdict;
-
-    fn verdict_refusal(verdict: &ManagedResetVerdict) -> Option<&str> {
-        verdict.refusal()
+impl RuntimeHealth for HealthRegistry {
+    fn registered_token_hashes<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(HealthRegistry::registered_token_hashes(self, provider))
     }
 
-    fn row_host_refusal<'a>(
-        pool: &'a PgPool,
-        stored_provider: Option<&'a str>,
-        channel_id: Option<&'a str>,
-        session_key: &'a str,
-        tmux_name: &'a str,
-        caller: &'a str,
-    ) -> BoxFuture<'a, Option<String>> {
-        Box::pin(host_teardown_gate::row_host_refusal(
-            pool,
-            stored_provider,
+    fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>> {
+        Box::pin(HealthRegistry::provider_bot_http(self, bot))
+    }
+
+    fn dm_default_agent_authorizes_private_channel<'a>(
+        &'a self,
+        channel_id: ChannelId,
+        is_private_channel: bool,
+        source: &'a str,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(HealthRegistry::dm_default_agent_authorizes_private_channel(
+            self,
             channel_id,
-            session_key,
-            tmux_name,
-            caller,
+            is_private_channel,
+            source,
         ))
+    }
+
+    fn utility_bot_http_clone(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<Arc<Http>>> {
+        Box::pin(HealthRegistry::utility_bot_http_clone(self, role))
+    }
+
+    fn utility_bot_user_id(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<u64>> {
+        Box::pin(HealthRegistry::utility_bot_user_id(self, role))
+    }
+
+    fn unbound_runtime_snapshot(&self) -> BoxFuture<'_, UnboundRuntimeSnapshot> {
+        Box::pin(HealthRegistry::unbound_runtime_snapshot(self))
+    }
+
+    fn with_unbound_membership(
+        &self,
+        expected_generation: u64,
+        publish: &mut dyn FnMut(),
+    ) -> Result<(), &'static str> {
+        HealthRegistry::with_unbound_membership(self, expected_generation, publish)
+    }
+}
+
+#[cfg(unix)]
+impl crate::services::turn_orchestrator::HttpTerminate for HealthRegistry {
+    fn terminate_for_http<T, P>(
+        &self,
+        pool: PgPool,
+        (session_key, execution_nonce, expected): (String, String, Expected),
+        reason: &str,
+        postlude: P,
+    ) -> impl Future<Output = ((&'static str, String), Option<T>)> + Send
+    where
+        T: Released,
+        P: for<'a> FnOnce(&'a RetiredExclusion) -> BoxFuture<'a, T> + Send + 'static,
+    {
+        let request = OperatorTerminate {
+            session_key,
+            execution_nonce,
+        };
+        async move {
+            let bound = (request, expected);
+            let (result, applied) = terminate_for_http(self, pool, bound, reason, postlude).await;
+            (result.outcome(), applied)
+        }
     }
 }

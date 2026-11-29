@@ -1,6 +1,9 @@
 use super::*;
-use crate::domain::campaign::definition::{WORKFLOW_VERSION, validate_definition};
+use crate::domain::campaign::definition::{DefinitionError, WORKFLOW_VERSION, validate_definition};
+use crate::domain::campaign::workspace::WorkspaceObservation;
+use chrono::Utc;
 use serde_json::json;
+use std::collections::BTreeMap;
 
 #[test]
 fn model_preserves_nonempty_fence_ack_and_action_target_for_canonical_json_storage() {

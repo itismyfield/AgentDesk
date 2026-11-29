@@ -1,6 +1,10 @@
+use super::completion_delivery::commit_captured_ready_delivery;
 use super::*;
 #[cfg(unix)]
 use crate::services::cluster::stream_relay::SourceFileIdentity;
+use crate::services::discord::CapturedReadyDeliveryCommit;
+#[cfg(unix)]
+use crate::services::discord::relay_health::retry_delay::relay_recovery_retry_delay_secs;
 
 #[cfg(unix)]
 #[derive(PartialEq, Eq)]
@@ -42,8 +46,7 @@ pub(in crate::services::discord) async fn recover_idle_partial_response(
     let Some(provider) = row.provider_kind() else {
         return false;
     };
-    let retry_delay =
-        super::super::health::relay_recovery_retry_delay_secs(row.recovery_relay_attempts);
+    let retry_delay = relay_recovery_retry_delay_secs(row.recovery_relay_attempts);
     if retry_delay > 0
         && inflight::parse_updated_at_unix(&row.updated_at).is_none_or(|updated| {
             chrono::Utc::now()
@@ -116,8 +119,7 @@ pub(in crate::services::discord) async fn recover_idle_partial_response_from_rea
     {
         return false;
     }
-    let Some(claim) =
-        super::super::tui_prompt_relay::capture_dormant_partial(shared, row, output).await
+    let Some(claim) = (shared.router_ports.capture_dormant_partial)(shared, row, output).await
     else {
         return false;
     };
@@ -354,16 +356,17 @@ async fn settle_captured_ready_delivery(
     snapshot: super::turn_finalizer::SyntheticClaimSnapshot,
     delivery: CapturedRecoveryDelivery,
 ) {
-    let Some(committed) = shared
-        .mailbox(ChannelId::new(state.channel_id))
-        .commit_captured_ready_delivery(CapturedReadyDeliveryCommit {
+    let Some(committed) = commit_captured_ready_delivery(
+        &shared.mailbox(ChannelId::new(state.channel_id)),
+        CapturedReadyDeliveryCommit {
             shared: shared.clone(),
             state: state.clone(),
             actor: actor.cloned(),
             quiet_restart_generation: None,
             delivery,
-        })
-        .await
+        },
+    )
+    .await
     else {
         return;
     };

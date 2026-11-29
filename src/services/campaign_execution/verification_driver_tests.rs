@@ -12,10 +12,10 @@ use crate::domain::campaign::verification_run::PhaseOutput;
 use crate::services::campaign_execution::{
     adk_resources::AdkResources,
     adk_workspace,
-    control::tests as domain,
+    control::test_support as domain,
     host_identity,
     runtime_profile::tests::{rule_files, witness},
-    stage_fsm::tests as fsm,
+    stage_fsm::test_support as fsm,
     verification_spec::ADK_NON_PG,
 };
 

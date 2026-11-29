@@ -4,85 +4,17 @@ use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::queue_io::transport::IntakeDeps;
 use crate::services::discord::shared_state::{PortFuture, QueuedAdmission, QueuedRun};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "cancel_backstop_race_support_tests.rs"]
 pub(in crate::services::discord) mod cancel_backstop_test_support;
 
-#[cfg(test)]
-type OwnerRacePause = (
-    ChannelId,
-    &'static str,
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
-#[cfg(test)]
-static OWNER_RACE_PAUSES: std::sync::Mutex<Vec<OwnerRacePause>> = std::sync::Mutex::new(Vec::new());
-#[cfg(test)]
-static OWNER_RACE_KICKS: std::sync::Mutex<Vec<(ChannelId, usize)>> =
-    std::sync::Mutex::new(Vec::new());
-
-#[cfg(test)]
-pub(in crate::services::discord) fn owner_race_kick_attempts(channel: ChannelId) -> usize {
-    OWNER_RACE_KICKS
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|entry| entry.0 == channel)
-        .map_or(0, |entry| entry.1)
-}
-
-#[cfg(test)]
-pub(in crate::services::discord) fn install_owner_race_pause(
-    channel: ChannelId,
-    stage: &'static str,
-) -> (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-) {
-    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
-    let resume = std::sync::Arc::new(tokio::sync::Notify::new());
-    let mut pauses = OWNER_RACE_PAUSES.lock().unwrap();
-    assert!(
-        !pauses
-            .iter()
-            .any(|pause| pause.0 == channel && pause.1 == stage)
-    );
-    pauses.push((channel, stage, entered.clone(), resume.clone()));
-    if stage == "kickoff_before_take" {
-        let mut counts = OWNER_RACE_KICKS.lock().unwrap();
-        if !counts.iter().any(|entry| entry.0 == channel) {
-            counts.push((channel, 0));
-        }
-    }
-    (entered, resume)
-}
-
-#[cfg(test)]
-pub(in crate::services::discord) async fn owner_race_pause(
-    channel: ChannelId,
-    stage: &'static str,
-) {
-    if stage == "kickoff_before_take"
-        && let Some(entry) = OWNER_RACE_KICKS
-            .lock()
-            .unwrap()
-            .iter_mut()
-            .find(|entry| entry.0 == channel)
-    {
-        entry.1 += 1;
-    }
-    let pause = {
-        let mut pauses = OWNER_RACE_PAUSES.lock().unwrap();
-        pauses
-            .iter()
-            .position(|pause| pause.0 == channel && pause.1 == stage)
-            .map(|at| pauses.remove(at))
-    };
-    if let Some((_, _, entered, resume)) = pause {
-        entered.notify_one();
-        resume.notified().await;
-    }
-}
+#[cfg(any(test, feature = "test-support"))]
+#[path = "owner_race_hook_test_support.rs"]
+mod owner_race_hook_test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord) use owner_race_hook_test_support::{
+    install_owner_race_pause, owner_race_kick_attempts, owner_race_pause,
+};
 
 /// The authority one kickoff runs with: the idle start, or only the busy-TUI paste of the first
 /// ready input, named by the automatic entry point that asked for it.
@@ -126,6 +58,9 @@ async fn kickoff_queue_channel_inner(
         (shared.router_ports.owner_wake)(shared, channel_id);
         return IdleQueueKickoffChannelOutcome::default();
     }
+    // No owner drives this queue, so its Decision starts settle here, at each turn boundary.
+    let pool = shared.pg_pool.as_ref();
+    queue_io::decision_drain::queued::settle_started(pool, channel_id.get()).await;
     let settings_snapshot = shared.settings.read().await.clone();
     let thread_parent = match session_runtime::validate_rest_channel_routing_with_parent(
         deps.http,
@@ -192,10 +127,10 @@ async fn kickoff_queue_channel_inner(
         return IdleQueueKickoffChannelOutcome::default();
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let _cancel_backstop_race = cancel_backstop_test_support::pause(channel_id).await;
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     owner_race_pause(channel_id, "kickoff_before_take").await;
 
     let take_next = idle_queue_take_next_soft_if_ready(shared, provider, channel_id).await;
@@ -281,6 +216,13 @@ async fn kickoff_queue_channel_inner(
                 "  [{ts}]   ⚠ KICKOFF: failed to start turn for channel {}: {e}",
                 channel_id
             );
+            // A Decision start that failed after its journal is closed: it never runs again.
+            if queue_io::decision_drain::queued::origin(&intervention).is_some() {
+                let abandon = crate::services::discord::mailbox_abandon_pending_dispatch;
+                let _ = abandon(shared, provider, channel_id, intervention.message_id).await;
+                drop(dispatch_lease);
+                return IdleQueueKickoffChannelOutcome { started: false };
+            }
             let restored = mailbox_restore_dequeued_head(
                 shared,
                 provider,

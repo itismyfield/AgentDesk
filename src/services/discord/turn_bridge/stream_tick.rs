@@ -10,7 +10,7 @@ pub(super) mod guarded_persist;
 #[path = "stream_tick/o_panel.rs"]
 mod o_panel;
 #[path = "stream_tick/rollover_guard.rs"]
-mod rollover_guard;
+pub(in crate::services::discord) mod rollover_guard;
 use guarded_persist::{
     GuardedSaveOutcome, StreamTickCandidateSaveContext, VisibleMutationAuthority,
     dirty_after_guarded_save, fence_stream_tick_visible_mutation_with_candidate_cleanup,
@@ -18,11 +18,11 @@ use guarded_persist::{
     sync_stream_tick_tool_fields, visible_mutation_authority_after_guarded_save,
 };
 #[path = "stream_tick/output.rs"]
-mod output;
+pub(crate) mod output;
 #[path = "stream_tick/reclaim.rs"]
 mod reclaim;
 #[path = "stream_tick/runtime.rs"]
-mod runtime;
+pub(crate) mod runtime;
 use rollover_guard::{GuardedRolloverEditOutcome, guarded_bridge_rollover_edit};
 use runtime::{ProviderRef, TurnIdRef};
 
@@ -561,7 +561,7 @@ pub(super) async fn run_bridge_stream_tick(
                 bridge_created_response_placeholder_msg_id,
                 captured_nonce,
             },
-            "turn_bridge::stream_tick::dirty_flush",
+            guarded_persist::dirty_flush_entrypoint(o_body_cut == Ok(true)),
         )
         .await;
         session_row_writer.observe(flush_outcome);
@@ -707,7 +707,7 @@ pub(super) async fn run_bridge_stream_tick(
 }
 
 #[cfg(test)]
-pub(super) mod provider_output_guard_tests {
+pub(crate) mod provider_output_guard_tests {
     use super::*;
     use crate::services::discord::formatting::ReplaceLongMessageOutcome;
     use crate::services::discord::gateway::GatewayFuture;
@@ -715,23 +715,20 @@ pub(super) mod provider_output_guard_tests {
     use std::sync::Mutex;
 
     #[derive(Default)]
-    pub(in crate::services::discord::turn_bridge) struct CapturingGateway {
-        pub(in crate::services::discord::turn_bridge) sends: Mutex<Vec<String>>,
-        pub(in crate::services::discord::turn_bridge) edits: Mutex<Vec<String>>,
-        pub(in crate::services::discord::turn_bridge) deletes: Mutex<Vec<u64>>,
+    pub(crate) struct CapturingGateway {
+        pub(crate) sends: Mutex<Vec<String>>,
+        pub(crate) edits: Mutex<Vec<String>>,
+        pub(crate) deletes: Mutex<Vec<u64>>,
         /// Id a send returns; 0 keeps the default 2.
-        pub(in crate::services::discord::turn_bridge) send_id: u64,
+        pub(crate) send_id: u64,
         /// Whether the gateway delivers directly, as a live Discord gateway does.
-        pub(in crate::services::discord::turn_bridge) direct: bool,
+        pub(crate) direct: bool,
         /// A message id whose first delete fails with a server error; 0 for none.
-        pub(in crate::services::discord::turn_bridge) fail_delete_once:
-            std::sync::atomic::AtomicU64,
+        pub(crate) fail_delete_once: std::sync::atomic::AtomicU64,
         /// When set, every send or edit is checked against the watched adoption as it is made.
-        pub(in crate::services::discord::turn_bridge) check:
-            Option<crate::services::tui_o::channel_policy::BodyCheck>,
+        pub(crate) check: Option<crate::services::tui_o::channel_policy::BodyCheck>,
         /// When set, every edit first clears this provider/channel's inflight row.
-        pub(in crate::services::discord::turn_bridge) clear_row_on_edit:
-            Option<(ProviderKind, u64)>,
+        pub(crate) clear_row_on_edit: Option<(ProviderKind, u64)>,
     }
 
     impl CapturingGateway {

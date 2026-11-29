@@ -804,14 +804,14 @@ targets = PrNextestWiring.targets(ARGV.fetch(2)).merge({
     "if" => built_gate,
     "runs_on" => "ubuntu-latest",
     "job_timeout_minutes" => 50,
-    "job_sha256" => "703b748535d15a77f5a4fddd2fc404511bea2ede7c53b0f5135c58ca4970df63",
+    "job_sha256" => "7a7ab0bb4865a04817957629f0ac44f2f4c290ea4c0b5eaa602941a1ccd8f31e",
     "cargo_steps" => {
       "Reuse archived lib test binary" => {
         "commands" => ['python3 scripts/ci/lib-test-artifact.py prepare-nextest --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"'],
         "timeout_minutes" => 5, "env" => {"BASH_ENV" => "/dev/null"},
       },
       "PostgreSQL 15 exact owner proof" => {
-        "commands" => ["python3 scripts/run_test_lane.py --lane pg --max-summaries 4 --expected-ids scripts/ci/pg15_required_ids.txt -- env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact -- cargo test --lib -- --exact db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior dispatch::dispatch_cancel::pg_observability_tests::cancel_run_lookup_ignores_malformed_legacy_context krx_db_tests::run_owner_guard_pg_tests::cancel_rereads_dispatch_claimed_mid_cancel_pg krx_db_tests::run_owner_guard_pg_tests::concurrent_phase_gate_saves_serialize_on_dispatch_row_pg krx_db_tests::run_owner_guard_pg_tests::force_pause_cleanup_waits_for_run_token_pg krx_db_tests::run_owner_guard_pg_tests::legacy_context_only_retry_cannot_escape_cancel_pg krx_db_tests::run_owner_guard_pg_tests::legacy_context_only_retry_waits_on_run_token_not_origin_row_pg krx_db_tests::run_owner_guard_pg_tests::phase_gate_context_create_refused_after_cancel_pg krx_db_tests::run_owner_guard_pg_tests::phase_gate_transfer_foreign_to_target_refused_after_cancel_pg krx_db_tests::run_owner_guard_pg_tests::phase_gate_transfer_target_to_foreign_serializes_with_cancel_pg krx_db_tests::run_owner_guard_pg_tests::rest_revival_refused_for_cancelled_owner_pg krx_db_tests::run_owner_guard_pg_tests::review_recovery_cas_rejects_direct_cancel_pg krx_db_tests::run_owner_guard_pg_tests::review_recovery_refuses_failed_dispatch_of_cancelled_run_pg krx_db_tests::run_owner_guard_pg_tests::review_recovery_waits_for_run_cancel_and_refuses_pg krx_db_tests::run_owner_guard_pg_tests::verdict_rollback_revival_refused_for_cancelled_owner_pg services::auto_queue::cancel_run::malformed_context_pg_tests::owner_context_extract_matrix_pg services::auto_queue::cancel_run::malformed_context_pg_tests::public_cancel_census_failure_rolls_back_pg services::auto_queue::cancel_run::malformed_context_pg_tests::public_cancel_counts_surviving_associated_dispatch_pg services::auto_queue::cancel_run::malformed_context_pg_tests::public_cancel_ignores_unrelated_malformed_context_pg services::auto_queue::cancel_run::malformed_context_pg_tests::public_end_ignores_unrelated_malformed_context_pg"],
+        "commands" => ["python3 scripts/run_test_lane.py --lane pg --max-summaries 4 --expected-ids scripts/ci/pg15_required_ids.txt -- env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact -- cargo test --lib -- --exact dispatch::dispatch_cancel::pg_observability_tests::cancel_run_lookup_ignores_malformed_legacy_context krx_db_tests::run_owner_guard_pg_tests::cancel_rereads_dispatch_claimed_mid_cancel_pg krx_db_tests::run_owner_guard_pg_tests::concurrent_phase_gate_saves_serialize_on_dispatch_row_pg krx_db_tests::run_owner_guard_pg_tests::force_pause_cleanup_waits_for_run_token_pg krx_db_tests::run_owner_guard_pg_tests::legacy_context_only_retry_cannot_escape_cancel_pg krx_db_tests::run_owner_guard_pg_tests::legacy_context_only_retry_waits_on_run_token_not_origin_row_pg krx_db_tests::run_owner_guard_pg_tests::phase_gate_context_create_refused_after_cancel_pg krx_db_tests::run_owner_guard_pg_tests::phase_gate_transfer_foreign_to_target_refused_after_cancel_pg krx_db_tests::run_owner_guard_pg_tests::phase_gate_transfer_target_to_foreign_serializes_with_cancel_pg krx_db_tests::run_owner_guard_pg_tests::rest_revival_refused_for_cancelled_owner_pg krx_db_tests::run_owner_guard_pg_tests::review_recovery_cas_rejects_direct_cancel_pg krx_db_tests::run_owner_guard_pg_tests::review_recovery_refuses_failed_dispatch_of_cancelled_run_pg krx_db_tests::run_owner_guard_pg_tests::review_recovery_waits_for_run_cancel_and_refuses_pg krx_db_tests::run_owner_guard_pg_tests::verdict_rollback_revival_refused_for_cancelled_owner_pg ke_auto_queue_test_host::malformed_context_pg_tests::owner_context_extract_matrix_pg ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_census_failure_rolls_back_pg ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_counts_surviving_associated_dispatch_pg ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_ignores_unrelated_malformed_context_pg ke_auto_queue_test_host::malformed_context_pg_tests::public_end_ignores_unrelated_malformed_context_pg", "python3 scripts/run_test_lane.py --lane pg --max-summaries 4 --expected-ids scripts/ci/pg15_required_runtime_ids.txt -- env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact -- cargo test -p adk-runtime --lib -- --exact db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior"],
         "timeout_minutes" => 40,
         "env" => {"ADK_LIB_TEST_ARTIFACT" => "${{ runner.temp }}/lib-test-artifact", "BASH_ENV" => "/dev/null"},
       },
@@ -1045,7 +1045,7 @@ if lint.is_a?(Hash)
   expected_lint_run = <<~CLIPPY
     set -o pipefail
     mkdir -p target/clippy-observation
-    cargo clippy --workspace --all-targets --all-features --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
+    cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
     ${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
   CLIPPY
   expected_lint = {"name" => "just lint", "shell" => "bash", "run" => expected_lint_run}
@@ -1130,7 +1130,7 @@ end
 # Dependency or toolchain changes on main, plus a daily run inside the 7-day cache eviction window.
 trigger = (warm[true] || warm["on"]).then { |value| value.is_a?(Hash) ? value : {} }
 push = trigger["push"].is_a?(Hash) ? trigger["push"] : {}
-warm_paths = ["Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml", ".cargo/config", warm_path]
+warm_paths = ["Cargo.lock", "Cargo.toml", "crates/adk-engine/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml", ".cargo/config", warm_path]
 errors << "#{warm_path}: triggers must be exactly push, schedule and workflow_dispatch" unless trigger.keys.map(&:to_s).sort == %w[push schedule workflow_dispatch]
 errors << "#{warm_path}: push must run on main only, filtered by paths alone" unless push.keys.sort == %w[branches paths] && push["branches"] == ["main"]
 errors << "#{warm_path}: push paths must be exactly #{warm_paths.inspect}" unless push["paths"] == warm_paths
@@ -1178,7 +1178,7 @@ expected_cache = {
 cache_steps = Array(job["steps"]).select { |step| step["uses"] == "Swatinem/rust-cache@v2" }
 errors << "#{label}: rust-cache must save the shared key from main only" unless cache_steps.map { |step| step["with"] } == [expected_cache]
 commands = warm_compile.map { |step| step["run"].strip }
-errors << "#{label}: must build exactly check + lib test binary without running tests" unless commands == ["cargo check --workspace --all-targets", "cargo test --lib --no-run"]
+errors << "#{label}: must build exactly check + lib test binary without running tests" unless commands == ["cargo check --workspace --all-targets", "cargo test --workspace --lib --no-run"]
 errors << "#{label}: must not gate or depend on other jobs" if job.key?("needs") || job.key?("if")
 errors << "#{label}: must stay advisory (continue-on-error: true)" unless job["continue-on-error"] == true
 errors << "#{label}: must run on windows-latest" unless job["runs-on"] == "windows-latest"

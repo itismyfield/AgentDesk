@@ -189,7 +189,7 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
     let before_reset = std::fs::read(&path).unwrap();
     let runtime_root = path.ancestors().nth(4).unwrap();
     let output = std::process::Command::new("python3")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(crate::runtime_layout::REPO_ROOT)
         .args([
             "-c",
             r#"
@@ -319,25 +319,32 @@ async fn a_v2_queue_channel_refuses_every_legacy_claim_and_keeps_its_file() {
 /// frontier stays before it, as for any queued input this binary did not run.
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_never_retakes_a_message_a_v2_queue_holds() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(7_272_504);
-    let (checkpoint, q) = (id(1, 600), id(2, 150));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    let path = write_v2_queue(&fx, channel_id, q);
-    let before = std::fs::read(&path).unwrap();
-    let history = vec![own_reply(channel_id, checkpoint), human(channel_id, q)];
-    let api = StrictApi::new(&fx.shared).with_history(channel_id, history);
-    fx.sweep(&api).await;
-    assert_eq!(
-        api.enqueue_log(),
-        Vec::<EnqueueRecord>::new(),
-        "the V2 file keeps it"
-    );
-    assert_eq!(
-        fx.surfaces(channel_id),
-        (Some(checkpoint.get()), Some(checkpoint.get()))
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+    for held_visible_at in [0, 1] {
+        let fx = Fixture::new().await;
+        let channel_id = ChannelId::new(7_272_504);
+        let (checkpoint, q) = (id(1, 600), id(2, 150));
+        fx.seed_checkpoint(channel_id, checkpoint);
+        let path = write_v2_queue(&fx, channel_id, q);
+        let before = std::fs::read(&path).unwrap();
+        let api = StrictApi::new(&fx.shared)
+            .with_history(channel_id, vec![own_reply(channel_id, checkpoint)])
+            .arriving_at(held_visible_at, human(channel_id, q));
+        fx.sweep(&api).await;
+        let fetches = api.fetch_log();
+        assert_eq!(fetches[0].2.contains(&q.get()), held_visible_at == 0);
+        assert!(fetches[1].1.cursor.is_none());
+        assert!(fetches[1].2.contains(&q.get()));
+        assert_eq!(
+            api.enqueue_log(),
+            Vec::<EnqueueRecord>::new(),
+            "the V2 file keeps it"
+        );
+        assert_eq!(
+            fx.surfaces(channel_id),
+            (Some(checkpoint.get()), Some(checkpoint.get()))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 }
 
 /// An input the V2 file's settled history holds was delivered: the real sweep does not take it
@@ -392,6 +399,132 @@ async fn catch_up_frontier_stops_before_the_first_input_the_v2_file_still_owes()
         Some(replies[0].get()),
         "it stops before the retained input"
     );
+}
+
+fn write_v2_retained_unsent<const Q: usize>(
+    fx: &Fixture,
+    channel: ChannelId,
+    held: MessageId,
+    queued: [MessageId; Q],
+    notice: (&str, bool),
+) -> std::path::PathBuf {
+    use serde_json::json;
+    let path = write_v2_file(fx, channel, queued, [held], []);
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let entry = &mut state["retained_inputs"][0];
+    entry["input"]["phase"] = json!("reserved");
+    entry["reason"] = json!({"kind":"rejected","reason":"start_rejected: fixture"});
+    entry["disposition"] = json!("known_not_sent");
+    entry["notice"] = json!({"kind":notice.0,"enqueued":notice.1});
+    std::fs::write(&path, state.to_string()).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_frontier_passes_retained_input_after_resend_notice() {
+    use crate::services::discord::catch_up::scan_progress::{self, Origin};
+    let fx = Fixture::new().await;
+    let channel = ChannelId::new(8_467_001);
+    let (before, held, reply) = (id(1, 600), id(2, 450), id(3, 100));
+    fx.seed_checkpoint(channel, before);
+    scan_progress::advance(
+        &fx.provider,
+        channel,
+        before.get(),
+        Origin::ObservedFrontier,
+    );
+    let path = write_v2_retained_unsent(&fx, channel, held, [], ("retained_retry_required", true));
+    let saved = std::fs::read(&path).unwrap();
+    let history = vec![human(channel, held), own_reply(channel, reply)];
+    let api = StrictApi::new(&fx.shared).with_history(channel, history);
+    fx.sweep(&api).await;
+
+    assert_phase1_read(&api, after(before), &[held, reply]);
+    assert_eq!(
+        scan_progress::read(&fx.provider, channel),
+        Some(reply.get())
+    );
+    assert_eq!(fx.surfaces(channel), (Some(reply.get()), Some(reply.get())));
+    assert_eq!(std::fs::read(path).unwrap(), saved);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_frontier_keeps_owed_retained_input_open() {
+    use crate::services::discord::catch_up::scan_progress::{self, Origin};
+    let fx = Fixture::new().await;
+    let channel = ChannelId::new(8_467_002);
+    let (before, held, reply) = (id(1, 600), id(2, 150), id(3, 100));
+    fx.seed_checkpoint(channel, before);
+    scan_progress::advance(
+        &fx.provider,
+        channel,
+        before.get(),
+        Origin::ObservedFrontier,
+    );
+    let versions = [
+        (("retained_retry_required", false), false),
+        (("cleared", true), false),
+        (("retained_retry_required", true), true),
+    ];
+    for (notice, queued) in versions {
+        if queued {
+            write_v2_retained_unsent(&fx, channel, held, [held], notice);
+        } else {
+            write_v2_retained_unsent(&fx, channel, held, [], notice);
+        }
+        let history = vec![human(channel, held), own_reply(channel, reply)];
+        let api = StrictApi::new(&fx.shared).with_history(channel, history);
+        fx.sweep(&api).await;
+
+        assert_phase1_read(&api, after(before), &[held, reply]);
+        assert_eq!(
+            scan_progress::read(&fx.provider, channel),
+            Some(before.get()),
+            "{notice:?}"
+        );
+        assert!(api.enqueue_log().is_empty(), "{notice:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_does_not_reinject_told_retained_input_at_300_seconds() {
+    use crate::services::discord::catch_up::clock::CatchUpClock;
+    use crate::services::discord::catch_up::scan_progress::{self, Origin};
+
+    struct At(chrono::DateTime<chrono::Utc>, Instant);
+    impl CatchUpClock for At {
+        fn sample(&self) -> (chrono::DateTime<chrono::Utc>, Instant) {
+            (self.0, self.1)
+        }
+    }
+
+    let fx = Fixture::new().await;
+    let channel = ChannelId::new(8_467_003);
+    let (before, held) = (id(1, 600), id(2, 300));
+    fx.seed_checkpoint(channel, before);
+    scan_progress::advance(
+        &fx.provider,
+        channel,
+        before.get(),
+        Origin::ObservedFrontier,
+    );
+    let path = write_v2_retained_unsent(&fx, channel, held, [], ("retained_retry_required", true));
+    let saved = std::fs::read(&path).unwrap();
+    let clock = At(
+        *held.created_at() + chrono::Duration::seconds(300),
+        Instant::now(),
+    );
+    let api = StrictApi::new(&fx.shared).with_history(channel, vec![human(channel, held)]);
+    run_catch_up_sweep(CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&clock)).await;
+
+    assert_phase1_read(&api, after(before), &[held]);
+    assert!(
+        api.enqueue_log().is_empty(),
+        "no attempt to reinject the input"
+    );
+    assert_eq!(scan_progress::read(&fx.provider, channel), Some(held.get()));
+    assert_eq!(std::fs::read(path).unwrap(), saved);
 }
 
 /// The owner's retention of a terminal identity, as `tick` drops it.

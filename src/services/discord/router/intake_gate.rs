@@ -5,12 +5,13 @@ use super::intake_queue_transaction::{
     IntakeQueueCommitSource, IntakeQueuePendingReactionPolicy, SoftInterventionCommitRequest,
     SoftInterventionSpec, commit_soft_intervention_transaction,
 };
-pub(crate) use crate::services::cluster::intake_router_hook::owner_record::input_start;
 
 mod busy_duplicate_notice;
 pub(super) mod busy_inject;
 mod busy_queue;
 mod component_events;
+#[cfg(all(test, unix))]
+mod decision_guard_tests;
 mod gate;
 #[cfg(all(test, unix))]
 mod live_entry_tests;
@@ -227,6 +228,12 @@ pub(in crate::services::discord) async fn handle_event(
                 // Check if this arrival is from a thread context
                 let thread_parent = resolve_thread_parent(&ctx.http, new_message.channel_id).await;
                 let is_thread_context = thread_parent.is_some();
+                // A message under a Decision forum is not agent intake's, before any dedup.
+                let (pool, forum) = (data.shared.pg_pool.as_ref(), thread_parent.as_ref());
+                let forum = forum.map(|(parent, _)| *parent);
+                if super::super::decisions::ingress::consumes(ctx, pool, new_message, forum).await {
+                    return Ok(());
+                }
                 // The best-effort parent only picks the checked read that records an O thread.
                 if let Some((parent, _)) = &thread_parent {
                     let channel = new_message.channel_id.get();
@@ -336,26 +343,27 @@ pub(in crate::services::discord) async fn handle_event(
             }
             crate::logging::intake_stage::mark(new_message.id.get(), "intake", None);
 
-            let (announce_resolution, notify_resolution) =
-                if let Some(registry) = data.shared.health_registry() {
-                    (
-                        registry
-                            .utility_bot_user_id_resolution(
-                                super::super::bot_role::UtilityBotRole::Announce,
-                            )
-                            .await,
-                        registry
-                            .utility_bot_user_id_resolution(
-                                super::super::bot_role::UtilityBotRole::Notify,
-                            )
-                            .await,
-                    )
-                } else {
-                    (
-                        health::UtilityBotUserIdResolution::Unconfigured,
-                        health::UtilityBotUserIdResolution::Unconfigured,
-                    )
-                };
+            let (announce_resolution, notify_resolution) = if let Some(registry) =
+                crate::services::discord::health::registry_for(&data.shared)
+            {
+                (
+                    registry
+                        .utility_bot_user_id_resolution(
+                            super::super::bot_role::UtilityBotRole::Announce,
+                        )
+                        .await,
+                    registry
+                        .utility_bot_user_id_resolution(
+                            super::super::bot_role::UtilityBotRole::Notify,
+                        )
+                        .await,
+                )
+            } else {
+                (
+                    health::UtilityBotUserIdResolution::Unconfigured,
+                    health::UtilityBotUserIdResolution::Unconfigured,
+                )
+            };
             let announce_bot_id = announce_resolution.user_id();
 
             // Ignore bot messages, unless they are allowed bot traffic or the
@@ -499,7 +507,7 @@ pub(in crate::services::discord) async fn handle_event(
 
             let raw_text = new_message.content.trim();
             let (without_operational_alert_origin, _has_operational_alert_origin) =
-                super::super::dispatch_policy::strip_operational_alert_origin(raw_text);
+                crate::domain::outbound::alert_origin::strip_operational_alert_origin(raw_text);
             let (sanitized_text, has_monitor_auto_turn_origin) =
                 super::super::strip_monitor_auto_turn_origin(
                     without_operational_alert_origin.as_ref(),

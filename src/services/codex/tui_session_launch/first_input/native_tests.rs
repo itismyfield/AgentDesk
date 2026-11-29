@@ -4,7 +4,7 @@ use crate::services::codex::{Observe, Submitted, observe_for_test};
 use crate::services::provider::CancelToken;
 use crate::services::tui_o::channel_policy::first_prompt_digest;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+use adk_test_support::test_support::wait::{WAIT_CAP, join_within, recv_within};
 use std::io::Write;
 
 #[test]
@@ -115,14 +115,14 @@ esac
             "tui_o":{"writer":{"channels":[channel],"late_adopt":true}}})).unwrap();
         let boot = BootChannels::validate(&config)
             .unwrap()
-            .seeded(&config, |_, _| {
+            .seeded_for_test(&config, |_, _| {
                 Ok(std::collections::BTreeMap::from([(
                     channel,
                     Adoption::Pending,
                 )]))
             })
             .unwrap();
-        let candidate = boot.output_candidate(channel).unwrap();
+        let candidate = boot.output_candidate_for_test(channel).unwrap();
         let boot_guard = crate::services::tui_o::cutover::test_override::force_boot(boot);
         let token = std::sync::Arc::new(CancelToken::new());
         let nonce = token.turn_nonce().unwrap().to_owned();
@@ -172,7 +172,7 @@ esac
     let (result, candidate, nonce, snapshot) = join_within(worker, WAIT_CAP);
     result.unwrap();
     assert_eq!(
-        candidate.first_mark().is_some(),
+        candidate.first_mark_for_test().is_some(),
         provable,
         "a failed early proof must not be revived by post-tail publication"
     );
@@ -183,7 +183,7 @@ esac
         .build()
         .unwrap();
     let sent = runtime
-        .block_on(crate::test_support::wait::await_within(
+        .block_on(adk_test_support::test_support::wait::await_within(
             crate::services::tui_o::cutover::claim_then_send(
                 Some(
                     crate::services::tui_o::cutover::BodyClaim::new(
@@ -242,7 +242,7 @@ esac
     if !provable {
         let source =
             crate::services::tui_o::shadow::binding_reader::source_id_for(id, &path).unwrap();
-        assert!(candidate.first_proof(&source).is_err());
+        assert!(candidate.first_proof_for_test(&source).is_err());
         dedupe::reset_state_for_tests();
         dedupe::binding_events::set_test_root(None);
         return;

@@ -283,7 +283,7 @@ fn rehydrate_claude_tui_pane(
     let before =
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
     rehydrate_claude_tui_pane_inner(shared, tmux_session_name);
-    if crate::engine::ops::turn_ops::health_registry().is_some() {
+    if crate::services::discord::health::runtime_registry::runtime_registry().is_some() {
         return None;
     }
     wake_attached_observer(
@@ -315,7 +315,7 @@ fn wake_attached_observer(
         tmux.to_owned(),
         channel,
         binding,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::tui_prompt_dedupe::binding_events::test_root(),
     )
 }
@@ -335,9 +335,10 @@ pub(crate) fn observer_binding_published(
     {
         published();
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let binding_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
-    let Some(registry) = crate::engine::ops::turn_ops::health_registry() else {
+    let Some(registry) = crate::services::discord::health::runtime_registry::runtime_registry()
+    else {
         return;
     };
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -368,7 +369,7 @@ pub(crate) fn observer_binding_published(
         let shared = registry.shared_for_provider_on_channel(&provider, ChannelId::new(channel)).await;
         if let Some(shared) = shared
             && let Some(wake) = wake_observed_source(&shared, &provider, tmux, channel, binding,
-                #[cfg(test)] binding_root,
+                #[cfg(any(test, feature = "test-support"))] binding_root,
             )
         {
             let _ = wake.await;
@@ -383,7 +384,7 @@ fn wake_observed_source(
     tmux: String,
     channel: u64,
     binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    #[cfg(test)] binding_root: Option<std::path::PathBuf>,
+    #[cfg(any(test, feature = "test-support"))] binding_root: Option<std::path::PathBuf>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if binding.session_id.as_deref().is_none_or(str::is_empty)
         || std::fs::metadata(&binding.output_path).is_err()
@@ -425,7 +426,7 @@ fn wake_observed_source(
             channel,
             &tmux,
             &binding,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             binding_root,
         )
         .await;
@@ -774,7 +775,7 @@ pub(super) fn rehydrate_existing_codex_tui_bindings(shared: &Arc<SharedData>) {
             last_offset = fresh.last_offset,
             "rehydrated Codex TUI direct relay binding from live rollout"
         );
-        if crate::engine::ops::turn_ops::health_registry().is_none() {
+        if crate::services::discord::health::runtime_registry::runtime_registry().is_none() {
             let _ = wake_attached_observer(
                 shared,
                 &ProviderKind::Codex,
@@ -1403,7 +1404,7 @@ mod tests {
         use super::*;
         use crate::db::dispatched_sessions::hosted_execution;
         use crate::db::dispatched_sessions::hosted_execution::HostedState;
-        use crate::db::dispatched_sessions::hosted_execution::tests::{
+        use crate::db::dispatched_sessions::hosted_execution::test_support::{
             future_schema, owner, record, wire,
         };
         use crate::services::discord::host_defer_gate::tests::{

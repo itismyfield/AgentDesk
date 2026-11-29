@@ -256,6 +256,7 @@ jobs:
             cross_os_rust:
               - 'crates/*/Cargo.toml'
               - 'src/services/engine_runtime/mod.rs'
+              - 'src/services/engine_runtime/health_port/stale_sweep.rs'
               - 'src/services/engine_runtime/relay_state.rs'
               - 'src/services/engine_runtime/relay_state/coord.rs'
               - 'src/services/decision_gate/**'
@@ -267,6 +268,7 @@ jobs:
               - 'src/config/**'
               - 'src/domain/file_sync.rs'
               - 'src/domain/intake_consent.rs'
+              - 'src/domain/retry_wait.rs'
               # domain/mod.rs re-exports the unix-only adk-base intake_consent behind cfg(unix).
               - 'src/domain/mod.rs'
               - 'src/db/**'
@@ -275,6 +277,7 @@ jobs:
               - 'src/github/**'
               - 'src/kanban/**'
               - 'src/krx_config_tests/**'
+              - 'src/launch/**'
               - 'src/runtime_layout/**'
               - 'src/server/**'
               - 'src/supervisor/**'
@@ -311,6 +314,8 @@ jobs:
               - 'src/services/replay_evidence/root_issuer.rs'
               - 'src/services/session_host/**'
               - 'src/services/session_resume/background.rs'
+              - 'src/services/session_resume/host_rebind_tests.rs'
+              - 'src/services/stale_turn_reconciler/root_lookup_tests.rs'
               # The Herdr close owner is unix-gated production code.
               - 'src/services/termination_audit/**'
               - 'src/services/tmux_common/runtime_hint_fence.rs'
@@ -339,11 +344,18 @@ jobs:
               - 'src/services/discord/commands/**'
               - 'src/services/discord/delivery_lease_cell.rs'
               - 'src/services/discord/destructive_cancel_gate.rs'
-              - 'src/services/discord/formatting/**'
+              - 'src/services/discord/dl_herdr_terminate_test_host.rs'
+              - 'src/services/discord/dl_misc_test_host.rs'
+              - 'src/services/discord/dl_recovery_engine_test_host.rs'
+              - 'src/services/discord/dl_tmux_watcher_test_host.rs'
+              - 'src/services/discord/dl_turn_bridge_test_host.rs'
+              - 'src/services/discord/dl_turn_finalizer_test_host.rs'
+              - 'src/services/discord/dl_turn_presence_test_host.rs'
               - 'src/services/discord/gateway/**'
               - 'src/services/discord/health.rs'
               - 'src/services/discord/health/**'
               - 'src/services/discord/host_defer_gate.rs'
+              - 'src/services/discord/host_key_derivation/**'
               - 'src/services/discord/host_liveness.rs'
               - 'src/services/discord/host_teardown_gate/**'
               - 'src/services/discord/idle_relay_drift.rs'
@@ -393,11 +405,11 @@ jobs:
               - 'src/services/discord/runtime_bootstrap/**'
               - 'src/services/discord/runtime_store.rs'
               - 'src/services/discord/runtime_store/**'
-              - 'src/services/discord/session_idle_cleanup.rs'
               - 'src/services/discord/session_locator.rs'
               - 'src/services/discord/session_runtime/**'
               - 'src/services/discord/settings/**'
               - 'src/services/discord/shared_data.rs'
+              - 'src/services/discord/stall_recovery.rs'
               - 'src/services/discord/status_panel_orphan_store_tests.rs'
               - 'src/services/discord/status_panel_singleton_store.rs'
               - 'src/services/discord/task_notification_delivery/**'
@@ -431,6 +443,7 @@ jobs:
               - 'src/services/discord/turn_presence/activity/native_input.rs'
               - 'src/services/discord/turn_presence/activity/tail.rs'
               - 'src/services/discord/turn_presence/supervisor.rs'
+              - 'src/services/discord/turn_presence/supervisor_fixture_test_support.rs'
               - 'src/services/discord/turn_presence/supervisor_tests.rs'
               - 'src/services/discord/turn_presence/unknown_notice.rs'
               - 'src/services/discord/zombie_foreground_release.rs'
@@ -450,6 +463,7 @@ jobs:
               - 'src/services/provider_cli/**'
               - 'src/services/review_decision/**'
               - 'src/services/routines/**'
+              - 'src/services/scheduled_messages/owner_input.rs'
               - 'src/services/scheduled_messages/owner_input_tests.rs'
               - 'src/services/session_backend/**'
               - 'src/services/slo/**'
@@ -1163,7 +1177,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py c19a273c124eb7869a0e5dc489b99379974b9632d35224ccb613a6af00f78d6f
-          pin scripts/check-ci-runner-hardening.sh 363f3ec3b2e5f4c177865cad23a59e1344ecb3168a5e05015dd741fc7f97e7fe
+          pin scripts/check-ci-runner-hardening.sh 2f23dbc083a4efcfbf4cb42dca5a0a6de6de82e4c0842c68fc11160fe99014ea
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1269,7 +1283,8 @@ jobs:
           python3 scripts/ci/lib-test-artifact.py prepare-nextest
           --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"
 
-      # The ids file and this exact list must match; run_test_lane fails a missing, extra or unexecuted id.
+      # Each ids file and its exact list must match; run_test_lane fails a missing, extra or unexecuted id.
+      # One lane per lib binary: run_test_lane cross-checks a single libtest summary.
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1288,7 +1303,6 @@ jobs:
           --expected-ids scripts/ci/pg15_required_ids.txt --
           env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact --
           cargo test --lib -- --exact
-          db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior
           dispatch::dispatch_cancel::pg_observability_tests::cancel_run_lookup_ignores_malformed_legacy_context
           krx_db_tests::run_owner_guard_pg_tests::cancel_rereads_dispatch_claimed_mid_cancel_pg
           krx_db_tests::run_owner_guard_pg_tests::concurrent_phase_gate_saves_serialize_on_dispatch_row_pg
@@ -1303,11 +1317,17 @@ jobs:
           krx_db_tests::run_owner_guard_pg_tests::review_recovery_refuses_failed_dispatch_of_cancelled_run_pg
           krx_db_tests::run_owner_guard_pg_tests::review_recovery_waits_for_run_cancel_and_refuses_pg
           krx_db_tests::run_owner_guard_pg_tests::verdict_rollback_revival_refused_for_cancelled_owner_pg
-          services::auto_queue::cancel_run::malformed_context_pg_tests::owner_context_extract_matrix_pg
-          services::auto_queue::cancel_run::malformed_context_pg_tests::public_cancel_census_failure_rolls_back_pg
-          services::auto_queue::cancel_run::malformed_context_pg_tests::public_cancel_counts_surviving_associated_dispatch_pg
-          services::auto_queue::cancel_run::malformed_context_pg_tests::public_cancel_ignores_unrelated_malformed_context_pg
-          services::auto_queue::cancel_run::malformed_context_pg_tests::public_end_ignores_unrelated_malformed_context_pg
+          ke_auto_queue_test_host::malformed_context_pg_tests::owner_context_extract_matrix_pg
+          ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_census_failure_rolls_back_pg
+          ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_counts_surviving_associated_dispatch_pg
+          ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_ignores_unrelated_malformed_context_pg
+          ke_auto_queue_test_host::malformed_context_pg_tests::public_end_ignores_unrelated_malformed_context_pg
+
+          python3 scripts/run_test_lane.py --lane pg --max-summaries 4
+          --expected-ids scripts/ci/pg15_required_runtime_ids.txt --
+          env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact --
+          cargo test -p adk-runtime --lib -- --exact
+          db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior
 
       - name: End runner memory step
         if: always()
@@ -1453,7 +1473,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p target/clippy-observation
-          cargo clippy --workspace --all-targets --all-features --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
+          cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
           ${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF"
 
       - name: End runner memory step

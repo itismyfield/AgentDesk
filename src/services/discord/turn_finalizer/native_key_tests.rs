@@ -131,7 +131,7 @@ async fn key_and_bind(order: Order) {
             Arc::new(|_| Ok(())),
             || {
                 let mut pane = UnixStream::connect(socket).unwrap();
-                pane.set_read_timeout(Some(crate::test_support::wait::WAIT_CAP))
+                pane.set_read_timeout(Some(adk_test_support::test_support::wait::WAIT_CAP))
                     .unwrap();
                 owner_input::keyed();
                 writeln!(
@@ -149,15 +149,18 @@ async fn key_and_bind(order: Order) {
                 );
                 tx.send(()).unwrap();
                 finish
-                    .recv_timeout(crate::test_support::wait::WAIT_CAP)
+                    .recv_timeout(adk_test_support::test_support::wait::WAIT_CAP)
                     .unwrap();
                 handle.finish()
             },
         )
     });
-    crate::test_support::wait::await_within(sent, crate::test_support::wait::WAIT_CAP)
-        .await
-        .unwrap();
+    adk_test_support::test_support::wait::await_within(
+        sent,
+        adk_test_support::test_support::wait::WAIT_CAP,
+    )
+    .await
+    .unwrap();
     assert_eq!(rig.sends().len(), 1);
     f.transcript();
     f.project_submitted().await;
@@ -197,10 +200,12 @@ async fn key_and_bind(order: Order) {
         "a key needs the finalizer witness"
     );
     proceed.send(()).unwrap();
-    let result =
-        crate::test_support::wait::await_within(producer, crate::test_support::wait::WAIT_CAP)
-            .await
-            .unwrap();
+    let result = adk_test_support::test_support::wait::await_within(
+        producer,
+        adk_test_support::test_support::wait::WAIT_CAP,
+    )
+    .await
+    .unwrap();
     assert!(
         BIND_ON_READ.with(|slot| slot.take().is_none()),
         "the requested boundary ran"
@@ -258,7 +263,7 @@ async fn native_8148_coldsource_key_witnesses_pin_identity_and_preserve_exclusiv
         let bound = fresh.native_ticket(&f.namespace, &f.ticket.key).unwrap();
         let saved = || fresh.native_settlement(&f.namespace, &bound).unwrap();
         let any_key = |namespace, ticket| fresh.note_native_any_key(namespace, ticket);
-        let not_sent = |namespace, ticket| fresh.try_native_not_sent(namespace, ticket);
+        let not_sent = |namespace, ticket| fresh.try_native_not_sent_for_test(namespace, ticket);
         let mut wrong_key = bound.clone();
         wrong_key.key["attempt"]["nonce"] = json!("foreign");
         let mut wrong_channel = bound.clone();

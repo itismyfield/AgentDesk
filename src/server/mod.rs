@@ -19,6 +19,7 @@ use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cach
 pub(crate) mod resource_locks;
 pub mod routes;
 mod routine_script_audit;
+pub(crate) mod routine_services;
 mod startup_preflight;
 pub(crate) mod task_dispatch_claims;
 pub(crate) mod test_phase_runs;
@@ -331,6 +332,7 @@ pub(crate) async fn run(
         Some(pool) => Some(crate::engine::PolicyEngine::new_with_pg(
             &config,
             Some(pool.clone()),
+            crate::services::discord::health::slot_row_host_refusal,
         )?),
         None => None,
     };
@@ -533,7 +535,7 @@ async fn policy_tick_loop(
                 match crate::services::stale_turn_reconciler::reconcile_stale_turns_pg(
                     pool,
                     stale_sweep_port(health_registry.as_deref()),
-                    crate::services::discord::relay_recovery::AxisBSite::PolicyTickStaleSweep,
+                    crate::services::engine_runtime::health_port::AxisBSite::PolicyTickStaleSweep,
                     crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name,
                 )
                 .await
@@ -555,7 +557,10 @@ async fn policy_tick_loop(
                 // Resume post-commit cleanup a previous process left owed; this is how a
                 // restarted process converges residual provider sessions and slot tokens.
                 match crate::services::auto_queue::cleanup_tasks::replay_pending_run_cleanup_tasks_pg(
-                    crate::services::auto_queue::runtime::slot_runtime_health(health_registry.clone()),
+                    engine.slot_row_guard(),
+                    crate::services::engine_runtime::health_port::slot_runtime_health(
+                        health_registry.clone(),
+                    ),
                     pool,
                 )
                 .await
@@ -2372,8 +2377,7 @@ async fn routine_runtime_loop(
     tick_interval_secs: u64,
 ) {
     use crate::services::routines::{
-        RoutineAction, RoutineAgentExecutor, RoutineDiscordLogger, RoutineStore,
-        after_startup_grace, poll_agent_turns, run_due_tick,
+        RoutineAction, RoutineStore, after_startup_grace, poll_agent_turns, run_due_tick,
     };
     let boot = tokio::time::Instant::now();
     let Some(tick_interval_secs) = std::num::NonZeroU64::new(tick_interval_secs) else {
@@ -2411,11 +2415,8 @@ async fn routine_runtime_loop(
         routines_config.max_checkpoint_bytes,
     );
     routine_script_audit::warn_once_unregistered(pg_pool.as_ref(), &routine_script_dirs).await;
-    let discord_logger =
-        RoutineDiscordLogger::new_with_health_registry(pg_pool.clone(), health_registry.clone());
-    let agent_executor =
-        RoutineAgentExecutor::new(pg_pool, health_registry, routines_config.agent_timeout_secs)
-            .with_headless_fresh_agents(routines_config.headless_fresh_agents);
+    let (discord_logger, agent_executor) =
+        routine_services::runtime_services(pg_pool, health_registry, &routines_config);
     match agent_executor.recover_stale_running_runs(&store).await {
         Ok(recovered) if !recovered.is_empty() => {
             for run in &recovered {

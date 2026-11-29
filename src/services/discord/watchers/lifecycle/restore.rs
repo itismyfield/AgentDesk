@@ -5,10 +5,6 @@ use crate::services::discord::tmux_lifecycle::DispatchTmuxProtection;
 use crate::services::session_host::HostLiveness;
 use crate::services::tmux_common::current_tmux_owner_marker;
 
-#[cfg(all(test, unix))]
-#[path = "n3bc_restore_tests.rs"]
-mod n3bc_restore_tests;
-
 #[path = "restore_core.rs"]
 mod restore_core;
 
@@ -330,6 +326,7 @@ async fn restore_selected_tmux_watchers(
                             &provider,
                             session_name,
                             *channel_id,
+                            &shared.router_ports,
                         )
                         .or_else(|| {
                             codex_restore::rollout_fallback_for_rehydrated_binding(
@@ -552,6 +549,7 @@ async fn restore_selected_tmux_watchers(
                 initial_offset,
                 codex_source_binding.as_ref(),
                 restored_turn.is_some(),
+                shared.router_ports.rehydrate_codex_rollout,
             ) else {
                 continue;
             };
@@ -664,8 +662,8 @@ async fn restore_selected_tmux_watchers(
         );
 
         shared.record_tmux_watcher_reconnect(pw.channel_id);
-        #[cfg(all(test, unix))]
-        crate::services::discord::tmux::watcher_install_fixture::record_reader_start(
+        #[cfg(all(unix, any(test, feature = "test-support")))]
+        super::restore_hook_test_support::record_reader_start(
             pw.channel_id.get(),
             pw.initial_offset,
         );
@@ -903,8 +901,11 @@ mod keyed_teardown_tests {
     use std::sync::Mutex;
 
     use super::*;
+
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
-    use crate::db::dispatched_sessions::hosted_execution::tests::{TOKEN, owner, record, wire};
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{
+        TOKEN, owner, record, wire,
+    };
     use crate::services::discord::adk_session::build_namespaced_session_key;
     use crate::services::discord::inflight::seed_session_row_keyed;
     use crate::services::platform::tmux::PaneLiveness::{DeadOrAbsent, ProbeError};

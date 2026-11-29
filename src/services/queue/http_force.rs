@@ -10,8 +10,8 @@ use sqlx::PgPool;
 use super::cancel_effects::herdr::{HERDR_TERMINATE, HerdrForceEffects, herdr_force_effects};
 use crate::db::dispatched_sessions::hosted_execution::http_force::herdr_execution;
 use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::error::{AppError as ServiceError, AppResult as ServiceResult};
 use crate::services::provider::ProviderKind;
-use crate::services::service_error::{ServiceError, ServiceResult};
 use crate::services::session_forwarding::{
     CancelTurnSessionInfo, load_cancel_turn_hosted, load_cancel_turn_session,
 };
@@ -62,8 +62,8 @@ pub(super) async fn herdr_force<R: HttpTerminate>(
         hosted,
     } = selected?;
     let registry = health_registry?;
-    #[cfg(test)]
-    crate::services::discord::herdr_terminate::run_before_selection_probe().await;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::services::dispatched_sessions::herdr_probe_tests::run_before_selection_probe().await;
     let record = herdr_execution(hosted.as_ref(), &identity)?;
     let provider = ProviderKind::from_str(&record.owner.provider);
     let chosen = info.match_rank == 0

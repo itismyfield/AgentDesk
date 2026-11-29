@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     dispatch::test_support::DispatchPostgresTestDb, domain::campaign::model::*,
-    services::campaign_execution::control::tests as domain,
+    services::campaign_execution::control::test_support as domain,
 };
 use axum::{
     body::{Body, to_bytes},
@@ -20,7 +20,7 @@ fn app(pool: Option<sqlx::PgPool>) -> (axum::Router, tempfile::TempDir) {
     config.server.auth_token = Some("server-campaign-test-token".into());
     std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = AppState {
-        engine: crate::engine::PolicyEngine::new_with_pg(&config, None).unwrap(),
+        engine: crate::engine::PolicyEngine::new(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: pool,
         broadcast_tx: crate::eventbus::new_broadcast(),

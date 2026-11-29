@@ -4,7 +4,7 @@ use crate::domain::campaign::definition;
 use crate::domain::campaign::model::{
     CampaignState, ChangeReason, Command, Decision, RejectionCode,
 };
-use crate::services::campaign_execution::control::{self, tests as domain};
+use crate::services::campaign_execution::control::{self, test_support as domain};
 
 fn options(required: bool) -> Value {
     json!({

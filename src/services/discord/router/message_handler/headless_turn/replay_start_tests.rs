@@ -8,7 +8,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 fn child(name: &str) -> bool {
-    api_child(name.strip_prefix("agentdesk::").unwrap_or(name))
+    api_child(
+        name.strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+            .unwrap_or(name),
+    )
 }
 
 struct Host {
@@ -168,8 +171,8 @@ sys.exit(result.returncode)
             inner.provider = provider.clone();
             inner.settings.get_mut().provider = provider.clone();
             inner.api_port = port;
-            inner.token_hash = crate::services::discord::settings::discord_token_hash("test-token");
-            inner.health_registry = Arc::downgrade(&registry);
+            inner.token_hash = crate::utils::discord::discord_token_hash("test-token");
+            inner.health_registry = (&registry).into();
         }
         shared
             .http
@@ -644,7 +647,7 @@ fn p4_reopened_store_new_state_consumes_held_reservation_pg() {
             let inner = Arc::get_mut(&mut new_shared).unwrap();
             inner.api_port = host.shared.api_port;
             inner.token_hash = host.shared.token_hash.clone();
-            inner.health_registry = Arc::downgrade(&registry);
+            inner.health_registry = (&registry).into();
         }
         new_shared.http.cached_serenity_ctx.set(host.shared.http.cached_serenity_ctx.get().unwrap().clone())
             .unwrap_or_else(|_| panic!("context already set"));
@@ -679,7 +682,7 @@ fn p4_final_dispatch_refuses_a_changed_driver_scope_pg() {
         let host = Host::new(&[channel]).await;
         let _active = admission::test_activation::activate(channel.get());
         let input = admission::discord_input("claude", channel.get(), 7330411, [], "original");
-        let context = admission::ReplayAdmissionContext::production(&host.pool, "node-p4", admission::incarnation()).for_scope(&channel.to_string(),"claude","legacy-prompt","owned_direct",false);
+        let context = admission::ReplayAdmissionContext::production(&host.pool, "node-p4", crate::domain::process_incarnation::incarnation()).for_scope(&channel.to_string(),"claude","legacy-prompt","owned_direct",false);
         let projection = admission::PreparedEffectProjection {
             target: EffectTarget::ProviderStart { provider: "claude".into(), channel: channel.to_string() },
             input_hash: admission::input_hash("prepared"),
@@ -891,14 +894,14 @@ fn p5_exact_unsupported_scope_is_held_without_legacy_reregistration_pg() {
         let channel=ChannelId::new(7_330_518);let host=Host::new(&[channel]).await;
         let _active=crate::services::discord::router::replay_test_activation::activate(channel.get());
         let input=admission::discord_input("claude",channel.get(),7330518,[],"original");
-        let context=admission::ReplayAdmissionContext::production(&host.pool,"p5",admission::incarnation()).for_scope(&channel.to_string(),"claude","legacy-prompt","owned_direct",false);
+        let context=admission::ReplayAdmissionContext::production(&host.pool,"p5",crate::domain::process_incarnation::incarnation()).for_scope(&channel.to_string(),"claude","legacy-prompt","owned_direct",false);
         let target=EffectTarget::ProviderStart{provider:"claude".into(),channel:channel.to_string()};
         let projection=|| admission::PreparedEffectProjection {target:target.clone(),input_hash:admission::input_hash("prepared"),binding:serde_json::json!({"driver_scope":"legacy-prompt","runtime_scope":"owned_direct"}),session_key:None};
         let start=admission::admit_start(&context,&input,projection(),None).await.unwrap();
         let token=CancelToken::new();start.spend(&target,"prepared",&token).unwrap();
         let live=token.replay_attempt().unwrap();
         for fact in [Seen::StdoutEof,Seen::Exited{waited:true},Seen::StderrDrained] {live.record(fact);}
-        let (attempt,seen)=live.take_for_decision(Duration::from_millis(50)).await.unwrap();
+        let (attempt,seen)=live.take_for_decision_for_test(Duration::from_millis(50)).await.unwrap();
         let ReplayDecision::AllowStartupRetry(permit)=replay_policy::decide_stale(&host.pool,Some(attempt),&seen,None).await else {panic!("exact permit");};
         let unstarted=permit.abandonment();
         let mut state=InflightTurnState::new(ProviderKind::Claude,channel.get(),None,7,7330518,7331518,"original".into(),None,None,None,None,0);
@@ -921,7 +924,7 @@ fn p5_process_start_env_variants_use_the_production_selector_pg() {
         module_path!(),
         "::p5_process_start_env_variants_use_the_production_selector_pg"
     )
-    .strip_prefix("agentdesk::")
+    .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
     .unwrap();
     if let Ok(label) = std::env::var(MARKER) {
         intake_replay_rt().block_on(async {
@@ -991,7 +994,7 @@ fn p5_live_foreign_boot_does_not_preempt_the_owner_pg() {
         module_path!(),
         "::p5_live_foreign_boot_does_not_preempt_the_owner_pg"
     )
-    .strip_prefix("agentdesk::")
+    .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
     .unwrap();
     let role = std::env::var(ROLE).unwrap_or_default();
     if role == "peer" && std::env::var(SCENARIO).ok().as_deref() == Some("same-root-overlap") {

@@ -213,16 +213,6 @@ const PATH_OWNERS: &[(&str, &str, &str)] = &[
         "fn legacy_layout_needs_migration(",
         "detects a legacy layout to migrate",
     ),
-    (
-        "src/cli/migrate/plan.rs",
-        "fn load_existing_role_ids(",
-        "reads both layouts as migration input",
-    ),
-    (
-        "src/cli/migrate/apply.rs",
-        "fn apply_import_plan(",
-        "writes the migrated file",
-    ),
 ];
 
 const BYPASS: &str = r#"var(?:_os)?\(\s*"AGENTDESK_CONFIG"|config_file_path\(|\.join\(\s*"agentdesk\.yaml"\s*\)|"config/agentdesk\.yaml""#;
@@ -344,6 +334,9 @@ fn test_item_spans(code: &str) -> Vec<std::ops::Range<usize>> {
 
 /// The rest of `code` after a test-only `#[cfg(..)]` attribute, or `None` for other lines.
 fn after_test_cfg(code: &str) -> Option<&str> {
+    if let Some(rest) = code.strip_prefix("#[cfg(any(test, feature = \"test-support\"))]") {
+        return Some(rest.trim());
+    }
     let found = TEST_CFG_RE.find(code).filter(|found| found.start() == 0)?;
     (!found.as_str().contains("not("))
         .then(|| code[found.end()..].split("//").next().unwrap().trim())

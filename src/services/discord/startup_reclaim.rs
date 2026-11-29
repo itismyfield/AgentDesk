@@ -128,7 +128,7 @@ fn build_reclaim_scan_plan(provider: &ProviderKind, boot_unix_secs: i64) -> Recl
 fn reclaim_scan_plan_from_rows(
     rows: Vec<(super::inflight::InflightTurnState, u64)>,
     pending_starts: Vec<super::tui_direct_pending_start::TuiDirectPendingStart>,
-    configured_bindings: Vec<super::settings::RegisteredChannelBinding>,
+    configured_bindings: Vec<crate::services::channel_roles::RegisteredChannelBinding>,
     provider: &ProviderKind,
     boot_unix_secs: i64,
 ) -> ReclaimScanPlan {
@@ -326,6 +326,37 @@ async fn reclaim_orphan_placeholders(
                 None,
             );
             continue;
+        }
+        if !matches!(
+            super::tui_direct_pending_start::holds_for_retention(
+                provider,
+                channel_id,
+                Some(msg.id.get())
+            ),
+            Ok(false)
+        ) || !matches!(
+            super::tui_direct_abort_marker::holds_for_retention(provider, channel_id, msg.id.get()),
+            Ok(false)
+        ) {
+            continue;
+        }
+        // A pending start can publish the inflight row before removing its own record.
+        match super::inflight::load_inflight_state_read_only_result(provider, channel_id) {
+            Err(_) => continue,
+            Ok(Some(row))
+                if row.provider != provider.as_str()
+                    || row.channel_id != channel_id
+                    || [
+                        row.user_msg_id,
+                        row.current_msg_id,
+                        row.status_message_id.unwrap_or(0),
+                        row.injected_prompt_message_id.unwrap_or(0),
+                    ]
+                    .contains(&msg.id.get()) =>
+            {
+                continue;
+            }
+            Ok(_) => {}
         }
         attempted += 1;
         let result = channel.delete_message(http, msg.id).await;
@@ -752,17 +783,17 @@ mod tests {
     #[test]
     fn configured_candidates_are_provider_scoped_and_deduplicated() {
         let bindings = vec![
-            super::super::settings::RegisteredChannelBinding {
+            crate::services::channel_roles::RegisteredChannelBinding {
                 channel_id: 42,
                 owner_provider: ProviderKind::Claude,
                 fallback_name: None,
             },
-            super::super::settings::RegisteredChannelBinding {
+            crate::services::channel_roles::RegisteredChannelBinding {
                 channel_id: 42,
                 owner_provider: ProviderKind::Claude,
                 fallback_name: None,
             },
-            super::super::settings::RegisteredChannelBinding {
+            crate::services::channel_roles::RegisteredChannelBinding {
                 channel_id: 43,
                 owner_provider: ProviderKind::Codex,
                 fallback_name: None,

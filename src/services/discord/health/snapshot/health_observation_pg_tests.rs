@@ -12,9 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::tests::{Driver, mailbox, parked_runtime, parked_turn, read_failures, reasons};
 use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
-use crate::services::health_diagnostics::pg_wire_proxy::PgWireProxy;
 
 const RTT: Duration = Duration::from_millis(300);
 const BUDGET: Duration = Duration::from_secs(2);
@@ -210,7 +210,7 @@ fn deploy_ready(body: &Value, jq: bool) -> bool {
         .env("WANT_JQ", if jq { "1" } else { "0" })
         .env(
             "DEFAULTS",
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/_defaults.sh"),
+            Path::new(crate::runtime_layout::REPO_ROOT).join("scripts/_defaults.sh"),
         )
         .env("BODY", body.to_string())
         .status()

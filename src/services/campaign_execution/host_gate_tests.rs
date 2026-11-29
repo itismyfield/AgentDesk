@@ -12,14 +12,14 @@ use crate::domain::campaign::model::{
     RejectionCode,
 };
 use crate::domain::campaign::verification_run::{AuthoritySource, PhaseInput};
-use crate::services::campaign_execution::control::{decide, tests as domain};
+use crate::services::campaign_execution::control::{decide, test_support as domain};
 use crate::services::campaign_execution::effect_envelope::{
     action_envelope, host_fences, phase_envelope, phase_launch,
 };
-use crate::services::campaign_execution::stage_fsm::tests::{
+use crate::services::campaign_execution::stage_fsm::test_support::{
     assigned, begin, execution, review_of, run_v, seal_of,
 };
-use crate::services::campaign_execution::verification_run::tests as a1;
+use crate::services::campaign_execution::verification_run::test_support as a1;
 
 const PHASE: &str = "archive";
 

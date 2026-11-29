@@ -22,12 +22,16 @@ use crate::services::provider::ProviderKind;
 //     send-to-agent/outbound dispatch, re-exported here for compatibility
 pub(in crate::services::discord) mod boot_hold;
 mod consumer_ports;
+pub(super) use consumer_ports::registry_for;
+pub(crate) use consumer_ports::resume_ports;
 mod headless_turn;
 pub(in crate::services::discord) mod liveness_authority;
 pub(in crate::services::discord) mod mailbox;
 mod managed_reset_port;
+pub(crate) use managed_reset_port::slot_row_host_refusal;
 pub(crate) mod o_transition;
 mod provider_probe;
+pub(crate) mod runtime_registry;
 // #5071 T4-B2c (4987 S1): the relay-reachability observation library and
 // task. Unix-gated because its transcript coordinate is the `(dev, ino)`
 // file identity of 4987 §-1.3, and no stable Windows equivalent exists through
@@ -56,7 +60,7 @@ pub(crate) async fn run_orphan_token_auto_heal_pass_for_tests(
     let tick = tick_mailboxes::TickMailboxes::enumerate(provider, runtimes.to_vec()).await;
     relay_auto_heal::run_orphan_token_auto_heal_pass(registry, provider, &tick).await
 }
-pub(in crate::services::discord) use relay_auto_heal::relay_recovery_retry_delay_secs;
+pub(in crate::services::discord) use super::relay_health::retry_delay::relay_recovery_retry_delay_secs;
 mod relay_dead_reattach;
 mod relay_progress;
 mod routine_process;
@@ -88,10 +92,10 @@ pub(in crate::services::discord) use transcript_binding_stall::o_owns;
 pub(in crate::services::discord) use transcript_binding_stall::o_witness_backdate_for_tests;
 mod thread_turn;
 pub(crate) use thread_turn::ThreadTurnRuntime;
-mod turn_deliver;
+pub(in crate::services) mod turn_deliver;
 mod unbound_owners;
 mod unpaired_active_token;
-pub(in crate::services::discord) use unbound_owners::UnboundRuntimeSnapshot;
+pub(in crate::services::discord) use super::shared_state::health_ports::UnboundRuntimeSnapshot;
 pub(in crate::services::discord) mod watcher_respawn;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use watcher_respawn::lock_watcher_absence_for_test;
@@ -114,7 +118,9 @@ pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
 pub(crate) use super::turn_presence::supervisor::{
     restart_operator_notice_for_test, send_operator_notices_on_this_thread,
 };
-pub use crate::services::discord::outbound::send_api::{handle_send, handle_senddm};
+#[cfg(test)]
+pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
+pub(crate) use crate::services::discord::outbound::send_api::{handle_send, handle_senddm};
 use crate::services::discord::outbound::send_gate::dm_default_agent_authorizes_unmapped_private_channel;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
@@ -134,16 +140,20 @@ pub(crate) use presence_unknown::attach_turn_presence_unknown;
 pub(crate) use transcript_binding_stall::attach_o_stall_reasons;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
-#[cfg(unix)]
 pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::decision_target;
+#[cfg(test)]
+#[cfg(unix)]
+pub(crate) use turn_deliver::inject::{
+    first_input::{pg_tests::v2_cold_fixture, v2_cold_bootstrap},
+    queued_owner::v2_effect,
+    queued_reconcile::v2_settle_exact,
+};
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
     InjectPane, claim_kinded, end_turn, inject_hook, queue_texts, register_inject_runtime,
     register_inject_runtime_for_provider, send_meanwhile, start_without_gateway,
 };
-#[cfg(test)]
-pub use turn_deliver::{ExternalHold, HumanInputDelivery, HumanInputError};
 pub use turn_deliver::{HumanInputRequest, deliver_human_input, external_turn_hold_for_start};
 pub(crate) use turn_deliver::{InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input};
 pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
@@ -187,6 +197,7 @@ pub(crate) use recovery::{
 pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
 #[cfg(test)]
 pub(crate) use runtime_resolve::owner_runtime_for_tests;
+pub(crate) mod routine_ports;
 pub use runtime_resolve::resolve_bot_http;
 use runtime_resolve::{resolve_direct_channel_runtime, resolve_direct_channel_shared};
 pub(crate) use runtime_resolve::{resolve_intake_worker_runtime, resolve_utility_bot_http};
@@ -425,6 +436,7 @@ impl HealthRegistry {
         self.started_at_unix = chrono::Utc::now().timestamp() - seconds;
     }
     pub fn new() -> Self {
+        runtime_registry::install_owner_actor();
         // A live registry implies the observer hook, so every registry install path publishes.
         super::tui_prompt_relay::install_observer_publication();
         // Recorded Herdr turn starts reach their durable rows through this writer.

@@ -356,6 +356,7 @@ fi
 if run_check guards "Test wait cap source check"; then
 "$PYTHON" -m unittest tests.test_rust_test_wait_caps
 "$PYTHON" -m unittest scripts.crate_split.tests.test_vistool
+"$PYTHON" -m unittest scripts.crate_split.tests.test_test_support
 fi
 
 if run_check guards "CI setup-node reads .nvmrc"; then
@@ -475,6 +476,11 @@ fi
 
 if run_check guards "Input thread mapping census"; then
 "$PYTHON" scripts/test_input_mapping_census.py
+fi
+
+if run_check census "Dependency crate test-only cfg ratchet"; then
+"$PYTHON" scripts/check_crate_cfg_test.py
+"$PYTHON" -m unittest tests.test_crate_cfg_test
 fi
 
 if run_check census "TUI O writer census: Legacy send sites and cutover gates"; then

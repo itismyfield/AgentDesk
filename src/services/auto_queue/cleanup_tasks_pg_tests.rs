@@ -2,11 +2,13 @@
 // carries the `pg_` marker the PG test lane selects on.
 #[cfg(test)]
 mod pg_tests {
-    use super::super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use super::super::create_cleanup_test_db;
     use crate::services::auto_queue::cancel_run::{
-        cancel_live_dispatches_for_runs_pg, cancel_selected_runs_with_pg, end_run_with_pg,
+        cancel_live_dispatches_for_runs_pg, cancel_selected_runs_with_pg,
+        clear_sessions_for_dispatches_pg, end_run_with_pg,
     };
+    use crate::services::auto_queue::cleanup_tasks::*;
+    use crate::services::discord::health::slot_row_host_refusal;
     use sqlx::PgPool;
 
     const SLOT_THREAD_ID: &str = "7142";
@@ -375,7 +377,7 @@ mod pg_tests {
     /// policy tick calls.
     #[tokio::test]
     async fn crash_after_cancel_commit_converges_on_replay_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, dispatch_id) = seed_run_holding_slot(&pool, "crash").await;
 
@@ -410,7 +412,7 @@ mod pg_tests {
         );
 
         // --- restart ---------------------------------------------------------
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay pending cleanup tasks"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(stats.drained, 1);
@@ -444,7 +446,7 @@ mod pg_tests {
     /// inside this test's own database.
     #[tokio::test]
     async fn session_clear_failure_stays_retry_eligible_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "retry").await;
 
@@ -461,7 +463,13 @@ mod pg_tests {
             .await
             .expect("hide sessions table"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
 
-        let outcome = drain_run_cleanup_task_by_id_pg(None, &pool, cancelled.cleanup_task_id).await;
+        let outcome = drain_run_cleanup_task_by_id_pg(
+            slot_row_host_refusal,
+            None,
+            &pool,
+            cancelled.cleanup_task_id,
+        )
+        .await;
         assert!(
             !outcome.completed,
             "a failed session clear must not report the task as finished"
@@ -519,7 +527,7 @@ mod pg_tests {
         // sweep must decline to pick the row up. Without this the queue would
         // spin on a failing row at full tick rate and keep its head-of-line
         // position against everything queued behind it.
-        let backed_off = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let backed_off = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay while backing off"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(
@@ -534,7 +542,7 @@ mod pg_tests {
         );
 
         wind_back_next_attempt(&pool).await;
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay pending cleanup tasks"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(
@@ -559,7 +567,7 @@ mod pg_tests {
     /// never executed by any test.
     #[tokio::test]
     async fn drain_with_health_registry_clears_slot_thread_sessions_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "registry").await;
 
@@ -572,8 +580,13 @@ mod pg_tests {
         .expect("cancel run-owned dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
 
         let registry = std::sync::Arc::new(crate::services::discord::health::HealthRegistry::new());
-        let outcome =
-            drain_run_cleanup_task_by_id_pg(Some(registry), &pool, cancelled.cleanup_task_id).await;
+        let outcome = drain_run_cleanup_task_by_id_pg(
+            slot_row_host_refusal,
+            Some(registry),
+            &pool,
+            cancelled.cleanup_task_id,
+        )
+        .await;
 
         assert!(outcome.completed, "drain must finish: {outcome:?}");
         assert_eq!(
@@ -594,7 +607,7 @@ mod pg_tests {
     /// not clear the new owner's slot threads.
     #[tokio::test]
     async fn replay_skips_slot_threads_after_slot_reassignment_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "aba").await;
 
@@ -650,7 +663,7 @@ mod pg_tests {
         .await
         .expect("persist released slot on the pending task"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
 
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay pending cleanup tasks"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(stats.completed, 1);
@@ -696,7 +709,7 @@ mod pg_tests {
     ///   unrecoverable state this PR claims to have eliminated.
     #[tokio::test]
     async fn enqueue_is_atomic_with_the_state_change_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, dispatch_id) = seed_run_holding_slot(&pool, "atomic").await;
 
@@ -760,9 +773,14 @@ mod pg_tests {
         assert_eq!(cancelled.dispatch_ids, vec![dispatch_id.clone()]);
         assert_eq!(dispatch_status(&pool, &dispatch_id).await, "cancelled");
         assert!(
-            drain_run_cleanup_task_by_id_pg(None, &pool, cancelled.cleanup_task_id)
-                .await
-                .completed
+            drain_run_cleanup_task_by_id_pg(
+                slot_row_host_refusal,
+                None,
+                &pool,
+                cancelled.cleanup_task_id
+            )
+            .await
+            .completed
         );
         assert_eq!(slot_assignment(&pool).await, None);
         assert_eq!(provider_session_ids(&pool).await, vec![None]);
@@ -787,7 +805,7 @@ mod pg_tests {
     ///    session id behind and destroying the retry evidence.
     #[tokio::test]
     async fn slot_release_and_its_durable_record_commit_together_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "atomicslots").await;
 
@@ -800,7 +818,13 @@ mod pg_tests {
         .expect("cancel run-owned dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
 
         arm_released_slots_persist_failure(&pool).await;
-        let outcome = drain_run_cleanup_task_by_id_pg(None, &pool, cancelled.cleanup_task_id).await;
+        let outcome = drain_run_cleanup_task_by_id_pg(
+            slot_row_host_refusal,
+            None,
+            &pool,
+            cancelled.cleanup_task_id,
+        )
+        .await;
         assert!(
             !outcome.completed,
             "a drain whose slot bookkeeping failed must not report success: {outcome:?}"
@@ -832,7 +856,7 @@ mod pg_tests {
 
         // Discriminator 2 — the retry converges completely, and `completed`
         // means what it says.
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay pending cleanup tasks"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(stats.drained, 1);
@@ -871,7 +895,7 @@ mod pg_tests {
     /// id is actually cleared by step 4, through the slot's thread bindings.
     #[tokio::test]
     async fn session_clear_is_a_structural_no_op_after_the_cancel_commit_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, dispatch_id) = seed_run_holding_slot(&pool, "noop").await;
 
@@ -914,9 +938,14 @@ mod pg_tests {
 
         // Prove the attribution: only the full drain (step 4 included) clears it.
         assert!(
-            drain_run_cleanup_task_by_id_pg(None, &pool, cancelled.cleanup_task_id)
-                .await
-                .completed
+            drain_run_cleanup_task_by_id_pg(
+                slot_row_host_refusal,
+                None,
+                &pool,
+                cancelled.cleanup_task_id
+            )
+            .await
+            .completed
         );
         assert_eq!(provider_session_ids(&pool).await, vec![None]);
         pool.close().await;
@@ -947,7 +976,7 @@ mod pg_tests {
             "precondition: nothing has touched this channel's runtime yet"
         );
 
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, _dispatch_id) =
             seed_run_holding_slot_on_thread(&pool, "runtime", RUNTIME_THREAD_ID).await;
@@ -968,8 +997,13 @@ mod pg_tests {
             )
             .await;
 
-        let outcome =
-            drain_run_cleanup_task_by_id_pg(Some(registry), &pool, cancelled.cleanup_task_id).await;
+        let outcome = drain_run_cleanup_task_by_id_pg(
+            slot_row_host_refusal,
+            Some(registry),
+            &pool,
+            cancelled.cleanup_task_id,
+        )
+        .await;
         assert!(outcome.completed, "drain must finish: {outcome:?}");
         assert_eq!(outcome.slot_cleanup.released_slots, 1);
 
@@ -998,7 +1032,7 @@ mod pg_tests {
     /// reported rather than silently skipped.
     #[tokio::test]
     async fn poison_and_exhausted_tasks_dead_letter_instead_of_blocking_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
 
         // An older, undecodable row sits ahead of everything else.
@@ -1022,7 +1056,7 @@ mod pg_tests {
         .await
         .expect("cancel run-owned dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
 
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay pending cleanup tasks"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(
@@ -1041,7 +1075,7 @@ mod pg_tests {
         );
 
         // And once parked it is out of the way for good.
-        let after = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let after = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay after dead-lettering"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(after, RunCleanupReplayStats::default());
@@ -1061,7 +1095,7 @@ mod pg_tests {
     /// pins the value and the wall-clock budget that follows from it.
     #[tokio::test]
     async fn repeatedly_failing_task_dead_letters_at_the_attempt_cap_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "cap").await;
 
@@ -1085,7 +1119,13 @@ mod pg_tests {
             .execute(&pool)
             .await
             .expect("hide sessions table"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-        let outcome = drain_run_cleanup_task_by_id_pg(None, &pool, cancelled.cleanup_task_id).await;
+        let outcome = drain_run_cleanup_task_by_id_pg(
+            slot_row_host_refusal,
+            None,
+            &pool,
+            cancelled.cleanup_task_id,
+        )
+        .await;
         assert!(!outcome.completed);
         sqlx::query("ALTER TABLE sessions_hidden RENAME TO sessions")
             .execute(&pool)
@@ -1105,15 +1145,20 @@ mod pg_tests {
         // backoff wound back — otherwise they would block the queue forever.
         wind_back_next_attempt(&pool).await;
         assert_eq!(
-            replay_pending_run_cleanup_tasks_pg(None, &pool)
+            replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
                 .await
                 .expect("replay after dead-lettering"), // agentdesk-audit: allow-unwrap — production entrypoint assertion
             RunCleanupReplayStats::default()
         );
         assert!(
-            !drain_run_cleanup_task_by_id_pg(None, &pool, cancelled.cleanup_task_id)
-                .await
-                .completed,
+            !drain_run_cleanup_task_by_id_pg(
+                slot_row_host_refusal,
+                None,
+                &pool,
+                cancelled.cleanup_task_id
+            )
+            .await
+            .completed,
             "a dead-lettered task must never be reported as completed"
         );
         assert_eq!(
@@ -1132,7 +1177,7 @@ mod pg_tests {
     /// task twice and firing its observability emits twice.
     #[tokio::test]
     async fn a_claimed_task_is_not_drained_twice_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "claim").await;
 
@@ -1155,7 +1200,7 @@ mod pg_tests {
         .await
         .expect("simulate a competing claim"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
 
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay while the row is claimed"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(
@@ -1164,7 +1209,13 @@ mod pg_tests {
             "the sweep must not touch a row another drainer owns"
         );
 
-        let outcome = drain_run_cleanup_task_by_id_pg(None, &pool, cancelled.cleanup_task_id).await;
+        let outcome = drain_run_cleanup_task_by_id_pg(
+            slot_row_host_refusal,
+            None,
+            &pool,
+            cancelled.cleanup_task_id,
+        )
+        .await;
         assert!(
             !outcome.completed,
             "a row we could not claim is still owed, so it must not be reported \
@@ -1189,7 +1240,7 @@ mod pg_tests {
         .await
         .expect("expire the competing claim"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
 
-        let recovered = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let recovered = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay after the lease expired"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(recovered.completed, 1);
@@ -1246,7 +1297,7 @@ mod pg_tests {
              keeps failing for roughly 13-17 minutes is parked permanently"
         );
 
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "deadletter").await;
 
@@ -1281,7 +1332,7 @@ mod pg_tests {
             .await
             .expect("hide sessions table"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
 
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay onto the attempt cap"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
 
@@ -1336,7 +1387,7 @@ mod pg_tests {
         // The two axes are genuinely different measurements. A later sweep finds
         // nothing to do (no new transition) while the backlog is unchanged.
         wind_back_next_attempt(&pool).await;
-        let quiet = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let quiet = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay after the row was parked"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(
@@ -1380,7 +1431,7 @@ mod pg_tests {
     /// `completed: false` with the slot still held.
     #[tokio::test]
     async fn an_already_emitted_task_is_never_re_emitted_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, dispatch_id) = seed_run_holding_slot(&pool, "reemit").await;
 
@@ -1420,7 +1471,13 @@ mod pg_tests {
 
         let emits_before = emit_probe::emit_count(&dispatch_id);
         arm_emit_remark_trap(&pool).await;
-        let outcome = drain_run_cleanup_task_by_id_pg(None, &pool, cancelled.cleanup_task_id).await;
+        let outcome = drain_run_cleanup_task_by_id_pg(
+            slot_row_host_refusal,
+            None,
+            &pool,
+            cancelled.cleanup_task_id,
+        )
+        .await;
         disarm_emit_remark_trap(&pool).await;
 
         assert_eq!(
@@ -1485,7 +1542,7 @@ mod pg_tests {
     /// rather than about one call site.
     #[tokio::test]
     async fn a_failed_emit_mark_fires_no_emit_and_releases_no_slot_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, dispatch_id) = seed_run_holding_slot(&pool, "markfail").await;
         let emits_before = emit_probe::emit_count(&dispatch_id);
@@ -1522,7 +1579,13 @@ mod pg_tests {
         .await
         .expect("arm emit mark trap"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
 
-        let outcome = drain_run_cleanup_task_by_id_pg(None, &pool, cancelled.cleanup_task_id).await;
+        let outcome = drain_run_cleanup_task_by_id_pg(
+            slot_row_host_refusal,
+            None,
+            &pool,
+            cancelled.cleanup_task_id,
+        )
+        .await;
         assert!(
             !outcome.completed,
             "a drain that could not durably record its emits must not report success"
@@ -1574,7 +1637,7 @@ mod pg_tests {
         // `>= 1`: emit-then-mark would have emitted during the failed attempt as
         // well, so the total would be two.
         wind_back_next_attempt(&pool).await;
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay after the mark trap was removed"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(stats.completed, 1);
@@ -1612,7 +1675,7 @@ mod pg_tests {
     /// provider session really was cleared before the `DELETE` was reached.
     #[tokio::test]
     async fn a_failed_retirement_delete_records_an_attempt_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "delfail").await;
 
@@ -1625,7 +1688,13 @@ mod pg_tests {
         .expect("cancel run-owned dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
 
         arm_cleanup_task_delete_failure(&pool).await;
-        let outcome = drain_run_cleanup_task_by_id_pg(None, &pool, cancelled.cleanup_task_id).await;
+        let outcome = drain_run_cleanup_task_by_id_pg(
+            slot_row_host_refusal,
+            None,
+            &pool,
+            cancelled.cleanup_task_id,
+        )
+        .await;
 
         assert!(
             !outcome.completed,
@@ -1662,7 +1731,7 @@ mod pg_tests {
         // Once the write works again the row retires and stops being replayed.
         disarm_cleanup_task_delete_failure(&pool).await;
         wind_back_next_attempt(&pool).await;
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay after the delete trap was removed"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(stats.completed, 1);
@@ -1687,7 +1756,7 @@ mod pg_tests {
     /// a terminal state through the ordinary attempt bookkeeping.
     #[tokio::test]
     async fn a_poison_row_whose_park_write_fails_is_not_reported_as_parked_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
 
         let poison_id = sqlx::query_scalar::<_, i64>(
@@ -1701,7 +1770,7 @@ mod pg_tests {
         .expect("seed undecodable cleanup task"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
 
         arm_dead_letter_write_failure(&pool).await;
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay while the park write fails"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
 
@@ -1729,7 +1798,7 @@ mod pg_tests {
         // With the write restored the row parks for good and is counted once.
         disarm_dead_letter_write_failure(&pool).await;
         wind_back_next_attempt(&pool).await;
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay after the park write recovered"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(stats.dead_lettered, 1);
@@ -1746,7 +1815,7 @@ mod pg_tests {
     /// untouched, so the row never approaches the cap at all.
     #[tokio::test]
     async fn an_unrecordable_attempt_is_reported_instead_of_looking_like_a_retry_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "noattempt").await;
 
@@ -1765,7 +1834,7 @@ mod pg_tests {
             .expect("hide sessions table"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
         arm_attempt_record_failure(&pool).await;
 
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay while the attempt bookkeeping fails"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
 
@@ -1796,7 +1865,7 @@ mod pg_tests {
         // a failure there also strands the claim. That is the lease's job — model
         // its expiry rather than pretending the row is immediately drainable.
         assert!(
-            !replay_pending_run_cleanup_tasks_pg(None, &pool)
+            !replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
                 .await
                 .expect("replay while the stranded claim is still inside its lease") // agentdesk-audit: allow-unwrap — production entrypoint assertion
                 .touched(),
@@ -1813,7 +1882,7 @@ mod pg_tests {
 
         // The row is not lost: the next sweep re-derives the same work and, with
         // both injections gone, converges.
-        let stats = replay_pending_run_cleanup_tasks_pg(None, &pool)
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
             .await
             .expect("replay after both injections were removed"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(stats.completed, 1);
@@ -1830,7 +1899,7 @@ mod pg_tests {
     /// JSONB enrollment boundary can be asserted after the inline drain.
     #[tokio::test]
     async fn cancel_rolls_back_null_generation_in_tx_without_enrolling_it_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, dispatch_id) = seed_run_holding_slot(&pool, "null-in-tx").await;
         let card_id = "card-cleanup-null-in-tx";
@@ -1855,9 +1924,15 @@ mod pg_tests {
         .await
         .expect("install cleanup-row retention trigger");
 
-        cancel_selected_runs_with_pg(None, &pool, std::slice::from_ref(&run_id), "test_cancel")
-            .await
-            .expect("cancel NULL-generation card run");
+        cancel_selected_runs_with_pg(
+            slot_row_host_refusal,
+            None,
+            &pool,
+            std::slice::from_ref(&run_id),
+            "test_cancel",
+        )
+        .await
+        .expect("cancel NULL-generation card run");
 
         let card: (String, Option<String>) =
             sqlx::query_as("SELECT status, latest_dispatch_id FROM kanban_cards WHERE id = $1")
@@ -1911,7 +1986,7 @@ mod pg_tests {
         use std::time::Duration;
         use tokio::time::{Instant, sleep};
 
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate_with_max_connections(8).await;
         let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "null-aba-a").await;
         let first_card_id = "card-cleanup-null-aba-a";
@@ -1996,6 +2071,7 @@ mod pg_tests {
         let cancel_run_id = run_id.clone();
         let cancel_task = tokio::spawn(async move {
             cancel_selected_runs_with_pg(
+                slot_row_host_refusal,
                 None,
                 &cancel_pool,
                 &[cancel_run_id],
@@ -2033,6 +2109,7 @@ mod pg_tests {
         let engine = crate::engine::PolicyEngine::new_with_pg(
             &crate::config::Config::default(),
             Some(pool.clone()),
+            crate::services::discord::health::slot_row_host_refusal,
         )
         .expect("create NULL ABA transition engine");
         let transition_engine = engine.clone();
@@ -2115,7 +2192,7 @@ mod pg_tests {
     /// entry, dispatch, or partial card state behind.
     #[tokio::test]
     async fn null_generation_rollback_failure_aborts_cancel_transaction_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
         let (run_id, dispatch_id) = seed_run_holding_slot(&pool, "null-atomic").await;
         let card_id = "card-cleanup-null-atomic";
@@ -2144,6 +2221,7 @@ mod pg_tests {
         .expect("install in-tx rollback failure trigger");
 
         let error = cancel_selected_runs_with_pg(
+            slot_row_host_refusal,
             None,
             &pool,
             std::slice::from_ref(&run_id),
@@ -2189,7 +2267,7 @@ mod pg_tests {
 
     #[tokio::test]
     async fn end_run_does_not_change_card_state_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
 
         // Seed: create agent, card (in_progress), run, dispatch, entry
@@ -2267,7 +2345,9 @@ mod pg_tests {
         assert_eq!(initial_review_notes, Some("some notes".to_string()));
 
         // P1-A: end_run_with_pg should NOT roll back cards
-        end_run_with_pg(None, &pool, run_id).await.expect("end run");
+        end_run_with_pg(slot_row_host_refusal, None, &pool, run_id)
+            .await
+            .expect("end run");
 
         // After end: verify card state is UNCHANGED
         let (final_status, final_review_round, final_review_notes): (String, i64, Option<String>) =
@@ -2301,7 +2381,7 @@ mod pg_tests {
     /// continuing a replay-safe Some sibling from the same row.
     #[tokio::test]
     async fn tampered_null_generation_skips_card_but_rolls_back_some_sibling_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
 
         let null_card_id = "card-tampered-null-generation";
@@ -2340,7 +2420,7 @@ mod pg_tests {
 
         let task_id = {
             let mut tx = pool.begin().await.expect("begin mixed-generation enqueue");
-            let task_id = super::super::enqueue_run_cleanup_task_on_tx(
+            let task_id = enqueue_run_cleanup_task_on_tx(
                 &mut tx,
                 &[],
                 &[],
@@ -2368,7 +2448,8 @@ mod pg_tests {
         .await
         .expect("inject forbidden NULL-generation rollback");
 
-        let outcome = drain_run_cleanup_task_by_id_pg(None, &pool, task_id).await;
+        let outcome =
+            drain_run_cleanup_task_by_id_pg(slot_row_host_refusal, None, &pool, task_id).await;
         assert!(outcome.completed, "mixed row must complete");
         assert!(
             outcome
@@ -2408,7 +2489,7 @@ mod pg_tests {
 
     #[tokio::test]
     async fn generation_mismatch_skips_card_rollback_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = create_cleanup_test_db().await;
         let pool = pg_db.connect_and_migrate().await;
 
         // Seed: agent, card, run, dispatches, entries
@@ -2483,7 +2564,7 @@ mod pg_tests {
 
             let card_rollback_tasks =
                 vec![(card_id.to_string(), Some(dispatch_id_old.to_string()))];
-            let task_id = super::super::enqueue_run_cleanup_task_on_tx(
+            let task_id = enqueue_run_cleanup_task_on_tx(
                 &mut tx,
                 &[run_id.to_string()],
                 &[dispatch_id_old.to_string()],
@@ -2525,7 +2606,7 @@ mod pg_tests {
         assert_eq!(review_round_before, 1);
 
         // P1-A: Drain the cleanup task. Generation mismatch should cause skip.
-        super::super::drain_run_cleanup_task_by_id_pg(None, &pool, task_id).await;
+        drain_run_cleanup_task_by_id_pg(slot_row_host_refusal, None, &pool, task_id).await;
 
         // After drain: card should be UNCHANGED (skipped due to generation mismatch)
         let (status_after, review_round_after): (String, i64) =

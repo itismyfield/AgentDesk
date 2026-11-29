@@ -7,10 +7,9 @@ use async_trait::async_trait;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{
-    DeliveryPorts, HealthRegistry, HumanInputError, HumanInputRequest, ProviderKind, StartAttempt,
-};
+use super::{DeliveryPorts, HealthRegistry, HumanInputRequest, ProviderKind, StartAttempt};
 use crate::db::decisions::{self, AttemptState, DecisionProvenance};
+use crate::domain::human_input::HumanInputError;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 
 /// How the first attempt of an event ended.
@@ -204,6 +203,8 @@ where
     let Some((_, ticket)) = ticket.filter(|_| event.approves(text)) else {
         return Ok(FirstAttempt::NotApproved);
     };
+    // The run's start is fixed before the row is moved, so boot recovery never reads it as old.
+    crate::services::discord::decision_drain::run(pool).await?;
     if !decisions::reserve_first_attempt(pool, event_id, &ticket).await? {
         return Ok(FirstAttempt::AlreadyReserved);
     }

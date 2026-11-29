@@ -953,9 +953,9 @@ pub(crate) fn install_policy_interrupt_handler(
     })));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const HOT_RELOAD_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_millis(100);
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const HOT_RELOAD_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 const HOT_RELOAD_SHUTDOWN_JOIN_POLL: Duration = Duration::from_millis(25);
 
@@ -1635,7 +1635,7 @@ mod tests {
             drop(probe_ctx);
             (result.is_err(), elapsed)
         });
-        crate::test_support::wait::poll_within(
+        adk_test_support::test_support::wait::poll_within(
             async || {
                 load_thread.is_finished().then_some(()).ok_or_else(|| {
                     "scope-bound deadline interrupt did not fire within budget+3s".into()
@@ -1646,7 +1646,7 @@ mod tests {
         )
         .await
         .expect("scope-bound deadline interrupt did not fire within budget+3s");
-        let (is_err, elapsed) = crate::test_support::wait::join_within(
+        let (is_err, elapsed) = adk_test_support::test_support::wait::join_within(
             load_thread,
             HOT_RELOAD_EVAL_BUDGET + Duration::from_secs(3),
         );
@@ -1891,13 +1891,13 @@ mod tests {
 
             // Keep the original observation delay independent of the deadline being checked.
             let observe_at = std::time::Instant::now() + Duration::from_millis(250);
-            crate::test_support::wait::poll_within(
+            adk_test_support::test_support::wait::poll_within(
                 async || {
                     (std::time::Instant::now() >= observe_at)
                         .then_some(())
                         .ok_or_else(|| "original observation time has not elapsed".into())
                 },
-                crate::test_support::wait::WAIT_CAP,
+                adk_test_support::test_support::wait::WAIT_CAP,
                 "original bridge observation time",
             )
             .await
@@ -1995,7 +1995,7 @@ mod tests {
             (result.is_err(), elapsed, err_message)
         });
 
-        crate::test_support::wait::poll_within(
+        adk_test_support::test_support::wait::poll_within(
             async || {
                 load_thread.is_finished().then_some(()).ok_or_else(|| {
                     "deadline did not cover user-controlled property getter within budget+3s".into()
@@ -2006,7 +2006,7 @@ mod tests {
         )
         .await
         .expect("deadline did not cover user-controlled property getter within budget+3s");
-        let (is_err, elapsed, err_message) = crate::test_support::wait::join_within(
+        let (is_err, elapsed, err_message) = adk_test_support::test_support::wait::join_within(
             load_thread,
             HOT_RELOAD_EVAL_BUDGET + Duration::from_secs(3),
         );

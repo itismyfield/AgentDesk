@@ -746,7 +746,7 @@ mod o_cut_tests {
                 module_path!(),
                 "::o_delegated_restart_handoff_keeps_only_the_marker"
             )
-            .trim_start_matches("agentdesk::"),
+            .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
         ) {
             return;
         }
@@ -908,10 +908,6 @@ mod o_cut_tests {
         .await;
     }
 }
-
-#[cfg(test)]
-#[path = "tmux_restart_handoff_mailbox_tests.rs"]
-mod mailbox_tests;
 
 #[cfg(test)]
 #[path = "tmux_restart_handoff_retirement_await_tests.rs"]

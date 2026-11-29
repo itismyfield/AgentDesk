@@ -17,6 +17,10 @@ mod intake;
 #[cfg(unix)]
 mod intake_delivery_reconciler;
 mod intake_delivery_sweep;
+#[cfg(all(test, target_os = "linux"))]
+#[cfg(unix)]
+#[path = "herdr_terminate/missing_marker_tests.rs"]
+mod missing_marker_tests;
 mod o_writer_host;
 mod orphan_recovery;
 mod owner_cleanup;
@@ -40,6 +44,8 @@ mod relay_dlq_redelivery;
 mod restored_state;
 mod session_gc;
 mod shared_data;
+#[cfg(all(test, unix))]
+pub(crate) use shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
 mod spawns;
 #[cfg(all(test, unix))]
@@ -69,6 +75,8 @@ pub(in crate::services::discord) use self::queued_placeholders::{
 pub(in crate::services::discord) use self::restored_state::{
     restore_model_overrides, restored_model_overrides,
 };
+#[cfg(test)]
+pub(in crate::services::discord) use self::shared_data::RUNTIME_PORTS;
 use self::shared_data::{
     ProcessLifecycleCounters, RestoredSessionState, RuntimeServices, UiFeatureFlags,
     run_bot_build_shared_data,
@@ -194,7 +202,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         return;
     }
 
-    let token_hash = settings::discord_token_hash(token);
+    let token_hash = crate::utils::discord::discord_token_hash(token);
 
     // Phase 5.1 of intake-node-routing (issue #2007): build SharedData before
     // resolving the gateway lease. Confirmed gateway and standby roles start

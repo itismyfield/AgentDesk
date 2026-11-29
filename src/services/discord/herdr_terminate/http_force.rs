@@ -7,16 +7,17 @@ use futures::future::BoxFuture;
 use sqlx::PgPool;
 
 use super::{
-    HealthRegistry, HostedObservation, Logged, OperatorTerminate, RetiredExclusion,
-    TerminationResult, runtime_of, terminate_enabled, terminate_scoped,
+    ChannelRuntimeLookup, HostedObservation, Logged, OperatorTerminate, RetiredExclusion,
+    TerminationResult, runtime_of, terminate_scoped,
 };
 use crate::db::dispatched_sessions::hosted_execution::http_force::active_dispatch_pg;
+use crate::services::session_host::operation_policy::terminate_enabled;
 pub(crate) use crate::services::turn_orchestrator::{Expected, Released};
 
 /// Runs the scoped terminate bound to `expected`, on a retire `postlude` under the held exclusion
 /// and then its released step before the result is logged.
 pub(in crate::services) async fn terminate_for_http<T, P>(
-    registry: &HealthRegistry,
+    registry: &(impl ChannelRuntimeLookup + ?Sized),
     pool: PgPool,
     (request, expected): (OperatorTerminate, Expected),
     reason: &str,
@@ -49,7 +50,7 @@ where
                 terminate_scoped(request, shared, &pool, Some(expected), false, false, None);
             match scoped.await {
                 Ok((exclusion, wake)) => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     super::run_probe(&super::BEFORE_POSTLUDE).await;
                     let applied = postlude(&exclusion).await;
                     drop(exclusion);
@@ -88,31 +89,3 @@ pub(super) async fn dispatch_holds(
     };
     active_dispatch_pg(pool, row.session_id()).await.as_ref() == Ok(&expected.dispatch)
 }
-
-impl crate::services::turn_orchestrator::HttpTerminate for HealthRegistry {
-    fn terminate_for_http<T, P>(
-        &self,
-        pool: PgPool,
-        (session_key, execution_nonce, expected): (String, String, Expected),
-        reason: &str,
-        postlude: P,
-    ) -> impl Future<Output = ((&'static str, String), Option<T>)> + Send
-    where
-        T: Released,
-        P: for<'a> FnOnce(&'a RetiredExclusion) -> BoxFuture<'a, T> + Send + 'static,
-    {
-        let request = OperatorTerminate {
-            session_key,
-            execution_nonce,
-        };
-        async move {
-            let bound = (request, expected);
-            let (result, applied) = terminate_for_http(self, pool, bound, reason, postlude).await;
-            (result.outcome(), applied)
-        }
-    }
-}
-
-#[cfg(test)]
-#[path = "http_force_tests.rs"]
-mod tests;

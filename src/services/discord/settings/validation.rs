@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::provider::ProviderRuntimeExt;
 
 pub(crate) fn channel_supports_provider(
@@ -212,7 +213,7 @@ pub(crate) fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding
     merged.into_values().collect()
 }
 
-pub(crate) use crate::services::channel_roles::resolve_workspace;
+use crate::services::channel_roles::resolve_workspace;
 
 pub(crate) fn has_configured_channel_binding(
     channel_id: ChannelId,
@@ -271,7 +272,7 @@ agents:
         f(&root);
     }
 
-    use crate::test_env_panic_probe::{assert_root_restored, checkpoint};
+    use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};
 
     fn exercise_validation_runtime_root() {
         with_temp_root(|root| checkpoint(&[("AGENTDESK_ROOT_DIR", root.as_os_str())]))

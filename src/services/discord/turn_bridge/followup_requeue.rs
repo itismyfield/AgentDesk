@@ -155,8 +155,7 @@ pub(in crate::services::discord) async fn rewatch_legacy_draft_holds(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
-    let live_queue_ids =
-        super::super::runtime_bootstrap::collect_live_queue_message_ids(shared).await;
+    let live_queue_ids = super::super::mailbox_ops::collect_live_queue_message_ids(shared).await;
     rewatch_matching_draft_holds(shared, provider, &live_queue_ids, true);
 }
 
@@ -205,6 +204,7 @@ fn rewatch_matching_draft_holds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::discord::queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry;
 
     /// A failed attempt that cost no bridge time.
     fn attempt(turn_id: &str) -> BusyAttempt<'_> {
@@ -263,7 +263,7 @@ mod tests {
                 relay_last_offset: None,
             },
         );
-        crate::services::claude_tui::readiness::tests::pre_source(session, path);
+        crate::services::claude_tui::readiness::test_support::pre_source(session, path);
     }
 
     fn inflight(channel_id: ChannelId, message_id: MessageId) -> InflightTurnState {
@@ -1201,7 +1201,7 @@ mod tests {
         .unwrap();
         let row = inflight(channel, MessageId::new(input));
         assert!(
-            retries::requeue_inflight_for_followup_retry(&shared, &provider, channel, &row)
+            requeue_inflight_for_followup_retry(&shared, &provider, channel, &row)
                 .await
                 .enqueued
         );
@@ -1295,7 +1295,7 @@ mod tests {
                 let mut row = inflight(channel, MessageId::new(input));
                 row.user_text = format!("held source {input}");
                 assert!(
-                    retries::requeue_inflight_for_followup_retry(&shared, &provider, channel, &row)
+                    requeue_inflight_for_followup_retry(&shared, &provider, channel, &row)
                         .await
                         .enqueued
                 );

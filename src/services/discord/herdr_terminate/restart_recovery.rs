@@ -1,6 +1,7 @@
 //! Completes only a positively ended predecessor, without sending any terminal mutation.
 use super::http_force::Expected;
 use super::*;
+use crate::services::session_host::operation_policy::terminate_enabled;
 
 pub(in crate::services::discord) async fn expected_for_restart(
     shared: &Arc<SharedData>,
@@ -132,7 +133,7 @@ pub(in crate::services::discord) async fn recover_ended(
         }
     };
     let unsent = UnsentClose((!retired).then(|| fence.clone()));
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_FENCE).await;
     if load(pool, &request.session_key).await.as_ref() != Ok(&row)
         || !http_force::dispatch_holds(pool, &row, Some(&expected)).await
@@ -171,7 +172,3 @@ pub(in crate::services::discord) async fn recover_ended(
         channel,
     )))
 }
-
-#[cfg(all(test, unix))]
-#[path = "restart_recovery_tests.rs"]
-mod tests;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::campaign::definition::validate_definition;
-use crate::services::campaign_execution::control::tests::{
+use crate::services::campaign_execution::control::test_support::{
     binding, envelope, input, now, prepared, running, step, stop, with_action,
 };
 use serde_json::json;

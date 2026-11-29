@@ -2,8 +2,6 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-pub(crate) use super::migrate::MigrateAction;
-
 mod command_args;
 pub(crate) use command_args::*;
 
@@ -156,11 +154,6 @@ pub(crate) enum Commands {
     Terminations(TerminationsArgs),
     /// Environment diagnostics
     Doctor(DoctorArgs),
-    /// Migration helpers
-    Migrate {
-        #[command(subcommand)]
-        action: MigrateAction,
-    },
     /// Apply pending PostgreSQL migrations before release activation
     #[command(hide = true)]
     ReleaseMigratePostgres,
@@ -183,6 +176,8 @@ pub(crate) enum Commands {
     Activity(ActivityArgs),
     /// Herdr-hosted executions on this node: read-only status, and retire of an ended one
     Herdr(crate::cli::herdr::HerdrArgs),
+    /// Ask the operator to decide, and read a Decision request
+    Decision(crate::cli::decision::DecisionArgs),
 }
 
 /// Subcommands for `adk query` (issue #2651).
@@ -767,7 +762,6 @@ mod tests {
             "api",
             "terminations",
             "doctor",
-            "migrate",
             "release-migrate-postgres",
             "provider-cli",
             "show",
@@ -775,10 +769,19 @@ mod tests {
             "machine-compare",
             "activity",
             "herdr",
+            "decision",
             "help",
         ];
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn removed_migrate_subcommand_is_rejected() {
+        let Err(error) = Cli::try_parse_from(["agentdesk", "migrate", "openclaw"]) else {
+            panic!("migrate must be rejected as an unknown subcommand");
+        };
+        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
     }
 
     #[test]

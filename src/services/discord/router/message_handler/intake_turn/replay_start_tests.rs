@@ -13,6 +13,7 @@ use crate::services::discord::replay_policy::{ExactHandoff, ExactRetry, RetryPer
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     input_hash, test_activation,
 };
+use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use std::time::Duration;
 
 #[path = "dispatch_runtime_tests.rs"]
@@ -21,7 +22,6 @@ mod dispatch_runtime_tests;
 const STALE: &str = "stale-resume";
 
 fn assert_retry_context_eq(actual: Option<&str>, expected: Option<&str>) {
-    use crate::services::discord::router::response_format::retry_prompt_context::RetryPromptContext;
     let actual = RetryPromptContext::restore(actual.map(str::to_owned));
     let expected = RetryPromptContext::restore(expected.map(str::to_owned));
     assert_eq!(actual.raw, expected.raw, "original reply custody");
@@ -1186,7 +1186,7 @@ mod worker_entry_tests {
     ) -> (Host, Arc<crate::services::discord::health::HealthRegistry>) {
         let (registry, _) = owner_runtime_for_tests::registered("claude").await;
         let mut host = host(channels).await;
-        Arc::get_mut(&mut host.shared).unwrap().health_registry = Arc::downgrade(&registry);
+        Arc::get_mut(&mut host.shared).unwrap().health_registry = (&registry).into();
         host.shared
             .http
             .cached_bot_token
@@ -2094,7 +2094,7 @@ async fn started(
         owner_id: "7".into(),
         agent_id: String::new(),
         attachments: serde_json::json!([]),
-        reply_context: crate::services::discord::router::response_format::retry_prompt_context::RetryPromptContext::raw(None).requeue(),
+        reply_context: RetryPromptContext::raw(None).requeue(),
         provenance: "new_input",
     };
     let receipt = write::register_or_reuse(&host.pool, &input, "node-a")
@@ -2333,9 +2333,9 @@ fn exact_retry_starts_only_through_its_continuation_pg() {
             for seen in [Seen::StdoutEof, Seen::Exited { waited: true }, Seen::StderrDrained] {
                 observation.record(seen);
             }
-            let evidence = observation.no_effect_evidence().unwrap();
+            let evidence = observation.no_effect_evidence_for_test().unwrap();
             let ack = write::classify_no_effect(&host.pool, attempt, &evidence).await;
-            let permit = RetryPermit::from_no_effect(ack.unwrap());
+            let permit = RetryPermit::from_no_effect_for_test(ack.unwrap());
             let next = permit.next_nonce().to_string();
             if lose_ack {
                 test_activation::lose_next_ack(channel.get());

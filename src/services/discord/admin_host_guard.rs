@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::SharedData;
+use crate::services::engine_runtime::health_port::{SlotResetOutcome, SlotResetVerdict};
 use crate::services::provider::ProviderKind;
 
 pub(crate) use super::host_defer_gate::{configured_refusal, host_decision_of};
@@ -218,15 +219,26 @@ pub(crate) async fn managed_reset_verdict(
     })
 }
 
-impl ManagedResetVerdict {
-    pub(crate) fn channel_id(&self) -> ChannelId {
+impl SlotResetVerdict for ManagedResetVerdict {
+    fn channel_id(&self) -> ChannelId {
         self.channel_id
     }
 
-    pub(crate) fn refusal(&self) -> Option<&str> {
+    fn refusal(&self) -> Option<&str> {
         self.refusal.as_deref()
     }
 
+    fn apply(self: Box<Self>) -> BoxFuture<'static, SlotResetOutcome> {
+        Box::pin(async move {
+            match (*self).apply().await {
+                ManagedReset::Applied(name) => Ok(name),
+                ManagedReset::Refused(reason) => Err(reason),
+            }
+        })
+    }
+}
+
+impl ManagedResetVerdict {
     /// Clears the approved channel's turn, provider session and managed process. A refusal, or a
     /// runtime whose session changed since the verdict, changes nothing.
     pub(crate) async fn apply(self) -> ManagedReset {
@@ -431,33 +443,6 @@ pub(crate) mod tests;
 pub(crate) mod verified_reset_tests;
 
 #[cfg(test)]
-type VerifiedClearRecheckHook = (u64, Box<dyn FnOnce()>);
-
-#[cfg(test)]
-thread_local! {
-    static BEFORE_VERIFIED_CLEAR_RECHECK: std::cell::RefCell<Option<VerifiedClearRecheckHook>> =
-        Default::default();
-}
-
-#[cfg(test)]
-pub(crate) fn before_verified_clear_recheck_for_tests(
-    channel: u64,
-    action: impl FnOnce() + 'static,
-) {
-    BEFORE_VERIFIED_CLEAR_RECHECK
-        .with(|cell| *cell.borrow_mut() = Some((channel, Box::new(action))));
-}
-
-#[cfg(test)]
-pub(crate) fn run_before_verified_clear_recheck_for_tests(channel: u64) {
-    let action = BEFORE_VERIFIED_CLEAR_RECHECK.with(|cell| {
-        let mut pending = cell.borrow_mut();
-        pending
-            .as_ref()
-            .is_some_and(|(expected, _)| *expected == channel)
-            .then(|| pending.take().unwrap().1)
-    });
-    if let Some(action) = action {
-        action();
-    }
-}
+pub(crate) use crate::services::auto_queue::runtime::verified_clear_probe_tests::{
+    before_verified_clear_recheck_for_tests, run_before_verified_clear_recheck_for_tests,
+};

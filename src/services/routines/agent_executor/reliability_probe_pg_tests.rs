@@ -1,7 +1,10 @@
 //! A fresh run's provider-session probe against PostgreSQL legacy session rows.
+use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::provider::ProviderKind;
-use crate::services::routines::agent_executor::tests::running_run;
-use crate::services::routines::agent_executor::{RoutineAgentExecutor, routine_agent_session_name};
+use crate::services::routines::agent_executor::routine_agent_session_name;
+use crate::services::routines::agent_executor::test_support::{
+    fresh_provider_session_failure_for_test, running_run,
+};
 use crate::services::routines::store::RunningAgentRoutineRun;
 use chrono::{Duration, Utc};
 use serde_json::{Value, json};
@@ -32,7 +35,9 @@ fn probe_session(provider: &str, name: &str) -> String {
 #[cfg(unix)]
 #[tokio::test]
 async fn fresh_probe_failure_stands_only_for_a_found_legacy_row_pg() {
-    use crate::db::dispatched_sessions::hosted_execution::tests::{TOKEN, owner, pending, wire};
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{
+        TOKEN, owner, pending, wire,
+    };
     use crate::services::discord::health::HealthRegistry;
     use crate::services::discord::host_key_derivation::tests::seed_row;
     use crate::services::platform::tmux::PaneLiveness;
@@ -122,7 +127,7 @@ async fn fresh_probe_failure_stands_only_for_a_found_legacy_row_pg() {
     seed("qwen", TOKEN, current("qwen", TOKEN, "w2b qwen"), 6, None).await;
 
     let executor = |registry: Option<Arc<HealthRegistry>>| {
-        RoutineAgentExecutor::new(Arc::new(pool.clone()), registry, 60)
+        build_routine_agent_executor(Arc::new(pool.clone()), registry, 60)
     };
     let registered = executor(Some(registry.clone()));
     let text = |n: u64| Some(json!(channel(n).to_string()));
@@ -207,18 +212,18 @@ async fn fresh_probe_failure_stands_only_for_a_found_legacy_row_pg() {
     for (label, provider, name, channel, liveness, fails) in cases {
         let _pane = PaneLivenessOverrideGuard::set(&probe_session(provider, name), liveness);
         let run = probe_run(provider, name, channel);
-        let failure = registered.fresh_provider_session_failure(&run).await;
+        let failure = fresh_provider_session_failure_for_test(&registered, &run).await;
         assert_eq!(failure.is_some(), fails, "{label}: {failure:?}");
     }
     let _pane = PaneLivenessOverrideGuard::set(&probe_session("claude", "w2b legacy"), dead);
     let run = probe_run("claude", "w2b legacy", text(1));
-    let unregistered = executor(None).fresh_provider_session_failure(&run).await;
+    let unregistered = fresh_provider_session_failure_for_test(&executor(None), &run).await;
     assert_eq!(
         unregistered, None,
         "no registered hash is not a legacy answer"
     );
     pool.close().await;
-    let failed = registered.fresh_provider_session_failure(&run).await;
+    let failed = fresh_provider_session_failure_for_test(&registered, &run).await;
     assert_eq!(failed, None, "a failed lookup is not a legacy answer");
     db.drop().await;
 }

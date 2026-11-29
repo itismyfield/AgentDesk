@@ -1,6 +1,7 @@
 //! Durable custody for a detached episode; retries only POST new messages.
 
 use super::*;
+use crate::services::discord::shared_state::health_ports::ChannelRuntimeLookup;
 use crate::services::discord::{
     inflight::{CodexRange, InflightTurnIdentity, RelayOwnerKind, load_inflight_state_read_only},
     outbound::{self, delivery_record as dr},
@@ -383,18 +384,10 @@ pub(in crate::services::discord) mod custody_test_adapter {
         )
         .await
     }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn unreadable_retained_custody_keeps_restored_head_pg() {
-        crate::services::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::custody_tests::unreadable_retained_custody_case(
-            concat!(module_path!(), "::unreadable_retained_custody_keeps_restored_head_pg"),
-        ).await;
-    }
 }
 
 pub(in crate::services::discord) async fn resume(
-    registry: &crate::services::discord::health::HealthRegistry,
+    registry: &impl ChannelRuntimeLookup,
     payload: &mut serde_json::Value,
     checkpoint: &crate::services::discord::terminal_delivery_custody::CustodyCheckpoint,
 ) -> Result<bool, String> {
@@ -700,7 +693,7 @@ pub(super) async fn resume_with_gateway(
 pub(super) fn cancelled_terminal_response(
     full_response: &str,
     response_sent_offset: usize,
-    restart_mode: Option<crate::services::discord::restart_mode::InflightRestartMode>,
+    restart_mode: Option<crate::domain::lifecycle::InflightRestartMode>,
     banner: &crate::services::discord::session_banner::DiscordTurnSessionBanner<'_>,
 ) -> String {
     let remaining_response = response_portion_after_offset(full_response, response_sent_offset);
