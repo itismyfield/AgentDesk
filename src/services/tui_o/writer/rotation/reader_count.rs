@@ -27,7 +27,7 @@ impl<B: BindingEvents> Sources<B> {
         let count = raw - left_out.len();
         let now = SystemTime::now();
         let stalled: Vec<_> = (left_out.into_iter())
-            .filter(|r| !(self.provider == ShadowProvider::Claude && held_by_age(r, now)))
+            .filter(|r| !held_by_age(r, now))
             .map(|r| source_key(&r.source))
             .collect();
         if count > MAX_READERS && !self.readers_alarmed {
