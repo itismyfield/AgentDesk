@@ -1727,6 +1727,7 @@ marker_detail = "no terminal marker"
 # port at all, and that is fail-closed by construction below.
 health_port_from_log = ""
 peer_baseline = "none"
+peer_readers = ""
 try:
     with open(log_path, encoding="utf-8", errors="replace") as handle:
         for raw_line in handle:
@@ -1741,6 +1742,9 @@ try:
                 # #8496: the peer keep-new baseline, from the log that carries its marker.
                 kept = re.fullmatch(r"▸ \\[rollback-verdict\\] keep-new blocking=<[^<>]*> before=<([A-Za-z0-9_:.,%~|-]+)> new=<none>", line)
                 peer_baseline = f"kept:{kept.group(1)}" if kept and kept.group(1) != "none" else "none"
+            elif line.startswith("▸ Pre-existing reader-count alarms (non-blocking after deploy): "):
+                ids = line.rsplit(": ", 1)[1]
+                peer_readers = ids if re.fullmatch(r"[0-9]+(?:[|][0-9]+)*", ids) else ""
             else:
                 port_match = re.fullmatch(
                     r"▸ Waiting for release health on :([0-9]+)\\.\\.\\.", line
@@ -1826,6 +1830,7 @@ fields = [
 # over the text and the whole script stops parsing.)
 fields.append(health_body)
 fields.append(peer_baseline)
+fields.append(f"readers:{peer_readers}")
 print("\\t".join(fields))
 PY
 EOF
@@ -1900,15 +1905,15 @@ _wait_for_peer_deploy_verdict() {
     local health_detail="not probed"
     local health_body=""
     local health_ready="false"
-    local probe_output peer_baseline
+    local probe_output peer_baseline peer_readers
 
     while :; do
-        health_body="" peer_baseline=""
+        health_body="" peer_baseline="" peer_readers=""
         if probe_output="$(_probe_peer_deploy_state \
             "$peer" "$peer_log_path" "$peer_manifest_path" "$peer_health_port")"; then
             IFS=$'\t' read -r \
                 marker_status marker_detail observed_repo_head repo_detail health_status health_detail \
-                health_body peer_baseline \
+                health_body peer_baseline peer_readers \
                 <<<"$probe_output"
             PEER_VERDICT_MARKER="$marker_status"
         else
@@ -1954,7 +1959,7 @@ _wait_for_peer_deploy_verdict() {
         if [ -n "$health_body" ] \
             && health_json_is_ready "$health_body" 1 1 1 1 >/dev/null 2>&1; then
             health_ready="true"
-        elif [ -n "$health_body" ] && _deploy_peer_kept_preexisting "$health_body" "$peer_baseline"; then
+        elif [ -n "$health_body" ] && _deploy_peer_kept_preexisting "$health_body" "$peer_baseline" "$peer_readers"; then
             health_ready="true"
         fi
 

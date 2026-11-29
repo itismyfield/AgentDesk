@@ -50,8 +50,12 @@ _deploy_keep_new_on_preexisting_degraded() {
 }
 
 _deploy_peer_kept_preexisting() {
-    # $1 the body the primary just read from the peer, $2 the probe's baseline field
-    # taken from this deploy's own peer log. The peer's keep-new is judged again here.
-    case "$2" in kept:?*) ;; *) return 1 ;; esac
-    _deploy_keep_new_on_preexisting_degraded "$1" "${2#kept:}" >/dev/null
+    # $1 the body the primary just read from the peer; $2 and $3 the baseline and the
+    # reader exemptions from this deploy's own peer log. The peer's keep-new is judged
+    # again with the peer's own lists; a missing or malformed reader list exempts none.
+    local readers="${3:-}" ids_re='^[0-9]+([|][0-9]+)*$'
+    case "${2:-}" in kept:?*) ;; *) return 1 ;; esac
+    [[ "$readers" == readers:* ]] && readers="${readers#readers:}" && [[ "$readers" =~ $ids_re ]] || readers=""
+    DEPLOY_PREEXISTING_READER_CHANNEL_IDS="$readers" \
+        _deploy_keep_new_on_preexisting_degraded "$1" "${2#kept:}" >/dev/null
 }
