@@ -23,7 +23,6 @@ impl BodyIndex {
             .flatten()
             .copied()
             .collect();
-        found.sort_unstable();
         found.dedup();
         found
     }
