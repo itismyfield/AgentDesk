@@ -670,7 +670,8 @@ async fn untrimmed_split_ledger_never_settles_the_body_after_a_dropped_blank_pie
                 unit_key,
                 piece_index,
                 payload,
-                anchor_id: 100,
+                // Posted A raises the ledger anchor to its message id.
+                anchor_id: if serial == 0 { 100 } else { 900 },
                 epoch: 1,
                 local_retry: None,
                 notice_origin: None,
@@ -708,9 +709,13 @@ async fn untrimmed_split_ledger_never_settles_the_body_after_a_dropped_blank_pie
                 .record_operator_resume(CHANNEL, 1, "operator", "restored")
                 .unwrap();
         }
+        assert_eq!(harness.channel().ledger().violation(), None, "{state}");
         // An unapproved refusal still blocks the writer at construction, as before.
         let blocked = state == "rejected";
         let mut writer = harness.writer();
+        let cause = writer.stop_cause().map(|cause| &cause.alarm);
+        let refused = matches!(cause, Some(WriterAlarm::Blocked { status: 400 }));
+        assert_eq!(refused, blocked, "{state}: {cause:?}");
         for item in &work {
             let step = writer.deliver(item).await;
             assert_eq!(
