@@ -116,7 +116,7 @@ pub(super) fn idle_jsonl_inflight_mismatches_session(
 }
 
 pub(super) fn idle_jsonl_should_skip_mismatched_inflight(
-    _last_inflight_seen_at: &mut HashMap<String, Instant>,
+    _last_inflight_seen_at: &mut HashMap<String, tokio::time::Instant>,
     matched: &MatchedChannel,
     channel_id: u64,
     inflight: &InflightTurnState,
@@ -130,7 +130,7 @@ pub(super) fn idle_jsonl_should_skip_mismatched_inflight(
 }
 
 pub(super) fn idle_jsonl_apply_active_inflight_gate(
-    last_inflight_seen_at: &mut HashMap<String, Instant>,
+    last_inflight_seen_at: &mut HashMap<String, tokio::time::Instant>,
     matched: &MatchedChannel,
     channel_id: u64,
     inflight: &InflightTurnState,
@@ -143,7 +143,10 @@ pub(super) fn idle_jsonl_apply_active_inflight_gate(
     ) {
         return IdleJsonlInflightGateDecision::SuppressWithoutConsuming;
     }
-    last_inflight_seen_at.insert(matched.expected_session_name.clone(), Instant::now());
+    last_inflight_seen_at.insert(
+        matched.expected_session_name.clone(),
+        tokio::time::Instant::now(),
+    );
     IdleJsonlInflightGateDecision::DeferUntilCommitted
 }
 
@@ -253,8 +256,8 @@ pub(super) enum IdlePending {
 pub(super) fn prune_idle_jsonl_session_state(
     seen_sessions: &HashSet<String>,
     offsets: &mut HashMap<String, IdleCursor>,
-    first_seen_at: &mut HashMap<String, Instant>,
-    last_inflight_seen_at: &mut HashMap<String, Instant>,
+    first_seen_at: &mut HashMap<String, tokio::time::Instant>,
+    last_inflight_seen_at: &mut HashMap<String, tokio::time::Instant>,
     session_init_seen: &mut HashSet<String>,
     session_generation_signatures: &mut HashMap<String, i64>,
     pending_ends: &mut HashMap<String, IdlePending>,
