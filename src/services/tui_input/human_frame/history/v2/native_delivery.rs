@@ -35,7 +35,7 @@ impl Delivered {
             .iter()
             .filter_map(|p| p.registration.as_ref().map(|r| (r, p.entry.as_ref())));
         let mut delivered = HashSet::new();
-        for (registration, entry) in live.chain(planned).chain(passive) {
+        for (registration, entry) in live.chain(planned) {
             if registration.key["attempt"]["provider"] != provider {
                 continue;
             }
