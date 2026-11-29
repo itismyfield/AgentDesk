@@ -2,8 +2,9 @@
 
 pub(super) mod claim;
 
-use super::{drain_message_outbox_batch_once, outbox_actionable_delivery};
+use super::outbox_actionable_delivery;
 use crate::services::discord::health::HealthRegistry;
+use claim::ClaimScope;
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -103,6 +104,20 @@ pub(crate) async fn drain_message_outbox_once(
         }
     })
     .await
+}
+
+/// One leader-loop batch: every row except an input notice another host owns.
+pub(super) async fn drain_message_outbox_batch_once<F, Fut>(
+    pg_pool: &PgPool,
+    claim_owner: Option<&str>,
+    deliver: F,
+) -> usize
+where
+    F: FnMut(super::PendingMessageOutboxRow) -> Fut,
+    Fut: std::future::Future<Output = (String, String)>,
+{
+    let scope = ClaimScope::general();
+    super::drain_message_outbox_batch_scoped(pg_pool, claim_owner, &scope, deliver).await
 }
 
 pub(super) async fn fence_delivery(

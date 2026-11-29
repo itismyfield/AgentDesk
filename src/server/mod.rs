@@ -2196,20 +2196,22 @@ async fn schedule_message_outbox_retry_pg(
     Ok(())
 }
 
-use outbox_worker::claim::claim_pending_message_outbox_batch_pg;
+use outbox_worker::claim::{ClaimScope, claim_pending_message_outbox_batch_pg};
+#[cfg(test)]
+use outbox_worker::drain_message_outbox_batch_once;
 
-async fn drain_message_outbox_batch_once<F, Fut>(
+async fn drain_message_outbox_batch_scoped<F, Fut>(
     pg_pool: &PgPool,
     claim_owner: Option<&str>,
+    scope: &ClaimScope,
     mut deliver: F,
 ) -> usize
 where
     F: FnMut(PendingMessageOutboxRow) -> Fut,
     Fut: std::future::Future<Output = (String, String)>,
 {
-    let pending =
-        claim_pending_message_outbox_batch_pg(pg_pool, claim_owner.unwrap_or("message-outbox"))
-            .await;
+    let claim_owner = claim_owner.unwrap_or("message-outbox");
+    let pending = claim_pending_message_outbox_batch_pg(pg_pool, claim_owner, scope).await;
     if pending.is_empty() {
         return 0;
     }

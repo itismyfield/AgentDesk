@@ -1,6 +1,6 @@
 use super::{
     INPUT_NOT_SENT_WARNING, Notice, NoticeKind, episode_markers, needs_notice, notice_or_warn,
-    read_episode_marker,
+    owner, read_episode_marker,
 };
 use crate::services::discord::{ProviderKind, runtime_store};
 use crate::services::maintenance::runtime_retention;
@@ -97,7 +97,7 @@ async fn enqueue_notice(
     tx: &mut Transaction<'_, Postgres>,
     notice: &Notice,
 ) -> Result<i64, OutboxEnqueueError> {
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
+    let id = enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
         tx,
         OutboxMessage {
             target: &notice.target,
@@ -108,7 +108,11 @@ async fn enqueue_notice(
             session_key: Some(&notice.session),
         },
     )
-    .await
+    .await?;
+    if matches!(notice.kind, Some(NoticeKind::InputNotSent { .. })) {
+        owner::stamp(tx, id).await?;
+    }
+    Ok(id)
 }
 
 pub(super) async fn reconcile(
@@ -162,14 +166,18 @@ pub(super) async fn reconcile(
             enqueue_notice(&mut tx, notice).await?
         }
     };
+    // A kept input notice names this host, the one that just judged it, as its owner.
     sqlx::query(
         "UPDATE message_outbox
             SET custody_notice_validated=TRUE,
                 status=CASE WHEN status='held' THEN 'pending' ELSE status END,
-                dedupe_expires_at=NULL
+                dedupe_expires_at=NULL,
+                custody_notice_owner=CASE WHEN $2 THEN $3 ELSE custody_notice_owner END
           WHERE id=$1",
     )
     .bind(id)
+    .bind(matches!(notice.kind, Some(NoticeKind::InputNotSent { .. })))
+    .bind(owner::custody_notice_owner())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -224,8 +232,9 @@ async fn validate_shared_claim(
     lease: (&str, DateTime<Utc>),
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let verified: Option<bool> = sqlx::query_scalar(
-        "SELECT custody_notice_validated FROM message_outbox
+    let claimed: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT custody_notice_validated, split_part(content, chr(10), 1) = $7
+           FROM message_outbox
           WHERE id=$1 AND target=$2 AND session_key=$3 AND dedupe_key=$4
             AND source='boot_custody_notice' AND reason_code='boot_custody.notice'
             AND status='processing' AND claim_owner=$5 AND claimed_at=$6
@@ -237,24 +246,35 @@ async fn validate_shared_claim(
     .bind(notice_key(target, session))
     .bind(lease.0)
     .bind(lease.1)
+    .bind(INPUT_NOT_SENT_WARNING)
     .fetch_optional(&mut *tx)
     .await?;
-    if verified == Some(false) {
-        // Use the existing held-row GC, measured from the original enqueue.
+    // Shared validation never sends an input notice: only its owner's local verdict does.
+    let allowed = claimed == Some((true, false));
+    if claimed.is_some() && !allowed {
+        // Another host's input notice goes back to it; the rest wait under the held-row GC,
+        // measured from the original enqueue.
         sqlx::query(
             "UPDATE message_outbox
-                SET status='held', claim_owner=NULL, claimed_at=NULL, next_attempt_at=NULL,
-                    dedupe_expires_at=created_at + ($2::bigint * INTERVAL '1 second')
+                SET status=CASE WHEN custody_notice_owner IS NOT NULL
+                                 AND custody_notice_owner IS DISTINCT FROM $3
+                                THEN 'pending' ELSE 'held' END,
+                    dedupe_expires_at=CASE WHEN custody_notice_owner IS NOT NULL
+                                            AND custody_notice_owner IS DISTINCT FROM $3
+                                           THEN NULL
+                                           ELSE created_at + ($2::bigint * INTERVAL '1 second') END,
+                    claim_owner=NULL, claimed_at=NULL, next_attempt_at=NULL
               WHERE id=$1 AND (delivery_fence_checked_at IS NULL
                               OR delivery_fence_checked_at < claimed_at)",
         )
         .bind(id)
         .bind(runtime_retention::RETENTION.as_secs() as i64)
+        .bind(owner::custody_notice_owner())
         .execute(&mut *tx)
         .await?;
     }
     tx.commit().await?;
-    Ok(verified == Some(true))
+    Ok(allowed)
 }
 
 fn find_notice(root: &Path, target: &str, session: &str) -> Option<Notice> {

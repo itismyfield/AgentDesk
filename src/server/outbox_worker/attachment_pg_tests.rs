@@ -135,7 +135,9 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
     tx.commit().await.unwrap();
     let mut claimed = Vec::new();
     for _ in 0..6 {
-        let batch = claim_pending_message_outbox_batch_pg(&pool, "before-restart").await;
+        let batch =
+            claim_pending_message_outbox_batch_pg(&pool, "before-restart", &ClaimScope::general())
+                .await;
         assert_eq!(batch.len(), 1, "image claim batch must contain one payload");
         claimed.extend(batch);
     }
@@ -171,7 +173,8 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
     )
     .await
     .unwrap();
-    let retry = claim_pending_message_outbox_batch_pg(&pool, "after-restart").await;
+    let retry =
+        claim_pending_message_outbox_batch_pg(&pool, "after-restart", &ClaimScope::general()).await;
     assert_eq!(retry.len(), 1);
     assert_eq!(retry[0].id, persistent);
     assert_eq!(retry[0].delivery_ids(), ids);
@@ -190,7 +193,8 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
         .await
         .unwrap();
     lease_tx.commit().await.unwrap();
-    let reclaimed = claim_pending_message_outbox_batch_pg(&pool, "stale-restart").await;
+    let reclaimed =
+        claim_pending_message_outbox_batch_pg(&pool, "stale-restart", &ClaimScope::general()).await;
     assert_eq!(reclaimed.len(), 1);
     assert_eq!(reclaimed[0].delivery_ids(), ids);
     assert!(matches!(
@@ -223,7 +227,9 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
     )
     .await
     .unwrap();
-    let redriven = claim_pending_message_outbox_batch_pg(&pool, "redriven-worker").await;
+    let redriven =
+        claim_pending_message_outbox_batch_pg(&pool, "redriven-worker", &ClaimScope::general())
+            .await;
     assert_eq!(redriven.len(), 1);
     assert_eq!(redriven[0].id, persistent);
     assert_eq!(
@@ -338,7 +344,8 @@ async fn image_prod_options_and_sent_cleanup_preserve_sentinel_pg() {
             .await
             .unwrap();
     tx.commit().await.unwrap();
-    let claimed = claim_pending_message_outbox_batch_pg(&pool, "image-options").await;
+    let claimed =
+        claim_pending_message_outbox_batch_pg(&pool, "image-options", &ClaimScope::general()).await;
     assert_eq!(claimed.len(), 1);
     let row = &claimed[0];
     let expected = row.attachment.as_ref().unwrap().as_ref().unwrap();
@@ -425,7 +432,7 @@ async fn enqueue_kinds(pool: &PgPool, prefix: &str, kinds: &str) -> Vec<i64> {
 }
 
 async fn claim_ids(pool: &PgPool) -> Vec<i64> {
-    claim_pending_message_outbox_batch_pg(pool, "order-owner")
+    claim_pending_message_outbox_batch_pg(pool, "order-owner", &ClaimScope::general())
         .await
         .iter()
         .map(|row| row.id)
@@ -514,10 +521,12 @@ async fn image_claim_batch_budget_and_old_consumer_barrier_pg() {
         Some("55000"),
         "old outbox consumer must never claim an image as text"
     );
-    let batch = claim_pending_message_outbox_batch_pg(&pool, "budget-new").await;
+    let batch =
+        claim_pending_message_outbox_batch_pg(&pool, "budget-new", &ClaimScope::general()).await;
     assert_eq!(batch.len(), 1, "a second image ends the batch prefix");
     assert_eq!(batch[0].id, first);
-    let second = claim_pending_message_outbox_batch_pg(&pool, "budget-next").await;
+    let second =
+        claim_pending_message_outbox_batch_pg(&pool, "budget-next", &ClaimScope::general()).await;
     assert_eq!(second.len(), 3);
     assert_eq!(
         second
@@ -667,7 +676,9 @@ async fn image_api_fire_outbox_authorized_wire_and_sent_cleanup_pg() {
         .await
         .unwrap();
     assert_eq!(parent, "sent");
-    let claimed = claim_pending_message_outbox_batch_pg(&pool, "image-e2e-outbox").await;
+    let claimed =
+        claim_pending_message_outbox_batch_pg(&pool, "image-e2e-outbox", &ClaimScope::general())
+            .await;
     assert_eq!(claimed.len(), 1);
     let row = &claimed[0];
     let options = outbox_actionable_delivery::delivery_options(row).unwrap();
