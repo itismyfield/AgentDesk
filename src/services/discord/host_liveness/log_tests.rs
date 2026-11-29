@@ -78,3 +78,60 @@ fn deferred_probe_logs_an_absent_row_separately() {
     assert!(lines[0].contains("row_present=false"), "{lines:?}");
     assert!(!lines[0].contains("row_tmux="), "{lines:?}");
 }
+
+#[test]
+fn a_death_marker_is_new_evidence_for_a_deferred_probe() {
+    let lines = probe_logs(|name, marker| {
+        std::fs::write(marker, "herdr").unwrap();
+        assert!(!local_tmux(name, None));
+        assert!(!local_tmux(name, None));
+        let dead_marker = crate::services::tmux_common::session_dead_marker_path(name);
+        std::fs::write(dead_marker, "dead").unwrap();
+        assert!(!local_tmux(name, None));
+        assert!(!local_tmux(name, None));
+    });
+    assert_eq!(
+        levels(&lines),
+        ["INFO", "DEBUG", "INFO", "DEBUG"],
+        "{lines:?}"
+    );
+    assert!(lines[0].contains("pane_dead_marker=false"), "{lines:?}");
+    assert!(lines[2].contains("pane_dead_marker=true"), "{lines:?}");
+}
+
+#[test]
+fn concurrent_observations_agree_on_one_first_sighting() {
+    use crate::logging::observation::{Change, Observations};
+    use std::sync::Barrier;
+
+    let observations = Observations::default();
+    let barrier = Barrier::new(8);
+    let changes = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    observations.record("session", "deferred")
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|task| task.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|&&change| change == Change::First)
+            .count(),
+        1
+    );
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|&&change| change == Change::Repeated)
+            .count(),
+        7
+    );
+}

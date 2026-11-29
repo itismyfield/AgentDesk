@@ -2,11 +2,12 @@
 //! local host evidence is not tmux is never probed as tmux and never reads dead or absent.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use super::SharedData;
 use super::host_teardown_gate::shared_teardown;
 use super::inflight::{InflightTurnState, KeyedTeardown};
+use crate::logging::observation::{Change, Observations};
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -14,7 +15,8 @@ use crate::services::session_host::operation_policy::historical_execution_livene
 use crate::services::session_host::{
     HostLiveness, HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
 };
-use crate::services::tmux_common::host_marker::read_host_kind_marker;
+use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+use crate::services::tmux_common::session_dead_marker_path;
 use crate::services::tmux_turn_liveness::IndependentTmuxReadiness;
 
 /// Tmux only when neither the `.host_kind` marker nor the inflight row records another
@@ -25,17 +27,41 @@ pub(in crate::services::discord) fn local_tmux(
 ) -> bool {
     let marker = read_host_kind_marker(name);
     let marker_tmux = crate::services::session_host::operation_policy::marker_is_tmux(&marker);
-    let row_tmux =
-        row.is_none_or(|row| row.host_locator.is_none() && !row.runtime_kind_unknown_on_disk);
-    if !(marker_tmux && row_tmux) {
+    let row_tmux = row.map(|row| row.host_locator.is_none() && !row.runtime_kind_unknown_on_disk);
+    let admitted = marker_tmux && row_tmux.unwrap_or(true);
+
+    // A new wrapper death marker changes the evidence for a deferred liveness probe.
+    let pane_dead_marker = (!admitted).then(|| Path::new(&session_dead_marker_path(name)).exists());
+    type Deferral = (HostKindMarker, Option<bool>, bool);
+    // A marker-only observation has no evidence about the row seen by other probes.
+    type Probe = (String, bool);
+    static OBSERVATIONS: LazyLock<Observations<Probe, Option<Deferral>>> =
+        LazyLock::new(Observations::default);
+    let change = OBSERVATIONS.record(
+        (name.to_owned(), row.is_some()),
+        pane_dead_marker.map(|dead| (marker.clone(), row_tmux, dead)),
+    );
+    if !admitted {
+        adk_runtime::log_observation!(
+            change,
+            INFO,
+            name,
+            ?marker,
+            row_present = row.is_some(),
+            row_tmux,
+            pane_dead_marker,
+            "tmux probe deferred: host is not tmux"
+        );
+    } else if change == Change::Changed {
         tracing::info!(
             name,
             ?marker,
+            row_present = row.is_some(),
             row_tmux,
-            "tmux probe deferred: host is not tmux"
+            "tmux probe resumed"
         );
     }
-    marker_tmux && row_tmux
+    admitted
 }
 
 /// Pane liveness of a local tmux session; anything else is `Unknown` with no probe.

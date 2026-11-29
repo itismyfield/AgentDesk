@@ -13,6 +13,50 @@ use super::deferred_restart::{
 use super::gateway_lease_recovery::{TerminalProof, terminal_proof};
 
 #[cfg(unix)]
+use crate::logging::observation::{Change, Observations};
+#[cfg(unix)]
+use health::reachability::verdict::ReachabilityUnknownReason;
+#[cfg(unix)]
+use std::sync::LazyLock;
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReachabilityLogState {
+    Waiting,
+    Unavailable(ReachabilityUnknownReason),
+    Available,
+}
+
+#[cfg(unix)]
+fn log_reachability_observation(
+    provider: &ProviderKind,
+    channel_id: u64,
+    session: &str,
+    state: ReachabilityLogState,
+) {
+    type Watcher = (ProviderKind, u64, String);
+    static OBSERVATIONS: LazyLock<Observations<Watcher, ReachabilityLogState>> =
+        LazyLock::new(Observations::default);
+    let change = OBSERVATIONS.record((provider.clone(), channel_id, session.to_owned()), state);
+    match state {
+        ReachabilityLogState::Unavailable(reason) => adk_runtime::log_observation!(
+            change,
+            WARN,
+            provider = provider.as_str(),
+            channel_id,
+            ?reason,
+            "reachability observation unavailable; provider runtime continues"
+        ),
+        ReachabilityLogState::Available if change == Change::Changed => tracing::info!(
+            provider = provider.as_str(),
+            channel_id,
+            "reachability observation available again"
+        ),
+        _ => {}
+    }
+}
+
+#[cfg(unix)]
 fn capture_reachability_watcher_incarnation(
     shared: &SharedData,
     tmux_session_name: &str,
@@ -80,7 +124,13 @@ pub(super) fn run_bot_spawn_reachability_observation(
                     ) else {
                         continue;
                     };
+                    let log_observation = |state| {
+                        log_reachability_observation(
+                            &provider_for_tick, binding.owner_channel_id.get(), &session, state,
+                        );
+                    };
                     if binding.output_path.is_none() {
+                        log_observation(ReachabilityLogState::Waiting);
                         tracing::warn!(
                             provider = provider_for_tick.as_str(),
                             channel_id = binding.owner_channel_id.get(),
@@ -92,6 +142,7 @@ pub(super) fn run_bot_spawn_reachability_observation(
                         &provider_for_tick,
                         binding.owner_channel_id.get(),
                     ) else {
+                        log_observation(ReachabilityLogState::Waiting);
                         tracing::warn!(
                             provider = provider_for_tick.as_str(),
                             channel_id = binding.owner_channel_id.get(),
@@ -102,12 +153,7 @@ pub(super) fn run_bot_spawn_reachability_observation(
                     let snapshot = match snapshot.expect("output path checked above") {
                         Ok(snapshot) => snapshot,
                         Err(reason) => {
-                            tracing::warn!(
-                                provider = provider_for_tick.as_str(),
-                                channel_id = binding.owner_channel_id.get(),
-                                ?reason,
-                                "reachability observation unavailable; provider runtime continues"
-                            );
+                            log_observation(ReachabilityLogState::Unavailable(reason));
                             continue;
                         }
                     };
@@ -129,6 +175,7 @@ pub(super) fn run_bot_spawn_reachability_observation(
 
                     match state {
                         health::reachability::observation::ReachabilityObservationState::Bootstrapped => {
+                            log_observation(ReachabilityLogState::Available);
                             tracing::debug!(
                                 provider = provider_for_tick.as_str(),
                                 channel_id = binding.owner_channel_id.get(),
@@ -139,6 +186,7 @@ pub(super) fn run_bot_spawn_reachability_observation(
                             commit,
                             unknown_reason,
                         } => {
+                            log_observation(ReachabilityLogState::Available);
                             tracing::debug!(
                                 provider = provider_for_tick.as_str(),
                                 channel_id = binding.owner_channel_id.get(),
@@ -152,12 +200,7 @@ pub(super) fn run_bot_spawn_reachability_observation(
                         health::reachability::observation::ReachabilityObservationState::Unknown {
                             reason,
                         } => {
-                            tracing::warn!(
-                                provider = provider_for_tick.as_str(),
-                                channel_id = binding.owner_channel_id.get(),
-                                ?reason,
-                                "reachability observation unavailable; provider runtime continues"
-                            );
+                            log_observation(ReachabilityLogState::Unavailable(reason));
                         }
                     }
                 }
