@@ -73,50 +73,65 @@ pub(super) fn spawn_boot_custody_notice(provider: &ProviderKind, pool: Option<Pg
     let custody = root.join("discord_custody").join(provider.as_str());
     let provider = provider.clone();
     crate::services::discord::task_supervisor::spawn_observed("boot_custody_notice", async move {
-        let lock = match retention::lock(&custody, false) {
-            Err(error)
-                if matches!(
-                    error.get_ref().and_then(|inner| inner.downcast_ref()),
-                    Some(fs::TryLockError::WouldBlock)
-                ) =>
-            {
-                let path = custody.clone();
-                let wait = tokio::task::spawn_blocking(move || retention::lock(&path, true));
-                tracing::warn!(
-                    name: "boot_custody_lock_contended",
-                    provider = provider.as_str(),
-                    "custody notices wait for custody lock"
-                );
-                wait.await.map_err(std::io::Error::other).flatten()
-            }
-            lock => lock,
-        };
-        enqueue_custody_notices_with_lock(&custody, &provider, pool.as_ref(), lock).await;
+        if try_enqueue_custody_notices(&custody, &provider, pool.as_ref())
+            .await
+            .is_some()
+        {
+            return;
+        }
+
+        // The blocking worker releases the guard before returning to the async task.
+        let path = custody.clone();
+        let wait = tokio::task::spawn_blocking(move || retention::lock(&path, true).map(drop));
+        tracing::warn!(
+            name: "boot_custody_lock_contended",
+            provider = provider.as_str(),
+            "custody notices wait for custody lock"
+        );
+        if let Err(error) = wait.await.map_err(std::io::Error::other).flatten() {
+            tracing::warn!(provider = provider.as_str(), %error, "custody notices could not acquire custody lock");
+            return;
+        }
+        enqueue_custody_notices(&custody, &provider, pool.as_ref()).await;
     });
 }
 
-#[cfg(test)]
+/// Recovers undelivered notices and retires expired delivered custody when its lock is free.
 pub(super) async fn enqueue_custody_notices(
     custody: &Path,
     provider: &ProviderKind,
     pool: Option<&PgPool>,
 ) -> usize {
-    let lock = retention::lock(custody, false);
-    enqueue_custody_notices_with_lock(custody, provider, pool, lock).await
+    try_enqueue_custody_notices(custody, provider, pool)
+        .await
+        .unwrap_or_else(|| {
+            tracing::warn!(
+                provider = provider.as_str(),
+                "custody notices wait for custody lock"
+            );
+            0
+        })
 }
 
-/// Recovers undelivered notices and retires expired delivered custody; failures only log.
-async fn enqueue_custody_notices_with_lock(
+/// Returns `None` when another caller holds the custody lock.
+async fn try_enqueue_custody_notices(
     custody: &Path,
     provider: &ProviderKind,
     pool: Option<&PgPool>,
-    lock: std::io::Result<fs::File>,
-) -> usize {
-    let _lock = match lock {
+) -> Option<usize> {
+    let _lock = match retention::lock(custody, false) {
         Ok(lock) => lock,
+        Err(error)
+            if matches!(
+                error.get_ref().and_then(|inner| inner.downcast_ref()),
+                Some(fs::TryLockError::WouldBlock)
+            ) =>
+        {
+            return None;
+        }
         Err(error) => {
             tracing::warn!(provider = provider.as_str(), %error, "custody notices could not acquire custody lock");
-            return 0;
+            return Some(0);
         }
     };
     let mut enqueued = 0;
@@ -176,7 +191,7 @@ async fn enqueue_custody_notices_with_lock(
         );
     }
     retired.log(provider);
-    enqueued
+    Some(enqueued)
 }
 
 async fn needs_notice(pool: &PgPool, notice: &Notice) -> bool {
