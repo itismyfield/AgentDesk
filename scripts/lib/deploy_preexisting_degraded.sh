@@ -3,6 +3,15 @@
 # reported, a rollback cannot clear them and the old binary may not read state the
 # new one wrote. Keep the new binary then; any other failure still rolls back.
 
+_deploy_degraded_before_blocking() {
+    # The pre-restart body's blocking reasons under the same deploy policy. A reason
+    # nonblocking then by structural proof is not a baseline once that proof is gone.
+    local health_json="$1" ere blocking
+    ere=$(_health_json_deploy_nonblocking_ere_for_body "$health_json" 1 1) || return 0
+    blocking=$(_health_json_deploy_blocking_reasons "$health_json" "$ere")
+    [ "$blocking" = unreadable_degraded_reasons ] || printf '%s' "$blocking"
+}
+
 _deploy_gate_body_is_serving_degraded() {
     local health_json="$1"
     [ "$(_health_json_status "$health_json")" = degraded ] || return 1
@@ -20,7 +29,7 @@ _deploy_reason_is_preexisting() {
 }
 
 _deploy_keep_new_on_preexisting_degraded() {
-    # $1 last gate body, $2 pre-restart reasons. 0 keeps the new binary.
+    # $1 last gate body, $2 pre-restart blocking reasons. 0 keeps the new binary.
     local health_json="$1" before="$2" blocking="" new="" reason ere verdict=rollback
     if _deploy_gate_body_is_serving_degraded "$health_json" \
         && ere=$(_health_json_deploy_nonblocking_ere_for_body "$health_json" 1 1); then
@@ -38,4 +47,11 @@ _deploy_keep_new_on_preexisting_degraded() {
     [ -z "$new" ] && verdict=keep-new
     echo "▸ [rollback-verdict] ${verdict} blocking=<${blocking:-none}> before=<${before:-none}> new=<${new:-none}>"
     [ "$verdict" = keep-new ]
+}
+
+_deploy_peer_kept_preexisting() {
+    # $1 the body the primary just read from the peer, $2 the probe's baseline field
+    # taken from this deploy's own peer log. The peer's keep-new is judged again here.
+    case "$2" in kept:?*) ;; *) return 1 ;; esac
+    _deploy_keep_new_on_preexisting_degraded "$1" "${2#kept:}" >/dev/null
 }
