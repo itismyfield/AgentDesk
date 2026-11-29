@@ -281,7 +281,8 @@ impl super::ChannelMailboxSnapshot {
             self.pending_user_dispatch,
             &self.pending_user_dispatch_source_ids,
         );
-        queued.chain(reserved).any(|id| !protected.contains(&id))
+        drop(reserved);
+        queued.any(|id| !protected.contains(&id))
     }
 }
 
