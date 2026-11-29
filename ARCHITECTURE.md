@@ -2037,7 +2037,10 @@ src/
 │   │   │   ├── restart_recovery.rs
 │   │   │   ├── restart_recovery_tests.rs
 │   │   │   ├── retired_wake.rs
-│   │   │   └── root_replaced.rs
+│   │   │   ├── root_replaced.rs
+│   │   │   ├── root_replaced_hook_test_support.rs
+│   │   │   ├── route_fixture_test_support.rs
+│   │   │   └── terminate_hook_test_support.rs
 │   │   ├── host_key_derivation/
 │   │   │   ├── ke_session_tests.rs
 │   │   │   └── ke_tests.rs
@@ -2092,7 +2095,8 @@ src/
 │   │   │   │   ├── native_input_tests.rs
 │   │   │   │   ├── restart_marker_lifetime_tests.rs
 │   │   │   │   ├── restore_failure.rs
-│   │   │   │   └── scoped_restore.rs
+│   │   │   │   ├── scoped_restore.rs
+│   │   │   │   └── stale_read_test_support.rs
 │   │   │   ├── save_store/
 │   │   │   │   ├── delivery_rewind/
 │   │   │   │   │   └── tests.rs
@@ -2103,6 +2107,7 @@ src/
 │   │   │   │   │   │   ├── before_start_stop_admission.rs
 │   │   │   │   │   │   ├── before_start_stop_admission_tests.rs
 │   │   │   │   │   │   ├── captured_terminal_admission.rs
+│   │   │   │   │   │   ├── claude_terminal_fixture_test_support.rs
 │   │   │   │   │   │   ├── claude_terminal_tests.rs
 │   │   │   │   │   │   ├── herdr_terminal_admission.rs
 │   │   │   │   │   │   ├── herdr_terminal_admission_tests.rs
@@ -2122,6 +2127,7 @@ src/
 │   │   │   │   ├── coordinate_merge_tests.rs
 │   │   │   │   ├── coordinate_replay.rs
 │   │   │   │   ├── coordinate_replay_tests.rs
+│   │   │   │   ├── create_monotonic_fixture_test_support.rs
 │   │   │   │   ├── create_monotonic_observer.rs
 │   │   │   │   ├── delivery_rewind.rs
 │   │   │   │   ├── durable_writers_tests.rs
@@ -2171,6 +2177,7 @@ src/
 │   │   │   ├── runtime_view.rs
 │   │   │   ├── save_store.rs
 │   │   │   ├── store.rs
+│   │   │   ├── synthetic_carry_forward_fixture_test_support.rs
 │   │   │   ├── synthetic_claim.rs
 │   │   │   ├── terminal_delivery_evidence_loss.rs
 │   │   │   ├── terminal_receipt_stamp.rs
@@ -2374,6 +2381,7 @@ src/
 │   │   │   │   ├── admission.rs
 │   │   │   │   ├── admission_tests.rs
 │   │   │   │   ├── claude_handoff.rs
+│   │   │   │   ├── claude_handoff_hook_test_support.rs
 │   │   │   │   ├── closed.rs
 │   │   │   │   ├── closed_tests.rs
 │   │   │   │   ├── cold.rs
@@ -2386,6 +2394,7 @@ src/
 │   │   │   │   ├── effort_continue_tests.rs
 │   │   │   │   ├── held_watch.rs
 │   │   │   │   ├── ingress.rs
+│   │   │   │   ├── ingress_hook_test_support.rs
 │   │   │   │   ├── ingress_tests.rs
 │   │   │   │   ├── mod.rs
 │   │   │   │   ├── native_intent_tests.rs
@@ -2410,17 +2419,20 @@ src/
 │   │   │   │   └── tests.rs
 │   │   │   ├── auto_queue_eligibility.rs
 │   │   │   ├── backstop.rs
+│   │   │   ├── backstop_hook_test_support.rs
 │   │   │   ├── cancel_backstop_tests.rs
 │   │   │   ├── cancel_reclaim_support_test.rs
 │   │   │   ├── decision_drain.rs
 │   │   │   ├── decision_drain_tests.rs
 │   │   │   ├── held_sources.rs
 │   │   │   ├── human_input.rs
+│   │   │   ├── idle_queue_kick_hook_test_support.rs
 │   │   │   ├── idle_queue_tests.rs
 │   │   │   ├── ledger_settlement_tests.rs
 │   │   │   ├── owned_backstop_tests.rs
 │   │   │   ├── queued_head_auto_tests.rs
 │   │   │   ├── queued_head_inject.rs
+│   │   │   ├── queued_head_inject_hook_test_support.rs
 │   │   │   ├── queued_head_inject_tests.rs
 │   │   │   ├── queued_head_mend_tests.rs
 │   │   │   ├── queued_head_owner_entry_tests.rs
@@ -2459,6 +2471,7 @@ src/
 │   │   │   ├── producer_resume/
 │   │   │   │   ├── custody.rs
 │   │   │   │   ├── entry_tests.rs
+│   │   │   │   ├── producer_resume_hook_test_support.rs
 │   │   │   │   ├── proof.rs
 │   │   │   │   ├── proof_tests.rs
 │   │   │   │   ├── witness.rs
@@ -2475,6 +2488,7 @@ src/
 │   │   │   │   ├── kickoff_identity.rs
 │   │   │   │   ├── kickoff_identity_tests.rs
 │   │   │   │   ├── output_paths.rs
+│   │   │   │   ├── ready_without_output_fixture_test_support.rs
 │   │   │   │   ├── ready_without_output_tests.rs
 │   │   │   │   ├── replay_decision.rs
 │   │   │   │   ├── replay_hold.rs
@@ -2498,6 +2512,7 @@ src/
 │   │   │   ├── herdr_row_end.rs
 │   │   │   ├── herdr_row_end_gate_tests.rs
 │   │   │   ├── herdr_row_end_guard_tests.rs
+│   │   │   ├── herdr_row_end_hook_test_support.rs
 │   │   │   ├── herdr_row_end_live.rs
 │   │   │   ├── herdr_row_end_rig_tests.rs
 │   │   │   ├── herdr_row_end_settle_tests.rs
@@ -2533,6 +2548,7 @@ src/
 │   │   │   ├── terminal_text_idempotency.rs
 │   │   │   ├── terminal_watcher.rs
 │   │   │   ├── tmux_probe.rs
+│   │   │   ├── tmux_probe_reader_hook_test_support.rs
 │   │   │   ├── turn_mode_restart_tests.rs
 │   │   │   └── turn_summary_recovery_tests.rs
 │   │   ├── recovery_paths/
@@ -3719,6 +3735,7 @@ src/
 │   │   │   ├── native_binding.rs
 │   │   │   ├── native_binding_tests.rs
 │   │   │   ├── native_completion.rs
+│   │   │   ├── native_completion_hook_test_support.rs
 │   │   │   ├── native_completion_tests.rs
 │   │   │   ├── native_completion_work_tests.rs
 │   │   │   ├── native_input_tests.rs
@@ -3726,6 +3743,7 @@ src/
 │   │   │   ├── native_memo_port_tests.rs
 │   │   │   ├── native_policy.rs
 │   │   │   ├── native_prepare.rs
+│   │   │   ├── native_read_hook_test_support.rs
 │   │   │   ├── native_receipt_tests.rs
 │   │   │   ├── native_restore.rs
 │   │   │   ├── native_restore_gc_tests.rs
@@ -3843,6 +3861,7 @@ src/
 │   │   │   ├── orphan_sweep.rs
 │   │   │   ├── previous_v3_reader_tests.rs
 │   │   │   ├── queue_repair.rs
+│   │   │   ├── reaction_hook_test_support.rs
 │   │   │   ├── reaction_set.rs
 │   │   │   ├── resolution.rs
 │   │   │   ├── store.rs
@@ -3863,6 +3882,7 @@ src/
 │   │   │   │   ├── recovery_markers.rs
 │   │   │   │   ├── restore.rs
 │   │   │   │   ├── restore_core.rs
+│   │   │   │   ├── restore_hook_test_support.rs
 │   │   │   │   ├── restore_legacy_tests.rs
 │   │   │   │   ├── restore_mapping.rs
 │   │   │   │   ├── restore_retry.rs
@@ -3872,7 +3892,8 @@ src/
 │   │   │   │   ├── tests.rs
 │   │   │   │   ├── watch_host.rs
 │   │   │   │   ├── watch_host_tests.rs
-│   │   │   │   └── watcher_install_fixture_tests.rs
+│   │   │   │   ├── watcher_install_fixture_tests.rs
+│   │   │   │   └── watcher_install_process_test_support.rs
 │   │   │   ├── codex_tui_restore.rs
 │   │   │   ├── dispatched_origin_ghost.rs
 │   │   │   ├── dispatched_origin_ghost_tests.rs
@@ -3909,8 +3930,18 @@ src/
 │   │   ├── destructive_cancel_gate.rs
 │   │   ├── discord_io.rs
 │   │   ├── dispatch_policy.rs
+│   │   ├── dl_herdr_terminate_test_host.rs
+│   │   ├── dl_herdr_terminate_unix_test_host.rs
+│   │   ├── dl_misc_test_host.rs
+│   │   ├── dl_misc_unix_test_host.rs
+│   │   ├── dl_recovery_engine_test_host.rs
+│   │   ├── dl_recovery_engine_unix_test_host.rs
+│   │   ├── dl_tmux_watcher_test_host.rs
+│   │   ├── dl_tmux_watcher_unix_test_host.rs
 │   │   ├── dl_turn_bridge_test_host.rs
 │   │   ├── dl_turn_bridge_unix_test_host.rs
+│   │   ├── dl_turn_finalizer_test_host.rs
+│   │   ├── dl_turn_finalizer_unix_test_host.rs
 │   │   ├── dl_turn_presence_test_host.rs
 │   │   ├── dl_turn_presence_unix_test_host.rs
 │   │   ├── e2e_control.rs
@@ -3929,6 +3960,7 @@ src/
 │   │   ├── herdr_terminate_route_tests.rs
 │   │   ├── herdr_terminate_tests.rs
 │   │   ├── host_defer_gate.rs
+│   │   ├── host_defer_gate_fixture_test_support.rs
 │   │   ├── host_defer_gate_tests.rs
 │   │   ├── host_key_derivation.rs
 │   │   ├── host_key_derivation_tests.rs

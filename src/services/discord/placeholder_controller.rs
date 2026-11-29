@@ -239,7 +239,7 @@ impl std::ops::DerefMut for PlaceholderSlotState {
 }
 
 #[derive(Debug, Default)]
-struct PlaceholderEntrySlot {
+pub(in crate::services::discord) struct PlaceholderEntrySlot {
     state: Mutex<PlaceholderSlotState>,
 }
 
@@ -255,7 +255,8 @@ pub(super) struct PlaceholderIncarnation {
 
 #[derive(Debug, Default)]
 pub(super) struct PlaceholderController {
-    entries: dashmap::DashMap<PlaceholderKey, Arc<PlaceholderEntrySlot>>,
+    pub(in crate::services::discord) entries:
+        dashmap::DashMap<PlaceholderKey, Arc<PlaceholderEntrySlot>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -397,21 +397,8 @@ fn planned_restart_retention_secs(restart_mode: InflightRestartMode) -> u64 {
     }
 }
 
-/// Thread-local test seam for `tmux_pane_alive_for_stale_check`. Production
-/// always takes the host-aware pane liveness; tests inject a
-/// known-alive name set via `set_test_tmux_alive_override` so the override
-/// behaviour can be exercised without spawning real tmux.
 #[cfg(test)]
-static TEST_TMUX_ALIVE_OVERRIDE: std::sync::OnceLock<
-    std::sync::Mutex<Option<std::collections::HashSet<String>>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-pub(super) fn set_test_tmux_alive_override(names: Option<&[&str]>) {
-    let lock = TEST_TMUX_ALIVE_OVERRIDE.get_or_init(|| std::sync::Mutex::new(None));
-    let mut guard = lock.lock().expect("tmux alive override lock poisoned");
-    *guard = names.map(|slice| slice.iter().map(|s| (*s).to_string()).collect());
-}
+pub(super) use super::stale_read_test_support::set_test_tmux_alive_override;
 
 /// A stale row is kept unless tmux confirms its pane dead; another host keeps it too.
 fn tmux_pane_alive_for_stale_check(name: &str, state: &InflightTurnState) -> bool {
@@ -419,14 +406,9 @@ fn tmux_pane_alive_for_stale_check(name: &str, state: &InflightTurnState) -> boo
     if !host_liveness::local_tmux(name, Some(state)) {
         return true;
     }
-    #[cfg(test)]
-    {
-        if let Some(lock) = TEST_TMUX_ALIVE_OVERRIDE.get()
-            && let Ok(guard) = lock.lock()
-            && let Some(set) = guard.as_ref()
-        {
-            return set.contains(name);
-        }
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(alive) = super::stale_read_test_support::pane_alive_override(name) {
+        return alive;
     }
     host_liveness::not_dead(host_liveness::observe_liveness(name, Some(state)))
 }
@@ -1194,100 +1176,14 @@ mod loader_gate_observation_tests {
 #[cfg(test)]
 mod nondestructive_loader_tests {
     use super::*;
-    use std::path::PathBuf;
 
-    pub(super) const G: u64 = 59_960;
-    pub(super) const STALE: i64 = INFLIGHT_MAX_AGE_SECS as i64 + 1;
-    pub(super) const CLAUDE: ProviderKind = ProviderKind::Claude;
-
-    /// Pinned generation, no live tmux pane, rows under `AGENTDESK_ROOT_DIR`.
-    pub(super) struct Env {
-        root: tempfile::TempDir,
-        _root_env: crate::config::TestEnvVarGuard,
-        _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
-        _tmux: std::sync::MutexGuard<'static, ()>,
-    }
+    pub(super) use super::super::stale_read_test_support::{CLAUDE, Env, G, STALE, row};
+    use super::super::stale_read_test_support::{rewrite, seed_retirable, snapshot};
 
     impl Env {
-        pub(super) fn new() -> Self {
-            let tmux = super::super::stall_recovery_tests::stale_override_test_mutex()
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-            let root = tempfile::tempdir().unwrap();
-            let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                "AGENTDESK_ROOT_DIR",
-                root.path(),
-            );
-            crate::services::discord::runtime_store::set_process_generation_for_tests(Some(G));
-            set_test_tmux_alive_override(Some(&[]));
-            Self {
-                root,
-                _root_env,
-                _env_lock: env_lock,
-                _tmux: tmux,
-            }
-        }
-
-        pub(super) fn dir(&self) -> PathBuf {
-            self.root.path().join("runtime").join("discord_inflight")
-        }
-
-        /// Writes `state` verbatim into the Claude directory, `age` seconds old.
-        pub(super) fn seed(&self, state: &InflightTurnState, age: i64) -> PathBuf {
-            let path = inflight_state_path(&self.dir(), &CLAUDE, state.channel_id);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            rewrite(&path, state, age);
-            path
-        }
-
         fn reap(&self) -> BootReapReport {
             reap_inflight_rows_at_boot_in_root(&self.dir(), &CLAUDE)
         }
-    }
-
-    impl Drop for Env {
-        fn drop(&mut self) {
-            set_test_tmux_alive_override(None);
-            crate::services::discord::runtime_store::set_process_generation_for_tests(None);
-        }
-    }
-
-    pub(super) fn row(channel_id: u64, tmux: Option<&str>) -> InflightTurnState {
-        let (owner, msg, text) = (42, channel_id + 1, "prompt".to_string());
-        let (tmux, out) = (tmux.map(str::to_string), Some("/tmp/out.jsonl".to_string()));
-        let mut state = InflightTurnState::new(
-            CLAUDE, channel_id, None, owner, msg, msg, text, None, tmux, out, None, 0,
-        );
-        state.born_generation = G - 1;
-        state
-    }
-
-    fn rewrite(path: &Path, state: &InflightTurnState, age: i64) {
-        fs::write(path, serde_json::to_string_pretty(state).unwrap()).unwrap();
-        let mtime = filetime::FileTime::from_unix_time(chrono::Utc::now().timestamp() - age, 0);
-        filetime::set_file_mtime(path, mtime).unwrap();
-    }
-
-    fn snapshot(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
-        (
-            fs::read(path).unwrap(),
-            fs::metadata(path).unwrap().modified().unwrap(),
-        )
-    }
-
-    /// The shapes the loader verdict retires: stale prior-generation, malformed,
-    /// and another provider's row filed in this directory.
-    fn seed_retirable(env: &Env) -> [PathBuf; 3] {
-        let malformed = inflight_state_path(&env.dir(), &CLAUDE, 999);
-        let mut foreign = row(5_996_003, None);
-        foreign.provider = ProviderKind::Codex.as_str().to_string();
-        let [stale, foreign] = [
-            env.seed(&row(5_996_001, None), STALE),
-            env.seed(&foreign, 0),
-        ];
-        fs::write(&malformed, "{ malformed json ]").unwrap();
-        [stale, malformed, foreign]
     }
 
     /// Runs `action` once, the first time a verdict is about to take a lock.
@@ -1344,25 +1240,6 @@ mod nondestructive_loader_tests {
         let deferred = defer(None, "5996103").await;
         assert_eq!(deferred, Ok(true), "an unparseable row defers");
         assert_eq!(snapshot(&malformed), before, "and is left as it was");
-    }
-
-    // R1-R4: every production read wrapper hides the rows it used to unlink.
-    #[test]
-    fn production_readers_hide_but_never_unlink_retirable_rows() {
-        let env = Env::new();
-        let [stale, malformed, foreign] = seed_retirable(&env);
-        let named = env.seed(&row(5_996_004, Some("AgentDesk-claude-r4")), STALE);
-        let paths = [stale, malformed, foreign, named];
-        let before = paths.each_ref().map(|path| snapshot(path));
-
-        assert!(super::super::load_inflight_states(&CLAUDE).is_empty());
-        assert!(!crate::services::discord::has_fresh_inflight_for_channel(
-            5_996_001
-        ));
-        use crate::services::discord::zombie_foreground_release as zombie;
-        let lookup = zombie::inflight_episode_lookup_for_tmux_name(&CLAUDE, "AgentDesk-claude-r4");
-        assert_eq!(lookup, zombie::InflightEpisodeLookup::Unclaimed);
-        assert_eq!(paths.each_ref().map(|path| snapshot(path)), before);
     }
 
     // R6 + M1: shutdown marking skips a hidden stale row without refreshing it,

@@ -234,7 +234,7 @@ def audit(root: Path) -> tuple[list[str], int, list[str]]:
             source = path.read_text()
             relative = path.relative_to(root)
             if (relative in (Path("src/services/turn_orchestrator.rs"), ROUTINE_EXECUTOR)
-                    or path.name.endswith(("_hook_tests.rs", "_test_support.rs"))
+                    or path.name.endswith(("_hook_tests.rs", "_fixture_tests.rs", "_support_test.rs", "_test_support.rs"))
                     or any(word in source for word in ("AGENTDESK_ROOT_DIR", "shared_test_env_lock", "set_agentdesk_root_for_test", "set_var", "remove_var", "lock_env_then_runtime", "TestEnvVarGuard", "TestRuntimeRootGuard"))):
                 sources[relative] = rust_text(source)
     try:

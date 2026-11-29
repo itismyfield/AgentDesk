@@ -102,7 +102,7 @@
         "src/services/discord/relay_recovery/tests.rs": 2,
         "src/services/discord/relay_recovery/tests/circuit_breaker_apply.rs": 2,
         "src/services/discord/relay_recovery/tests/unread_tail_seed.rs": 2,
-        "src/services/discord/tmux_watcher/placeholder_reclaim.rs": 1,
+        "src/services/discord/watchers/lifecycle/restore_legacy_tests.rs": 1,
         "src/services/session_resume/host_rebind_tests.rs": 1
       }
     },
@@ -121,7 +121,6 @@
         "src/services/discord/runtime_bootstrap/gateway_lease.rs": 1,
         "src/services/discord/task_supervisor/watcher_completion_tests.rs": 1,
         "src/services/discord/tmux_watcher/cancel_handoff/interrupted_adoption_tests.rs": 1,
-        "src/services/discord/tmux_watcher/placeholder_reclaim.rs": 1,
         "src/services/discord/tmux_watcher/streaming_harness_tests.rs": 1,
         "src/services/discord/tmux_watcher/streaming_status_tick/native_collector_tests.rs": 2,
         "src/services/discord/tmux_watcher_registry_restore_tests.rs": 1,
@@ -134,6 +133,7 @@
         "src/services/discord/turn_presence/activity/unbound/midread_owner_tests.rs": 2,
         "src/services/discord/turn_presence/activity/unbound/watcher_runtime_tests.rs": 1,
         "src/services/discord/watchers/lifecycle/claims.rs": 3,
+        "src/services/discord/watchers/lifecycle/restore_legacy_tests.rs": 1,
         "src/services/discord/watchers/lifecycle/tests.rs": 1,
         "src/services/engine_runtime/relay_state.rs": 1
       }
