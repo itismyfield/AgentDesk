@@ -128,7 +128,8 @@ pub(crate) fn discord_api_url(base_url: &str, path: &str) -> String {
 /// terminal PermanentFailure with no backoff. The budget is capped so a long
 /// (or hostile) Retry-After cannot stall a dispatch worker indefinitely.
 const DISCORD_RATE_LIMIT_MAX_RETRIES: u32 = 3;
-const DISCORD_RATE_LIMIT_MAX_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const DISCORD_RATE_LIMIT_MAX_BACKOFF: std::time::Duration =
+    std::time::Duration::from_secs(10);
 const DISCORD_RATE_LIMIT_DEFAULT_BACKOFF: std::time::Duration =
     std::time::Duration::from_millis(500);
 
