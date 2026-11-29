@@ -1,0 +1,215 @@
+//! A channel's waiting inputs as `/cancel-queued` sees them, shared by its autocomplete and the HTTP API.
+use super::*;
+use crate::services::discord::health::HealthRegistry;
+
+fn id_string<S: serde::Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(id)
+}
+
+/// One input still waiting in a channel mailbox; `retained` was kept back for redelivery.
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct WaitingInput {
+    #[serde(serialize_with = "id_string")]
+    pub(crate) message_id: u64,
+    #[serde(serialize_with = "id_string")]
+    pub(crate) author_id: u64,
+    /// `synthetic` for a system input (author ID 0 or 1), else `bot` or `user`.
+    pub(crate) author_kind: &'static str,
+    pub(crate) queued_at_ms: Option<u64>,
+    /// `queued` waits for its turn; `retained` was kept after a delivery that did not run.
+    pub(crate) source: &'static str,
+    pub(crate) text: String,
+}
+
+impl WaitingInput {
+    fn new(
+        author: (u64, bool),
+        message_id: u64,
+        at: Option<u64>,
+        text: String,
+        retained: bool,
+    ) -> Self {
+        Self {
+            message_id,
+            author_id: author.0,
+            author_kind: match author {
+                (0 | 1, _) => "synthetic",
+                (_, true) => "bot",
+                _ => "user",
+            },
+            queued_at_ms: at,
+            source: if retained { "retained" } else { "queued" },
+            text,
+        }
+    }
+
+    pub(crate) fn retained(&self) -> bool {
+        self.source == "retained"
+    }
+}
+
+/// Inputs `/cancel-queued` can pick, newest waiting first and retained ones after them.
+pub(in crate::services::discord) async fn list_waiting_inputs(
+    mailbox: &ChannelMailboxHandle,
+) -> Result<Vec<WaitingInput>, String> {
+    let request = mailbox.v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.cancelable())));
+    if let Some(mut items) = request.await? {
+        // Keep newest waiting inputs ahead of retained inputs before the choice limit.
+        let queued = items.partition_point(|item| !item.1);
+        items[..queued].reverse();
+        return Ok(items
+            .into_iter()
+            .map(|(item, retained)| {
+                let author = (item.author_id, item.author_is_bot);
+                let at = item.created_at_wall_time_ms;
+                WaitingInput::new(author, item.message_id, at, item.text, retained)
+            })
+            .collect());
+    }
+    let snapshot = (mailbox.try_snapshot().await).map_err(|error| format!("{error:?}"))?;
+    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    Ok((snapshot.intervention_queue.into_iter())
+        .filter(|item| item.mode == InterventionMode::Soft)
+        .map(|item| {
+            let age = item.created_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let author = (item.author_id.get(), item.author_is_bot);
+            let at = Some(now.saturating_sub(age));
+            WaitingInput::new(author, item.message_id.get(), at, item.text, false)
+        })
+        .collect())
+}
+
+/// Leaves a `cancel_queue_discard` row for every input a queued-input cancel removed.
+pub(super) async fn record_cancelled(
+    shared: &SharedData,
+    channel_id: ChannelId,
+    events: &[QueueExitEvent],
+) {
+    let removed: Vec<&Intervention> = (events.iter())
+        .filter(|event| event.kind == QueueExitKind::Cancelled)
+        .map(|event| &event.intervention)
+        .collect();
+    let pool = shared.pg_pool.as_ref();
+    crate::services::turn_cancel_queue_guard::record_cancelled_inputs(
+        pool,
+        channel_id,
+        &removed,
+        "cancel_queued",
+    )
+    .await;
+}
+
+/// Why no single runtime answered for a channel's waiting inputs.
+pub(crate) enum WaitingInputsError {
+    /// Several runtimes hold a mailbox for the channel; the caller names one by provider.
+    Ambiguous(Vec<String>),
+    Unreadable(String),
+}
+
+/// What one HTTP cancel removed, judged by the same functions `/cancel-queued` calls.
+#[derive(Debug, Default, serde::Serialize)]
+pub(crate) struct WaitingCancelReport {
+    /// `cancelled`, `not_waiting` (nothing removed) or `unconfirmed` (persistence unproven).
+    pub(crate) outcome: &'static str,
+    pub(crate) provider: Option<String>,
+    pub(crate) removed: Vec<WaitingInput>,
+    pub(crate) removed_count: usize,
+    /// Waiting inputs read after the cancel; `None` when the mailbox did not answer.
+    pub(crate) remaining: Option<usize>,
+    /// Inputs already on their way into a turn, which a clear leaves alone.
+    pub(crate) kept: usize,
+    pub(crate) error: Option<String>,
+}
+
+impl HealthRegistry {
+    async fn waiting_input_runtime(
+        &self,
+        channel_id: ChannelId,
+        provider: Option<&str>,
+    ) -> Result<Option<(String, Arc<SharedData>)>, WaitingInputsError> {
+        let mut holders: Vec<(String, Arc<SharedData>)> = (self.provider_entries_snapshot().await)
+            .into_iter()
+            .filter(|entry| provider.is_none_or(|name| entry.name.eq_ignore_ascii_case(name)))
+            .filter(|entry| entry.shared.mailboxes.peek(channel_id).is_some())
+            .map(|entry| (entry.name, entry.shared))
+            .collect();
+        if holders.len() > 1 {
+            return Err(WaitingInputsError::Ambiguous(
+                holders.into_iter().map(|(name, _)| name).collect(),
+            ));
+        }
+        Ok(holders.pop())
+    }
+
+    /// The channel's waiting inputs and the provider whose mailbox holds them.
+    pub(crate) async fn waiting_inputs(
+        &self,
+        channel_id: ChannelId,
+        provider: Option<&str>,
+    ) -> Result<(Option<String>, Vec<WaitingInput>), WaitingInputsError> {
+        let Some((name, shared)) = self.waiting_input_runtime(channel_id, provider).await? else {
+            return Ok((None, Vec::new()));
+        };
+        let inputs = list_waiting_inputs(&shared.mailbox(channel_id)).await;
+        let inputs = inputs.map_err(WaitingInputsError::Unreadable)?;
+        Ok((Some(name), inputs))
+    }
+
+    /// Cancels `target`, or every waiting input without one, through the `/cancel-queued` functions.
+    pub(crate) async fn cancel_waiting_inputs(
+        &self,
+        channel_id: ChannelId,
+        provider: Option<&str>,
+        target: Option<MessageId>,
+    ) -> Result<WaitingCancelReport, WaitingInputsError> {
+        let Some((name, shared)) = self.waiting_input_runtime(channel_id, provider).await? else {
+            return Ok(WaitingCancelReport {
+                outcome: "not_waiting",
+                remaining: Some(0),
+                ..Default::default()
+            });
+        };
+        let kind = shared.provider.clone();
+        let mut report = WaitingCancelReport::default();
+        match target {
+            Some(id) => {
+                let result = mailbox_cancel_queued_primary_message(&shared, &kind, channel_id, id);
+                let result = result.await;
+                report.error = result.persistence_error;
+                report.removed = (result.removed.into_iter())
+                    .map(|item| {
+                        let author = (item.author_id.get(), item.author_is_bot);
+                        WaitingInput::new(author, item.message_id.get(), None, item.text, false)
+                    })
+                    .collect();
+            }
+            None => {
+                let cleared = mailbox_cancel_all_waiting(&shared, &kind, channel_id).await;
+                let input = |item: CancelledInput, retained| {
+                    WaitingInput::new((item.author, item.bot), item.id, None, item.text, retained)
+                };
+                report.removed = (cleared.queued.into_iter().map(|item| input(item, false)))
+                    .chain(cleared.retained.into_iter().map(|item| input(item, true)))
+                    .collect();
+                report.kept = cleared.kept;
+                report.error = cleared.error.or_else(|| {
+                    (cleared.count_unknown).then(|| "waiting input count is unknown".to_owned())
+                });
+            }
+        }
+        report.removed_count = report.removed.len();
+        report.outcome = match (&report.error, report.removed_count) {
+            (Some(_), _) => "unconfirmed",
+            (None, 0) => "not_waiting",
+            (None, _) => "cancelled",
+        };
+        let remaining = list_waiting_inputs(&shared.mailbox(channel_id)).await;
+        report.remaining = remaining.ok().map(|inputs| inputs.len());
+        report.provider = Some(name);
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+#[path = "waiting_inputs_tests.rs"]
+mod tests;

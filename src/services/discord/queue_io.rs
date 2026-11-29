@@ -32,6 +32,7 @@ pub(crate) mod decision_drain;
 pub(in crate::services::discord) mod queued_head_inject;
 pub(in crate::services::discord) mod transport;
 mod turn_admission;
+pub(crate) mod waiting_inputs;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
 pub(super) use turn_admission::{
@@ -118,11 +119,13 @@ pub(in crate::services::discord) async fn mailbox_cancel_queued_primary_message(
     )
     .await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
+    waiting_inputs::record_cancelled(shared, channel_id, &result.queue_exit_events).await;
     result
 }
 
 pub(in crate::services::discord) struct CancelledInput {
     pub author: u64,
+    pub bot: bool,
     pub id: u64,
     pub text: String,
 }
@@ -165,6 +168,7 @@ pub(in crate::services::discord) async fn mailbox_cancel_all_waiting(
             let input =
                 |item: crate::services::turn_orchestrator::PendingQueueItem| CancelledInput {
                     author: item.author_id,
+                    bot: item.author_is_bot,
                     id: item.message_id,
                     text: item.text,
                 };
@@ -206,6 +210,7 @@ pub(in crate::services::discord) async fn mailbox_cancel_all_waiting(
                         .find(|i| i.message_id == id || i.source_message_ids.contains(&id));
                     CancelledInput {
                         author: original.map_or(0, |i| i.author_id.get()),
+                        bot: original.is_some_and(|i| i.author_is_bot),
                         id: id.get(),
                         text: original.map_or_else(
                             || "전달 직전 입력(본문 없음)".into(),
@@ -254,6 +259,7 @@ pub(in crate::services::discord) async fn mailbox_cancel_all_waiting(
     )
     .await;
     apply_queue_exit_feedback(shared, channel_id, &events).await;
+    waiting_inputs::record_cancelled(shared, channel_id, &events).await;
     report
 }
 

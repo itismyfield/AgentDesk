@@ -194,6 +194,26 @@ async fn record_queue_loss(
     outcome
 }
 
+/// Records each input an explicit queued-input cancel removed; returns the IDs left without a row.
+pub(crate) async fn record_cancelled_inputs(
+    pool: Option<&PgPool>,
+    channel_id: ChannelId,
+    removed: &[&Intervention],
+    reason: &'static str,
+) -> Vec<u64> {
+    let mut unrecorded = Vec::new();
+    for item in removed {
+        if !dead_letter(pool, channel_id.get(), item, reason).await {
+            unrecorded.push(item.message_id.get());
+        }
+    }
+    if !unrecorded.is_empty() {
+        tracing::warn!(channel_id = channel_id.get(), reason, message_ids = ?unrecorded,
+            "queued-input cancel left removed inputs without a cancel_queue_discard row");
+    }
+    unrecorded
+}
+
 /// Records each item a purge actually removed; the queue read afterwards only measures depth, so
 /// input queued after the purge never hides a removal. Only a `complete` empty receipt proves none.
 #[cfg(unix)]

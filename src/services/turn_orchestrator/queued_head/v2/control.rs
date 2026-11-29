@@ -323,19 +323,11 @@ impl Owner {
     }
 
     /// Counts all cancelable originals before text search can hide an ID collision.
-    pub(crate) fn cancelable(&self) -> Vec<(u64, u64, Option<u64>, String, bool)> {
+    pub(crate) fn cancelable(&self) -> Vec<(PendingQueueItem, bool)> {
         let counts = self.cancelable_primary_counts();
         self.cancelable_items()
             .filter(|(item, _)| counts.get(&item.message_id) == Some(&1))
-            .map(|(item, retained)| {
-                (
-                    item.author_id,
-                    item.message_id,
-                    item.created_at_wall_time_ms,
-                    item.text.clone(),
-                    retained,
-                )
-            })
+            .map(|(item, retained)| (item.clone(), retained))
             .collect()
     }
 
