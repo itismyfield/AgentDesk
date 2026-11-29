@@ -258,7 +258,7 @@ pub(in crate::services::discord) fn resolve_channel_only<'a>(
 #[derive(Clone, Debug)]
 pub(in crate::services::discord) enum TerminalEvent {
     /// Explicit lease recovery; not evidence that provider output was delivered.
-    OperatorRelease(Box<super::turn_lease::OperatorRelease>),
+    OperatorRelease(Box<terminal_handler::operator_release::OperatorRelease>),
     /// Normal completion — bridge or watcher relayed (or intentionally
     /// suppressed) terminal output and the turn is done.
     Complete,
