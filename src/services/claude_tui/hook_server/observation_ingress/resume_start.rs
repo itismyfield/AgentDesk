@@ -67,8 +67,6 @@ pub(super) fn record(
             tracing::warn!(tmux, %error, "resumed start not logged; the hook retries");
             NotDurableReason::Append
         })?;
-        #[cfg(unix)]
-        crate::services::claude::herdr_turn::resume_strikes::started(tmux, payload_session);
         Ok(())
     })
 }
