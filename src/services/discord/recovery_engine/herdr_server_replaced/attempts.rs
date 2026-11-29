@@ -40,13 +40,13 @@ pub(super) fn note(
     let (attempts, nonce) = (streak.1, streak.0.clone().unwrap_or_default());
     drop(streaks);
     match attempts {
-        1 => tracing::info!(provider, channel_id = channel, nonce, attempts, %error,
+        1 => tracing::warn!(provider, channel_id = channel, nonce, attempts, %error,
             "herdr_server_replaced recovery failed"),
         2 => tracing::warn!(provider, channel_id = channel, nonce, attempts, %error,
             "herdr_server_replaced recovery failing"),
         STILL_FAILING => tracing::warn!(provider, channel_id = channel, nonce, attempts, %error,
             "herdr_server_replaced recovery still failing; repeats at debug"),
-        _ => tracing::debug!(provider, channel_id = channel, nonce, attempts, %error,
+        _ => tracing::warn!(provider, channel_id = channel, nonce, attempts, %error,
             "herdr_server_replaced recovery failed"),
     }
 }
