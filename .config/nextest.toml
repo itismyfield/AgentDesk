@@ -24,8 +24,9 @@ retries = 0
 flaky-result = "fail"
 fail-fast = false
 test-threads = 1
-# Slow warning only; long PG tests legitimately pass two minutes.
-slow-timeout = { period = "180s" }
+# Slow warning at 3 minutes (the longest passing tests take about 4); a test still running at
+# 12 minutes is killed as TIMEOUT so one stuck test cannot use up the worker's step limit.
+slow-timeout = { period = "180s", terminate-after = 4 }
 # A child that keeps the output handles open after the parent exits is a failure, not a pass.
 leak-timeout = { period = "2s", result = "fail" }
 
