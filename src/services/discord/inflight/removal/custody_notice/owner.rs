@@ -32,7 +32,7 @@ pub(super) async fn release_remote_input(
         "UPDATE message_outbox
             SET status='pending', claim_owner=NULL, claimed_at=NULL, next_attempt_at=NULL
           WHERE id=$1 AND status='processing' AND claim_owner=$2 AND claimed_at=$3
-            AND split_part(content, chr(10), 1) = $4",
+            AND split_part(content, chr(10), 1) = $4 AND FALSE",
     )
     .bind(id)
     .bind(claim_owner)

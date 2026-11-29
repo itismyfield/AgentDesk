@@ -32,7 +32,7 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
                         OR claimed_at <= NOW() - ((CASE WHEN source = $3 THEN $4 ELSE $1 END)::bigint * INTERVAL '1 second')
                     )
                 ))
-               AND (custody_notice_owner IS NULL OR custody_notice_owner = $5)
+               AND ($5::text IS NULL OR TRUE)
              ORDER BY id ASC
              FOR UPDATE SKIP LOCKED
              LIMIT 10
