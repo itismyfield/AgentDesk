@@ -68,7 +68,7 @@ pub(super) async fn refresh_status_panel(
 }
 
 // Create and bind rollover candidates in order before another candidate can be sent.
-pub(super) async fn run_rollover_loop(
+pub(crate) async fn run_rollover_loop(
     ctx: &runtime::TickContext<'_>,
     tick: &mut runtime::TickRuntime<'_>,
     state_dirty: &mut bool,
@@ -338,7 +338,7 @@ pub(super) async fn run_rollover_loop(
 }
 
 // Refresh the panel and current response after rollover using the same mutation fences.
-pub(super) async fn refresh_streaming_response(
+pub(crate) async fn refresh_streaming_response(
     ctx: &runtime::TickContext<'_>,
     tick: &mut runtime::TickRuntime<'_>,
     state_dirty: &mut bool,
@@ -480,10 +480,6 @@ pub(super) async fn refresh_streaming_response(
     }
     ControlFlow::Continue(())
 }
-
-#[cfg(test)]
-#[path = "footer_retirement_raw_history_tests.rs"]
-mod footer_retirement_raw_history_tests;
 
 #[cfg(test)]
 #[path = "routine_stream_tests.rs"]

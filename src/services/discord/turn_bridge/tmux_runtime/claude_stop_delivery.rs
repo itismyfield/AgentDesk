@@ -194,7 +194,7 @@ pub(super) fn classify_tui_interrupt_phase(
 }
 
 /// Pane evidence at a Claude TUI stop: `(prompt painted, interruptible turn, editable draft)`.
-pub(super) fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool, bool) {
+pub(crate) fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool, bool) {
     let (ready, active, draft) = super::claude_stop_pane::legacy_evidence(pane);
     (
         ready,
@@ -535,8 +535,8 @@ async fn interrupt_observed_claude_session(
         };
     };
 
-    #[cfg(all(test, unix))]
-    super::native_stop::after_identity_probe(&session_name);
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    super::native_stop_probe_test_support::after_identity_probe(&session_name);
 
     // Token stops retain their generation fence; session stops re-read O's bound parent turn.
     // Interactive Escape holds the composer lock before either delivery check.
@@ -677,7 +677,7 @@ async fn interrupt_observed_claude_session(
 }
 
 /// The Herdr pane stop, test-only until a Herdr turn carries its verified target to the stop.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) mod herdr {
     use super::super::stop_host::{HerdrStopTarget, HerdrStopWrite, not_sent};
     use super::*;

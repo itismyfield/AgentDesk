@@ -14,7 +14,7 @@ use watcher_handoff::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum RuntimeHandoffLoopMessage {
+pub(in crate::services::discord) enum RuntimeHandoffLoopMessage {
     TmuxReady {
         output_path: String,
         input_fifo_path: String,
@@ -63,52 +63,52 @@ impl RuntimeHandoffLoopMessage {
     }
 }
 
-pub(super) fn adopt_claimed_watcher_delivery_marker(
+pub(in crate::services::discord) fn adopt_claimed_watcher_delivery_marker(
     pin: &mut Option<WatcherClaimIncarnation>,
     incarnation: &WatcherClaimIncarnation,
 ) {
     *pin = Some(incarnation.clone());
 }
 
-pub(super) struct RuntimeHandoffLoopOutcome {
+pub(crate) struct RuntimeHandoffLoopOutcome {
     pub(super) guarded_save_outcome: Option<crate::services::discord::inflight::GuardedSaveOutcome>,
     pub(super) retry_message: Option<RuntimeHandoffLoopMessage>,
 }
 
-pub(super) struct RuntimeHandoffLoopContext<'a> {
-    pub(super) shared_owned: &'a Arc<SharedData>,
-    pub(super) provider: &'a ProviderKind,
-    pub(super) channel_id: ChannelId,
-    pub(super) done: bool,
-    pub(super) adk_session_name: &'a Option<String>,
-    pub(super) captured_nonce: Option<&'a str>,
+pub(crate) struct RuntimeHandoffLoopContext<'a> {
+    pub(crate) shared_owned: &'a Arc<SharedData>,
+    pub(crate) provider: &'a ProviderKind,
+    pub(crate) channel_id: ChannelId,
+    pub(crate) done: bool,
+    pub(crate) adk_session_name: &'a Option<String>,
+    pub(crate) captured_nonce: Option<&'a str>,
 }
 
-pub(super) struct RuntimeHandoffLoopState<'a> {
-    pub(super) terminal_control_ready_observed: &'a mut bool,
-    pub(super) tmux_last_offset: &'a mut Option<u64>,
-    pub(super) inflight_state: &'a mut InflightTurnState,
-    pub(super) watcher_owner_channel_id: &'a mut ChannelId,
-    pub(super) standby_relay_owns_output: &'a mut bool,
-    pub(super) watcher_relay_available_for_turn: &'a mut bool,
-    pub(super) watcher_delivery_pin: &'a mut Option<WatcherClaimIncarnation>,
-    pub(super) watcher_handoff_claim_outcome: &'a mut WatcherHandoffClaimOutcome,
-    pub(super) tmux_handed_off: &'a mut bool,
-    pub(super) watcher_owns_assistant_relay: &'a mut bool,
-    pub(super) watcher_adopted_after_done: &'a mut bool,
-    pub(super) state_dirty: &'a mut bool,
-    pub(super) terminal_control_drain_until: &'a mut Option<std::time::Instant>,
-    pub(super) last_activity_heartbeat_at: &'a mut Option<std::time::Instant>,
+pub(crate) struct RuntimeHandoffLoopState<'a> {
+    pub(crate) terminal_control_ready_observed: &'a mut bool,
+    pub(crate) tmux_last_offset: &'a mut Option<u64>,
+    pub(crate) inflight_state: &'a mut InflightTurnState,
+    pub(crate) watcher_owner_channel_id: &'a mut ChannelId,
+    pub(crate) standby_relay_owns_output: &'a mut bool,
+    pub(crate) watcher_relay_available_for_turn: &'a mut bool,
+    pub(crate) watcher_delivery_pin: &'a mut Option<WatcherClaimIncarnation>,
+    pub(crate) watcher_handoff_claim_outcome: &'a mut WatcherHandoffClaimOutcome,
+    pub(crate) tmux_handed_off: &'a mut bool,
+    pub(crate) watcher_owns_assistant_relay: &'a mut bool,
+    pub(crate) watcher_adopted_after_done: &'a mut bool,
+    pub(crate) state_dirty: &'a mut bool,
+    pub(crate) terminal_control_drain_until: &'a mut Option<std::time::Instant>,
+    pub(crate) last_activity_heartbeat_at: &'a mut Option<std::time::Instant>,
 }
 
 mod guarded_save;
 #[cfg(test)]
-mod tests;
+pub(in crate::services::discord) mod tests;
 
 /// Whether the bot's gateway session is up; without it this process relays on standby.
 #[cfg(unix)]
 fn gateway_session_ready(shared: &SharedData) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if test_gateway::connected() {
         return true;
     }
@@ -116,35 +116,20 @@ fn gateway_session_ready(shared: &SharedData) -> bool {
 }
 
 /// Lets a test report a live gateway session on its thread.
-#[cfg(all(test, unix))]
-pub(super) mod test_gateway {
-    thread_local! {
-        static CONNECTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-
-    pub(super) fn connected() -> bool {
-        CONNECTED.with(std::cell::Cell::get)
-    }
-
-    /// Restores the previous state when dropped.
-    pub(in crate::services::discord::turn_bridge) struct Guard(bool);
-
-    pub(in crate::services::discord::turn_bridge) fn connect() -> Guard {
-        Guard(CONNECTED.with(|cell| cell.replace(true)))
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            CONNECTED.with(|cell| cell.set(self.0));
-        }
-    }
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[path = "runtime_handoff_loop/gateway_ready_hook_test_support.rs"]
+mod gateway_ready_hook_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(in crate::services::discord) mod test_gateway {
+    pub(in crate::services::discord) use super::gateway_ready_hook_tests::connect;
+    pub(super) use super::gateway_ready_hook_tests::connected;
 }
 use guarded_save::{
     guarded_runtime_atomic_stamp, guarded_runtime_handoff_save,
     tmux_ready_state_dirty_after_guarded_save,
 };
 
-pub(super) async fn handle_runtime_handoff_loop_message(
+pub(crate) async fn handle_runtime_handoff_loop_message(
     message: RuntimeHandoffLoopMessage,
     ctx: RuntimeHandoffLoopContext<'_>,
     state: RuntimeHandoffLoopState<'_>,
@@ -984,6 +969,9 @@ pub(super) async fn handle_runtime_handoff_loop_message(
 }
 
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use tests::codex_replacement::adopt_codex_replacement_for_test;
+#[path = "runtime_handoff_loop/codex_replacement_fixture_test_support.rs"]
+mod codex_replacement_fixture_tests;
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use codex_replacement_fixture_tests::adopt_codex_replacement_for_test;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use tests::read_error_fallback::hand_failed_followup_read_to_watcher_for_test;

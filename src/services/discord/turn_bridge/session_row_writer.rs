@@ -6,14 +6,14 @@ use crate::services::discord::inflight::GuardedSaveOutcome;
 const HEARTBEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord::turn_bridge) struct SessionRowWriter {
+pub(crate) struct SessionRowWriter {
     last_heartbeat: std::time::Instant,
     owned: bool,
     released: bool,
 }
 
 impl SessionRowWriter {
-    pub(in crate::services::discord::turn_bridge) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             last_heartbeat: std::time::Instant::now(),
             owned: false,

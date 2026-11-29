@@ -1,6 +1,6 @@
 use super::discovery::stable_absolute_path;
 use super::*;
-use crate::test_support::wait::{WAIT_CAP, join_within};
+use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 use std::io::{self, Write};
 use std::sync::Barrier;
 use std::thread;
