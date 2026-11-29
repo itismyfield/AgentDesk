@@ -1007,12 +1007,55 @@ async fn s2b1_restart_retires_a_placed_pane_after_an_applied_close_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn s2b1_placed_missing_revokes_only_the_written_nonce_pg() {
+    use crate::services::tui_prompt_dedupe::{
+        admit_herdr_execution, herdr_listing, install_herdr_execution, release_herdr_execution,
+    };
+
+    for exact_admission in [true, false] {
+        let rig = Rig::new().await;
+        let host = rig.host();
+        rig.launch(&host).await.unwrap();
+        let pending = rig.record().await;
+        assert!(pending.expected.is_some());
+        let logical = &rig.owner.logical_key;
+        let admitted_nonce = if exact_admission {
+            pending.execution_nonce.clone()
+        } else {
+            uuid::Uuid::new_v4().simple().to_string()
+        };
+        install_herdr_execution(logical, &admitted_nonce);
+        admit_herdr_execution(logical, &admitted_nonce);
+        assert_eq!(herdr_listing(logical), Some((admitted_nonce.clone(), true)));
+
+        rig.state()
+            .drop_pane(&pending.location.as_ref().unwrap().pane_id);
+        assert_eq!(
+            rig.resolve(&host, &pending.execution_nonce).await,
+            Resolution::RetiredWithEvidence
+        );
+        let retired = rig.record().await;
+        assert_eq!(retired.state, HostedState::Retired);
+        assert_eq!(retired.execution_nonce, pending.execution_nonce);
+        let listing = herdr_listing(logical);
+        release_herdr_execution(logical, &admitted_nonce);
+        assert_eq!(listing, Some((admitted_nonce, !exact_admission)));
+        rig.end().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn s2b1_placed_missing_observation_cannot_retire_a_successor_pg() {
+    use crate::services::tui_prompt_dedupe::{
+        admit_herdr_execution, herdr_listing, release_herdr_execution,
+    };
+
     let rig = Rig::new().await;
     let host = rig.host();
     rig.launch(&host).await.unwrap();
     let row = rig.record().await;
     assert!(row.expected.is_some());
+    admit_herdr_execution(&rig.owner.logical_key, &row.execution_nonce);
     rig.state()
         .drop_pane(&row.location.as_ref().unwrap().pane_id);
     let mut successor = row.clone();
@@ -1040,5 +1083,8 @@ async fn s2b1_placed_missing_observation_cannot_retire_a_successor_pg() {
     assert!(matches!(resolution, Resolution::Held(_)), "{resolution:?}");
     assert_eq!(rig.record().await, successor, "stale snapshot ran its CAS");
     assert!(rig.state().removed.is_empty());
+    let listing = herdr_listing(&rig.owner.logical_key);
+    release_herdr_execution(&rig.owner.logical_key, &row.execution_nonce);
+    assert_eq!(listing, Some((row.execution_nonce, true)));
     rig.end().await;
 }

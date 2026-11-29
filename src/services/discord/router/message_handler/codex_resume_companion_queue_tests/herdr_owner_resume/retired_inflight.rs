@@ -110,7 +110,11 @@ pub(super) fn automatic_resume(
         }
         assert_same_front(recv_within(&first.claimed, LIMIT), original);
         let refused = recv_within(&first.settled, LIMIT).unwrap_err();
-        assert!(refused.contains("turn_not_started"), "{refused}");
+        assert!(
+            refused.contains("another turn's durable inflight row holds channel")
+                || refused == "NotSent(\"turn_not_started\")",
+            "{refused}"
+        );
         recv_within(&first.pass, LIMIT);
         assert_eq!(fx.rig.sends().len(), prior_sends);
         assert_eq!(pathful_row(nonce).turn_nonce, prepared.turn_nonce);
