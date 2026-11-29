@@ -26,7 +26,6 @@ impl Fixture {
         Self::at_message(path, channel, channel + 1, primary, target)
     }
 
-    /// An attempt of `message` in `channel`; two targets give two attempts of one message.
     pub fn at_message(
         path: PathBuf,
         channel: u64,

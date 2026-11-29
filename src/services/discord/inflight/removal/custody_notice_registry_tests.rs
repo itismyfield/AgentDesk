@@ -34,12 +34,8 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
         let (http, pool) = (http.clone(), pool.clone());
         let provider = register_test_provider(&registry, CLAUDE.as_str(), channel, http, pool);
         providers.push(provider.await);
-        native_attempt(
-            &runtime,
-            channel,
-            &format!("refused-{channel}"),
-            NativeOutcome::NotSent,
-        );
+        let refused = format!("refused-{channel}");
+        native_attempt(&runtime, channel, &refused, NativeOutcome::NotSent);
     }
     tui_direct(&env, lost, true);
     super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
