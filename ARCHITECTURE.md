@@ -3916,7 +3916,6 @@ src/
 │   │   ├── agentdesk_config_snapshot_tests.rs
 │   │   ├── agentdesk_memory_tests.rs
 │   │   ├── answer_flush_barrier.rs
-│   │   ├── bot_role.rs
 │   │   ├── bot_runtime.rs
 │   │   ├── bot_settings_state.rs
 │   │   ├── busy_followup_retry_store.rs

@@ -159,7 +159,7 @@ sys.exit(result.returncode)
             .await;
         registry
             .set_utility_bot_http_for_tests(
-                crate::services::discord::bot_role::UtilityBotRole::Notify,
+                crate::domain::bot_role::UtilityBotRole::Notify,
                 ctx.http.clone(),
             )
             .await;

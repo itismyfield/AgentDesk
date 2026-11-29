@@ -284,7 +284,7 @@ async fn legacy_actual_worker_entry_retains_replay_defer_without_consent_io() {
     assert!(
         matches!(
             result,
-            Ok(crate::services::discord::IntakeExecution::Deferred)
+            Ok(crate::services::cluster::intake_turn::IntakeExecution::Deferred)
         ),
         "legacy_actual_worker_entry_preserves_base_replay_defer_contract: {result:?}"
     );
@@ -661,8 +661,11 @@ async fn consent_persistence_failure_retains_live_payload_without_success_or_car
 }
 
 type Preflight = Box<dyn FnMut(&IntakeSubmission) -> futures::future::BoxFuture<'static, ()>>;
-type Local =
-    Box<dyn FnMut(&IntakeSubmission) -> Result<crate::services::discord::IntakeExecution, Error>>;
+type Local = Box<
+    dyn FnMut(
+        &IntakeSubmission,
+    ) -> Result<crate::services::cluster::intake_turn::IntakeExecution, Error>,
+>;
 thread_local! {
     static PREFLIGHT: std::cell::RefCell<Option<Preflight>> = const { std::cell::RefCell::new(None) };
     static FINAL: std::cell::RefCell<Option<Local>> = const { std::cell::RefCell::new(None) };
@@ -686,7 +689,7 @@ pub(in crate::services::discord::router) async fn after_preflight(submission: &I
 }
 pub(in crate::services::discord::router) fn final_local(
     submission: &IntakeSubmission,
-) -> Option<Result<crate::services::discord::IntakeExecution, Error>> {
+) -> Option<Result<crate::services::cluster::intake_turn::IntakeExecution, Error>> {
     FINAL.with(|slot| {
         slot.borrow_mut()
             .as_mut()
@@ -799,7 +802,7 @@ async fn actual_fifo_receipt_release_readmits_once_then_uses_one_start_and_follo
                 "actual_fifo_final_upload_preserved_contract"
             );
             runs.push((input.request.user_msg_id.get(), effect));
-            Ok(crate::services::discord::IntakeExecution::Executed)
+            Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
         }))
     });
     let _hooks = Hooks;
@@ -873,7 +876,7 @@ async fn actual_fifo_receipt_release_readmits_once_then_uses_one_start_and_follo
         assert!(
             matches!(
                 outcome,
-                Ok(crate::services::discord::IntakeExecution::Executed)
+                Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
             ),
             "actual_fifo_readmitted_final_executor_contract: {outcome:?}"
         );
@@ -1060,7 +1063,7 @@ async fn actual_live_checkpoint_waits_for_second_check_failed_custody_pg() {
     FINAL.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move |_| {
             effects.fetch_add(1, Ordering::SeqCst);
-            Ok(crate::services::discord::IntakeExecution::Executed)
+            Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
         }))
     });
     let _hooks = Hooks;
@@ -1892,7 +1895,9 @@ async fn a_passing_admission_check_is_kept_by_the_launch_host() {
 }
 
 pub(in crate::services::discord::router) fn install_final_local_probe(
-    callback: impl FnMut(&IntakeSubmission) -> Result<crate::services::discord::IntakeExecution, Error>
+    callback: impl FnMut(
+        &IntakeSubmission,
+    ) -> Result<crate::services::cluster::intake_turn::IntakeExecution, Error>
     + 'static,
 ) -> impl Drop {
     assert!(
@@ -1941,7 +1946,9 @@ impl Drop for FinalOverride {
 }
 
 pub(in crate::services::discord::router) fn override_final_local_probe(
-    callback: impl FnMut(&IntakeSubmission) -> Result<crate::services::discord::IntakeExecution, Error>
+    callback: impl FnMut(
+        &IntakeSubmission,
+    ) -> Result<crate::services::cluster::intake_turn::IntakeExecution, Error>
     + 'static,
 ) -> impl Drop {
     FinalOverride(FINAL.with(|slot| slot.borrow_mut().replace(Box::new(callback))))

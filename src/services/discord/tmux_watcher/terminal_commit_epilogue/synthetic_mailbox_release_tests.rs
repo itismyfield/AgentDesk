@@ -559,7 +559,7 @@ mod task_response_authority {
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
         registry
             .set_utility_bot_http_for_tests(
-                crate::services::discord::bot_role::UtilityBotRole::Notify,
+                crate::domain::bot_role::UtilityBotRole::Notify,
                 notify_http.clone(),
             )
             .await;

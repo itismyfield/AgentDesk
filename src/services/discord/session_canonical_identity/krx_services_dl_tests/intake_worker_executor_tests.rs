@@ -1,8 +1,8 @@
 //! Stand-in for the discord intake executor while a `Recorder` lives; moved here from the worker's
 //! test rig because it runs the discord-layer executor.
 
+use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::cluster::intake_worker::test_executor;
-use crate::services::discord::IntakeRequest;
 
 /// The production admission check and runtime resolver; only the executor is stood in.
 pub(crate) const PORT: crate::services::cluster::intake_worker::IntakeTurnPort<
@@ -42,7 +42,10 @@ pub(crate) async fn execute_intake_turn_core(
     token: &str,
     request: IntakeRequest,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-) -> Result<crate::services::discord::IntakeExecution, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<
+    crate::services::cluster::intake_turn::IntakeExecution,
+    Box<dyn std::error::Error + Send + Sync>,
+> {
     let recorded = test_executor::RUNS.with(|runs| {
         let mut runs = runs.borrow_mut();
         runs.as_mut()
@@ -52,7 +55,7 @@ pub(crate) async fn execute_intake_turn_core(
         if test_executor::FAIL.with(|fail| *fail.borrow()) {
             return Err(std::io::Error::other("C1 executor fixture failure").into());
         }
-        return Ok(crate::services::discord::IntakeExecution::Executed);
+        return Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed);
     }
     crate::services::discord::execute_intake_turn_core(http, shared, token, request, uploads).await
 }

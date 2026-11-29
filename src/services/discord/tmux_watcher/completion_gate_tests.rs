@@ -1098,7 +1098,7 @@ fn session_bound_full_body_fallback_uses_ordered_chunks_for_long_placeholder_res
         "E15-LINE-150\n".repeat(90)
     );
 
-    assert!(body.len() > crate::services::discord::DISCORD_MSG_LIMIT);
+    assert!(body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT);
     assert!(watcher_should_send_ordered_new_chunks_for_terminal_fallback(true, &body));
     assert!(!watcher_should_send_ordered_new_chunks_for_terminal_fallback(false, &body));
     assert!(

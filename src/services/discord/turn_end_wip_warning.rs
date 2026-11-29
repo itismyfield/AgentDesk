@@ -195,13 +195,14 @@ pub(in crate::services::discord) fn merge_bounded_turn_end_wip_warning(
     } else {
         format!("{completion_surface}\n\n{warning}")
     };
-    if discord_message_units(&merged) <= super::DISCORD_MSG_LIMIT {
+    if discord_message_units(&merged) <= crate::domain::message_split::DISCORD_MSG_LIMIT {
         return merged;
     }
 
-    let warning = bounded_turn_end_wip_warning(warning, super::DISCORD_MSG_LIMIT);
+    let warning =
+        bounded_turn_end_wip_warning(warning, crate::domain::message_split::DISCORD_MSG_LIMIT);
     let separator = "\n\n";
-    let body_budget = super::DISCORD_MSG_LIMIT.saturating_sub(
+    let body_budget = crate::domain::message_split::DISCORD_MSG_LIMIT.saturating_sub(
         discord_message_units(&warning).saturating_add(discord_message_units(separator)),
     );
     let body_end = byte_index_at_discord_message_units(completion_surface, body_budget);
@@ -278,11 +279,11 @@ mod tests {
     #[test]
     fn final_wire_reserves_normal_warning_after_full_panel_and_metadata_5325() {
         let warning = warning_for_workspace("/tmp/agentdesk-worktree".into());
-        let panel = "x".repeat(crate::services::discord::DISCORD_MSG_LIMIT);
+        let panel = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT);
         let merged = merge_bounded_turn_end_wip_warning(panel, &warning);
         assert_eq!(
             crate::services::discord::formatting::discord_message_units(&merged),
-            crate::services::discord::DISCORD_MSG_LIMIT
+            crate::domain::message_split::DISCORD_MSG_LIMIT
         );
         assert!(merged.ends_with(&warning));
         let completion_block = format!("{merged}\n\n\u{2063}\n⏱ 1s");
@@ -310,7 +311,7 @@ mod tests {
         assert!(metadata_position < warning_position);
         assert!(
             crate::services::discord::formatting::discord_message_units(&wire)
-                <= crate::services::discord::DISCORD_MSG_LIMIT
+                <= crate::domain::message_split::DISCORD_MSG_LIMIT
         );
         assert!(crate::services::discord::http::discord_content_or_zwsp(&wire).is_ok());
     }
@@ -324,7 +325,7 @@ mod tests {
         let warning = warning_for_workspace(workspace);
         assert!(
             crate::services::discord::formatting::discord_message_units(&warning)
-                > crate::services::discord::DISCORD_MSG_LIMIT
+                > crate::domain::message_split::DISCORD_MSG_LIMIT
         );
 
         let merged = merge_bounded_turn_end_wip_warning("panel".to_string(), &warning);
@@ -341,14 +342,15 @@ mod tests {
         assert!(!wire.contains("..."));
         assert!(
             crate::services::discord::formatting::discord_message_units(&wire)
-                <= crate::services::discord::DISCORD_MSG_LIMIT
+                <= crate::domain::message_split::DISCORD_MSG_LIMIT
         );
         assert!(crate::services::discord::http::discord_content_or_zwsp(&wire).is_ok());
     }
 
     #[test]
     fn final_wire_bounds_backtick_escaped_darwin_path_warning_5350() {
-        use crate::services::discord::{DISCORD_MSG_LIMIT, formatting::discord_message_units};
+        use crate::domain::message_split::DISCORD_MSG_LIMIT;
+        use crate::services::discord::formatting::discord_message_units;
 
         let mut workspace = std::path::PathBuf::from("/");
         for _ in 0..4 {

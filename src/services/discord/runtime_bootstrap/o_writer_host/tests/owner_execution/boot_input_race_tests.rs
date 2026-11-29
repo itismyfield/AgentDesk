@@ -274,7 +274,7 @@ async fn writer_boot_ready_normal_local_keeps_pre_effect_checkpoint_and_no_queue
                         );
                         assert!(!path.exists(), "normal Local must not gain a new queue hop");
                         effects.fetch_add(1, Ordering::SeqCst);
-                        Ok(crate::services::discord::IntakeExecution::Executed)
+                        Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
                     });
                 let checkpoint = f.checkpoints.clone();
                 let deps = crate::services::discord::router::IntakeDeps {

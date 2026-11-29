@@ -9,7 +9,7 @@ use serde::Serialize;
 use serenity::ChannelId;
 
 use super::SharedData;
-use super::bot_role::UtilityBotRole;
+use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
 // #3038 Phase A: `health.rs` is the module root — the `HealthRegistry` core

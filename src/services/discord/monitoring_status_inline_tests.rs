@@ -125,7 +125,10 @@ async fn monitoring_store_render_posts_and_edits_one_inline_provider_surface() {
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("claude".into(), shared).await;
     registry
-        .set_utility_bot_http_for_tests(super::super::bot_role::UtilityBotRole::Notify, notify_http)
+        .set_utility_bot_http_for_tests(
+            crate::domain::bot_role::UtilityBotRole::Notify,
+            notify_http,
+        )
         .await;
     let _rest = super::super::shared_state::test_rest::install(provider_http);
     let monitoring = Arc::new(Mutex::new(MonitoringStore::default()));

@@ -197,7 +197,7 @@ impl Fixture {
         assert_eq!(rows[0].0, expected);
         assert_eq!(
             rows[0].1,
-            crate::services::discord::bot_role::UtilityBotRole::Notify.alias()
+            crate::domain::bot_role::UtilityBotRole::Notify.alias()
         );
         assert_eq!(rows[0].3.as_deref(), Some("imessage_input_notice"));
         assert!(

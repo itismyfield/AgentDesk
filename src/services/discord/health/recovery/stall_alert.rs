@@ -187,7 +187,7 @@ async fn enqueue_stall_page(
         crate::services::message_outbox::OutboxMessage {
             target: &target,
             content,
-            bot: crate::services::discord::bot_role::UtilityBotRole::Notify.alias(),
+            bot: crate::domain::bot_role::UtilityBotRole::Notify.alias(),
             source: "stall_watchdog",
             reason_code: Some(&reason_code),
             session_key: session_key.as_deref(),

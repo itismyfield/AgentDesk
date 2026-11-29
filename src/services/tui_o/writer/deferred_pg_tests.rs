@@ -3,8 +3,8 @@
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox::{FailedPreAcceptSweepOutcome, sweep_failed_pre_accept_once};
 use crate::db::o_channel_activation::{activation_rows, fenced_activation_rows};
+use crate::domain::bot_role::UtilityBotRole;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-use crate::services::discord::bot_role::UtilityBotRole;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::krx_tui_o_test_host::host_start::deferred::*;
 use crate::services::discord::krx_tui_o_test_host::host_start::{
