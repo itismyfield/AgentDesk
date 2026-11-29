@@ -1177,8 +1177,8 @@ mod loader_gate_observation_tests {
 mod nondestructive_loader_tests {
     use super::*;
 
-    pub(super) use super::super::stale_read_test_support::{CLAUDE, Env, STALE, row};
-    use super::super::stale_read_test_support::{G, rewrite, seed_retirable, snapshot};
+    pub(super) use super::super::stale_read_test_support::{CLAUDE, Env, G, STALE, row};
+    use super::super::stale_read_test_support::{rewrite, seed_retirable, snapshot};
 
     impl Env {
         fn reap(&self) -> BootReapReport {
