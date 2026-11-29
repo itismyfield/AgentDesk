@@ -63,6 +63,7 @@ pub(crate) async fn run_orphan_token_auto_heal_pass_for_tests(
 pub(in crate::services::discord) use super::relay_health::retry_delay::relay_recovery_retry_delay_secs;
 mod relay_dead_reattach;
 mod relay_progress;
+pub(crate) mod role_expected;
 mod routine_process;
 mod routine_reset;
 pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
