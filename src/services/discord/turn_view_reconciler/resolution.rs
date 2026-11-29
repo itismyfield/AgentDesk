@@ -431,7 +431,7 @@ impl TurnViewReconciler {
                         || current.start_attempt == captured.start_attempt)
             }
             // A head queued before a restart keeps its queued generation as the owner.
-            None => current.owner.generation <= expect.episode_generation,
+            None => current.owner.generation == expect.episode_generation,
         };
         if current.applied != TurnViewState::Pending
             || current.owner.turn_id != Self::message_turn_id(target)
