@@ -342,12 +342,12 @@
       "name": "t5-native-recovered-preview-terminal",
       "boundary": "T5",
       "status": "active",
-      "module": "services::discord::tmux::tmux_watcher::streaming_status_tick::committed_progress_tests::native_collector_tests",
+      "module": "services::discord::dl_tmux_watcher_test_host::native_collector_tests",
       "command": [
         "cargo",
         "test",
         "--lib",
-        "services::discord::tmux::tmux_watcher::streaming_status_tick::committed_progress_tests::native_collector_tests::recovered_native_preview_terminal"
+        "services::discord::dl_tmux_watcher_test_host::native_collector_tests::recovered_native_preview_terminal"
       ],
       "minimum": 1,
       "derivation": "Bounded #5071 joined native collector regression prefix: recovered preview delivery, exact terminal receipt and visible-copy ownership. The floor includes recovered_native_preview_terminal_has_one_visible_copy; opposite controls share the same prefix. CI must enumerate and execute the tests; this registration does not claim local Cargo or live acceptance."

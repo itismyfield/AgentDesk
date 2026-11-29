@@ -192,8 +192,7 @@ impl Lane {
         .unwrap();
         let pending = serde_json::to_value(pending).unwrap();
         let episode = work
-            .admission
-            .evidence
+            .evidence_for_test()
             .ticket
             .owning_episode
             .as_ref()
@@ -326,8 +325,8 @@ async fn settles(large: bool, before: &[Value], rows: &[Value], body: &[&str], m
     let lane = Lane::new().await;
     let opener = lane.transcript(large, before, rows);
     let work = lane.admit(opener).await;
-    assert_eq!(work.admission.evidence.disposition, Disposition::Executed);
-    assert_eq!(work.admission.evidence.run.as_ref().unwrap().start, opener);
+    assert_eq!(work.evidence_for_test().disposition, Disposition::Executed);
+    assert_eq!(work.evidence_for_test().run.as_ref().unwrap().start, opener);
     lane.submit(work).await;
     assert_eq!(lane.marks(&lane.shared, '✅'), 0);
     assert_eq!(lane.post(opener, false).await, body);
@@ -408,7 +407,7 @@ async fn native_reaction_b2b_body_after_stop_hook() {
     );
     let work = lane.admit(opener).await;
     assert!(
-        work.admission.evidence.range.1
+        work.evidence_for_test().range.1
             < fs::metadata(&lane.input.ticket.source.as_ref().unwrap().transcript)
                 .unwrap()
                 .len()
@@ -468,7 +467,7 @@ async fn native_reaction_b2b_recovers_failed_capture() {
     fs::write(&blocked, "unwritable work directory").unwrap();
     let opener = lane.transcript(false, &[], &[answer("recover me"), result(false)]);
     let work = lane.admit(opener).await;
-    let watcher_pin = work.row.clone().unwrap();
+    let watcher_pin = work.row_for_test().clone();
     lane.submit(work).await;
     fs::remove_file(blocked).unwrap();
     assert!(!lane.work_path().exists());
@@ -533,8 +532,8 @@ async fn native_reaction_b2b_cancelled_has_no_reaction_work() {
         "message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}})],
     );
     let work = lane.admit(opener).await;
-    assert_eq!(work.admission.evidence.disposition, Disposition::Cancelled);
-    let watcher_pin = work.row.clone().unwrap();
+    assert_eq!(work.evidence_for_test().disposition, Disposition::Cancelled);
+    let watcher_pin = work.row_for_test().clone();
     lane.submit(work).await;
     path_b_complete_for_test(
         &lane.shared,
@@ -554,7 +553,7 @@ async fn native_reaction_b2b_legacy_projection_cannot_consume_work() {
     let lane = Lane::new().await;
     let opener = lane.transcript(false, &[], &[answer("rollback body"), result(false)]);
     let mut work = lane.admit(opener).await;
-    let row = work.row.as_mut().unwrap();
+    let row = work.row_mut_for_test();
     row.user_text = "한국어 원본 입력".into();
     row.turn_start_offset = Some(opener);
     row.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
@@ -594,7 +593,7 @@ async fn native_reaction_b2b_path_b_before_post() {
         let lane = Lane::new().await;
         let opener = lane.transcript(false, &[], &[answer("owned body"), result(is_error)]);
         let work = lane.admit(opener).await;
-        let watcher_pin = work.row.clone().unwrap();
+        let watcher_pin = work.row_for_test().clone();
         lane.submit(work).await;
         path_b_complete_for_test(
             &lane.shared,

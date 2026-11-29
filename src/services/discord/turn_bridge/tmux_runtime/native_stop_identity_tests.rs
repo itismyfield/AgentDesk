@@ -1,9 +1,9 @@
 //! A user stop's Escape targets only the token's own verified native input, judged at `!stop`.
-use super::super::super::NativeStop;
-use super::super::super::stop_host::tests::unpinned_generating_turn;
 use super::native_contract::running;
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::discord::turn_bridge::tmux_runtime::NativeStop;
+use crate::services::discord::turn_bridge::tmux_runtime::stop_host::tests::unpinned_generating_turn;
 use std::io::Write;
 
 fn append(path: &std::path::Path, line: serde_json::Value) {
@@ -252,7 +252,7 @@ fn rows_landing_while_the_stop_waits_on_the_composer_are_judged_again() {
             });
             held.recv_timeout(std::time::Duration::from_secs(1))
                 .unwrap();
-            let probed = super::super::super::native_stop::identity_probe_rendezvous(&session);
+            let probed = crate::services::discord::turn_bridge::tmux_runtime::native_stop_probe_test_support::identity_probe_rendezvous(&session);
             let _ = fx.take_calls();
             let request = begin_user_stop(&shared, &ProviderKind::Claude, channel, true, "!stop");
             let land = async {
