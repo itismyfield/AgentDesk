@@ -4084,8 +4084,6 @@ src/
 │   │   └── tmux_cleanup.rs
 │   ├── dispatches/
 │   │   ├── discord_delivery/
-│   │   │   ├── transport/
-│   │   │   │   └── duplicate_archive.rs
 │   │   │   ├── guard.rs
 │   │   │   ├── mod.rs
 │   │   │   ├── orchestration.rs
@@ -4160,8 +4158,6 @@ src/
 │   │   │   └── tests.rs
 │   │   ├── runtime_marker/
 │   │   │   └── tests.rs
-│   │   ├── unplaced/
-│   │   │   └── placed.rs
 │   │   ├── clear_epoch.rs
 │   │   ├── codex_resume.rs
 │   │   ├── owner_port.rs
