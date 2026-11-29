@@ -537,13 +537,17 @@ src/
 ├── engine/
 │   ├── ops/
 │   │   ├── db_ops/
-│   │   │   └── tests/
-│   │   │       └── policy_sql_schema_tests.rs
+│   │   │   ├── tests/
+│   │   │   │   └── policy_sql_schema_tests.rs
+│   │   │   ├── register.rs
+│   │   │   └── work_deadline.rs
 │   │   ├── exec_ops/
 │   │   │   ├── circuit_evidence_tests.rs
 │   │   │   ├── exec_allowlist_tests.rs
 │   │   │   ├── inflight_remove_tests.rs
 │   │   │   └── session_liveness_tests.rs
+│   │   ├── http_ops/
+│   │   │   └── loopback.rs
 │   │   ├── read_bridge/
 │   │   │   ├── contract_tests.rs
 │   │   │   └── epoch_tests.rs
@@ -4133,6 +4137,7 @@ src/
 │   │   ├── herdr_probe_tests.rs
 │   │   ├── hook.rs
 │   │   ├── hosted_cleanup.rs
+│   │   ├── idle_candidates.rs
 │   │   ├── listing.rs
 │   │   ├── listing_tests.rs
 │   │   ├── output.rs
@@ -4708,6 +4713,7 @@ src/
 │   │   ├── herdr_terminate_real_tests.rs
 │   │   ├── host_decision.rs
 │   │   ├── host_decision_tests.rs
+│   │   ├── idle_cleanup.rs
 │   │   ├── legacy_collapse.rs
 │   │   ├── model.rs
 │   │   ├── operation_policy.rs
@@ -4992,6 +4998,7 @@ src/
 │   │   │   ├── restart_notice.rs
 │   │   │   ├── rotation.rs
 │   │   │   ├── rotation_tests.rs
+│   │   │   ├── source_refresh.rs
 │   │   │   ├── spool.rs
 │   │   │   ├── spool_transition_tests.rs
 │   │   │   ├── test_support.rs
@@ -4999,7 +5006,8 @@ src/
 │   │   │   ├── thread_children_tests.rs
 │   │   │   ├── tool_card_switch.rs
 │   │   │   ├── tool_card_switch_recovery_tests.rs
-│   │   │   └── tool_card_switch_tests.rs
+│   │   │   ├── tool_card_switch_tests.rs
+│   │   │   └── wake.rs
 │   │   ├── writer/
 │   │   │   ├── actor/
 │   │   │   │   ├── automatic.rs
@@ -5013,6 +5021,7 @@ src/
 │   │   │   │   ├── codex_retention_tests.rs
 │   │   │   │   ├── codex_submission.rs
 │   │   │   │   ├── fresh_resume.rs
+│   │   │   │   ├── idle.rs
 │   │   │   │   ├── native_input.rs
 │   │   │   │   ├── notice_absorbed_tests.rs
 │   │   │   │   ├── notice_activation_tests.rs
@@ -5028,6 +5037,7 @@ src/
 │   │   │   │   ├── notice_settlement_tests.rs
 │   │   │   │   ├── notice_work.rs
 │   │   │   │   ├── notice_work_tests.rs
+│   │   │   │   ├── publishing.rs
 │   │   │   │   ├── scoped_submission_tests.rs
 │   │   │   │   ├── scoped_transition_support.rs
 │   │   │   │   ├── scoped_transition_tests.rs
@@ -5128,6 +5138,7 @@ src/
 │   │   │   │   ├── current.rs
 │   │   │   │   ├── current_repair_tests.rs
 │   │   │   │   ├── current_tests.rs
+│   │   │   │   ├── idle_reader.rs
 │   │   │   │   ├── owe.rs
 │   │   │   │   ├── provenance.rs
 │   │   │   │   ├── reader_count.rs
@@ -5135,6 +5146,7 @@ src/
 │   │   │   │   ├── retained_capture.rs
 │   │   │   │   ├── scoped.rs
 │   │   │   │   ├── scoped_tests.rs
+│   │   │   │   ├── source_refresh.rs
 │   │   │   │   ├── transition.rs
 │   │   │   │   └── transition_tests.rs
 │   │   │   ├── test_support/
@@ -5365,6 +5377,9 @@ src/
 │   │   │   ├── observation.rs
 │   │   │   └── source_tests.rs
 │   │   ├── runtime_binding/
+│   │   │   ├── claude_source/
+│   │   │   │   ├── refresh_check.rs
+│   │   │   │   └── refresh_check_test_support.rs
 │   │   │   ├── codex_hook/
 │   │   │   │   ├── herdr_resume_cause_tests.rs
 │   │   │   │   └── herdr_resume_tests.rs

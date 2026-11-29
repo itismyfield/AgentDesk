@@ -25,7 +25,8 @@ use crate::services::claude_tui::hook_server::{
     HookEvent, HookServerState, hook_receiver_router_with_state,
 };
 use crate::services::tui_prompt_dedupe::binding_events::{
-    APPEND_FAULT, BindingEvent, BindingTarget, binding_events_since, set_test_root,
+    APPEND_FAULT, BindingEvent, BindingTarget, SourceId, binding_events_since,
+    forget_channel_for_tests, log_path, set_test_root,
 };
 use crate::services::tui_prompt_dedupe::{
     TEST_LOCK, TuiRuntimeBinding, lock_claude_session_rotations_for_tests,
@@ -42,6 +43,30 @@ use crate::services::tui_prompt_dedupe::{
 /// How long a wait for something that must happen polls before failing: a hang detector, not a
 /// bound of the contract, so a slow runner only makes a broken build fail later.
 const LIVENESS: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Marks the fixture's saved pin as committed before this host booted.
+pub fn backdate_fixture_pin(channel: u64, source: &SourceId) {
+    let path = log_path(channel).unwrap().unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let mut records: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let source = json!(source);
+    let pin = records.iter_mut().rev().find(|record| {
+        record["verified"] == true
+            && (record["new"]["source"] == source || record["new"]["resolved"]["source"] == source)
+    });
+    pin.expect("verified fixture pin")["committed_at"] =
+        json!(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH);
+    let mut journal = Vec::new();
+    for record in records {
+        serde_json::to_writer(&mut journal, &record).unwrap();
+        journal.push(b'\n');
+    }
+    fs::write(path, journal).unwrap();
+    forget_channel_for_tests(channel);
+}
 
 /// One receiver over a scratch binding log, with the dedupe state held for the test.
 pub struct Ingress {
@@ -88,6 +113,10 @@ impl Ingress {
 
     pub fn pending_feedback(&self, session: &str) -> usize {
         self.state.memento_feedback.pending_count(session)
+    }
+
+    pub fn hold_discovery(&self) {
+        set_discovery_pending_for_tests(true);
     }
 
     pub fn path(&self, session: &str) -> PathBuf {

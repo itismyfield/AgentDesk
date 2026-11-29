@@ -171,9 +171,18 @@ pub struct Rotation {
     pub links: BTreeMap<String, SourceLink>,
     /// The source each old one was rotated to; binding a source again clears its entry.
     pub successors: BTreeMap<String, Successor>,
+    /// Devices linked by a prefix-verified rekey, indexed by the installed source key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) devices: BTreeMap<String, Vec<u64>>,
 }
 
 impl Rotation {
+    pub(crate) fn devices(&self, source: &SourceId) -> &[u64] {
+        self.devices
+            .get(&source_key(source))
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub fn link(&self, source: &SourceId) -> Option<&SourceLink> {
         self.links.get(&source_key(source))
     }
@@ -477,7 +486,11 @@ impl OStore {
 
     /// The channel's rotation record read without opening the channel.
     pub fn peek_rotation(&self, channel: u64) -> Result<Rotation, StoreError> {
-        let read = durable::read_json(&self.channel_dir(channel).join(BOUNDARY_FILE))?;
+        let dir = self.channel_dir(channel);
+        let Some(_publication) = super::source_refresh::snapshot(&dir)? else {
+            return Ok(Rotation::default());
+        };
+        let read = durable::read_json(&dir.join(BOUNDARY_FILE))?;
         Ok(read.unwrap_or_default())
     }
 
@@ -495,7 +508,11 @@ impl OStore {
     /// The channel's stored cursors, read without opening the channel; an unreadable cursor is an
     /// error, never an absent one.
     pub fn peek_cursors(&self, channel: u64) -> Result<Vec<super::spool::Cursor>, StoreError> {
-        let dir = self.channel_dir(channel).join(super::CURSOR_DIR);
+        let dir = self.channel_dir(channel);
+        let Some(_publication) = super::source_refresh::snapshot(&dir)? else {
+            return Ok(Vec::new());
+        };
+        let dir = dir.join(super::CURSOR_DIR);
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
