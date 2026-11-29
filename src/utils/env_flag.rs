@@ -146,4 +146,10 @@ mod tests {
         assert!(!output.contains("private-invalid-token"), "{output}");
         assert!(!output.contains(EMPTY), "{output}");
     }
+
+    // Verification only: sleeps past the ci profile's 12-minute terminate-after.
+    #[test]
+    fn i8482_deliberately_stuck_past_terminate_after() {
+        std::thread::sleep(std::time::Duration::from_secs(14 * 60));
+    }
 }
