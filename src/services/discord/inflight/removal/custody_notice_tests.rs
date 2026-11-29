@@ -368,12 +368,31 @@ async fn legacy_custody_notice_remote_leader_cannot_bypass_validation_pg() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn remote_held_output_notice_recovers_after_boot_lock_contention_pg() {
+thread_local! {
+    static BEFORE_BOOT_CUSTODY_RETRY: std::cell::Cell<Option<BootCustodyRetryPause>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(unix)]
+struct BootCustodyRetryPause {
+    reached: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(unix)]
+pub(super) async fn pause_before_boot_custody_retry() {
+    if let Some(pause) = BEFORE_BOOT_CUSTODY_RETRY.take() {
+        let _ = pause.reached.send(());
+        let _ = pause.resume.await;
+    }
+}
+
+#[cfg(unix)]
+async fn assert_remote_held_output_notice_recovers_after_boot_lock_contention(reacquire: bool) {
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
     use crate::services::message_outbox::dedupe_key_for_message;
-    use crate::test_support::wait::{await_within, poll_within};
-    use tokio::sync::Notify;
+    use crate::test_support::wait::await_within;
+    use tokio::sync::{Notify, oneshot};
     use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
     struct ObserveLockWait(Arc<Notify>);
@@ -430,32 +449,59 @@ async fn remote_held_output_notice_recovers_after_boot_lock_contention_pg() {
     let waiting_for_lock = Arc::new(Notify::new());
     let subscriber = tracing_subscriber::registry().with(ObserveLockWait(waiting_for_lock.clone()));
     crate::logging::test_capture::pin_callsite_interest();
-    {
+    let exited_under_contention = {
         let _dispatch = tracing::subscriber::set_default(subscriber);
-        super::custody_notice::spawn_boot_custody_notice(&CLAUDE, Some(pool.clone()));
-        await_within(waiting_for_lock.notified(), Duration::from_secs(20)).await;
-    }
-    drop(lock);
+        let mut task =
+            super::custody_notice::spawn_boot_custody_notice(&CLAUDE, Some(pool.clone()))
+                .expect("the custody boot task starts");
+        let cap = Duration::from_secs(20);
+        await_within(waiting_for_lock.notified(), cap).await;
 
-    let recovered = poll_within(
-        async || {
-            let ready: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM message_outbox
-                   WHERE target=$1 AND dedupe_key=$2 AND status='pending')",
+        let exited_under_contention = if reacquire {
+            let (reached, at_retry) = oneshot::channel();
+            let (resume, paused) = oneshot::channel();
+            BEFORE_BOOT_CUSTODY_RETRY.set(Some(BootCustodyRetryPause {
+                reached,
+                resume: paused,
+            }));
+            drop(lock);
+            await_within(at_retry, cap).await.unwrap();
+            let second_lock = super::custody_notice::retention::lock(&custody, false)
+                .expect("the blocking worker released the custody lock before retrying");
+            resume.send(()).unwrap();
+            let exited = await_within(
+                async {
+                    tokio::select! {
+                        result = &mut task => {
+                            result.unwrap();
+                            true
+                        }
+                        _ = waiting_for_lock.notified() => false,
+                    }
+                },
+                cap,
             )
-            .bind(&output.target)
-            .bind(&key)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            ready
-                .then_some(())
-                .ok_or_else(|| "the notice is still unavailable to claim".into())
-        },
-        Duration::from_secs(20),
-        "wait for the boot task to recover the held output notice",
+            .await;
+            drop(second_lock);
+            exited
+        } else {
+            drop(lock);
+            false
+        };
+        if !exited_under_contention {
+            await_within(task, cap).await.unwrap();
+        }
+        exited_under_contention
+    };
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM message_outbox
+           WHERE target=$1 AND dedupe_key=$2 AND status='pending')",
     )
-    .await;
+    .bind(&output.target)
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     env.with_root(
         leader.path(),
         drain_message_outbox_once(&shared, &registry, "remote-send-recovered-output"),
@@ -475,11 +521,24 @@ async fn remote_held_output_notice_recovers_after_boot_lock_contention_pg() {
     assert_eq!(
         posts.len(),
         1,
-        "the boot task must resume after the custody lock is released: {recovered:?}"
+        "the boot task must recover held output: pending before drain = {pending}, exited during second contention = {exited_under_contention}"
     );
+    assert!(pending, "the exact held notice must become pending");
     assert_eq!(posts[0].1["content"].as_str(), Some(output.text.as_str()));
     assert_eq!(sent, 1);
     assert_eq!(snapshot(&custody), before);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn remote_held_output_notice_recovers_after_boot_lock_contention_pg() {
+    assert_remote_held_output_notice_recovers_after_boot_lock_contention(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn remote_held_output_notice_recovers_after_repeated_boot_lock_contention_pg() {
+    assert_remote_held_output_notice_recovers_after_boot_lock_contention(true).await;
 }
 
 #[cfg(unix)]
@@ -1652,8 +1711,12 @@ async fn custody_lock_contention_preserves_pending_recovery_pg() {
         .await
         .expect("mandatory PostgreSQL fixture");
     tui_direct(&env, 7_264_101, true);
-    assert_eq!(boot(&env, Some(&pool)).await, 1);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
     let root = custody(&env);
+    assert_eq!(
+        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
+        1
+    );
     let before = snapshot(&root);
     let lock = fs::OpenOptions::new()
         .read(true)
