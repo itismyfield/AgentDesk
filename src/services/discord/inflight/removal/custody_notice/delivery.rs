@@ -187,7 +187,6 @@ pub(crate) async fn fence_custody_notice(
         let (target, session) = (target.to_owned(), session.to_owned());
         tokio::task::spawn_blocking(move || {
             let mut notice = find_notice(&root, &target, &session)?;
-            super::input_evidence::drop_delivered_input(&mut notice, &root, &mut None);
             Some(notice)
         })
         .await
