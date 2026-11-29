@@ -76,7 +76,7 @@ pub(super) fn spawn_boot_custody_notice(
     let task = crate::services::discord::task_supervisor::spawn_observed(
         "boot_custody_notice",
         async move {
-            while try_enqueue_custody_notices(&custody, &provider, pool.as_ref())
+            if try_enqueue_custody_notices(&custody, &provider, pool.as_ref())
                 .await
                 .is_none()
             {
@@ -95,6 +95,7 @@ pub(super) fn spawn_boot_custody_notice(
                 }
                 #[cfg(all(test, unix))]
                 super::custody_notice_tests::pause_before_boot_custody_retry().await;
+                let _ = try_enqueue_custody_notices(&custody, &provider, pool.as_ref()).await;
             }
         },
     );
