@@ -68,7 +68,13 @@ impl BroadcastBus {
         }
     }
 
+    /// Id assignment, history append and broadcast share one critical section so
+    /// history and live delivery always follow id order under concurrent publishers.
     fn send(&self, event: &str, data: serde_json::Value) -> BroadcastEvent {
+        let mut history = self
+            .history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let envelope = BroadcastEvent {
             id: format!(
                 "{}-{}",
@@ -78,12 +84,10 @@ impl BroadcastBus {
             event: event.to_string(),
             data,
         };
-        if let Ok(mut history) = self.history.lock() {
-            if history.len() >= BROADCAST_HISTORY_LIMIT {
-                history.pop_front();
-            }
-            history.push_back(envelope.clone());
+        if history.len() >= BROADCAST_HISTORY_LIMIT {
+            history.pop_front();
         }
+        history.push_back(envelope.clone());
         let _ = self.tx.send(envelope.clone());
         envelope
     }
