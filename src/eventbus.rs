@@ -173,10 +173,88 @@ pub fn spawn_batch_flusher(tx: BroadcastTx) -> BatchBuffer {
 #[cfg(test)]
 mod replay_incarnation_tests {
     use super::BroadcastBus;
+    use crate::test_support::wait::{WAIT_CAP, join_within};
     use serde_json::json;
+    use tokio::sync::broadcast::error::RecvError;
+
+    const PUBLISHERS: usize = 8;
+    const EVENTS_PER_PUBLISHER: usize = 2_000;
 
     fn ids(events: &[super::BroadcastEvent]) -> Vec<String> {
         events.iter().map(|event| event.id.clone()).collect()
+    }
+
+    fn sequence(id: &str) -> u64 {
+        id.rsplit('-')
+            .next()
+            .and_then(|tail| tail.parse().ok())
+            .expect("event id ends in a sequence number")
+    }
+
+    fn publish_concurrently(bus: &BroadcastBus) {
+        std::thread::scope(|scope| {
+            for publisher in 0..PUBLISHERS {
+                scope.spawn(move || {
+                    for n in 0..EVENTS_PER_PUBLISHER {
+                        bus.send("concurrent", json!({ "publisher": publisher, "n": n }));
+                    }
+                });
+            }
+        });
+    }
+
+    /// Live subscribers must see ids in increasing order even when publishers race,
+    /// otherwise the dashboard's saved cursor can move backwards.
+    #[test]
+    fn concurrent_publishers_deliver_live_events_in_id_order() {
+        let bus = BroadcastBus::new();
+        let mut rx = bus.subscribe();
+        let observer = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            loop {
+                match rx.blocking_recv() {
+                    Ok(event) if event.event == "done" => break,
+                    Ok(event) => seen.push(sequence(&event.id)),
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                }
+            }
+            seen
+        });
+
+        publish_concurrently(&bus);
+        bus.send("done", json!({}));
+        let seen = join_within(observer, WAIT_CAP);
+
+        assert!(!seen.is_empty());
+        let inversions = seen.windows(2).filter(|pair| pair[0] >= pair[1]).count();
+        assert_eq!(
+            inversions, 0,
+            "live delivery went backwards {inversions} times"
+        );
+    }
+
+    /// A client that saw history up to some event must get back exactly the events
+    /// delivered after it: no duplicates of earlier deliveries, nothing skipped.
+    #[test]
+    fn same_incarnation_cursor_replays_exactly_the_events_delivered_after_it() {
+        let bus = BroadcastBus::new();
+        publish_concurrently(&bus);
+        let delivered: Vec<String> = bus
+            .history
+            .lock()
+            .expect("history")
+            .iter()
+            .map(|event| event.id.clone())
+            .collect();
+
+        for (index, cursor) in delivered.iter().enumerate() {
+            assert_eq!(
+                ids(&bus.replay_since(cursor)),
+                delivered[index + 1..].to_vec(),
+                "replay after cursor {cursor} at history index {index}"
+            );
+        }
     }
 
     /// A cursor saved before a restart must not hide the new process's events,
