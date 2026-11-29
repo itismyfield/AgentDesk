@@ -119,7 +119,7 @@ pub(super) fn build_terminal(
                 Some(_) => return None,
                 None => end,
             };
-            if cursor.captured_through < through {
+            if cursor.captured_through < through.max(end) {
                 return None;
             }
             raw.as_ref()
