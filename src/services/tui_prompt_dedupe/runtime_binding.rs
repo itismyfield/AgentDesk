@@ -27,6 +27,11 @@ pub use binding_access::{
     runtime_binding_for_tmux_session, runtime_binding_for_tmux_session_under_source_authority,
     runtime_bindings_for_kind, runtime_observation_under_source_authority,
 };
+#[cfg(unix)]
+pub use binding_access::{
+    evict_previous_tmux_mirror_under_source_authority,
+    evict_tmux_mirror_if_current_under_source_authority,
+};
 pub mod codex_verified;
 #[cfg(test)]
 pub(crate) use codex_hook::SHADOW_IO_CALLS;
@@ -44,7 +49,8 @@ pub use codex_verified::{
 pub use codex_verified::{
     channel_allowed_under_source_authority as codex_verified_channel_allowed_under_source_authority,
     codex_verified_discovered_channel, observe_verified_codex_hook,
-    recover_discovered_codex_binding, resolve_registered_claims as resolve_codex_claims,
+    recover_discovered_codex_binding, recover_discovered_codex_binding_under_source_authority,
+    resolve_registered_claims as resolve_codex_claims,
 };
 pub mod pane_registration;
 pub use adopt_skip::*;
@@ -925,16 +931,23 @@ pub fn evict_dead_tmux_mirror(tmux_session_name: &str) -> bool {
         return false;
     }
     let removed = with_runtime_binding_authority(tmux_session_name, |state| {
-        let removed_runtime = state.runtime_by_tmux.remove(tmux_session_name).is_some();
-        pane_registration::forget_restore_scope(state, tmux_session_name);
-        let removed_channel = state.channel_by_tmux.remove(tmux_session_name).is_some();
-        let removed_provider_sessions =
-            state.remove_provider_session_mappings_for_tmux(tmux_session_name);
-        removed_runtime || removed_channel || removed_provider_sessions
+        remove_tmux_mirror(state, tmux_session_name)
     });
+    clear_evicted_mirror_compact_state(tmux_session_name);
+    removed
+}
+
+fn remove_tmux_mirror(state: &mut TuiPromptDedupeState, tmux_session_name: &str) -> bool {
+    let runtime = state.runtime_by_tmux.remove(tmux_session_name).is_some();
+    pane_registration::forget_restore_scope(state, tmux_session_name);
+    let channel = state.channel_by_tmux.remove(tmux_session_name).is_some();
+    let sessions = state.remove_provider_session_mappings_for_tmux(tmux_session_name);
+    runtime || channel || sessions
+}
+
+fn clear_evicted_mirror_compact_state(tmux_session_name: &str) {
     crate::services::claude_compact_context::clear_launch_provenance_for_tmux(tmux_session_name);
     crate::services::claude_compact_trigger::clear_for_tmux(tmux_session_name);
-    removed
 }
 
 #[cfg(test)]

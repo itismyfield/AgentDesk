@@ -56,6 +56,9 @@ thread_local! {
     /// The follow-up readiness timeout this test thread uses instead of the configured one.
     pub static FOLLOWUP_TIMEOUT_FOR_TESTS: std::cell::Cell<Option<Duration>> =
         const { std::cell::Cell::new(None) };
+    /// The fresh readiness timeout this test thread uses instead of the 120s default.
+    pub static FRESH_TIMEOUT_FOR_TESTS: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Resolve the Follow-up readiness budget from the live config snapshot,
@@ -78,10 +81,18 @@ fn followup_prompt_ready_timeout() -> Duration {
         .unwrap_or(FOLLOWUP_PROMPT_READY_TIMEOUT)
 }
 
+fn fresh_prompt_ready_timeout() -> Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(timeout) = FRESH_TIMEOUT_FOR_TESTS.with(std::cell::Cell::get) {
+        return timeout;
+    }
+    FRESH_PROMPT_READY_TIMEOUT
+}
+
 impl PromptReadinessKind {
     fn timeout(self) -> Duration {
         match self {
-            Self::FreshTurn => FRESH_PROMPT_READY_TIMEOUT,
+            Self::FreshTurn => fresh_prompt_ready_timeout(),
             Self::Followup | Self::ProvenWarmFollowup => followup_prompt_ready_timeout(),
         }
     }

@@ -7,8 +7,8 @@ use crate::services::codex::{
     create_for_test, prepare_codex_herdr_launch_for_test, prepare_codex_tui_launch_script,
     resolve_codex_binary_for_test,
 };
-use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
-use crate::services::discord::health::turn_deliver::inject::first_input::v2_cold_bootstrap;
+use crate::services::discord::health::v2_cold_bootstrap;
+use crate::services::discord::health::v2_cold_fixture;
 use crate::services::process::shell_escape;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::tests as fixture};
