@@ -663,14 +663,7 @@ async fn flush_restart_reports_with_clock<C>(
         };
         match send_report(http, shared, &path, channel_id, &text, &report, &now).await {
             Some(Ok(())) => {
-                if let Some(user_msg_id) = report.user_msg_id
-                    && !super::outbound::native_reaction::owner::has_work_for_message(
-                        provider,
-                        channel_id.get(),
-                        user_msg_id,
-                    )
-                    .await
-                {
+                if let Some(user_msg_id) = report.user_msg_id {
                     super::turn_view_reconciler::note_intake_turn_completed(
                         shared,
                         http,
