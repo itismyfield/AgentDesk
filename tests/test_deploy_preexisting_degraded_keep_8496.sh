@@ -223,9 +223,12 @@ definition=$(extract_function _wait_for_peer_deploy_verdict)
 eval "$definition"
 export DEPLOY_PEER_VERDICT_TIMEOUT_SECS=0 DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
 PEER_MARKER=success PEER_HEAD=target-head PEER_BODY="$KNOWN" PEER_BASELINE="kept:$SCHEMA_A,$SCHEMA_B"
+PEER_READERS=""
 _probe_peer_deploy_state() {
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$PEER_MARKER" fixture-marker "$PEER_HEAD" read \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$PEER_MARKER" fixture-marker "$PEER_HEAD" read \
         false fixture-health "$PEER_BODY" "$PEER_BASELINE"
+    [ -z "$PEER_READERS" ] || printf '\t%s' "$PEER_READERS"
+    printf '\n'
 }
 _report_peer_verdict_failure() { printf '%s\n' "$@"; }
 peer_ok() {
@@ -258,6 +261,28 @@ expect_peer "the primary's own baseline is never applied to the peer" fail
 PRIMARY_BASELINE="" PEER_BASELINE="kept:$SCHEMA_A,$SCHEMA_B" PEER_MARKER=running
 expect_peer "a peer without its success marker is not verified" fail
 
+echo "§6b the peer's own reader exemptions go with its baseline; the primary's never do"
+READER_A='tui_o:too_many_readers:222'
+PEER_MARKER=success PEER_HEAD=target-head PRIMARY_BASELINE=""
+PEER_BODY=$(body "[\"$SCHEMA_A\",\"$READER_A\"]") PEER_BASELINE="kept:$SCHEMA_A" PEER_READERS='readers:222'
+expect_peer "known schema_blocked plus the peer's own pre-existing reader alarm verifies" ok
+PEER_BODY=$(body "[\"$SCHEMA_A\",\"$READER_A\",\"tui_o:too_many_readers:333\"]")
+expect_peer "a new reader alarm on the peer fails" fail
+PEER_BODY=$(body "[\"$SCHEMA_A\",\"$READER_A\",\"tui_o:halted:222\"]")
+expect_peer "another kind on an exempt reader channel fails" fail
+PEER_BODY=$(body "[\"$SCHEMA_A\",\"$READER_A\"]")
+for readers in '' 'readers:' 'readers:.*' 'readers:222|' 'readers:|222' 'readers:222||333' '222' 'readers:222x'; do
+    PEER_READERS="$readers"
+    expect_peer "a missing or malformed peer reader list exempts nothing: <$readers>" fail
+done
+PEER_READERS=''
+DEPLOY_PREEXISTING_READER_CHANNEL_IDS=222
+expect_peer "a reader alarm exempt only on the primary fails on the peer" fail
+DEPLOY_PREEXISTING_READER_CHANNEL_IDS=""
+PEER_READERS='readers:222' PEER_BASELINE=none
+expect_peer "reader exemptions alone do not verify a peer without a keep-new baseline" fail
+PEER_BASELINE="kept:$SCHEMA_A" PEER_READERS='' PEER_BODY="$KNOWN"
+
 echo "§7 the peer probe binds the baseline to the deploy log that carries the marker"
 definition=$(extract_function _probe_peer_deploy_state)
 [ -n "$definition" ] || { echo "missing function: _probe_peer_deploy_state" >&2; exit 1; }
@@ -268,7 +293,7 @@ probe_baseline() {
     printf '%s\n' "$@" > "$TMP_ROOT/peer-deploy.log"
     printf '{"repo_head":"target-head"}' > "$TMP_ROOT/peer-manifest.json"
     _probe_peer_deploy_state fixture-peer "$TMP_ROOT/peer-deploy.log" "$TMP_ROOT/peer-manifest.json" 1 \
-        | awk -F '\t' '{ print $NF }'
+        | awk -F '\t' -v field="${PROBE_FIELD:-8}" '{ print $field }'
 }
 KEEP_LINE="▸ [rollback-verdict] keep-new blocking=<$SCHEMA_A> before=<$SCHEMA_A,$SCHEMA_B> new=<none>"
 expect_equal "a keep-new line yields the peer's own baseline" \
@@ -278,6 +303,15 @@ expect_equal "a later rollback verdict clears the baseline" \
 expect_equal "an empty keep-new baseline yields none" \
     "$(probe_baseline "▸ [rollback-verdict] keep-new blocking=<x> before=<none> new=<none>")" none
 expect_equal "a log without a verdict yields none" "$(probe_baseline '═══ Deploy Complete ═══')" none
+READER_LINE='▸ Pre-existing reader-count alarms (non-blocking after deploy): '
+expect_equal "the peer log's reader exemptions travel after the baseline" \
+    "$(PROBE_FIELD=9 probe_baseline "${READER_LINE}222|444" "$KEEP_LINE")" 'readers:222|444'
+expect_equal "a peer log with no reader exemptions carries an empty list" \
+    "$(PROBE_FIELD=9 probe_baseline "${READER_LINE}none" "$KEEP_LINE")" 'readers:'
+expect_equal "a malformed reader list is dropped" \
+    "$(PROBE_FIELD=9 probe_baseline "${READER_LINE}222|.*" "$KEEP_LINE")" 'readers:'
+expect_equal "a log without the reader line carries an empty list" \
+    "$(PROBE_FIELD=9 probe_baseline "$KEEP_LINE")" 'readers:'
 
 if [ "$FAILURES" -gt 0 ]; then
     echo "$FAILURES failure(s)" >&2
