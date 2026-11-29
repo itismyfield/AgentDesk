@@ -73,10 +73,20 @@ pub(in crate::services::discord::turn_finalizer) async fn record(
     }
     match read_run(evidence, source) {
         Ok((body, events)) => {
-            crate::services::discord::outbound::native_reaction::activation::capture(
-                shared, evidence,
-            )
-            .await;
+            if row.runtime_kind
+                == Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui)
+            {
+                crate::services::discord::outbound::completed_turn_ledger::o_pending::capture(
+                    &ProviderKind::Claude,
+                    &row,
+                )
+                .await;
+            } else {
+                crate::services::discord::outbound::native_reaction::activation::capture(
+                    shared, evidence,
+                )
+                .await;
+            }
             write(shared, &row, &source.session_id, &body, &events, actor).await;
         }
         Err(error) => tracing::warn!(
