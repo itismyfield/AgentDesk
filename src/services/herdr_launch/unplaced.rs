@@ -13,6 +13,7 @@ use super::{
     EvidenceProbe, HerdrLaunchEndpoint, HerdrLaunchHost, load_row, on_blocking_thread,
     pane_location, retire_own_unplaced, source_ref,
 };
+use crate::db::dispatched_sessions::hosted_execution::attempt_observations::{Attempt, Fact};
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLocation, HostedOwner,
     HostedRecord, HostedState, ProcessStamp, record_launch_evidence_pg,
@@ -251,10 +252,14 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
         return Resolution::Held("another node's or runtime's launch".into());
     }
     let mut closed = false;
-    for _ in 0..PASSES {
+    for pass in 0..PASSES {
         match unplaced(target).await {
-            Ok(true) => {}
-            Ok(false) => return Resolution::Retired,
+            Ok(Some(id)) => {
+                if pass == 0 {
+                    Attempt::new(id, nonce).record(target.pool, Fact::ReobserveUnplaced);
+                }
+            }
+            Ok(None) => return Resolution::Retired,
             Err(why) => return Resolution::Held(why),
         }
         let created: SystemTime = match execution_context(&owner.provider, nonce) {
@@ -345,17 +350,17 @@ thread_local! {
     pub static QUIET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
-/// `Ok(true)` while the row is still `nonce`'s Pending with no pane; `Ok(false)` once it is retired.
-async fn unplaced(target: &Unplaced<'_>) -> Result<bool, String> {
+/// The row id while it is still this nonce's unplaced Pending; none after retirement.
+async fn unplaced(target: &Unplaced<'_>) -> Result<Option<i64>, String> {
     let current = load_row(target.pool, target.owner)
         .await
         .map_err(|error| format!("{error:?}"))?;
     match &current.record {
         HostedRecord::Known(record) if record.execution_nonce == target.nonce => {
             match record.state {
-                HostedState::Retired => Ok(false),
+                HostedState::Retired => Ok(None),
                 HostedState::Pending if record.location.is_none() && record.expected.is_none() => {
-                    Ok(true)
+                    Ok(Some(current.session_id()))
                 }
                 _ => Err("the row changed".into()),
             }
@@ -365,7 +370,7 @@ async fn unplaced(target: &Unplaced<'_>) -> Result<bool, String> {
 }
 
 async fn dispose(target: &Unplaced<'_>, residue: Residue) -> Result<(), String> {
-    if !unplaced(target).await? {
+    if unplaced(target).await?.is_none() {
         return Err("the row changed".into());
     }
     let (endpoint, nonce) = (target.endpoint.clone(), target.nonce.to_owned());
@@ -418,7 +423,7 @@ async fn close_orphans(
                 source_ref(target.owner, &nonce),
             )
         };
-        let holds = Box::pin(async { unplaced(target).await == Ok(true) });
+        let holds = Box::pin(async { matches!(unplaced(target).await, Ok(Some(_))) });
         (target.close_unrecorded)(&orphan, holds)
             .await
             .map_err(|why| format!("orphan {nonce} not closed: {why}"))?;
@@ -456,7 +461,7 @@ async fn retire(target: &Unplaced<'_>) -> Resolution {
         return Resolution::Retired;
     }
     match unplaced(target).await {
-        Ok(false) => Resolution::Retired,
+        Ok(None) => Resolution::Retired,
         _ => Resolution::Held(format!("retire not recorded: {retired:?}")),
     }
 }

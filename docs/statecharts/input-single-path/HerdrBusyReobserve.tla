@@ -186,8 +186,8 @@ RHIdleScreen == /\ Scenario \in {"no-holder-busy-idle", "idle-unresolved"}
 \* The first probe also reads Unknown. The fixture then exposes its existing source evidence.
 \* The wired Busy-held entry records the owner hold (a stored due survives; a hold without one gets
 \* it once here) and arms the drive's deadline timer, which a restart does not keep.
-RHFirstKeep == /\ r.phase = "held" /\ ~r.visible /\ ~RHTmux
-               /\ r' = [r EXCEPT !.visible = TRUE,
+RHFirstKeepReady == r.phase = "held" /\ ~r.visible /\ ~RHTmux
+RHFirstKeepState == [r EXCEPT !.visible = TRUE,
                    !.dueStored = r.dueStored \/ (RHWired /\ Mutant # "NoWiring"),
                    !.armed = r.armed \/ (RHWired /\ Mutant # "NoArm"),
                    !.age = IF r.dueStored /\ r.age > 0 THEN r.age ELSE 1,
@@ -195,6 +195,7 @@ RHFirstKeep == /\ r.phase = "held" /\ ~r.visible /\ ~RHTmux
                    !.nonce = IF Scenario = "nonce" THEN 2 ELSE 1,
                    !.native = IF Scenario = "native" THEN 2 ELSE 1,
                    !.inode = IF Scenario = "inode" THEN 2 ELSE 1]
+RHFirstKeep == RHFirstKeepReady /\ r' = RHFirstKeepState
 \* An owned tmux idle start reserves before its ordinary readiness wait. The metadata-only
 \* source cannot grant a first key. Its exact NotSent closes the attempt and keeps the original.
 RHTmuxReserve == /\ RHTmux /\ r.phase = "queued"
@@ -391,13 +392,14 @@ RHResolvedDelivers == [](Scenario = "idle-unresolved" /\ r.phase = "held" /\ r.s
 RHHealthyOrDeadline == <>(r.phase = "done" \/ (r.phase = "explained" /\ r.reason = "deadline"))
 
 R3HReasons ==
- {"execution_dead","output_not_ready","modal","jsonl_unknown","source_missing"}
-R3HReason ==
- CASE Scenario = "unread" -> "execution_dead"
-   [] Scenario = "output" -> "output_not_ready"
-   [] Scenario \in {"modal","modal-clears"} -> "modal"
-   [] Scenario = "source" -> "source_missing"
-   [] OTHER -> "jsonl_unknown"
+ {"capture_unreadable","output_not_ready","modal","jsonl_unknown","source_missing"}
+R3HReadReason(read) ==
+ CASE ~read.output -> "output_not_ready"
+   [] ~read.readable -> "capture_unreadable"
+   [] read.modal -> "modal"
+   [] ~read.pinned -> "source_missing"
+   [] ~read.complete -> "jsonl_unknown"
+   [] OTHER -> "none"
 
 R3HSeed ==
  [RHInitial EXCEPT
@@ -405,25 +407,27 @@ R3HSeed ==
   !.pinned = Scenario # "source",
   !.screen = Scenario \notin {"modal","modal-clears","unread"}]
 R3HExtra ==
- [heldReason |-> R3HReason,
+ [heldReason |-> "none",
   output |-> Scenario # "output",
   modal |-> Scenario \in {"modal","modal-clears"},
   busy |-> Scenario = "busy",
   readable |-> Scenario # "unread",
   repaired |-> FALSE]
-R3HInit ==
- r = [k \in DOMAIN R3HSeed \cup DOMAIN R3HExtra |->
+R3HInitial ==
+ [k \in DOMAIN R3HSeed \cup DOMAIN R3HExtra |->
        IF k \in DOMAIN R3HExtra THEN R3HExtra[k] ELSE R3HSeed[k]]
+R3HInit == r = R3HInitial
 
 R3HSafe == RHExact /\ r.output /\ ~r.modal /\ ~r.busy /\ r.readable
 R3HAllowed == R3HSafe \/ Mutant = "TrustUnknown"
 
 R3HCurrentStart == Policy = "CurrentStart" /\ Entry \in {"synthetic","decision"}
-R3HCurrentLook ==
- /\ R3HCurrentStart /\ r.phase = "held" /\ ~r.visible /\ ~r.busy
- /\ r' = [r EXCEPT !.visible = TRUE]
 R3HLook ==
- IF R3HCurrentStart THEN R3HCurrentLook ELSE (RHFirstKeep /\ ~r.busy)
+ /\ ~r.busy
+ /\ IF R3HCurrentStart THEN r.phase = "held" /\ ~r.visible ELSE RHFirstKeepReady
+ /\ LET observed == IF R3HCurrentStart THEN [r EXCEPT !.visible = TRUE]
+                    ELSE RHFirstKeepState
+    IN r' = [observed EXCEPT !.heldReason = R3HReadReason(observed)]
 R3HRestore == RHRestoreWake /\ R3HAllowed
 R3HReserve == RHIdleReserve /\ R3HAllowed
 R3HArm == RHArm /\ R3HAllowed
@@ -494,7 +498,9 @@ R3HRepairSpec == R3HSpec /\ WF_vars(R3HRepair)
 R3HBoundarySpec == R3HRepairSpec /\ WF_vars(R3HBoundary)
 
 R3HNoBusyLoss == r.busy => (r.keys = 0 /\ r.refusals = 0)
-R3HReasonStable == r.heldReason = R3HReason
+R3HReasonStable ==
+ /\ r.heldReason \in R3HReasons \cup {"none"}
+ /\ r.visible /\ Mutant # "ExpireBusy" => r.heldReason = R3HReadReason(R3HInitial)
 R3HNoUnsafeKey == r.keys = 0 \/ r.keyValid
 R3HNeverDelivered == r.keys = 0
 R3HLookReached == <>r.visible
@@ -502,5 +508,5 @@ R3HNoInventedDeadline ==
  R3HCurrentStart => (~r.dueStored /\ ~r.armed /\ r.age = 0)
 R3HSafety ==
  RHTypeOK /\ RHOneDisposition /\ RHOneNoticeRecord /\ RHNoRequeue
- /\ RHRunningContract /\ R3HNoBusyLoss /\ R3HNoUnsafeKey
+ /\ RHRunningContract /\ R3HNoBusyLoss /\ R3HNoUnsafeKey /\ R3HReasonStable
 =============================================================================

@@ -13,6 +13,7 @@ use crate::db::dispatched_session_canonical_identity::{
     resolve_session_row_pg,
 };
 
+pub(crate) mod attempt_observations;
 #[cfg(unix)]
 #[path = "hosted_execution/http_force.rs"]
 pub mod http_force;
@@ -604,11 +605,21 @@ async fn compare_and_set_pg(
     .execute(pool)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;
-    Ok(if updated.rows_affected() == 1 {
-        HostedCasOutcome::Written
-    } else {
-        HostedCasOutcome::Stale
-    })
+    if updated.rows_affected() != 1 {
+        return Ok(HostedCasOutcome::Stale);
+    }
+    use attempt_observations::{Attempt, Fact};
+    let projection = match next.state {
+        HostedState::Pending if next.expected.is_some() => Some(Fact::EvidenceRecorded),
+        HostedState::Pending if next.location.is_some() => Some(Fact::LocationRecorded),
+        HostedState::Pending => None,
+        HostedState::Bound => Some(Fact::Bound),
+        HostedState::Retired => Some(Fact::Retired),
+    };
+    if let Some(fact) = projection {
+        Attempt::new(observed.session_id, &next.execution_nonce).record(pool, fact);
+    }
+    Ok(HostedCasOutcome::Written)
 }
 
 /// One sessions row as ordinary cleanup reads it before deleting it.

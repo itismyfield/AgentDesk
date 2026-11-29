@@ -501,13 +501,27 @@ async fn hold(
 
 /// One line per busy-entry disposition, so a discard or hold can be traced without its notice.
 fn decided(channel: ChannelId, decision: &str, reason: &str, observation: &BusyObservation) {
-    tracing::info!(
-        channel_id = channel.get(),
-        decision,
-        reason,
-        screen = ?observation.state(),
-        "herdr busy entry decision"
-    );
+    let held_reason = observation.held_reason();
+    let screen = observation.state();
+    if decision == "discard" {
+        tracing::warn!(
+            channel_id = channel.get(),
+            decision,
+            reason,
+            ?screen,
+            held_reason,
+            "herdr busy entry decision"
+        );
+    } else {
+        tracing::info!(
+            channel_id = channel.get(),
+            decision,
+            reason,
+            ?screen,
+            held_reason,
+            "herdr busy entry decision"
+        );
+    }
 }
 
 fn recoverable_probe(

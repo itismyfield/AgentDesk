@@ -106,14 +106,15 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
                 crate::logging::intake_timing::Stage::Front,
             );
             let result = tracing::Instrument::instrument((drive.handoff)(front), timing).await;
-            if let Err(error) = &result {
-                tracing::info!(channel_id = drive.channel, %error, "owner front not delivered");
-            }
             // A front refused before any key for a reason a later look may clear waits for a real
             // wake (a turn boundary, new input, its pane's screen recovering) or its retry due.
-            if result.is_err() && held(&drive, message).await {
-                super::held_watch::watch(drive.clone(), message);
-                break;
+            if let Err(error) = &result {
+                if held(&drive, message).await {
+                    tracing::debug!(channel_id = drive.channel, %error, "owner front held");
+                    super::held_watch::watch(drive.clone(), message);
+                    break;
+                }
+                tracing::warn!(channel_id = drive.channel, %error, "owner front not delivered");
             }
             crate::logging::intake_timing::finish_message(message, &result);
             stalled = result.is_err();

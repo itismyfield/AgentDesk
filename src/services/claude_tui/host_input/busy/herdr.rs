@@ -1,21 +1,18 @@
 //! The existing bound Herdr transaction, with no fallback to another host.
-use super::{BusyObservation, BusyOutcome, BusyReport, BusyState};
-use crate::services::agent_protocol::RuntimeHandoffKind;
+mod observation;
+
+use super::{BusyObservation, BusyOutcome, BusyReport, BusyState, HeldReason};
 use crate::services::claude_tui::busy_inject::{self, Request, Screen, Veto};
 use crate::services::claude_tui::composer_lock::DraftSighting;
 use crate::services::claude_tui::host_input::{InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::owner_input;
-use crate::services::claude_tui::source_verify::{
-    self, Observation as SourceObservation, PinJudgment,
-};
 use crate::services::session_host::{
     AuthorizedHostTarget, HerdrMutation, HerdrTarget, HostKey, HostKind, HostMutation,
     SubmitPayload, host_for,
 };
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
-use crate::services::tui_prompt_dedupe::{self, binding_events};
 use std::sync::Arc;
 
 pub(super) struct Adapter {
@@ -193,10 +190,11 @@ pub(crate) use context::{Context, Source};
 pub use context::{Context, Source};
 
 mod reading {
-    use super::{BusyState, Source};
+    use super::{BusyState, HeldReason, Source};
 
     pub struct Reading {
         pub(in super::super) state: BusyState,
+        pub(in super::super) held_reason: Option<HeldReason>,
         pub(in super::super) source: Option<Source>,
         pub(in super::super) idle_verified: bool,
     }
@@ -281,14 +279,16 @@ impl Reading {
     fn idle() -> Self {
         Self {
             state: BusyState::Idle,
+            held_reason: None,
             source: None,
             idle_verified: true,
         }
     }
 
-    fn held() -> Self {
+    fn held(reason: HeldReason) -> Self {
         Self {
             state: BusyState::Held,
+            held_reason: Some(reason),
             source: None,
             idle_verified: false,
         }
@@ -313,149 +313,7 @@ pub fn observe(
     BusyObservation {
         context: Some(context),
         state: read.state,
+        held_reason: read.held_reason,
         source: read.source,
-    }
-}
-
-impl Context {
-    pub(super) fn read(&self) -> Reading {
-        if !self.target.execution_alive() {
-            return Reading::held();
-        }
-        if self.cleared() || self.idle_ready() {
-            return Reading::idle();
-        }
-        if !(self.output_ready)(self.channel)
-            || !matches!(self.target.capture_ansi(-80), Some(capture) if !busy_inject::modal(&capture))
-        {
-            return Reading::held();
-        }
-        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
-            // A clear delegates before a new file exists; no pane socket is read under this lock.
-            if self.cleared() {
-                return Some(Reading::idle());
-            }
-            let source = self.current_source(authority)?;
-            let state = crate::services::tui_turn_state::observe_claude_jsonl_running_turn_state(
-                &source.id.path,
-            );
-            if self
-                .current_source(authority)
-                .is_none_or(|again| again.id != source.id)
-            {
-                return None;
-            }
-            let state = match state {
-                crate::services::tui_turn_state::TuiTurnState::Idle => BusyState::Idle,
-                state if state.is_busy() => BusyState::Busy,
-                _ => BusyState::Held,
-            };
-            Some(Reading {
-                state,
-                source: Some(source),
-                idle_verified: false,
-            })
-        })
-        .flatten()
-        .unwrap_or_else(Reading::held)
-    }
-
-    // This only delegates; the Idle driver reserves and checks again before its first key.
-    fn idle_ready(&self) -> bool {
-        use crate::services::claude_tui::readiness;
-        use crate::services::tui_prompt_dedupe::binding_context::{
-            SpawnNonceMarker, observe_spawn_nonce_marker,
-        };
-        let current = || {
-            self.target.execution_alive()
-                && matches!(observe_spawn_nonce_marker(&self.logical),
-                    SpawnNonceMarker::Known(nonce) if nonce == self.nonce)
-        };
-        if !current() {
-            return false;
-        }
-        let Some(binding) = tui_prompt_dedupe::runtime_binding_for_tmux_session(&self.logical)
-            .filter(|binding| binding.runtime_kind == RuntimeHandoffKind::ClaudeTui)
-        else {
-            return false;
-        };
-        let path = Some(std::path::Path::new(&binding.output_path));
-        let Some(proof) = readiness::observe(&self.logical, path)
-            .or_else(|| readiness::observe_restored_reply(&self.logical, path))
-        else {
-            return false;
-        };
-        if proof.restart()
-            && !self
-                .target
-                .capture_ansi(-80)
-                .as_deref()
-                .is_some_and(crate::services::claude::herdr_turn::composer::restored_screen_idle)
-        {
-            return false;
-        }
-        let Some(reservation) = readiness::reserve(proof) else {
-            return false;
-        };
-        let valid = reservation.current()
-            && current()
-            && tui_prompt_dedupe::runtime_binding_for_tmux_session(&self.logical).is_some_and(
-                |present| {
-                    present.runtime_kind == binding.runtime_kind
-                        && present.output_path == binding.output_path
-                },
-            );
-        reservation.not_sent();
-        valid
-    }
-
-    fn cleared(&self) -> bool {
-        crate::services::claude::herdr_turn::awaited_clear(self.channel, &self.logical, &self.nonce)
-            .is_some()
-    }
-
-    fn current_source(
-        &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-    ) -> Option<Source> {
-        let (pin, history) =
-            binding_events::claude_history_at(self.channel, &self.logical, Some(&self.nonce))
-                .ok()?;
-        let (pin, pinned_at) = pin?;
-        let current = history
-            .current
-            .as_ref()
-            .filter(|_| history.complete && history.awaiting.is_none())?;
-        if current.pin.as_ref() != Some(&pin) || current.session != pin.session_id {
-            return None;
-        }
-        let tui_prompt_dedupe::RuntimeObservation::Present(binding) =
-            tui_prompt_dedupe::runtime_observation_under_source_authority(authority)
-        else {
-            return None;
-        };
-        if binding.runtime_kind != RuntimeHandoffKind::ClaudeTui
-            || binding.session_id.as_deref() != Some(pin.session_id.as_str())
-            || std::path::Path::new(&binding.output_path) != pin.path.as_path()
-        {
-            return None;
-        }
-        let opened = source_verify::observe_transcript(&pin.path);
-        let checked = source_verify::judge_pin(
-            Some(&pin),
-            pinned_at,
-            &pin.session_id,
-            &pin.path,
-            SourceObservation::Opened(opened.as_ref()),
-        );
-        if checked != PinJudgment::Verified(pin.clone()) {
-            return None;
-        }
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(&pin.path).ok()?;
-        (meta.dev() == pin.dev && meta.ino() == pin.ino).then_some(Source {
-            id: pin,
-            offset: meta.len(),
-        })
     }
 }

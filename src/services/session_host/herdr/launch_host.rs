@@ -1,4 +1,6 @@
 //! Socket launch adapter; legacy E7 and user-default permits remain separate.
+mod create;
+use create::PaneCommand;
 
 use super::policy::grant_store::GrantRestoration;
 use super::policy::permit::{
@@ -13,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::contract::{self, CreatedPane, HerdrTransport, ServerWitness};
+use super::contract::{self, HerdrTransport, ServerWitness};
 use super::model::{HerdrCall, HerdrEndpoint, HerdrRequest};
 use super::observe::{self, RESTORE_RESUME_NOT_OFF, RestoreResume, RestoreUnverified};
 use super::pane_probe::{
@@ -28,7 +30,6 @@ use crate::services::herdr_launch::{
     launch_command_eligible,
 };
 use crate::services::session_host::herdr_gate::residue;
-use crate::services::session_host::model::HostMutation;
 
 /// What serves an endpoint now, against the server a nonce's grant admitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,14 +123,6 @@ impl GrantCache {
     }
 }
 
-struct PaneCommand<'a> {
-    endpoint: &'a HerdrLaunchEndpoint,
-    label: &'a str,
-    cwd: &'a Path,
-    command: &'a str,
-    witness: &'a ServerWitness,
-}
-
 fn same_endpoint(
     endpoint: &HerdrEndpoint,
     node: &str,
@@ -141,14 +134,6 @@ fn same_endpoint(
         && endpoint.config_key() == key
         && endpoint.socket_path() == Path::new(socket)
         && endpoint.herdr_session() == session
-}
-
-/// The pane opened where asked; Herdr silently falls back to HOME for a missing cwd.
-fn same_dir(requested: &Path, reported: Option<&str>) -> bool {
-    let Some(reported) = reported.map(Path::new) else {
-        return false;
-    };
-    reported == requested || std::fs::canonicalize(requested).is_ok_and(|real| real == reported)
 }
 
 /// The policy's view of the server behind `socket`, read through `transport`; no I/O until used.
@@ -588,84 +573,6 @@ impl SocketHerdrLaunchHost {
         let (outcome, witness) = transport.call(&call);
         let read = contract::foreground_result(&call, outcome, pane_id);
         (read.map_err(|error| format!("{error:?}")), witness)
-    }
-
-    /// Both policies share the two send sites; each supplies its own authorization fence.
-    fn create_checked(
-        &self,
-        request: PaneCommand<'_>,
-        fence: impl Fn(
-            &(HerdrEndpoint, Arc<HerdrSocketTransport>),
-            &ServerWitness,
-        ) -> Result<(), String>,
-    ) -> HerdrCreateOutcome {
-        let mut ownership = match crate::config::test_instance::begin_herdr_create(
-            request.endpoint,
-            request.witness,
-            request.label,
-            request.cwd,
-        ) {
-            Ok(ownership) => ownership,
-            Err(detail) => return HerdrCreateOutcome::NotSent(detail),
-        };
-        let Some(configured) = self.endpoint(request.endpoint) else {
-            return HerdrCreateOutcome::NotSent("endpoint is not configured".into());
-        };
-        let witness = request.witness;
-        if let Err(detail) = fence(configured, witness) {
-            return HerdrCreateOutcome::NotSent(detail);
-        }
-        let transport = &configured.1;
-        let call = self.call(HerdrRequest::WorkspaceCreate {
-            cwd: request.cwd.to_string_lossy().into_owned(),
-            label: request.label.to_string(),
-            focus: false,
-        });
-        let outcome = transport.call_with_witness(&call, witness);
-        let pane = match contract::created_result(&call, outcome) {
-            CreatedPane::Root(pane) => pane,
-            CreatedPane::NotSent(detail) => return HerdrCreateOutcome::NotSent(detail),
-            CreatedPane::Indeterminate(detail) => return HerdrCreateOutcome::Indeterminate(detail),
-        };
-        let unconfirmed = |detail: String| HerdrCreateOutcome::CreatedUnconfirmed {
-            pane_id: pane.pane_id.clone(),
-            detail,
-        };
-        if let Some(ownership) = &mut ownership
-            && let Err(detail) = ownership.record_created(&pane.workspace_id, &pane.pane_id)
-        {
-            return unconfirmed(detail);
-        }
-        if !same_dir(request.cwd, pane.cwd.as_deref()) {
-            return unconfirmed(format!("pane opened in {:?}", pane.cwd));
-        }
-        if let Err(detail) = fence(configured, witness) {
-            return unconfirmed(detail);
-        }
-        let call = self.call(HerdrRequest::PaneSendInput {
-            pane_id: pane.pane_id.clone(),
-            text: request.command.to_string(),
-            keys: vec!["enter".to_string()],
-        });
-        let outcome = transport.call_with_witness(&call, witness);
-        match contract::mutation_result(&call, outcome, &pane.pane_id) {
-            Ok(HostMutation::Confirmed) => HerdrCreateOutcome::Created {
-                pane_id: pane.pane_id.clone(),
-            },
-            other => unconfirmed(format!("command input: {other:?}")),
-        }
-    }
-    fn create_eligible(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.create_checked(
-            PaneCommand {
-                endpoint: &request.endpoint,
-                label: &request.label,
-                cwd: &request.cwd,
-                command: &request.command,
-                witness: &request.restore_off_witness,
-            },
-            |configured, witness| self.still_off(configured, witness),
-        )
     }
 }
 
