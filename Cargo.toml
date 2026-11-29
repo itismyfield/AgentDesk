@@ -154,6 +154,10 @@ debug = false
 # Keep dependencies unstripped so macOS can load proc-macro dylibs.
 strip = false
 
+# Tests hash the debug test binary (hundreds of MB); unoptimized SHA-256 takes tens of seconds.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.dev.build-override]
 # Keep proc-macros loadable on macOS when checks disable debug information.
 strip = false
