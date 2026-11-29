@@ -98,7 +98,10 @@ async fn replay_live_absorbed_sources_cannot_forward_and_keep_original_pg() {
             IntakeAdmission::ReplayDeferred(_)
         ));
         // With replay starts active a mixed input is undecided: it waits whole in the queue.
-        let _active = super::super::replay_admission::test_activation::activate(channel.get());
+        let _active =
+            crate::services::discord::replay_policy::activation::test_activation::activate(
+                channel.get(),
+            );
         let admission = super::super::admit_text_intake(&deps, &mixed).await;
         assert!(matches!(admission, IntakeAdmission::ReplayDeferred(_)));
         super::super::finish_text_intake_admission(&deps, admission, mixed)

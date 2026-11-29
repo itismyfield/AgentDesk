@@ -2424,8 +2424,8 @@ fn build_preflight_app(pool: sqlx::PgPool, fixture: &PreflightFixture) -> Result
         crate::services::discord::health::slot_row_host_refusal,
     )
     .map_err(|error| format!("create policy engine: {error}"))?;
-    let broadcast_tx = crate::server::ws::new_broadcast();
-    let batch_buffer = crate::server::ws::spawn_batch_flusher(broadcast_tx.clone());
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     let api = crate::server::routes::api_router_with_pg(
         engine,
         config,

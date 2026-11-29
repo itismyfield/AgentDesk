@@ -349,12 +349,12 @@ pub(in crate::services::discord) async fn handle_event(
                 (
                     registry
                         .utility_bot_user_id_resolution(
-                            super::super::bot_role::UtilityBotRole::Announce,
+                            crate::domain::bot_role::UtilityBotRole::Announce,
                         )
                         .await,
                     registry
                         .utility_bot_user_id_resolution(
-                            super::super::bot_role::UtilityBotRole::Notify,
+                            crate::domain::bot_role::UtilityBotRole::Notify,
                         )
                         .await,
                 )

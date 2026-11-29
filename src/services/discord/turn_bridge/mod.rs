@@ -131,7 +131,6 @@ pub(super) use task_notification_lifecycle::{
     merge_task_notification_kind, release_task_notification_kind,
     task_notification_closes_background_child,
 };
-pub(crate) use tmux_runtime::TmuxCleanupPolicy;
 pub(super) use tmux_runtime::bind_cancel_token_tmux_runtime;
 pub(super) use tmux_runtime::cancel_active_token;
 pub(super) use tmux_runtime::handoff_interrupted_message;

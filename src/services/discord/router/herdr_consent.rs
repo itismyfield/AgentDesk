@@ -472,7 +472,7 @@ pub(in crate::services::discord) fn boot_input_effect_probe_for_tests(
     admission::tests::install_final_local_probe(move |_| {
         effects.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         completed.notify_one();
-        Ok(crate::services::discord::IntakeExecution::Executed)
+        Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
     })
 }
 
@@ -518,7 +518,8 @@ pub(in crate::services::discord) fn pause_boot_preflight_for_tests(
 pub(in crate::services::discord) fn override_boot_effect_for_tests(
     mut callback: impl FnMut(
         &super::message_handler::IntakeRequest,
-    ) -> Result<crate::services::discord::IntakeExecution, Error>
+    )
+        -> Result<crate::services::cluster::intake_turn::IntakeExecution, Error>
     + 'static,
 ) -> impl Drop {
     admission::tests::override_final_local_probe(move |submission| callback(&submission.request))
@@ -570,7 +571,8 @@ pub(in crate::services::discord) fn override_boot_payload_for_tests(
     mut callback: impl FnMut(
         &super::message_handler::IntakeRequest,
         &crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    ) -> Result<crate::services::discord::IntakeExecution, Error>
+    )
+        -> Result<crate::services::cluster::intake_turn::IntakeExecution, Error>
     + 'static,
 ) -> impl Drop {
     admission::tests::override_final_local_probe(move |submission| {

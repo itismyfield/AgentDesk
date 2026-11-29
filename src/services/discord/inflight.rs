@@ -343,8 +343,8 @@ use std::path::{Path, PathBuf};
 use chrono::TimeZone;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::InflightRestartMode;
 use super::runtime_store::{discord_inflight_root, sync_removed};
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 // #3552: short alias for the invariant-severity hint forwarded to observability.
 use crate::services::observability::InvariantSeverity as ObsSeverity;
@@ -4851,7 +4851,7 @@ mod wave_a_cleanup_tests {
         InflightTurnState, inflight_state_path, invalidate_stale_generation_in_root,
         load_inflight_states_from_root, lock_inflight_state_path, save_inflight_state_in_root,
     };
-    use crate::services::discord::InflightRestartMode;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::provider::ProviderKind;
     use tempfile::TempDir;
 
@@ -5077,7 +5077,7 @@ mod rebind_origin_reap_tests {
         reap_dead_watcher_rebind_origin_locked_in_root, save_inflight_state_in_root,
         should_reap_abandoned_rebind_origin, should_reap_dead_watcher_rebind_origin,
     };
-    use crate::services::discord::InflightRestartMode;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::platform::tmux::PaneLiveness;
     use crate::services::provider::ProviderKind;
     use tempfile::TempDir;
@@ -5872,7 +5872,7 @@ mod recovery_relay_attempts_tests {
         InflightTurnState, RECOVERY_RELAY_RESTART_ATTEMPT_BUDGET, inflight_state_path,
         load_inflight_states_from_root, save_inflight_state_in_root,
     };
-    use crate::services::discord::InflightRestartMode;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::provider::ProviderKind;
     use tempfile::TempDir;
 

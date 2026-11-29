@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::lifecycle::InflightRestartMode;
 
 #[cfg(unix)]
 #[test]

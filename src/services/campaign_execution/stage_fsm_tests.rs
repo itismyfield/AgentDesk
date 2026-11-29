@@ -3,11 +3,10 @@ use super::test_support::{
     handed_over, interrupt, launch, review_of, run_v, seal_of, spec, work,
 };
 use super::*;
+use crate::domain::campaign::{profile::TestOutcome, verification_run::ProcessIdentity};
 use crate::services::campaign_execution::{
-    control::test_support as domain,
-    evidence_gate::test_support::a1_finish,
-    profile::TestOutcome,
-    verification_run::{ProcessIdentity, test_support as a1},
+    control::test_support as domain, evidence_gate::test_support::a1_finish,
+    verification_run::test_support as a1,
 };
 
 fn refused(state: &CampaignState, command: Command) -> RejectionCode {

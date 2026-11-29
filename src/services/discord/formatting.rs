@@ -4,8 +4,10 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::{LazyLock, Mutex};
 
+use crate::domain::message_split::DISCORD_MSG_LIMIT;
+
 use super::{
-    DISCORD_MSG_LIMIT, SharedData,
+    SharedData,
     placeholder_cleanup::{PlaceholderCleanupOutcome, classify_delete_error},
     rate_limit_wait,
     response_sanitizer::subagent_notification_card,

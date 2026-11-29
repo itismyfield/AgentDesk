@@ -4,12 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
+use crate::services::discord;
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway;
 use crate::services::discord::inflight::{self, InflightTurnState};
-use crate::services::discord::{self as discord, InflightRestartMode};
 use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::Intervention;
 

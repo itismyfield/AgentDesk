@@ -183,7 +183,7 @@ mod source_forwarding_tests {
     async fn b_active_foreign_delivery_carries_every_source_to_the_actual_claim_fence_pg() {
         use super::super::replay_admission::{
             PreparedEffectProjection, ReplayAdmissionContext, ReplayPreflight, discord_input,
-            input_hash, preflight_source, prepare_effect_start, test_activation,
+            input_hash, preflight_source, prepare_effect_start,
         };
         use crate::services::discord::replay_policy::permit::EffectTarget;
 
@@ -193,7 +193,10 @@ mod source_forwarding_tests {
         seed(&pool).await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let _active = test_activation::activate(DELEGATED);
+        let _active =
+            crate::services::discord::replay_policy::activation::test_activation::activate(
+                DELEGATED,
+            );
         let ctx =
             ReplayAdmissionContext::production(&pool, "p2b-source-leader", "source-incarnation")
                 .for_scope(
