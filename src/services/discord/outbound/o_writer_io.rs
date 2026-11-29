@@ -185,7 +185,7 @@ impl DiscordPort for GatewayPort {
                         message.id.get(),
                         None,
                     );
-                    super::native_reaction::activation::wake_on_post(
+                    super::native_reaction::wake_on_post(
                         channel,
                         PostOutcome::Created(seen(message)),
                     )
@@ -281,9 +281,7 @@ impl DiscordPort for GatewayPort {
         });
         let request = async move {
             match upload {
-                Some(upload) => {
-                    super::native_reaction::activation::wake_on_post(channel, upload.await)
-                }
+                Some(upload) => super::native_reaction::wake_on_post(channel, upload.await),
                 None => PostOutcome::Withheld("agy output has no attachment receipt".into()),
             }
         };

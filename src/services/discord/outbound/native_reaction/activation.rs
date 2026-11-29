@@ -5,7 +5,6 @@ use crate::services::{
     discord::{SharedData, outbound::o_writer_io::GatewayPort, runtime_store, serenity},
     provider::ProviderKind,
     tui_input::human_frame::history::v2::Registry,
-    tui_o::writer::PostOutcome,
 };
 use futures::{StreamExt, stream};
 use std::{
@@ -64,16 +63,6 @@ pub(in crate::services::discord) fn wake(channel: u64) {
     if channels.len() < MAX_WAKE_CHANNELS && channels.insert(channel) {
         WAKE.notify_one();
     }
-}
-
-pub(in crate::services::discord) fn wake_on_post(
-    channel: u64,
-    outcome: PostOutcome,
-) -> PostOutcome {
-    if matches!(outcome, PostOutcome::Created(_)) {
-        wake(channel);
-    }
-    outcome
 }
 
 pub(in crate::services::discord) async fn wait_for_tick(
@@ -168,4 +157,42 @@ async fn run(
             tracing::warn!(path = %path.display(), %error, "native reaction work advance failed");
         }
     }).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::{
+        self, BOT_ID, DiscordMockState,
+    };
+    use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
+
+    #[tokio::test]
+    async fn gateway_publication_wakes_only_for_created_post() {
+        const CHANNEL: u64 = 851_003_000_000_231;
+        let discord = DiscordMockState::new();
+        discord.allow_channel(CHANNEL);
+        let (proxy, _, server) = discord_mock::start(discord.clone()).await;
+        let http = serenity::HttpBuilder::new("fixture-token")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build();
+        let port = GatewayPort::new(Arc::new(http), BOT_ID);
+        let take_wake = || WAKE_CHANNELS.lock().unwrap().remove(&CHANNEL);
+        assert!(!take_wake(), "a fresh channel has no pending wake");
+
+        discord.refuse_message_writes(true);
+        let refused = port.post(CHANNEL, "body".into()).await;
+        assert!(matches!(refused, PostOutcome::Refused(403)));
+        assert!(!take_wake(), "a refused post must not enqueue a wake");
+
+        discord.refuse_message_writes(false);
+        let created = port.post(CHANNEL, "body".into()).await;
+        server.abort();
+        assert!(matches!(created, PostOutcome::Created(_)));
+        assert!(
+            take_wake(),
+            "a successful GatewayPort post wakes its channel"
+        );
+    }
 }
