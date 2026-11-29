@@ -81,7 +81,7 @@ async fn deliver_marked(
         registry,
         channel,
         notice.provider_hint.as_deref(),
-        selection,
+        ChannelRuntimeSelection::ChannelOwner,
     )
     .await
     {
