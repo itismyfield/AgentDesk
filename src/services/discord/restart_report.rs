@@ -636,15 +636,6 @@ async fn flush_restart_reports_with_clock<C>(
         }
         let gate_at = now();
         let expired = delivery_retry_expired_at(&report, gate_at);
-        if expired {
-            let Some((_lock, current)) = lock_current_report(&path, &report).ok().flatten() else {
-                continue;
-            };
-            if delivery_retry_expired_at(&current, now()) {
-                let _ = expire_report_delivery(&path, &current);
-                continue;
-            }
-        }
         if !expired && report.next_delivery_at.is_some_and(|next| gate_at < next) {
             continue;
         }
