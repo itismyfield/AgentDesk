@@ -243,7 +243,6 @@ pub(crate) fn split_for_shadow(text: &str) -> Vec<(u32, String, usize)> {
     let pieces = split_message(text);
     let trimmed = pieces.iter().map(|piece| piece.trim()).enumerate();
     trimmed
-        .filter(|(_, piece)| !piece.is_empty())
         .map(with_units)
         .collect()
 }
