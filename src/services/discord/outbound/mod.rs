@@ -18,7 +18,6 @@ pub(crate) use adk_runtime::services::discord::outbound::image_format;
 mod image_format_tests;
 pub(crate) mod manual_delivery;
 pub(crate) mod message;
-#[cfg(unix)]
 pub(in crate::services::discord) mod native_reaction;
 pub(crate) use adk_runtime::services::discord::outbound::notification_policy;
 #[cfg(all(test, unix))]

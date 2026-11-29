@@ -312,8 +312,52 @@ fn entries(path: &Path) -> Result<impl Iterator<Item = std::io::Result<fs::DirEn
     }
 }
 
+pub(super) fn has_work_for_message(
+    root: &Path,
+    channel: u64,
+    primary: u64,
+) -> Result<bool, String> {
+    let prefix = format!("{primary}-");
+    for entry in entries(&directory(root).join(channel.to_string()))? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+            .and_then(|name| name.strip_suffix(".json"))
+            .is_some_and(|hash| {
+                hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn live_in_channels(
+    root: &Path,
+    channels: impl IntoIterator<Item = u64>,
+) -> Result<Vec<PathBuf>, String> {
+    let mut live = Vec::new();
+    for channel in channels {
+        for entry in entries(&directory(root).join(channel.to_string()))? {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                match load(&path) {
+                    Ok(Some(work)) if work.terminal_at().is_none() => live.push(path),
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(path = %path.display(), %error, "native reaction wake could not read work")
+                    }
+                }
+            }
+        }
+    }
+    Ok(live)
+}
+
 /// Collects aged tombstones and lists live work for the next settle pass.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(in crate::services::discord) fn maintain(
     root: &Path,
     now: u64,

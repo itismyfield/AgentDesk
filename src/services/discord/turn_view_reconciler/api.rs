@@ -482,8 +482,7 @@ pub(in crate::services::discord) enum TurnViewTerminalOutcome {
 }
 
 /// Reads the intake message's pending owner for a native completion to record.
-// No production caller until the native reaction settle lands.
-#[cfg_attr(not(test), expect(dead_code))]
+#[cfg(any(unix, test))]
 pub(in crate::services::discord) async fn capture_intake_pending(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

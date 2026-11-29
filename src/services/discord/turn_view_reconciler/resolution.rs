@@ -310,6 +310,7 @@ impl TurnViewReconciler {
 
 impl TurnViewReconciler {
     /// The pending owner of this message's own turn, read without changing anything.
+    #[cfg(any(unix, test))]
     pub(super) async fn capture_pending(
         &self,
         shared: &SharedData,

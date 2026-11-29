@@ -2229,6 +2229,7 @@ src/
 │   │   │   │   ├── resolved.rs
 │   │   │   │   └── routine_incident_nonce.rs
 │   │   │   ├── native_reaction/
+│   │   │   │   ├── activation.rs
 │   │   │   │   ├── mod.rs
 │   │   │   │   ├── native_reaction_tests.rs
 │   │   │   │   ├── owner.rs
@@ -2589,7 +2590,8 @@ src/
 │   │   │   │   ├── entry_tests.rs
 │   │   │   │   └── tests.rs
 │   │   │   ├── capacity_tests.rs
-│   │   │   └── model_tests.rs
+│   │   │   ├── model_tests.rs
+│   │   │   └── report_tests.rs
 │   │   ├── router/
 │   │   │   ├── herdr_consent/
 │   │   │   │   ├── admission.rs
@@ -3715,6 +3717,7 @@ src/
 │   │   │   ├── native_memo_port_tests.rs
 │   │   │   ├── native_policy.rs
 │   │   │   ├── native_prepare.rs
+│   │   │   ├── native_reaction_b2b_tests.rs
 │   │   │   ├── native_receipt_tests.rs
 │   │   │   ├── native_restore.rs
 │   │   │   ├── native_restore_gc_tests.rs

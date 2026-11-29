@@ -293,6 +293,7 @@ impl Fixture {
             self.port.as_ref(),
             now,
             deadline(),
+            false,
         )
         .await
         .unwrap();

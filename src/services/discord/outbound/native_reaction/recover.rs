@@ -12,7 +12,6 @@ use std::path::Path;
 const SCAN_WINDOW_MS: u64 = 3 * DAY_MS;
 
 /// The primary snowflake supplies the recovery clock for the current registry format.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(in crate::services::discord) fn scan(
     root: &Path,
     registry: &Registry,

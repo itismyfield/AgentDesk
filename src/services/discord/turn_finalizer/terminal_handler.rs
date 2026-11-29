@@ -818,6 +818,9 @@ impl NativeCleanup {
         let first =
             history.try_ack_native_cleanup(&evidence.namespace, &evidence.ticket, &outcome)?;
         if first && let Some((key, _)) = &self.admission.cleanup {
+            crate::services::discord::outbound::native_reaction::activation::wake(
+                key.channel_id.get(),
+            );
             super::super::turn_completion_events::publish_queue_eligible_completion_event(
                 shared,
                 key.channel_id,

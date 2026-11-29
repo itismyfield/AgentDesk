@@ -73,7 +73,6 @@ async fn prove(
 }
 
 /// Reopen under the work lock so wakes, ticks and publication retries see one transition.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(in crate::services::discord) async fn advance(
     root: &Path,
     path: &Path,
@@ -81,6 +80,7 @@ pub(in crate::services::discord) async fn advance(
     port: &impl DiscordPort,
     now: u64,
     deadline: Instant,
+    publication_hint: bool,
 ) -> Result<(), String> {
     let (lock_root, path) = (root.to_path_buf(), path.to_path_buf());
     let Some(mut record) = tokio::task::spawn_blocking(move || Locked::open(&lock_root, &path))
@@ -108,12 +108,15 @@ pub(in crate::services::discord) async fn advance(
         }
         return Ok(());
     }
-    if now < record.work.next_retry_ms {
+    if now < record.work.next_retry_ms && !(publication_hint && record.work.state == State::Owed) {
         return Ok(());
     }
     if record.work.state == State::Owed {
         let Some((posted_ms, mark)) = prove(root, shared, port, &record.work, now, deadline).await
         else {
+            if publication_hint {
+                return Ok(());
+            }
             record.work.retry(now, "whole run posting unconfirmed");
             return record.save().await.map(drop);
         };
