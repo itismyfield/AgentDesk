@@ -729,7 +729,7 @@ fn short_title(value: &str) -> String {
 }
 
 /// Strip a managed worktree timestamp so sibling discovery stays within the same channel lineage.
-pub(super) fn worktree_lineage_stem(dir_name: &str) -> &str {
+pub(crate) fn worktree_lineage_stem(dir_name: &str) -> &str {
     let bytes = dir_name.as_bytes();
     // Only a shaped ASCII suffix can be removed from a UTF-8 directory name.
     if bytes.len() > 16 {
@@ -746,7 +746,7 @@ pub(super) fn worktree_lineage_stem(dir_name: &str) -> &str {
 }
 
 /// Discover on a blocking worker while preserving the channel lineage and live-binding exclusions.
-pub(super) async fn discover_previous_claude_session_off_runtime(
+pub(crate) async fn discover_previous_claude_session_off_runtime(
     current_cwd: Option<String>,
     current_session_id: Option<String>,
     live_bound: std::collections::HashSet<String>,
@@ -816,4 +816,4 @@ pub(crate) fn discover_previous_claude_session_scoped(
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

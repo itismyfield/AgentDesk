@@ -5,21 +5,6 @@
 
 use super::*;
 
-#[cfg(test)]
-pub(in crate::services::discord) static STREAM_TEST_EVENTS: std::sync::Mutex<Vec<(u64, String)>> =
-    std::sync::Mutex::new(Vec::new());
-
-#[cfg(test)]
-pub(in crate::services::discord) fn record_stream_test_event(
-    channel: u64,
-    event: impl Into<String>,
-) {
-    STREAM_TEST_EVENTS
-        .lock()
-        .unwrap()
-        .push((channel, event.into()));
-}
-
 const PROMPT_TOO_LONG_DETAIL_MARKER: &str = "__prompt too long__";
 
 pub(in crate::services::discord) fn stream_body_ownership_peek(
@@ -35,7 +20,7 @@ pub(in crate::services::discord) fn stream_body_ownership_peek(
 }
 
 pub(super) fn prompt_too_long_guidance(detail: &str) -> String {
-    crate::services::discord::commands::owner_error_response(
+    crate::services::discord::formatting::owner_error_response(
         "현재 대화가 provider의 컨텍스트 한도를 넘었어요.\n`/compact`로 대화를 압축하거나 요청을 짧게 줄여 다시 보내 주세요.",
         &format!("{PROMPT_TOO_LONG_DETAIL_MARKER}\n{}", detail.trim()),
     )

@@ -17,7 +17,7 @@ use super::*;
 /// `clear_inflight (per-site) + mailbox_finish_turn + counter-- + trailing
 /// terminal side-effects` sequence so each routed call-site stays
 /// behaviourally identical during the incremental landing.
-pub(super) async fn do_finalize(
+pub(in crate::services::discord) async fn do_finalize(
     key: TurnKey,
     provider: ProviderKind,
     event: &TerminalEvent,
@@ -72,7 +72,7 @@ pub(super) async fn do_finalize_with_probe(
 ) -> FinalizeOutcome {
     let submit_snapshot = witness.claim_snapshot;
     let mute_settlement = event.is_mute_settlement();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::test_panic_hook::maybe_panic_in_finalize();
     let Ok(expected_actor) = super::cleanup::captured_recovery_actor(submit_snapshot) else {
         return FinalizeOutcome::AlreadyFinalized;
@@ -682,6 +682,4 @@ mod tests {
             "no removed thread-parent mapping means no parent kick"
         );
     }
-
-    mod residue_tests;
 }

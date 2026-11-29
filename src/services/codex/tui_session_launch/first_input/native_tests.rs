@@ -4,7 +4,7 @@ use crate::services::codex::{Observe, Submitted, observe_for_test};
 use crate::services::provider::CancelToken;
 use crate::services::tui_o::channel_policy::first_prompt_digest;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+use adk_test_support::test_support::wait::{WAIT_CAP, join_within, recv_within};
 use std::io::Write;
 
 #[test]
@@ -183,7 +183,7 @@ esac
         .build()
         .unwrap();
     let sent = runtime
-        .block_on(crate::test_support::wait::await_within(
+        .block_on(adk_test_support::test_support::wait::await_within(
             crate::services::tui_o::cutover::claim_then_send(
                 Some(
                     crate::services::tui_o::cutover::BodyClaim::new(

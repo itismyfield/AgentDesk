@@ -312,12 +312,6 @@ pub(in crate::services::discord) fn teardown_defer(
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod unanswered_tests;
-
-#[cfg(test)]
 pub(in crate::services::discord) fn boot_controller_attached(
     shared: &SharedData,
     key: &super::PlaceholderKey,

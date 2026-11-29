@@ -24,7 +24,8 @@ cannot name the API, so the compiler is the authoritative boundary and this
 script remains the source inventory tripwire.
 
 Only `src/services/discord/**/*.rs` is scanned. Test surfaces are excluded:
-files named `tests.rs` / `*_tests.rs`, and `#[cfg(test)]` / `#[cfg(all(test, ...))]`
+files named `tests.rs` / `*_tests.rs`, `*_test_support.rs` files whose `mod`
+declaration carries a test or test-support cfg, and `#[cfg(test)]` / `#[cfg(all(test, ...))]`
 modules/items (balanced-brace tracked). Suffixed variants
 (`save_inflight_state_if_identity_unchanged`, `_in_root`, `_if_matches_identity`,
 ...) are NOT blind writes and are not counted — the regex requires `(` to follow
@@ -85,6 +86,12 @@ SCAN_ROOT = Path("src") / "services" / "discord"
 # is not whitespace.
 CALL_RE = re.compile(r"\bsave_inflight_state\s*\(")
 DEFN_RE = re.compile(r"\bfn\s+save_inflight_state\s*\(")
+# Rule 14 support files count as test surfaces only when the `mod` that mounts them is cfg-gated;
+# the name alone would let production code hide in a `*_test_support.rs`.
+SUPPORT_SUFFIX = "_test_support.rs"
+MOD_DECL_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+PATH_ATTR_RE = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"\s*\]')
+TEST_GATE_RE = re.compile(r'#\[\s*cfg\s*\((?![^\]]*\bnot\s*\()[^\]]*(?:\btest\b|"test-support")')
 # `#[cfg(test)]`, `#[cfg(all(test, ...))]`, `#[cfg(any(test, ...))]`.
 CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*(?:all|any)?\s*\(?\s*test\b")
 
@@ -92,6 +99,32 @@ CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*(?:all|any)?\s*\(?\s*test\b")
 # Blanked output keeps `{` / `}` / `;` counts honest for the cfg(test)
 # brace tracking below: without cross-line state, an unbalanced `{` in a
 # multi-line raw string poisons the brace depth.
+
+
+def gated_support_files(repo_root: Path) -> set[Path]:
+    """`*_test_support.rs` files mounted by a `mod` declaration under a test or test-support cfg."""
+    gated: set[Path] = set()
+    for decl in sorted((repo_root / "src").rglob("*.rs")):
+        attrs: list[str] = []
+        for line in decl.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#["):
+                attrs.append(stripped)
+                continue
+            decl_match = MOD_DECL_RE.match(line)
+            if decl_match:
+                path_attr = next((m for m in map(PATH_ATTR_RE.search, attrs) if m), None)
+                if path_attr:
+                    target = decl.parent / path_attr.group(1)
+                elif decl.name in ("mod.rs", "lib.rs", "main.rs"):
+                    target = decl.parent / f"{decl_match.group(1)}.rs"
+                else:
+                    target = decl.with_suffix("") / f"{decl_match.group(1)}.rs"
+                if target.name.endswith(SUPPORT_SUFFIX) and any(map(TEST_GATE_RE.search, attrs)):
+                    gated.add(target.resolve())
+            if stripped and not stripped.startswith("//"):
+                attrs = []
+    return gated
 
 
 def count_blind_saves(repo_root: Path) -> tuple[int, list[str]]:
@@ -102,12 +135,15 @@ def count_blind_saves(repo_root: Path) -> tuple[int, list[str]]:
     total = 0
     locations: list[str] = []
     scan_root = repo_root / SCAN_ROOT
+    gated_supports = gated_support_files(repo_root)
     for path in sorted(scan_root.rglob("*.rs")):
         rel = path.relative_to(repo_root)
         if "target" in rel.parts:
             continue
         name = path.name
         if name == "tests.rs" or name.endswith("_tests.rs"):
+            continue
+        if name.endswith(SUPPORT_SUFFIX) and path.resolve() in gated_supports:
             continue
 
         strip_state = StripState()
