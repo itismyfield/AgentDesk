@@ -95,6 +95,57 @@ enum EmptyTailCase {
 }
 
 #[cfg(unix)]
+const UNBOUND_THREAD_AGENT: &str = "synthetic-thread-agent";
+#[cfg(unix)]
+const UNBOUND_THREAD_PARENT_NAME: &str = "abcdefghijklmnopqrstuvwxyz-cc";
+/// Synthetic thread id 1489000000000000005; no real channel carries it.
+#[cfg(unix)]
+const UNBOUND_THREAD_CHANNEL_NAME: &str = "abcdefghijklmnopqrstuvwxyz-cc-t1489000000000000005";
+/// Synthetic parent channel id; no real channel carries it.
+#[cfg(unix)]
+const UNBOUND_THREAD_PARENT: u64 = 1_489_000_000_000_000_004;
+
+/// Binds the agent to the parent channel and stores the parent row under its full name, the
+/// thread row with no agent, and the parent the runtime confirmed for the thread's channel.
+#[cfg(unix)]
+async fn seed_unbound_thread(
+    shared: &Arc<crate::services::discord::SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    thread_key: &str,
+) {
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let parent = ChannelId::new(UNBOUND_THREAD_PARENT);
+    let binding = parent.get().to_string();
+    crate::db::agents::insert_agent_channels_for_tests(
+        pool,
+        UNBOUND_THREAD_AGENT,
+        Some(&binding),
+        None,
+    )
+    .await;
+    let parent_tmux = provider.build_tmux_session_name(UNBOUND_THREAD_PARENT_NAME);
+    let parent_key = crate::services::discord::adk_session::build_namespaced_session_key(
+        &shared.token_hash,
+        provider,
+        &parent_tmux,
+    );
+    let insert = "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
+                  VALUES ($1, $2, $3, 'idle', NOW())";
+    for (key, agent) in [
+        (parent_key.as_str(), Some(UNBOUND_THREAD_AGENT)),
+        (thread_key, None),
+    ] {
+        let row = sqlx::query(insert)
+            .bind(key)
+            .bind(agent)
+            .bind(provider.as_str());
+        row.execute(pool).await.unwrap();
+    }
+    crate::services::discord::session_runtime::remember_thread_parent_for_tests(channel, parent);
+}
+
+#[cfg(unix)]
 type SyntheticBridgeHandoffParameters = (
     bool,
     bool,
@@ -108,6 +159,7 @@ type SyntheticBridgeHandoffParameters = (
     bool,
     bool,
     Option<ProviderKind>,
+    bool,
 );
 
 #[cfg(unix)]
@@ -125,6 +177,7 @@ fn synthetic_bridge_handoff_fixture(
         admission_race,
         prefix_read_error,
         native_tail,
+        unbound_thread,
     ): SyntheticBridgeHandoffParameters,
 ) {
     let temp = tempfile::tempdir().unwrap();
@@ -155,7 +208,9 @@ fn synthetic_bridge_handoff_fixture(
             let runtime = if native_codex { RuntimeHandoffKind::CodexTui } else { RuntimeHandoffKind::ClaudeTui };
             let channel = ChannelId::new(583_300_001);
             let anchor = MessageId::new(583_300_002);
-            let tmux = "synthetic-bridge-handoff-5833";
+            // The thread case uses a generated name whose truncation hides the parent channel name.
+            let thread_tmux = provider.build_tmux_session_name(UNBOUND_THREAD_CHANNEL_NAME);
+            let tmux = if unbound_thread { thread_tmux.as_str() } else { "synthetic-bridge-handoff-5833" };
             let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
             std::fs::write(&generation_path, b"1").unwrap();
             let output = temp.path().join("transcript.jsonl");
@@ -198,6 +253,9 @@ fn synthetic_bridge_handoff_fixture(
                 tmux,
                 lease,
             );
+            if unbound_thread {
+                seed_unbound_thread(&shared, &provider, channel, lease.session_key.as_deref().unwrap()).await;
+            }
             if admission_race {
                 let entered = Arc::new(tokio::sync::Notify::new());
                 let resume = Arc::new(tokio::sync::Notify::new());
@@ -534,6 +592,15 @@ fn synthetic_bridge_handoff_fixture(
                     Some(channel.get().to_string().as_str())
                 );
                 assert_eq!(persisted.2.as_deref(), capture.actor.turn_nonce());
+                if unbound_thread {
+                    let key = lease.session_key.as_deref().unwrap();
+                    let agent: Option<String> = sqlx::query_scalar("SELECT agent_id FROM sessions WHERE session_key = $1")
+                        .bind(key).fetch_one(pool).await.unwrap();
+                    assert_eq!(agent.as_deref(), Some(UNBOUND_THREAD_AGENT));
+                    let listed = crate::services::agents::query::load_agent_dispatched_sessions_pg_json(pool, UNBOUND_THREAD_AGENT, None)
+                        .await.unwrap_or_else(|_| panic!("list dispatched sessions"));
+                    assert!(listed.iter().any(|session| session["session_key"] == key), "{listed:?}");
+                }
             }
             let original_actor = capture.actor.clone();
             let original_start = capture.row.turn_start_offset.unwrap();
@@ -774,7 +841,7 @@ fn synthetic_bridge_handoff_fixture(
 #[test]
 fn synthetic_bridge_handoff_delivers_first_frame_and_releases_original_actor() {
     synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, false, None, false, false, false, None,
+        false, false, false, false, None, false, false, None, false, false, false, None, false,
     ));
 }
 
@@ -782,7 +849,7 @@ fn synthetic_bridge_handoff_delivers_first_frame_and_releases_original_actor() {
 #[test]
 fn synthetic_bridge_handoff_waits_for_later_claim_save_then_delivers() {
     synthetic_bridge_handoff_fixture((
-        true, false, false, false, None, false, false, None, false, false, false, None,
+        true, false, false, false, None, false, false, None, false, false, false, None, false,
     ));
 }
 
@@ -790,7 +857,7 @@ fn synthetic_bridge_handoff_waits_for_later_claim_save_then_delivers() {
 #[test]
 fn synthetic_bridge_handoff_rejects_same_nonce_different_actor() {
     synthetic_bridge_handoff_fixture((
-        false, true, false, false, None, false, false, None, false, false, false, None,
+        false, true, false, false, None, false, false, None, false, false, false, None, false,
     ));
 }
 
@@ -798,7 +865,7 @@ fn synthetic_bridge_handoff_rejects_same_nonce_different_actor() {
 #[test]
 fn synthetic_bridge_handoff_rejects_different_source_without_row_mutation() {
     synthetic_bridge_handoff_fixture((
-        false, false, true, false, None, false, false, None, false, false, false, None,
+        false, false, true, false, None, false, false, None, false, false, false, None, false,
     ));
 }
 
@@ -806,7 +873,7 @@ fn synthetic_bridge_handoff_rejects_different_source_without_row_mutation() {
 #[test]
 fn synthetic_bridge_handoff_upserts_missing_postgres_session_before_first_frame() {
     synthetic_bridge_handoff_fixture((
-        false, false, false, true, None, false, false, None, false, false, false, None,
+        false, false, false, true, None, false, false, None, false, false, false, None, false,
     ));
 }
 
@@ -826,6 +893,7 @@ fn synthetic_bridge_handoff_retries_unpublished_row_after_adapter_drops() {
         false,
         false,
         None,
+        false,
     ));
 }
 
@@ -845,6 +913,7 @@ fn synthetic_bridge_handoff_restarts_from_persisted_source_after_mailbox_loss() 
         false,
         false,
         None,
+        false,
     ));
 }
 
@@ -852,7 +921,7 @@ fn synthetic_bridge_handoff_restarts_from_persisted_source_after_mailbox_loss() 
 #[test]
 fn synthetic_bridge_handoff_failed_inline_save_retries_original_bytes() {
     synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, true, false, None, false, false, false, None,
+        false, false, false, false, None, true, false, None, false, false, false, None, false,
     ));
 }
 
@@ -860,7 +929,7 @@ fn synthetic_bridge_handoff_failed_inline_save_retries_original_bytes() {
 #[test]
 fn synthetic_bridge_handoff_retry_preserves_original_source_and_cursor() {
     synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, true, None, false, false, false, None,
+        false, false, false, false, None, false, true, None, false, false, false, None, false,
     ));
 }
 
@@ -880,6 +949,7 @@ fn synthetic_bridge_handoff_reader_error_retains_obligation_then_delivers() {
         false,
         false,
         None,
+        false,
     ));
     synthetic_bridge_handoff_fixture((
         false,
@@ -894,6 +964,7 @@ fn synthetic_bridge_handoff_reader_error_retains_obligation_then_delivers() {
         false,
         false,
         None,
+        false,
     ));
 }
 
@@ -913,6 +984,7 @@ fn synthetic_bridge_handoff_decoded_empty_terminal_releases_only_original_episod
         false,
         false,
         None,
+        false,
     ));
 }
 
@@ -920,7 +992,7 @@ fn synthetic_bridge_handoff_decoded_empty_terminal_releases_only_original_episod
 #[test]
 fn synthetic_bridge_handoff_delayed_pg_adapter_preserves_successor_session() {
     synthetic_bridge_handoff_fixture((
-        false, false, false, true, None, false, false, None, true, false, false, None,
+        false, false, false, true, None, false, false, None, true, false, false, None, false,
     ));
 }
 
@@ -928,7 +1000,7 @@ fn synthetic_bridge_handoff_delayed_pg_adapter_preserves_successor_session() {
 #[test]
 fn synthetic_bridge_handoff_inline_admission_rejects_replacement_actor() {
     synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, false, None, false, true, false, None,
+        false, false, false, false, None, false, false, None, false, true, false, None, false,
     ));
 }
 
@@ -936,7 +1008,7 @@ fn synthetic_bridge_handoff_inline_admission_rejects_replacement_actor() {
 #[test]
 fn synthetic_bridge_handoff_prefix_then_read_error_retains_original_obligation() {
     synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, false, None, false, false, true, None,
+        false, false, false, false, None, false, false, None, false, false, true, None, false,
     ));
 }
 
@@ -957,8 +1029,19 @@ fn synthetic_bridge_handoff_native_auto_compaction_preserves_delivery_and_actor(
             false,
             false,
             Some(provider),
+            false,
         ));
     }
+}
+
+/// A TUI direct turn in a thread whose truncated name hides its parent and whose row has no
+/// agent registers the session under the parent channel's agent.
+#[cfg(unix)]
+#[test]
+fn synthetic_bridge_handoff_attributes_unbound_thread_to_parent_agent() {
+    synthetic_bridge_handoff_fixture((
+        false, false, false, true, None, false, false, None, false, false, false, None, true,
+    ));
 }
 
 #[cfg(unix)]

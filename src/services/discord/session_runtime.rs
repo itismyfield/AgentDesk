@@ -8,6 +8,8 @@ mod restore_cwd;
 mod worktree;
 
 use self::channel_routing::choose_restore_channel_name;
+#[cfg(test)]
+pub(super) use self::channel_routing::remember_thread_parent_for_tests;
 pub(super) use self::channel_routing::{
     RuntimeChannelBindingStatus, checked_thread_parent, known_thread_parent,
     provider_handles_channel, resolve_channel_category, resolve_channel_name,

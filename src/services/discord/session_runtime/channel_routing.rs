@@ -286,6 +286,14 @@ fn remember_thread_parent(
     known.insert(thread.get(), parent.get());
 }
 
+#[cfg(test)]
+pub(in crate::services::discord) fn remember_thread_parent_for_tests(
+    thread: serenity::model::id::ChannelId,
+    parent: serenity::model::id::ChannelId,
+) {
+    remember_thread_parent(thread, parent);
+}
+
 /// The confirmed parent channel of `thread`, if this process has read it.
 pub(in crate::services::discord) fn known_thread_parent(
     thread: serenity::model::id::ChannelId,

@@ -361,6 +361,31 @@ pub async fn resolve_session_agent_pg(
 mod tests {
     use super::{parse_channel_name_from_session_key, parse_thread_channel_id_from_session_key};
 
+    /// A parent channel id names an agent only through an exact binding, never a partial match.
+    #[tokio::test(flavor = "current_thread")]
+    async fn parent_channel_id_needs_an_exact_binding_pg() {
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        // Synthetic ids; the bound value is a substring of the parent id but not equal to it.
+        let seed = crate::db::agents::insert_agent_channels_for_tests;
+        seed(&pool, "partial-agent", Some("0000000099"), None).await;
+        seed(&pool, "exact-agent", Some("1489000000000000098"), None).await;
+        let resolve = |parent| {
+            let evidence = super::SessionAgentEvidence {
+                parent_channel_id: Some(parent),
+                ..Default::default()
+            };
+            super::resolve_session_agent_pg(&pool, evidence)
+        };
+        assert_eq!(resolve("1489000000000000099").await, None);
+        assert_eq!(
+            resolve("1489000000000000098").await.as_deref(),
+            Some("exact-agent")
+        );
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[test]
     fn parses_channel_name_from_namespaced_session_key() {
         assert_eq!(
