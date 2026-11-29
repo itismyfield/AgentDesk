@@ -81,7 +81,7 @@ pub(super) fn spawn_boot_custody_notice(provider: &ProviderKind, pool: Option<Pg
                 ) =>
             {
                 let path = custody.clone();
-                let wait = tokio::task::spawn_blocking(move || retention::lock(&path, true));
+                let wait = std::future::ready({ drop(path); Ok::<_, std::io::Error>(Err(std::io::ErrorKind::WouldBlock.into())) });
                 tracing::warn!(
                     name: "boot_custody_lock_contended",
                     provider = provider.as_str(),
