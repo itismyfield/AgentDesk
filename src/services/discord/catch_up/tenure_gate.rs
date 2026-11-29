@@ -101,7 +101,10 @@ pub(super) fn credited_reference(
     reference: DateTime<Utc>,
     created: DateTime<Utc>,
 ) -> DateTime<Utc> {
-    let Some((from, to)) = cell(shared).as_ref().and_then(|t| t.waited) else {
+    let Some((from, to)) = cell(shared)
+        .as_ref()
+        .and_then(|_| None::<(DateTime<Utc>, DateTime<Utc>)>)
+    else {
         return reference;
     };
     let overlap = to.min(reference) - from.max(created);
