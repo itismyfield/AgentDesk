@@ -52,6 +52,17 @@ const FAILED: &str =
     "보존 실패: 일부 사본을 남기지 못했습니다. 보존본의 manifest에 원본 위치와 오류가 있습니다.";
 const INPUT_NOT_SENT_WARNING: &str = "⚠️ 이 턴의 입력이 전달되지 않았습니다.";
 
+/// Whether an outbox row, by its stored content, is an input-not-sent custody notice.
+pub(crate) fn is_custody_input_notice_row(
+    source: &str,
+    reason: Option<&str>,
+    content: &str,
+) -> bool {
+    source == "boot_custody_notice"
+        && reason == Some("boot_custody.notice")
+        && content.split('\n').next() == Some(INPUT_NOT_SENT_WARNING)
+}
+
 /// The outbox address and notice eligibility of one retained custody episode.
 #[derive(Debug)]
 pub(super) struct Notice {

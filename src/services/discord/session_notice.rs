@@ -58,6 +58,16 @@ pub fn is_inline(text: &str) -> bool {
             .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
 }
 
+/// Which runtime-selection policy a notice delivery may use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChannelRuntimeSelection {
+    /// The existing explicit, live or single-runtime channel owner.
+    #[default]
+    ChannelOwner,
+    /// A fenced input-not-sent custody notice row: the REST input policy may pick the runtime.
+    FencedCustodyInputNotice,
+}
+
 /// Channel runtime lookup for `provider_http`; the health registry implements it.
 pub trait ChannelRuntimeHttp {
     /// `None` when no single runtime owns the channel, `Some(None)` when it has no credentials.
@@ -65,6 +75,7 @@ pub trait ChannelRuntimeHttp {
         &self,
         provider: &ProviderKind,
         channel: ChannelId,
+        selection: ChannelRuntimeSelection,
     ) -> impl std::future::Future<Output = Option<Option<Arc<Http>>>> + Send;
 }
 
@@ -73,8 +84,23 @@ pub async fn provider_http(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<Arc<Http>, String> {
+    provider_http_for(
+        registry,
+        provider,
+        channel,
+        ChannelRuntimeSelection::ChannelOwner,
+    )
+    .await
+}
+
+pub async fn provider_http_for(
+    registry: &impl ChannelRuntimeHttp,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    selection: ChannelRuntimeSelection,
+) -> Result<Arc<Http>, String> {
     let shared = registry
-        .channel_runtime_http(provider, channel)
+        .channel_runtime_http(provider, channel, selection)
         .await
         .ok_or_else(|| {
             format!(

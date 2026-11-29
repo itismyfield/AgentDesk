@@ -10,12 +10,13 @@ pub(crate) async fn channel_provider(
     registry: &HealthRegistry,
     channel: ChannelId,
     hint: Option<&str>,
+    selection: session_notice::ChannelRuntimeSelection,
 ) -> Result<ProviderKind, String> {
     if let Some(hint) = hint {
         let provider = ProviderKind::from_str(hint)
             .filter(ProviderKind::is_supported)
             .ok_or_else(|| format!("unsupported session notice provider: {hint}"))?;
-        session_notice::provider_http(registry, &provider, channel).await?;
+        session_notice::provider_http_for(registry, &provider, channel, selection).await?;
         return Ok(provider);
     }
 
@@ -54,7 +55,7 @@ pub(crate) async fn channel_http(
     registry: &HealthRegistry,
     channel: ChannelId,
 ) -> Result<Arc<Http>, String> {
-    let provider = channel_provider(registry, channel, None).await?;
+    let provider = channel_provider(registry, channel, None, Default::default()).await?;
     session_notice::provider_http(registry, &provider, channel).await
 }
 
@@ -63,10 +64,17 @@ impl session_notice::ChannelRuntimeHttp for HealthRegistry {
         &self,
         provider: &ProviderKind,
         channel: ChannelId,
+        selection: session_notice::ChannelRuntimeSelection,
     ) -> Option<Option<Arc<Http>>> {
-        let shared = self
-            .shared_for_provider_on_channel(provider, channel)
-            .await?;
+        let shared = match selection {
+            session_notice::ChannelRuntimeSelection::ChannelOwner => {
+                self.shared_for_provider_on_channel(provider, channel)
+                    .await?
+            }
+            session_notice::ChannelRuntimeSelection::FencedCustodyInputNotice => {
+                super::health::custody_input_notice_shared(self, provider, channel).await?
+            }
+        };
         Some(shared.serenity_http_or_token_fallback())
     }
 }

@@ -134,6 +134,8 @@ pub(crate) struct ManualOutboundOptions {
     /// intentionally independent from unbound-channel authorization.
     pub(crate) trusted_internal_outbox: bool,
     pub(crate) channel_owner_provider: Option<ProviderKind>,
+    pub(crate) channel_runtime_selection:
+        crate::services::discord::session_notice::ChannelRuntimeSelection,
     pub(crate) image_attachment:
         Option<std::sync::Arc<crate::services::message_outbox::StoredOutboxAttachment>>,
     pub(crate) record_transcript: bool,
@@ -148,8 +150,11 @@ pub(in crate::services::discord) async fn resolve_manual_bot_http(
     options: &ManualOutboundOptions,
 ) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
     if let Some(provider) = options.channel_owner_provider.as_ref() {
-        return crate::services::discord::session_notice::provider_http(
-            registry, provider, channel_id,
+        return crate::services::discord::session_notice::provider_http_for(
+            registry,
+            provider,
+            channel_id,
+            options.channel_runtime_selection,
         )
         .await
         .map_err(|error| ("503 Service Unavailable", error));

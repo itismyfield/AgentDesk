@@ -854,7 +854,7 @@ mod custody_notice;
 pub(in crate::services::discord) use boot_reaper::reap_inflight_rows_at_boot_blocking;
 #[cfg(test)]
 use boot_reaper::*;
-pub(crate) use custody_notice::fence_custody_notice;
+pub(crate) use custody_notice::{fence_custody_notice, is_custody_input_notice_row};
 #[cfg(all(test, unix))]
 pub(super) fn receipt_boundary_reap(root: &Path, provider: &ProviderKind) -> usize {
     reap_inflight_rows_at_boot_in_root(root, provider).reaped_stale
@@ -903,6 +903,8 @@ pub(in crate::services::discord) use custody_notice::custody_notice_text;
 mod boot_custody_tests;
 #[cfg(test)]
 mod custody_notice_tests;
+#[cfg(all(test, unix))]
+pub(crate) mod custody_owner_test_support;
 #[cfg(test)]
 mod input_fence_reaper_tests;
 

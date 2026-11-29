@@ -115,6 +115,36 @@ fn select_direct_channel_runtime_candidate(
     Ok(live_matches.first().copied())
 }
 
+/// Why the existing owner selection picked no runtime; each carries the unchanged error body.
+#[derive(Debug)]
+enum DirectChannelSelectError {
+    NotRegistered(String),
+    Ambiguous(String),
+    Vanished(String),
+    Unresolved(String),
+}
+
+impl From<DirectChannelSelectError> for String {
+    fn from(error: DirectChannelSelectError) -> Self {
+        match error {
+            DirectChannelSelectError::NotRegistered(body)
+            | DirectChannelSelectError::Ambiguous(body)
+            | DirectChannelSelectError::Vanished(body)
+            | DirectChannelSelectError::Unresolved(body) => body,
+        }
+    }
+}
+
+/// The candidate verdict, with two explicit or two live owners classed as ambiguous.
+fn owner_candidate(
+    provider_name: &str,
+    channel_id: ChannelId,
+    candidates: &[DirectChannelRuntimeCandidate],
+) -> Result<Option<usize>, DirectChannelSelectError> {
+    select_direct_channel_runtime_candidate(provider_name, channel_id, candidates)
+        .map_err(DirectChannelSelectError::Ambiguous)
+}
+
 // Explicit channel ownership is authoritative. Do not wait for Discord
 // lookups on unrelated bots before resolving a configured owner. In particular,
 // health snapshots have a short deadline and would otherwise report a detached
@@ -159,15 +189,17 @@ async fn select_direct_channel_shared(
     shared_candidates: &[(usize, Arc<SharedData>)],
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
-) -> Result<(Arc<SharedData>, bool), String> {
+) -> Result<(Arc<SharedData>, bool), DirectChannelSelectError> {
     let provider_name = owner_provider.as_str();
 
     if shared_candidates.is_empty() {
-        return Err(serde_json::json!({
-            "ok": false,
-            "error": format!("provider runtime not registered: {}", provider_name),
-        })
-        .to_string());
+        return Err(DirectChannelSelectError::NotRegistered(
+            serde_json::json!({
+                "ok": false,
+                "error": format!("provider runtime not registered: {}", provider_name),
+            })
+            .to_string(),
+        ));
     }
 
     let mut candidate_matches = Vec::with_capacity(shared_candidates.len());
@@ -193,23 +225,23 @@ async fn select_direct_channel_shared(
         });
     }
 
-    if let Some(selected_index) =
-        select_direct_channel_runtime_candidate(provider_name, channel_id, &candidate_matches)?
-    {
+    if let Some(selected_index) = owner_candidate(provider_name, channel_id, &candidate_matches)? {
         let (_, shared) = shared_candidates
             .iter()
             .find(|(index, _)| *index == selected_index)
             .cloned()
             .ok_or_else(|| {
-                serde_json::json!({
-                    "ok": false,
-                    "error": format!(
-                        "selected runtime index vanished for provider {} on channel {}",
-                        provider_name,
-                        channel_id.get()
-                    ),
-                })
-                .to_string()
+                DirectChannelSelectError::Vanished(
+                    serde_json::json!({
+                        "ok": false,
+                        "error": format!(
+                            "selected runtime index vanished for provider {} on channel {}",
+                            provider_name,
+                            channel_id.get()
+                        ),
+                    })
+                    .to_string(),
+                )
             })?;
         return Ok((shared, false));
     }
@@ -219,15 +251,17 @@ async fn select_direct_channel_shared(
         return Ok((shared_candidates[0].1.clone(), true));
     }
 
-    Err(serde_json::json!({
-        "ok": false,
-        "error": format!(
-            "could not resolve a unique runtime for provider {} on channel {}",
-            provider_name,
-            channel_id.get()
-        ),
-    })
-    .to_string())
+    Err(DirectChannelSelectError::Unresolved(
+        serde_json::json!({
+            "ok": false,
+            "error": format!(
+                "could not resolve a unique runtime for provider {} on channel {}",
+                provider_name,
+                channel_id.get()
+            ),
+        })
+        .to_string(),
+    ))
 }
 
 pub(super) async fn resolve_direct_channel_runtime(
@@ -296,6 +330,28 @@ pub(super) async fn resolve_direct_channel_shared(
     select_direct_channel_shared(&shared_candidates, channel_id, owner_provider)
         .await
         .map(|(shared, _)| shared)
+        .map_err(String::from)
+}
+
+/// Fenced custody input notices only: the existing owner selection first, then on a genuine
+/// miss the unique runtime whose REST input policy (thread, then parent) accepts the channel.
+pub(crate) async fn custody_input_notice_shared(
+    registry: &HealthRegistry,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> Option<Arc<SharedData>> {
+    let candidates = collect_provider_runtimes(registry, provider.as_str()).await;
+    let owner = select_direct_channel_shared(&candidates, channel_id, provider).await;
+    rest_input_policy_fallback(owner, &candidates, channel_id, provider).await
+}
+
+async fn rest_input_policy_fallback(
+    owner: Result<(Arc<SharedData>, bool), DirectChannelSelectError>,
+    _candidates: &[(usize, Arc<SharedData>)],
+    _channel_id: ChannelId,
+    _provider: &ProviderKind,
+) -> Option<Arc<SharedData>> {
+    owner.ok().map(|(shared, _)| shared)
 }
 
 async fn unbound_single_runtime_allowed(shared: &SharedData) -> bool {
@@ -519,5 +575,149 @@ pub(crate) mod owner_runtime_for_tests {
             .register(provider.into(), Arc::clone(&shared))
             .await;
         (registry, shared)
+    }
+}
+
+/// Fenced custody input notices keep every owner verdict and use the REST input policy on a miss.
+#[cfg(all(test, unix))]
+mod custody_input_notice_selection_tests {
+    use super::{
+        DirectChannelRuntimeCandidate, DirectChannelSelectError, collect_provider_runtimes,
+        custody_input_notice_shared, owner_candidate, rest_input_policy_fallback,
+        select_direct_channel_shared,
+    };
+    use crate::services::discord::custody_owner_test_support::{
+        OwnerRoot, ThreadDiscord, install_standby_runtime,
+    };
+    use crate::services::discord::{SharedData, health::HealthRegistry};
+    use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude::ChannelId;
+    use std::sync::Arc;
+
+    const T: u64 = 72_281_010;
+    const P: u64 = 72_281_011;
+    const Q: u64 = 72_281_012;
+
+    type Runtimes = Vec<(Vec<u64>, Option<&'static str>)>;
+
+    /// The runtime each selector picks among standby `runtimes`, and the GETs the custody one sent.
+    async fn select(
+        discord: &ThreadDiscord,
+        runtimes: Runtimes,
+    ) -> (Option<usize>, Option<usize>, usize) {
+        let registry = HealthRegistry::new();
+        let mut shared = Vec::new();
+        for (allowed, agent) in runtimes {
+            shared.push(install_standby_runtime(&registry, "claude", allowed, agent, None).await);
+        }
+        let index = |picked: Option<Arc<SharedData>>| {
+            picked.and_then(|picked| shared.iter().position(|one| Arc::ptr_eq(one, &picked)))
+        };
+        let (channel, before) = (ChannelId::new(T), discord.gets());
+        let custody = custody_input_notice_shared(&registry, &ProviderKind::Claude, channel).await;
+        let gets = discord.gets() - before;
+        let owner = registry
+            .shared_for_provider_on_channel(&ProviderKind::Claude, channel)
+            .await;
+        (index(custody), index(owner), gets)
+    }
+
+    #[tokio::test]
+    async fn custody_input_notice_selection_cases() {
+        let _env = OwnerRoot::new();
+        let token_only = crate::services::discord::make_shared_data_for_tests();
+        token_only
+            .http
+            .cached_bot_token
+            .set("token-only".into())
+            .unwrap();
+        assert!(token_only.serenity_http_or_token_fallback().is_some());
+
+        let discord = ThreadDiscord::new(&[T], P, "p-fixture-cc").await;
+        let cases = [
+            ("4'-1 none registered", vec![], (None, None, 0)),
+            (
+                "4'-2 parent allowlist",
+                vec![(vec![P], None)],
+                (Some(0), None, 2),
+            ),
+            (
+                "4'-3 REST ambiguous",
+                vec![(vec![P], None), (vec![P], None)],
+                (None, None, 4),
+            ),
+            (
+                "4'-4 explicit ambiguous",
+                vec![(vec![T, P], None), (vec![T], None)],
+                (None, None, 0),
+            ),
+            (
+                "4'-6 channel not allowed",
+                vec![(vec![Q], None)],
+                (None, None, 2),
+            ),
+            (
+                "4'-7 agent mismatch",
+                vec![(vec![P], Some("fixture-agent"))],
+                (None, None, 2),
+            ),
+            (
+                "4'-9 explicit owner",
+                vec![(vec![T], None)],
+                (Some(0), Some(0), 0),
+            ),
+            (
+                "4'-10 lone unrestricted",
+                vec![(vec![], None)],
+                (Some(0), Some(0), 0),
+            ),
+        ];
+        for (case, runtimes, expected) in cases {
+            assert_eq!(select(&discord, runtimes).await, expected, "{case}");
+        }
+        drop(discord);
+        let codex_parent = ThreadDiscord::new(&[T], P, "p-fixture-cdx").await;
+        let picked = select(&codex_parent, vec![(vec![P], None)]).await;
+        assert_eq!(picked, (None, None, 2), "4'-8 provider mismatch");
+    }
+
+    /// Two live owners stay refused; only an unresolved owner reaches the REST input policy.
+    #[tokio::test]
+    async fn rest_fallback_follows_only_an_unresolved_owner() {
+        let _env = OwnerRoot::new();
+        let discord = ThreadDiscord::new(&[T], P, "p-fixture-cc").await;
+        let registry = HealthRegistry::new();
+        let standby = install_standby_runtime(&registry, "claude", vec![P], None, None).await;
+        let (candidates, channel) = (
+            collect_provider_runtimes(&registry, "claude").await,
+            ChannelId::new(T),
+        );
+        let live = |index| DirectChannelRuntimeCandidate {
+            index,
+            explicit_channel_match: false,
+            live_channel_match: true,
+        };
+        let ambiguous = owner_candidate("claude", channel, &[live(0), live(1)]).unwrap_err();
+        assert!(
+            matches!(ambiguous, DirectChannelSelectError::Ambiguous(_)),
+            "{ambiguous:?}"
+        );
+        let refused =
+            rest_input_policy_fallback(Err(ambiguous), &candidates, channel, &ProviderKind::Claude);
+        assert!(refused.await.is_none(), "4'-5 live ambiguity stays refused");
+        assert_eq!(discord.gets(), 0);
+
+        let unresolved =
+            select_direct_channel_shared(&candidates, channel, &ProviderKind::Claude).await;
+        assert!(
+            matches!(unresolved, Err(DirectChannelSelectError::Unresolved(_))),
+            "{:?}",
+            unresolved.as_ref().err()
+        );
+        let picked =
+            rest_input_policy_fallback(unresolved, &candidates, channel, &ProviderKind::Claude)
+                .await;
+        assert!(picked.is_some_and(|picked| Arc::ptr_eq(&picked, &standby)));
+        assert_eq!(discord.gets(), 2);
     }
 }

@@ -192,6 +192,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
         &registry,
         poise::serenity_prelude::ChannelId::new(CHANNEL),
         None,
+        Default::default(),
     )
     .await
     .expect("unhinted lookup must resolve the actual channel owner");
@@ -208,6 +209,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
             &registry,
             poise::serenity_prelude::ChannelId::new(CHANNEL + 1),
             None,
+            Default::default(),
         )
         .await
         .is_err(),

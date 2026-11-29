@@ -1,0 +1,56 @@
+---
+title: "입력 미전달 공지 r3: standby 소유 노드도 부모 채널 정책으로 발송 runtime을 고른다"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: A 살아 있음
+    lg1: 기한 지남
+    lg2: Path to the OwnerAliveSends bug
+    lg3: Repeats forever, so OwnerAliveSends breaks
+  }
+  class lg0 blue
+  class lg1 orange
+  class lg2 bugPath
+  class lg3 repeats
+  s0: 공지1 행 없음 #183; 일반 대기 #183; leader B #183; A standby
+  s1: 공지1 대기(소유 A) #183; 일반 대기 #183; leader B #183; A standby
+  s2: 공지1 대기(소유 A) #183; 일반 대기 #183; leader A #183; A standby
+  s3: 공지1 대기(소유 A) #183; 일반 잡힘 #183; leader A #183; A standby
+  s4: 공지1 A 소유 drain가 잡음 #183; 일반 잡힘 #183; leader A #183; A standby
+  s5: 공지1 A 소유 drain가 잡음 #183; 일반 발송됨 #183; leader A #183; A standby
+  s6: 공지1 A 소유 drain가 잡음#183;fence 통과 #183; 일반 발송됨 #183; leader A #183; A standby
+  s7: 공지1 대기(소유 A) #183; 일반 발송됨 #183; leader A #183; A standby
+  s8: 공지1 실패(retry 소진) #183; 일반 발송됨 #183; leader A #183; A standby
+  s9: 공지1 GC 종결 #183; 일반 발송됨 #183; leader A #183; A standby
+  [*] --> s0
+  s0 --> s1: A 부팅 pass 판정(enqueue#183;Keep#183;Cancel)
+  s1 --> s2: leader 바뀜
+  s2 --> s2: B 재기동
+  s2 --> s3: loop가 id 순 배치를 잡음
+  s3 --> s4: loop가 id 순 배치를 잡음
+  s4 --> s5: 발송 직전 판정
+  s5 --> s6: 발송 직전 판정
+  s6 --> s7: 채널 runtime 선택 실패(503) #8594; retry 또는 failed
+  s7 --> s5: loop가 id 순 배치를 잡음
+  s6 --> s8: 채널 runtime 선택 실패(503) #8594; retry 또는 failed
+  s8 --> s8: 할 일 없는 채 7일 경과
+  s8 --> s9: leader GC가 기한 지난 행 종결
+  class s0 blue
+  class s0 bugPath
+  class s1 blue
+  class s1 bugPath
+  class s2 blue
+  class s2 bugPath
+  class s3 blue
+  class s3 bugPath
+  class s4 blue
+  class s4 bugPath
+  class s5 blue
+  class s5 bugPath
+  class s6 blue
+  class s6 bugPath
+  class s7 blue
+  class s7 bugPath
+  class s8 bugPath
+  class s9 orange
+  class s9 repeats

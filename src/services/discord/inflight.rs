@@ -154,9 +154,11 @@ use self::rebind_reap::{
     reap_dead_watcher_rebind_origin_locked_in_root, should_reap_dead_watcher_rebind_origin,
 };
 mod removal;
-pub(crate) use removal::fence_custody_notice;
+#[cfg(all(test, unix))]
+pub(crate) use removal::custody_owner_test_support;
 #[cfg(all(test, unix))]
 use removal::persist_native_boot_record;
+pub(crate) use removal::{fence_custody_notice, is_custody_input_notice_row};
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/removal/stale_read_test_support.rs"]
 pub(in crate::services::discord) mod stale_read_test_support;

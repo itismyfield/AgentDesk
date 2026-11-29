@@ -45,7 +45,7 @@ pub(super) async fn message_outbox_loop(
         // `background_should_yield`.
 
         if std::time::Instant::now() >= next_gc_at {
-            match crate::services::message_outbox::gc_stale_outbox_rows(pg_pool.as_ref()).await {
+            match gc_outbox_once(pg_pool.as_ref()).await {
                 Ok((held, failed, sent)) if held + failed + sent > 0 => {
                     tracing::info!(
                         held_pruned = held,
@@ -77,6 +77,11 @@ pub(super) async fn message_outbox_loop(
         // Work found: reset to fast polling
         poll_interval = Duration::from_millis(500);
     }
+}
+
+/// One stale-row GC pass of the leader loop; returns the held, failed and sent rows pruned.
+pub(crate) async fn gc_outbox_once(pool: &PgPool) -> Result<(u64, u64, u64), sqlx::Error> {
+    crate::services::message_outbox::gc_stale_outbox_rows(pool).await
 }
 
 /// One claim/deliver/settle cycle with the production delivery; returns the rows claimed.
@@ -146,6 +151,9 @@ mod attachment_pg_tests;
 
 #[cfg(test)]
 mod session_notice_pg_tests;
+
+#[cfg(all(test, unix))]
+mod custody_selection_pg_tests;
 
 #[cfg(test)]
 pub(crate) mod origin_fixture {

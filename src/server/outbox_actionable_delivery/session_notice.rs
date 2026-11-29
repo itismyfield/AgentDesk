@@ -5,6 +5,7 @@ use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
 use crate::services::discord::health::{HealthRegistry, ManualOutboundOptions};
+use crate::services::discord::session_notice::ChannelRuntimeSelection;
 
 #[derive(serde::Deserialize)]
 struct SessionNotice {
@@ -65,10 +66,22 @@ async fn deliver_marked(
         Ok(id) if id != 0 => ChannelId::new(id),
         _ => return unavailable("session notice requires an explicit Discord channel id"),
     };
+    // A fenced input-not-sent custody row whose provider is known may use the REST input policy.
+    let selection = if notice.provider_hint.is_some()
+        && crate::services::discord::is_custody_input_notice_row(
+            &row.source,
+            row.reason_code.as_deref(),
+            &row.content,
+        ) {
+        ChannelRuntimeSelection::FencedCustodyInputNotice
+    } else {
+        ChannelRuntimeSelection::ChannelOwner
+    };
     let provider = match crate::services::discord::session_notice_delivery::channel_provider(
         registry,
         channel,
         notice.provider_hint.as_deref(),
+        selection,
     )
     .await
     {
@@ -83,6 +96,7 @@ async fn deliver_marked(
         allow_unbound_internal_channel: true,
         trusted_internal_outbox: true,
         channel_owner_provider: Some(provider.clone()),
+        channel_runtime_selection: selection,
         image_attachment: attachment,
         ..Default::default()
     };

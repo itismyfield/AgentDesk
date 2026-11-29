@@ -363,12 +363,16 @@ pub(in crate::services) use compact_turn_authority::ManagedCompactTurnIdentity;
 use compact_turn_authority::compact_eligible_turn_source;
 use formatting::{format_for_discord, format_tool_input, send_long_message_raw, truncate_str};
 use inflight::InflightTurnState;
+#[cfg(all(test, unix))]
+pub(crate) use inflight::custody_owner_test_support;
 #[cfg(test)]
 pub(crate) use inflight::lock_inflight_state_path;
 pub(crate) use inflight::open_tui_thread_hints;
 #[cfg(test)]
 use inflight::save_inflight_state;
-pub(crate) use inflight::{clear_inflight_state, fence_custody_notice, policy_op};
+pub(crate) use inflight::{
+    clear_inflight_state, fence_custody_notice, is_custody_input_notice_row, policy_op,
+};
 use placeholder_controller::queued_card_gate::{self, QueuedCardDisposition, QueuedCardTeardown};
 use poise::serenity_prelude as serenity;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;

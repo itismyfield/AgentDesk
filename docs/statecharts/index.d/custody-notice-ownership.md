@@ -1,0 +1,2 @@
+key: custody-notice-ownership
+| `custody-notice-ownership` (#8530) | `62e8191c3c` | base: a host without the custody copy posts an input-not-sent notice on shared validation alone; d2: a standby owner whose thread inherits its parent allowlist cannot pick a runtime, so the notice fails and is collected | owner stamp, owner-only drain, REST input-policy runtime for fenced input notices, expiry GC and no regeneration; [report](custody-notice-ownership/custody-notice-ownership.report.md) |
