@@ -19,7 +19,7 @@ pub fn boot_custody_records(path: &Path, provider: &str) -> Result<Vec<Value>, S
         refused(record)
             && channel
                 .zip(message)
-                .is_some_and(|key| executed.contains(&key))
+                .is_some_and(|(c, _)| executed.iter().any(|(ch, _)| *ch == c))
     };
     Ok(records.into_iter().filter(|r| !superseded(r)).collect())
 }
