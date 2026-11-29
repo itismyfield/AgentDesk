@@ -111,6 +111,11 @@ fn m9_running_health_reports_a_verified_release_pair() {
     }
 
     crate::services::running_binary::initialize();
+    let advertised =
+        crate::services::cluster::intake_worker_capabilities::registration_capabilities(
+            &serde_json::json!({}),
+        );
+    assert_eq!(advertised["running_build"]["source_sha"], source);
     let exe = env::current_exe().unwrap();
     let installation = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
     let installed = installation.path().join("agentdesk");

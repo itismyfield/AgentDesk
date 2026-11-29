@@ -1085,4 +1085,66 @@ mod tests {
             Some("mac-book-release")
         );
     }
+
+    async fn boot_row(pool: &sqlx::PgPool) -> (i32, i64, serde_json::Value) {
+        let row = sqlx::query(
+            "SELECT process_id, started_at, capabilities FROM worker_nodes WHERE instance_id='boot-row'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        use sqlx::Row;
+        let started: chrono::DateTime<chrono::Utc> = row.get("started_at");
+        (
+            row.get("process_id"),
+            started.timestamp_millis(),
+            row.get("capabilities"),
+        )
+    }
+
+    #[tokio::test]
+    async fn registration_row_carries_one_boot_pg() {
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let boot = crate::services::process_boot::initialize();
+        let old_ms = 1_777_593_600_000; // 2026-05-01T00:00:00Z
+        sqlx::query("INSERT INTO worker_nodes (instance_id, process_id, status, capabilities, last_heartbeat_at, started_at) VALUES ('boot-row', 1, 'online', $1, NOW(), to_timestamp($2::BIGINT / 1000.0))")
+            .bind(json!({"running_build": {"boot_id": "old"}}))
+            .bind(old_ms)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A capability refresh before this boot's first upsert keeps the old boot's values together.
+        super::refresh_worker_node_runtime_capabilities(&pool, "boot-row")
+            .await
+            .unwrap();
+        let (pid, started, capabilities) = boot_row(&pool).await;
+        assert_eq!((pid, started), (1, old_ms));
+        assert_eq!(capabilities["running_build"]["boot_id"], "old");
+        let (labels, base) = (json!([]), json!({}));
+        let register = || {
+            super::upsert_worker_node(
+                &pool,
+                "boot-row",
+                "host",
+                4242,
+                ClusterRole::Hub,
+                ClusterRole::Hub,
+                &labels,
+                &base,
+            )
+        };
+        register().await.unwrap();
+        let (pid, started, capabilities) = boot_row(&pool).await;
+        assert_eq!((pid, started), (4242, boot.started_at_ms));
+        assert_eq!(capabilities["running_build"]["boot_id"], boot.id.as_str());
+        sqlx::query("DELETE FROM worker_nodes WHERE instance_id='boot-row'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        register().await.unwrap();
+        assert_eq!(boot_row(&pool).await.1, boot.started_at_ms);
+        pool.close().await;
+        fixture.drop().await;
+    }
 }
