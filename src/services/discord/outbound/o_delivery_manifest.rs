@@ -659,7 +659,7 @@ fn derive_lines(
             if content.len() == line.len() && !terminator {
                 return None;
             }
-            manifest.completed = record.end == query.range.1;
+            manifest.completed = record.end == query.range.1 && !soft_stop;
             manifest.failed |= (native_complete || terminator) && interrupted(&value);
         } else if completed {
             manifest.completed = !interrupted(&value) && saw_body;
