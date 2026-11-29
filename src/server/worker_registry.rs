@@ -14,7 +14,7 @@ use sqlx::PgPool;
 
 use super::cluster::ClusterRuntime;
 use super::worker_recovery::WorkerLocalTerminalReason;
-use super::ws::{BatchBuffer, BroadcastTx};
+use crate::eventbus::{BatchBuffer, BroadcastTx};
 
 mod registry;
 mod status;

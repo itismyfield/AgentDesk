@@ -345,12 +345,12 @@ else:
         config.policies.hot_reload = false;
         config.policies.dir = root.path().join("policies");
         std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let broadcast = crate::server::ws::new_broadcast();
+        let broadcast = crate::eventbus::new_broadcast();
         let state = crate::app_state::AppState {
             pg_pool: Some(pool.clone()),
             engine: crate::engine::PolicyEngine::new(&config).unwrap(),
             config: Arc::new(config),
-            batch_buffer: crate::server::ws::spawn_batch_flusher(broadcast.clone()),
+            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast.clone()),
             broadcast_tx: broadcast,
             health_registry: Some(registry),
             cluster_instance_id: None,

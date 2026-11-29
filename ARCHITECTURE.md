@@ -927,7 +927,6 @@ src/
 │   ├── routine_script_audit.rs
 │   ├── routine_services.rs
 │   ├── startup_preflight.rs
-│   ├── state.rs
 │   ├── task_dispatch_claims.rs
 │   ├── task_dispatch_claims_replay_tests.rs
 │   ├── test_phase_runs.rs

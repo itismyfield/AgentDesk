@@ -201,11 +201,7 @@ pub async fn create_dispatch(
                     } else {
                         "task_dispatch_created"
                     };
-                    crate::server::ws::emit_event(
-                        &state.broadcast_tx,
-                        event_name,
-                        dispatch.clone(),
-                    );
+                    crate::eventbus::emit_event(&state.broadcast_tx, event_name, dispatch.clone());
                     (
                         if reused {
                             StatusCode::OK
@@ -317,7 +313,7 @@ pub async fn update_dispatch(
         ) {
             Ok(dispatch) => {
                 // #2050 P1 finding 1 — broadcast task_dispatch_updated on completion.
-                crate::server::ws::emit_event(
+                crate::eventbus::emit_event(
                     &state.broadcast_tx,
                     "task_dispatch_updated",
                     dispatch.clone(),
@@ -387,7 +383,7 @@ pub async fn update_dispatch(
     match crate::dispatch::query_dispatch_row_pg(pool, &id).await {
         Ok(dispatch) => {
             // #2050 P1 finding 1 — broadcast task_dispatch_updated on PATCH success.
-            crate::server::ws::emit_event(
+            crate::eventbus::emit_event(
                 &state.broadcast_tx,
                 "task_dispatch_updated",
                 dispatch.clone(),
@@ -868,8 +864,8 @@ mod tests {
     }
 
     fn test_state_with_pg(pg_pool: sqlx::PgPool) -> crate::server::routes::AppState {
-        let tx = crate::server::ws::new_broadcast();
-        let buf = crate::server::ws::spawn_batch_flusher(tx.clone());
+        let tx = crate::eventbus::new_broadcast();
+        let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         crate::server::routes::AppState {
             pg_pool: Some(pg_pool.clone()),
             engine: test_engine_with_pg(pg_pool),

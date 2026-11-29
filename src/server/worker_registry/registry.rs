@@ -352,7 +352,7 @@ impl SupervisedWorkerRegistry {
                         spec.name
                     )
                 })?;
-                let buffer = super::super::ws::spawn_batch_flusher(tx);
+                let buffer = crate::eventbus::spawn_batch_flusher(tx);
                 self.running.push(RunningWorker {
                     spec,
                     _handle: WorkerHandle::SpawnHelper,

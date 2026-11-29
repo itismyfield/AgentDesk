@@ -75,8 +75,6 @@ pub mod settings;
 mod skill_usage_analytics;
 pub mod skills_api;
 pub(crate) mod skills_manifest_audit;
-#[path = "../state.rs"]
-pub mod state;
 pub mod stats;
 pub mod termination_events;
 mod transcript_rotation;
@@ -694,8 +692,8 @@ mod bind_security_tests {
 pub fn api_router_with_pg(
     engine: PolicyEngine,
     config: crate::config::Config,
-    broadcast_tx: crate::server::ws::BroadcastTx,
-    batch_buffer: crate::server::ws::BatchBuffer,
+    broadcast_tx: crate::eventbus::BroadcastTx,
+    batch_buffer: crate::eventbus::BatchBuffer,
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<sqlx::PgPool>,
 ) -> Router {
@@ -714,8 +712,8 @@ pub fn api_router_with_pg(
 pub fn api_router_with_pg_and_cluster(
     engine: PolicyEngine,
     config: crate::config::Config,
-    broadcast_tx: crate::server::ws::BroadcastTx,
-    batch_buffer: crate::server::ws::BatchBuffer,
+    broadcast_tx: crate::eventbus::BroadcastTx,
+    batch_buffer: crate::eventbus::BatchBuffer,
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<sqlx::PgPool>,
     cluster_instance_id: Option<String>,
@@ -739,7 +737,7 @@ pub(super) fn api_router_with_dashboard_access(
     access: super::dashboard_auth::DashboardAccess,
 ) -> Router {
     crate::services::discord::monitoring_status::spawn_expiry_sweeper(
-        state::global_monitoring_store(),
+        crate::services::monitoring_store::global_monitoring_store(),
         state.health_registry.clone(),
     );
 

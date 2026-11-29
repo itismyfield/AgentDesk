@@ -49,12 +49,12 @@ async fn seed(
 async fn herdr_health(config: &crate::config::Config, pool: &sqlx::PgPool) -> serde_json::Value {
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
-    let broadcast_tx = crate::server::ws::new_broadcast();
+    let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::app_state::AppState {
         pg_pool: Some(pool.clone()),
         engine: crate::engine::PolicyEngine::new(&engine_config).unwrap(),
         config: std::sync::Arc::new(config.clone()),
-        batch_buffer: crate::server::ws::spawn_batch_flusher(broadcast_tx.clone()),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
         health_registry: Some(std::sync::Arc::new(
             crate::services::discord::health::HealthRegistry::new(),

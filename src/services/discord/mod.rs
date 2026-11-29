@@ -253,7 +253,6 @@ use adk_runtime::services::discord::tui_task_card;
 pub(crate) use session_notice::input_notice::INPUT_NOTICE_RUNS;
 #[cfg(test)]
 pub(crate) use session_notice::input_notice::input_notice_content;
-pub(crate) use session_notice::input_notice::input_notice_line;
 #[cfg(all(test, unix))]
 pub(crate) use tmux::commit_codex_watcher_restore_for_tests;
 #[cfg(all(test, unix))]
