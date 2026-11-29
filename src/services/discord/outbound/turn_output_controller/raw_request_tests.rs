@@ -446,7 +446,6 @@ mod ready_without_output_rehydration_tests {
 
     use crate::services::discord::recovery_engine::RecoveryDeliveryContext;
 use crate::services::discord::recovery_engine::restore_inflight::ready_without_output_fixture_tests::Fixture;
-use crate::services::discord::recovery_paths::shared::RecoveryRelayOutcome;
 use crate::services::discord::{inflight, mailbox_snapshot, make_shared_data_for_tests};
 use crate::services::provider::ProviderKind;
 

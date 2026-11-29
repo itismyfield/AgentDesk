@@ -31,7 +31,7 @@ pub(in crate::services::discord) fn runtime_ready(name: &str) {
     push(name, Event::RuntimeReady);
 }
 
-pub(in crate::services::discord) fn end_of(
+pub(in crate::services::discord::recovery_engine) fn end_of(
     read: &Result<super::RestoredRead, String>,
 ) -> &'static str {
     match read {

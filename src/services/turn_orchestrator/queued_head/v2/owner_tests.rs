@@ -6,7 +6,7 @@ use crate::services::turn_orchestrator::pending_queue_persistence::{
     PendingQueueItem, pending_queue_file_path,
 };
 use crate::services::turn_orchestrator::queued_head::{
-    self, HeadPhase, QueueIdentity,
+    self, HeadPhase,
     v2::{Fault, Owner, source_admission, sources},
     v2_types::*,
 };

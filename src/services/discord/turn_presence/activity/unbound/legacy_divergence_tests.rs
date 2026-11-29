@@ -9,7 +9,6 @@ use crate::services::discord::turn_presence::activity::{Activity, Observed, Watc
 use crate::services::discord::{adk_session, inflight};
 use crate::services::platform::tmux::session_inventory::test_support::ChannelCommand;
 use crate::services::provider::ProviderKind;
-use poise::serenity_prelude::ChannelId;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 

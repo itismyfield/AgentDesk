@@ -8,9 +8,7 @@ use crate::services::discord::turn_bridge::stream_tick::{
     provider_output_guard_tests::CapturingGateway,
     runtime,
 };
-use crate::services::discord::{
-    SharedData, formatting, gateway::TurnGateway, inflight::InflightTurnState,
-};
+use crate::services::discord::{SharedData, gateway::TurnGateway, inflight::InflightTurnState};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{BodyClaim, test_override};
 use poise::serenity_prelude::{ChannelId, MessageId};

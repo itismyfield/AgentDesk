@@ -50,7 +50,7 @@ tokio::task_local! {
 mod idle_queue_kick_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use idle_queue_kick_hook_tests::{
-    IdleQueueKickHookForTests, IdleQueueKickHookResetForTests, set_idle_queue_kick_hook_for_tests,
+    IdleQueueKickHookResetForTests, set_idle_queue_kick_hook_for_tests,
 };
 
 pub(in crate::services::discord) async fn mailbox_cancel_queued_primary_message(

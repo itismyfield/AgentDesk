@@ -1,4 +1,5 @@
 use crate::services::agent_protocol::StreamMessage;
+use crate::services::discord::SharedData;
 use crate::services::discord::gateway::TurnGateway;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::turn_bridge::bridge_entry_persist::entry_abort_mailbox_tests::seed_context;
@@ -9,17 +10,10 @@ use crate::services::discord::{
     self,
     health::mailbox::{ResidualOccupancy, mailbox_agent_turn_status},
 };
-use crate::services::discord::{
-    SharedData, gateway, mailbox_try_start_turn, mailbox_try_start_turn_kinded, queue_io,
-};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::Intervention;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
-use std::fs;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
-use tokio::sync::Mutex;
 
 #[tokio::test]
 async fn headless_entry_abort_releases_mailbox_without_touching_durable_owner() {

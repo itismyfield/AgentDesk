@@ -60,6 +60,14 @@ type AttachRestartedHerdrSource =
 
 type QueuedHeadGate = fn(ChannelId, Option<ChannelId>) -> bool;
 
+type InjectQueuedHead = for<'a> fn(
+    &'a Arc<SharedData>,
+    &'a HumanInputRequest,
+    QueueIdentity,
+    Option<ChannelId>,
+    QueuedHeadGate,
+) -> PortFuture<'a, InjectAttempt>;
+
 /// One dequeued intervention's queued admission request, as the router's admission takes it.
 pub(in crate::services::discord) struct QueuedAdmission<'a> {
     pub provider: ProviderKind,
@@ -120,13 +128,7 @@ pub(in crate::services::discord) struct RouterPorts {
     /// Whether the queued head may be offered to the running pane.
     pub queued_head_inject_covers: QueuedHeadGate,
     pub queued_head_ready: fn(&ProviderKind, ChannelId) -> bool,
-    pub inject_queued_head: for<'a> fn(
-        &'a Arc<SharedData>,
-        &'a HumanInputRequest,
-        QueueIdentity,
-        Option<ChannelId>,
-        QueuedHeadGate,
-    ) -> PortFuture<'a, InjectAttempt>,
+    pub inject_queued_head: InjectQueuedHead,
     /// The intervention an intake request becomes when the input owner admits it.
     pub owned_original: fn(&IntakeRequest, bool, PendingUploads, bool) -> Intervention,
     /// Captures the admitted actor and holds its leases through partial delivery.

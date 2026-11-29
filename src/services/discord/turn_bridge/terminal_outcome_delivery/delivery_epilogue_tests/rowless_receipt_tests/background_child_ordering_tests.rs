@@ -1,6 +1,7 @@
 //! Real tool registration, transcript collection, and terminal HTTP write races.
 
 use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
+use crate::services::discord::inflight;
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::{
     DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_USER_MSG_ID, ReplaceBehaviour,
     TerminalDeliveryDriver, prove_claude_input,
@@ -8,7 +9,6 @@ use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_e
 use crate::services::discord::turn_bridge::{
     BridgeCompletionSignal, TurnBridgeContext, spawn_turn_bridge,
 };
-use crate::services::discord::{gateway, inflight, mailbox_try_start_turn, tmux};
 use crate::services::dispatched_sessions::{HookSessionBody, HookSessionQuery};
 use crate::services::memory::TokenUsage;
 use crate::services::provider::{CancelToken, ProviderKind};

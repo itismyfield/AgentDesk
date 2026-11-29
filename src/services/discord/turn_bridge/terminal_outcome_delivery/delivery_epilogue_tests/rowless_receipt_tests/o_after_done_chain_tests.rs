@@ -10,11 +10,9 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::Arc;
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::{DRIVER_BODY, DriverCall, drive_bridge_stream_tick, prove_claude_input};
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::{run, run_postlude, run_postlude_for_owner};
-use crate::services::discord::turn_bridge::{BridgeCompletionSignal, TurnBridgeContext, spawn_turn_bridge};
+use crate::services::discord::turn_bridge::BridgeCompletionSignal;
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::TerminalOutcomeDeliveryState;
 use crate::services::discord::turn_bridge::WatcherHandoffClaimOutcome;
-use crate::services::discord::mailbox_try_start_turn;
-use std::time::Instant;
 use crate::services::discord::status_panel_singleton_store as singleton;
 use crate::services::discord::turn_bridge::runtime_handoff_loop::{
     RuntimeHandoffLoopContext, RuntimeHandoffLoopMessage, RuntimeHandoffLoopState,

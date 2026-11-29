@@ -14,7 +14,7 @@ use crate::services::discord::turn_presence::activity::unbound::live::{
 };
 use crate::services::discord::turn_presence::activity::unbound::{Origin, Scope};
 use crate::services::discord::turn_presence::activity::{
-    Activity, LivePorts, Observed, Watch, lock, observed,
+    Activity, LivePorts, Observed, Watch, observed,
 };
 use crate::services::discord::{SharedData, adk_session, inflight};
 use crate::services::platform::tmux::session_inventory::{EmptyReason, Inventory};

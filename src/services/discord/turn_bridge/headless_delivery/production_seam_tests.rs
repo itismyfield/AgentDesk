@@ -1,3 +1,4 @@
+use crate::services::discord::SharedData;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::turn_bridge::headless_delivery::durable_outbox::{
     enqueue_headless_outbox, enqueue_headless_outbox_with_origin,
@@ -8,14 +9,12 @@ use crate::services::discord::turn_bridge::headless_delivery::outcome::HeadlessD
 use crate::services::discord::turn_bridge::headless_delivery::{
     HeadlessDeliveryArguments, HeadlessDeliveryInputs, assemble_headless_delivery_arguments,
     durable_outbox, enqueue_claimed_headless_delivery, enqueue_headless_delivery,
-    headless_direct_fallback_prefers_notify_http, outcome,
+    headless_direct_fallback_prefers_notify_http,
 };
-use crate::services::discord::{Error, SharedData};
 use crate::services::message_outbox::{OutboxEnqueueOutcome, OutboxMessage};
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::{ChannelId, MessageId};
 use std::sync::Arc;
-use std::time::Duration;
 
 #[path = "observation_tests.rs"]
 mod observation_tests;

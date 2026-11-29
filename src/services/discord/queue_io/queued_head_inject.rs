@@ -39,6 +39,7 @@ pub(in crate::services::discord) fn persistence_failed(error: String) -> InjectA
 }
 
 /// `ADK_QUEUED_HEAD_INJECT=1` opts into queued-head injection; absent values keep it off.
+#[cfg(not(all(test, unix)))]
 pub(in crate::services::discord) fn queued_head_env_enabled() -> bool {
     static PROCESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *PROCESS.get_or_init(|| crate::utils::env_flag("ADK_QUEUED_HEAD_INJECT", false))

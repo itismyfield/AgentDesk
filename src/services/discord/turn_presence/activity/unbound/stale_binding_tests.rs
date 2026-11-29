@@ -13,9 +13,7 @@ use crate::services::discord::turn_presence::activity::tests::BindingRoot;
 use crate::services::discord::turn_presence::activity::unbound::live::{
     Stamp, marker_path, read, registrations,
 };
-use crate::services::discord::turn_presence::activity::{
-    Activity, Observed, Watch, lock, observed,
-};
+use crate::services::discord::turn_presence::activity::{Activity, Observed, Watch, observed};
 use crate::services::discord::{SharedData, adk_session, inflight, runtime_store};
 use crate::services::platform::tmux::session_inventory::test_support::{
     ChannelCommand, ChannelProbeTrace,

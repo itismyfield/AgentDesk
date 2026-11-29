@@ -5,7 +5,6 @@ use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_e
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::recovery_retry_guard_tests::{assert_body_and_summary, resumable_session};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::turn_orchestrator::Intervention;
-use crate::services::discord::turn_bridge::recovery_text::{auto_retry_with_history, release_retry_pending};
 use crate::services::discord::{
     formatting::ReplaceLongMessageOutcome,
     gateway::{GatewayFuture, TurnGateway},

@@ -8,8 +8,7 @@ use crate::services::discord::turn_presence::activity::tests::{
 };
 use crate::services::discord::turn_presence::activity::{
     Activity, CHUNK_BUDGET, LivePorts, MAX_TRANSCRIPT_BYTES, Outcome, Ports, Reading,
-    STALE_OPEN_AFTER, Stamp, Target, WATCHES, activity_now, judge, lock, observed, reading_now,
-    tail,
+    STALE_OPEN_AFTER, Stamp, Target, WATCHES, activity_now, judge, lock, reading_now, tail,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;

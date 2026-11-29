@@ -28,7 +28,7 @@ use crate::services::discord::inflight::{InflightTurnState, TurnSource};
 use crate::services::discord::inject_disposition::{self, InjectionOutcome, SourceGuard};
 pub(crate) use crate::services::discord::queue_io::human_input::InjectAttempt;
 use crate::services::discord::queue_io::queued_head_inject::{
-    BindingKey, binding_key, persistence_failed, queued_head_env_enabled,
+    BindingKey, binding_key, persistence_failed,
 };
 use crate::services::discord::router::live_intake_inject_covers;
 use crate::services::imsg_reply::{self, ReplyObligation, episode};
@@ -131,11 +131,13 @@ pub(super) fn mode(channel_id: u64) -> InjectMode {
 }
 
 fn queued_head_enabled(channel: u64) -> bool {
-    let _ = channel;
-    let forced = None;
     #[cfg(all(test, unix))]
-    let forced = forced.or(Some(test_hook::queued_head_enabled(channel)));
-    forced.unwrap_or_else(queued_head_env_enabled)
+    return test_hook::queued_head_enabled(channel);
+    #[cfg(not(all(test, unix)))]
+    {
+        let _ = channel;
+        crate::services::discord::queue_io::queued_head_inject::queued_head_env_enabled()
+    }
 }
 
 /// Require the requested channel itself; intake permission from its parent is insufficient.

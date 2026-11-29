@@ -216,7 +216,7 @@ fn herdr_hold_source(
 }
 
 /// The turn a backstop check is for: its channel and the finalize ledger's key for it.
-pub(super) struct BackstopTurn {
+pub(in crate::services::discord) struct BackstopTurn {
     channel_id: ChannelId,
     ledger: Option<TurnKey>,
 }

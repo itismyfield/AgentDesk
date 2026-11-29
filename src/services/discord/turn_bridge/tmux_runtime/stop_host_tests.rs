@@ -2,7 +2,6 @@
 #![cfg(unix)]
 
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 

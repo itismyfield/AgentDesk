@@ -20,7 +20,7 @@ use crate::services::provider::cancel_token_claude_interrupt::{
     HerdrSubmission, HerdrTurnStart, herdr_stop_settlement_available,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, NODE, PANE};
+use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as events};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use serde_json::json;

@@ -59,7 +59,7 @@ impl Scope {
             .join(format!("{}.json", self.channel)))
     }
 
-    pub fn load(&self) -> Result<Option<Receipt>, String> {
+    pub(super) fn load(&self) -> Result<Option<Receipt>, String> {
         let raw = match std::fs::read_to_string(self.path()?) {
             Ok(raw) => raw,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -101,7 +101,7 @@ impl Scope {
         Ok(Some(receipt))
     }
 
-    pub fn save(&self, receipt: Option<&Receipt>) -> Result<(), String> {
+    pub(super) fn save(&self, receipt: Option<&Receipt>) -> Result<(), String> {
         let path = self.path()?;
         #[cfg(test)]
         super::notices::pause_store_for_tests(self);

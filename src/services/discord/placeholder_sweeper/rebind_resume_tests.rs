@@ -15,7 +15,6 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::*;
 use crate::services::discord::health::test_support::MockDiscord;
 use crate::services::discord::host_teardown_gate::test_support::{
     Stored, channel_key, seed as seed_host, shared_on,

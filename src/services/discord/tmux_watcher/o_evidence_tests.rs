@@ -6,7 +6,7 @@ use crate::services::discord::inflight::{
 use crate::services::discord::outbound::o_delivery_evidence::tests::{
     Fixture, bounded, force_seam_stall,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 thread_local! {
     static DLQ_TASKS: std::cell::RefCell<Vec<tokio::task::JoinHandle<()>>> = const { std::cell::RefCell::new(Vec::new()) };
