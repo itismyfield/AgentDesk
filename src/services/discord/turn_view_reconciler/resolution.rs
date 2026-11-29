@@ -423,20 +423,7 @@ impl TurnViewReconciler {
                 Err(failure) => retry_after_delete_failure(failure),
             };
         }
-        let same_execution = match expect.captured {
-            Some(captured) => {
-                current.owner.generation == captured.owner_generation
-                    && (captured.start_attempt.is_none()
-                        || current.start_attempt.is_none()
-                        || current.start_attempt == captured.start_attempt)
-            }
-            // A head queued before a restart keeps its queued generation as the owner.
-            None => current.owner.generation <= expect.episode_generation,
-        };
-        if current.applied != TurnViewState::Pending
-            || current.owner.turn_id != Self::message_turn_id(target)
-            || !same_execution
-        {
+        if current.applied != TurnViewState::Pending {
             tracing::warn!(
                 channel_id = target.channel_id.get(),
                 message = target.message_id.get(),
