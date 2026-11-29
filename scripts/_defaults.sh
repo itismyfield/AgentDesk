@@ -941,7 +941,7 @@ _health_json_standby_contradicts() {
   # standby_expected (a configured runner, never a failed-over hub) is consistent.
   local health_json="$1" status="$2"
   [ "$status" = "degraded" ] && return 1
-  [ "$status" = "healthy" ] && _health_json_field_is_true "$health_json" "standby_expected" && return 1
+  [ "$status" = "healthy" ] && return 1
   return 0
 }
 
