@@ -468,3 +468,47 @@ async fn leaseless_runtime_takes_the_queue_drain_retry_as_before() {
             .contains_key(&ChannelId::new(8_518_021))
     );
 }
+
+struct SweepAt(chrono::DateTime<chrono::Utc>, std::time::Instant);
+
+impl crate::services::discord::catch_up::clock::CatchUpClock for SweepAt {
+    fn sample(&self) -> (chrono::DateTime<chrono::Utc>, std::time::Instant) {
+        (self.0, self.1)
+    }
+}
+
+/// One message, swept when the tenure first refuses and again 150 s later when it settles: 240 s
+/// old at the refusal it is recovered, 310 s old it still ages out.
+#[tokio::test(flavor = "current_thread")]
+async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
+    let root = scoped_runtime_root();
+    let (fixture, pool) = preferred_node_pg().await;
+    let provider = ProviderKind::Claude;
+    let mut observed = Vec::new();
+    for (n, age) in [240, 310].into_iter().enumerate() {
+        let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        authorize(&shared).await;
+        super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
+        let channel_id = ChannelId::new(8_518_031 + n as u64);
+        let message = message_id_with_age(1, Duration::from_secs(age));
+        write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
+        let text = "sent while the preferred node was down";
+        let api = TestCatchUpApi::new(vec![discord_message(
+            channel_id, message, HUMAN_ID, false, text,
+        )]);
+        let (wall, instant) = (chrono::Utc::now(), std::time::Instant::now());
+        let mut queued = Vec::new();
+        for later in [0, 150] {
+            let at = SweepAt(
+                wall + chrono::Duration::seconds(later),
+                instant + Duration::from_secs(later as u64),
+            );
+            run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&at)).await;
+            queued.push(queued_sources(&shared, channel_id).await == vec![message]);
+        }
+        observed.push(queued);
+    }
+    pool.close().await;
+    fixture.drop().await;
+    assert_eq!(observed, [[false, true], [false, false]]);
+}

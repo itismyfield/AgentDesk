@@ -160,3 +160,39 @@ async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
         "{persisted}"
     );
 }
+
+/// A settle answer read while PG was held does not open the tenure a restart or a closed gate left.
+#[tokio::test(flavor = "current_thread")]
+async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Unsupported("tenure-stale".into());
+    set_preferred(&pool, "online", 200, &[]).await;
+    let mut observed = Vec::new();
+    for close in [false, true] {
+        armed_tenure(&shared, &provider);
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE worker_nodes IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let (s, p) = (shared.clone(), provider.clone());
+        let pending = tokio::spawn(async move { tenure_gate::sweep_allowed(&s, &p).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if close {
+            crate::services::tui_o::ownership::gate(provider.as_str()).close();
+        } else {
+            tenure_gate::restart(&shared);
+        }
+        held.rollback().await.unwrap();
+        observed.push(pending.await.unwrap());
+    }
+    // Control: the same row settles an untouched fresh tenure.
+    armed_tenure(&shared, &provider);
+    observed.push(tenure_gate::sweep_allowed(&shared, &provider).await);
+    pool.close().await;
+    fixture.drop().await;
+    assert_eq!(observed, [false, false, true]);
+}
