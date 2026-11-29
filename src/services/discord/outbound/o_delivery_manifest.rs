@@ -45,6 +45,10 @@ pub(super) struct Manifest {
     pub pieces: Vec<Piece>,
     pub completed: bool,
     pub input: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input_by_ticket: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 pub(super) struct Query<'a> {
@@ -72,8 +76,28 @@ pub(super) fn build(root: &Path, query: Query<'_>, deadline: Instant) -> Option<
     build_with_prefix_limit(root, query, deadline, PREFIX_CAP as u64)
 }
 
+pub(super) enum Proof<'a> {
+    Tail,
+    Native(Option<RawCloser<'a>>),
+}
+
+pub(super) struct RawCloser<'a> {
+    pub range: Option<(u64, u64)>,
+    pub witness: &'a crate::services::tui_o::writer::input_facts::native::terminal::RawWitness,
+    pub execution_nonce: &'a str,
+}
+
 /// Frame and fixed guards are read afresh; receipt readback proves the delivered body.
-pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -> Option<Manifest> {
+pub(super) fn build_terminal(
+    root: &Path,
+    query: Query<'_>,
+    deadline: Instant,
+    proof: Proof<'_>,
+) -> Option<Manifest> {
+    if let Proof::Native(raw) = proof {
+        let _ = raw.map(|raw| (raw.range, raw.witness, raw.execution_nonce));
+        return None;
+    }
     const GUARD: u64 = 4096;
     let (start, end) = query.range;
     if start >= end || Instant::now() >= deadline {
@@ -470,6 +494,8 @@ fn derive_lines(
         pieces: Vec::new(),
         completed: false,
         input: None,
+        input_by_ticket: false,
+        failed: false,
     };
     let mut offset = query.range.0;
     let mut saw_body = false;

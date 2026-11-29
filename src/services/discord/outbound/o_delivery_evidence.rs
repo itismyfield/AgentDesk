@@ -353,6 +353,7 @@ async fn terminal_manifest(root: &Path, frame: &Frame<'_>, deadline: Instant) ->
                     range,
                 },
                 deadline,
+                manifest::Proof::Tail,
             )
         }),
     )

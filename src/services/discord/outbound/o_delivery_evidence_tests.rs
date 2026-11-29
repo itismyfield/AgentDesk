@@ -675,6 +675,7 @@ async fn i7441b_source_prefix_and_deadline_budgets_fail_closed_pg() {
                 range: (0, f.row.last_offset),
             },
             Instant::now(),
+            manifest::Proof::Tail,
         )
         .is_none()
     );
@@ -1435,6 +1436,7 @@ async fn i7441c2_terminal_manifest_cost_at_operational_size() {
                     range: (f.row.turn_start_offset.unwrap(), f.row.last_offset),
                 },
                 began + std::time::Duration::from_millis(budget),
+                manifest::Proof::Tail,
             );
             eprintln!(
                 "C2_SOURCE_COST prefix={prefix} frame={} budget_ms={budget} elapsed_us={} bytes={} covered={}",
@@ -1480,9 +1482,13 @@ async fn i7441c2_frame_read_bound_and_expired_deadline_are_exact() {
         };
         manifest::SOURCE_BYTES.store(0, Ordering::SeqCst);
         let began = Instant::now();
-        let plan =
-            manifest::build_terminal(&f.root, query(), began + std::time::Duration::from_secs(1))
-                .unwrap();
+        let plan = manifest::build_terminal(
+            &f.root,
+            query(),
+            began + std::time::Duration::from_secs(1),
+            manifest::Proof::Tail,
+        )
+        .unwrap();
         let bytes = manifest::SOURCE_BYTES.load(Ordering::SeqCst);
         let frame = f.row.last_offset as usize - prefix;
         assert_eq!(bytes, frame + 2 * prefix.min(4096));
@@ -1492,7 +1498,10 @@ async fn i7441c2_frame_read_bound_and_expired_deadline_are_exact() {
             began.elapsed().as_micros()
         );
         manifest::SOURCE_BYTES.store(0, Ordering::SeqCst);
-        assert!(manifest::build_terminal(&f.root, query(), Instant::now()).is_none());
+        assert!(
+            manifest::build_terminal(&f.root, query(), Instant::now(), manifest::Proof::Tail)
+                .is_none()
+        );
         assert_eq!(manifest::SOURCE_BYTES.load(Ordering::SeqCst), 0);
     }
 }
@@ -1523,7 +1532,8 @@ async fn i7441c2_prefix_edit_keeps_the_input_prefix_contract_strict() {
         (f.source.dev, f.source.ino)
     );
     assert!(manifest::build(&f.root, query(), deadline).is_none());
-    let frame = manifest::build_terminal(&f.root, query(), deadline).unwrap();
+    let frame =
+        manifest::build_terminal(&f.root, query(), deadline, manifest::Proof::Tail).unwrap();
     assert_eq!(frame.body, f.body);
     assert!(frame.prefix.starts_with("terminal-frame-v1:"));
 }
@@ -1759,6 +1769,7 @@ async fn i7441r_oversized_or_malformed_source_records_fail_closed() {
                 ),
             },
             Instant::now() + std::time::Duration::from_secs(1),
+            manifest::Proof::Tail,
         );
         assert!(
             plan.is_none(),
@@ -1847,7 +1858,9 @@ async fn renumbered_source_keeps_its_terminal_manifest_but_a_replacement_does_no
     let cursor =
         delivery_evidence::source(&f.root, f.row.channel_id, &f.source.path, renumbered).unwrap();
     assert_eq!(cursor.source, f.source);
-    let plan = manifest::build_terminal(&f.root, query(renumbered), deadline).unwrap();
+    let plan =
+        manifest::build_terminal(&f.root, query(renumbered), deadline, manifest::Proof::Tail)
+            .unwrap();
     assert_eq!((plan.source, plan.body), (f.source.clone(), f.body.clone()));
 
     let _old_inode = std::fs::File::open(&f.source.path).unwrap();
@@ -1859,7 +1872,10 @@ async fn renumbered_source_keeps_its_terminal_manifest_but_a_replacement_does_no
     assert!(
         delivery_evidence::source(&f.root, f.row.channel_id, &f.source.path, replaced).is_none()
     );
-    assert!(manifest::build_terminal(&f.root, query(replaced), deadline).is_none());
+    assert!(
+        manifest::build_terminal(&f.root, query(replaced), deadline, manifest::Proof::Tail)
+            .is_none()
+    );
 }
 
 /// Like the writer, the observer never guesses between two stored variants of one file, even when
