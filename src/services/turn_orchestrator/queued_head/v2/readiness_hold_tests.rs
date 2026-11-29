@@ -324,9 +324,8 @@ fn notice_of(owner: &Owner) -> HoldNotice {
     owner.snapshot.hold_notices[0].clone()
 }
 
-// The owner's due walks 30 s, the claim's retry, 2 min, then nothing: a claim never names its own
-// time again, an open request is retried under the same nonce, a finished stage that left a later
-// one unclaimed is due at once, and a re-adopted owner sends the same request again.
+// The due walks 30 s, claim + 15 s, 2 min, none; an open request retries under one nonce,
+// a finished stage leaving a past one is due at once, and a re-adopt resends the same one.
 #[test]
 fn the_owner_due_names_the_pending_retry_or_the_next_unclaimed_stage() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;

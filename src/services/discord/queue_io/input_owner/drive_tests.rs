@@ -1144,9 +1144,8 @@ fn patches(calls: &Mutex<Vec<Request>>) -> Vec<u64> {
 
 const NOTICE_START: u64 = 1_800_000_000_000;
 
-/// The 30 s notice replies once and the 2 min one edits it, on the owner's own due while the
-/// granted front's leaf waits; later passes, a skipped retry, failures and a slow first post never
-/// repeat a stage or post a second message.
+/// One reply at 30 s, one edit at 2 min on the owner's due during the leaf; passes, skips,
+/// failures and a slow first post never repeat a stage or post twice.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let _root = TestRuntimeRootGuard::new();

@@ -1,8 +1,14 @@
-//! The delay notices of a person's original held before any key: not yet claimed or sent.
+//! Delay notices of a person's pre-key held original: posted at 30 s, edited at 2 min. A claim
+//! commits its retry time; only that request's own answer ends the stage.
 use super::*;
+use sha2::{Digest, Sha256};
 
 /// When each stage falls due after the episode's start.
 pub(crate) const HOLD_NOTICE_MS: [u64; 2] = [30_000, 120_000];
+/// A claimed request's first retry: longer than the deduper's wait for a request in flight.
+const CLAIM_RETRY_MS: u64 = 15_000;
+const RETRY_STEP_MS: u64 = 5_000;
+const RETRY_CAP_MS: u64 = 60_000;
 
 /// One claimed notice request; its nonce is fixed by the original, its episode and the stage.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +25,9 @@ pub(crate) struct HoldNoticeRequest {
 
 impl HoldNoticeRequest {
     pub(crate) fn correlation_id(&self) -> String {
-        format!("prekey-hold:{}", self.member.fingerprint)
+        let stable = serde_json::to_vec(&(&self.member.identity, &self.member.fingerprint))
+            .unwrap_or_default();
+        format!("prekey-hold:{:x}", Sha256::digest(stable))
     }
 
     pub(crate) fn semantic_id(&self) -> String {
@@ -27,31 +35,201 @@ impl HoldNoticeRequest {
     }
 }
 
+/// The last stage whose time has come `elapsed` after the start.
+fn owed(elapsed: u64) -> u8 {
+    HOLD_NOTICE_MS.iter().filter(|ms| elapsed >= **ms).count() as u8
+}
+
+/// The retry after the `tries`-th repeat of a claimed request.
+fn backoff(tries: u8) -> u64 {
+    let doubled = RETRY_STEP_MS.saturating_mul(1u64 << u32::from(tries.min(16)));
+    doubled.min(RETRY_CAP_MS).max(CLAIM_RETRY_MS)
+}
+
+struct Target {
+    member: RefusedMember,
+    started: u64,
+    cause: String,
+    reply_to: Option<u64>,
+}
+
 impl Owner {
-    /// No notice is due yet.
-    pub(crate) fn hold_notice_due(&self) -> Option<u64> {
-        None
+    /// The original whose episode the notices time: the attempted head's, else the queue front's,
+    /// while the staged policy governs it and a person wrote it.
+    fn notice_target(&self) -> Option<Target> {
+        let snapshot = &self.snapshot;
+        let (original, contexts): (_, Vec<_>) = match &snapshot.head_injection {
+            // Only a reserved head has sent no key; an armed one is past the episode.
+            Some(head) if head.phase != HeadPhase::Reserved => return None,
+            Some(head) => {
+                let attempt = head.attempt.as_ref()?;
+                let binds = snapshot.admission_binds.iter().filter(
+                    |b| matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt),
+                );
+                (&head.original, binds.map(execution).collect())
+            }
+            None => {
+                let digest = snapshot.queued_digest(0)?;
+                let binds = snapshot.admission_binds.iter().filter(
+                    |b| matches!(&b.at, BindAt::Queued { index: 0, item } if *item == digest),
+                );
+                (snapshot.items.first()?, binds.map(execution).collect())
+            }
+        };
+        let person = contexts.iter().copied();
+        if !readiness_hold::uncapped(original)
+            || !person.clone().all(ChannelMailboxHandle::person_input)
+        {
+            return None;
+        }
+        let hold = snapshot.readiness_hold(original);
+        let started =
+            (hold.map(|hold| hold.started_at_ms)).or_else(|| self.granted_start(original))?;
+        let cause = hold.map_or(readiness_hold::FIRST_ATTEMPT, |hold| hold.cause.as_str());
+        let discord = person
+            .flatten()
+            .all(|c| c["origin"] != "imessage" && c["origin"] != "headless");
+        Some(Target {
+            member: refused::refused_member(original),
+            started,
+            cause: cause.into(),
+            reply_to: discord.then_some(original.message_id),
+        })
     }
 
-    /// No notice is claimed yet.
+    /// When the held original's next notice falls due: its open request's retry, else its next
+    /// unclaimed stage (already past once a finished stage left a later one unclaimed).
+    pub(crate) fn hold_notice_due(&self) -> Option<u64> {
+        let target = self.notice_target()?;
+        let notice = self.snapshot.hold_notice(&target.member);
+        if let Some(notice) = notice.filter(|notice| notice.pending.is_some()) {
+            return notice.next_try_ms;
+        }
+        let stage = notice.map_or(0, |notice| notice.stage);
+        let at = HOLD_NOTICE_MS.get(usize::from(stage))?;
+        Some(target.started.saturating_add(*at))
+    }
+
+    /// Claims the notice request due at `now`, in one commit: a due retry of the open request, or
+    /// the latest stage whose time came. `None` when nothing is due; a clock gone back skips.
     pub(crate) fn claim_hold_notice(
         &mut self,
-        _now: u64,
+        now: u64,
     ) -> Result<Option<HoldNoticeRequest>, String> {
-        Ok(None)
+        let Some(target) = self.notice_target() else {
+            return Ok(None);
+        };
+        if now < target.started {
+            return Ok(None);
+        }
+        let mut next = self.snapshot.clone();
+        let at = (next.hold_notices.iter()).position(|n| n.names(&target.member));
+        let mut notice = at.map_or_else(
+            || HoldNotice::new(&target.member),
+            |at| next.hold_notices[at].clone(),
+        );
+        let stage = match notice.pending {
+            Some(stage) if notice.next_try_ms.is_some_and(|at| at <= now) => {
+                notice.tries = notice.tries.saturating_add(1);
+                notice.next_try_ms = Some(now.saturating_add(backoff(notice.tries)));
+                stage
+            }
+            Some(_) => return Ok(None),
+            None => {
+                let owed = owed(now - target.started);
+                if owed <= notice.stage {
+                    return Ok(None);
+                }
+                notice.stage = owed;
+                notice.pending = Some(owed);
+                notice.tries = 0;
+                notice.next_try_ms = Some(now.saturating_add(CLAIM_RETRY_MS));
+                owed
+            }
+        };
+        let request = HoldNoticeRequest {
+            member: target.member,
+            started_at_ms: target.started,
+            stage,
+            edit: notice.message_id,
+            reply_to: target.reply_to,
+            cause: target.cause,
+        };
+        match at {
+            Some(at) => next.hold_notices[at] = notice,
+            None => next.hold_notices.push(notice),
+        }
+        self.commit(next)?;
+        Ok(Some(request))
     }
 
-    /// No answer ends a stage yet.
+    /// Ends `request`'s stage with the message it posted; `false` when the original, its episode
+    /// or its open stage moved on, so a late answer changes nothing.
     pub(crate) fn finish_hold_notice(
         &mut self,
-        _request: &HoldNoticeRequest,
-        _posted: Option<u64>,
+        request: &HoldNoticeRequest,
+        posted: Option<u64>,
     ) -> Result<bool, String> {
-        Ok(false)
+        let Some(target) = self.notice_target() else {
+            return Ok(false);
+        };
+        if target.member != request.member || target.started != request.started_at_ms {
+            return Ok(false);
+        }
+        let mut next = self.snapshot.clone();
+        let Some(notice) = (next.hold_notices.iter_mut()).find(|n| n.names(&request.member)) else {
+            return Ok(false);
+        };
+        if notice.pending != Some(request.stage) {
+            return Ok(false);
+        }
+        notice.message_id = posted.or(notice.message_id);
+        notice.pending = None;
+        notice.next_try_ms = None;
+        notice.tries = 0;
+        self.commit(next)?;
+        Ok(true)
     }
 }
 
+impl HoldNotice {
+    fn new(member: &RefusedMember) -> Self {
+        Self {
+            identity: member.identity.clone(),
+            fingerprint: member.fingerprint.clone(),
+            stage: 0,
+            pending: None,
+            next_try_ms: None,
+            tries: 0,
+            message_id: None,
+        }
+    }
+
+    fn names(&self, member: &RefusedMember) -> bool {
+        self.identity == member.identity && self.fingerprint == member.fingerprint
+    }
+}
+
+fn execution(bind: &AdmissionBind) -> Option<&serde_json::Value> {
+    bind.context.as_ref().and_then(|c| c.execution.as_ref())
+}
+
 impl SnapshotV2 {
-    /// Notices are not pruned yet.
-    pub(super) fn prune_hold_notices(&mut self) {}
+    fn hold_notice(&self, member: &RefusedMember) -> Option<&HoldNotice> {
+        self.hold_notices.iter().find(|notice| notice.names(member))
+    }
+
+    /// Drops the notices of originals the owner no longer queues or attempts.
+    pub(super) fn prune_hold_notices(&mut self) {
+        if self.hold_notices.is_empty() {
+            return;
+        }
+        let head = self.head_injection.iter().flat_map(InputAttempt::members);
+        let live: Vec<RefusedMember> = (self.items.iter())
+            .chain(head)
+            .map(refused::refused_member)
+            .collect();
+        self.hold_notices
+            .retain(|notice| live.iter().any(|member| notice.names(member)));
+    }
 }

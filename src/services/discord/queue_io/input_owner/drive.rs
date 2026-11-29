@@ -163,9 +163,8 @@ pub(crate) fn arm_deadline(drive: Arc<Drive>) {
     settle_at_deadline(lane(drive.channel), drive);
 }
 
-/// The owner's next deadline (a head's confirmation window, a held front's readiness due or its
-/// next delay notice) is awaited once: the owner settles it there, then the drive looks again.
-/// Nothing polls before it. Under the staged policy a tick, failed or not, arms the next one.
+/// The owner's next deadline (head window, readiness due, delay notice) is awaited once, never
+/// polled; under the staged policy a tick, failed or not, arms the next one.
 fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
     tokio::spawn(async move {
         let staged = staged(&drive);
