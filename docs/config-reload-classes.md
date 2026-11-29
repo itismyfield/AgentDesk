@@ -161,6 +161,7 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.herdr_codex_turn_enabled` | live | `src/services/turn_host.rs` herdr_turn_switched_on_for (current()) |
 | `runtime.herdr_cancel_enabled` | live | `src/services/provider/cancel_token_claude_interrupt.rs` herdr_cancel_enabled (current()) |
 | `runtime.herdr_terminate_enabled` | live | `src/services/session_host/herdr_gate.rs` send_close_pinned (current()) |
+| `runtime.transcript_rotation_soft_bytes` | restart | `src/server/routes/transcript_rotation.rs` (boot config) |
 | `runtime.reset_overrides_on_restart` | restart | `src/services/settings.rs` config_default_seed_actions / seeded_runtime_config_map (consumed only by startup_reseed) |
 | `routines.enabled` | restart | `src/server/worker_registry/registry.rs` start_worker (RoutineRuntime gate) |
 | `routines.dir` | restart | `src/server/mod.rs` routine_runtime_loop (script_dirs captured; hot-reload pass reuses boot dirs) |
@@ -169,7 +170,7 @@ seconds with content comparison, independently of native filesystem notification
 | `routines.max_due_per_tick` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
 | `routines.max_agent_polls_per_tick` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
 | `routines.default_timezone` | restart | `src/server/mod.rs` routine_runtime_loop (RoutineStore::new_with_timezone_and_checkpoint_limit) |
-| `routines.agent_timeout_secs` | restart | `src/server/mod.rs` routine_runtime_loop (RoutineAgentExecutor::new) |
+| `routines.agent_timeout_secs` | restart | `src/server/mod.rs` routine_runtime_loop (build_routine_agent_executor) |
 | `routines.headless_fresh_agents` | restart | `src/server/mod.rs` routine_runtime_loop (RoutineAgentExecutor::with_headless_fresh_agents) |
 | `routines.max_checkpoint_bytes` | restart | `src/server/mod.rs` routine_runtime_loop (RoutineStore) |
 | `routines.hot_reload` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
