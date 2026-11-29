@@ -120,7 +120,7 @@ fn create_fact(result: Option<&HerdrCreateOutcome>) -> Fact {
             Fact::CreateUnconfirmed
         }
         Some(HerdrCreateOutcome::NotSent(_)) => Fact::CreateNotSent,
-        Some(_) => Fact::CreateIndeterminate,
+        Some(_) => Fact::CreateNotSent,
         None => Fact::CreateWorkerUnobserved,
     }
 }
