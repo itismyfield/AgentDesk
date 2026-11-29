@@ -532,6 +532,136 @@ fn an_unrestored_identity_warns_once_when_the_owner_refuses_its_front_pg() {
     });
 }
 
+pub(in crate::services::discord) fn assert_busy_source_refusal_warning() {
+    use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, run_for_tests};
+    use tracing::instrument::WithSubscriber;
+
+    let fx = Fixture::new("busy-source-expiry-warning", None);
+    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
+    let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+    let mut intake = Intake::new(&fx, &started);
+    let previous_runtime = missing_input::recording_runtime(&mut intake, &fx, false);
+    fx.rig.answer(
+        "pane.read",
+        json!({"type":"pane_read","read":{
+            "pane_id":PANE,"source":"recent_unwrapped","revision":2,"truncated":false,
+            "text":"✻ Thinking… (12s · esc to interrupt)"
+        }}),
+    );
+    readiness::test_support::forget_session(fx.logical());
+
+    crate::logging::test_capture::pin_callsite_interest();
+    let logs = WarningLog::default();
+    let writer = logs.clone();
+    let trace = tracing::Dispatch::new(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let at_commit = Arc::new(Mutex::new(None));
+    let parked = started.path.with_extension("unavailable-while-busy");
+    let message = intake.runtime.block_on(async {
+        let _rest = discord::shared_state::test_rest::install(intake._api.http.clone());
+        intake.install_holder(&fx, &started).await;
+        let front = intake.front().await;
+        let message = front.1.message_id;
+        std::fs::rename(&started.path, &parked).unwrap();
+        let (shared, mailbox) = (intake.shared.clone(), intake.mailbox.clone());
+        let (capture, captured, committed) = (trace.clone(), logs.clone(), at_commit.clone());
+        let handoff: Handoff = Arc::new(move |front| {
+            let (shared, mailbox) = (shared.clone(), mailbox.clone());
+            let (capture, captured, committed) =
+                (capture.clone(), captured.clone(), committed.clone());
+            Box::pin(async move {
+                let result = dispatch::hand_busy(
+                    (mailbox.clone(), shared.pg_pool.clone()),
+                    ProviderKind::Claude,
+                    (CHANNEL, front),
+                    Some(shared),
+                )
+                .await;
+                assert_eq!(
+                    result.as_ref().map_err(String::as_str),
+                    Err("NotSent(\"busy_source_unavailable\")")
+                );
+                assert_eq!(mailbox.has_active_turn().await, Ok(true));
+                assert!(captured.front_warnings().is_empty());
+                mailbox
+                    .v2_request(move |slot| {
+                        tracing::dispatcher::with_default(&capture, || {
+                            let owner = slot.as_mut().ok_or("no owner")?;
+                            let hold = owner.front_hold().ok_or("busy source hold has no due")?;
+                            assert_eq!(hold.cause, "busy_readiness_unproven");
+                            assert!(hold.identity_held_at_ms.is_none());
+                            let due = hold.due_at_ms;
+                            owner.tick(due - 1)?;
+                            assert_eq!(owner.json()?["items"][0]["message_id"], message);
+                            owner.tick(due)?;
+                            owner.tick(due)?;
+                            let snapshot = owner.json()?;
+                            assert_eq!(snapshot["items"], json!([]));
+                            assert_eq!(snapshot["retained_inputs"], json!([]));
+                            assert!(snapshot["head_injection"].is_null());
+                            assert_eq!(
+                                snapshot["refused_fronts"][0]["input"]["identity"]["primary"],
+                                message
+                            );
+                            assert_eq!(
+                                snapshot["refused_fronts"][0]["reason"],
+                                "readiness_deadline: busy_readiness_unproven"
+                            );
+                            assert!(!snapshot.to_string().contains(INPUT));
+                            Ok(())
+                        })
+                    })
+                    .await
+                    .unwrap();
+                *committed.lock().unwrap() = Some(captured.front_warnings());
+                result
+            })
+        });
+        let drive = Arc::new(Drive {
+            mailbox: intake.mailbox.clone(),
+            channel: CHANNEL,
+            handoff,
+            settled: None,
+        });
+        tokio::time::timeout(LIMIT, run_for_tests(drive).with_subscriber(trace.clone()))
+            .await
+            .unwrap();
+        std::fs::rename(&parked, &started.path).unwrap();
+        message
+    });
+    assert_eq!(fx.rig.sends().len(), before);
+    drop(intake);
+    drop(previous_runtime);
+
+    let committed = at_commit.lock().unwrap().take().unwrap();
+    assert_eq!(committed.len(), 1, "the committed refusal warns once");
+    assert_eq!(
+        logs.front_warnings(),
+        committed,
+        "the drive adds no duplicate"
+    );
+    let warning = &committed[0];
+    assert_eq!(warning.split_whitespace().next(), Some("WARN"), "{warning}");
+    assert!(
+        warning.contains(&format!("message_id={message}")),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("readiness_deadline: busy_readiness_unproven"),
+        "{warning}"
+    );
+}
+
 #[derive(Clone, Default)]
 struct WarningLog(Arc<Mutex<Vec<u8>>>);
 

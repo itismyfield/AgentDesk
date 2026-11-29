@@ -1722,4 +1722,4 @@ mod idle_compaction_tests;
 mod restored_reply_tests;
 
 #[path = "provider_dispatch_restart_unrestorable_tests.rs"]
-mod unrestorable_tests;
+pub(in crate::services::discord) mod unrestorable_tests;

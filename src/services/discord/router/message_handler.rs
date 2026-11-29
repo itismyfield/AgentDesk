@@ -58,6 +58,11 @@ pub(in crate::services::discord) use self::provider_dispatch::{
 };
 #[cfg(all(test, unix))]
 pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as PrivateOldTmuxForTest;
+#[cfg(test)]
+#[cfg(unix)]
+pub(in crate::services::discord) mod herdr_input_test_support {
+    pub(in crate::services::discord) use super::provider_dispatch::herdr_tests::busy_entry_tests::unrestorable_tests::assert_busy_source_refusal_warning;
+}
 mod provider_isolation;
 mod tui_followup;
 mod turn_lifecycle;

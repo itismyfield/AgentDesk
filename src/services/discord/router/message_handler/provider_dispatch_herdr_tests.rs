@@ -1558,7 +1558,7 @@ fn coldstop_execute_fresh_pending_bound_closed_arm_releases_hold_pg() {
 pub(super) mod live_end;
 
 #[path = "provider_dispatch_herdr_busy_entry_tests.rs"]
-mod busy_entry_tests;
+pub(in crate::services::discord) mod busy_entry_tests;
 #[path = "provider_dispatch_herdr_clear_fence_tests.rs"]
 mod clear_fence_tests;
 #[path = "provider_dispatch_herdr_fresh_notice_tests.rs"]

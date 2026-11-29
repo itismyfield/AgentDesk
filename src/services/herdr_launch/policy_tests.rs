@@ -784,3 +784,8 @@ async fn an_unavailable_observation_table_does_not_fail_launch_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[test]
+fn busy_source_hold_warns_once_when_it_expires_pg() {
+    crate::services::discord::router::message_handler::herdr_input_test_support::assert_busy_source_refusal_warning();
+}
