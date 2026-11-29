@@ -39,12 +39,12 @@ impl super::Wait {
 pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Screen> {
     use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
     use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
-    if holds_rest(provider, channel) {
-        return Some(Screen::Unknown);
-    }
-    load_inflight_state_read_only(provider, channel)
+    if load_inflight_state_read_only(provider, channel)
         .is_some_and(|row| row.turn_source != TurnSource::Managed)
-        .then_some(Screen::Blocked)
+    {
+        return Some(Screen::Blocked);
+    }
+    holds_rest(provider, channel).then_some(Screen::Unknown)
 }
 
 /// Whether a start of `origin` runs under the channel's key; `None`: a routine's own context says.
