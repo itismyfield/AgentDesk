@@ -1,26 +1,57 @@
 //! Boot custody notice: one message_outbox row per TUI-direct custody episode, deduped for good
 //! by what its marker records; what PostgreSQL does not take waits for the next boot.
 
-use super::boot_custody::sha;
+use super::boot_custody::{revision_index, sha};
 use crate::services::discord::bot_role::UtilityBotRole;
 use crate::services::discord::outbound::DISCORD_SAFE_LIMIT_CHARS;
 use crate::services::discord::{ProviderKind, runtime_store};
-use crate::services::message_outbox::{
-    OutboxMessage, delivery_bot_for_target_session,
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe as enqueue,
-};
+use crate::services::message_outbox::delivery_bot_for_target_session;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+mod delivery;
 pub(super) mod retention;
+pub(crate) use delivery::fence_custody_notice;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Preservation {
+    Boot,
+    #[cfg(unix)]
+    InProcess,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum NoticeKind {
+    BootOutput,
+    Output,
+    InputNotSent { channel: u64, anchor: u64 },
+}
+
+impl NoticeKind {
+    fn warning(self) -> &'static str {
+        match self {
+            Self::BootOutput => "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+            Self::Output => "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+            Self::InputNotSent { .. } => INPUT_NOT_SENT_WARNING,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct TurnDelivery {
+    committed: bool,
+    nonce: Option<String>,
+}
 
 const FAILED: &str =
     "보존 실패: 일부 사본을 남기지 못했습니다. 보존본의 manifest에 원본 위치와 오류가 있습니다.";
+const INPUT_NOT_SENT_WARNING: &str = "⚠️ 이 턴의 입력이 전달되지 않았습니다.";
 
-/// One custody episode's notice: its outbox target, session key, sending bot and text.
+/// The outbox address and notice eligibility of one retained custody episode.
 #[derive(Debug)]
 pub(super) struct Notice {
     pub(super) target: String,
@@ -28,31 +59,85 @@ pub(super) struct Notice {
     pub(super) bot: String,
     pub(super) text: String,
     pub(super) dir: PathBuf,
+    kind: Option<NoticeKind>,
+    input_executed: bool,
+    output_identified: bool,
+    delivery: Option<TurnDelivery>,
 }
 
 /// Starts the notice pass off the boot path over the provider's custody.
-pub(super) fn spawn_boot_custody_notice(provider: &ProviderKind, pool: Option<PgPool>) {
-    let Some(root) = runtime_store::runtime_root() else {
-        return;
-    };
+pub(super) fn spawn_boot_custody_notice(
+    provider: &ProviderKind,
+    pool: Option<PgPool>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let root = runtime_store::runtime_root()?;
     let custody = root.join("discord_custody").join(provider.as_str());
     let provider = provider.clone();
-    crate::services::discord::task_supervisor::spawn_observed("boot_custody_notice", async move {
-        enqueue_custody_notices(&custody, &provider, pool.as_ref()).await;
-    });
+    let task = crate::services::discord::task_supervisor::spawn_observed(
+        "boot_custody_notice",
+        async move {
+            while try_enqueue_custody_notices(&custody, &provider, pool.as_ref())
+                .await
+                .is_none()
+            {
+                // The blocking worker releases the guard before returning to the async task.
+                let path = custody.clone();
+                let wait =
+                    tokio::task::spawn_blocking(move || retention::lock(&path, true).map(drop));
+                tracing::warn!(
+                    name: "boot_custody_lock_contended",
+                    provider = provider.as_str(),
+                    "custody notices wait for custody lock"
+                );
+                if let Err(error) = wait.await.map_err(std::io::Error::other).flatten() {
+                    tracing::warn!(provider = provider.as_str(), %error, "custody notices could not acquire custody lock");
+                    return;
+                }
+                #[cfg(all(test, unix))]
+                super::custody_notice_tests::pause_before_boot_custody_retry().await;
+            }
+        },
+    );
+    Some(task)
 }
 
-/// Recovers undelivered notices and retires expired delivered custody; failures only log.
+/// Recovers undelivered notices and retires expired delivered custody when its lock is free.
+#[cfg(test)]
 pub(super) async fn enqueue_custody_notices(
     custody: &Path,
     provider: &ProviderKind,
     pool: Option<&PgPool>,
 ) -> usize {
+    try_enqueue_custody_notices(custody, provider, pool)
+        .await
+        .unwrap_or_else(|| {
+            tracing::warn!(
+                provider = provider.as_str(),
+                "custody notices wait for custody lock"
+            );
+            0
+        })
+}
+
+/// Returns `None` when another caller holds the custody lock.
+async fn try_enqueue_custody_notices(
+    custody: &Path,
+    provider: &ProviderKind,
+    pool: Option<&PgPool>,
+) -> Option<usize> {
     let _lock = match retention::lock(custody, false) {
         Ok(lock) => lock,
+        Err(error)
+            if matches!(
+                error.get_ref().and_then(|inner| inner.downcast_ref()),
+                Some(fs::TryLockError::WouldBlock)
+            ) =>
+        {
+            return None;
+        }
         Err(error) => {
-            tracing::warn!(provider = provider.as_str(), %error, "custody notices wait for custody lock");
-            return 0;
+            tracing::warn!(provider = provider.as_str(), %error, "custody notices could not acquire custody lock");
+            return Some(0);
         }
     };
     let mut enqueued = 0;
@@ -89,19 +174,12 @@ pub(super) async fn enqueue_custody_notices(
                 tracing::warn!(%session, %error, "custody delivery state unknown");
             }
         }
-        let message = OutboxMessage {
-            target: &notice.target,
-            content: &notice.text,
-            bot: &notice.bot,
-            source: "boot_custody_notice",
-            reason_code: Some("boot_custody.notice"),
-            session_key: Some(session),
-        };
         // The text names the episode only; its full path is logged here.
-        let id = match enqueue(pool, message).await {
-            Ok(id) => id,
+        let id = match delivery::reconcile(pool, &notice, None).await {
+            Ok(delivery::Verdict::Ready(id)) => id,
+            Ok(delivery::Verdict::Ineligible | delivery::Verdict::Unresolved) => continue,
             Err(error) => {
-                tracing::warn!(provider = provider.as_str(), %session, %dir, %error, "custody notice not enqueued");
+                tracing::warn!(provider = provider.as_str(), %session, %dir, %error, "custody notice not reconciled");
                 continue;
             }
         };
@@ -119,7 +197,53 @@ pub(super) async fn enqueue_custody_notices(
         );
     }
     retired.log(provider);
-    enqueued
+    Some(enqueued)
+}
+
+async fn needs_notice(pool: &PgPool, notice: &Notice) -> bool {
+    let Some(kind) = notice.kind else {
+        return false;
+    };
+    if let NoticeKind::InputNotSent { channel, anchor } = kind {
+        let turn_id = format!("discord:{channel}:{anchor}");
+        match crate::db::turns::turn_completed(pool, &turn_id).await {
+            Ok(true) => return false,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(session = %notice.session, %error, "custody turn receipt unknown");
+            }
+        }
+    }
+    !turn_delivered(pool, notice).await
+}
+
+async fn turn_delivered(pool: &PgPool, notice: &Notice) -> bool {
+    let Some(delivery) = &notice.delivery else {
+        return false;
+    };
+    if delivery.committed {
+        return true;
+    }
+    let Some(nonce) = &delivery.nonce else {
+        return false;
+    };
+    // A sent headless row carries the terminal body and the nonce of its producer.
+    match sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM message_outbox
+         WHERE target = $1 AND producer_turn_nonce = $2 AND status = 'sent'
+           AND source = 'headless_turn' AND reason_code = 'headless.delivery')",
+    )
+    .bind(&notice.target)
+    .bind(nonce)
+    .fetch_one(pool)
+    .await
+    {
+        Ok(delivered) => delivered,
+        Err(error) => {
+            tracing::warn!(session = %notice.session, %error, "custody turn delivery unknown");
+            false
+        }
+    }
 }
 
 /// Moves a row a copy-less pass staged for the notify bot to the provider bot while no worker has
@@ -219,13 +343,37 @@ fn episode_notice(
         delivery_bot_for_target_session(&target, UtilityBotRole::Notify.alias(), tmux.as_deref());
     let session = format!("boot_custody/{}/{turn}", provider.as_str());
     let (bot, dir) = (bot.into_owned(), dir.to_path_buf());
-    let text = notice_text(provider.as_str(), &dir);
+    let evidence = episode_evidence(&dir, episode, provider);
+    let kind = if evidence.output {
+        Some(if evidence.restart_only {
+            NoticeKind::BootOutput
+        } else {
+            NoticeKind::Output
+        })
+    } else {
+        evidence
+            .input_not_sent
+            .as_ref()
+            .and_then(|_| episode["anchor_id"].as_u64())
+            .map(|anchor| NoticeKind::InputNotSent { channel, anchor })
+    };
+    let text = kind
+        .map(|kind| notice_text(provider.as_str(), &dir, kind))
+        .unwrap_or_default();
     Ok(Some(Notice {
         target,
         session,
         bot,
         text,
         dir,
+        kind,
+        input_executed: evidence.input_executed,
+        output_identified: evidence.output_identified,
+        delivery: if evidence.output {
+            evidence.delivery
+        } else {
+            evidence.input_not_sent
+        },
     }))
 }
 
@@ -251,12 +399,170 @@ fn copied(dir: &Path, field: &str) -> Option<String> {
     })
 }
 
-/// The fixed line, the episode under the runtime root and a failed-copy line, capped to one
-/// Discord message.
-fn notice_text(provider: &str, dir: &Path) -> String {
+struct Evidence {
+    output: bool,
+    output_identified: bool,
+    restart_only: bool,
+    input_not_sent: Option<TurnDelivery>,
+    input_executed: bool,
+    delivery: Option<TurnDelivery>,
+}
+
+impl Evidence {
+    fn unknown(&mut self) {
+        self.output = true;
+        self.restart_only = false;
+        self.delivery = None;
+    }
+}
+
+fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evidence {
+    let mut evidence = Evidence {
+        output: false,
+        output_identified: false,
+        restart_only: true,
+        input_not_sent: None,
+        input_executed: false,
+        delivery: None,
+    };
+    let Ok(revisions) = fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>) else {
+        evidence.unknown();
+        return evidence;
+    };
+    let mut revisions: Vec<_> = revisions
+        .into_iter()
+        .filter_map(|entry| Some((revision_index(&entry.file_name())?, entry)))
+        .collect();
+    revisions.sort_by_key(|(index, entry)| (*index, entry.file_name()));
+    if revisions.is_empty() {
+        evidence.unknown();
+    }
+    for (_, revision) in revisions {
+        if !revision.file_type().is_ok_and(|kind| kind.is_dir()) {
+            evidence.unknown();
+            continue;
+        }
+        let path = revision.path();
+        let Some(manifest) = read_json(&path.join("manifest.json")) else {
+            evidence.unknown();
+            continue;
+        };
+        let Some(entries) = manifest["entries"]
+            .as_array()
+            .filter(|items| !items.is_empty())
+        else {
+            evidence.unknown();
+            continue;
+        };
+        // The original writer only published row, pending-start and transcript copies at boot.
+        let at_boot = manifest["preservation"].is_null() || manifest["preservation"] == "boot";
+        let mut has_identity_copy = false;
+        let mut delivery = None;
+        for item in entries {
+            match item["kind"].as_str() {
+                Some("native_input") => {
+                    if let Some(copy) = custody_copy(&path, item, "-native_input.json")
+                        .filter(|copy| owns_native_input(copy, episode, provider))
+                    {
+                        let settlement = &copy["settlement"];
+                        if settlement["not_sent"] == true {
+                            evidence.input_not_sent = Some(TurnDelivery {
+                                committed: false,
+                                nonce: copied_nonce(&settlement["ticket"]["owning_episode"]),
+                            });
+                        } else if settlement["outcome"]["disposition"] == "executed" {
+                            evidence.input_executed = true;
+                        }
+                    }
+                }
+                Some(kind @ ("row" | "pending_start" | "transcript")) => {
+                    evidence.output = true;
+                    evidence.output_identified = true;
+                    evidence.restart_only &= at_boot;
+                    has_identity_copy |= kind != "transcript";
+                    if kind == "row" {
+                        delivery = custody_copy(&path, item, "-row.json")
+                            .and_then(|copy| row_delivery(&copy, episode, provider));
+                    }
+                }
+                _ => evidence.unknown(),
+            }
+        }
+        if has_identity_copy {
+            evidence.delivery = delivery;
+        }
+    }
+    if evidence.input_executed {
+        evidence.input_not_sent = None;
+    }
+    evidence
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn custody_copy(revision: &Path, entry: &Value, suffix: &str) -> Option<Value> {
+    let name = entry["copy"].as_str()?;
+    let index = name.strip_suffix(suffix)?;
+    if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let path = revision.join(name);
+    if !fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    if !entry["error"].is_null() || entry["sha256"].as_str()? != sha(&bytes) {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn owns_native_input(copy: &Value, episode: &Value, provider: &ProviderKind) -> bool {
+    let ticket = &copy["settlement"]["ticket"];
+    let owner = &ticket["owning_episode"];
+    let anchor = owner["user_message_id"]
+        .as_u64()
+        .or_else(|| ticket["key"]["identity"]["primary"].as_u64());
+    ticket["channel_id"] == episode["channel_id"]
+        && ticket["key"]["attempt"]["provider"] == provider.as_str()
+        && anchor.is_some_and(|anchor| anchor != 0 && episode["anchor_id"] == anchor)
+}
+
+fn copied_nonce(value: &Value) -> Option<String> {
+    value["turn_nonce"]
+        .as_str()
+        .filter(|nonce| !nonce.is_empty())
+        .map(str::to_owned)
+}
+
+fn row_delivery(row: &Value, episode: &Value, provider: &ProviderKind) -> Option<TurnDelivery> {
+    let anchor = episode["anchor_id"].as_u64()?;
+    let nonce = copied_nonce(row);
+    if row["provider"] != provider.as_str()
+        || row["channel_id"] != episode["channel_id"]
+        || row["user_msg_id"] != anchor
+        || (anchor == 0 && nonce.as_deref() != Some(episode["anchorless"].as_str()?))
+    {
+        return None;
+    }
+    Some(TurnDelivery {
+        committed: row["terminal_delivery_committed"] == true
+            || row["session_bound_delivered"] == true
+            || row["anchor_reposted"] == true,
+        nonce,
+    })
+}
+
+/// The warning, episode and failed-copy detail, capped to one Discord message.
+fn notice_text(provider: &str, dir: &Path, kind: NoticeKind) -> String {
     let episode = dir.file_name().unwrap_or_default().to_string_lossy();
     let mut lines = vec![
-        "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.".to_string(),
+        kind.warning().to_string(),
         format!("보존본: `discord_custody/{provider}/{episode}`"),
     ];
     if !preserved_completely(dir) {
@@ -284,5 +590,13 @@ fn preserved_completely(dir: &Path) -> bool {
 /// The notice text for one episode directory.
 #[cfg(test)]
 pub(in crate::services::discord) fn custody_notice_text(dir: &Path, provider: &str) -> String {
-    notice_text(provider, dir)
+    ProviderKind::from_str(provider)
+        .and_then(|provider| {
+            let marker = read_episode_marker(dir).ok()?;
+            episode_notice(dir, &provider, &marker).ok().flatten()
+        })
+        .map_or_else(
+            || notice_text(provider, dir, NoticeKind::BootOutput),
+            |notice| notice.text,
+        )
 }

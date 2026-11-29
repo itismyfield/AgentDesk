@@ -424,13 +424,14 @@ impl Fixture {
             _turn: TestConfirmation::new(id),
         }
     }
-    pub(super) fn produce_owners(&self) {
+    pub(super) async fn produce_owners(&self) {
         for runtime in &self.foreign {
             assert_eq!(
-                crate::services::discord::tui_prompt_relay::run_codex_rehydrate_pass_for_tests(
+                crate::services::discord::tui_prompt_relay::rehydration::codex_marker::run_codex_rehydrate_pass_on_blocking_pool_for_tests(
                     runtime,
-                    &self.foreign_name
-                ),
+                    &self.foreign_name,
+                )
+                .await,
                 Some(self.foreign_channel.get()),
                 "the actual Codex producer did not restore its owner"
             );
@@ -502,7 +503,7 @@ async fn a2_codex_two_token_producer_agreement_and_second_only_are_idle_pg() {
         fixture.observed().await,
         observed(Activity::Unknown, "session_identity_unresolved")
     );
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     assert_eq!(
         fixture.observed().await,
         observed(Activity::Idle, "no_session"),
@@ -540,7 +541,7 @@ async fn a2_actual_reading_rejects_owner_aba_and_new_runtime_pg() {
         return;
     }
     let fixture = Fixture::connect_and_migrate_fixture(69_184_102, ProviderKind::Claude).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let reading = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
         || reading_now(&fixture.rig.shared, &fixture.provider, fixture.rig.channel),
@@ -571,10 +572,11 @@ async fn a2_actual_reading_rejects_owner_aba_and_new_runtime_pg() {
     mutable.token_hash = fixture.foreign[1].token_hash.clone();
     mutable.health_registry = Arc::downgrade(&fixture.registry);
     assert_eq!(
-        crate::services::discord::tui_prompt_relay::run_codex_rehydrate_pass_for_tests(
+        crate::services::discord::tui_prompt_relay::rehydration::codex_marker::run_codex_rehydrate_pass_on_blocking_pool_for_tests(
             &replacement,
-            &fixture.foreign_name
-        ),
+            &fixture.foreign_name,
+        )
+        .await,
         Some(fixture.foreign_channel.get())
     );
     let reading = settled_owner_observation(
@@ -603,7 +605,7 @@ async fn a2_final_publication_rejects_unrelated_owner_epoch_change_pg() {
         return;
     }
     let fixture = Fixture::connect_and_migrate_fixture(69_184_103, ProviderKind::Claude).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let reading = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
         || reading_now(&fixture.rig.shared, &fixture.provider, fixture.rig.channel),

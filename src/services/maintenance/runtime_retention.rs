@@ -2,8 +2,9 @@ use serde::de::DeserializeOwned;
 use std::time::{Duration, SystemTime};
 use std::{fs, io, path::Path};
 
+pub(crate) const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
 pub(crate) fn cutoff(now: SystemTime) -> Option<SystemTime> {
-    const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
     now.checked_sub(RETENTION)
 }
 
