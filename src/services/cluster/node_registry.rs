@@ -550,7 +550,6 @@ async fn upsert_worker_node(
             labels = EXCLUDED.labels,
             capabilities = EXCLUDED.capabilities,
             last_heartbeat_at = NOW(),
-            started_at = EXCLUDED.started_at,
             updated_at = NOW()
         "#,
     )
