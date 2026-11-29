@@ -123,6 +123,13 @@ impl ScriptedTmux {
              echo \"$*\" >> \"$d/calls\"\n\
              [ \"$1\" = list-sessions ] && {{ cat \"$d/listed\" 2>/dev/null; exit 0; }}\n\
              [ -f \"$d/fail\" ] && {{ echo 'error connecting to socket' >&2; exit 1; }}\n\
+             live_target() {{ [ -f \"$d/live\" ] && grep -Fxq -- \"$1\" \"$d/live\"; }}\n\
+             if [ \"$1\" = display-message ] && [ -f \"$d/cwd\" ] && live_target \"$4\"; then\n\
+                 cat \"$d/cwd\"; exit 0\n\
+             fi\n\
+             if live_target \"$3\"; then\n\
+                 [ \"$1\" = list-panes ] && echo 0; exit 0\n\
+             fi\n\
              echo \"can't find session: $3\" >&2; exit 1"
         )
         .expect("scripted tmux body");
@@ -150,6 +157,23 @@ impl ScriptedTmux {
         } else {
             let _ = std::fs::remove_file(flag);
         }
+    }
+
+    pub(crate) fn live(&self, name: &str) {
+        let mut live = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.path().join("live"))
+            .unwrap();
+        writeln!(live, "={name}:").unwrap();
+    }
+
+    pub(crate) fn cwd(&self, path: &std::path::Path) {
+        std::fs::write(
+            self.dir.path().join("cwd"),
+            path.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
     }
 
     /// The logged calls, oldest first, and clears the log.

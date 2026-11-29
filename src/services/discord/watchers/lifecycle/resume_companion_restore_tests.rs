@@ -354,10 +354,11 @@ async fn rehydrated_idle(channel: u64) -> Fixture {
     fixture.cold_memory();
     fixture.recover();
     assert_eq!(
-        crate::services::discord::tui_prompt_relay::run_codex_rehydrate_pass_for_tests(
+        crate::services::discord::tui_prompt_relay::rehydration::codex_marker::run_codex_rehydrate_pass_on_blocking_pool_for_tests(
             fixture.shared(),
             &fixture.install.session,
-        ),
+        )
+        .await,
         Some(channel)
     );
     fixture
