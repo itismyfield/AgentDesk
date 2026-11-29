@@ -568,3 +568,78 @@ async fn a_renumbered_transcript_is_not_recopied_but_a_replaced_one_is() {
         Some(b"turn\nturn\n".to_vec())
     );
 }
+
+// Contract: a refused attempt warns of an unsent input only while no attempt executed its message.
+#[cfg(unix)]
+#[test]
+fn boot_custody_skips_a_refused_attempt_whose_message_executed() {
+    use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+    let env = Env::new();
+    let root = env.dir().parent().unwrap().to_path_buf();
+    let attempt = |message: u64, execution: &str| {
+        let target =
+            serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":execution});
+        let path = root.join(format!("history-{execution}.json"));
+        (
+            Fixture::at_message(path.clone(), 81_505_000, message, true, target),
+            path,
+        )
+    };
+    let mut frames: Vec<serde_json::Value> = Vec::new();
+    for (message, execution, executed) in [
+        (81_505_001, "refused", false),
+        (81_505_001, "retry", true),
+        (81_505_002, "other", false),
+    ] {
+        let (fixture, path) = attempt(message, execution);
+        let history = &fixture.history;
+        if executed {
+            let outcome = Fixture::outcome(Disposition::Executed);
+            assert!(
+                history
+                    .record_native_outcome("native-fixture", &fixture.ticket, &outcome)
+                    .unwrap()
+            );
+            assert!(
+                history
+                    .ack_native_cleanup("native-fixture", &fixture.ticket, &outcome)
+                    .unwrap()
+            );
+        } else {
+            history
+                .native_not_sent_blocking("native-fixture", &fixture.ticket)
+                .unwrap();
+        }
+        frames.push(serde_json::from_slice(&fs::read(path).unwrap()).unwrap());
+    }
+    // One registry holds every attempt, as the runtime's injected_frames.json does.
+    let mut merged = frames[0].clone();
+    for frame in &frames[1..] {
+        for list in ["live", "planned", "passive"] {
+            let extra = frame[list].as_array().cloned().unwrap_or_default();
+            merged[list].as_array_mut().unwrap().extend(extra);
+        }
+    }
+    fs::write(root.join("injected_frames.json"), merged.to_string()).unwrap();
+
+    super::boot_custody::preserve_native_before_boot_reap(&root, &CLAUDE).unwrap();
+    let custody = root.join("discord_custody").join("claude");
+    let mut warned: Vec<_> = super::custody_notice::notices(&custody, &CLAUDE)
+        .into_iter()
+        .filter(|notice| {
+            notice
+                .text
+                .starts_with("⚠️ 이 턴의 입력이 전달되지 않았습니다.")
+        })
+        .map(|notice| {
+            let marker: serde_json::Value =
+                serde_json::from_slice(&fs::read(notice.dir.join("episode.json")).unwrap())
+                    .unwrap();
+            marker["episode"]["anchor_id"].as_u64()
+        })
+        .collect();
+    warned.sort_unstable();
+    assert_eq!(warned, [Some(81_505_002)]);
+}

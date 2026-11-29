@@ -9,6 +9,7 @@ mod collision;
 pub(super) mod keyless;
 mod migration;
 pub mod native;
+pub mod native_executed;
 #[cfg(unix)]
 mod native_binding;
 #[cfg(all(any(test, feature = "test-support"), unix))]

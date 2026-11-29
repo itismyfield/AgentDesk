@@ -450,10 +450,11 @@ pub(super) fn preserve_native_before_boot_reap(
     provider: &ProviderKind,
 ) -> Result<bool, String> {
     let source = root.join("injected_frames.json");
-    let records = crate::services::tui_input::human_frame::history::v2::native::boot_records(
-        &source,
-        provider.as_str(),
-    )?;
+    let records =
+        crate::services::tui_input::human_frame::history::v2::native_executed::boot_custody_records(
+            &source,
+            provider.as_str(),
+        )?;
     if records.is_empty() {
         return Ok(false);
     }
