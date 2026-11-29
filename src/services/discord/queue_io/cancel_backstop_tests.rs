@@ -760,6 +760,15 @@ mod waiting_input_cancel {
 
     /// A V2 mailbox mid-turn on `ACTIVE`, with a user, a bot and a synthetic input waiting.
     async fn busy_rig(channel: u64, pool: Option<sqlx::PgPool>) -> Rig {
+        busy_rig_of(channel, pool, &ITEMS).await
+    }
+
+    /// `busy_rig` with `items` waiting instead; a repeated ID gets its own ticket.
+    async fn busy_rig_of(
+        channel: u64,
+        pool: Option<sqlx::PgPool>,
+        items: &[(u64, u64, bool)],
+    ) -> Rig {
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &[channel], pool).await;
         let _ = shared.http.cached_bot_token.set("Bot test-token".into());
@@ -774,13 +783,19 @@ mod waiting_input_cancel {
         let start =
             handle.try_start_turn_adopting(token.clone(), owner, active, kind, None, persistence);
         assert!(start.await.started);
-        for (author, id, bot) in ITEMS {
+        for (n, &(author, id, bot)) in items.iter().enumerate() {
             let item = serde_json::from_value(serde_json::json!({"author_id": author,
                 "author_is_bot": bot, "message_id": id, "source_message_ids": [id],
-                "channel_id": channel.get(), "queued_generation": 5, "text": format!("input {id}")}));
+                "channel_id": channel.get(), "queued_generation": 5,
+                "text": format!("input {id} #{n}")}));
             let context = serde_json::json!({"origin": "headless"});
-            let admitted =
-                handle.v2_admit_ticket_with_context(item.unwrap(), format!("t-{id}"), context);
+            let repeated = items[..n].iter().any(|earlier| earlier.1 == id);
+            let ticket = if repeated {
+                format!("t-{id}-{n}")
+            } else {
+                format!("t-{id}")
+            };
+            let admitted = handle.v2_admit_ticket_with_context(item.unwrap(), ticket, context);
             admitted.await.unwrap();
         }
         Rig {
@@ -1463,6 +1478,155 @@ mod waiting_input_cancel {
         assert!(held.is_some_and(|held| held.same_actor(&probe)));
         let reply = rig.post(&pool, "{}").await;
         assert_cleared(&rig, &pool, reply).await;
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// HTTP clears `api`, the shared `/cancel-queued` function clears its twin `slash`: same removals,
+    /// 🚫 and audit rows, and a second clear takes nothing. Returns both snapshots after the first.
+    async fn clear_like_the_slash_command(
+        api: &Rig,
+        slash: &Rig,
+        pool: &sqlx::PgPool,
+        expected: &[u64],
+    ) -> (serde_json::Value, serde_json::Value) {
+        let (status, body) = api.post(pool, "{}").await;
+        assert_eq!(
+            (status, &body["outcome"], &body["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("cancelled"),
+                &serde_json::json!(expected.len())
+            ),
+            "{body}"
+        );
+        assert_eq!(removed_ids(&body), expected);
+        let cleared =
+            mailbox_cancel_all_waiting(&slash.shared, &ProviderKind::Claude, slash.channel);
+        let cleared = cleared.await;
+        let ids: Vec<u64> = (cleared.queued.iter().chain(&cleared.retained))
+            .map(|input| input.id)
+            .collect();
+        assert_eq!(ids, expected);
+        let (mut banned, mut twin) = (api.banned(), slash.banned());
+        banned.sort_unstable();
+        twin.sort_unstable();
+        assert_eq!(banned, twin);
+        assert!(!banned.is_empty(), "a user input gets its 🚫");
+        let rows = api.discarded_rows(pool).await;
+        assert_eq!(rows, slash.discarded_rows(pool).await);
+        assert!(
+            !rows.is_empty() && rows.iter().all(|id| expected.contains(id)),
+            "{rows:?}"
+        );
+        let snapshots = (api.owner_json().await, slash.owner_json().await);
+        let (status, again) = api.post(pool, "{}").await;
+        assert_eq!(
+            (status, &again["outcome"], &again["removed_count"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!("not_waiting"),
+                &serde_json::json!(0)
+            ),
+            "{again}"
+        );
+        let again = mailbox_cancel_all_waiting(&slash.shared, &ProviderKind::Claude, slash.channel);
+        let again = again.await;
+        assert_eq!(again.queued.len() + again.retained.len(), 0);
+        api.assert_turn_runs().await;
+        slash.assert_turn_runs().await;
+        snapshots
+    }
+
+    /// Arms the user input and lets its delivery window lapse, so it is held back as `Unconfirmed`.
+    async fn retain_unconfirmed(rig: &Rig) -> serde_json::Value {
+        let handle = rig.shared.mailbox(rig.channel);
+        let left = handle.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("fixture needs the V2 owner")?;
+            arm_user_input(owner, "cancel-pane-unconfirmed")?;
+            owner.tick(u64::MAX / 4)?;
+            owner.json()
+        });
+        let left = left.await.unwrap();
+        let retained = left["retained_inputs"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            retained.len(),
+            1,
+            "fixture must retain the user input: {left}"
+        );
+        assert_eq!(retained[0]["reason"]["kind"], "unconfirmed", "{left}");
+        assert_ne!(retained[0]["notice"]["kind"], "cleared", "{left}");
+        assert_eq!(left["items"], serde_json::json!([]), "{left}");
+        retained[0].clone()
+    }
+
+    /// Only an `Unconfirmed` retained input, which the picker never offers: the HTTP clear takes it
+    /// as the slash clear does and keeps its attempt for a late delivery confirmation.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_takes_an_unconfirmed_retained_input_like_the_slash_clear_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let only_user = [ITEMS[0]];
+        let api = busy_rig_of(7_849_820, Some(pool.clone()), &only_user).await;
+        let slash = busy_rig_of(7_849_821, Some(pool.clone()), &only_user).await;
+        let held = retain_unconfirmed(&api).await;
+        retain_unconfirmed(&slash).await;
+        let user = ITEMS[0].1;
+        let (after, twin) = clear_like_the_slash_command(&api, &slash, &pool, &[user]).await;
+        for snapshot in [&after, &twin] {
+            let retained = snapshot["retained_inputs"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(retained.len(), 1, "the evidence stays: {snapshot}");
+            assert_eq!(retained[0]["notice"]["kind"], "cleared", "{snapshot}");
+            assert_eq!(retained[0]["reason"], held["reason"], "{snapshot}");
+        }
+        assert_eq!(after["retained_inputs"][0]["input"], held["input"]);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// A queue whose only waiting inputs share one primary ID, which the picker hides as
+    /// ambiguous: the HTTP clear takes both the way the slash clear does.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_clear_takes_inputs_sharing_one_primary_id_like_the_slash_clear_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared_id = 1_000_000_000_000_849_721;
+        let twice = [(7, shared_id, false), (7, shared_id, false)];
+        let api = busy_rig_of(7_849_822, Some(pool.clone()), &twice).await;
+        let slash = busy_rig_of(7_849_823, Some(pool.clone()), &twice).await;
+        let picker = api.registry.waiting_inputs(api.channel, None).await;
+        assert!(
+            picker.is_ok_and(|(_, inputs)| inputs.is_empty()),
+            "fixture must hide both inputs from the picker"
+        );
+        let expected = [shared_id, shared_id];
+        clear_like_the_slash_command(&api, &slash, &pool, &expected).await;
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// A misspelt key is refused, not read as an ID-less clear: the queue, its reactions and its
+    /// audit rows stay as they were.
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_cancel_refuses_an_unknown_key_and_keeps_the_queue_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let rig = legacy_rig(7_849_824, Some(pool.clone())).await;
+        let (status, refused) = rig.post(&pool, r#"{"messageId":"42"}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(rig.queued().await, [MERGED.to_vec()]);
+        assert!(rig.banned().is_empty());
+        assert!(rig.discarded_rows(&pool).await.is_empty());
+        rig.assert_turn_runs().await;
         pool.close().await;
         db.drop().await;
     }
