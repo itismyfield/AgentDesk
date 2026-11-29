@@ -10,6 +10,9 @@ use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixtu
 fn a2_fresh_readiness_hold_never_kills_the_session_or_owner_marker() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::after_shared_test_env_lock();
+    // Each readiness wait still runs out its budget; a short one keeps the same hold path.
+    let fresh_budget = Some(std::time::Duration::from_secs(2));
+    crate::services::claude_tui::input::FRESH_TIMEOUT_FOR_TESTS.with(|t| t.set(fresh_budget));
     let name = "a2-fresh-held";
     let transcript = f.root.path().join("a2-fresh.jsonl");
     let owner = f.root.path().join("a2-owner");
@@ -100,6 +103,7 @@ fn a2_fresh_readiness_hold_never_kills_the_session_or_owner_marker() {
         "preparation hold retains the old binding without killing or resetting it"
     );
     crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(name);
+    crate::services::claude_tui::input::FRESH_TIMEOUT_FOR_TESTS.with(|t| t.set(None));
     assert_eq!(
         crate::services::platform::tmux::session_presence(name),
         crate::services::platform::tmux::SessionPresence::Present
