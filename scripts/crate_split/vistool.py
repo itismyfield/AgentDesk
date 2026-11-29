@@ -12,6 +12,8 @@ tool builds two throwaway copies of HEAD under `<repo>/target/crate_split_probe/
   upper  the whole tree again, depending on `probe_lower`; each below leaf group's `mod x;` line becomes
          `pub use probe_lower::<path>::x;`, the parent re-export a member split will add. Where the line's cfg
          opens for upper but lower's build has no such module, an empty `mod x {}` stands in (vistool_gate.py).
+  A below group a workspace member already declares (its `[lib] path` root; M-KRX and later) is skipped in
+  both: the root tree only `use`s it, and the real crate boundary already enforces its visibility.
 
 Every round runs `cargo check --lib` on lower and `cargo check --lib --tests` on upper, reads the visibility
 diagnostics (E0603 E0624 E0616 E0451 E0364 E0365, lower E0446 and `private_interfaces`/`private_bounds`), and
@@ -165,6 +167,19 @@ def block_at(blocks, line):
     return max((b for b in blocks if b[0] <= line <= b[1]), key=lambda b: len(b[2]), default=(0, 0, ()))
 
 
+def member_modules(repo):
+    """Module path -> name of the workspace member whose lib root (its `Cargo.toml` `[lib] path`) declares it.
+    The first lib root (the root package) is the tree the probe copies; it is not a member here."""
+    out = {}
+    for name, (manifest, root) in list(rts.workspace_lib_roots(repo).items())[1:]:
+        inv = rts.walk(root, repo, manifest_dir=manifest.parent)
+        for modules in inv.modules.values():
+            for m in modules:
+                out.setdefault(tuple(x for x in m if x != "crate"), name)
+    out.pop((), None)
+    return out
+
+
 class Layout:
     """Files and module paths of one source tree, split by partition crate."""
 
@@ -196,12 +211,19 @@ class Layout:
         parents = lambda g, pool: any(len(paths[h]) > len(paths[g]) and paths[h][:len(paths[g])] == paths[g]
                                       for h in pool)
         self._inline = {}
+        # A below group a member crate already owns (M-KRX: `use adk_runtime::config;` in the root tree,
+        # `pub mod config;` in src/adk_runtime_lib.rs) is past its cut: the crate boundary already enforces its
+        # visibility, so the probe neither opens its `mod` chain in lower nor re-exports it in upper.
+        owned = member_modules(self.repo)
+        self.moved = {g: owned[group_path(g)] for g in sorted(self.below)
+                      if g not in ONE_FILE and group_path(g) in owned and self.locate(group_path(g)) is None}
         # transform_upper's record, per file it rewrote: for each upper line the index of lower's line it
         # still is (None: a line upper has of its own).
         self.upper_origin = {}
         # A one-file group that parents other groups (discord::(mod.rs), services) is chain only. Any other
         # below group goes to upper whole, so a deep key under it needs no line of its own.
-        whole = sorted(g for g in self.below if g != "(root)" and not (g in ONE_FILE and parents(g, self.owner)))
+        whole = sorted(g for g in self.below if g != "(root)" and g not in self.moved
+                       and not (g in ONE_FILE and parents(g, self.owner)))
         self.leaves = [g for g in whole if not any(parents(h, [g]) for h in whole)]
 
     def module_at(self, rel, line):
@@ -1284,6 +1306,8 @@ class ShadowProbe:
         manifest["partition_base"] = self.partition["base"]
         layout = Layout(self.repo, self.partition, self.crate)
         manifest["x_files"] = len(layout.x_files)
+        manifest["moved_groups"] = {m: sum(1 for v in layout.moved.values() if v == m)
+                                    for m in sorted(set(layout.moved.values()))}
         if self.probe.exists():
             shutil.rmtree(self.probe)
         extract_head(self.repo, self.lower)

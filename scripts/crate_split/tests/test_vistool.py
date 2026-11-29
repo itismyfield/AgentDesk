@@ -479,7 +479,7 @@ class Partition(unittest.TestCase):
         p = vistool.load_partition(HERE.parent / "partition.json")
         self.assertRegex(p["base"], r"^[0-9a-f]{40}$")
         self.assertEqual(p["order"], ["KRX", "KE", "DL", "ROOT"])
-        self.assertEqual({k: len(v) for k, v in p["crates"].items()}, {"KRX": 88, "KE": 86, "DL": 97, "ROOT": 46})
+        self.assertEqual({k: len(v) for k, v in p["crates"].items()}, {"KRX": 88, "KE": 83, "DL": 97, "ROOT": 45})
 
     def test_manifests(self):
         text = '[package]\nname = "agentdesk"\n\n[workspace]\nmembers = ["crates/x"]\n\n[lib]\npath = "src/lib.rs"\n\n' \
@@ -557,6 +557,45 @@ class Probe(unittest.TestCase):
                                     capture_output=True, text=True, check=True).stdout
             self.assertEqual(status, "")
             self.assertEqual((repo / "src/lib.rs").read_text("utf-8"), (MINI / "src/lib.rs").read_text("utf-8"))
+
+    def test_group_a_member_crate_already_owns_is_skipped(self):
+        # After a real cut (M-KRX) a below group lives in a workspace member: the root tree keeps only
+        # `use side::core;`, the member's lib root (its Cargo.toml `[lib] path`) declares `pub mod core;`.
+        # Its crate boundary already enforces visibility: lower opens no `mod` chain for it and upper re-exports
+        # nothing for it, while `services::store`, still in the root tree, goes through as before.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, git = fixture_repo(Path(tmp))
+            manifest = repo / "Cargo.toml"
+            manifest.write_text(manifest.read_text().replace("[workspace]\n", '[workspace]\nmembers = ["crates/side"]\n'))
+            (repo / "crates/side").mkdir(parents=True)
+            (repo / "crates/side/Cargo.toml").write_text(
+                '[package]\nname = "side"\nversion = "0.1.0"\nedition = "2024"\n\n[lib]\npath = "../../src/side_lib.rs"\n')
+            (repo / "src/side_lib.rs").write_text("pub mod core;\n")
+            lib = repo / "src/lib.rs"
+            lib.write_text(lib.read_text().replace("mod core;", "use side::core;"))
+            subprocess.run(git[:3] + ["add", "-A"], check=True)
+            subprocess.run(git + ["commit", "-qm", "cut core"], check=True)
+            layout = vistool.Layout(repo, vistool.load_partition(repo / "partition.json"), "LOW")
+            self.assertEqual((layout.moved, layout.leaves), ({"core": "side"}, ["services::store"]))
+            probe = repo / "target" / "crate_split_probe" / "LOW"
+            vistool.extract_head(repo, probe / "lower")
+            vistool.extract_head(repo, probe / "upper")
+            lower_lib = (probe / "lower" / vistool.transform_lower(probe / "lower", layout)).read_text("utf-8")
+            self.assertEqual(vistool.transform_upper(probe / "upper", layout), ["src/services/mod.rs:store"])
+            self.assertIn("use side::core;", lower_lib)
+            self.assertIn("pub mod services;", lower_lib)
+            self.assertIn("pub mod store;", (probe / "lower/src/services/mod.rs").read_text("utf-8"))
+            upper_lib = (probe / "upper/src/lib.rs").read_text("utf-8")
+            self.assertIn("use side::core;", upper_lib)
+            self.assertNotIn("probe_lower::core", upper_lib)
+            self.assertEqual((probe / "lower/src/side_lib.rs").read_text("utf-8"), "pub mod core;\n")
+            # A below group in neither the root tree nor any member is a stale partition key: still a failure.
+            stale = vistool.Layout(repo, split(["core", "gone", "services::store"], MINI_HIGH), "LOW")
+            self.assertEqual(stale.moved, {"core": "side"})
+            vistool.extract_head(repo, probe / "stale")
+            with self.assertRaises(vistool.VisFail) as err:
+                vistool.transform_lower(probe / "stale", stale)
+            self.assertEqual((err.exception.reason, err.exception.detail), ("lower_probe_broken", "no `mod gone` in src/lib.rs"))
 
     def test_deep_key_goes_alone_and_its_ancestor_goes_whole(self):
         # The repo shape: an early crate owns one module inside a later crate's group.
