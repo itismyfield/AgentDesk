@@ -57,6 +57,8 @@ async fn prove(
     .await
     .ok()?
     .ok()??;
+    let mut plan = plan;
+    plan.pieces.truncate(1);
     let mark = if plan.failed {
         TurnViewTerminalMark::Failed
     } else {
