@@ -19,8 +19,6 @@ use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use sqlx::PgPool;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[path = "herdr_launch/attempt_observation_pg_tests.rs"]
-mod attempt_observation_tests;
 #[cfg(unix)]
 #[path = "herdr_launch/clear_epoch/launch_pg_tests.rs"]
 mod clear_epoch_tests;

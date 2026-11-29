@@ -233,6 +233,9 @@ src/
 │   │   └── requests.rs
 │   ├── dispatched_sessions/
 │   │   ├── hosted_execution/
+│   │   │   ├── attempt_observations/
+│   │   │   │   └── tests.rs
+│   │   │   ├── attempt_observations.rs
 │   │   │   ├── http_force.rs
 │   │   │   ├── legacy_return.rs
 │   │   │   ├── legacy_return_tests.rs
@@ -1173,6 +1176,7 @@ src/
 │   │   │   ├── pending.rs
 │   │   │   ├── provider_terminal_tests.rs
 │   │   │   ├── retry_probe.rs
+│   │   │   ├── start_observation.rs
 │   │   │   ├── start_offset.rs
 │   │   │   ├── start_offset_tests.rs
 │   │   │   └── terminal_replay.rs
@@ -1267,6 +1271,10 @@ src/
 │   │   │   └── same_session_source_tests.rs
 │   │   ├── host_input/
 │   │   │   ├── busy/
+│   │   │   │   ├── herdr/
+│   │   │   │   │   ├── observation/
+│   │   │   │   │   │   └── tests.rs
+│   │   │   │   │   └── observation.rs
 │   │   │   │   ├── herdr.rs
 │   │   │   │   ├── herdr_tests.rs
 │   │   │   │   ├── idle_compaction_tests.rs
@@ -1497,6 +1505,7 @@ src/
 │   │   │   ├── composer_tests.rs
 │   │   │   ├── effort_resume_tests.rs
 │   │   │   ├── first_input.rs
+│   │   │   ├── pending.rs
 │   │   │   ├── restart_intent.rs
 │   │   │   └── restart_resume_tests.rs
 │   │   ├── tui_session_launch/
@@ -4151,6 +4160,8 @@ src/
 │   │   │   ├── projection_tests.rs
 │   │   │   ├── test_support.rs
 │   │   │   └── tests.rs
+│   │   ├── prepared/
+│   │   │   └── tests.rs
 │   │   ├── retired_hold/
 │   │   │   └── tests.rs
 │   │   ├── runtime_marker/
@@ -4161,6 +4172,7 @@ src/
 │   │   ├── policy.rs
 │   │   ├── policy_tests.rs
 │   │   ├── prepared.rs
+│   │   ├── producer.rs
 │   │   ├── restart_resume_pg_tests.rs
 │   │   ├── retire.rs
 │   │   ├── retired_hold.rs
@@ -4542,6 +4554,8 @@ src/
 │   │   │   │   ├── spawn.rs
 │   │   │   │   ├── spawn_real_tests.rs
 │   │   │   │   └── spawn_tests.rs
+│   │   │   ├── launch_host/
+│   │   │   │   └── create.rs
 │   │   │   ├── managed_config/
 │   │   │   │   ├── maintenance.rs
 │   │   │   │   ├── maintenance_tests.rs
