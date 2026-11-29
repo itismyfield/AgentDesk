@@ -99,6 +99,7 @@ GATEWAY_STANDBY_MIXED_UNRECOVERED_BODY='{"ok":false,"status":"degraded","db":tru
 GATEWAY_REASON_WITHOUT_STANDBY_BODY='{"ok":false,"status":"degraded","db":true,"dashboard":true,"server_up":true,"fully_recovered":true,"cluster_standby":false,"degraded":true,"degraded_reasons":["gateway_standby"]}'
 HEALTHY_STANDBY_MIXED_BODY='{"ok":true,"status":"healthy","db":true,"dashboard":true,"server_up":true,"fully_recovered":true,"cluster_standby":true,"degraded":false,"degraded_reasons":["gateway_standby","disk_low_free_bytes:1"]}'
 HEALTHY_STANDBY_EMPTY_BODY='{"ok":true,"status":"healthy","db":true,"dashboard":true,"server_up":true,"fully_recovered":true,"cluster_standby":true,"degraded":false,"degraded_reasons":[]}'
+RUNNER_STANDBY_HEALTHY_BODY='{"ok":true,"status":"healthy","db":true,"dashboard":true,"server_up":true,"fully_recovered":true,"cluster_standby":true,"standby_expected":true,"degraded":false,"degraded_reasons":[],"role_expected_reasons":["provider:codex:gateway_standby"]}'
 
 # ── #5071 S0b — the ONLY-predicates, element-wise ────────────────────────────
 # `_health_json_gateway_standby_only` and `_health_json_reconcile_only` carried
@@ -288,6 +289,8 @@ run_gate_cases() {
     health_json_is_ready "$HEALTHY_STANDBY_MIXED_BODY" 1 1
   assert_rc "[$mode] contradictory healthy standby with empty reasons → NOT ready" 1 \
     health_json_is_ready "$HEALTHY_STANDBY_EMPTY_BODY" 1 1
+  assert_rc "[$mode] configured-runner standby marked standby_expected and healthy → ready" 0 \
+    health_json_is_ready "$RUNNER_STANDBY_HEALTHY_BODY" 1 1
 
   # #5071 S0b — the ONLY-predicates must test EVERY element, not just read the
   # whole CSV once. Before the fix every assertion in this group returned the
