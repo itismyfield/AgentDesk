@@ -774,8 +774,9 @@ pub(in crate::services::discord) fn transcript_mtime_age_secs(
 
 fn runtime_activity_age_secs(snapshot: &WatcherStateSnapshot, now_unix_secs: i64) -> Option<u64> {
     let tmux_session = snapshot.tmux_session.as_deref()?;
-    let nanos =
-        crate::services::dispatched_sessions::latest_runtime_activity_unix_nanos(tmux_session);
+    let nanos = crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos(
+        tmux_session,
+    );
     unix_nanos_age_secs(nanos, now_unix_secs)
 }
 
@@ -1245,7 +1246,7 @@ mod tests {
     #[test]
     fn advancing_relay_offset_defers_cleanup() {
         let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(4178_001);
+        let channel = ChannelId::new(4_178_001);
         let tmux_session = "AgentDesk-codex-relay-offset-liveness";
         let _root = isolated_runtime_root();
         clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
@@ -1298,7 +1299,7 @@ mod tests {
     #[test]
     fn frozen_undelivered_backlog_never_self_justifies_liveness() {
         let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(4178_002);
+        let channel = ChannelId::new(4_178_002);
         let tmux_session = "AgentDesk-codex-frozen-backlog-liveness";
         let _root = isolated_runtime_root();
         clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
@@ -1376,7 +1377,7 @@ mod tests {
     #[test]
     fn draining_undelivered_backlog_keeps_deferring_across_ticks_until_drained() {
         let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(4178_003);
+        let channel = ChannelId::new(4_178_003);
         let tmux_session = "AgentDesk-codex-draining-backlog-liveness";
         let _root = isolated_runtime_root();
         clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));

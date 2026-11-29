@@ -83,7 +83,10 @@ fn an_exact_retrys_token_gates_its_writers_first_key_pg() {
         let channels = [7_795_401, 7_795_402].map(ChannelId::new);
         let host = host(&channels).await;
         for (channel, stop) in channels.into_iter().zip([true, false]) {
-            let _active = test_activation::activate(channel.get());
+            let _active =
+                crate::services::discord::replay_policy::activation::test_activation::activate(
+                    channel.get(),
+                );
             let message = channel.get() + 100;
             let key = format!("discord:claude:{channel}:{message}");
             let sources = vec![message.to_string(), (message + 1).to_string()];
@@ -105,7 +108,7 @@ fn an_exact_retrys_token_gates_its_writers_first_key_pg() {
             ] {
                 observation.record(seen);
             }
-            let evidence = observation.no_effect_evidence().unwrap();
+            let evidence = observation.no_effect_evidence_for_test().unwrap();
             let ack = write::classify_no_effect(&host.pool, attempt, &evidence).await;
             let retry = ExactRetry {
                 user_message_id: MessageId::new(message),
@@ -113,7 +116,7 @@ fn an_exact_retrys_token_gates_its_writers_first_key_pg() {
                 request_owner: UserId::new(7),
                 text: "exact gate".into(),
                 reply_context: None,
-                permit: RetryPermit::from_no_effect(ack.unwrap()),
+                permit: RetryPermit::from_no_effect_for_test(ack.unwrap()),
             };
             let gateway = crate::services::discord::gateway::DiscordGateway::new(
                 host.api.http.clone(),

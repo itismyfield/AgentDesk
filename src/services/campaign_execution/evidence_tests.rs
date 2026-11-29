@@ -1,10 +1,11 @@
 use super::*;
+use crate::domain::campaign::evidence_gate::GateReason;
+use crate::domain::campaign::model::{AttemptOutcome, CampaignState, NodeRuntime, Role, Stage};
+use crate::domain::campaign::verification_run::{VerificationCollection, VerificationRun};
+use crate::domain::campaign::{profile::TestOutcome, review_gate::StagePrerequisite};
 use crate::services::campaign_execution::{
-    control::tests as domain,
+    control::test_support as domain,
     evidence_gate::tests::{OUTPUT, collected, seal},
-    model::{AttemptOutcome, NodeRuntime, Stage},
-    profile::TestOutcome,
-    review_gate::StagePrerequisite,
 };
 use serde_json::json;
 

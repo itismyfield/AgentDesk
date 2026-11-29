@@ -1,6 +1,6 @@
 //! Discovery through the idle entry while the real O host keeps reading its original source.
 use super::*;
-use crate::services::provider_teardown::tests::test_support::FakeTmux;
+use crate::services::provider_teardown::test_support::FakeTmux;
 use crate::services::tmux_common as tc;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
@@ -278,8 +278,8 @@ fn legacy_inflight_discovery_preserves_the_first_prompt_until_finalize() {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let http = Arc::new(http);
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-        Arc::get_mut(&mut pane.shared).unwrap().health_registry = Arc::downgrade(&registry);
-        registry.set_utility_bot_http_for_tests(crate::services::discord::bot_role::UtilityBotRole::Notify, http.clone()).await;
+        Arc::get_mut(&mut pane.shared).unwrap().health_registry = (&registry).into();
+        registry.set_utility_bot_http_for_tests(crate::domain::bot_role::UtilityBotRole::Notify, http.clone()).await;
         let _http = test_rest::install(http);
         registry.register(ProviderKind::Claude.as_str().to_string(), pane.shared.clone()).await;
         let relay_shared = pane.shared.clone();

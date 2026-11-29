@@ -3,8 +3,6 @@
 
 #[path = "../logging/auto_queue_tests.rs"]
 mod auto_queue_tests;
-#[path = "observability/events/capture_stress_tests.rs"]
-mod capture_stress_tests;
 mod logging_filter_tests;
 #[cfg(unix)]
 mod tmux_readiness_tests;

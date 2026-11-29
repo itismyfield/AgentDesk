@@ -1,8 +1,8 @@
 //! In-process broadcast event bus for pushing live events to dashboard clients.
 //!
 //! This is shared infrastructure consumed by both the HTTP/WebSocket server
-//! layer (`crate::server::ws`, which owns the axum upgrade handler and re-exports
-//! these primitives) and background services (`crate::services::*`). It lives at
+//! layer (`crate::server::ws`, which owns the axum upgrade handler) and
+//! background services (`crate::services::*`). It lives at
 //! the crate root — below both `server` and `services` in the dependency graph —
 //! so services can emit events without reaching up into `crate::server`
 //! (#3037 service→server backflow removal). The axum `ws_handler`/`handle_socket`
@@ -32,7 +32,7 @@ pub struct BroadcastEvent {
 }
 
 impl BroadcastEvent {
-    pub(crate) fn as_ws_message(&self) -> String {
+    pub fn as_ws_message(&self) -> String {
         json!({
             "id": self.id,
             "type": self.event,

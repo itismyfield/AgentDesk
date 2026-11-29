@@ -6,8 +6,8 @@ use std::time::Duration;
 use serde_json::Value;
 use tower::ServiceExt;
 
+use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::health_diagnostics::pg_wire_proxy::PgWireProxy;
 
 async fn detail_body(app: &axum::Router) -> Value {
     let mut request = axum::http::Request::builder()
@@ -41,12 +41,12 @@ async fn health_gate_kv_timeout_does_not_report_fallback_as_effective() {
     let pool = proxy.pool(8);
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
-    let tx = crate::server::ws::new_broadcast();
+    let tx = crate::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
         crate::engine::PolicyEngine::new(&engine_config).unwrap(),
         crate::config::Config::default(),
         tx.clone(),
-        crate::server::ws::spawn_batch_flusher(tx),
+        crate::eventbus::spawn_batch_flusher(tx),
         Some(Arc::new(HealthRegistry::new())),
         Some(pool.clone()),
     );

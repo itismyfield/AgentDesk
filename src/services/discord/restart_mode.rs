@@ -1,8 +1,6 @@
-pub(crate) use crate::domain::lifecycle::InflightRestartMode;
-
 #[cfg(test)]
 mod tests {
-    use super::InflightRestartMode;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::provider::CancelToken;
     use std::sync::atomic::Ordering;
 
@@ -17,7 +15,7 @@ mod tests {
             (InflightRestartMode::HotSwapHandoff, 2),
         ] {
             let canonical: crate::domain::lifecycle::InflightRestartMode = mode;
-            let legacy: crate::services::discord::InflightRestartMode = canonical;
+            let legacy: crate::domain::lifecycle::InflightRestartMode = canonical;
             token.set_restart_mode(Some(legacy));
             assert_eq!(token.restart_mode(), Some(mode));
             assert_eq!(token.restart_mode.load(Ordering::Relaxed), numeric);

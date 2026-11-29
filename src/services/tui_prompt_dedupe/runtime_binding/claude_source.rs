@@ -14,9 +14,17 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 use binding_events::{BindingCause, Committed, SourceId};
 
+#[cfg(not(any(test, feature = "test-support")))]
+mod refresh_check;
+#[cfg(all(feature = "test-support", not(test)))]
+mod refresh_check;
+#[cfg(test)]
+#[path = "claude_source/refresh_check_test_support.rs"]
+mod refresh_check;
+
 /// What a registration writes to the binding event log before it publishes the binding.
 #[derive(Clone, Debug)]
-pub(crate) enum Record {
+pub enum Record {
     /// The file on disk decides between Source and Pending.
     Stat,
     /// A source the Claude check verified; recorded as this identity if the path still names it.
@@ -29,7 +37,7 @@ pub(crate) enum Record {
 
 /// What a registration's record left in the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Persisted {
+pub enum Persisted {
     /// The log names the published source: a stat's record or the verified identity.
     Logged,
     /// Nothing verified was logged; the pane waits on its exact path and the next pass checks again.
@@ -42,7 +50,7 @@ pub(crate) enum Persisted {
 
 impl Persisted {
     /// Whether the registration may publish its binding.
-    pub(crate) fn published(self) -> bool {
+    pub fn published(self) -> bool {
         matches!(self, Self::Logged | Self::AwaitingExact)
     }
 }
@@ -155,6 +163,7 @@ impl Candidate<'_> {
         &self,
         failure: &mut Option<BindingPersistError>,
         skip: &mut Option<AdoptSkip>,
+        refresh: bool,
     ) -> bool {
         let (tmux, payload, proposal) = (
             self.tmux_session,
@@ -162,6 +171,13 @@ impl Candidate<'_> {
             self.proposal.as_ref(),
         );
         let candidate = self.hook.transcript_path.as_deref().unwrap_or_default();
+        let current = refresh && self.bound.session_id.as_deref() == Some(payload);
+        let reassert = current && candidate == self.bound.output_path;
+        let refreshed = proposal.copied().filter(|_| reassert).map(|mut proposal| {
+            proposal.cause = CauseSource::Hook(BindingCause::SameSessionVerified);
+            proposal
+        });
+        let proposal = refreshed.as_ref().or(proposal);
         let unlogged = AdoptSkip::unlogged(proposal.is_none(), tmux, candidate);
         let persist_error = |error| BindingPersistError {
             tmux_session: tmux.to_owned(),
@@ -189,7 +205,7 @@ impl Candidate<'_> {
             return false;
         }
         *skip = Some(AdoptSkip::HistoryUnreadable);
-        let (checked, reclaimable) = match self.check() {
+        let (checked, reclaimable) = match self.check_path(current) {
             Err(error) => {
                 tracing::warn!(tmux, %error, "binding event log unreadable; hook retried");
                 return false;
@@ -197,6 +213,7 @@ impl Candidate<'_> {
             Ok(judged) => judged,
         };
         let source = match checked {
+            Checked::Bound(Some(source)) if reassert => source,
             Checked::Bound(pin) => {
                 *skip = unlogged;
                 if let (true, Some(pin), Some(p)) = (reclaimable, pin, proposal) {
@@ -346,6 +363,10 @@ impl Candidate<'_> {
     /// execution, and whether it may reclaim; `Err` when the log cannot be loaded. A pane without a
     /// channel has no history.
     fn check(&self) -> io::Result<(Checked, bool)> {
+        self.check_path(false)
+    }
+
+    fn check_path(&self, refresh: bool) -> io::Result<(Checked, bool)> {
         let (bound, payload) = (self.bound, self.payload_session_id);
         let candidate = self.hook.transcript_path.as_deref().unwrap_or_default();
         let bound_session = bound.session_id.clone().unwrap_or_default();
@@ -360,8 +381,29 @@ impl Candidate<'_> {
             None => (None, SourceHistory::default()),
         };
         let (pin, pinned_at) = pinned.unzip();
+        if refresh
+            && pin
+                .as_ref()
+                .is_some_and(|pin| pin.path != Path::new(candidate))
+        {
+            let since = history
+                .current
+                .as_ref()
+                .map(|visit| visit.since.unwrap_or(visit.seen));
+            if !history.complete
+                || !self
+                    .hook
+                    .published_at
+                    .zip(since)
+                    .is_some_and(|(hook, since)| hook > since)
+            {
+                return Ok((refused(SourceRejection::Regression), false));
+            }
+        }
         let pin = pin.filter(|pin| {
-            pin.session_id == bound_session && pin.path == Path::new(&bound.output_path)
+            pin.session_id == bound_session
+                && pin.path == Path::new(&bound.output_path)
+                && (!refresh || pin.path == Path::new(candidate))
         });
         let pinned_at = pinned_at.flatten();
         let source = ClaudeHookSource::from_signal(payload, self.hook, candidate.into());
@@ -406,10 +448,20 @@ impl Candidate<'_> {
 
 /// Verifies the launch source on its own hook; a prompt may also reclaim a Pending it outlived.
 /// The binding, cursor and hook routing stay as they are.
-pub(crate) fn reclaim_with_current_prompt(
+pub fn reclaim_with_current_prompt(
     authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
     session_id: &str,
     hook: &HookSignal,
+) -> io::Result<bool> {
+    observe_current_claude_hook(authority, session_id, hook, false, &mut None)
+}
+
+pub(crate) fn observe_current_claude_hook(
+    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    session_id: &str,
+    hook: &HookSignal,
+    refresh: bool,
+    skip: &mut Option<AdoptSkip>,
 ) -> io::Result<bool> {
     let session_id = session_id.trim();
     let payload_path = hook.transcript_path.as_deref().map(str::trim);
@@ -422,11 +474,11 @@ pub(crate) fn reclaim_with_current_prompt(
     let opened = source_verify::observe_transcript(&payload_path);
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     state.purge_expired();
-    let mut skip = None;
     let key = PromptKey::new("claude", session_id);
-    let Some((tmux, binding)) = AdoptSkip::bound_pane(&state, &key, &mut skip) else {
+    let Some((tmux, binding)) = AdoptSkip::bound_pane(&state, &key, skip) else {
         return Ok(false);
     };
+    *skip = None;
     if tmux != authority.session() {
         return Ok(false);
     }
@@ -448,6 +500,7 @@ pub(crate) fn reclaim_with_current_prompt(
     };
     let channel_id = state.channel_by_tmux.get(&tmux).map(|e| e.value);
     let Some(channel_id) = channel_id.filter(|id| *id != 0) else {
+        *skip = Some(AdoptSkip::ChannelNotRestored);
         return Ok(false);
     };
     let proposal = Proposal {
@@ -471,7 +524,75 @@ pub(crate) fn reclaim_with_current_prompt(
         opened: &opened,
     };
     candidate.promote_registered()?;
+    // A refresh starts from a verified source; registration supplies the first pin.
+    let source = if refresh
+        && binding_events::pinned_source(channel_id, &tmux)?
+            .is_some_and(|pin| pin.session_id == session_id && pin.path == output)
+    {
+        match candidate.check_path(true)?.0 {
+            Checked::Verified(source) | Checked::Bound(Some(source)) => Some(source),
+            Checked::Recheck => {
+                return Err(io::Error::other("Claude transcript refresh unreadable"));
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some(source) = source {
+        refresh_check::after_path_check!();
+        if !binding_events::codex::source_file_matches(&source) {
+            return Err(io::Error::other("Claude transcript changed during refresh"));
+        }
+        let mut proposal = proposal;
+        let moved = source.path != output;
+        if !moved {
+            proposal.cause = CauseSource::Hook(BindingCause::SameSessionVerified);
+        }
+        if matches!(
+            binding_events::record_verified(&proposal, &source)?,
+            Committed::Anomaly | Committed::Recheck | Committed::Stale
+        ) {
+            return Err(io::Error::other("Claude transcript refresh was superseded"));
+        }
+        if moved {
+            let runtime = state.runtime_by_tmux.get_mut(&tmux).ok_or_else(|| {
+                io::Error::other("Claude pane binding disappeared during refresh")
+            })?;
+            let _ = switch_transcript(&tmux, runtime, session_id, proposal.path);
+            authority.invalidate();
+            return Ok(false);
+        }
+    }
     Ok(candidate.reclaim())
+}
+
+pub(super) fn switch_transcript(
+    tmux: &str,
+    binding: &mut TimedValue<TuiRuntimeBinding>,
+    session: &str,
+    path: &str,
+) -> Option<String> {
+    super::super::session_rotation::record_claude_session_rotation(
+        super::super::session_rotation::ClaudeSessionRotation {
+            tmux_session_name: tmux.to_owned(),
+            old_session_id: binding.value.session_id.clone(),
+            old_output_path: binding.value.output_path.clone(),
+            old_last_offset: binding.value.relay_last_offset(),
+            new_session_id: session.to_owned(),
+            new_output_path: path.to_owned(),
+            observed_drain_frontier: 0,
+            polls_without_drain_progress: 0,
+            selector_followed: false,
+            left_session_ids: Vec::new(),
+        },
+    );
+    binding.value.output_path = path.to_owned();
+    binding.value.relay_output_path = None;
+    binding.value.last_offset = 0;
+    binding.value.relay_last_offset = None;
+    binding.recorded_at = Instant::now();
+    binding.value.session_id.replace(session.to_owned())
 }
 
 fn refused(rejection: SourceRejection) -> Checked {

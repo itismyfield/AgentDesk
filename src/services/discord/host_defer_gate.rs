@@ -3,6 +3,10 @@
 
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
+#[cfg(unix)]
+use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
+use std::sync::{LazyLock, Mutex};
 
 use super::SharedData;
 use super::host_key_derivation::{
@@ -235,38 +239,222 @@ fn keyed(
     )
 }
 
-/// Sync [`sweep_session_deferred`] for the rehydration pass on the blocking pool;
-/// a lookup that cannot run or finish in time keeps the mirror.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum MirrorHost {
+    Tmux(TmuxMirrorEpoch),
+    Herdr(Option<String>),
+    Deferred,
+}
+
+/// Local evidence checked under source authority before each target operation.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TmuxMirrorEpoch {
+    generation: i64,
+    nonce: Option<String>,
+    pub(super) marker_allows_eviction: bool,
+}
+
+#[cfg(unix)]
+impl TmuxMirrorEpoch {
+    pub(super) fn capture(name: &str) -> Option<Self> {
+        crate::services::tmux_common::with_tmux_source_authority(name, Self::read)
+    }
+
+    fn read(authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>) -> Option<Self> {
+        use crate::services::tmux_common::{host_marker, spawn_markers};
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            SpawnNonceMarker, observe_spawn_nonce_marker,
+        };
+        let name = authority.session();
+        let marker = host_marker::read_host_kind_marker(name);
+        let marker_allows_eviction = host_marker::marker_is_tmux(&marker);
+        if crate::services::tui_prompt_dedupe::herdr_listing(name).is_some()
+            || !(marker_allows_eviction
+                || matches!(marker, host_marker::HostKindMarker::Unrecognized(_)))
+        {
+            return None;
+        }
+        let nonce = match observe_spawn_nonce_marker(name) {
+            SpawnNonceMarker::Known(nonce) => Some(nonce),
+            SpawnNonceMarker::Absent => None,
+            SpawnNonceMarker::Unreadable => return None,
+        };
+        Some(Self {
+            generation: spawn_markers::read_generation_file_mtime_ns(name),
+            nonce,
+            marker_allows_eviction,
+        })
+    }
+
+    pub(super) fn is_current(
+        &self,
+        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    ) -> bool {
+        Self::read(authority).as_ref() == Some(self)
+    }
+
+    pub(super) fn probe<T>(&self, name: &str, probe: impl FnOnce() -> T) -> Option<T> {
+        crate::services::tmux_common::with_tmux_source_authority(name, |authority| {
+            self.is_current(authority).then(probe)
+        })
+    }
+
+    pub(super) fn evict_confirmed_orphan(
+        &self,
+        shared: &SharedData,
+        provider: &ProviderKind,
+        name: &str,
+        binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
+        channels: (Option<u64>, u64),
+        restored_owner: Option<ChannelId>,
+    ) -> Option<()> {
+        use crate::services::{tmux_common, tui_prompt_dedupe as dedupe};
+        let (mirror_channel, loss_channel) = channels;
+        tmux_common::with_tmux_source_authority(name, |authority| {
+            if !self.marker_allows_eviction
+                || !self.is_current(authority)
+                || shared.tmux_watchers.has_live_watcher_handle(name)
+                || shared.tmux_watchers.owner_channel_for_tmux_session(name) != restored_owner
+            {
+                return None;
+            }
+            let removed = dedupe::evict_tmux_mirror_if_current_under_source_authority(
+                authority,
+                binding,
+                mirror_channel,
+            )?;
+            shared
+                .tmux_watchers
+                .clear_restored_owner_for_tmux_session(name);
+            if provider == &ProviderKind::Claude && binding.is_some() {
+                dedupe::forget_hook_adopted_claude_session_id(name);
+            }
+            let permanent_loss_count = super::idle_relay_drift::record_confirmed_dead_orphan_loss(
+                provider,
+                name,
+                loss_channel,
+            );
+            if removed {
+                tracing::warn!(
+                    tmux_session_name = name,
+                    provider = provider.as_str(),
+                    permanent_loss_count,
+                    "evicted stale dedupe mirror for dead/orphaned TUI session"
+                );
+            }
+            Some(())
+        })
+    }
+}
+
+#[cfg(unix)]
+static MIRROR_WARNED: LazyLock<Mutex<HashMap<String, HashSet<ProviderKind>>>> =
+    LazyLock::new(Default::default);
+
+#[cfg(unix)]
+pub(super) fn retain_mirror_lookup_warnings(
+    provider: &ProviderKind,
+    is_target: impl Fn(&str) -> bool,
+) {
+    MIRROR_WARNED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .retain(|name, passes| {
+            if !is_target(name) {
+                passes.remove(provider);
+            }
+            !passes.is_empty()
+        });
+}
+
+/// Read the keyed guard's host evidence on the blocking pool before probing a pane.
 #[cfg(unix)]
 pub(super) fn mirror_evict_admitted(
     shared: &SharedData,
     provider: &ProviderKind,
     tmux_name: &str,
-) -> bool {
+    channel_hint: Option<u64>,
+) -> MirrorHost {
+    use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
+    use crate::services::session_host::HostKind;
+
+    let epoch = TmuxMirrorEpoch::capture(tmux_name);
+    let tmux_admission = || epoch.clone().map_or(MirrorHost::Deferred, MirrorHost::Tmux);
     // Test runtimes built without a pool predate the guard; production requires PostgreSQL.
     #[cfg(test)]
     if shared.pg_pool.is_none() {
-        return true;
+        return tmux_admission();
     }
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        tracing::warn!(tmux_name, "no runtime for the host check; mirror kept");
-        return false;
-    };
-    // The pass sees every provider's panes; the pane's own record, not the pass, picks the row key.
-    let recorded = crate::services::provider::session_source::tmux_session_provider(tmux_name);
-    let provider = recorded.unwrap_or_else(|| provider.clone());
-    let channel = crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(tmux_name);
-    let (channel, caller) = (channel.unwrap_or(0), "idle_mirror_evict");
     let gate = async {
-        let hashes = provider_hashes(shared, &provider).await;
-        let lookup = identity_lookup(shared, &hashes, None, &provider, channel, tmux_name).await;
-        kept(shared, lookup, &provider, channel, None, tmux_name, caller)
+        use crate::services::agent_protocol::RuntimeHandoffKind;
+        use crate::services::{tmux_common, tui_prompt_dedupe as dedupe};
+
+        // Use local identity evidence here: a tmux environment read is itself a probe.
+        let recorded =
+            crate::services::provider::parse_provider_and_channel_from_tmux_name(tmux_name)
+                .map(|(provider, _)| provider);
+        let kind = dedupe::runtime_binding_for_tmux_session(tmux_name)
+            .map(|binding| binding.runtime_kind)
+            .or_else(|| tmux_common::resolve_tmux_runtime_kind_marker(tmux_name));
+        let provider = recorded.as_ref().unwrap_or(match kind {
+            Some(RuntimeHandoffKind::ClaudeTui) => &ProviderKind::Claude,
+            Some(RuntimeHandoffKind::CodexTui) => &ProviderKind::Codex,
+            _ => provider,
+        });
+        let channel = dedupe::owner_channel_for_tmux_session(tmux_name)
+            .or(channel_hint)
+            .unwrap_or(0);
+        let hashes = provider_hashes(shared, provider).await;
+        let lookup = identity_lookup(shared, &hashes, None, provider, channel, tmux_name).await;
+        let key = super::adk_session::build_namespaced_session_key(
+            &shared.token_hash,
+            provider,
+            tmux_name,
+        );
+        match super::inflight::mirror_host_for_lookup(&lookup, provider, channel, &key, tmux_name) {
+            Some(HostKind::Tmux) => Some(tmux_admission()),
+            Some(HostKind::Herdr) => {
+                let nonce = match lookup {
+                    HostedLookup::Found(row) => match row.record {
+                        HostedRecord::Known(record) => Some(record.execution_nonce),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                Some(MirrorHost::Herdr(nonce))
+            }
+            _ => None,
+        }
     };
-    match handle.block_on(tokio::time::timeout(MIRROR_LOOKUP_BUDGET, gate)) {
-        Ok(held) => !held,
-        Err(_) => {
-            tracing::warn!(tmux_name, "host check timed out; mirror kept");
-            false
+    let result = match tokio::runtime::Handle::try_current() {
+        Ok(handle) => match handle
+            .block_on(async { tokio::time::timeout(MIRROR_LOOKUP_BUDGET, gate).await })
+        {
+            Ok(Some(host)) => Ok(host),
+            Ok(_) => Err("host check inconclusive; mirror kept"),
+            Err(_) => Err("host check timed out; mirror kept"),
+        },
+        Err(_) => Err("no runtime for the host check; mirror kept"),
+    };
+    let mut warned = MIRROR_WARNED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    match result {
+        Ok(host) => {
+            warned.remove(tmux_name);
+            host
+        }
+        Err(message) => {
+            let passes = warned.entry(tmux_name.to_owned()).or_default();
+            let first = passes.is_empty();
+            passes.insert(provider.clone());
+            if first {
+                drop(warned);
+                tracing::warn!(tmux_name, "{message}");
+            }
+            MirrorHost::Deferred
         }
     }
 }
@@ -317,5 +505,5 @@ pub(crate) async fn configured_refusal(
 }
 
 #[cfg(all(test, unix))]
-#[path = "host_defer_gate_tests.rs"]
+#[path = "host_defer_gate_fixture_test_support.rs"]
 pub(crate) mod tests;

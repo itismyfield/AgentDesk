@@ -224,7 +224,7 @@ impl RoutineAgentExecutor {
     /// ignored by `probe_tmux_session_pane_liveness` callers: only a definitive
     /// dead/absent result is actionable. A failure the probe finds stands only
     /// when the host guard admits the session's sessions row; otherwise the timeout decides.
-    pub(crate) async fn fresh_provider_session_failure(
+    pub(super) async fn fresh_provider_session_failure(
         &self,
         run: &RunningAgentRoutineRun,
     ) -> Option<String> {
@@ -275,16 +275,11 @@ impl RoutineAgentExecutor {
                 PaneLiveness::Live | PaneLiveness::ProbeError => return None,
             };
         let channel_id = recorded_channel_id(result_json.get("channel_id"));
-        crate::services::discord::host_key_derivation::routine_session_failure_admitted(
-            self.health_registry.as_deref(),
-            &self.pool,
-            &provider,
-            channel_id,
-            &session_name,
-            observed,
-        )
-        .await
-        .then_some(message)
+        self.ports
+            .failure_admission
+            .admit(&self.pool, &provider, channel_id, &session_name, observed)
+            .await
+            .then_some(message)
     }
 }
 
@@ -299,7 +294,8 @@ fn recorded_channel_id(value: Option<&Value>) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{completion_with_evidence, running_run};
+    use super::super::test_support::running_run;
+    use super::super::tests::completion_with_evidence;
     use super::*;
     use chrono::{DateTime, Duration, Utc};
     use serde_json::json;

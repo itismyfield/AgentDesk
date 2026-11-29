@@ -5,7 +5,7 @@ use crate::services::discord::{
     health::HealthRegistry,
     herdr_terminate::{test_queue, test_turn},
 };
-use crate::services::platform::tmux::session_inventory::tests::ChannelNamespace;
+use crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use std::{
     process::{Command, Output},
@@ -256,12 +256,12 @@ with os.fdopen(fd) as stream:
         config.policies.hot_reload = false;
         config.policies.dir = self.root.path().join("policies");
         std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let broadcast = crate::server::ws::new_broadcast();
+        let broadcast = crate::eventbus::new_broadcast();
         crate::app_state::AppState {
             pg_pool: Some(self.pool.clone()),
             engine: crate::engine::PolicyEngine::new(&config).unwrap(),
             config: Arc::new(config),
-            batch_buffer: crate::server::ws::spawn_batch_flusher(broadcast.clone()),
+            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast.clone()),
             broadcast_tx: broadcast,
             health_registry: Some(self.registry.clone()),
             cluster_instance_id: None,
@@ -572,10 +572,11 @@ async fn key_promotion_live_and_foreign_namespace_keep_primary_and_execution_pg(
     let failed_probe = rig.root.path().join("failed-inventory");
     std::fs::write(&failed_probe, "#!/bin/sh\nexit 2\n").unwrap();
     std::fs::set_permissions(&failed_probe, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let failed = crate::services::platform::tmux::session_inventory::tests::ChannelCommand::new(
-        rig.channel.get(),
-        failed_probe,
-    );
+    let failed =
+        crate::services::platform::tmux::session_inventory::test_support::ChannelCommand::new(
+            rig.channel.get(),
+            failed_probe,
+        );
     assert_eq!(
         channel_key(
             &rig.shared,

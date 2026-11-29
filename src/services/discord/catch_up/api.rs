@@ -10,7 +10,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
 
 use super::super::{
-    MailboxEnqueueOutcome, RuntimeChannelBindingStatus, SharedData, bot_role, health, queue_io,
+    MailboxEnqueueOutcome, RuntimeChannelBindingStatus, SharedData, health, queue_io,
     reaction_cleanup, resolve_runtime_channel_binding_status,
 };
 
@@ -117,7 +117,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
         health::UtilityBotUserIdResolution,
         health::UtilityBotUserIdResolution,
     ) {
-        let Some(registry) = shared.health_registry() else {
+        let Some(registry) = health::registry_for(shared) else {
             return (
                 health::UtilityBotUserIdResolution::Unconfigured,
                 health::UtilityBotUserIdResolution::Unconfigured,
@@ -125,10 +125,10 @@ pub(super) trait CatchUpDiscordApi: Sync {
         };
         (
             registry
-                .utility_bot_user_id_resolution(bot_role::UtilityBotRole::Announce)
+                .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Announce)
                 .await,
             registry
-                .utility_bot_user_id_resolution(bot_role::UtilityBotRole::Notify)
+                .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Notify)
                 .await,
         )
     }

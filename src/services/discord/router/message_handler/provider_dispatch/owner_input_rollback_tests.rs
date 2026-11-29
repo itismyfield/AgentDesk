@@ -271,7 +271,7 @@ impl IntakeRig {
             },
         );
         if !codex {
-            crate::services::claude_tui::readiness::tests::pre_source(&name, &transcript);
+            crate::services::claude_tui::readiness::test_support::pre_source(&name, &transcript);
         }
         discord::host_defer_gate::tests::map_channel(&shared, channel, &label).await;
         {
@@ -392,7 +392,7 @@ impl IntakeRig {
                 relay_last_offset: None,
             },
         );
-        crate::services::claude_tui::readiness::tests::pre_source(&name, &self.transcript);
+        crate::services::claude_tui::readiness::test_support::pre_source(&name, &self.transcript);
     }
 
     async fn state(&self) -> Value {
@@ -1312,7 +1312,7 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
         0,
     );
     row.born_generation = shared.restart.current_generation.saturating_sub(1);
-    row.restart_mode = Some(discord::InflightRestartMode::DrainRestart);
+    row.restart_mode = Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     row.restart_generation = Some(shared.restart.current_generation);
     inflight::save_inflight_state(&row).unwrap();
 

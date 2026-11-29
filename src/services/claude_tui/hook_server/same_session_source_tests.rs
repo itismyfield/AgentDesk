@@ -7,6 +7,7 @@ use crate::services::tui_prompt_dedupe::{
     claude_session_rotation_for_tmux, register_launched_tmux_runtime_binding,
 };
 
+#[cfg(test)]
 fn execution(ingress: &Ingress, channel: u64, session: &str) -> (String, HookBindingEnvelope) {
     let tmux = format!("source-{}", uuid());
     let prepared = PreparedIncarnation::prepare_at(
@@ -34,6 +35,7 @@ fn execution(ingress: &Ingress, channel: u64, session: &str) -> (String, HookBin
     )
 }
 
+#[cfg(test)]
 fn launch(ingress: &Ingress, tmux: &str, channel: u64, session: &str) -> TuiRuntimeBinding {
     let path = ingress.transcript(session);
     let mut binding = claude(&path, session);
@@ -45,6 +47,7 @@ fn launch(ingress: &Ingress, tmux: &str, channel: u64, session: &str) -> TuiRunt
     binding
 }
 
+#[cfg(test)]
 fn observe(session: &str, event: &str, payload: &Value, envelope: &HookBindingEnvelope) {
     let mut headers = HeaderMap::new();
     headers.insert(BINDING_HEADER, envelope.encode().unwrap().parse().unwrap());
@@ -61,6 +64,7 @@ fn observe(session: &str, event: &str, payload: &Value, envelope: &HookBindingEn
     );
 }
 
+#[cfg(test)]
 fn assert_pin(channel: u64, tmux: &str, envelope: &HookBindingEnvelope) {
     let CapturedContext::Captured(context) = &envelope.context else {
         panic!("the launch has a captured execution");
@@ -95,6 +99,42 @@ fn same_session_hook_pins_registered_source_once_without_moving_binding() {
         assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
         assert!(claude_session_rotation_for_tmux(&tmux).is_none());
     }
+}
+
+#[test]
+fn hook_refresh_rejects_a_different_execution_name() {
+    use crate::services::claude_tui::source_verify::boot_time_for_tests;
+    use crate::services::tui_o::shadow::capture::renumber;
+    let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
+    let ingress = Ingress::new();
+    let (channel, session) = (658_109, uuid());
+    let (tmux, envelope) = execution(&ingress, channel, &session);
+    let binding = launch(&ingress, &tmux, channel, &session);
+    let payload = ingress.payload(&session, None);
+    observe(&session, "SessionStart", &payload, &envelope);
+    let pinned = pinned_source(channel, &tmux).unwrap().unwrap();
+    let before = events(channel);
+    let _boot = boot_time_for_tests(Some(chrono::Utc::now()));
+    let path = ingress.path(&session);
+    let _renumber = renumber::shift(&path, 1 << 40);
+    let mut foreign = envelope;
+    let CapturedContext::Captured(context) = &mut foreign.context else {
+        panic!("the fixture has a captured execution");
+    };
+    context.tmux_session = format!("other-{}", uuid());
+    let mut headers = HeaderMap::new();
+    headers.insert(BINDING_HEADER, foreign.encode().unwrap().parse().unwrap());
+    let _ = observe_binding_hook(
+        "claude",
+        "Stop",
+        Some(&session),
+        Some(&session),
+        &payload,
+        &headers,
+    );
+    assert_eq!(events(channel), before);
+    assert_eq!(pinned_source(channel, &tmux).unwrap(), Some(pinned));
+    assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
 }
 
 #[test]

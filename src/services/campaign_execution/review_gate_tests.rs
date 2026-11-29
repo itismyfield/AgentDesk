@@ -1,10 +1,17 @@
 use super::*;
-use crate::services::campaign_execution::{
-    control::tests as domain,
-    evidence_gate::tests::{OUTPUT, actions, assess, collected, registered, seal},
-    profile::TestOutcome,
-    verification_run::{Cancellation, NotSentReason, PhaseInitiation, VerificationCollection},
+use crate::domain::campaign::{
+    evidence_gate::{GateReason, StageAssessment, Verdict},
+    model::{ActionState, AttemptBinding, Role, Run, Stage},
+    profile::{ReviewExtent, ReviewRange, TestOutcome},
+    verification_run::{
+        Cancellation, NotSentReason, PhaseInitiation, VerificationCollection, VerificationRun,
+    },
 };
+use crate::services::campaign_execution::{
+    control::test_support as domain,
+    evidence_gate::tests::{OUTPUT, actions, assess, collected, registered, seal},
+};
+use std::collections::BTreeSet;
 
 fn actor(attempt: &str, session: &str, native: &str) -> ActorIdentity {
     let mut identity = domain::binding(&domain::running()).session;
@@ -172,7 +179,7 @@ fn review_outcome_waits_for_its_exact_prerequisite_and_takes_late_pass_or_fail()
     let mut pending = registered(&work, 0);
     pending.subject.bind(sealed.bound_subject()).unwrap();
     let resource = crate::services::campaign_execution::adk_resources::resource(
-        crate::services::campaign_execution::profile::ResourceKind::Build,
+        crate::domain::campaign::profile::ResourceKind::Build,
         "mac",
         "token",
     );
@@ -420,10 +427,10 @@ fn resume_replaces_collected_interruptions_and_unclassified_preparation_failures
     let mut prepared = interrupted.clone();
     prepared.collection = Some(VerificationCollection::PreparationFailed {
         phase_id: "plan".into(),
-        record: crate::services::campaign_execution::verification_run::tests::result(
+        record: crate::services::campaign_execution::verification_run::test_support::result(
             "plan",
             1,
-            crate::services::campaign_execution::verification_run::PhaseOutput::None,
+            crate::domain::campaign::verification_run::PhaseOutput::None,
         )
         .record,
     });

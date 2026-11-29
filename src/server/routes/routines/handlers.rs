@@ -11,9 +11,8 @@ use super::helpers::{
     ensure_routine_runtime_runnable, fallback_name, initial_attach_status,
     migrated_launchd_metadata_for_state, normalize_routine_run_limit, normalize_script_ref,
     routine_agent_executor, routine_discord_logger, routine_session_controller, routine_store,
-    validate_agent_id_request, validate_distinct_fallback_agent,
-    validate_execution_strategy_request, validate_max_retries_request, validate_run_status_filter,
-    validate_schedule_request, validate_timeout_request,
+    validate_agent_id_request, validate_execution_strategy_request, validate_max_retries_request,
+    validate_run_status_filter, validate_schedule_request, validate_timeout_request,
 };
 use super::responses::{
     definition_store_error, delete_routine_response, routine_view, session_control_error,
@@ -25,11 +24,11 @@ use super::{
 };
 use crate::api_caller_observability::RequestPrincipal;
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::agent_recovery::validate_distinct_fallback_agent;
 use crate::services::routines::execution_mode::{
     ExecutionProjection, definition_for_create, notice_limit_for_create,
 };
 use crate::services::routines::provider_choice::{self, ProviderChoice, choice_for_request};
-use crate::services::routines::session_control::RoutineRuntimeReset;
 use crate::services::routines::store::{RoutineRecord, RoutineRunRecord};
 use crate::services::routines::{
     NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand,
@@ -634,11 +633,8 @@ async fn control_routine_session(
         routine_id,
         command.as_str()
     );
-    let runtime_reset = state
-        .health_registry
-        .as_deref()
-        .map(|registry| registry as &dyn RoutineRuntimeReset);
-    let session = routine_session_controller(state)?
+    let (controller, runtime_reset) = routine_session_controller(state)?;
+    let session = controller
         .control_persistent_session(&routine, command, &reason, runtime_reset)
         .await
         .map_err(session_control_error)?;

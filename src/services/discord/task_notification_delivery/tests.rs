@@ -2242,7 +2242,7 @@ async fn response_chunk_journal_preserves_confirmed_prefix_and_rejects_payload_d
     };
     let response_transport = FakeResponseChunkTransport::new();
     response_transport.fail_before_post_call(2);
-    let text = "x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 32);
+    let text = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 32);
     let first = send_task_response_chunks(Some(&pool), &response_transport, &claim, &text).await;
     assert!(
         matches!(first, Err(ResponseChunkDeliveryError::Transient(_))),
@@ -2351,7 +2351,7 @@ async fn delayed_first_chunk_does_not_age_a_later_unattempted_chunk_outside_nonc
     };
     let transport = FakeResponseChunkTransport::new();
     transport.delay_after_post_call(1, 6_100);
-    let text = "d".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 32);
+    let text = "d".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 32);
     let delivered = send_task_response_chunks(Some(&pool), &transport, &claim, &text)
         .await
         .expect("later unattempted chunk keeps fresh POST authority");
@@ -3246,7 +3246,7 @@ async fn response_chunk_journal_is_cascade_pruned_with_bounded_response_retentio
     };
     let incomplete_transport = FakeResponseChunkTransport::new();
     incomplete_transport.fail_before_post_call(2);
-    let incomplete_text = "p".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 32);
+    let incomplete_text = "p".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 32);
     assert!(matches!(
         send_task_response_chunks(
             Some(&pool),

@@ -39,7 +39,7 @@ fn codex_actual_client_and_executor_keep_one_live_execution_pg() {
         .with_ansi(false)
         .try_init();
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _endpoint_lock = crate::services::claude_tui::hook_server::tests::ENDPOINT_TEST_LOCK
+    let _endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let _dedupe = dedupe::TEST_LOCK
@@ -137,7 +137,7 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     fresh.provider = ProviderKind::Codex;
     fresh.token_hash = TOKEN.into();
     fresh.api_port = 9;
-    fresh.health_registry = Arc::downgrade(&health);
+    fresh.health_registry = (&health).into();
     let sample = discord_mock::user_message(1, "owner identity");
     {
         let mut settings = shared.settings.write().await;
@@ -162,7 +162,10 @@ async fn scenario(server: &mut RealServer, home: &Path) {
         .expect("cache owned mock token");
     shared.restart.reconcile_done.store(true, Ordering::Release);
     health
-        .set_utility_bot_http_for_tests(discord::bot_role::UtilityBotRole::Notify, ctx.http.clone())
+        .set_utility_bot_http_for_tests(
+            crate::domain::bot_role::UtilityBotRole::Notify,
+            ctx.http.clone(),
+        )
         .await;
     let _rest = discord::shared_state::test_rest::install(ctx.http.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

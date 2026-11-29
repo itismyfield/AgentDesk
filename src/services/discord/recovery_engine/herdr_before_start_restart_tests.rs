@@ -1,8 +1,8 @@
 //! Restart and the before-start policy receipt: which rows it takes, that it shows one stop and
 //! clears the row, and that every row it cannot settle stays untouched and silent.
 use super::*;
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::agent_protocol::{NativeTerminalKind, RuntimeHandoffKind};
-use crate::services::discord::InflightRestartMode;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 
 const CHANNEL: u64 = 1_479_671_301_387_200_000;
@@ -318,7 +318,7 @@ async fn only_a_turn_this_process_indexed_is_held_at_restart() {
 
     let fixture = Fixture::new("live", true);
     let token = CancelToken::new();
-    let mut owner = crate::db::dispatched_sessions::hosted_execution::tests::owner("1");
+    let mut owner = crate::db::dispatched_sessions::hosted_execution::test_support::owner("1");
     owner.logical_key = fixture.row.tmux_session_name.clone().unwrap();
     let _state = token.prepare_herdr_interrupt(fixture.provider.clone(), &owner);
     let mut live = fixture.row.clone();

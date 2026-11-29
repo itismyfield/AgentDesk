@@ -1,4 +1,6 @@
 use super::super::*;
+use super::response_format::retry_prompt_context::store;
+use crate::services::discord::turn_bridge::retry_prompt_store;
 use crate::services::observability::recovery_audit::RecoveryAuditRecord;
 use crate::services::observability::turn_lifecycle::{
     SessionStrategyDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
@@ -262,14 +264,9 @@ pub(super) fn take_voluntary_feedback_reminder(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Option<String> {
-    let store = super::response_format::retry_prompt_context::store::peek;
-    store(
+    store::peek(
         shared.pg_pool.as_ref(),
-        &super::response_format::retry_prompt_context::store::key(
-            "voluntary_feedback_reminder",
-            provider,
-            channel_id.get(),
-        ),
+        &retry_prompt_store::key("voluntary_feedback_reminder", provider, channel_id.get()),
     )
 }
 
@@ -296,14 +293,9 @@ pub(super) fn take_turn_end_wip_warning(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Option<String> {
-    let store = super::response_format::retry_prompt_context::store::peek;
-    store(
+    store::peek(
         shared.pg_pool.as_ref(),
-        &super::response_format::retry_prompt_context::store::key(
-            "turn_end_wip_warning",
-            provider,
-            channel_id.get(),
-        ),
+        &retry_prompt_store::key("turn_end_wip_warning", provider, channel_id.get()),
     )
 }
 
@@ -565,7 +557,8 @@ pub(crate) fn load_session_runtime_state(
     channel_id: ChannelId,
 ) -> Option<(Option<String>, bool, String)> {
     sessions.get_mut(&channel_id).and_then(|session| {
-        let current_path = session.validated_path(channel_id)?;
+        let current_path =
+            crate::services::discord::session_runtime::validated_path(session, channel_id)?;
         Some((
             session.session_id.clone(),
             session.memento_context_loaded,
@@ -583,6 +576,11 @@ pub(crate) struct IntakeRuntimeTransition {
 impl IntakeRuntimeTransition {
     pub(in crate::services::discord) fn session_was_cleared(&self, taken_cleared: bool) -> bool {
         taken_cleared || self.recovered_fresh
+    }
+
+    /// The held channel lock, lent to a recovery that must not block its own intake.
+    pub(in crate::services::discord) fn guard(&self) -> &tokio::sync::OwnedMutexGuard<()> {
+        &self._guard
     }
 
     pub(crate) async fn complete_mailbox_claim<T>(self, claim: impl Future<Output = T>) -> T {

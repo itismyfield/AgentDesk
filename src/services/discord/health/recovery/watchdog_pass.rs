@@ -3,8 +3,8 @@
 use super::*;
 
 use super::super::tick_mailboxes::{TickMailboxes, WatcherRead};
-use crate::services::discord::relay_recovery::AxisBSite;
 use crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_via_shared as tv_clear;
+use crate::services::engine_runtime::health_port::AxisBSite;
 
 pub(super) fn stop_hard_stop_cleanup_watcher_if_current(
     shared: &Arc<SharedData>,
@@ -310,7 +310,7 @@ pub(crate) async fn run_stall_watchdog_pass(
             // clean below — a freshly-written jsonl means this idle-foreground
             // anchor is a live loop turn, not a stranded one, so do not clear it.
             && !stall_liveness::stall_watchdog_jsonl_liveness_defers_force_clean(
-                crate::services::dispatched_sessions::latest_runtime_activity_unix_nanos(
+                crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos(
                     &tmux_session,
                 ),
                 now_unix_secs,

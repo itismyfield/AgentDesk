@@ -7,12 +7,14 @@ use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::replay_disposition::write::{self, BeginFrom, CanonicalInput, EffectProjection};
 use crate::services::discord::admin_host_guard::tests::{Recorder, StatusAnswer, api_child};
+use crate::services::discord::replay_policy::activation::test_activation as policy_activation;
 use crate::services::discord::replay_policy::live::{RawObservation, Seen};
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::replay_policy::{ExactHandoff, ExactRetry, RetryPermit};
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     input_hash, test_activation,
 };
+use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use std::time::Duration;
 
 #[path = "dispatch_runtime_tests.rs"]
@@ -21,7 +23,6 @@ mod dispatch_runtime_tests;
 const STALE: &str = "stale-resume";
 
 fn assert_retry_context_eq(actual: Option<&str>, expected: Option<&str>) {
-    use crate::services::discord::router::response_format::retry_prompt_context::RetryPromptContext;
     let actual = RetryPromptContext::restore(actual.map(str::to_owned));
     let expected = RetryPromptContext::restore(expected.map(str::to_owned));
     assert_eq!(actual.raw, expected.raw, "original reply custody");
@@ -542,7 +543,7 @@ mod kickoff_tests {
                 let before_markers = [marker(channel, source), marker(channel, head)];
                 let op_count = host.shared.turn_view_reconciler.ops().len();
                 host.api.take();
-                let _active = (case > 0).then(|| test_activation::activate(channel.get()));
+                let _active = (case > 0).then(|| policy_activation::activate(channel.get()));
                 if matches!(case, 1 | 2) { test_activation::lose_next_ack(channel.get()); }
                 let fault = async {
                     let (reached, resume) = crate::services::discord::live_bridge::handback_gap::arm(channel.get());
@@ -691,7 +692,7 @@ mod kickoff_tests {
             let tail_id = MessageId::new(channel.get() * 10 + 3);
             let tail = item(host, tail_id, tail_id, Vec::new());
             seed_queue_and_view(host, channel, &original, Some(&tail), head_card, merged_card).await;
-            let _active = test_activation::activate(channel.get());
+            let _active = policy_activation::activate(channel.get());
             let take = queue_dispatch::mailbox_take_next_soft_intervention(
                 &host.shared, &ProviderKind::Claude, channel,
             ).await;
@@ -848,7 +849,7 @@ mod kickoff_tests {
                 let op_count = host.shared.turn_view_reconciler.ops().len();
                 host.api.take();
                 install_begin_before_commit_refusal(host, channel, head, cas).await;
-                let _active = test_activation::activate(channel.get());
+                let _active = policy_activation::activate(channel.get());
                 let (outcome, submitted) = start(channel, kickoff(host, channel)).await;
                 let calls: (i64, bool) =
                     sqlx::query_as("SELECT last_value,is_called FROM b_input_begin_refusals")
@@ -1186,7 +1187,7 @@ mod worker_entry_tests {
     ) -> (Host, Arc<crate::services::discord::health::HealthRegistry>) {
         let (registry, _) = owner_runtime_for_tests::registered("claude").await;
         let mut host = host(channels).await;
-        Arc::get_mut(&mut host.shared).unwrap().health_registry = Arc::downgrade(&registry);
+        Arc::get_mut(&mut host.shared).unwrap().health_registry = (&registry).into();
         host.shared
             .http
             .cached_bot_token
@@ -1412,7 +1413,7 @@ mod worker_entry_tests {
             let sources = Some(vec![message.to_string(), (message+1).to_string()]);
             let (host, _registry) = worker_host(&[channel]).await;
             let _rest = crate::services::discord::shared_state::test_rest::install(host.api.http.clone());
-            let _active = test_activation::activate(channel.get());
+            let _active = policy_activation::activate(channel.get());
             let (id, refs) = delivery(&host, channel, message, sources.clone()).await;
             let receipt = registered(&host, channel, &[message+1]).await;
             let changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1457,7 +1458,7 @@ mod worker_entry_tests {
             let sources = Some(vec![message.to_string(), (message+1).to_string()]);
             let (host, _registry) = worker_host(&[channel]).await;
             let _rest = crate::services::discord::shared_state::test_rest::install(host.api.http.clone());
-            let _active = test_activation::activate(channel.get());
+            let _active = policy_activation::activate(channel.get());
             let (id, refs) = delivery(&host, channel, message, sources.clone()).await;
             let hook_pool = host.pool.clone();
             let _hook = test_executor::hook(Box::new(move |checkpoint| {
@@ -1502,7 +1503,7 @@ mod worker_entry_tests {
                 let _rest = crate::services::discord::shared_state::test_rest::install(
                     host.api.http.clone(),
                 );
-                let _active = test_activation::activate(channel.get());
+                let _active = policy_activation::activate(channel.get());
                 let (id, refs) = delivery(&host, channel, message, sources.clone()).await;
                 let _hook = test_executor::hook(Box::new(move |checkpoint| {
                     Box::pin(async move {
@@ -1561,7 +1562,7 @@ mod worker_entry_tests {
             let replay_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM intake_outbox WHERE replay_only OR replay_disposition IS NOT NULL")
                 .fetch_one(&host.pool).await.unwrap();
             assert_eq!(replay_rows,0,"dormant actual dispatch makes no receipt");
-            let _active = test_activation::activate(active.get());
+            let _active = policy_activation::activate(active.get());
             let (legacy_id,_) = delivery(&host,active,6_008_851,None).await;
             assert!(tick(&host,active,"old-format-owner").await.is_some(),"an old delivery row with NULL sources runs under its original message identity");
             let (receipt_id,disposition,_) = receipt(&host,active,6_008_851).await.expect("legacy active input gets a receipt");
@@ -1593,7 +1594,7 @@ mod worker_entry_tests {
             let (host,_registry) = worker_host(&[channel]).await;
             let _rest = crate::services::discord::shared_state::test_rest::install(host.api.http.clone());
             let _mode = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock("ADK_INTAKE_ROUTING_MODE",std::ffi::OsStr::new("enforce"));
-            let _active = test_activation::activate(channel.get());
+            let _active = policy_activation::activate(channel.get());
             sqlx::query("INSERT INTO worker_nodes (instance_id,status,role,effective_role,labels,capabilities,last_heartbeat_at,started_at,updated_at) VALUES ($1,'online','worker','worker','[]','{\"intake_worker\":{\"enabled\":true,\"providers\":[\"claude\"],\"features\":[\"preserve_on_cancel_v1\"]}}',NOW(),NOW(),NOW())")
                 .bind(WORKER).execute(&host.pool).await.unwrap();
             sqlx::query("INSERT INTO sessions (session_key,agent_id,provider,channel_id,instance_id,status,last_heartbeat) VALUES ($1,$2,'claude',$3,$4,'idle',NOW())")
@@ -1683,7 +1684,7 @@ mod worker_entry_tests {
                 // The schema accepts these nonempty strings; the message representative is still present.
                 let sources = Some(vec![message.to_string(),malformed.into()]);
                 let (id,refs) = delivery(&host,channel,message,sources.clone()).await;
-                let _active = test_activation::activate(channel.get());
+                let _active = policy_activation::activate(channel.get());
                 assert!(tick(&host,channel,"malformed-owner").await.is_none(),"{malformed}: malformed authority may not be dropped while constructing typed sources");
                 let calls = host.api.take();
                 assert!(calls.iter().all(|call| !call.starts_with("POST ")),"{malformed}: no core start marker or placeholder: {calls:?}");
@@ -1749,7 +1750,7 @@ mod worker_entry_tests {
             let _mode = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
                 "ADK_INTAKE_ROUTING_MODE",std::ffi::OsStr::new("disabled"),
             );
-            let _active = test_activation::activate(channel.get());
+            let _active = policy_activation::activate(channel.get());
             let (id,refs) = delivery(&host,channel,message,sources.clone()).await;
 
             // Separate runtime claims make the database boundary prove single start, not a mailbox race.
@@ -2094,7 +2095,7 @@ async fn started(
         owner_id: "7".into(),
         agent_id: String::new(),
         attachments: serde_json::json!([]),
-        reply_context: crate::services::discord::router::response_format::retry_prompt_context::RetryPromptContext::raw(None).requeue(),
+        reply_context: RetryPromptContext::raw(None).requeue(),
         provenance: "new_input",
     };
     let receipt = write::register_or_reuse(&host.pool, &input, "node-a")
@@ -2145,7 +2146,7 @@ fn intake_start_begins_its_receipt_before_the_first_input_only_when_active_pg() 
 
         let key = session_key(&host, active).await;
         seed_session(&host, &key, &active.to_string(), None).await;
-        let _active = test_activation::activate(active.get());
+        let _active = policy_activation::activate(active.get());
         let entry = execute_intake_turn_core(
             &host.api.http,
             &host.shared,
@@ -2209,7 +2210,7 @@ fn undecided_or_held_intake_start_keeps_custody_without_input_pg() {
         let channels = [6_008_731, 6_008_732, 6_008_733, 6_008_734].map(ChannelId::new);
         let [held, lost, fenced, owned] = channels;
         let host = host(&channels).await;
-        let _activated = channels.map(|channel| test_activation::activate(channel.get()));
+        let _activated = channels.map(|channel| policy_activation::activate(channel.get()));
 
         let sources = vec!["6008741".to_string(), "6008742".to_string()];
         started(&host, "earlier-held".into(), held, sources, "held").await;
@@ -2321,7 +2322,7 @@ fn exact_retry_starts_only_through_its_continuation_pg() {
         let host = host(&channels).await;
         let mut outcomes = Vec::new();
         for (channel, lose_ack) in channels.into_iter().zip([false, true]) {
-            let _active = test_activation::activate(channel.get());
+            let _active = policy_activation::activate(channel.get());
             let message = channel.get() + 100;
             let key = format!("discord:claude:{channel}:{message}");
             let sources = vec![message.to_string(), (message + 1).to_string()];
@@ -2333,9 +2334,9 @@ fn exact_retry_starts_only_through_its_continuation_pg() {
             for seen in [Seen::StdoutEof, Seen::Exited { waited: true }, Seen::StderrDrained] {
                 observation.record(seen);
             }
-            let evidence = observation.no_effect_evidence().unwrap();
+            let evidence = observation.no_effect_evidence_for_test().unwrap();
             let ack = write::classify_no_effect(&host.pool, attempt, &evidence).await;
-            let permit = RetryPermit::from_no_effect(ack.unwrap());
+            let permit = RetryPermit::from_no_effect_for_test(ack.unwrap());
             let next = permit.next_nonce().to_string();
             if lose_ack {
                 test_activation::lose_next_ack(channel.get());
@@ -2453,7 +2454,7 @@ fn held_dispatch_is_not_inherited_by_an_active_start_pg() {
         let text = format!("DISPATCH: held-{dormant}\nwork");
         let started = run(&host, request(dormant, 6_008_781, &text)).await;
         assert!(started.is_some(), "the dormant start runs");
-        let _active = test_activation::activate(active.get());
+        let _active = policy_activation::activate(active.get());
         *linked.lock().unwrap() = Some(format!("held-{active}"));
         let text = format!("DISPATCH: held-{active}\nwork");
         let turn = paused_intake(&host, request(active, 6_008_791, &text)).await;

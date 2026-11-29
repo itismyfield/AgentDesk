@@ -2,17 +2,18 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 
-use super::candidate_seal::CandidateSeal;
-use super::definition::WORKFLOW_VERSION;
-use super::evidence_gate::{
+use crate::domain::campaign::candidate_seal::CandidateSeal;
+use crate::domain::campaign::definition::WORKFLOW_VERSION;
+use crate::domain::campaign::evidence_gate::{
     GateReason, StageAssessment, Verdict, assess_verification, evaluate_stage,
 };
+
 use super::failure_budget::{FailureDisposition, record_quality_failure};
 use super::lifecycle::{self, GateTarget};
-use super::model::*;
-use super::profile::{Candidate, ProfileLimits, RepositoryProfile};
-use super::review_gate::{StagePrerequisite, evaluate_review_stage};
-use super::verification_run::{
+use crate::domain::campaign::model::*;
+use crate::domain::campaign::profile::{Candidate, ProfileLimits, RepositoryProfile};
+use crate::domain::campaign::review_gate::{StagePrerequisite, evaluate_review_stage};
+use crate::domain::campaign::verification_run::{
     AuthoritySource, BoundSubject, CurrentFence, PhaseAdmission, RegistrationInput,
     VerificationCollection, VerificationError, VerificationRun, VerificationStartAuthority,
     digest_of,
@@ -952,6 +953,10 @@ fn grants_for(
     }
     grants
 }
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "stage_fsm_test_support.rs"]
+pub mod test_support;
 
 #[cfg(test)]
 #[path = "stage_fsm_tests.rs"]

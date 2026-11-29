@@ -1,18 +1,18 @@
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 
+use crate::domain::outbound::port::DispatchMessagePostError;
 use crate::domain::outbound::{
-    DeliveryResult, DiscordOutboundClient, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent,
-    OutboundTargetKey, first_raw_message_id,
+    DeliveryResult, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent, OutboundTargetKey,
+    first_raw_message_id,
 };
-use crate::services::discord::outbound::HttpOutboundClient;
-use crate::services::dispatches::discord_delivery::DispatchMessagePostError;
+use crate::services::dispatches::http_outbound::HttpOutbound;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct IssueAnnouncementDeliveryError {
+pub(crate) struct IssueAnnouncementDeliveryError {
     detail: String,
-    http_status: Option<reqwest::StatusCode>,
-    discord_error_code: Option<i64>,
+    pub(crate) http_status: Option<reqwest::StatusCode>,
+    pub(crate) discord_error_code: Option<i64>,
 }
 
 impl IssueAnnouncementDeliveryError {
@@ -85,11 +85,11 @@ pub struct IssueCompletionEvent {
 }
 
 #[derive(Clone, Debug)]
-struct IssueAnnouncementRow {
-    title: String,
-    channel_id: String,
-    message_id: String,
-    created_at: DateTime<Utc>,
+pub(crate) struct IssueAnnouncementRow {
+    pub(crate) title: String,
+    pub(crate) channel_id: String,
+    pub(crate) message_id: String,
+    pub(crate) created_at: DateTime<Utc>,
 }
 
 pub async fn create_issue_announcement_pg(
@@ -309,7 +309,7 @@ async fn load_open_announcement_pg(
     .transpose()
 }
 
-fn render_active_card(
+pub(crate) fn render_active_card(
     issue_number: i64,
     title: &str,
     agent_id: Option<&str>,
@@ -325,7 +325,7 @@ fn render_active_card(
     )
 }
 
-fn render_completed_card(
+pub(crate) fn render_completed_card(
     title: &str,
     row: &IssueAnnouncementRow,
     event: &IssueCompletionEvent,
@@ -357,7 +357,7 @@ fn format_elapsed(duration: chrono::Duration) -> String {
     }
 }
 
-async fn send_issue_announcement_message(
+pub(crate) async fn send_issue_announcement_message(
     token: &str,
     channel_id: &str,
     edit_message_id: Option<&str>,
@@ -365,7 +365,7 @@ async fn send_issue_announcement_message(
     correlation_id: &str,
     event_id: &str,
 ) -> Result<String, IssueAnnouncementDeliveryError> {
-    let client = HttpOutboundClient::new(
+    let client = HttpOutbound::new(
         reqwest::Client::new(),
         token.to_string(),
         crate::services::dispatches::discord_delivery::discord_api_base_url(),
@@ -433,118 +433,4 @@ fn normalize_channel_id(channel_id: &str) -> String {
 fn trim_non_empty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn p2_allowed_mentions_issue_title_announcement_wire_preserves_content_on_retry() {
-        use axum::{
-            Json, Router,
-            extract::State,
-            http::{StatusCode, header::RETRY_AFTER},
-            response::{IntoResponse, Response},
-            routing::post,
-        };
-        use serde_json::{Value, json};
-        use std::sync::{Arc, Mutex};
-
-        async fn receive(
-            State(payloads): State<Arc<Mutex<Vec<Value>>>>,
-            Json(payload): Json<Value>,
-        ) -> Response {
-            let attempt = {
-                let mut payloads = payloads.lock().unwrap();
-                payloads.push(payload);
-                payloads.len()
-            };
-            if attempt == 1 {
-                (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    [(RETRY_AFTER, "0")],
-                    Json(json!({"retry_after": 0, "message": "rate limited"})),
-                )
-                    .into_response()
-            } else {
-                Json(json!({"id": "9001"})).into_response()
-            }
-        }
-
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let payloads = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let app = Router::new()
-            .route("/channels/123/messages", post(receive))
-            .with_state(payloads.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let _env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_DISCORD_API_BASE_URL",
-            std::ffi::OsStr::new(&base),
-        );
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let title = "<@1234> @everyone @here <@&5678> 이슈 제목";
-        let content = render_active_card(7419, title, Some("project-agentdesk"), Utc::now());
-        let correlation = format!("p2-issue-wire:{}", uuid::Uuid::new_v4());
-        let id = send_issue_announcement_message(
-            "test-token",
-            "123",
-            None,
-            &content,
-            &correlation,
-            "created",
-        )
-        .await
-        .unwrap();
-        server.abort();
-        assert_eq!(id, "9001");
-        let payloads = payloads.lock().unwrap();
-        assert_eq!(payloads.len(), 2);
-        for payload in payloads.iter() {
-            assert_eq!(payload["content"], content);
-            assert!(payload["content"].as_str().unwrap().contains(title));
-            assert_eq!(payload["allowed_mentions"]["parse"], json!(["users"]));
-        }
-    }
-
-    #[test]
-    fn renders_active_card_with_agent_and_timestamp() {
-        let created_at = DateTime::parse_from_rfc3339("2026-04-29T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-
-        let rendered = render_active_card(1331, "Lifecycle", Some("project-agentdesk"), created_at);
-
-        assert!(rendered.contains("📋 **새 이슈 #1331** — Lifecycle"));
-        assert!(rendered.contains("> 상태: 🟡 open"));
-        assert!(rendered.contains("> 담당: agent:project-agentdesk"));
-        assert!(rendered.contains("> 발행: <t:1777420800:R>"));
-    }
-
-    #[test]
-    fn renders_completed_card_for_pr_merge() {
-        let created_at = DateTime::parse_from_rfc3339("2026-04-29T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let row = IssueAnnouncementRow {
-            title: "Lifecycle".to_string(),
-            channel_id: "123".to_string(),
-            message_id: "456".to_string(),
-            created_at,
-        };
-        let event = IssueCompletionEvent {
-            repo: "owner/repo".to_string(),
-            issue_number: 1331,
-            title: Some("Lifecycle".to_string()),
-            kind: IssueCompletionKind::Merged,
-            pr_number: Some(1410),
-            pr_url: Some("https://github.com/owner/repo/pull/1410".to_string()),
-        };
-
-        let rendered = render_completed_card("Lifecycle", &row, &event);
-
-        assert!(rendered.contains("✅ **#1331 완료** — Lifecycle"));
-        assert!(rendered.contains("> 머지: PR #1410 https://github.com/owner/repo/pull/1410"));
-    }
 }

@@ -10,6 +10,7 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::router::TurnKind;
 use crate::services::discord::router::message_handler::{IntakeDeps, IntakeRequest};
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
 const DELEGATED: u64 = 4_380_601;
 const OTHER: u64 = 4_380_603;
@@ -182,7 +183,7 @@ mod source_forwarding_tests {
     async fn b_active_foreign_delivery_carries_every_source_to_the_actual_claim_fence_pg() {
         use super::super::replay_admission::{
             PreparedEffectProjection, ReplayAdmissionContext, ReplayPreflight, discord_input,
-            input_hash, preflight_source, prepare_effect_start, test_activation,
+            input_hash, preflight_source, prepare_effect_start,
         };
         use crate::services::discord::replay_policy::permit::EffectTarget;
 
@@ -192,7 +193,10 @@ mod source_forwarding_tests {
         seed(&pool).await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let _active = test_activation::activate(DELEGATED);
+        let _active =
+            crate::services::discord::replay_policy::activation::test_activation::activate(
+                DELEGATED,
+            );
         let ctx =
             ReplayAdmissionContext::production(&pool, "p2b-source-leader", "source-incarnation")
                 .for_scope(
@@ -234,7 +238,7 @@ mod source_forwarding_tests {
                 "delivery rows cannot occupy the canonical receipt's unique key"
             );
             assert_eq!(stored.2, format!("merged source body {representative}"));
-            let context = crate::services::discord::router::response_format::retry_prompt_context::RetryPromptContext::decode(stored.3.as_deref()).unwrap();
+            let context = RetryPromptContext::decode(stored.3.as_deref()).unwrap();
             assert_eq!(context.raw.as_deref(), Some("original reply reference"));
             assert_eq!(context.selected, Default::default());
             assert!(context.may_select());

@@ -1,8 +1,14 @@
-use super::*;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
+use crate::services::discord::turn_presence::activity::{Activity, Watch, lock, observed};
 use crate::services::discord::turn_presence::activity::{Reading, reading_now};
+use crate::services::provider::ProviderKind;
+use poise::serenity_prelude::ChannelId;
+use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn isolated(test: &str) -> bool {
@@ -77,7 +83,7 @@ impl LogSink {
 async fn registered_rig(id: u64) -> (Rig, Arc<HealthRegistry>) {
     let mut rig = Rig::new(id, false, false).await;
     let registry = Arc::new(HealthRegistry::new());
-    Arc::get_mut(&mut rig.shared).unwrap().health_registry = Arc::downgrade(&registry);
+    Arc::get_mut(&mut rig.shared).unwrap().health_registry = (&registry).into();
     registry.register("claude".into(), rig.shared.clone()).await;
     (rig, registry)
 }
@@ -204,7 +210,7 @@ async fn a2_s2_existing_superseded_counters_cover_saved_reading_rejections_pg() 
     let mutable = Arc::get_mut(&mut added).unwrap();
     mutable.provider = ProviderKind::Codex;
     mutable.token_hash = "a2-counter-added-runtime".into();
-    mutable.health_registry = Arc::downgrade(&registry);
+    mutable.health_registry = (&registry).into();
     registry.register("codex".into(), added).await;
     rejected_without_callback(&reading).await;
     fresh_idle(&rig).await;

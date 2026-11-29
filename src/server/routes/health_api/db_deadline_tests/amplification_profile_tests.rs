@@ -130,9 +130,12 @@ fn measure(out: &Path) {
             Profile::S1 => {
                 let mut engine_config = crate::config::Config::default();
                 engine_config.policies.hot_reload = false;
-                let engine =
-                    crate::engine::PolicyEngine::new_with_pg(&engine_config, Some(db.pool.clone()))
-                        .expect("policy engine with PostgreSQL");
+                let engine = crate::engine::PolicyEngine::new_with_pg(
+                    &engine_config,
+                    Some(db.pool.clone()),
+                    crate::services::discord::health::slot_row_host_refusal,
+                )
+                .expect("policy engine with PostgreSQL");
                 (engine, None)
             }
             Profile::S2 | Profile::S3 => {
@@ -141,8 +144,8 @@ fn measure(out: &Path) {
             }
         };
         let registry = registry_with_mailboxes(&MAILBOXES).await;
-        let tx = crate::server::ws::new_broadcast();
-        let buf = crate::server::ws::spawn_batch_flusher(tx.clone());
+        let tx = crate::eventbus::new_broadcast();
+        let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         let addr = serve(crate::server::routes::api_router_with_pg(
             engine,
             crate::config::Config::default(),

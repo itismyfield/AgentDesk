@@ -2,7 +2,7 @@
 use super::*;
 use crate::services::discord::health::o_transition::automatic::test_support;
 use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::writer::tests::with_ready_codex_backlog;
+use crate::services::tui_o::writer::test_support::codex_ready::with_ready_codex_backlog;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, registry_purge::MailboxRefusal};
 use crate::test_support::wait::{WAIT_CAP, join_within};
 
@@ -31,6 +31,11 @@ fn backlog(fixture: &Fixture, count: usize) -> (Vec<SourceId>, chrono::DateTime<
     let root = crate::config::runtime_root().unwrap();
     let mut sources = Vec::new();
     let mut events = Vec::new();
+    let golden = std::fs::read_to_string(
+        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+            .join("tests/fixtures/codex_retention/activity_rollout_016x.jsonl"),
+    )
+    .expect("read Codex retention rollout fixture");
     for index in 0..count {
         let id = format!("019e660d-4859-7522-9cee-{:012x}", index + 100);
         let path = fixture
@@ -39,10 +44,6 @@ fn backlog(fixture: &Fixture, count: usize) -> (Vec<SourceId>, chrono::DateTime<
             .as_ref()
             .unwrap()
             .join(format!("rollout-old-{id}.jsonl"));
-        let golden = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/codex_retention/activity_rollout_016x.jsonl"
-        ));
         let rows: Vec<serde_json::Value> = golden
             .lines()
             .enumerate()
@@ -339,9 +340,9 @@ fn pg_codex_native_configured_herdr_sweep_retires_aged_backlog() {
             let db=crate::db::auto_queue::test_support::TestPostgresDb::create().await;
             let pool=db.connect_and_migrate().await;
             let shared=fixture.shared(Some(pool.clone()));
-            let mut owner=crate::db::dispatched_sessions::hosted_execution::tests::owner(&CHANNEL.to_string());
+            let mut owner=crate::db::dispatched_sessions::hosted_execution::test_support::owner(&CHANNEL.to_string());
             owner.provider="codex".into();owner.discord_token_hash=shared.token_hash.clone();owner.logical_key=fixture.context.tmux_session.clone();owner.runtime_root=fixture.context.owner_runtime_root.clone();
-            let mut record=crate::db::dispatched_sessions::hosted_execution::tests::record(&owner,&fixture.context.execution_nonce,crate::db::dispatched_sessions::hosted_execution::HostedState::Bound);
+            let mut record=crate::db::dispatched_sessions::hosted_execution::test_support::record(&owner,&fixture.context.execution_nonce,crate::db::dispatched_sessions::hosted_execution::HostedState::Bound);
             let location=record.location.as_mut().unwrap();location.pane_id="w1-1".into();location.endpoint_config_key="test-node-endpoint".into();location.socket_addr=rig.socket().display().to_string();
             record.expected.as_mut().unwrap().binding_provider="codex".into();
             let key=format!("codex/{}/test-node:{}",shared.token_hash,fixture.context.tmux_session);

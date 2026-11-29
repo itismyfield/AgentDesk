@@ -19,7 +19,7 @@ use cancel_prompt_replace::{
     CancelPromptReplaceContext, CancelPromptReplaceMessage, CancelPromptReplaceOutcome,
     CancelPromptReplaceState, handle_cancel_prompt_replace,
 };
-pub(super) use contracts::{
+pub(crate) use contracts::{
     TerminalOutcomeDeliveryContext, TerminalOutcomeDeliveryOutcome, TerminalOutcomeDeliveryOutput,
     TerminalOutcomeDeliveryState,
 };
@@ -47,8 +47,8 @@ mod contracts;
 mod delivery_epilogue;
 pub(in crate::services::discord) use delivery_epilogue::NoVisibleResultLease;
 #[cfg(test)]
-mod delivery_epilogue_tests;
-mod empty_response_recovery;
+pub(in crate::services::discord) mod delivery_epilogue_tests;
+pub(crate) mod empty_response_recovery;
 mod foreign_terminal_handoff;
 pub(in crate::services::discord) use foreign_terminal_handoff::resume as resume_foreign_terminal_custody;
 mod prompt_too_long_guidance;
@@ -78,7 +78,7 @@ fn record_delivered_input(provider: &ProviderKind, channel: ChannelId, input: &I
     );
 }
 
-pub(super) async fn run_terminal_outcome_delivery(
+pub(crate) async fn run_terminal_outcome_delivery(
     ctx: TerminalOutcomeDeliveryContext,
     mut state: TerminalOutcomeDeliveryState,
 ) -> TerminalOutcomeDeliveryOutput {

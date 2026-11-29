@@ -12,9 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::tests::{Driver, mailbox, parked_runtime, parked_turn, read_failures, reasons};
 use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
-use crate::services::health_diagnostics::pg_wire_proxy::PgWireProxy;
 
 const RTT: Duration = Duration::from_millis(300);
 const BUDGET: Duration = Duration::from_secs(2);
@@ -62,8 +62,8 @@ pub(in crate::services::discord::health) async fn serve(
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
     let engine = crate::engine::PolicyEngine::new(&engine_config).unwrap();
-    let tx = crate::server::ws::new_broadcast();
-    let buf = crate::server::ws::spawn_batch_flusher(tx.clone());
+    let tx = crate::eventbus::new_broadcast();
+    let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
     let api = crate::server::routes::api_router_with_pg(
         engine,
         Default::default(),
@@ -210,7 +210,7 @@ fn deploy_ready(body: &Value, jq: bool) -> bool {
         .env("WANT_JQ", if jq { "1" } else { "0" })
         .env(
             "DEFAULTS",
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/_defaults.sh"),
+            Path::new(crate::runtime_layout::REPO_ROOT).join("scripts/_defaults.sh"),
         )
         .env("BODY", body.to_string())
         .status()

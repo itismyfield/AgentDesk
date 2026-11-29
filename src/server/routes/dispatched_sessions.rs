@@ -129,6 +129,18 @@ pub async fn force_kill_session(
     .await
 }
 
+/// Read-only capability check for a bounded idle-cleanup page.
+pub(crate) async fn idle_cleanup_candidates(
+    state: State<AppState>,
+    headers: HeaderMap,
+    page: Json<crate::services::dispatched_sessions::CandidatePage>,
+) -> Result<
+    Json<crate::services::dispatched_sessions::CandidateReply>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    crate::services::dispatched_sessions::idle_cleanup_candidates(state, headers, page).await
+}
+
 /// POST /api/sessions/{session_key}/kill-tmux
 pub async fn kill_tmux_session(
     State(state): State<AppState>,
@@ -254,11 +266,21 @@ pub async fn resume_previous_session(
     Path(session_key): Path<String>,
     Json(body): Json<crate::services::session_resume::ResumePreviousOptions>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    crate::services::session_resume::resume_previous_session(
-        State(state),
-        headers,
-        Path(session_key),
-        Json(body),
+    let Some(pool) = state.pg_pool_ref() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "postgres pool unavailable"})),
+        );
+    };
+    let forward_context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
+    let ports = crate::services::discord::health::resume_ports(state.health_registry.as_deref());
+    crate::services::session_resume::dispatch_resume_previous(
+        pool,
+        ports,
+        &forward_context,
+        Some(&headers),
+        &session_key,
+        &body,
     )
     .await
 }

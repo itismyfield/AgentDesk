@@ -1,7 +1,7 @@
 //! The policy receipt's lock-held transitions: which fresh rows admit, ack and clear, what a stale
 //! write keeps, and that an unknown or old-format receipt is never read as a known one.
 use super::*;
-use crate::services::discord::InflightRestartMode;
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::discord::inflight::{self, RelayOwnerKind};
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 

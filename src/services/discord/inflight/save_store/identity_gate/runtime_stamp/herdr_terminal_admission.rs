@@ -179,7 +179,8 @@ impl InflightTurnState {
         provider: &ProviderKind,
         current_generation: u64,
     ) -> Option<InflightTurnState> {
-        use crate::services::discord::{InflightRestartMode, inflight};
+        use crate::domain::lifecycle::InflightRestartMode;
+        use crate::services::discord::inflight;
         let root = inflight_runtime_root()?;
         let path = inflight_state_path(&root, provider, self.channel_id);
         let _lock = lock_inflight_state_path(&path).ok()?;

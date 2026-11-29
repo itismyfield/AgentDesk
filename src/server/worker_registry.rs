@@ -12,9 +12,9 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::routines::validate_routine_runtime_config;
 use sqlx::PgPool;
 
-use super::cluster::ClusterRuntime;
 use super::worker_recovery::WorkerLocalTerminalReason;
-use super::ws::{BatchBuffer, BroadcastTx};
+use crate::eventbus::{BatchBuffer, BroadcastTx};
+use crate::services::cluster::node_registry::ClusterRuntime;
 
 mod registry;
 mod status;
@@ -516,10 +516,9 @@ impl Drop for SupervisedWorkerRegistry {
 #[cfg(test)]
 mod leader_takeover_tests {
     use super::{
-        LEADER_ONLY_WORKER_ACTIVE_COUNT, LEADER_ONLY_WORKER_LAST_SPAWN_UNIX_MS,
+        ClusterRuntime, LEADER_ONLY_WORKER_ACTIVE_COUNT, LEADER_ONLY_WORKER_LAST_SPAWN_UNIX_MS,
         LEADER_ONLY_WORKERS_STARTED, SupervisedWorkerRegistry, WORKER_SPECS, WorkerExecutionScope,
     };
-    use crate::server::cluster::ClusterRuntime;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
@@ -533,7 +532,7 @@ mod leader_takeover_tests {
         config.policies.hot_reload = false;
         config.data.dir = dir.path().join("data");
         std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let engine = crate::engine::PolicyEngine::new_with_pg(&config, None).unwrap();
+        let engine = crate::engine::PolicyEngine::new(&config).unwrap();
         let pool = sqlx::PgPool::connect_lazy("postgres://fixture@127.0.0.1:1/unused").unwrap();
         let mut registry = SupervisedWorkerRegistry::new(
             config,
@@ -587,7 +586,7 @@ mod leader_takeover_tests {
             config.policies.hot_reload = false;
             config.data.dir = dir.path().join("data");
             std::fs::create_dir_all(&config.policies.dir).unwrap();
-            let engine = crate::engine::PolicyEngine::new_with_pg(&config, None).unwrap();
+            let engine = crate::engine::PolicyEngine::new(&config).unwrap();
             let mut registry = SupervisedWorkerRegistry::new(
                 config,
                 engine,

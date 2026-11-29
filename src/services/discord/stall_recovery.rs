@@ -66,7 +66,7 @@ pub(super) fn finalize_orphaned_clear(
     };
     super::turn_bridge::cancel_active_token(
         &token,
-        super::TmuxCleanupPolicy::CleanupSession {
+        crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession {
             termination_reason_code: Some(reason),
         },
         reason,
@@ -98,7 +98,7 @@ pub(super) fn finalize_orphaned_clear_preserve_session(
     };
     super::turn_bridge::cancel_active_token(
         &token,
-        super::TmuxCleanupPolicy::PreserveSession,
+        crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
         reason,
     );
     let counter_decremented = saturating_decrement_global_active(shared);
@@ -110,3 +110,8 @@ pub(super) fn finalize_orphaned_clear_preserve_session(
         counter_decremented
     );
 }
+
+#[cfg(test)]
+mod ke_queue_tests;
+#[cfg(all(test, unix))]
+mod ke_queue_unix_tests;

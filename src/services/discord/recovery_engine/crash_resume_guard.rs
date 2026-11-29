@@ -221,7 +221,7 @@ mod tests {
         test(state, tmp.path());
     }
 
-    use crate::test_env_panic_probe::{assert_root_restored, checkpoint};
+    use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};
 
     fn exercise_readopted_crash_turn() {
         with_readopted_crash_turn(|_, root| checkpoint(&[("AGENTDESK_ROOT_DIR", root.as_os_str())]))
@@ -300,7 +300,7 @@ mod tests {
     fn synthetic_owner_turn_is_not_a_real_user_black_hole() {
         with_readopted_crash_turn(|mut state, _root| {
             state.request_owner_user_id =
-                crate::services::discord::tui_prompt_relay::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID;
+                crate::services::discord::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID;
             assert!(!crash_readopt_real_user_live_turn(&state));
         });
     }
@@ -328,7 +328,7 @@ mod tests {
     fn planned_restart_missing_marker_does_not_dead_letter() {
         with_readopted_crash_turn(|mut state, _root| {
             state.readopted_from_inflight = false;
-            state.set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+            state.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
             assert!(
                 !readopt_relay_black_hole_dead_letter_required(&state),
                 "a planned-restart row is resumed by the restart_mode escape hatch, not black-holed"

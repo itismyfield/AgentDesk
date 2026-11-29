@@ -1,9 +1,15 @@
 use super::*;
-use crate::services::campaign_execution::{
-    control::tests as domain,
-    evidence_gate::tests::{OUTPUT, REPO, claim, collected, plan, seal, workspace},
+use crate::domain::campaign::{
     profile::{ContractError, TestOutcome},
     verification_run::VerificationCollection,
+    workspace::WorkspaceObservation,
+};
+use crate::services::campaign_execution::{
+    control::test_support as domain,
+    evidence_gate::{
+        test_support::{REPO, claim, workspace},
+        tests::{OUTPUT, collected, plan, seal},
+    },
 };
 
 #[test]

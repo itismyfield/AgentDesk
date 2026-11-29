@@ -1,6 +1,14 @@
 //! A request's own claim of the Decision source is refused at every entry that takes a source,
 //! and an approved event settles once: after its write, after a failure and after a restart.
-use super::*;
+use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
+use crate::services::discord::queue_io::decision_drain::*;
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
+use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
+use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
+use sqlx::PgPool;
+use std::sync::atomic::Ordering;
+
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::decisions::EventKind;
 use crate::db::decisions::test_support::{insert_event, row as pg_row};
@@ -45,9 +53,8 @@ fn decision_source_named_by_a_request_is_self_declared() {
 /// reaches no backend either: the lazy pool below would fail any query.
 #[tokio::test]
 async fn decision_handoff_service_entry_refuses_before_any_backend() {
-    use crate::services::discord::agent_handoff::{
-        AgentHandoffChannelKind, start_agent_handoff_turn,
-    };
+    use crate::domain::agent_handoff::AgentHandoffChannelKind;
+    use crate::services::discord::agent_handoff::start_agent_handoff_turn;
     let registry = crate::services::discord::health::HealthRegistry::new();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://decision-handoff@127.0.0.1:1/none")

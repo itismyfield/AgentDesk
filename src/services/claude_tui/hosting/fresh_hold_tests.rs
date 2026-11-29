@@ -10,6 +10,9 @@ use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixtu
 fn a2_fresh_readiness_hold_never_kills_the_session_or_owner_marker() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::after_shared_test_env_lock();
+    // Each readiness wait still runs out its budget; a short one keeps the same hold path.
+    let fresh_budget = Some(std::time::Duration::from_secs(2));
+    crate::services::claude_tui::input::FRESH_TIMEOUT_FOR_TESTS.with(|t| t.set(fresh_budget));
     let name = "a2-fresh-held";
     let transcript = f.root.path().join("a2-fresh.jsonl");
     let owner = f.root.path().join("a2-owner");
@@ -100,6 +103,7 @@ fn a2_fresh_readiness_hold_never_kills_the_session_or_owner_marker() {
         "preparation hold retains the old binding without killing or resetting it"
     );
     crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(name);
+    crate::services::claude_tui::input::FRESH_TIMEOUT_FOR_TESTS.with(|t| t.set(None));
     assert_eq!(
         crate::services::platform::tmux::session_presence(name),
         crate::services::platform::tmux::SessionPresence::Present
@@ -127,7 +131,7 @@ fn p2_actual_warm_session_died_then_recreate_fresh_reuses_token() {
         relay_last_offset: None,
     };
     tui_prompt_dedupe::register_tmux_runtime_binding(session, binding(&old));
-    crate::services::claude_tui::readiness::tests::pre_source(session, &old);
+    crate::services::claude_tui::readiness::test_support::pre_source(session, &old);
     let tmux = ScriptedTmux::new(&view("", false));
     tmux.set_dead(false);
     tmux.die_on_enter();
@@ -158,7 +162,7 @@ fn p2_actual_warm_session_died_then_recreate_fresh_reuses_token() {
             frame,
             sender.clone(),
             Some(token.clone()),
-            &crate::services::claude_tui::hosting::FollowupHost::legacy_tmux(session),
+            &crate::services::claude_tui::hosting::FollowupHost::legacy_tmux_for_test(session),
             None,
         )
     });
@@ -190,7 +194,7 @@ fn p2_actual_warm_session_died_then_recreate_fresh_reuses_token() {
         )
         .unwrap();
     tui_prompt_dedupe::register_tmux_runtime_binding(session, binding(&new));
-    crate::services::claude_tui::readiness::tests::pre_source(session, &new);
+    crate::services::claude_tui::readiness::test_support::pre_source(session, &new);
     tmux.set_dead(false);
     tmux.on_enter(&new, &format!("{}\n{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\"}}",
         serde_json::json!({"type":"user","uuid":"recreated-a","sessionId":sid,"message":{"role":"user","content":frame}})));

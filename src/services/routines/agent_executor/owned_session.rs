@@ -3,7 +3,7 @@ use super::*;
 
 impl RoutineAgentExecutor {
     // Process, persistent and DM sessions retain their existing ownership policy.
-    pub(super) async fn record_owned_fresh_session(
+    pub(crate) async fn record_owned_fresh_session(
         &self,
         store: &RoutineStore,
         claimed: &ClaimedRoutineRun,
@@ -43,9 +43,9 @@ impl RoutineAgentExecutor {
                     return;
                 }
             };
-            let controller =
-                RoutineSessionController::new(self.pool.clone(), self.health_registry.clone());
-            match controller
+            match self
+                .ports
+                .session_controller
                 .resolve_fresh_ownership_token(&routine, Some(result_json))
                 .await
             {
@@ -95,6 +95,3 @@ impl RoutineAgentExecutor {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -6,7 +6,8 @@ const RAW_SUBAGENT: &str = r#"<subagent_notification>
 {"agent_path":"/tmp/private-agent","status":{"completed":"Read-only review complete.\n\n1. Check relay path."}}
 </subagent_notification>"#;
 const CHROME_RAW_SUBAGENT: &str = "No response requested.\n<subagent_notification>{\"agent_path\":\"/tmp/private-agent\",\"status\":{\"completed\":\"Read-only review complete.\"}}</subagent_notification>";
-pub(super) static SIGINT_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+pub(in crate::services::discord) static SIGINT_TEST_LOCK: LazyLock<Mutex<()>> =
+    LazyLock::new(|| Mutex::new(()));
 
 #[cfg(unix)]
 #[test]
@@ -20,7 +21,7 @@ fn provider_interrupt_on_keeps_the_session_and_uses_only_the_planned_key() {
     run(async {
         let outcome = interrupt_provider_cli_turn(&ProviderKind::Codex, &token, "cancel").await;
         assert!(outcome.sent_keys, "{outcome:?}");
-        assert!(TmuxHost.legacy_has_session(name));
+        assert!(TmuxHost.legacy_has_session_for_test(name));
         let calls = fixture.take_calls();
         assert_eq!(
             calls

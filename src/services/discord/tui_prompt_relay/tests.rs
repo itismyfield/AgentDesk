@@ -1,7 +1,7 @@
 use super::injected_prompt_policy::slash_command_control_kind;
-use super::observed_prompt_decision::is_local_only_slash_command_prompt;
 use super::*;
 use crate::services::discord::gateway::TurnGateway;
+use crate::services::discord::session_notice::observed_prompt_decision::is_local_only_slash_command_prompt;
 
 #[cfg(unix)]
 mod absent_tmux_host_tests;
@@ -586,8 +586,10 @@ fn dead_orphaned_session_mirror_is_evicted_and_stops_drift_spam() {
         "precondition: registry misses + mirror hit == the drift the relay loop hits"
     );
     // The session is genuinely dead/orphaned (no live pane, no live watcher).
-    assert!(
-        claude_tui_session_is_dead_orphaned(&shared, tmux),
+    let epoch = super::rehydration::TmuxMirrorEpoch::capture(tmux).unwrap();
+    assert_eq!(
+        claude_tui_session_is_dead_orphaned(&shared, tmux, &epoch),
+        Some(true),
         "precondition: a never-created session is dead/orphaned"
     );
 
@@ -649,8 +651,10 @@ fn live_session_with_watcher_handle_is_not_dead_orphaned() {
         shared.tmux_watchers.has_live_watcher_handle(tmux),
         "precondition: a live watcher handle owns the session"
     );
-    assert!(
-        !claude_tui_session_is_dead_orphaned(&shared, tmux),
+    let epoch = super::rehydration::TmuxMirrorEpoch::capture(tmux).unwrap();
+    assert_eq!(
+        claude_tui_session_is_dead_orphaned(&shared, tmux, &epoch),
+        Some(false),
         "a session with a live watcher handle must never be tombstoned as dead/orphaned"
     );
 }
@@ -669,14 +673,14 @@ fn transient_pane_flake_on_live_session_is_not_dead_orphaned() {
     // First probe flakes (not live), second probe reports live.
     let live_reads = RefCell::new(vec![false, true].into_iter());
     let is_dead = pane_is_confirmed_dead_orphaned(
-        || live_reads.borrow_mut().next().unwrap_or(true),
+        || live_reads.borrow_mut().next(),
         // session_exists must NOT even be consulted once a live pane is seen.
         || panic!("session liveness must not be probed once a live pane is observed"),
         DEAD_ORPHANED_PANE_PROBE_SAMPLES,
         None,
     );
     assert!(
-        !is_dead,
+        is_dead == Some(false),
         "a single flaky negative pane read followed by a live read must NOT be dead/orphaned"
     );
 }
@@ -694,14 +698,14 @@ fn genuinely_gone_session_is_still_dead_orphaned_after_retries() {
     let is_dead = pane_is_confirmed_dead_orphaned(
         || {
             probe_count.set(probe_count.get() + 1);
-            false // never a live pane
+            Some(false) // never a live pane
         },
-        || crate::services::platform::tmux::PaneLiveness::DeadOrAbsent,
+        || Some(crate::services::platform::tmux::PaneLiveness::DeadOrAbsent),
         DEAD_ORPHANED_PANE_PROBE_SAMPLES,
         None,
     );
     assert!(
-        is_dead,
+        is_dead == Some(true),
         "a session with no live pane across all samples AND no has-session must still evict"
     );
     assert_eq!(
@@ -720,13 +724,13 @@ fn genuinely_gone_session_is_still_dead_orphaned_after_retries() {
 #[test]
 fn confirmed_existing_session_is_not_dead_even_if_pane_probes_flake() {
     let is_dead = pane_is_confirmed_dead_orphaned(
-        || false, // soft pane probe: reads dead on every sample
-        || crate::services::platform::tmux::PaneLiveness::Live,
+        || Some(false), // soft pane probe: reads dead on every sample
+        || Some(crate::services::platform::tmux::PaneLiveness::Live),
         DEAD_ORPHANED_PANE_PROBE_SAMPLES,
         None,
     );
     assert!(
-        !is_dead,
+        is_dead == Some(false),
         "a session still present per has-session must not be evicted on soft pane reads alone"
     );
 }
@@ -735,13 +739,13 @@ fn confirmed_existing_session_is_not_dead_even_if_pane_probes_flake() {
 #[test]
 fn hard_probe_failure_preserves_dead_looking_session() {
     let is_dead = pane_is_confirmed_dead_orphaned(
-        || false,
-        || crate::services::platform::tmux::PaneLiveness::ProbeError,
+        || Some(false),
+        || Some(crate::services::platform::tmux::PaneLiveness::ProbeError),
         DEAD_ORPHANED_PANE_PROBE_SAMPLES,
         None,
     );
     assert!(
-        !is_dead,
+        is_dead == Some(false),
         "a failed hard probe is unknown and must not evict the runtime mirror"
     );
 }
@@ -5307,7 +5311,7 @@ fn save_ownerless_tui_direct_inflight_for_mailbox_release_test(
         RelayOwnerKind::None,
     );
     state.turn_nonce = turn_nonce.map(str::to_owned);
-    state.set_restart_mode(super::super::InflightRestartMode::DrainRestart);
+    state.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     if stale_started_at {
         let stale_started_at = chrono::Local::now()
             - chrono::Duration::seconds(
@@ -7010,7 +7014,7 @@ async fn observed_prompt_note_on_wire(active_loop: bool) -> serde_json::Value {
     };
     let registry = Arc::new(super::super::health::HealthRegistry::new());
     let mut shared = super::super::make_shared_data_for_tests_with_storage(None);
-    Arc::get_mut(&mut shared).unwrap().health_registry = Arc::downgrade(&registry);
+    Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
     let channel = ChannelId::new(if active_loop { 74_190_202 } else { 74_190_201 });
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("claude".into(), shared.clone()).await;
@@ -7090,7 +7094,7 @@ async fn synthetic_prompt_note_on_wire(route: u8, secretary: bool) -> serde_json
     let api = Recorder::start().await;
     let registry = Arc::new(super::super::health::HealthRegistry::new());
     let mut shared = super::super::make_shared_data_for_tests_with_storage(None);
-    Arc::get_mut(&mut shared).unwrap().health_registry = Arc::downgrade(&registry);
+    Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
     let channel = ChannelId::new(74_190_210 + u64::from(route));
     if secretary {
         let mut config = crate::config::Config::default();

@@ -75,7 +75,7 @@ pub(super) async fn ensure_task_context_card(
         return Ok(None);
     };
     let provider_http = shared.serenity_http_or_token_fallback();
-    let notify_role = super::super::bot_role::UtilityBotRole::Notify;
+    let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
     let notify_http =
         super::super::health::resolve_utility_bot_http(health_registry.as_ref(), notify_role)
             .await
@@ -439,7 +439,7 @@ impl super::SessionBoundDiscordRelaySink {
                 &delivery.session_name,
             );
             let provider_http = shared.serenity_http_or_token_fallback();
-            let notify_role = super::super::bot_role::UtilityBotRole::Notify;
+            let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
             let notify_http = super::super::health::resolve_utility_bot_http(
                 self.health_registry.as_ref(),
                 notify_role,

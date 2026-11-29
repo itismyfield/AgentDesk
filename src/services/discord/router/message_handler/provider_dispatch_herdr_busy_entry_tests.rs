@@ -19,6 +19,8 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, OwnerFront, Pendi
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::os::unix::fs::PermissionsExt;
 
+#[path = "provider_dispatch_herdr_dead_bound_tests.rs"]
+mod dead_bound;
 #[path = "provider_dispatch_herdr_http_start_tests.rs"]
 mod http_start;
 #[path = "provider_dispatch_herdr_missing_input_tests.rs"]
@@ -707,10 +709,11 @@ fn a_managed_herdr_busy_input_observes_early_once_without_a_late_read_pg() {
             json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,"message":{"id":"i8114-working-message","role":"assistant","content":[{"type":"text","text":"working"}]}}),
         ],
     );
-    let screen = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/tui_input/claude-2.1.293-idle.txt"
-    ));
+    let screen = std::fs::read_to_string(
+        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
+    )
+    .expect("read claude-2.1.293-idle.txt fixture");
     fx.rig.answer(
         "pane.read",
         json!({"type":"pane_read", "read": {
@@ -802,10 +805,11 @@ fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
             json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,"message":{"id":"i8114-working-message","role":"assistant","content":[{"type":"text","text":"working"}]}}),
         ],
     );
-    let screen = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/tui_input/claude-2.1.293-idle.txt"
-    ));
+    let screen = std::fs::read_to_string(
+        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
+    )
+    .expect("read claude-2.1.293-idle.txt fixture");
     fx.rig.answer(
         "pane.read",
         json!({"type":"pane_read", "read": {
@@ -1249,10 +1253,11 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
     assert!(
         crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path).is_busy()
     );
-    let screen = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/tui_input/claude-2.1.293-idle.txt"
-    ));
+    let screen = std::fs::read_to_string(
+        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
+    )
+    .expect("read claude-2.1.293-idle.txt fixture");
     fx.rig.answer(
         "pane.read",
         json!({"type":"pane_read","read":{
@@ -1542,10 +1547,10 @@ fn a_pinless_idle_input_delegates_without_another_authentic_hook_pg() {
         .expect("the real cold source has the existing B1 Idle proof");
     let reservation = readiness::reserve(proof).expect("that exact public proof reserves");
     assert!(
-        reservation.current(),
+        reservation.current_for_test(),
         "the source remains current through reservation"
     );
-    reservation.not_sent();
+    reservation.not_sent_for_test();
     assert!(readiness::observe(fx.logical(), Some(&started.path)).is_some());
     let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
     intake.runtime.block_on(async {

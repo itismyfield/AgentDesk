@@ -21,7 +21,7 @@ pub(super) fn same_runtime_source(
 
 /// Raw diagnostic state; `Present` also passed a read-only source permission check.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RuntimeObservation {
+pub enum RuntimeObservation {
     Missing,
     Expired(TuiRuntimeBinding),
     Withheld(TuiRuntimeBinding),
@@ -29,7 +29,7 @@ pub(crate) enum RuntimeObservation {
 }
 
 /// Observes without TTL purge, refresh, publication or reacquiring the caller's source authority.
-pub(crate) fn runtime_observation_under_source_authority(
+pub fn runtime_observation_under_source_authority(
     authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
 ) -> RuntimeObservation {
     let raw = {
@@ -147,9 +147,7 @@ pub fn register_provider_session(
     }
 }
 
-pub(crate) fn runtime_binding_for_tmux_session(
-    tmux_session_name: &str,
-) -> Option<TuiRuntimeBinding> {
+pub fn runtime_binding_for_tmux_session(tmux_session_name: &str) -> Option<TuiRuntimeBinding> {
     let tmux_session_name = tmux_session_name.trim();
     if tmux_session_name.is_empty() {
         return None;
@@ -159,7 +157,7 @@ pub(crate) fn runtime_binding_for_tmux_session(
     })
 }
 
-pub(crate) fn runtime_binding_for_tmux_session_under_source_authority(
+pub fn runtime_binding_for_tmux_session_under_source_authority(
     authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
 ) -> Option<TuiRuntimeBinding> {
     let tmux_session_name = authority.session();
@@ -172,7 +170,7 @@ pub(crate) fn runtime_binding_for_tmux_session_under_source_authority(
     codex_verified::consumer_allowed(authority, &binding).then_some(binding)
 }
 
-pub(crate) fn runtime_bindings_for_kind(
+pub fn runtime_bindings_for_kind(
     runtime_kind: RuntimeHandoffKind,
 ) -> Vec<(String, TuiRuntimeBinding)> {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
@@ -197,14 +195,87 @@ pub(crate) fn runtime_bindings_for_kind(
         .collect()
 }
 
-pub(crate) fn codex_verified_publication_allowed(
+#[cfg(unix)]
+/// Removes a matched legacy mirror after its caller has confirmed a Herdr host.
+pub fn evict_previous_tmux_mirror_under_source_authority(
+    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    expected: &TuiRuntimeBinding,
+    herdr_nonce: Option<&str>,
+) -> bool {
+    let name = authority.session();
+    // A listing protects both an admitted source and publication in progress.
+    if expected.output_path.is_empty() || herdr_listing(name).is_some() {
+        return false;
+    }
+    let Some(channel) = owner_channel_for_tmux_session(name) else {
+        return false;
+    };
+    let Ok(Ok(events)) = binding_events::records_strict(channel) else {
+        return false;
+    };
+    let mut pane_events = events.iter().filter(|event| {
+        event.tmux_session == name
+            && !matches!(event.new, binding_events::BindingTarget::Rejected { .. })
+    });
+    if pane_events.clone().any(|event| {
+        event
+            .execution_nonce
+            .as_deref()
+            .is_some_and(|nonce| herdr_nonce.is_none_or(|current| nonce == current))
+    }) {
+        return false;
+    }
+    let matches_source = |event: &binding_events::BindingEvent| match &event.new {
+        binding_events::BindingTarget::Source(source)
+        | binding_events::BindingTarget::Resolved { source, .. } => {
+            expected.session_id.as_deref() == Some(source.session_id.as_str())
+                && std::path::Path::new(&expected.output_path) == source.path
+        }
+        _ => false,
+    };
+    let previous_tmux = match pane_events.next() {
+        Some(event) => matches_source(event) || pane_events.any(matches_source),
+        // A legacy mirror may have been registered before its channel, without a log entry.
+        None => {
+            super::super::binding_context::observe_spawn_nonce_marker(name)
+                == super::super::binding_context::SpawnNonceMarker::Absent
+        }
+    };
+    if !previous_tmux {
+        return false;
+    }
+    evict_tmux_mirror_if_current_under_source_authority(authority, Some(expected), Some(channel))
+        .unwrap_or(false)
+}
+
+/// Removes the mirror only if its binding and channel still match the caller's snapshot.
+#[cfg(unix)]
+pub fn evict_tmux_mirror_if_current_under_source_authority(
+    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    binding: Option<&TuiRuntimeBinding>,
+    channel: Option<u64>,
+) -> Option<bool> {
+    let name = authority.session();
+    let removed = with_runtime_binding_state_under_source_authority(authority, |state| {
+        if state.runtime_by_tmux.get(name).map(|entry| &entry.value) != binding
+            || state.channel_by_tmux.get(name).map(|entry| entry.value) != channel
+        {
+            return None;
+        }
+        Some(remove_tmux_mirror(state, name))
+    })?;
+    clear_evicted_mirror_compact_state(name);
+    Some(removed)
+}
+
+pub fn codex_verified_publication_allowed(
     authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
     binding: &TuiRuntimeBinding,
 ) -> bool {
     codex_verified::publication_allowed(authority, binding)
 }
 
-pub(crate) fn codex_verified_marker_metadata(
+pub fn codex_verified_marker_metadata(
     authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
     path: &std::path::Path,
     id: Option<&str>,

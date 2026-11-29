@@ -249,10 +249,14 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     // The engine drop path is now leak-safe regardless, but keeping this off
     // for the CLI removes an entire class of teardown-ordering hazards.
     config.policies.hot_reload = false;
-    let engine = crate::engine::PolicyEngine::new_with_pg(&config, pg_pool.clone())
-        .map_err(|e| format!("init policy engine: {e}"))?;
-    let broadcast_tx = crate::server::ws::new_broadcast();
-    let batch_buffer = crate::server::ws::spawn_batch_flusher(broadcast_tx.clone());
+    let engine = crate::engine::PolicyEngine::new_with_pg(
+        &config,
+        pg_pool.clone(),
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .map_err(|e| format!("init policy engine: {e}"))?;
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
 
     let health_registry = if with_health_registry {
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
@@ -297,7 +301,7 @@ pub(crate) async fn cmd_send(
     run_command(true, false, |state| async move {
         let registry = state
             .health_registry
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| "Discord health registry not available".to_string())?;
         let (status, response) = crate::services::discord::health::send_message_with_backends(
             registry,
@@ -328,7 +332,7 @@ pub(crate) async fn cmd_send_to_agent(
     from_agent_id: &str,
     to_agent_id: &str,
     message: &str,
-    channel_kind: crate::services::discord::agent_handoff::AgentHandoffChannelKind,
+    channel_kind: crate::domain::agent_handoff::AgentHandoffChannelKind,
     prefix: bool,
     expect_reply: bool,
     start_turn: bool,

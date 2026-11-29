@@ -37,7 +37,7 @@ fn tmp_path(path: &Path) -> PathBuf {
 
 /// `create_new` never opens, and so never truncates, an inode that is already published.
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::Write)?;
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(bytes)?;
@@ -50,11 +50,19 @@ pub(super) fn sweep_tmp(dir: &Path) -> io::Result<()> {
         let path = entry?.path();
         let name = path.file_name().and_then(|name| name.to_str());
         if name.is_some_and(|name| name.ends_with(TMP_SUFFIX)) && path.is_file() {
-            fs::remove_file(&path)?;
-            fsync_parent_dir(&path)?;
+            unlink_synced(&path, false)?;
         }
     }
     Ok(())
+}
+
+pub(super) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> {
+    if let Err(error) = fs::remove_file(path)
+        && !(allow_missing && error.kind() == io::ErrorKind::NotFound)
+    {
+        return Err(error);
+    }
+    fsync_parent_dir(path)
 }
 
 /// Publishes `bytes` at `path` once; the link fails if it exists, and a crash leaves it absent or whole.
@@ -71,14 +79,14 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = tmp_path(path);
     write_synced(&tmp, bytes)?;
     fs::rename(&tmp, path)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::ReplaceDirSync)?;
     fsync_parent_dir(path)
 }
 
 pub(super) fn append_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().append(true).open(path)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((kept, error)) = fault::append(path, bytes) {
         file.write_all(kept)?;
         return Err(error);
@@ -102,6 +110,16 @@ impl LockedFile {
     /// Locks `file` without waiting; a lock held elsewhere is `WouldBlock`.
     pub(super) fn try_lock(file: File) -> io::Result<Self> {
         file.try_lock().map_err(io::Error::from)?;
+        Ok(Self(file))
+    }
+
+    pub(super) fn lock(file: File) -> io::Result<Self> {
+        file.lock()?;
+        Ok(Self(file))
+    }
+
+    pub(super) fn try_shared(file: File) -> io::Result<Self> {
+        file.try_lock_shared().map_err(io::Error::from)?;
         Ok(Self(file))
     }
 }
@@ -139,8 +157,8 @@ pub(super) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, S
 
 /// Test builds: store writes under a directory fail as a full disk would, and recovery attempts
 /// and ledger withdrawals under it are recorded.
-#[cfg(test)]
-pub(crate) mod fault {
+#[cfg(any(test, feature = "test-support"))]
+pub mod fault {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -149,7 +167,7 @@ pub(crate) mod fault {
 
     /// The store step a planted failure strikes.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum Step {
+    pub enum Step {
         /// A synced append that first writes none, half or all of its bytes.
         Append(Keep),
         /// Synchronizing the agy segment before publishing its frontier.
@@ -158,15 +176,19 @@ pub(crate) mod fault {
         Write,
         /// The directory sync of a replace, after its rename already published the new file.
         ReplaceDirSync,
+        /// Synchronizing a restart notice's done marker before releasing its retry obligation.
+        RestartNoticeDirSync,
         /// Cutting a withdrawn ledger line, before the cut or before its sync.
         Cut,
         CutSync,
         /// Recovering the channel's spool and cursors.
         SpoolRecovery,
+        RefreshBeforeIntent,
+        RefreshInstall,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum Keep {
+    pub enum Keep {
         Nothing,
         Half,
         All,
@@ -199,7 +221,7 @@ pub(crate) mod fault {
     }
 
     /// Removes its plant when dropped: the space came back.
-    pub(crate) struct Planted(u64);
+    pub struct Planted(u64);
 
     impl Drop for Planted {
         fn drop(&mut self) {
@@ -208,12 +230,7 @@ pub(crate) mod fault {
     }
 
     /// Fails `step` under `under` with `kind` until dropped, or only `times` times.
-    pub(crate) fn plant(
-        under: &Path,
-        step: Step,
-        kind: io::ErrorKind,
-        times: Option<usize>,
-    ) -> Planted {
+    pub fn plant(under: &Path, step: Step, kind: io::ErrorKind, times: Option<usize>) -> Planted {
         let mut registry = registry();
         registry.next += 1;
         let id = registry.next;
@@ -239,12 +256,12 @@ pub(crate) mod fault {
         Some((plant.step, io::Error::from(plant.kind)))
     }
 
-    pub(crate) fn strike(path: &Path, step: Step) -> io::Result<()> {
+    pub fn strike(path: &Path, step: Step) -> io::Result<()> {
         take(path, |planted| planted == step).map_or(Ok(()), |(_, error)| Err(error))
     }
 
     /// The bytes a planted append writes before it fails, and the failure.
-    pub(crate) fn append<'a>(path: &Path, bytes: &'a [u8]) -> Option<(&'a [u8], io::Error)> {
+    pub fn append<'a>(path: &Path, bytes: &'a [u8]) -> Option<(&'a [u8], io::Error)> {
         let (step, error) = take(path, |step| matches!(step, Step::Append(_)))?;
         let kept = match step {
             Step::Append(Keep::Nothing) => &bytes[..0],
@@ -255,7 +272,7 @@ pub(crate) mod fault {
     }
 
     /// Records recovery attempts and withdrawals under `under` until dropped.
-    pub(crate) struct Watch(u64);
+    pub struct Watch(u64);
 
     impl Drop for Watch {
         fn drop(&mut self) {
@@ -264,7 +281,7 @@ pub(crate) mod fault {
     }
 
     impl Watch {
-        pub(crate) fn opens(&self) -> Vec<Instant> {
+        pub fn opens(&self) -> Vec<Instant> {
             let registry = registry();
             let watched = registry.watched.iter().find(|(id, ..)| *id == self.0);
             watched
@@ -272,14 +289,14 @@ pub(crate) mod fault {
                 .unwrap_or_default()
         }
 
-        pub(crate) fn withdrawals(&self) -> usize {
+        pub fn withdrawals(&self) -> usize {
             let registry = registry();
             let watched = registry.watched.iter().find(|(id, ..)| *id == self.0);
             watched.map_or(0, |(.., withdrawn)| *withdrawn)
         }
     }
 
-    pub(crate) fn watch(under: &Path) -> Watch {
+    pub fn watch(under: &Path) -> Watch {
         let mut registry = registry();
         registry.next += 1;
         let id = registry.next;
@@ -289,7 +306,7 @@ pub(crate) mod fault {
         Watch(id)
     }
 
-    pub(crate) fn note_open(dir: &Path) {
+    pub fn note_open(dir: &Path) {
         let now = Instant::now();
         let mut registry = registry();
         let watched = registry
@@ -299,7 +316,7 @@ pub(crate) mod fault {
         watched.for_each(|(_, _, opens, _)| opens.push(now));
     }
 
-    pub(crate) fn note_withdrawn(path: &Path) {
+    pub fn note_withdrawn(path: &Path) {
         let mut registry = registry();
         let watched = registry
             .watched

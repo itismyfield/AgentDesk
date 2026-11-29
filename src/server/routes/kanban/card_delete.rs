@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::kanban_cards::entry_transactions;
 
 /// DELETE /api/kanban-cards/:id
 pub async fn delete_card(
@@ -14,7 +15,7 @@ pub async fn delete_card(
             format!("card has live dispatch {dispatch_id}; cancel it before deleting the card"),
         )),
         Ok(kanban_db::CardDeleteOutcome::Deleted) => {
-            crate::server::ws::emit_event(
+            crate::eventbus::emit_event(
                 &state.broadcast_tx,
                 "kanban_card_deleted",
                 json!({"id": id}),

@@ -1,7 +1,5 @@
-pub use crate::domain::campaign::definition::*;
-
 #[cfg(test)]
-use super::model::Repository;
+use crate::domain::campaign::definition::*;
 
 #[cfg(test)]
 #[path = "definition_tests.rs"]

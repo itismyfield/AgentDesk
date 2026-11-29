@@ -11,6 +11,7 @@ use crate::services::provider::{CancelToken, ProviderKind};
 
 // #3293: non-creating registry lookup + operator-gated idle-entry purge.
 mod active_source_dedup;
+pub(crate) mod captured_ready_delivery;
 mod claim_observation;
 mod clear_channel;
 mod clear_fence;
@@ -36,11 +37,11 @@ pub(crate) use http_terminate::{Expected, HttpTerminate, Released};
 pub(crate) use mailbox_observation::MailboxObservationFailure;
 pub(crate) mod checked_purge;
 mod overflow;
-mod pending_queue_persistence;
+pub(crate) mod pending_queue_persistence;
 pub(crate) mod policy_close;
 mod queue_cancellation;
 mod queue_enqueue;
-mod queued_head;
+pub(crate) mod queued_head;
 mod recovery_kickoff;
 #[cfg(test)]
 mod recovery_kickoff_tests;
@@ -52,6 +53,7 @@ mod remint_fence;
 mod reply_results;
 #[cfg(unix)]
 mod retired_exclusion;
+pub(crate) mod retry_prompt_codec;
 mod source_generation;
 mod turn_finished_signal;
 pub(crate) mod witnessed_release;
@@ -60,7 +62,7 @@ use active_source_dedup::{
     purge_active_source_from_queue, strip_source_message_id_from_intervention, take_unsettled,
 };
 pub(crate) use claim_observation::ClaimObservation;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use claim_observation::RECENT_CLAIMS_CAP;
 pub(crate) use dispatch_reservation::{
     PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER, VALVE_CLEARED_DISPATCH_MARKER_GRACE, is_queue_unread,
@@ -92,9 +94,9 @@ use lease_release::release_active_turn_anchor;
 pub(crate) use overflow::SoftInterventionProbe;
 use overflow::drain_head_overflow;
 use pending_queue_persistence::channel_queue_files_present;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use pending_queue_persistence::load_channel_pending_queue;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use pending_queue_persistence::save_channel_queue;
 #[cfg(unix)]
 pub(crate) use pending_queue_persistence::v2_channels;
@@ -102,8 +104,9 @@ pub(crate) use pending_queue_persistence::{
     PendingQueueItem, cleanup_stale_pending_queue_tmp_files_all_tokens,
     load_channel_pending_dispatch_marker, load_channel_pending_dispatch_marker_checked,
     load_channel_pending_queue_checked, load_pending_dispatch_markers, load_pending_queues,
-    pending_queue_item_to_intervention, remove_channel_pending_queue_files_all_tokens,
-    save_channel_pending_dispatch_marker, v2_held_sources, warn_legacy_pending_queue_files,
+    pending_queue_item_to_intervention, queue_holds_source,
+    remove_channel_pending_queue_files_all_tokens, save_channel_pending_dispatch_marker,
+    v2_held_sources, warn_legacy_pending_queue_files,
 };
 #[cfg(test)]
 use pending_queue_persistence::{
@@ -118,9 +121,9 @@ use queue_cancellation::{
     has_soft_intervention,
 };
 use queue_enqueue::enqueue_behind;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use queue_enqueue::enqueue_intervention;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use queued_head::BindingIntent;
 #[cfg(unix)]
 pub(crate) use queued_head::HandoffHeld;
@@ -128,14 +131,14 @@ pub(crate) use queued_head::HandoffHeld;
 pub(crate) use queued_head::PreKeyPin;
 #[cfg(unix)]
 pub(crate) use queued_head::RetryWaitCause;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use queued_head::assert_original_and_ticket_kept;
 pub(crate) use queued_head::effort_intent;
 #[cfg(unix)]
 pub(crate) use queued_head::proves_not_sent;
 pub(crate) use queued_head::{
-    DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, RoutineInputSettlement, SeedStatus, TurnBind,
-    Waiting, v2_queue, waiting_origin,
+    DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, RoutineInputSettlement, SeedStatus,
+    SeedStopAuthority, TurnBind, Waiting, v2_queue, waiting_origin,
 };
 pub(crate) use queued_head::{HeadOutcome, HeadSettle, QueueIdentity, QueuedHeadClaim, prefix};
 #[cfg(unix)]
@@ -144,7 +147,7 @@ pub(crate) mod restart_operation;
 pub(crate) type OwnerFront = (Option<String>, PendingQueueItem);
 #[derive(Clone, Debug)]
 pub(crate) enum TakeHeadCondition {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Unchecked,
     Observed(Option<QueueIdentity>),
 }
@@ -310,7 +313,7 @@ pub(crate) struct HydratePendingQueueResult {
     pub(crate) persistence_error: Option<String>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn load_channel_pending_queue_for_tests(
     provider: &ProviderKind,
     token_hash: &str,
@@ -619,7 +622,7 @@ impl ChannelMailboxHandle {
     /// Returns `token: None` when the active turn's `user_message_id`
     /// does not match `expected_user_message_id` (or no active turn
     /// exists at all).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn cancel_active_turn_if_user_message_with_reason(
         &self,
         expected_user_message_id: MessageId,
@@ -876,7 +879,7 @@ impl ChannelMailboxHandle {
             })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn take_next_soft(
         &self,
         persistence: QueuePersistenceContext,
@@ -884,7 +887,7 @@ impl ChannelMailboxHandle {
         self.take_soft_matching(persistence, None).await
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn take_soft_matching(
         &self,
         persistence: QueuePersistenceContext,
@@ -945,7 +948,7 @@ impl ChannelMailboxHandle {
             })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn hard_stop(&self) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::HardStop { reply })
             .await
@@ -1003,7 +1006,7 @@ impl ChannelMailboxHandle {
     }
 
     // #3864: test-only queue seeding; production uses the race-safe merge.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn replace_queue(
         &self,
         queue: Vec<Intervention>,
@@ -1018,7 +1021,7 @@ impl ChannelMailboxHandle {
             .await;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn hydrate_pending_queue_from_disk(
         &self,
         persistence: QueuePersistenceContext,
@@ -1040,7 +1043,7 @@ impl ChannelMailboxHandle {
             .unwrap_or_default()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn merge_restored_dispatch_marker(
         &self,
         marker: Intervention,
@@ -1064,7 +1067,7 @@ impl ChannelMailboxHandle {
             })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn age_active_turn_for_test(&self, age: Duration) {
         let _ = self
             .request(|reply| ChannelMailboxMsg::AgeActiveTurnForTest { age, reply })
@@ -1074,14 +1077,14 @@ impl ChannelMailboxHandle {
     /// Wind both inbound waits back by `age`: the dequeue→claim reservation and
     /// the #5937 free-slot stall clock. Both are `Instant`-based thresholds no
     /// test can reach by waiting.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn age_inbound_waits_for_test(&self, age: Duration) {
         let _ = self
             .request(|reply| ChannelMailboxMsg::AgeInboundWaitsForTest { age, reply })
             .await;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn age_valve_cleared_dispatch_for_test(&self, age: Duration) {
         let _ = self
             .request(|reply| ChannelMailboxMsg::AgeValveClearedDispatchForTest { age, reply })
@@ -1251,8 +1254,7 @@ impl ChannelMailboxRegistry {
 // reads and refuses every other arm; CommitCapturedReadyDelivery refuses closed actors in its own arm.
 enum ChannelMailboxMsg {
     CommitCapturedReadyDelivery {
-        commit: Box<crate::services::discord::CapturedReadyDeliveryCommit>,
-        reply: oneshot::Sender<Option<Box<crate::services::discord::CapturedReadyDeliveryCommit>>>,
+        commit: Box<dyn captured_ready_delivery::CapturedReadyDeliveryWrite>,
     },
     Snapshot {
         reply: oneshot::Sender<ChannelMailboxSnapshot>,
@@ -1302,7 +1304,7 @@ enum ChannelMailboxMsg {
     /// #2374 Codex round-1 fix (HIGH-1) — identity-guarded cancel by
     /// active `user_message_id`. See
     /// `ChannelMailboxHandle::cancel_active_turn_if_user_message_with_reason`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     CancelActiveTurnIfUserMessageWithReason {
         expected_user_message_id: MessageId,
         reason: String,
@@ -1425,7 +1427,7 @@ enum ChannelMailboxMsg {
     },
     ClaimPolicyTail(policy_close::tail::TailClaim),
     ControlCustody(Box<policy_close::InstallCustody>),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     HardStop {
         reply: oneshot::Sender<FinishTurnResult>,
     },
@@ -1467,7 +1469,7 @@ enum ChannelMailboxMsg {
     /// production caller and survives ONLY as a `#[cfg(test)]` queue-seeding
     /// primitive used across the queue / turn_finalizer / turn_orchestrator
     /// test modules.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     ReplaceQueue {
         queue: Vec<Intervention>,
         persistence: QueuePersistenceContext,
@@ -1499,17 +1501,17 @@ enum ChannelMailboxMsg {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<RestartDrainResult>,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     AgeActiveTurnForTest {
         age: Duration,
         reply: oneshot::Sender<()>,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     AgeInboundWaitsForTest {
         age: Duration,
         reply: oneshot::Sender<()>,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     AgeValveClearedDispatchForTest {
         age: Duration,
         reply: oneshot::Sender<()>,
@@ -1798,11 +1800,8 @@ fn input_mailbox_step(
         return state;
     };
     match msg {
-        ChannelMailboxMsg::CommitCapturedReadyDelivery { commit, reply } => {
-            let committed = (!state.closed)
-                .then(|| commit.commit(state.cancel_token.as_ref()))
-                .flatten();
-            let _ = reply.send(committed.map(Box::new));
+        ChannelMailboxMsg::CommitCapturedReadyDelivery { commit } => {
+            captured_ready_delivery::commit(&state, commit);
         }
         ChannelMailboxMsg::Snapshot { reply } => {
             let _ = reply.send(state.snapshot());
@@ -1904,7 +1903,7 @@ fn input_mailbox_step(
             let token = matching_cancel_token(&state, &expected_token);
             let _ = reply.send(StopCancel::decide(token, reason));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::CancelActiveTurnIfUserMessageWithReason {
             expected_user_message_id,
             reason,
@@ -2220,7 +2219,7 @@ fn input_mailbox_step(
                 TakeHeadCondition::Observed(expected) => {
                     state.intervention_queue.first().map(QueueIdentity::of) != expected
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 TakeHeadCondition::Unchecked => false,
             };
             if selection_stale {
@@ -2470,7 +2469,7 @@ fn input_mailbox_step(
         | ChannelMailboxMsg::ControlCustody(_)) => {
             policy_close::answer(&mut state, channel_id, msg, own_recovery_done);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::HardStop { reply } => {
             let persistence = state.last_persistence.clone();
             let _ = reply.send(finalize_turn_state(
@@ -2508,7 +2507,7 @@ fn input_mailbox_step(
         ChannelMailboxMsg::PurgeQueueIfUnchanged(request) => request.run(&mut state, channel_id),
         #[cfg(unix)]
         ChannelMailboxMsg::CaptureOwnQueue(request) => request.run(&mut state, channel_id),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::ReplaceQueue {
             queue,
             persistence,
@@ -2618,7 +2617,7 @@ fn input_mailbox_step(
                 &persistence,
             ));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::AgeActiveTurnForTest { age, reply } => {
             if state.cancel_token.is_some() {
                 let wall_age = chrono::Duration::from_std(age)
@@ -2628,7 +2627,7 @@ fn input_mailbox_step(
             }
             let _ = reply.send(());
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::AgeInboundWaitsForTest { age, reply } => {
             if state.pending_user_dispatch.is_some() {
                 state.pending_user_dispatch_since = Some(Instant::now() - age);
@@ -2638,7 +2637,7 @@ fn input_mailbox_step(
             }
             let _ = reply.send(());
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::AgeValveClearedDispatchForTest { age, reply } => {
             if let Some((message_id, _)) = state.recently_valve_cleared_dispatch {
                 state.recently_valve_cleared_dispatch = Some((message_id, Instant::now() - age));
@@ -2662,7 +2661,7 @@ fn input_mailbox_step(
 // test in module B (e.g. `purge_queue_tests`) relied on → spurious failures.
 // All env-touching test modules below now share THIS one lock, so any two such
 // tests are mutually exclusive regardless of which module they live in.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "turn_orchestrator/test_support_tests.rs"]
 pub(crate) mod test_support;
 
@@ -6948,7 +6947,7 @@ mod finish_cancelled_turn_tests {
         );
     }
 
-    use crate::test_env_panic_probe::{assert_root_restored, checkpoint};
+    use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};
 
     #[test]
     fn cancelled_turn_cleanup_restores_env_after_panic_present() {

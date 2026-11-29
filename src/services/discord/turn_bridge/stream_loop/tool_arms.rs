@@ -279,9 +279,9 @@ pub(super) async fn handle_stream_tool_message(
                     adk_session_name.clone(),
                 );
                 // Reporting is best-effort and does not gate the restart handoff.
-                restart_followup_pending = announce_restart(&context).ok();
+                restart_followup_pending = (shared_owned.runtime_ports.announce_restart)(&context).ok();
                 inflight_state.set_restart_mode(
-                    crate::services::discord::InflightRestartMode::DrainRestart,
+                    crate::domain::lifecycle::InflightRestartMode::DrainRestart,
                 );
                 let handoff_text = "♻️ dcserver 재시작 중...\n\n재시작 후 현재 turn은 자동 새 턴으로 이어가지 않고, 상태만 다시 확인합니다.";
                 if edit_bound_current_message(

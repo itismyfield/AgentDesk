@@ -1,10 +1,10 @@
 use serde_json::{Value, json};
 
-use crate::services::campaign_execution::{
-    control::{self, tests as domain},
-    definition,
-    model::{CampaignState, ChangeReason, Command, Decision, RejectionCode},
+use crate::domain::campaign::definition;
+use crate::domain::campaign::model::{
+    CampaignState, ChangeReason, Command, Decision, RejectionCode,
 };
+use crate::services::campaign_execution::control::{self, test_support as domain};
 
 fn options(required: bool) -> Value {
     json!({

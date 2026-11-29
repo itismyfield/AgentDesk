@@ -91,24 +91,25 @@ mod cli;
 pub(crate) mod compat;
 // Config helpers are shared by CLI/server/tests, with some provider-onboarding
 // helpers only called from rollout flows.
-mod config;
-pub(crate) mod config_live_reload;
-pub(crate) mod credential;
+use adk_runtime::config;
+pub(crate) use adk_runtime::config_live_reload;
+pub(crate) use adk_runtime::credential;
 // Database repositories intentionally expose cross-route helpers that are only
 // wired from selected API/maintenance paths.
-mod db;
+use adk_runtime::db;
 mod dispatch;
-mod domain;
-mod intake_consent_authority;
+use adk_runtime::domain;
+#[cfg(unix)]
+use adk_runtime::intake_consent_authority;
 // Policy-engine loader/runtime helpers cover hot-reload and test-only entry
 // points outside the default server launch path.
 mod engine;
 // Error-code helpers are kept for API response boundaries that only some
 // routes currently surface.
-mod error;
+use adk_runtime::error;
 // In-process broadcast event bus shared by the WS server layer and background
 // services; lives at crate root to avoid a service→server backflow (#3037).
-mod eventbus;
+use adk_runtime::eventbus;
 mod github;
 // Shared HTTP route handler state; lives at crate root (below server+services)
 // so service-layer handlers reference it without a service→server backflow (#3037).
@@ -116,19 +117,19 @@ pub(crate) mod api_caller_observability;
 mod app_state;
 pub(crate) mod kanban;
 mod launch;
-mod logging;
+use adk_runtime::logging;
 pub(crate) mod manual_intervention;
 // Pipeline policy structs include retry/override fields retained for policy
 // compatibility across staged rollout paths.
-pub(crate) mod phase_gate;
-pub(crate) mod pipeline;
-pub(crate) mod queue_contract;
-pub(crate) mod receipt;
+pub(crate) use adk_runtime::phase_gate;
+pub(crate) use adk_runtime::pipeline;
+pub(crate) use adk_runtime::queue_contract;
+pub(crate) use adk_runtime::receipt;
 // Reconciliation sweep jobs are invoked by maintenance scheduling, not by every
 // compile target.
 pub(crate) mod reconcile;
 // Runtime layout exposes migration helpers used by setup and repair commands.
-pub(crate) mod runtime_layout;
+pub(crate) use adk_runtime::runtime_layout;
 mod server;
 // Service modules contain provider, Discord, maintenance, and observability
 // feature surfaces that are enabled by runtime config rather than all targets.
@@ -137,6 +138,9 @@ mod server;
 // service submodules. The remaining dirty submodules each carry a scoped allow
 // (with a residual count) to be retired subtree-by-subtree.
 mod services;
+
+#[cfg(feature = "test-support")]
+pub use services::routines::agent_executor::test_support as routine_agent_executor_test_support;
 
 /// Opaque capability for a resolved Claude executable.
 ///
@@ -247,10 +251,12 @@ pub use services::claude_command::ClaudeBinary;
 pub(crate) mod supervisor;
 mod ui;
 // Utility detectors are shared opportunistically across provider paths.
-mod utils;
+use adk_runtime::utils;
+// `#[macro_export]` puts the macro at the runtime crate root; callers keep `crate::auto_queue_log!`.
+pub(crate) use adk_runtime::auto_queue_log;
 
 #[cfg(test)]
-mod high_risk_recovery;
+pub(crate) use ke_services_test_host::high_risk_recovery;
 
 use anyhow::{Context, Result};
 
@@ -267,6 +273,7 @@ pub fn run_from_args() -> Result<()> {
     services::discord::install_codex_absence_reader();
     services::discord::install_engine_probes();
     services::discord::outbound::install_engine_ports();
+    services::discord::settings::install_dispatch_ports();
     // A failure-marker handoff restarts this executable as a short-lived writer.
     // Dispatch it before Clap so no public/hidden CLI surface is needed and the
     // writer can outlive the one-shot hook relay process that launched it.
@@ -293,7 +300,24 @@ pub fn run_from_args() -> Result<()> {
 }
 
 #[cfg(test)]
+include!("config/runtime_root_guard/test_process.rs");
+
+#[cfg(test)]
+mod ke_assembly_test_host;
+#[cfg(test)]
+mod ke_auto_queue_test_host;
+#[cfg(all(test, unix))]
+mod ke_auto_queue_unix_test_host;
+#[cfg(test)]
+mod ke_engine_test_host;
+#[cfg(all(test, unix))]
+mod ke_engine_unix_test_host;
+#[cfg(test)]
 mod ke_routines_tests;
+#[cfg(test)]
+mod ke_services_test_host;
+#[cfg(all(test, unix))]
+mod ke_services_unix_test_host;
 #[cfg(test)]
 mod krx_claude_tests;
 #[cfg(test)]
@@ -326,13 +350,17 @@ pub mod home_runtime {
 pub mod campaign_adapter {
     pub use crate::db::server_campaigns::evidence_store;
     pub use crate::domain::campaign::lifecycle::{HoldReason, NextAction, StepKey};
-    pub use crate::domain::campaign::{pipeline, pipeline_fields};
+    pub use crate::domain::campaign::{
+        pipeline, pipeline_fields, profile, review_gate, verification_run,
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    pub use crate::services::campaign_execution::stage_fsm;
     pub use crate::services::campaign_execution::{
         adk_adapter, adk_observe, adk_profile, adk_resources, adk_workspace, candidate_seal,
         ci_exception, deploy_observe, effect_envelope, evidence, evidence_gate, execution_pin,
         host_gate, host_worker, landing_effects, landing_merge, landing_prepare, main_integration,
-        pipeline_rules, profile, resource_admission, review_dispatch, review_gate, runtime_profile,
-        verification_driver, verification_run, verification_runner, verification_spec,
+        pipeline_rules, resource_admission, review_dispatch, runtime_profile, verification_driver,
+        verification_runner, verification_spec,
     };
 }
 

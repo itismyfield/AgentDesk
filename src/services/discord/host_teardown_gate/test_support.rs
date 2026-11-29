@@ -6,11 +6,63 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
-use crate::db::dispatched_sessions::hosted_execution::tests::{future_schema, owner, record, wire};
+use crate::db::dispatched_sessions::hosted_execution::test_support::{
+    future_schema, owner, record, wire,
+};
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::{SharedData, inflight};
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
+
+/// The channel's session-transition lock, for moved tests outside `crate::services`.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn session_transition_lock(
+    shared: &SharedData,
+    channel: ChannelId,
+) -> Arc<tokio::sync::Mutex<()>> {
+    shared.session_transition_locks.lock(channel)
+}
+
+#[cfg(all(test, unix))]
+type OwnerWakeHook = Arc<dyn Fn() + Send + Sync>;
+
+#[cfg(all(test, unix))]
+pub(crate) struct ResumeOwnerWakeProbe(ChannelId, Option<OwnerWakeHook>);
+
+#[cfg(all(test, unix))]
+impl ResumeOwnerWakeProbe {
+    pub(crate) fn install(
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+        owner: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<(bool, bool)>) {
+        use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+        let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+        let (shared, owner) = (shared.clone(), owner.clone());
+        let lock = session_transition_lock(&shared, channel);
+        let previous = set_owner_wake_for_tests(
+            channel,
+            Some(Arc::new(move || {
+                let lock_released = lock.try_lock().is_ok();
+                let same_owner = shared
+                    .mailbox_peek(channel)
+                    .is_some_and(|current| current.same_actor(&owner));
+                let _ = send.send((lock_released, same_owner));
+            })),
+        );
+        (Self(channel, previous), receive)
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for ResumeOwnerWakeProbe {
+    fn drop(&mut self) {
+        crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+            self.0,
+            self.1.take(),
+        );
+    }
+}
 
 /// What the stored rows say about one tmux session before a teardown reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +214,12 @@ pub(crate) fn stop_recorded(channel_id: ChannelId) -> bool {
     crate::services::discord::tmux::recent_turn_stop_for_channel(channel_id).is_some()
 }
 
+#[cfg(unix)]
+pub(crate) fn stop_generation(channel_id: ChannelId) -> Option<i64> {
+    crate::services::discord::tmux::recent_turn_stop_for_channel(channel_id)?
+        .stop_generation_mtime_ns
+}
+
 /// A busy mailbox turn on `channel_id` whose token holds no tmux binding and which stores no
 /// inflight row: the shape of a process-backend turn.
 pub(crate) async fn nameless_turn(shared: &SharedData, channel_id: ChannelId) -> Arc<CancelToken> {
@@ -259,4 +317,25 @@ pub(crate) async fn runtime_state(shared: &SharedData, channel_id: ChannelId) ->
     let bytes = std::fs::read(path).ok();
     let mailbox = (snapshot.active_user_message_id, cancelled);
     format!("{:?}", (mailbox, active, watcher, session, bytes))
+}
+
+/// A claude runtime on `pool` whose registry also holds a second claude bot hashed `other`.
+#[cfg(unix)]
+pub(crate) async fn with_second_bot(
+    pool: &PgPool,
+    other: &str,
+) -> (Arc<SharedData>, Arc<HealthRegistry>) {
+    let mut shared = shared_on(pool).await;
+    let registry = Arc::new(HealthRegistry::new());
+    let own = Arc::get_mut(&mut shared).expect("an unshared runtime");
+    own.health_registry = (&registry).into();
+    let mut second = crate::services::discord::make_shared_data_for_tests();
+    Arc::get_mut(&mut second)
+        .expect("an unshared runtime")
+        .token_hash = other.to_string();
+    registry
+        .register("claude".to_string(), shared.clone())
+        .await;
+    registry.register("claude".to_string(), second).await;
+    (shared, registry)
 }

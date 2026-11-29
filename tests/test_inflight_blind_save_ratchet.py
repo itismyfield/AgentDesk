@@ -116,6 +116,47 @@ class CountingTests(unittest.TestCase):
         total, locs = self._count(build)
         self.assertEqual(total, 0, locs)
 
+    def test_cfg_gated_test_support_files_excluded(self):
+        # (b2) a `*_test_support.rs` mounted under a test or test-support cfg is a test surface.
+        call = "fn t() { let _ = save_inflight_state(&x); }\n"
+
+        def build(r: Path) -> None:
+            _write(
+                r,
+                "src/services/discord/engine.rs",
+                '#[cfg(any(test, feature = "test-support"))]\n'
+                '#[path = "engine/fixture_test_support.rs"]\n'
+                "pub(crate) mod fixture;\n"
+                "#[cfg(test)]\n"
+                "mod plain_test_support;\n",
+            )
+            _write(r, "src/services/discord/engine/fixture_test_support.rs", call)
+            _write(r, "src/services/discord/engine/plain_test_support.rs", call)
+
+        total, locs = self._count(build)
+        self.assertEqual(total, 0, locs)
+
+    def test_ungated_test_support_file_still_counted(self):
+        # (b3) the support name alone is not enough: an ungated mount stays production.
+        call = "fn t() { let _ = save_inflight_state(&x); }\n"
+
+        def build(r: Path) -> None:
+            _write(
+                r,
+                "src/services/discord/engine.rs",
+                '#[path = "engine/fixture_test_support.rs"]\n'
+                "mod fixture;\n"
+                '#[cfg(not(feature = "test-support"))]\n'
+                "mod negated_test_support;\n",
+            )
+            _write(r, "src/services/discord/engine/fixture_test_support.rs", call)
+            _write(r, "src/services/discord/engine/negated_test_support.rs", call)
+
+        total, locs = self._count(build)
+        self.assertEqual(total, 2, locs)
+        self.assertTrue(any("fixture_test_support.rs" in loc for loc in locs))
+        self.assertTrue(any("negated_test_support.rs" in loc for loc in locs))
+
     def test_files_outside_scan_root_are_ignored(self):
         # Scoped to src/services/discord only.
         def build(r: Path) -> None:

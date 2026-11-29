@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 use poise::serenity_prelude::ChannelId;
 
 use super::DispatchProfile;
-use super::settings::{
-    PeerAgentInfo, RegisteredChannelBinding, RoleBinding, resolve_agent_memory_settings,
-};
+use super::settings::{PeerAgentInfo, RoleBinding, resolve_agent_memory_settings};
 use crate::config::{AgentChannel, AgentChannelConfig, AgentChannels, AgentDef, Config};
 use crate::services::agent_identity::{identity_from_parts, identity_label};
-pub(crate) use crate::services::channel_roles::config_projection::default_prompt_path;
+use crate::services::channel_roles::RegisteredChannelBinding;
+use crate::services::channel_roles::config_projection::default_prompt_path;
 use crate::services::channel_roles::config_projection::{
     binding_provider, default_workspace, find_channel_binding, role_projection_from_channel,
 };
@@ -593,14 +592,7 @@ pub(crate) fn configured_workspaces() -> Vec<String> {
 }
 
 #[cfg(test)]
-pub(crate) fn write_bindings_for_test(root: &Path, agents: serde_json::Value) {
-    let mut config = Config::default();
-    config.agents = serde_json::from_value(agents).expect("test agent bindings");
-    let path = crate::config::config_path::config_path_in(root);
-    crate::config::test_env::assert_test_config_write_within_root(root, &path);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_yaml::to_string(&config).unwrap()).unwrap();
-}
+pub(crate) use crate::config::test_env::write_bindings_for_test;
 
 #[cfg(test)]
 mod worktree_isolation_policy_tests {
@@ -773,7 +765,7 @@ mod worktree_isolation_policy_tests {
 
     #[test]
     fn temp_root_panic_restores_present_environment() {
-        crate::test_env_panic_probe::assert_restores_after_panic(
+        crate::config::test_env::panic_probe::assert_restores_after_panic(
             concat!(
                 module_path!(),
                 "::temp_root_panic_restores_present_environment"
@@ -782,7 +774,7 @@ mod worktree_isolation_policy_tests {
             true,
             || {
                 with_temp_root(|temp| {
-                    crate::test_env_panic_probe::checkpoint(&[(
+                    crate::config::test_env::panic_probe::checkpoint(&[(
                         "AGENTDESK_ROOT_DIR",
                         temp.path().join(".adk").as_os_str(),
                     )]);
@@ -793,7 +785,7 @@ mod worktree_isolation_policy_tests {
 
     #[test]
     fn temp_root_panic_restores_absent_environment() {
-        crate::test_env_panic_probe::assert_restores_after_panic(
+        crate::config::test_env::panic_probe::assert_restores_after_panic(
             concat!(
                 module_path!(),
                 "::temp_root_panic_restores_absent_environment"
@@ -802,7 +794,7 @@ mod worktree_isolation_policy_tests {
             false,
             || {
                 with_temp_root(|temp| {
-                    crate::test_env_panic_probe::checkpoint(&[(
+                    crate::config::test_env::panic_probe::checkpoint(&[(
                         "AGENTDESK_ROOT_DIR",
                         temp.path().join(".adk").as_os_str(),
                     )]);

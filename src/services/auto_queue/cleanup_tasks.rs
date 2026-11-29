@@ -125,6 +125,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use super::AutoQueueLogContext;
 use super::cancel_run::{SlotCleanupResult, clear_sessions_for_dispatches_pg};
 use crate::dispatch::CancelTransitionMeta;
+use crate::services::engine_runtime::health_port::{SlotRowGuard, SlotRuntimeHealth};
 
 /// A slot this task released (or found already released) and therefore still
 /// owes a slot-thread clear for.
@@ -177,7 +178,7 @@ pub(crate) struct RunCleanupDrainOutcome {
 /// `a_failed_emit_mark_fires_no_emit_and_releases_no_slot_pg` because it never
 /// went through the wrapper. Every route to an emit is now counted, so the test
 /// name is true of the code rather than of one call site.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use crate::dispatch::emit_probe;
 
 /// What `record_task_failure_pg` managed to write.
@@ -221,7 +222,7 @@ const REPLAY_BATCH_LIMIT: i64 = 50;
 ///
 /// See [`MAX_BACKOFF_SECONDS`] for what this cap costs in wall clock: a cleanup
 /// step that keeps failing for roughly a quarter of an hour is parked for good.
-const MAX_CLEANUP_ATTEMPTS: i32 = 10;
+pub(crate) const MAX_CLEANUP_ATTEMPTS: i32 = 10;
 
 /// Upper bound on the exponential retry delay, in seconds.
 ///
@@ -238,11 +239,11 @@ const MAX_CLEANUP_ATTEMPTS: i32 = 10;
 /// Read that as the operational contract — *a cleanup step that keeps failing
 /// for ~15 minutes is parked permanently* — and note that the only thing which
 /// will say so afterwards is the `/api/health` `auto_queue_cleanup` backlog.
-const MAX_BACKOFF_SECONDS: i64 = 256;
+pub(crate) const MAX_BACKOFF_SECONDS: i64 = 256;
 
 /// How long a claim is honoured before another drainer may steal the row.
 /// A process that dies mid-drain must not strand its claim permanently.
-const CLAIM_LEASE_SECONDS: i64 = 300;
+pub(crate) const CLAIM_LEASE_SECONDS: i64 = 300;
 
 /// Identifies the claim holder in `claim_owner`. Only used for diagnostics —
 /// correctness comes from the `FOR UPDATE SKIP LOCKED` claim itself.
@@ -361,7 +362,7 @@ fn task_from_row(row: &sqlx::postgres::PgRow) -> Result<RunCleanupTask, String> 
 }
 
 /// Number of cleanup rows still owed. Tests use it to prove convergence.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn pending_run_cleanup_task_count_pg(pool: &PgPool) -> Result<i64, String> {
     sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM auto_queue_run_cleanup_tasks")
         .fetch_one(pool)
@@ -704,7 +705,7 @@ async fn release_and_persist_slots_for_task_pg(
 
 /// Skip known foreign owners early; the session UPDATE also checks ownership
 /// so reassignment after this probe cannot clear the successor's sessions.
-async fn slot_taken_by_foreign_run_pg(
+pub(crate) async fn slot_taken_by_foreign_run_pg(
     pool: &PgPool,
     run_ids: &[String],
     slot: &ReleasedSlot,
@@ -738,7 +739,8 @@ async fn slot_taken_by_foreign_run_pg(
 ///
 /// The caller must already hold the row's claim.
 pub(crate) async fn drain_run_cleanup_task_pg(
-    health_registry: Option<crate::services::auto_queue::runtime::SlotRuntimeHealth>,
+    row_guard: SlotRowGuard,
+    health_registry: Option<SlotRuntimeHealth>,
     pool: &PgPool,
     task: RunCleanupTask,
 ) -> RunCleanupDrainOutcome {
@@ -962,6 +964,7 @@ pub(crate) async fn drain_run_cleanup_task_pg(
             }
         }
         match super::runtime::clear_slot_threads_for_runs_pg(
+            row_guard,
             health_registry.clone(),
             pool,
             &slot.agent_id,
@@ -1061,12 +1064,13 @@ pub(crate) async fn drain_run_cleanup_task_pg(
 /// that exists but could not be claimed — someone else owns it, it is backing
 /// off, or it is dead-lettered — is reported as *not* completed.
 pub(crate) async fn drain_run_cleanup_task_by_id_pg(
-    health_registry: Option<crate::services::auto_queue::runtime::SlotRuntimeHealth>,
+    row_guard: SlotRowGuard,
+    health_registry: Option<SlotRuntimeHealth>,
     pool: &PgPool,
     task_id: i64,
 ) -> RunCleanupDrainOutcome {
     match claim_run_cleanup_task_pg(pool, task_id).await {
-        Ok(Some(task)) => drain_run_cleanup_task_pg(health_registry, pool, task).await,
+        Ok(Some(task)) => drain_run_cleanup_task_pg(row_guard, health_registry, pool, task).await,
         Ok(None) => match run_cleanup_task_exists_pg(pool, task_id).await {
             // Row gone: a concurrent drain already carried it to completion.
             Ok(false) => RunCleanupDrainOutcome {
@@ -1158,7 +1162,8 @@ impl RunCleanupReplayStats {
 /// work, because each step re-derives its own remaining work from the durable
 /// row rather than from anything the dead process held in memory.
 pub(crate) async fn replay_pending_run_cleanup_tasks_pg(
-    health_registry: Option<crate::services::auto_queue::runtime::SlotRuntimeHealth>,
+    row_guard: SlotRowGuard,
+    health_registry: Option<SlotRuntimeHealth>,
     pool: &PgPool,
 ) -> Result<RunCleanupReplayStats, String> {
     let rows = claim_run_cleanup_task_batch_pg(pool).await?;
@@ -1206,7 +1211,8 @@ pub(crate) async fn replay_pending_run_cleanup_tasks_pg(
             }
         };
         stats.drained += 1;
-        let outcome = drain_run_cleanup_task_pg(health_registry.clone(), pool, task).await;
+        let outcome =
+            drain_run_cleanup_task_pg(row_guard, health_registry.clone(), pool, task).await;
         if outcome.completed {
             stats.completed += 1;
         }
@@ -1455,11 +1461,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "cleanup_tasks_pg_tests.rs"]
-mod cleanup_tasks_pg_tests;
-
-#[cfg(test)]
-#[path = "cleanup_tasks_ownership_pg_tests.rs"]
-mod ownership_pg_tests;

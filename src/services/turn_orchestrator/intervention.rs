@@ -5,6 +5,7 @@ use poise::serenity_prelude::{MessageId, UserId};
 
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
+use super::retry_prompt_codec::{Preludes, RetryPromptContext};
 use super::{QueuedRoute, SourceMessageQueuedGeneration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,13 +46,19 @@ pub(crate) struct Intervention {
     pub(crate) pending_uploads: PendingUploads,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static SOURCE_CLOCK_SAMPLE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Intervention {
-    #[cfg(test)]
+    pub(crate) fn retry_prompt_context_is_empty(&self) -> bool {
+        self.reply_context.is_none()
+            || RetryPromptContext::decode(self.reply_context.as_deref())
+                .is_some_and(|ctx| ctx.raw.is_none() && ctx.selected == Preludes::default())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn source_clock_sample_hook_for_tests(hook: impl FnOnce() + 'static) {
         SOURCE_CLOCK_SAMPLE_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
@@ -97,7 +104,7 @@ impl Intervention {
     }
 
     pub(crate) fn source_message_queued_generations(&self) -> Vec<SourceMessageQueuedGeneration> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = SOURCE_CLOCK_SAMPLE_HOOK.with(|slot| slot.borrow_mut().take()) {
             hook();
         }

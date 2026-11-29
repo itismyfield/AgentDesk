@@ -1,3 +1,7 @@
+use crate::launch::ke_turn_tests::turn_lifecycle_queue_truth::policy_observability::{
+    assert_noop_cancel_event,
+    cancel_observability_emits_unknown_noop_direct_fallback_scenario as noop_cancel,
+};
 use crate::services::observability::emit_fixtures::{
     ROOT_CAUSE_ACTIONS, every_emit_surface_records_one_recent_event_scenario as surfaces,
     invariant_severity_routes_to_exact_log_level_and_suffix_4422 as foreign_invariants,
@@ -6,10 +10,6 @@ use crate::services::observability::emit_fixtures::{
 use crate::services::observability::events::{
     EventLog, MAX_EVENTS, StructuredEvent, global, install_global_for_test, record, record_simple,
     test_capture::*,
-};
-use crate::services::turn_lifecycle::policy_observability_tests::{
-    assert_noop_cancel_event,
-    cancel_observability_emits_unknown_noop_direct_fallback_scenario as noop_cancel,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -186,12 +186,20 @@ fn isolated_capture_interference_and_append_equivalence() {
         }
         return;
     }
+    let test_name = format!(
+        "{}::isolated_capture_interference_and_append_equivalence",
+        module_path!().split_once("::").unwrap().1
+    );
     for case in [
         "empty", "seeded", "foreign", "clear", "flood", "poison", "negative",
     ] {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["services::krx_config_tests::capture_stress_tests::isolated_capture_interference_and_append_equivalence", "--exact", "--nocapture"])
-            .env(CASE, case).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            .args([&test_name, "--exact", "--nocapture"])
+            .env(CASE, case)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while child.try_wait().unwrap().is_none() {
             if std::time::Instant::now() >= deadline {

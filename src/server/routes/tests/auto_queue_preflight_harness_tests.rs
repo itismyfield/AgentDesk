@@ -87,6 +87,8 @@ async fn run_preflight(
     report: &mut PreflightReport,
 ) -> Result<(), String> {
     validate_fixture_lane(fixture)?;
+    crate::services::discord::install_engine_probes();
+    crate::services::discord::outbound::install_engine_ports();
     match fixture.scenario_kind.as_str() {
         "basic_roundtrip" => run_basic_roundtrip(fixture, report).await,
         "phase_gate_paths" => run_phase_gate_paths(fixture, report).await,
@@ -579,6 +581,7 @@ async fn run_review_paths(
     let transport =
         crate::services::dispatches::discord_delivery::HttpDispatchTransport::from_runtime_with_pg(
             Some(pool.clone()),
+            crate::services::discord::health::slot_row_host_refusal,
         );
     crate::services::dispatches::discord_delivery::send_review_result_to_primary_for_preflight_harness_with_transport(
         card_id,
@@ -756,6 +759,7 @@ async fn exercise_review_rework_loop(
     let transport =
         crate::services::dispatches::discord_delivery::HttpDispatchTransport::from_runtime_with_pg(
             Some(pool.clone()),
+            crate::services::discord::health::slot_row_host_refusal,
         );
     crate::services::dispatches::discord_delivery::send_review_result_to_primary_for_preflight_harness_with_transport(
         card_id,
@@ -2414,10 +2418,14 @@ fn append_unique(values: &mut Vec<String>, value: String) {
 
 fn build_preflight_app(pool: sqlx::PgPool, fixture: &PreflightFixture) -> Result<Router, String> {
     let config = build_preflight_config(fixture);
-    let engine = crate::engine::PolicyEngine::new_with_pg(&config, Some(pool.clone()))
-        .map_err(|error| format!("create policy engine: {error}"))?;
-    let broadcast_tx = crate::server::ws::new_broadcast();
-    let batch_buffer = crate::server::ws::spawn_batch_flusher(broadcast_tx.clone());
+    let engine = crate::engine::PolicyEngine::new_with_pg(
+        &config,
+        Some(pool.clone()),
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .map_err(|error| format!("create policy engine: {error}"))?;
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     let api = crate::server::routes::api_router_with_pg(
         engine,
         config,
@@ -2434,8 +2442,12 @@ fn build_preflight_engine(
     fixture: &PreflightFixture,
 ) -> Result<crate::engine::PolicyEngine, String> {
     let config = build_preflight_config(fixture);
-    crate::engine::PolicyEngine::new_with_pg(&config, Some(pool))
-        .map_err(|error| format!("create policy engine: {error}"))
+    crate::engine::PolicyEngine::new_with_pg(
+        &config,
+        Some(pool),
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .map_err(|error| format!("create policy engine: {error}"))
 }
 
 fn build_preflight_config(fixture: &PreflightFixture) -> crate::config::Config {

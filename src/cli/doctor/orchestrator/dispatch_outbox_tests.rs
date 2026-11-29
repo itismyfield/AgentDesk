@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
+use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::health_diagnostics::pg_wire_proxy::PgWireProxy;
 use tower::ServiceExt;
 
 async fn detail_body(app: &axum::Router) -> Value {
@@ -56,12 +56,12 @@ fn doctor_dispatch_outbox_missing_block_is_unmeasured() {
         let pool = proxy.pool(8);
         let mut engine_config = crate::config::Config::default();
         engine_config.policies.hot_reload = false;
-        let tx = crate::server::ws::new_broadcast();
+        let tx = crate::eventbus::new_broadcast();
         let app = crate::server::routes::api_router_with_pg(
             crate::engine::PolicyEngine::new(&engine_config).unwrap(),
             crate::config::Config::default(),
             tx.clone(),
-            crate::server::ws::spawn_batch_flusher(tx),
+            crate::eventbus::spawn_batch_flusher(tx),
             Some(registry),
             Some(pool.clone()),
         );

@@ -86,9 +86,9 @@ impl SnapshotMeta {
     }
 }
 
-pub(super) mod compat;
+pub(crate) mod compat;
 mod snapshot;
-mod v2;
+pub(crate) mod v2;
 #[cfg(unix)]
 pub(crate) use v2::actor::proves_not_sent;
 pub(crate) use v2::actor::v2_queue;
@@ -97,20 +97,25 @@ pub(crate) use v2::claude_handoff::Held as HandoffHeld;
 pub(super) use v2::clear::clear_channel as clear_v2_channel;
 pub(crate) use v2::decision::Held as DecisionHeld;
 pub(crate) use v2::origin::{Waiting, waiting_origin};
-#[cfg(all(test, unix))]
-pub(crate) use v2::retry_wait_tests::assert_original_and_ticket_kept;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use v2::retry_wait_test_support::assert_original_and_ticket_kept;
 pub(crate) use v2::routine_settlement::Disposition as RoutineInputSettlement;
 pub(crate) use v2::source_admission::TurnBind;
-pub(crate) use v2::source_admission::restart_seed::{SOURCE as RESTART_SEED_SOURCE, SeedStatus};
+pub(crate) use v2::source_admission::restart_seed::{
+    SOURCE as RESTART_SEED_SOURCE, SeedStatus, SeedStopAuthority,
+};
 pub(crate) use v2_types::OwedDrop;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use v2_types::cold_source::BindingIntent;
 #[cfg(unix)]
 pub(crate) use v2_types::cold_source::PreKeyPin;
 #[cfg(unix)]
 pub(crate) use v2_types::retry_wait::RetryCause as RetryWaitCause;
-mod v2_types;
-pub(super) use snapshot::{parse_snapshot, snapshot_json};
+pub(crate) mod v2_types;
+#[cfg(all(test, unix))]
+pub(crate) use super::pending_queue_persistence::queued_recovery::read_catalog;
+pub(super) use snapshot::parse_snapshot;
+pub(crate) use snapshot::snapshot_json;
 pub(crate) use v2_types::effort_restart as effort_intent;
 
 /// The head and submitted sources a queue file holds; `None` for a missing file or a legacy array,
@@ -145,7 +150,7 @@ pub(super) fn purge_keeps(queue_file: &Path) -> bool {
 }
 
 /// The payload a reserved head is compared by: no clock or override field, every segment kept.
-fn canonical_item(item: &Intervention, channel_id: ChannelId) -> PendingQueueItem {
+pub(crate) fn canonical_item(item: &Intervention, channel_id: ChannelId) -> PendingQueueItem {
     let epoch = std::time::SystemTime::UNIX_EPOCH;
     let mut canonical =
         pending_queue_item_from_intervention(item, channel_id, None, epoch, item.created_at);
@@ -589,7 +594,7 @@ mod claim {
                     Some((channel, parent, gate, check)) => {
                         channel == channel_id && check(&persistence.provider, channel, parent, gate)
                     }
-                    None => cfg!(test),
+                    None => cfg!(any(test, feature = "test-support")),
                 };
                 if !enabled {
                     let _ = reply.send(QueuedHeadClaim::NotEligible);
@@ -778,7 +783,7 @@ mod claim {
     }
 
     impl ChannelMailboxHandle {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         pub(crate) async fn claim_queued_head(
             &self,
             expected: QueueIdentity,
@@ -891,6 +896,9 @@ mod claim {
         ChannelMailboxMsg::Injection(super::super::injected_inputs::InjectionMsg::Head(msg))
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod root_test_support;
 
 #[cfg(test)]
 #[path = "queued_head_tests.rs"]

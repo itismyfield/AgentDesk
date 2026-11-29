@@ -19,8 +19,11 @@ use std::sync::{Arc, Mutex};
 mod attached;
 #[path = "owner_input_herdr_busy_operation_tests.rs"]
 mod busy_operation;
+pub(in super::super) use busy_operation::{ObservedRegistration, live_source};
 #[path = "owner_input_herdr_pending_tests.rs"]
 mod pending;
+#[path = "owner_input_herdr_seed_tests.rs"]
+mod seed;
 
 const PROMPT: &str = "owner herdr first prompt";
 
@@ -42,22 +45,22 @@ fn codex_ready() -> Value {
 
 /// An owner over a real Herdr rig whose provider runs `execution` under the logical session
 /// `logical`, with one admitted original on `channel`.
-struct HerdrOwner {
-    rig: HerdrRig,
-    runtime: tokio::runtime::Runtime,
+pub(in super::super) struct HerdrOwner {
+    pub(in super::super) rig: HerdrRig,
+    pub(in super::super) runtime: tokio::runtime::Runtime,
     _registry: ChannelMailboxRegistry,
-    mailbox: ChannelMailboxHandle,
+    pub(in super::super) mailbox: ChannelMailboxHandle,
     ticket: AdmissionTicket,
-    original: PendingQueueItem,
-    channel: u64,
-    logical: String,
+    pub(in super::super) original: PendingQueueItem,
+    pub(in super::super) channel: u64,
+    pub(in super::super) logical: String,
     execution: String,
     context: std::path::PathBuf,
-    _dir: tempfile::TempDir,
+    pub(in super::super) _dir: tempfile::TempDir,
 }
 
 impl HerdrOwner {
-    fn start(provider: &str, channel: u64) -> Self {
+    pub(in super::super) fn start(provider: &str, channel: u64) -> Self {
         Self::start_with(provider, channel, PROMPT)
     }
 
@@ -117,7 +120,7 @@ impl HerdrOwner {
     }
 
     /// The recorded execution of the rig's pane, `state` as the turn host read it.
-    fn record(&self, provider: &str, state: HostedState) -> HostedExecution {
+    pub(in super::super) fn record(&self, provider: &str, state: HostedState) -> HostedExecution {
         let owner = HostedOwner {
             provider: provider.into(),
             discord_token_hash: "owned-herdr".into(),
@@ -319,7 +322,7 @@ impl HerdrOwner {
         }
     }
 
-    fn endpoint(&self) -> HerdrLaunchEndpoint {
+    pub(in super::super) fn endpoint(&self) -> HerdrLaunchEndpoint {
         HerdrLaunchEndpoint {
             execution_node: NODE.into(),
             config_key: KEY.into(),
@@ -351,7 +354,7 @@ fn owned_herdr_claude_launch_reserves_the_observed_execution_and_its_pane() {
     let turn = owner.claude_turn(&pool);
     let record = owner.record("claude", HostedState::Bound);
     let transcript = owner._dir.path().join("launched-sid.jsonl");
-    crate::services::claude_tui::readiness::tests::pre_source(&owner.logical, &transcript);
+    crate::services::claude_tui::readiness::test_support::pre_source(&owner.logical, &transcript);
     let _entered = owner.runtime.enter();
     let result = crate::services::claude::herdr_turn::owned_prompt_for_tests(
         &turn,
@@ -448,7 +451,7 @@ fn owned_herdr_claude_idle_writes_the_bound_source_once() {
         "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
     )
     .unwrap();
-    crate::services::claude_tui::readiness::tests::pre_source(&owner.logical, &transcript);
+    crate::services::claude_tui::readiness::test_support::pre_source(&owner.logical, &transcript);
     let _entered = owner.runtime.enter();
     let result = crate::services::claude::herdr_turn::owned_prompt_for_tests(
         &turn,
@@ -785,7 +788,7 @@ fn write_herdr_between(
                 scope::bind_writer(&physical)?;
                 pane.pin(Mutation::Input)
                     .map_err(|refusal| format!("{refusal:?}"))?;
-                match pane.send_paste(logical) {
+                match pane.send_paste_for_test(logical) {
                     Ok(HostMutation::Confirmed) => Ok(()),
                     other => Err(format!("{other:?}")),
                 }
@@ -907,7 +910,7 @@ fn owned_herdr_ready_before_content_pins_the_bound_pane() {
         scope::ready_payload().map_err(|refusal| SubmissionError::from(format!("{refusal:?}")))?;
         pane.pin(Mutation::Input)
             .map_err(|refusal| SubmissionError::from(format!("{refusal:?}")))?;
-        match pane.send_paste(&frame) {
+        match pane.send_paste_for_test(&frame) {
             Ok(HostMutation::Confirmed) => Ok(()),
             other => Err(format!("{other:?}").into()),
         }

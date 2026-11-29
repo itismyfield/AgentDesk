@@ -9,7 +9,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// Tokio time is the OS monotonic clock unless a test pauses it.
+use tokio::time::Instant;
 
 use serenity::model::id::{ChannelId, MessageId};
 

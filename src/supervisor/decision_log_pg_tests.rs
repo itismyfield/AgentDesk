@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row as _};
 
-use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::engine::PolicyEngine;
+use crate::supervisor::{RuntimeSupervisor, SUPERVISOR_ACTOR, SupervisorAction, SupervisorSignal};
 
 const AGENT: &str = "supervisor-decision-agent";
 const DISPATCH: &str = "dispatch-orphan-decision";
@@ -11,7 +12,12 @@ fn policy_engine(pool: &PgPool) -> PolicyEngine {
     let mut config = crate::config::Config::default();
     config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
     config.policies.hot_reload = false;
-    PolicyEngine::new_with_pg(&config, Some(pool.clone())).expect("create policy engine")
+    PolicyEngine::new_with_pg(
+        &config,
+        Some(pool.clone()),
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .expect("create policy engine")
 }
 
 /// An in-progress card whose latest implementation dispatch has been pending for

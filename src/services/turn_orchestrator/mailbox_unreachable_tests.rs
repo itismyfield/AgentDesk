@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use super::actor_hydrate_regression_tests::make_intervention;
+use super::test_support::closed_handle;
 use super::{
     ChannelMailboxHandle, ChannelMailboxRegistry, EnqueueRefusalReason, GLOBAL_CHANNEL_MAILBOXES,
     MailboxUnreachable, QueuePersistenceContext, RecoveryDoneSignal, save_channel_queue,
@@ -13,15 +14,6 @@ use poise::serenity_prelude::ChannelId;
 
 #[cfg(unix)]
 mod health_barrier_tests;
-
-pub(crate) fn closed_handle() -> ChannelMailboxHandle {
-    let (sender, receiver) = mpsc::unbounded_channel();
-    drop(receiver);
-    ChannelMailboxHandle {
-        sender,
-        recovery_done: Arc::new(RecoveryDoneSignal::new()),
-    }
-}
 
 impl ChannelMailboxRegistry {
     pub(crate) fn queued_for_test(message_id: u64) -> super::Intervention {
@@ -84,16 +76,39 @@ impl ChannelMailboxRegistry {
         attempts
     }
 
-    pub(crate) fn remove_fixture_for_test(&self, channel: ChannelId) {
-        if let Some((_, handle)) = self.handles.remove(&channel) {
-            GLOBAL_CHANNEL_MAILBOXES.remove_if(&channel, |_, h| h.same_actor(&handle));
-        }
-    }
-
     pub(crate) fn insert_unreachable_for_test(&self, channel_id: ChannelId) {
         let handle = closed_handle();
         self.handles.insert(channel_id, handle.clone());
         GLOBAL_CHANNEL_MAILBOXES.insert(channel_id, handle);
+    }
+
+    pub(crate) fn insert_snapshot_until_finish_for_test(
+        &self,
+        channel: ChannelId,
+        snapshot: super::ChannelMailboxSnapshot,
+    ) {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(message) = receiver.recv().await {
+                match message {
+                    super::ChannelMailboxMsg::Snapshot { reply } => {
+                        let _ = reply.send(snapshot.clone());
+                    }
+                    super::ChannelMailboxMsg::FinishTurnIfMatches { reply, .. } => {
+                        receiver.close();
+                        drop(reply);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let handle = ChannelMailboxHandle {
+            sender,
+            recovery_done: Arc::new(RecoveryDoneSignal::new()),
+        };
+        self.handles.insert(channel, handle.clone());
+        GLOBAL_CHANNEL_MAILBOXES.insert(channel, handle);
     }
 
     /// An actor that keeps every request and answers none, so each read waits until it is cut.

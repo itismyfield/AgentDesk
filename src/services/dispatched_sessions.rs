@@ -19,14 +19,15 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+mod idle_candidates;
+pub(crate) use idle_candidates::{CandidatePage, CandidateReply, idle_cleanup_candidates};
+
 #[path = "dispatched_sessions/canonical_identity.rs"]
 mod canonical_identity;
 pub(crate) mod hosted_cleanup;
 mod listing;
 pub use listing::list_dispatched_sessions;
 pub(crate) use listing::list_dispatched_sessions_pg;
-#[cfg(test)]
-mod listing_tests;
 mod output;
 #[cfg(all(test, unix))]
 mod resume_fence_api_tests;
@@ -34,15 +35,15 @@ pub use output::tmux_output;
 
 #[path = "dispatched_sessions/tmux_cleanup.rs"]
 mod tmux_cleanup;
-use tmux_cleanup::kill_tmux_session_impl;
+pub(crate) use tmux_cleanup::kill_tmux_session_impl;
 mod current_key;
 pub(crate) use current_key::current_session_key_pg;
-#[cfg(all(test, unix))]
-mod raw_alias_pg_tests;
 
 mod force_kill;
 #[cfg(unix)]
 mod herdr_kill;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(crate) mod herdr_probe_tests;
 mod hook;
 use force_kill::{Entry, force_kill_session_impl_with_reason_and_forwarding};
 pub use hook::{HookSessionQuery, hook_session_with_query};
@@ -511,8 +512,6 @@ pub async fn kill_tmux_session(
     .await
 }
 
-pub(crate) use crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos;
-
 /// Provider-output clock for the idle-kill guard: newest conversation record time plus an open-turn
 /// flag. Spawn markers and touched mtimes (Claude rewrites idle transcripts hourly) do not count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -870,11 +869,11 @@ mod kill_tmux_resume_tests {
         should_skip_idle_kill_for_live_runtime_activity,
     };
     use super::{
-        latest_runtime_activity_unix_nanos, provider_output_evidence,
-        provider_resume_selector_is_effective_with_claude_home,
+        provider_output_evidence, provider_resume_selector_is_effective_with_claude_home,
         selected_provider_resume_selector_with_claude_home,
     };
     use crate::db::dispatched_sessions::ProviderSessionIds;
+    use crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos;
 
     fn ids(
         claude_session_id: Option<&str>,

@@ -2,13 +2,17 @@
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
+use crate::services::discord::replay_policy::activation::test_activation;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{health, mailbox_snapshot};
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 fn child(name: &str) -> bool {
-    api_child(name.strip_prefix("agentdesk::").unwrap_or(name))
+    api_child(
+        name.strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+            .unwrap_or(name),
+    )
 }
 
 struct Host {
@@ -156,7 +160,7 @@ sys.exit(result.returncode)
             .await;
         registry
             .set_utility_bot_http_for_tests(
-                crate::services::discord::bot_role::UtilityBotRole::Notify,
+                crate::domain::bot_role::UtilityBotRole::Notify,
                 ctx.http.clone(),
             )
             .await;
@@ -168,8 +172,8 @@ sys.exit(result.returncode)
             inner.provider = provider.clone();
             inner.settings.get_mut().provider = provider.clone();
             inner.api_port = port;
-            inner.token_hash = crate::services::discord::settings::discord_token_hash("test-token");
-            inner.health_registry = Arc::downgrade(&registry);
+            inner.token_hash = crate::utils::discord::discord_token_hash("test-token");
+            inner.health_registry = (&registry).into();
         }
         shared
             .http
@@ -379,13 +383,27 @@ fn p4_active_headless_start_registers_canonical_original_pg() {
     intake_replay_rt().block_on(async {
         let channel = ChannelId::new(7_330_404);
         let host = Host::new(&[channel]).await;
-        let _active = crate::services::discord::router::intake_dispatch::replay_admission::test_activation::activate(channel.get());
+        let _active = test_activation::activate(channel.get());
         let reservation = health::reserve_headless_agent_turn(channel);
-        let outcome = host.start(channel, "api", Some(Host::direct_metadata(&reservation)), reservation.clone()).await;
-        assert!(outcome.is_ok(), "protected headless start was refused: {outcome:?}");
+        let outcome = host
+            .start(
+                channel,
+                "api",
+                Some(Host::direct_metadata(&reservation)),
+                reservation.clone(),
+            )
+            .await;
+        assert!(
+            outcome.is_ok(),
+            "protected headless start was refused: {outcome:?}"
+        );
         host.settled(channel).await;
-        let originals: Vec<(String,)> = sqlx::query_as("SELECT user_text FROM intake_outbox WHERE replay_disposition IS NOT NULL")
-            .fetch_all(&host.pool).await.unwrap();
+        let originals: Vec<(String,)> = sqlx::query_as(
+            "SELECT user_text FROM intake_outbox WHERE replay_disposition IS NOT NULL",
+        )
+        .fetch_all(&host.pool)
+        .await
+        .unwrap();
         assert_eq!(originals, vec![("caller rendered original".into(),)]);
         assert_eq!(host.starts(), 1);
         host.close().await;
@@ -454,7 +472,7 @@ fn p4_exact_headless_quiet_stale_keeps_reservation_and_metadata_pg() {
         let channel = ChannelId::new(7_330_405);
         let host = Host::new(&[channel]).await;
         host.stale_cli(None);
-        let _active = crate::services::discord::router::intake_dispatch::replay_admission::test_activation::activate(channel.get());
+        let _active = test_activation::activate(channel.get());
         let reservation = health::reserve_headless_agent_turn(channel);
         let turn_id = reservation.turn_id().to_owned();
         let metadata = serde_json::json!({
@@ -525,7 +543,7 @@ fn p4_headless_activity_stale_withheld_does_not_restart_pg() {
             let channel = ChannelId::new(id);
             let host = Host::new(&[channel]).await;
             host.stale_cli(Some(activity));
-            let _active = crate::services::discord::router::intake_dispatch::replay_admission::test_activation::activate(channel.get());
+            let _active = test_activation::activate(channel.get());
             let reservation = health::reserve_headless_agent_turn(channel);
             let outcome = host.start(channel, "api", Some(Host::direct_metadata(&reservation)), reservation.clone()).await;
             assert!(outcome.is_ok(), "protected headless start was refused: {outcome:?}");
@@ -567,7 +585,7 @@ fn p4_headless_distinct_reservations_same_body_do_not_collapse_pg() {
     intake_replay_rt().block_on(async {
         let channel = ChannelId::new(7_330_408);
         let host = Host::new(&[channel]).await;
-        let _active = crate::services::discord::router::intake_dispatch::replay_admission::test_activation::activate(channel.get());
+        let _active = test_activation::activate(channel.get());
         let mut ids = Vec::new();
         for index in 0..2 {
             let reservation = health::reserve_headless_agent_turn(channel);
@@ -628,36 +646,61 @@ fn p4_reopened_store_new_state_consumes_held_reservation_pg() {
         let channel = ChannelId::new(7_330_410);
         let mut host = Host::new(&[channel]).await;
         host.stale_cli(Some("text"));
-        let _active = crate::services::discord::router::intake_dispatch::replay_admission::test_activation::activate(channel.get());
+        let _active = test_activation::activate(channel.get());
         let reservation = health::reserve_headless_agent_turn(channel);
         let metadata = Host::direct_metadata(&reservation);
-        host.start(channel, "api", Some(metadata.clone()), reservation.clone()).await.unwrap();
+        host.start(channel, "api", Some(metadata.clone()), reservation.clone())
+            .await
+            .unwrap();
         host.disposition("withheld").await;
         host.settled(channel).await;
-        let before: (i64, serde_json::Value) = sqlx::query_as("SELECT id, replay_preserved FROM intake_outbox WHERE replay_disposition='withheld'")
-            .fetch_one(&host.pool).await.unwrap();
+        let before: (i64, serde_json::Value) = sqlx::query_as(
+            "SELECT id, replay_preserved FROM intake_outbox WHERE replay_disposition='withheld'",
+        )
+        .fetch_one(&host.pool)
+        .await
+        .unwrap();
         let reopened = host.db.connect_and_migrate().await;
-        let mut new_shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(reopened));
+        let mut new_shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(reopened));
         assert!(new_shared.core.lock().await.sessions.is_empty());
         let registry = Arc::new(health::HealthRegistry::new());
         {
             let inner = Arc::get_mut(&mut new_shared).unwrap();
             inner.api_port = host.shared.api_port;
             inner.token_hash = host.shared.token_hash.clone();
-            inner.health_registry = Arc::downgrade(&registry);
+            inner.health_registry = (&registry).into();
         }
-        new_shared.http.cached_serenity_ctx.set(host.shared.http.cached_serenity_ctx.get().unwrap().clone())
+        new_shared
+            .http
+            .cached_serenity_ctx
+            .set(host.shared.http.cached_serenity_ctx.get().unwrap().clone())
             .unwrap_or_else(|_| panic!("context already set"));
-        new_shared.http.cached_bot_token.set("test-token".into()).unwrap();
+        new_shared
+            .http
+            .cached_bot_token
+            .set("test-token".into())
+            .unwrap();
         registry.register("claude".into(), new_shared.clone()).await;
         host.registry = registry;
         host.shared = new_shared;
-        let result = host.start(channel, "api", Some(metadata), reservation).await.unwrap();
+        let result = host
+            .start(channel, "api", Some(metadata), reservation)
+            .await
+            .unwrap();
         assert_eq!(result.status, HeadlessTurnStartStatus::Consumed);
         assert_eq!(host.starts(), 1);
-        let after: Vec<(i64, serde_json::Value)> = sqlx::query_as("SELECT id, replay_preserved FROM intake_outbox WHERE replay_disposition IS NOT NULL")
-            .fetch_all(&host.pool).await.unwrap();
-        assert_eq!(after, vec![before], "new process memory cannot mint an execution or notice");
+        let after: Vec<(i64, serde_json::Value)> = sqlx::query_as(
+            "SELECT id, replay_preserved FROM intake_outbox WHERE replay_disposition IS NOT NULL",
+        )
+        .fetch_all(&host.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            after,
+            vec![before],
+            "new process memory cannot mint an execution or notice"
+        );
         host.close().await;
     });
 }
@@ -677,9 +720,9 @@ fn p4_final_dispatch_refuses_a_changed_driver_scope_pg() {
         use super::super::provider_dispatch::{self, StreamingTurn};
         let channel = ChannelId::new(7_330_411);
         let host = Host::new(&[channel]).await;
-        let _active = admission::test_activation::activate(channel.get());
+        let _active = test_activation::activate(channel.get());
         let input = admission::discord_input("claude", channel.get(), 7330411, [], "original");
-        let context = admission::ReplayAdmissionContext::production(&host.pool, "node-p4", admission::incarnation()).for_scope(&channel.to_string(),"claude","legacy-prompt","owned_direct",false);
+        let context = admission::ReplayAdmissionContext::production(&host.pool, "node-p4", crate::domain::process_incarnation::incarnation()).for_scope(&channel.to_string(),"claude","legacy-prompt","owned_direct",false);
         let projection = admission::PreparedEffectProjection {
             target: EffectTarget::ProviderStart { provider: "claude".into(), channel: channel.to_string() },
             input_hash: admission::input_hash("prepared"),
@@ -733,7 +776,7 @@ fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
         let cli = host._workspace.path().join("claude");
         let script = std::fs::read_to_string(&cli).unwrap().replace("if [ $(wc -l", &format!("while [ ! -f '{}' ]; do sleep 0.01; done\nif [ $(wc -l", release.display()));
         std::fs::write(cli, script).unwrap();
-        let _active = admission::test_activation::activate(channel.get());
+        let _active = test_activation::activate(channel.get());
         let reservation = health::reserve_headless_agent_turn(channel);
         host.start(channel, "api", Some(Host::direct_metadata(&reservation)), reservation).await.unwrap();
         host.native_started(1).await;
@@ -839,7 +882,7 @@ fn p5_unsupported_process_backend_keeps_existing_effects_pg() {
     intake_replay_rt().block_on(async {
         let channel=ChannelId::new(7_330_503);
         let host=Host::new(&[channel]).await;
-        let _active=crate::services::discord::router::replay_test_activation::activate(channel.get());
+        let _active=test_activation::activate(channel.get());
         let reservation=health::reserve_headless_agent_turn(channel);
         host.start(channel,"api",None,reservation).await.unwrap();
         host.native_started(1).await;
@@ -889,16 +932,16 @@ fn p5_exact_unsupported_scope_is_held_without_legacy_reregistration_pg() {
         use crate::services::discord::replay_policy::live::Seen;
         use crate::services::discord::replay_policy::permit::EffectTarget;
         let channel=ChannelId::new(7_330_518);let host=Host::new(&[channel]).await;
-        let _active=crate::services::discord::router::replay_test_activation::activate(channel.get());
+        let _active=test_activation::activate(channel.get());
         let input=admission::discord_input("claude",channel.get(),7330518,[],"original");
-        let context=admission::ReplayAdmissionContext::production(&host.pool,"p5",admission::incarnation()).for_scope(&channel.to_string(),"claude","legacy-prompt","owned_direct",false);
+        let context=admission::ReplayAdmissionContext::production(&host.pool,"p5",crate::domain::process_incarnation::incarnation()).for_scope(&channel.to_string(),"claude","legacy-prompt","owned_direct",false);
         let target=EffectTarget::ProviderStart{provider:"claude".into(),channel:channel.to_string()};
         let projection=|| admission::PreparedEffectProjection {target:target.clone(),input_hash:admission::input_hash("prepared"),binding:serde_json::json!({"driver_scope":"legacy-prompt","runtime_scope":"owned_direct"}),session_key:None};
         let start=admission::admit_start(&context,&input,projection(),None).await.unwrap();
         let token=CancelToken::new();start.spend(&target,"prepared",&token).unwrap();
         let live=token.replay_attempt().unwrap();
         for fact in [Seen::StdoutEof,Seen::Exited{waited:true},Seen::StderrDrained] {live.record(fact);}
-        let (attempt,seen)=live.take_for_decision(Duration::from_millis(50)).await.unwrap();
+        let (attempt,seen)=live.take_for_decision_for_test(Duration::from_millis(50)).await.unwrap();
         let ReplayDecision::AllowStartupRetry(permit)=replay_policy::decide_stale(&host.pool,Some(attempt),&seen,None).await else {panic!("exact permit");};
         let unstarted=permit.abandonment();
         let mut state=InflightTurnState::new(ProviderKind::Claude,channel.get(),None,7,7330518,7331518,"original".into(),None,None,None,None,0);
@@ -921,7 +964,7 @@ fn p5_process_start_env_variants_use_the_production_selector_pg() {
         module_path!(),
         "::p5_process_start_env_variants_use_the_production_selector_pg"
     )
-    .strip_prefix("agentdesk::")
+    .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
     .unwrap();
     if let Ok(label) = std::env::var(MARKER) {
         intake_replay_rt().block_on(async {
@@ -991,7 +1034,7 @@ fn p5_live_foreign_boot_does_not_preempt_the_owner_pg() {
         module_path!(),
         "::p5_live_foreign_boot_does_not_preempt_the_owner_pg"
     )
-    .strip_prefix("agentdesk::")
+    .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
     .unwrap();
     let role = std::env::var(ROLE).unwrap_or_default();
     if role == "peer" && std::env::var(SCENARIO).ok().as_deref() == Some("same-root-overlap") {

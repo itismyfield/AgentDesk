@@ -1,4 +1,8 @@
 use super::*;
+use crate::services::discord::health::routine_ports::build_routine_agent_executor;
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::cold::v2_cold_observed;
+use crate::services::engine_runtime::health_port::owner_input::{OwnerInput, owner_input_actor};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 
 async fn accepted_fixture() -> (
@@ -34,7 +38,7 @@ async fn accepted_fixture() -> (
         .await
         .unwrap();
     let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
-    let executor = RoutineAgentExecutor::new(Arc::new(pool.clone()), None, 60);
+    let executor = build_routine_agent_executor(Arc::new(pool.clone()), None, 60);
     OWNER
         .scope(
             handle.clone(),
@@ -139,7 +143,7 @@ async fn owner_review_p2_completion_before_bind_is_preserved_pg() {
             .is_empty()
     );
     assert!(
-        owner_input::custody::bind_observer(&store, &run, &handle, "fast-attempt", None)
+        test_access::bind_observer(&store, &run, &handle, "fast-attempt", None)
             .await
             .unwrap()
     );
@@ -177,7 +181,7 @@ async fn owner_review_p2_armed_timeout_waits_for_settlement_pg() {
     let (db, pool, store, executor, run, handle) = accepted_fixture().await;
     handle.v2_arm_head_for_tests("slow-attempt").await.unwrap();
     assert!(
-        owner_input::custody::bind_observer(&store, &run, &handle, "slow-attempt", None)
+        test_access::bind_observer(&store, &run, &handle, "slow-attempt", None)
             .await
             .unwrap()
     );
@@ -339,9 +343,7 @@ async fn bootstrap_held_by_modal<T>(
             crate::services::claude_tui::owner_input::vetoed("Modal");
             Ok::<(), String>(())
         };
-        owner
-            .v2_cold_observed(0, std::sync::Arc::new(|| 0), effect)
-            .await
+        v2_cold_observed(&owner, 0, std::sync::Arc::new(|| 0), effect).await
     });
     if in_window.await.is_err() {
         panic!("cold: {:?}", cold.await.unwrap().map(|r| r.0));
@@ -503,9 +505,7 @@ async fn settlement_boundary(
     recover: bool,
 ) -> (String, bool, bool, i32) {
     let (db, pool, store, executor, run, old_handle) = accepted_fixture().await;
-    let mut input =
-        ChannelMailboxHandle::restore_owner_input(run.result_json.unwrap()["owner_input"].clone())
-            .unwrap();
+    let mut input = OwnerInput::restore(run.result_json.unwrap()["owner_input"].clone()).unwrap();
     let deadline = u64::try_from(Utc::now().timestamp_millis()).unwrap();
     input.context[ChannelMailboxHandle::ROUTINE_DELIVERY_DEADLINE] = json!(deadline);
     let registry = ChannelMailboxRegistry::default();
@@ -517,7 +517,12 @@ async fn settlement_boundary(
         .v2_adopt(path.clone(), input.namespace.clone())
         .await
         .unwrap();
-    assert!(input.confirm_admission(&handle).await.unwrap());
+    assert!(
+        owner_input_actor()
+            .confirm_admission(&input, &handle)
+            .await
+            .unwrap()
+    );
     sqlx::query(
         "UPDATE routine_runs SET result_json=jsonb_set(result_json,'{owner_input}',$2)
         WHERE id=$1",
@@ -630,7 +635,10 @@ async fn settlement_boundary(
         .execute(&pool)
         .await
         .unwrap();
-        store.record_late_owner_completions().await.unwrap();
+        store
+            .record_late_owner_completions_for_test()
+            .await
+            .unwrap();
         let (closed, evidence): (String, Option<String>) = sqlx::query_as(
             "SELECT status,result_json#>>'{late_completion,kind}' FROM routine_runs WHERE id=$1",
         )
@@ -643,7 +651,12 @@ async fn settlement_boundary(
             (status.as_str(), Some("transcript"))
         );
     } else {
-        assert!(!input.confirm_admission(&handle).await.unwrap_or(false));
+        assert!(
+            !owner_input_actor()
+                .confirm_admission(&input, &handle)
+                .await
+                .unwrap_or(false)
+        );
     }
     pool.close().await;
     db.drop().await;

@@ -1,34 +1,28 @@
 //! Slot resets skip every thread with a row that is not a confirmed legacy tmux session.
 
-use crate::services::discord::admin_host_guard::ManagedReset;
+use crate::services::engine_runtime::health_port::SlotResetOutcome;
+
+use crate::services::auto_queue::runtime::test_support::take_runtime_clears_after_done;
 
 /// The runtime clears recorded for `slot_threads` once their spawned loop signalled it finished.
 pub(crate) async fn runtime_clears_after_done(
     slot_threads: &[u64],
-) -> Vec<(u64, Option<ManagedReset>)> {
-    let done = || {
-        let runs = super::RUNTIME_CLEARS_DONE.lock();
-        let runs = runs.unwrap_or_else(|poison| poison.into_inner());
-        runs.iter().any(|run| run.as_slice() == slot_threads)
-    };
+) -> Vec<(u64, SlotResetOutcome)> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !done() {
+    loop {
+        if let Some(clears) = take_runtime_clears_after_done(slot_threads) {
+            return clears;
+        }
         assert!(
             std::time::Instant::now() < deadline,
             "no completion signal for slot threads {slot_threads:?}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    let clears = super::RUNTIME_CLEARS.lock();
-    let clears = clears.unwrap_or_else(|poison| poison.into_inner());
-    let ours = clears
-        .iter()
-        .filter(|(thread, _)| slot_threads.contains(thread));
-    ours.cloned().collect()
 }
 
 #[cfg(unix)]
-mod host {
+pub(crate) mod host {
     use std::os::unix::fs::PermissionsExt as _;
 
     use poise::serenity_prelude::ChannelId;
@@ -37,7 +31,14 @@ mod host {
     use super::runtime_clears_after_done;
     use crate::config::TestEnvVarGuard;
     use crate::db::auto_queue::test_support::TestPostgresDb;
-    use crate::services::discord::admin_host_guard::ManagedReset;
+    use crate::services::auto_queue::runtime::{
+        clear_slot_threads_for_slot_pg, reset_slot_thread_bindings_excluding_pg,
+        test_support::{
+            archive_fixture::ArchiveFixture, runtime_clear_completion_count,
+            runtime_target_session_keys,
+        },
+    };
+    use crate::services::discord::health::slot_row_host_refusal;
     use crate::services::discord::host_teardown_gate::test_support::{
         Stored, busy_turn, channel_key, inflight_needing_backfill, mailbox_turn_active,
         nameless_turn, running_session, runtime, runtime_state, seed, shared_on,
@@ -143,7 +144,7 @@ mod host {
         }
     }
 
-    async fn exec(pool: &PgPool, sql: &'static str, binds: &[Option<&str>]) {
+    pub(crate) async fn exec(pool: &PgPool, sql: &'static str, binds: &[Option<&str>]) {
         let query = binds
             .iter()
             .fold(sqlx::query(sql), |query, bind| query.bind(*bind));
@@ -156,19 +157,19 @@ mod host {
         query.fetch_all(pool).await.unwrap()
     }
 
-    async fn thread_rows(pool: &PgPool, thread: u64) -> Vec<String> {
+    pub(crate) async fn thread_rows(pool: &PgPool, thread: u64) -> Vec<String> {
         let sql =
             "SELECT to_jsonb(s)::text FROM sessions s WHERE thread_channel_id = $1 ORDER BY id";
         rows(pool, sql, &thread.to_string()).await
     }
 
-    async fn slot_map(pool: &PgPool, agent: &str) -> Vec<String> {
+    pub(crate) async fn slot_map(pool: &PgPool, agent: &str) -> Vec<String> {
         let sql = "SELECT thread_id_map::text FROM auto_queue_slots WHERE agent_id = $1";
         rows(pool, sql, agent).await
     }
 
     /// Slot 0 of a new `agent`, bound to `threads`.
-    async fn slot(pool: &PgPool, agent: &str, threads: &[u64]) {
+    pub(crate) async fn slot(pool: &PgPool, agent: &str, threads: &[u64]) {
         let sql = "INSERT INTO agents (id, name, provider) VALUES ($1, $1, 'claude')";
         exec(pool, sql, &[Some(agent)]).await;
         let map: serde_json::Map<_, _> = (threads.iter().enumerate())
@@ -181,7 +182,7 @@ mod host {
     }
 
     /// A `stored` row for `name` on `thread` with `status` and the raw `provider`; returns its key.
-    async fn thread_row(
+    pub(crate) async fn thread_row(
         pool: &PgPool,
         shared: &crate::services::discord::SharedData,
         (thread, name, stored): (u64, &str, Stored),
@@ -202,6 +203,195 @@ mod host {
         key
     }
 
+    mod activation_bridge {
+        use super::*;
+        use crate::engine::{PolicyEngine, hooks::Hook};
+        use crate::services::session_host::host_decision::{
+            force_presence_for_test, forced_probes, host_decision_for_rows,
+        };
+
+        const ACTIVATE: &str = "agentdesk.autoQueue.activate({run_id: 'slot-guard-run'})";
+
+        async fn check_slot_clear(deferred: bool) {
+            let root = crate::config::TestRuntimeRootGuard::new();
+            crate::services::discord::install_engine_probes();
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate_with_max_connections(8).await;
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            exec(
+                &pool,
+                "INSERT INTO auto_queue_runs (id, repo, status, max_concurrent_threads, thread_group_count)
+                 VALUES ('slot-guard-run', 'slot-guard-repo', 'active', 3, 3)",
+                &[],
+            )
+            .await;
+            let id = 1_480_000_000_007_000 + u64::from(deferred) * 10;
+            let (hosted, legacy, unknown) = (id + 1, id + 2, id + 3);
+            let raw_provider = "unrecognized-provider";
+            for (group, agent, thread, stored, provider) in [
+                ("0", "bridge-hosted", hosted, Stored::Hosted, "claude"),
+                ("1", "bridge-legacy", legacy, Stored::Legacy, "claude"),
+                ("2", "bridge-unknown", unknown, Stored::Legacy, raw_provider),
+            ] {
+                slot(&pool, agent, &[thread]).await;
+                let name = format!("AgentDesk-claude-{agent}-{id}");
+                let key = thread_row(
+                    &pool,
+                    &shared,
+                    (thread, &name, stored),
+                    "idle",
+                    Some(provider),
+                )
+                .await;
+                exec(
+                    &pool,
+                    "UPDATE sessions SET claude_session_id = 'prior-session', tokens = 19
+                     WHERE session_key = $1",
+                    &[Some(&key)],
+                )
+                .await;
+                exec(
+                    &pool,
+                    "INSERT INTO kanban_cards (id, title, status, assigned_agent_id, repo_id)
+                     VALUES ($1, $1, 'in_progress', $1, 'slot-guard-repo')",
+                    &[Some(agent)],
+                )
+                .await;
+                exec(
+                    &pool,
+                    "INSERT INTO auto_queue_entries
+                        (id, run_id, kanban_card_id, agent_id, status, thread_group, batch_phase)
+                     VALUES ($1, 'slot-guard-run', $1, $1, 'pending', $2::text::bigint, 0)",
+                    &[Some(agent), Some(group)],
+                )
+                .await;
+            }
+
+            let unknown_name = format!("AgentDesk-claude-bridge-unknown-{id}");
+            let unknown_key = channel_key(&shared, &unknown_name);
+            {
+                use crate::services::platform::tmux::SessionPresence;
+                use crate::services::session_host::surface_policy::{
+                    Relation, force_relation_for_test,
+                };
+                let _host = crate::config::session_hosts::force_for_test(
+                    Some("mac-mini"),
+                    &[(id, "mac-mini")],
+                );
+                let _relation = force_relation_for_test(unknown, Relation::Child { parent: id });
+                force_presence_for_test(&unknown_name, SessionPresence::Missing);
+                assert!(
+                    host_decision_for_rows(&pool, unknown)
+                        .await
+                        .tmux_refusal()
+                        .is_none()
+                );
+                assert_eq!(
+                    forced_probes(&unknown_name),
+                    1,
+                    "the key identified the provider"
+                );
+            }
+            assert!(
+                host_decision_for_rows(&pool, unknown)
+                    .await
+                    .tmux_refusal()
+                    .is_none()
+            );
+            let refused = crate::services::discord::host_teardown_gate::row_host_refusal(
+                &pool,
+                Some(raw_provider),
+                Some(&unknown.to_string()),
+                &unknown_key,
+                &unknown_name,
+                "auto_queue_slot_reset",
+            )
+            .await;
+            assert!(refused.is_some_and(|reason| reason.contains("provider unknown")));
+            let (before_hosted, before_unknown) = (
+                thread_rows(&pool, hosted).await,
+                thread_rows(&pool, unknown).await,
+            );
+
+            let mut config = crate::config::Config::default();
+            config.policies.dir = root.path().join("policies");
+            config.policies.hot_reload = false;
+            std::fs::create_dir(&config.policies.dir).unwrap();
+            std::fs::write(
+                config.policies.dir.join("slot-guard.js"),
+                format!(
+                    "agentdesk.registerPolicy({{ name: 'slot-guard', onTick: function() {{
+                        globalThis.activationDeferred = {ACTIVATE}.deferred;
+                    }} }});"
+                ),
+            )
+            .unwrap();
+            let engine =
+                PolicyEngine::new_with_pg(&config, Some(pool.clone()), slot_row_host_refusal)
+                    .expect("assemble policy engine");
+            if deferred {
+                engine
+                    .fire_hook(Hook::OnTick, serde_json::json!({}))
+                    .unwrap();
+                assert!(
+                    engine
+                        .eval_js::<bool>("globalThis.activationDeferred === true")
+                        .unwrap()
+                );
+            } else {
+                let js = format!(
+                    "const result = {ACTIVATE}; Array.isArray(result.dispatched) && !result.deferred"
+                );
+                assert!(engine.eval_js::<bool>(&js).unwrap());
+            }
+            assert_eq!(
+                rows(
+                    &pool,
+                    "SELECT agent_id FROM auto_queue_slots
+                            WHERE assigned_run_id = $1 ORDER BY agent_id",
+                    "slot-guard-run"
+                )
+                .await,
+                ["bridge-hosted", "bridge-legacy", "bridge-unknown"],
+            );
+            assert_eq!(
+                thread_rows(&pool, unknown).await,
+                before_unknown,
+                "the row guard keeps the unknown provider",
+            );
+            assert_eq!(
+                thread_rows(&pool, hosted).await,
+                before_hosted,
+                "hosted row kept"
+            );
+            assert_eq!(
+                rows(
+                    &pool,
+                    "SELECT (claude_session_id IS NULL AND tokens = 0
+                             AND session_info = 'Slot thread reset')::text
+                     FROM sessions WHERE thread_channel_id = $1",
+                    &legacy.to_string(),
+                )
+                .await,
+                ["true"],
+                "legacy slot cleared before dispatch",
+            );
+            drop(engine);
+            pool.close().await;
+            db.drop().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn js_activate_clears_legacy_slot_and_keeps_guarded_rows_pg() {
+            check_slot_clear(false).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn drained_activate_intent_clears_legacy_slot_and_keeps_guarded_rows_pg() {
+            check_slot_clear(true).await;
+        }
+    }
+
     /// Both entries, under three tmux conditions, reset a thread only when every row it idles and
     /// its runtime-clear row are legacy; the runtime has no pool, so only the filter decides.
     #[tokio::test(flavor = "current_thread")]
@@ -210,6 +400,13 @@ mod host {
         let root = tempfile::TempDir::new().unwrap();
         let _root =
             TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
+        let archive = ArchiveFixture::install(root.path()).await;
+        let base = format!("http://{}", archive.address());
+        let _archive_base = TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_DISCORD_API_BASE_URL",
+            base.as_ref(),
+        );
+        crate::services::discord::install_engine_probes();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = crate::services::discord::make_shared_data_for_tests();
@@ -267,15 +464,9 @@ mod host {
                 tmux.start(&name(n));
             }
             // T3 is a real runtime target no earlier check already keeps; T2b's is its legacy row.
-            let target = super::super::build_slot_clear_target_pg(&pool, &agent, 0)
+            let chosen = runtime_target_session_keys(&pool, &agent, 0, &[t3, t2b])
                 .await
                 .unwrap();
-            let chosen = |thread: u64| {
-                let mut found = target.runtime_targets.iter();
-                let found = found.find(|target| target.thread_channel_id == thread);
-                found.and_then(|target| target.session_key.clone())
-            };
-            let chosen = [chosen(t3), chosen(t2b)];
             assert_eq!(chosen, [Some(t3_key), Some(t2b_key)], "{ctx}");
             let defer = crate::services::discord::should_defer_thread_archive_pg;
             assert_eq!(
@@ -293,10 +484,16 @@ mod host {
                 before.push(thread_rows(&pool, thread).await);
             }
             let _ = tmux.take_calls();
-            let clear = super::super::clear_slot_threads_for_slot_pg;
-            let cleared = clear(Some(registry.clone()), &pool, &agent, 0)
-                .await
-                .unwrap();
+            let clear = clear_slot_threads_for_slot_pg;
+            let cleared = clear(
+                slot_row_host_refusal,
+                Some(registry.clone()),
+                &pool,
+                &agent,
+                0,
+            )
+            .await
+            .unwrap();
             assert_eq!(cleared, 1, "{ctx}: only T1's row is idled");
             for (thread, before) in kept.into_iter().zip(&before) {
                 assert_eq!(
@@ -306,8 +503,7 @@ mod host {
                 );
             }
             let clears = runtime_clears_after_done(&[t1, t2, t2b, t3]).await;
-            let only_t1 =
-                matches!(clears.as_slice(), [(t, Some(ManagedReset::Applied(_)))] if *t == t1);
+            let only_t1 = matches!(clears.as_slice(), [(t, Ok(_))] if *t == t1);
             assert!(only_t1, "{ctx}: {clears:?}");
             assert!(
                 !mailbox_turn_active(&shared, ChannelId::new(t1)).await,
@@ -353,9 +549,9 @@ mod host {
                 thread_rows(&pool, t2c).await,
                 slot_map(&pool, &agent).await,
             );
-            let reset = super::super::reset_slot_thread_bindings_excluding_pg;
+            let reset = reset_slot_thread_bindings_excluding_pg;
             assert_eq!(
-                reset(&pool, &agent, 0, None, None).await,
+                reset(slot_row_host_refusal, &pool, &agent, 0, None, None).await,
                 Ok((0, 0, 0)),
                 "{ctx}"
             );
@@ -376,7 +572,7 @@ mod host {
             exec(&pool, sql, &[Some(&t4.to_string())]).await;
             let map = slot_map(&pool, &agent).await;
             assert_eq!(
-                reset(&pool, &agent, 0, None, None).await,
+                reset(slot_row_host_refusal, &pool, &agent, 0, None, None).await,
                 Ok((0, 0, 0)),
                 "{ctx}"
             );
@@ -398,11 +594,9 @@ mod host {
                 Some("claude"),
             )
             .await;
-            assert_eq!(
-                reset(&pool, &agent, 0, None, None).await,
-                Ok((0, 1, 1)),
-                "{ctx}"
-            );
+            let result = reset(slot_row_host_refusal, &pool, &agent, 0, None, None).await;
+            assert_eq!(archive.take_patches(), [t5], "{ctx}: loopback PATCH");
+            assert_eq!(result, Ok((1, 1, 1)), "{ctx}");
             assert_eq!(slot_map(&pool, &agent).await, ["{}"], "{ctx}");
             assert!(
                 tmux.take_calls().is_empty(),
@@ -421,6 +615,7 @@ mod host {
         let root = tempfile::TempDir::new().unwrap();
         let _root =
             TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
+        crate::services::discord::install_engine_probes();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) = runtime(&pool).await;
@@ -470,16 +665,23 @@ mod host {
             let (a_state, b_state, c_state) = (state(ta).await, state(tb).await, state(tc).await);
             let _ = tmux.take_calls();
 
-            let clear = super::super::clear_slot_threads_for_slot_pg;
-            let cleared = clear(Some(registry.clone()), &pool, &agent, 0).await;
+            let clear = clear_slot_threads_for_slot_pg;
+            let cleared = clear(
+                slot_row_host_refusal,
+                Some(registry.clone()),
+                &pool,
+                &agent,
+                0,
+            )
+            .await;
             // Before the spawned clear runs, D's runtime switches to another session's name.
             running_session(&shared, &pool, channel(td), &name(6), false, None).await;
             let slot_threads = [ta, tb, tc, td];
-            let early = {
-                let runs = super::super::RUNTIME_CLEARS_DONE.lock().unwrap();
-                runs.iter().any(|run| run.as_slice() == slot_threads)
-            };
-            assert!(!early, "{ctx}: the rename runs before the spawned clear");
+            assert_eq!(
+                runtime_clear_completion_count(&slot_threads),
+                0,
+                "{ctx}: the rename runs before the spawned clear"
+            );
             assert_eq!(cleared, Ok(2), "{ctx}: only A's and D's rows are idled");
 
             // Waits for the spawned clears; their records are checked after the effects.
@@ -516,9 +718,9 @@ mod host {
                 calls.iter().all(|call| call.contains(&name(1))),
                 "{ctx}: {calls:?}"
             );
-            let applied = Some(ManagedReset::Applied(Some(name(1))));
+            let applied = Ok(Some(name(1)));
             assert!(
-                matches!(clears.as_slice(), [(a, a_reset), (d, Some(ManagedReset::Refused(_)))]
+                matches!(clears.as_slice(), [(a, a_reset), (d, Err(_))]
                     if *a == ta && *a_reset == applied && *d == td),
                 "{ctx}: {clears:?}"
             );
@@ -535,6 +737,7 @@ mod host {
         let root = tempfile::TempDir::new().unwrap();
         let _root =
             TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
+        crate::services::discord::install_engine_probes();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) = runtime(&pool).await;
@@ -591,19 +794,23 @@ mod host {
             let f_state = runtime_state(&shared, channel(tf)).await;
             let _ = tmux.take_calls();
 
-            let clear = super::super::clear_slot_threads_for_slot_pg;
-            let cleared = clear(Some(registry.clone()), &pool, &agent, 0).await;
+            let clear = clear_slot_threads_for_slot_pg;
+            let cleared = clear(
+                slot_row_host_refusal,
+                Some(registry.clone()),
+                &pool,
+                &agent,
+                0,
+            )
+            .await;
             // Before the spawned clear runs, E's marker turns Herdr; its verdict was taken already.
             let marker = crate::services::tmux_common::session_temp_path(&e_name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "herdr").unwrap();
             let slot_threads = [te, tf];
-            let early = {
-                let runs = super::super::RUNTIME_CLEARS_DONE.lock().unwrap();
-                runs.iter().any(|run| run.as_slice() == slot_threads)
-            };
-            assert!(
-                !early,
+            assert_eq!(
+                runtime_clear_completion_count(&slot_threads),
+                0,
                 "{ctx}: the marker is written before the spawned clear"
             );
             assert_eq!(cleared, Ok(1), "{ctx}: only E's row is idled");
@@ -633,7 +840,7 @@ mod host {
                     name(n)
                 );
             }
-            let applied = Some(ManagedReset::Applied(Some(e_name.clone())));
+            let applied = Ok(Some(e_name.clone()));
             assert!(
                 matches!(clears.as_slice(), [(e, reset)] if *e == te && *reset == applied),
                 "{ctx}: {clears:?}"
@@ -651,6 +858,7 @@ mod host {
         let root = tempfile::TempDir::new().unwrap();
         let _root =
             TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
+        crate::services::discord::install_engine_probes();
         let tmux = TmuxEnv::install(Tmux::MissingBinary);
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -676,21 +884,21 @@ mod host {
             }
         };
 
-        let reset = super::super::reset_slot_thread_bindings_excluding_pg;
+        let reset = reset_slot_thread_bindings_excluding_pg;
         let kept = before(configured[0], "p9b1-slot-1").await;
-        let done = reset(&pool, "p9b1-slot-1", 0, None, None).await;
+        let done = reset(slot_row_host_refusal, &pool, "p9b1-slot-1", 0, None, None).await;
         assert_eq!(done, Ok((0, 0, 0)), "registry-less reset");
         assert_eq!(before(configured[0], "p9b1-slot-1").await, kept, "no write");
 
         let empty = std::sync::Arc::new(crate::services::discord::health::HealthRegistry::new());
         let kept = before(configured[1], "p9b1-slot-2").await;
-        let clear = super::super::clear_slot_threads_for_slot_pg;
-        let cleared = clear(Some(empty), &pool, "p9b1-slot-2", 0).await;
+        let clear = clear_slot_threads_for_slot_pg;
+        let cleared = clear(slot_row_host_refusal, Some(empty), &pool, "p9b1-slot-2", 0).await;
         assert_eq!(cleared, Ok(0), "no runtime verdict");
         assert_eq!(before(configured[1], "p9b1-slot-2").await, kept, "no write");
 
         assert_eq!(
-            reset(&pool, "p9b1-slot-3", 0, None, None).await,
+            reset(slot_row_host_refusal, &pool, "p9b1-slot-3", 0, None, None).await,
             Ok((0, 1, 1))
         );
         assert_eq!(
@@ -714,6 +922,7 @@ mod host {
         let root = tempfile::TempDir::new().unwrap();
         let _root =
             TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
+        crate::services::discord::install_engine_probes();
         let tmux = TmuxEnv::install(Tmux::MissingBinary);
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -746,14 +955,30 @@ mod host {
             exec(&pool, sql, &[Some(&key), Some(&thread.to_string())]).await;
             force_presence_for_test(name, presence);
         }
-        let reset = super::super::reset_slot_thread_bindings_excluding_pg;
+        let reset = reset_slot_thread_bindings_excluding_pg;
         assert_eq!(
-            reset(&pool, "s1b-fix-slot-1", 0, None, None).await,
+            reset(
+                slot_row_host_refusal,
+                &pool,
+                "s1b-fix-slot-1",
+                0,
+                None,
+                None
+            )
+            .await,
             Ok((0, 0, 1))
         );
         assert_eq!(slot_map(&pool, "s1b-fix-slot-1").await, ["{}"], "rows gone");
         assert_eq!(
-            reset(&pool, "s1b-fix-slot-2", 0, None, None).await,
+            reset(
+                slot_row_host_refusal,
+                &pool,
+                "s1b-fix-slot-2",
+                0,
+                None,
+                None
+            )
+            .await,
             Ok((0, 1, 1))
         );
         assert_eq!(
@@ -762,7 +987,15 @@ mod host {
             "legacy key"
         );
         assert_eq!(
-            reset(&pool, "s1b-fix-slot-3", 0, None, None).await,
+            reset(
+                slot_row_host_refusal,
+                &pool,
+                "s1b-fix-slot-3",
+                0,
+                None,
+                None
+            )
+            .await,
             Ok((0, 0, 0))
         );
         let kept = format!("{{\"0\": \"{failed}\"}}");

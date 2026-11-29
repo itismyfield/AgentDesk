@@ -1,5 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
+for _adk_deploy_arg in "$@"; do
+    case "$_adk_deploy_arg" in
+        --peers-only|--check-role)
+            printf '✗ %s is no longer supported.\n' "$_adk_deploy_arg" >&2
+            exit 2 ;;
+    esac
+    [ "$_adk_deploy_arg" = --help ] || continue
+    cat <<'EOF'
+Usage: deploy-release.sh [--all-nodes|--cluster] [--peer <alias>] [--fast] [--strict-prompts]
+A populated peers file enables cluster deployment by default when building from source. The initiating node sends the signed binary to peers.
+AGENTDESK_DEPLOY_ALL_NODES=0 selects a single-node deploy.
+AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=1 explicitly enables peer source builds.
+EOF
+    exit 0
+done
+unset _adk_deploy_arg
 . "$(dirname "$0")/lib/deploy_allow_degraded.sh"
 _deploy_allow_degraded_validate "$@" || exit 2
 # --strict-prompts: prompt 0건 = inspection unavailable(exit 2); release deploy stops.
@@ -55,8 +71,8 @@ fi
 #   AGENTDESK_DEPLOY_ALLOW_DIRTY=1     allow deploying with local changes.
 #   AGENTDESK_DEPLOY_TARGET_SHA=<sha>  deploy this CI-Main-green origin/main ancestor, not the tip.
 # Cluster schema order: Postgres is shared and an old binary cannot boot on a
-# schema newer than it embeds. Every --all-nodes peer builds the source built here,
-# never a newer origin/main; a deploy that advances the schema deploys the single
+# schema newer than it embeds. Cluster peers install the signed binary for the
+# pinned source. A deploy that advances the schema deploys the single
 # peer BEFORE this node migrates or restarts, and without --all-nodes it is refused
 # when peers exist.
 #   AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=1  skip that pin and order (peers
@@ -688,7 +704,7 @@ PY
 
 _clean_release_build_cache_after_staging() {
     [ "${AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP:-0}" != "1" ] || return 0
-    [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 0
+    [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "${PEER_BINARY_ACCEPTED:-0}" != 1 ] || return 0
 
     local -a clean_cmd
     echo "▸ Cleaning ${DEPLOY_BUILD_PROFILE} build cache after staging binary (under build token)..."
@@ -1635,19 +1651,20 @@ _resolve_deploy_peers() {
             | grep -vE '^$'
         return 0
     fi
-    if [ -f "$DEPLOY_PEERS_FILE" ]; then
-        sed -E 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//' "$DEPLOY_PEERS_FILE" \
-            | grep -vE '^$'
-        return 0
-    fi
-    printf ''
+    _read_deploy_peers_file
+}
+
+_read_deploy_peers_file() {
+    [ -f "$DEPLOY_PEERS_FILE" ] || return 0
+    sed -E 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d' "$DEPLOY_PEERS_FILE"
 }
 
 _deploy_peer_env_prelude() {
-    printf 'AGENTDESK_DEPLOY_PEER_INVOCATION=1'
+    printf 'AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=%q' \
+        "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}"
     local name value
     # Host-local paths (binary, repo, root, lock) are deliberately absent: the peer resolves
-    # its own, so it builds its synced checkout under the root its verdict is read from.
+    # its own under the root its verdict is read from.
     for name in \
         AGENTDESK_CODESIGN_IDENTITY \
         AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN \
@@ -1713,6 +1730,7 @@ def clean(value):
 
 marker_status = "missing"
 marker_detail = "no terminal marker"
+peer_binary_failure = ""
 # #5071 S0b r2 F2: the port the health body is read from must come from the SAME
 # log the terminal marker comes from, because that log is one deploy runs whole
 # transcript (deploy-release.sh re-execs itself detached with stdout redirected to
@@ -1732,7 +1750,9 @@ try:
                 marker_detail = line
             elif re.fullmatch(r"═══ DEPLOY FAILED \\(exit=[0-9]+\\) ═══", line):
                 marker_status = "failure"
-                marker_detail = line
+                marker_detail = peer_binary_failure or line
+            elif line.startswith("✗ DEPLOY_FAILED_PEER: "):
+                peer_binary_failure = line[len("✗ "):]
             else:
                 port_match = re.fullmatch(
                     r"▸ Waiting for release health on :([0-9]+)\\.\\.\\.", line
@@ -2102,22 +2122,30 @@ _cleanup_peer_binary"
 
 _select_peer_binary() {
     PEER_BINARY_ACCEPTED=0
-    [ -n "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" ] || return 0
     local head started="$SECONDS"
-    head="$(git -C "$REPO" rev-parse HEAD)" || head=""
-    if [ "${DEPLOY_PEER_INVOCATION:-0}" != 1 ]; then
+    if [ -z "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" ]; then
+        [ "${DEPLOY_PEER_INVOCATION:-0}" = 1 ] && [ "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}" != 1 ] || return 0
+        PEER_BINARY_FAILURE="no signed binary received"
+    elif [ "${DEPLOY_PEER_INVOCATION:-0}" != 1 ]; then
         PEER_BINARY_FAILURE="not a peer invocation"
-    elif [ -z "$head" ] || [ "$head" != "${DEPLOY_TARGET_SHA:-}" ]; then
-        PEER_BINARY_FAILURE="head/target mismatch: head=${head:-unavailable} target=${DEPLOY_TARGET_SHA:-unset}"
-    elif _verify_peer_binary "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" "$head"; then
-        SOURCE_BINARY="$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR/agentdesk"
-        PEER_BINARY_ACCEPTED=1
+    else
+        head="$(git -C "$REPO" rev-parse HEAD)" || head=""
+        if [ -z "$head" ] || [ "$head" != "${DEPLOY_TARGET_SHA:-}" ]; then
+            PEER_BINARY_FAILURE="head/target mismatch: head=${head:-unavailable} target=${DEPLOY_TARGET_SHA:-unset}"
+        elif _verify_peer_binary "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" "$head"; then
+            SOURCE_BINARY="$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR/agentdesk"
+            PEER_BINARY_ACCEPTED=1
+        fi
     fi
     if [ "$PEER_BINARY_ACCEPTED" = 1 ]; then
         echo "✓ [peer-binary] verified; using signed release binary (source=$head)"
     else
-        echo "▸ [peer-binary] fallback: $PEER_BINARY_FAILURE; building on peer"
         _cleanup_peer_binary
+        if [ "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}" != 1 ]; then
+            echo "✗ DEPLOY_FAILED_PEER: $PEER_BINARY_FAILURE" >&2
+            return 1
+        fi
+        echo "▸ [peer-binary] fallback: $PEER_BINARY_FAILURE; building on peer"
     fi
     echo "▸ [timing] phase=peer-verify seconds=$((SECONDS - started)) accepted=$PEER_BINARY_ACCEPTED"
 }
@@ -2222,7 +2250,7 @@ _deploy_to_one_peer() {
         remote_cd_command='remote_root="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"; cd "${AGENTDESK_REPO_DIR:-$remote_root/workspaces/agentdesk}"'
     fi
     if [ -n "${DEPLOY_TARGET_SHA:-}" ]; then
-        # The peer must build the leader's pinned source, so a leader HEAD elsewhere is refused.
+        # The transfer must match the pinned source, so a local HEAD elsewhere is refused.
         if [ "$expected_repo_head" != "$DEPLOY_TARGET_SHA" ]; then
             echo "✗ [peer:$peer] leader HEAD ($expected_repo_head) is not AGENTDESK_DEPLOY_TARGET_SHA ($DEPLOY_TARGET_SHA); refusing peer deploy"
             return 1
@@ -2248,6 +2276,14 @@ ${remote_cd_command}
 git fetch --quiet origin main
 git checkout --quiet main
 git merge --quiet --ff-only origin/main"
+    fi
+    if [ "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}" != 1 ]; then
+        # The pinned checkout must honor the binary-only policy.
+        remote_presync_command="$remote_presync_command"'
+if ! grep -Fq "echo \"✗ DEPLOY_FAILED_PEER: \$PEER_BINARY_FAILURE\"" scripts/deploy-release.sh 2>/dev/null; then
+    echo "✗ DEPLOY_FAILED_PEER: target checkout does not support binary-only peer deploys." >&2
+    exit 1
+fi'
     fi
     echo "▸ [peer:$peer] Pre-syncing repo (fast-forward only)..."
     if ! ssh -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$peer" "bash -lc $(printf '%q' "$remote_presync_command")"; then
@@ -2298,9 +2334,13 @@ echo \"\$port\"")"'')"; then
     if _prepare_peer_binary "$peer" "$remote_cd_command" "$peer_adk_rel" "$expected_repo_head"; then
         env_prelude="$env_prelude $PEER_BINARY_ENV"
     else
+        if [ "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}" != 1 ]; then
+            echo "✗ [peer:$peer] DEPLOY_FAILED_PEER: $PEER_BINARY_FAILURE" >&2
+            return 1
+        fi
         echo "▸ [peer-binary] fallback: $PEER_BINARY_FAILURE; building on peer $peer"
     fi
-    # The child builds the checkout the cd above selected and pre-synced, whatever the peer login env says.
+    # Run the pre-synced peer checkout under its own release root.
     remote_deploy_command="${remote_cd_command} && AGENTDESK_REPO_DIR=\"\$PWD\" ${env_prelude} AGENTDESK_DEPLOY_LOG=$(printf '%q' "$peer_log_path") bash scripts/deploy-release.sh${quoted_args}"
 
     PEER_LEG_LAUNCHED=1
@@ -2379,8 +2419,8 @@ _schema_order_refusal() {
 _cluster_target_refusal() {
     # An external artifact has no source the cluster peers could be pinned to.
     [ "$DEPLOY_ALL_NODES" = "1" ] && [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 0
-    echo "✗ [schema-order] AGENTDESK_DEPLOY_BINARY cannot be tied to the source the peers build; deploy a build of this source"
-    echo "  Set AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=1 only when the peers may build another source."
+    echo "✗ [schema-order] AGENTDESK_DEPLOY_BINARY cannot be tied to the source the peers receive; deploy a build of this source"
+    echo "  Set AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=1 only when the peers may stay on another source."
     return 1
 }
 
@@ -2446,8 +2486,7 @@ _classify_schema_peer_failure() {
 }
 
 _pin_cluster_target_to_built_source() {
-    # Every cluster peer builds exactly the staged source, never a newer origin/main,
-    # whether or not this deploy advances the schema.
+    # Pin the peer transfer to the staged source before either migration or activation.
     local head_sha
     [ "$DEPLOY_ALL_NODES" = "1" ] && [ -n "$(_schema_order_peers)" ] || return 0
     _cluster_target_refusal || return 1
@@ -2591,6 +2630,7 @@ sleep $(printf '%q' "$DEPLOY_DELAY_SECS")
 export AGENTDESK_REPORT_CHANNEL_ID=$(printf '%q' "$REPORT_CHANNEL_ID")
 export AGENTDESK_REPORT_PROVIDER=$(printf '%q' "$REPORT_PROVIDER")
 export AGENTDESK_REPO_DIR=$(printf '%q' "$REPO")
+export AGENTDESK_ROOT_DIR=$(printf '%q' "$ADK_REL")
 export AGENTDESK_DEPLOY_DETACHED_CHILD=1
 export AGENTDESK_DEPLOY_LOG_PATH=$(printf '%q' "$log_path")
 export AGENTDESK_DEPLOY_TEST_MODE=$(printf '%q' "$DEPLOY_TEST_MODE")
@@ -2608,6 +2648,8 @@ export AGENTDESK_DEPLOY_SKIP_FRESHNESS=$(printf '%q' "${AGENTDESK_DEPLOY_SKIP_FR
 export AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=$(printf '%q' "${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}")
 export AGENTDESK_DEPLOY_TARGET_SHA=$(printf '%q' "${AGENTDESK_DEPLOY_TARGET_SHA:-}")
 export AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=$(printf '%q' "${AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS:-0}")
+export AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=$(printf '%q' "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}")
+export AGENTDESK_DEPLOY_BUILD_ANYWHERE=$(printf '%q' "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-0}")
 export AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT=$(printf '%q' "${AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT:-0}")
 $(if [ "${AGENTDESK_DEPLOY_ALLOW_DEGRADED+x}" = x ]; then printf 'export AGENTDESK_DEPLOY_ALLOW_DEGRADED=%q' "$AGENTDESK_DEPLOY_ALLOW_DEGRADED"; fi)
 export AGENTDESK_DEPLOY_MAX_LOADAVG=$(printf '%q' "${AGENTDESK_DEPLOY_MAX_LOADAVG:-}")
@@ -2621,7 +2663,7 @@ export AGENTDESK_DEPLOY_LOCK_FILE=$(printf '%q' "$DEPLOY_LOCK_FILE")
 export AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS=$(printf '%q' "$DEPLOY_LOCK_TIMEOUT_SECS")
 export AGENTDESK_DEPLOY_PEER_VERDICT_TIMEOUT_SECS=$(printf '%q' "$DEPLOY_PEER_VERDICT_TIMEOUT_SECS")
 export AGENTDESK_DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=$(printf '%q' "$DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS")
-export AGENTDESK_DEPLOY_ALL_NODES=$(printf '%q' "${AGENTDESK_DEPLOY_ALL_NODES:-0}")
+export AGENTDESK_DEPLOY_ALL_NODES=$(printf '%q' "${DEPLOY_ALL_NODES:-0}")
 export AGENTDESK_DEPLOY_PEERS=$(printf '%q' "${AGENTDESK_DEPLOY_PEERS:-}")
 export AGENTDESK_DEPLOY_PEERS_FILE=$(printf '%q' "${AGENTDESK_DEPLOY_PEERS_FILE:-}")
 export AGENTDESK_DEPLOY_PEER_INVOCATION=$(printf '%q' "${AGENTDESK_DEPLOY_PEER_INVOCATION:-0}")
@@ -2663,6 +2705,13 @@ EOF
     echo "    codesign, health timeout), fix it in this same turn, and re-run deploy-release.sh."
 }
 
+if [ -z "${AGENTDESK_DEPLOY_ALL_NODES:-}" ] && [ "$DEPLOY_PEER_INVOCATION" != 1 ] \
+    && [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ]; then
+    configured_peers="$(_read_deploy_peers_file)"
+    [ -z "$configured_peers" ] || DEPLOY_ALL_NODES=1
+    unset configured_peers
+fi
+
 if _self_hosted_release_session; then
     _spawn_detached_helper "$@"
     exit 0
@@ -2670,25 +2719,6 @@ fi
 
 _acquire_release_deploy_lock "$@"
 DEPLOY_RUN_STARTED="$SECONDS"
-
-# #4255: resource-contention pre-flight — refuse (or, with the force hatch,
-# warn) BEFORE any expensive build work when the machine is already saturated by
-# another builder / high-load process, which twice KILLED a mid-flight deploy
-# (07-05 concurrent UE build, 07-07 runaway ugrep). Runs on EVERY node: each
-# peer invokes this same script under its own lock, so it checks its own local
-# resources. Exact-name builder matching (pgrep -x) means the ssh client, sshd,
-# and the deploy script itself are never mistaken for contention, and the
-# high-CPU scan excludes this deploy's own process group. Skipped in the
-# detached-helper dry run (DEPLOY_TEST_MODE=1), which never builds.
-if [ "$DEPLOY_TEST_MODE" != "1" ]; then
-    # Only source builds below enter the canonical build_token.py queue (#5818).
-    # External artifacts do not acquire that token and keep the original guard.
-    if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ]; then
-        _preflight_resource_contention canonical-build-token || exit 1
-    else
-        _preflight_resource_contention || exit 1
-    fi
-fi
 
 # #743: Zero-inflight gate for create-pr dispatches on the release runtime.
 # A restart during an in-flight create-pr dispatch leaves its completion
@@ -2748,29 +2778,13 @@ _schema_order_guard_before_build || exit 1
 # Ensure release dir exists
 mkdir -p "$ADK_REL"/{bin,config,data,logs}
 
-export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-15G}"
-if setup_sccache_env; then
-    echo "▸ sccache cache: $SCCACHE_DIR (size $SCCACHE_CACHE_SIZE)"
-else
-    echo "⚠ sccache not found in PATH; continuing without rustc wrapper"
-    echo "  Install it first for faster release builds (for example: brew install sccache)"
-    echo "  See docs/ci/sccache-setup.md"
-    # Explicitly clear any rustc-wrapper coming from .cargo/config.toml so we
-    # don't fail the build when the binary is missing.
-    export RUSTC_WRAPPER=""
-    export CARGO_BUILD_RUSTC_WRAPPER=""
-fi
-
 # Build the release binary from HEAD by default; an external AGENTDESK_DEPLOY_BINARY is
 # deployed only while it reports both its O writer and OperatorResume off.
-_ensure_dashboard_dependencies
 _check_repo_remote_freshness
 if _external_artifact_would_skip_o_writer; then
     exit 1
 elif [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then
     SOURCE_BINARY="$AGENTDESK_DEPLOY_BINARY"
-else
-    SOURCE_BINARY="$(_resolve_default_release_binary "$DEPLOY_BUILD_PROFILE")"
 fi
 # Cluster peers are pinned to this commit, so record it before building; an
 # external artifact has no source to record.
@@ -2780,8 +2794,31 @@ fi
 echo "▸ [timing] phase=release-preflight seconds=$((SECONDS - DEPLOY_RUN_STARTED))"
 BINARY_PHASE_STARTED="$SECONDS"
 DEPLOY_BINARY_PLATFORM="$(_peer_binary_platform)" || DEPLOY_BINARY_PLATFORM=""
-_select_peer_binary
+_select_peer_binary || exit 1
 if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then
+    if [ "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-0}" != 1 ] && [ -f "$ADK_REL/config/deploy-builder.txt" ]; then
+        deploy_builder="$(sed -nE 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d; p; q' \
+            "$ADK_REL/config/deploy-builder.txt")"
+        if [ -n "$deploy_builder" ] && [ "$(hostname -s)" != "$deploy_builder" ]; then
+            printf '✗ Source builds are restricted to %s. Run deploy-release.sh on %s to send its binary to this host.\n' \
+                "$deploy_builder" "$deploy_builder" >&2
+            exit 1
+        fi
+    fi
+    _preflight_resource_contention canonical-build-token || exit 1
+    SOURCE_BINARY="$(_resolve_default_release_binary "$DEPLOY_BUILD_PROFILE")"
+    export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-15G}"
+    if setup_sccache_env; then
+        echo "▸ sccache cache: $SCCACHE_DIR (size $SCCACHE_CACHE_SIZE)"
+    else
+        echo "⚠ sccache not found in PATH; continuing without rustc wrapper"
+        echo "  Install it first for faster release builds (for example: brew install sccache)"
+        echo "  See docs/ci/sccache-setup.md"
+        # Explicitly clear any rustc-wrapper coming from .cargo/config.toml so we
+        # don't fail the build when the binary is missing.
+        export RUSTC_WRAPPER=""
+        export CARGO_BUILD_RUSTC_WRAPPER=""
+    fi
     # Cap token wait duration by the deploy-lock wait; this is not a shared absolute deadline.
     # An explicit operator override still wins.
     export ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS="${ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS:-$DEPLOY_LOCK_TIMEOUT_SECS}"
@@ -2840,6 +2877,8 @@ if _dashboard_build_commit keep "$REPO" "$ADK_REL/dashboard/dist"; then
     KEEP_DEPLOYED_DASHBOARD=1
     STAGING_PHASE_STARTED="$SECONDS"
 else
+    _preflight_resource_contention || exit 1
+    _ensure_dashboard_dependencies
     echo "▸ Building dashboard..."
     DASHBOARD_BUILD_COMMIT="$(_dashboard_build_commit capture "$REPO")" || DASHBOARD_BUILD_COMMIT=""
     (cd "$REPO/dashboard" && npm run build --silent)
@@ -4034,8 +4073,6 @@ POST_DEPLOY_SMOKE_E35_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_E35_DEADLINE_S:-
 POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S:-120}"
 POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S:-150}"
 POST_DEPLOY_SMOKE_CREATE_ISSUE="${AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE:-off}"
-POST_DEPLOY_SMOKE_STAMP="$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'unknown')-$$"
-POST_DEPLOY_SMOKE_EVIDENCE="$ADK_REL/logs/post-deploy-smoke-${POST_DEPLOY_SMOKE_STAMP}.log"
 POST_DEPLOY_SMOKE_TMP_DIR=""
 POST_DEPLOY_SMOKE_HEALTH_BODY=""
 POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY=""
@@ -4806,6 +4843,7 @@ PY
 
 _run_post_deploy_functional_smoke() {
     local failed=0 recovery_gap recovery_confirmed=false
+    local peer_deploy_failed="${1:-0}"
     _post_deploy_smoke_wedge_reset
     POST_DEPLOY_SMOKE_READY=false
     POST_DEPLOY_SMOKE_FAILURES=()
@@ -4813,6 +4851,10 @@ _run_post_deploy_functional_smoke() {
     POST_DEPLOY_SMOKE_RELAY_PATH=""
     POST_DEPLOY_SMOKE_DURABLE_COVERAGE="unevaluable: E-35 did not run"
     POST_DEPLOY_SMOKE_TURN_COVERAGE="not run: turn scenarios did not execute"
+    if [ "$peer_deploy_failed" = 1 ]; then
+        POST_DEPLOY_SMOKE_DURABLE_COVERAGE="unevaluable: E-35 skipped because peer deployment failed"
+        POST_DEPLOY_SMOKE_TURN_COVERAGE="E-1=skipped E-35=skipped E-50=skipped E-51=skipped: peer deployment failed"
+    fi
     mkdir -p "$ADK_REL/logs" || return 1
     : > "$POST_DEPLOY_SMOKE_EVIDENCE" || return 1
     POST_DEPLOY_SMOKE_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-post-deploy-smoke.XXXXXX") || return 1
@@ -4834,7 +4876,9 @@ _run_post_deploy_functional_smoke() {
     if ! _post_deploy_smoke_check_fail_closed_warn_rate; then
         failed=1
     fi
-    if [ "${POST_DEPLOY_SMOKE_SCOPE:-full}" = "api" ]; then
+    if [ "$peer_deploy_failed" = 1 ]; then
+        _post_deploy_smoke_note "relay ${POST_DEPLOY_SMOKE_TURN_COVERAGE}" || failed=1
+    elif [ "${POST_DEPLOY_SMOKE_SCOPE:-full}" = "api" ]; then
         POST_DEPLOY_SMOKE_DURABLE_COVERAGE="not evaluated: operator selected API smoke scope"
         POST_DEPLOY_SMOKE_TURN_COVERAGE="not evaluated: operator selected API smoke scope"
         _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51=not evaluated: API smoke scope; no provider turns or Discord test messages" || failed=1
@@ -4947,57 +4991,66 @@ turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did n
     return 0
 }
 
-SMOKE_PHASE_STARTED="$SECONDS"
+_run_post_deploy_smoke_stage() {
+    local smoke_peer_failed="$1" smoke_phase_started="$SECONDS"
+    POST_DEPLOY_SMOKE_STAMP="$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'unknown')-$$"
+    POST_DEPLOY_SMOKE_EVIDENCE="$ADK_REL/logs/post-deploy-smoke-${POST_DEPLOY_SMOKE_STAMP}.log"
 # >>> BEGIN smoke-disposition region (#5244)
-echo "▸ Running post-deploy functional smoke (#4262)..."
-# INVARIANT: the ENTIRE smoke block is fail-open. We are past DEPLOY_OK, so a
-# functional failure must degrade to a loud warning + channel alert + local
-# issue draft and let the script continue. It must NEVER roll back, exit 1,
-# poison the healthy deploy's exit code, or skip watchdog/PG-tunnel install,
-# _write_release_source_manifest, or _deploy_to_all_peers below.
-#
-# The smoke function runs from an `if` guard, suspending `set -e` within it;
-# each fallible step is nevertheless explicitly guarded or carries `|| return`.
-if _run_post_deploy_functional_smoke; then
-    if case "$POST_DEPLOY_SMOKE_WEDGE_COVERAGE:$POST_DEPLOY_SMOKE_DURABLE_COVERAGE" in
-        "$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE:$POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE") true ;;
-        *) false ;;
-    esac
-    then
-    case "$POST_DEPLOY_SMOKE_WEDGE_COVERAGE" in
-        "$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE")
-            echo "✓ Post-deploy functional smoke passed (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
-            ;;
-        *)
-            echo "△ Post-deploy functional smoke completed with coverage gap (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
-            ;;
-    esac
+    echo "▸ Running post-deploy functional smoke (#4262)..."
+    # INVARIANT: the ENTIRE smoke block is fail-open. We are past DEPLOY_OK, so a
+    # functional failure must degrade to a loud warning + channel alert + local
+    # issue draft and let the script continue. It must NEVER roll back, exit 1,
+    # poison the healthy deploy's exit code, or skip watchdog/PG-tunnel install,
+    # _write_release_source_manifest, or peer verdict handling.
+    #
+    # The smoke function runs from an `if` guard, suspending `set -e` within it;
+    # each fallible step is nevertheless explicitly guarded or carries `|| return`.
+    if _run_post_deploy_functional_smoke "${smoke_peer_failed:-0}"; then
+        if case "$POST_DEPLOY_SMOKE_WEDGE_COVERAGE:$POST_DEPLOY_SMOKE_DURABLE_COVERAGE" in
+            "$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE:$POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE") true ;;
+            *) false ;;
+        esac
+        then
+            case "$POST_DEPLOY_SMOKE_WEDGE_COVERAGE" in
+                "$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE")
+                    echo "✓ Post-deploy functional smoke passed (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
+                    ;;
+                *)
+                    echo "△ Post-deploy functional smoke completed with coverage gap (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
+                    ;;
+            esac
             echo "  durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE}"
             echo "  turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
-    else
+        else
             echo "△ Post-deploy functional smoke completed with coverage gap (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
             echo "  turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
+        fi
+    else
+        echo "⚠ POST-DEPLOY FUNCTIONAL SMOKE FAILED — deploy remains healthy (fail-open)"
+        echo "  relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}"
+        echo "  turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
+        echo "  evidence: $POST_DEPLOY_SMOKE_EVIDENCE"
+        if [ -n "$POST_DEPLOY_SMOKE_TMP_DIR" ]; then
+            rm -rf "$POST_DEPLOY_SMOKE_TMP_DIR" 2>/dev/null || true
+            POST_DEPLOY_SMOKE_TMP_DIR=""
+        fi
+        if [ "${#POST_DEPLOY_SMOKE_FAILURES[@]}" -eq 0 ]; then
+            POST_DEPLOY_SMOKE_FAILURES+=("smoke harness failed before recording a functional finding")
+        fi
+        _report_post_deploy_smoke_failure || true
     fi
-else
-    echo "⚠ POST-DEPLOY FUNCTIONAL SMOKE FAILED — deploy remains healthy (fail-open)"
-    echo "  relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}"
-    echo "  turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
-    echo "  evidence: $POST_DEPLOY_SMOKE_EVIDENCE"
-    if [ -n "$POST_DEPLOY_SMOKE_TMP_DIR" ]; then
-        rm -rf "$POST_DEPLOY_SMOKE_TMP_DIR" 2>/dev/null || true
-        POST_DEPLOY_SMOKE_TMP_DIR=""
-    fi
-    if [ "${#POST_DEPLOY_SMOKE_FAILURES[@]}" -eq 0 ]; then
-        POST_DEPLOY_SMOKE_FAILURES+=("smoke harness failed before recording a functional finding")
-    fi
-    _report_post_deploy_smoke_failure || true
-fi
 # <<< END smoke-disposition region (#5244)
-echo "▸ [timing] phase=smoke seconds=$((SECONDS - SMOKE_PHASE_STARTED))"
+    echo "▸ [timing] phase=smoke seconds=$((SECONDS - smoke_phase_started))"
 
-# Continuous E2E companion: dormant without its machine-local config, and never a deploy failure.
-bash "$SCRIPT_DIR/e2e/continuous/after_deploy.sh" "$REPO" "$(git -C "$REPO" rev-parse HEAD 2>/dev/null)" \
-    "$POST_DEPLOY_SMOKE_STAMP" || true
+    # Continuous E2E companion: dormant without its machine-local config, and never a deploy failure.
+    bash "$SCRIPT_DIR/e2e/continuous/after_deploy.sh" "$REPO" "$(git -C "$REPO" rev-parse HEAD 2>/dev/null)" \
+        "$POST_DEPLOY_SMOKE_STAMP" || true
+}
+
+. "$SCRIPT_DIR/lib/deploy_smoke_order.sh"
+if ! _post_deploy_smoke_waits_for_peers; then
+    _run_post_deploy_smoke_stage "$SCHEMA_PEERS_FIRST_FAILED" || true
+fi
 
 # >>> BEGIN retired-relay-watchdog cleanup
 # Retire an old installation after a successful deploy; an absent job is a no-op.
@@ -5023,7 +5076,7 @@ _write_release_source_manifest
 # Ordering is the fix, not a smarter regex: while peers are being deployed this
 # transcript carries NO terminal marker, which is the truth — there is no verdict
 # yet. A refused peer exits non-zero and the EXIT trap prints DEPLOY FAILED instead.
-_finish_cluster_stage "$@" || exit 1
+_finish_cluster_stage_with_smoke "$@" || exit 1
 echo "▸ [timing] phase=deploy-total seconds=$((SECONDS - DEPLOY_RUN_STARTED))"
 
 echo "═══ Deploy Complete ═══"

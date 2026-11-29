@@ -20,8 +20,7 @@ pub use crate::server::dto::kanban::{
     ForceTransitionBody, ListCardsQuery, PmDecisionBody, RedispatchCardBody, ReopenBody,
     RereviewBody, RetryCardBody, UpdateCardBody,
 };
-use crate::services::discord::host_teardown_gate::row_host_refusal;
-use crate::services::kanban_cards::entry_transactions;
+use crate::services::discord::{SharedData, host_teardown_gate::row_host_refusal};
 use crate::services::turn_lifecycle::{
     ForceKillVerdict, force_kill_row_verdict, force_kill_turn_with_verdict,
 };
@@ -146,7 +145,7 @@ fn target_tmux_name(target: &kanban_db::ActiveTurnTarget) -> &str {
 /// Kills each session on the host verdict the revert took before its transition.
 async fn cancel_turn_targets(
     state: &AppState,
-    verdicts: Vec<(&kanban_db::ActiveTurnTarget, ForceKillVerdict)>,
+    verdicts: Vec<(&kanban_db::ActiveTurnTarget, ForceKillVerdict<SharedData>)>,
     reason: &str,
 ) {
     for (target, verdict) in verdicts {
@@ -416,7 +415,7 @@ pub async fn create_card(
 
         return match load_card_json_pg(pool, &id).await {
             Ok(Some(card)) => {
-                crate::server::ws::emit_event(
+                crate::eventbus::emit_event(
                     &state.broadcast_tx,
                     "kanban_card_created",
                     card.clone(),
@@ -536,7 +535,7 @@ pub async fn update_card(
 
     match load_card_json_pg(pool, &id).await {
         Ok(Some(card)) => {
-            crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
+            crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
             Ok((StatusCode::OK, Json(json!({"card": card}))))
         }
         Ok(None) => Err(database_error("failed to read card after update")),
@@ -577,7 +576,7 @@ pub async fn assign_card(
 
         return match load_card_json_pg(pool, &id).await {
             Ok(Some(card)) => {
-                crate::server::ws::emit_event(
+                crate::eventbus::emit_event(
                     &state.broadcast_tx,
                     "kanban_card_updated",
                     card.clone(),
@@ -729,7 +728,7 @@ pub async fn retry_card(
 
     match load_card_json_pg(pool, &id).await {
         Ok(Some(card)) => {
-            crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
+            crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
             Ok((
                 StatusCode::OK,
                 Json(json!({
@@ -868,7 +867,7 @@ pub async fn redispatch_card(
 
     match load_card_json_pg(pool, &id).await {
         Ok(Some(card)) => {
-            crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
+            crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
             Ok((
                 StatusCode::OK,
                 Json(json!({
@@ -1039,7 +1038,7 @@ pub async fn assign_issue(
                 } else {
                     "kanban_card_updated"
                 };
-                crate::server::ws::emit_event(&state.broadcast_tx, event_name, card.clone());
+                crate::eventbus::emit_event(&state.broadcast_tx, event_name, card.clone());
                 Ok((
                     if upserted.created {
                         StatusCode::CREATED
@@ -1525,7 +1524,7 @@ pub async fn pm_decision(
 
     // Emit kanban_card_updated for the affected card
     if let Ok(Some(card)) = load_card_json_pg(transition_pool, &body.card_id).await {
-        crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card);
+        crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card);
     }
 
     Ok((
@@ -1729,7 +1728,7 @@ pub async fn rereview_card(
     };
 
     for entry_id in entry_ids {
-        if let Err(error) = entry_transactions::move_auto_queue_entry_to_dispatched_on_pg(
+        if let Err(error) = kanban_db::move_auto_queue_entry_to_dispatched_on_pg(
             pool,
             &entry_id,
             "rereview_dispatch",
@@ -1776,7 +1775,7 @@ pub async fn rereview_card(
         }
     }
 
-    crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
+    crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -2013,7 +2012,7 @@ pub async fn reopen_card(
                 }
 
                 if let Err(error) =
-                    entry_transactions::reactivate_done_auto_queue_entries_pg(pool, &id).await
+                    kanban_db::reactivate_done_auto_queue_entries_pg(pool, &id).await
                 {
                     return Err(database_error(format!("{error}")));
                 }
@@ -2043,7 +2042,7 @@ pub async fn reopen_card(
 
                 return match card {
                     Ok(Some(card)) => {
-                        crate::server::ws::emit_event(
+                        crate::eventbus::emit_event(
                             &state.broadcast_tx,
                             "kanban_card_updated",
                             card.clone(),
@@ -2359,7 +2358,7 @@ pub async fn force_transition(
                 });
             match card {
                 Ok(c) => {
-                    crate::server::ws::emit_event(
+                    crate::eventbus::emit_event(
                         &state.broadcast_tx,
                         "kanban_card_updated",
                         c.clone(),

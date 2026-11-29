@@ -2,7 +2,7 @@ use super::provider_dispatch::{StreamingTurn, execute};
 use crate::config::TestEnvVarGuard as Env;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::{adk_session, session_locator};
-use crate::services::platform::tmux::session_inventory::tests::ChannelNamespace;
+use crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace;
 use crate::services::provider::{CancelToken, ProviderKind};
 use std::{path::PathBuf, process::Command, sync::Arc, time::Duration};
 
@@ -345,12 +345,12 @@ else:
         config.policies.hot_reload = false;
         config.policies.dir = root.path().join("policies");
         std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let broadcast = crate::server::ws::new_broadcast();
+        let broadcast = crate::eventbus::new_broadcast();
         let state = crate::app_state::AppState {
             pg_pool: Some(pool.clone()),
             engine: crate::engine::PolicyEngine::new(&config).unwrap(),
             config: Arc::new(config),
-            batch_buffer: crate::server::ws::spawn_batch_flusher(broadcast.clone()),
+            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast.clone()),
             broadcast_tx: broadcast,
             health_registry: Some(registry),
             cluster_instance_id: None,

@@ -19,7 +19,7 @@ struct ForeignWatcher {
     cancel: Arc<std::sync::atomic::AtomicBool>,
     observation: inflight::o_seed_observation::Guard,
     _confirmation: TestConfirmation,
-    _namespace: crate::services::platform::tmux::session_inventory::tests::ChannelNamespace,
+    _namespace: crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace,
 }
 
 impl ForeignWatcher {
@@ -29,7 +29,7 @@ impl ForeignWatcher {
         let name = &fixture.foreign_name;
         let confirmation = TestConfirmation::new(channel.get());
         let namespace =
-            crate::services::platform::tmux::session_inventory::tests::ChannelNamespace::new(
+            crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace::new(
                 channel.get(),
                 fixture.host.socket.clone(),
             );
@@ -924,7 +924,7 @@ async fn a2_actual_foreign_watcher_release_mid_kick_read_is_superseded_then_supe
     let logs = capture_logs();
     let id = 69_184_131;
     let fixture = Fixture::connect_and_migrate_fixture(id, ProviderKind::Claude).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let (target_before_release, release_target) =
         install_owner_race_pause(fixture.rig.channel, "watcher_before_release");
     let (target_after_release, finish_target) =
@@ -1084,7 +1084,7 @@ async fn no_core_stale_canonical_phase(periodic_only: bool) {
         69_184_132
     };
     let fixture = Fixture::connect_and_migrate_fixture(id, ProviderKind::Claude).await;
-    fixture.produce_owners();
+    fixture.produce_owners().await;
     let prior = fixture
         .rig
         .shared

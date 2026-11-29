@@ -159,6 +159,797 @@ fn warnings<T>(run: impl FnOnce() -> T) -> (T, String) {
     (out, text)
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn completed_turn_with_only_native_input_custody_enqueues_nothing_pg() {
+    use crate::db::turns::TerminalOutcome;
+    use crate::services::discord::receipt_settle;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+    let (env, db, pool) = harness("completed turn with native input custody")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let runtime = env.dir().with_file_name("runtime-fixture");
+    let state = row(701, None);
+    let fixture = Fixture::at(runtime.join("fixture-history.json"), state.channel_id, true);
+    let record = fixture
+        .history
+        .native_boot_record("native-fixture", &fixture.ticket)
+        .unwrap();
+    assert!(record.settlement.outcome.is_none());
+    assert!(!record.settlement.cleanup_complete);
+    super::boot_custody::persist_native_boot_record(&runtime, &record).unwrap();
+    assert!(
+        receipt_settle::record(
+            Some(&pool),
+            &state,
+            TerminalOutcome::Completed,
+            chrono::Utc::now()
+        )
+        .await
+    );
+
+    let custody = runtime.join("discord_custody").join("claude");
+    let before = snapshot(&custody);
+    let filename = "0-native_input.json";
+    assert!(before.iter().any(|(path, _)| path.ends_with(filename)));
+    let enqueued = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(enqueued, 0);
+    assert!(notices.is_empty());
+    assert_eq!(snapshot(&custody), before);
+}
+
+#[cfg(unix)]
+async fn seed_legacy_notice(
+    pool: &PgPool,
+    notice: &super::custody_notice::Notice,
+    content: &str,
+) -> i64 {
+    use crate::services::message_outbox::{
+        OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
+    };
+
+    let id = enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+        pool,
+        OutboxMessage {
+            target: &notice.target,
+            content,
+            bot: "notify",
+            source: "boot_custody_notice",
+            reason_code: Some("boot_custody.notice"),
+            session_key: Some(&notice.session),
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE message_outbox SET session_notice = NULL WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_pending_native_only_notice_is_not_delivered_pg() {
+    use crate::db::turns::TerminalOutcome;
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+    use crate::services::discord::receipt_settle;
+
+    let (env, db, pool) = harness("legacy native-only notice")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (mock, channel) = (Discord::new().await, 72_280_700);
+    let runtime = env.dir().with_file_name("");
+    let custody = custody(&env);
+    let mut output = tui_direct(&env, channel, true);
+    output.user_msg_id += 1;
+    env.seed(&output, 0);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    let [good] = notices(&custody, &CLAUDE).try_into().unwrap();
+    let control = runtime.join("output-fixture");
+    fs::rename(&good.dir, &control).unwrap();
+    native_attempt(&runtime, channel, "original", NativeOutcome::Unsettled);
+    assert!(
+        receipt_settle::record(
+            Some(&pool),
+            &row(channel, None),
+            TerminalOutcome::Completed,
+            chrono::Utc::now(),
+        )
+        .await
+    );
+    let [bad] = notices(&custody, &CLAUDE).try_into().unwrap();
+    let legacy = "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.\nfixture stale";
+    let mut ids = vec![
+        seed_legacy_notice(&pool, &bad, legacy).await,
+        seed_legacy_notice(&pool, &good, &good.text).await,
+    ];
+    let before = snapshot(&custody);
+    assert_eq!(
+        enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
+        0
+    );
+    let statuses_before_drain: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = ANY($1) ORDER BY id")
+            .bind(&ids)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(snapshot(&custody), before);
+    fs::rename(&control, &good.dir).unwrap();
+    // A worker can claim a stale row before another boot sweep sees it.
+    ids.push(seed_legacy_notice(&pool, &bad, legacy).await);
+    drain_message_outbox_once(
+        &Arc::new(pool.clone()),
+        &mock.registry().await,
+        "custody-fixture",
+    )
+    .await;
+    let posts = mock.posts();
+    let statuses_after_drain: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = ANY($1) ORDER BY id")
+            .bind(&ids)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    finish(db, pool).await;
+
+    assert_eq!(
+        posts.len(),
+        1,
+        "only the real output notice may POST: {posts:?}"
+    );
+    assert!(posts[0].1["content"].as_str().unwrap().contains(&good.text));
+    assert_eq!(statuses_before_drain, ["cancelled", "pending"]);
+    assert_eq!(statuses_after_drain, ["cancelled", "sent", "cancelled"]);
+    assert_eq!(snapshot(&bad.dir), before);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_custody_notice_remote_leader_cannot_bypass_validation_pg() {
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+
+    let (env, db, pool) = harness("remote custody outbox leader")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (mock, channel) = (Discord::new().await, 72_280_700);
+    let registry = mock.registry().await;
+    let runtime = env.dir().with_file_name("");
+    let custody = custody(&env);
+    native_attempt(&runtime, channel, "native-only", NativeOutcome::Unsettled);
+    let [native_only] = notices(&custody, &CLAUDE).try_into().unwrap();
+    let mut output = tui_direct(&env, channel, true);
+    output.user_msg_id += 1;
+    env.seed(&output, 0);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    let actual_output = notices(&custody, &CLAUDE)
+        .into_iter()
+        .find(|notice| notice.session != native_only.session)
+        .unwrap();
+    let legacy = "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.\nfixture stale";
+    let wrong = seed_legacy_notice(&pool, &native_only, legacy).await;
+    let right = seed_legacy_notice(&pool, &actual_output, &actual_output.text).await;
+    let leader = tempfile::tempdir().unwrap();
+    let before = snapshot(&custody);
+    let shared = Arc::new(pool.clone());
+    env.with_root(leader.path(), async {
+        assert!(!leader.path().join("runtime/discord_custody").exists());
+        drain_message_outbox_once(&shared, &registry, "remote-before-validation").await;
+    })
+    .await;
+    let premature = mock.posts();
+    enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    env.with_root(leader.path(), async {
+        drain_message_outbox_once(&shared, &registry, "remote-after-validation").await;
+    })
+    .await;
+    let posts = mock.posts();
+    let states: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = ANY($1) ORDER BY id")
+            .bind(vec![wrong, right])
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    finish(db, pool).await;
+
+    assert!(premature.is_empty(), "legacy rows need shared validation");
+    assert_eq!(posts.len(), 1);
+    assert_eq!(
+        posts[0].1["content"].as_str(),
+        Some(actual_output.text.as_str())
+    );
+    assert_eq!(states, ["cancelled", "sent"]);
+    assert_eq!(snapshot(&custody), before);
+}
+
+#[cfg(unix)]
+thread_local! {
+    static BEFORE_BOOT_CUSTODY_RETRY: std::cell::Cell<Option<BootCustodyRetryPause>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(unix)]
+struct BootCustodyRetryPause {
+    reached: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(unix)]
+pub(super) async fn pause_before_boot_custody_retry() {
+    if let Some(pause) = BEFORE_BOOT_CUSTODY_RETRY.take() {
+        let _ = pause.reached.send(());
+        let _ = pause.resume.await;
+    }
+}
+
+#[cfg(unix)]
+async fn assert_remote_held_output_notice_recovers_after_boot_lock_contention(reacquire: bool) {
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+    use crate::services::message_outbox::dedupe_key_for_message;
+    use crate::test_support::wait::await_within;
+    use tokio::sync::{Notify, oneshot};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+    struct ObserveLockWait(Arc<Notify>);
+
+    impl<S: tracing::Subscriber> Layer<S> for ObserveLockWait {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            if event.metadata().name() == "boot_custody_lock_contended" {
+                self.0.notify_one();
+            }
+        }
+    }
+
+    let (env, db, pool) = harness("remote held output notice after boot contention")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (mock, channel) = (Discord::new().await, 72_280_700);
+    let registry = mock.registry().await;
+    let custody = custody(&env);
+    tui_direct(&env, channel, true);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    let [output] = notices(&custody, &CLAUDE).try_into().unwrap();
+    let before = snapshot(&custody);
+    let key = dedupe_key_for_message(
+        &output.target,
+        &output.text,
+        Some("boot_custody.notice"),
+        Some(&output.session),
+    )
+    .unwrap();
+    let id = seed_legacy_notice(&pool, &output, &output.text).await;
+    let leader = tempfile::tempdir().unwrap();
+    let shared = Arc::new(pool.clone());
+    env.with_root(leader.path(), async {
+        assert!(!leader.path().join("runtime/discord_custody").exists());
+        assert_eq!(
+            drain_message_outbox_once(&shared, &registry, "remote-hold-output").await,
+            1
+        );
+    })
+    .await;
+    assert!(
+        mock.posts().is_empty(),
+        "legacy rows need shared validation"
+    );
+    let held: (String, bool) =
+        sqlx::query_as("SELECT status, custody_notice_validated FROM message_outbox WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(held, ("held".into(), false));
+
+    let lock = super::custody_notice::retention::lock(&custody, true).unwrap();
+    let waiting_for_lock = Arc::new(Notify::new());
+    let subscriber = tracing_subscriber::registry().with(ObserveLockWait(waiting_for_lock.clone()));
+    crate::logging::test_capture::pin_callsite_interest();
+    let exited_under_contention = {
+        let _dispatch = tracing::subscriber::set_default(subscriber);
+        let mut task =
+            super::custody_notice::spawn_boot_custody_notice(&CLAUDE, Some(pool.clone()))
+                .expect("the custody boot task starts");
+        let cap = Duration::from_secs(20);
+        await_within(waiting_for_lock.notified(), cap).await;
+
+        let exited_under_contention = if reacquire {
+            let (reached, at_retry) = oneshot::channel();
+            let (resume, paused) = oneshot::channel();
+            BEFORE_BOOT_CUSTODY_RETRY.set(Some(BootCustodyRetryPause {
+                reached,
+                resume: paused,
+            }));
+            drop(lock);
+            await_within(at_retry, cap).await.unwrap();
+            let second_lock = super::custody_notice::retention::lock(&custody, false)
+                .expect("the blocking worker released the custody lock before retrying");
+            resume.send(()).unwrap();
+            let exited = await_within(
+                async {
+                    tokio::select! {
+                        result = &mut task => {
+                            result.unwrap();
+                            true
+                        }
+                        _ = waiting_for_lock.notified() => false,
+                    }
+                },
+                cap,
+            )
+            .await;
+            drop(second_lock);
+            exited
+        } else {
+            drop(lock);
+            false
+        };
+        if !exited_under_contention {
+            await_within(task, cap).await.unwrap();
+        }
+        exited_under_contention
+    };
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM message_outbox
+           WHERE target=$1 AND dedupe_key=$2 AND status='pending')",
+    )
+    .bind(&output.target)
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    env.with_root(
+        leader.path(),
+        drain_message_outbox_once(&shared, &registry, "remote-send-recovered-output"),
+    )
+    .await;
+    let posts = mock.posts();
+    let sent: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM message_outbox WHERE target=$1 AND dedupe_key=$2 AND status='sent'",
+    )
+    .bind(&output.target)
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    finish(db, pool).await;
+
+    assert_eq!(
+        posts.len(),
+        1,
+        "the boot task must recover held output: pending before drain = {pending}, exited during second contention = {exited_under_contention}"
+    );
+    assert!(pending, "the exact held notice must become pending");
+    assert_eq!(posts[0].1["content"].as_str(), Some(output.text.as_str()));
+    assert_eq!(sent, 1);
+    assert_eq!(snapshot(&custody), before);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn remote_held_output_notice_recovers_after_boot_lock_contention_pg() {
+    assert_remote_held_output_notice_recovers_after_boot_lock_contention(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn remote_held_output_notice_recovers_after_repeated_boot_lock_contention_pg() {
+    assert_remote_held_output_notice_recovers_after_boot_lock_contention(true).await;
+}
+
+#[cfg(unix)]
+enum NativeOutcome {
+    Unsettled,
+    NotSent,
+    Executed,
+    Withdrawn,
+}
+
+#[cfg(unix)]
+fn native_attempt(runtime: &Path, channel: u64, attempt: &str, outcome: NativeOutcome) {
+    use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+    let fixture = Fixture::at_execution(
+        runtime.join(format!("history-{attempt}.json")),
+        channel,
+        true,
+        attempt,
+    );
+    match outcome {
+        NativeOutcome::Unsettled => {}
+        NativeOutcome::NotSent => fixture
+            .history
+            .native_not_sent_blocking("native-fixture", &fixture.ticket)
+            .unwrap(),
+        NativeOutcome::Executed | NativeOutcome::Withdrawn => assert!(
+            fixture
+                .history
+                .record_native_outcome(
+                    "native-fixture",
+                    &fixture.ticket,
+                    &Fixture::outcome(match outcome {
+                        NativeOutcome::Executed => Disposition::Executed,
+                        _ => Disposition::WithdrawnNotExecuted,
+                    }),
+                )
+                .unwrap()
+        ),
+    }
+    let record = fixture
+        .history
+        .native_boot_record("native-fixture", &fixture.ticket)
+        .unwrap();
+    super::boot_custody::persist_native_boot_record(runtime, &record).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
+    let (env, db, pool) = harness("native copies without execution")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let runtime = env.dir().with_file_name("");
+    let custody = custody(&env);
+    let cases = [
+        (811, NativeOutcome::Unsettled),
+        (821, NativeOutcome::Withdrawn),
+    ];
+    for (channel, _) in &cases {
+        native_attempt(
+            &runtime,
+            *channel,
+            &format!("rejected-{channel}"),
+            NativeOutcome::NotSent,
+        );
+    }
+    native_attempt(&runtime, 831, "rejected-831", NativeOutcome::NotSent);
+    let pending = notices(&custody, &CLAUDE)
+        .into_iter()
+        .find(|notice| notice.target == "channel:831")
+        .unwrap();
+    let pending_id = seed_legacy_notice(&pool, &pending, &pending.text).await;
+    for (channel, outcome) in cases {
+        native_attempt(&runtime, channel, &format!("retry-{channel}"), outcome);
+    }
+    native_attempt(&runtime, 831, "retry-831", NativeOutcome::Unsettled);
+    let before = snapshot(&custody);
+    let enqueued = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    let entries = rows(&pool).await;
+    let retained: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
+        .bind(pending_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    finish(db, pool).await;
+
+    assert_eq!(retained, "pending");
+    assert_eq!(enqueued, 3);
+    let mut targets: Vec<_> = entries.iter().map(|entry| entry.0.as_str()).collect();
+    targets.sort_unstable();
+    assert_eq!(targets, ["channel:811", "channel:821", "channel:831"]);
+    assert!(entries.iter().all(|entry| {
+        entry.6 == "pending"
+            && entry.5.lines().next() == Some("⚠️ 이 턴의 입력이 전달되지 않았습니다.")
+    }));
+    assert_eq!(snapshot(&custody), before);
+}
+
+#[cfg(unix)]
+async fn assert_input_notice_replaced_by_output(at_boot: bool) {
+    use crate::domain::bot_role::UtilityBotRole;
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+    use crate::services::discord::session_notice_delivery::register_test_provider;
+
+    let (env, db, pool) = harness("replace input custody notice with output")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (mock, channel) = (Discord::new().await, 72_280_700);
+    let registry = mock.registry().await;
+    let http = registry
+        .utility_bot_http_clone(UtilityBotRole::Notify)
+        .await
+        .unwrap();
+    let _provider =
+        register_test_provider(&registry, CLAUDE.as_str(), channel, http, pool.clone()).await;
+    let runtime = env.dir().with_file_name("");
+    let custody = custody(&env);
+    native_attempt(&runtime, channel, "refused", NativeOutcome::NotSent);
+    assert_eq!(
+        enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
+        1
+    );
+    let old_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM message_outbox WHERE source='boot_custody_notice' AND status='pending'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    native_attempt(&runtime, channel, "executed", NativeOutcome::Executed);
+    tui_direct(&env, channel, true);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    assert_eq!(episode_dirs(&env).len(), 1, "retry keeps the turn identity");
+    let before = snapshot(&custody);
+    let shared = Arc::new(pool.clone());
+    if at_boot {
+        assert_eq!(
+            enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await,
+            1
+        );
+    } else {
+        assert_eq!(
+            drain_message_outbox_once(&shared, &registry, "replace-before-send").await,
+            1
+        );
+        assert!(
+            mock.posts().is_empty(),
+            "the claimed input notice must not POST"
+        );
+    }
+    assert_eq!(
+        drain_message_outbox_once(&shared, &registry, "send-output").await,
+        1
+    );
+    let posts = mock.posts();
+    let entries = rows(&pool).await;
+    let old_state: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
+        .bind(old_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    finish(db, pool).await;
+
+    let output = "재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.";
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].1["content"].as_str().unwrap().contains(output));
+    assert_eq!(old_state, "cancelled");
+    let [old, sent] = entries.try_into().unwrap();
+    assert_eq!(old.4, sent.4);
+    assert_eq!(sent.6, "sent");
+    assert!(sent.5.lines().next().unwrap().contains(output));
+    assert_eq!(snapshot(&custody), before);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn pending_input_notice_is_replaced_by_real_output_notice_pg() {
+    assert_input_notice_replaced_by_output(true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn claimed_input_notice_is_replaced_by_real_output_notice_pg() {
+    assert_input_notice_replaced_by_output(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn native_not_sent_with_completed_receipt_enqueues_nothing_pg() {
+    use crate::db::turns::TerminalOutcome;
+    use crate::services::discord::receipt_settle;
+
+    let (env, db, pool) = harness("native unsent with completed receipt")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let state = row(771, None);
+    native_attempt(
+        &env.dir().with_file_name(""),
+        state.channel_id,
+        "rejected",
+        NativeOutcome::NotSent,
+    );
+    assert!(
+        receipt_settle::record(
+            Some(&pool),
+            &state,
+            TerminalOutcome::Completed,
+            chrono::Utc::now(),
+        )
+        .await
+    );
+    let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(enqueued, 0);
+    assert!(notices.is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn native_not_sent_with_executed_copy_enqueues_nothing_pg() {
+    let (env, db, pool) = harness("native unsent with executed copy")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (runtime, channel) = (env.dir().with_file_name(""), 781);
+    native_attempt(&runtime, channel, "rejected", NativeOutcome::NotSent);
+    native_attempt(&runtime, channel, "executed", NativeOutcome::Executed);
+    assert_eq!(
+        snapshot(&custody(&env))
+            .iter()
+            .filter(|(path, _)| path.ends_with("0-native_input.json"))
+            .count(),
+        2
+    );
+    let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(enqueued, 0);
+    assert!(notices.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn output_custody_respects_preservation_origin_and_delivery_pg() {
+    use crate::db::turns::TerminalOutcome;
+    use crate::services::discord::receipt_settle::record;
+    use crate::services::message_outbox::{
+        OutboxEnqueueOutcome, OutboxMessage, enqueue_outbox_pg_with_exact_origin,
+    };
+
+    let (env, db, pool) = harness("output custody origin and delivery").await.unwrap();
+    let boot = tui_direct(&env, 711, true);
+    let live = tui_direct(&env, 721, true);
+    let mut committed = tui_direct(&env, 731, true);
+    committed.terminal_delivery_committed = true;
+    env.seed(&committed, 0);
+    let sent = tui_direct(&env, 741, true);
+    let pending = tui_direct(&env, 791, true);
+    let mut invalid = tui_direct(&env, 801, true);
+    invalid.terminal_delivery_committed = true;
+    env.seed(&invalid, 0);
+
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    for dir in episode_dirs(&env) {
+        let marker: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("episode.json")).unwrap()).unwrap();
+        let channel = &marker["episode"]["channel_id"];
+        if *channel == live.channel_id || *channel == invalid.channel_id {
+            let path = dir.join("rev-0000/manifest.json");
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            if *channel == live.channel_id {
+                manifest["preservation"] = json!("in_process");
+            } else {
+                let row = manifest["entries"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|item| item["kind"] == "row")
+                    .unwrap();
+                row["sha256"] = json!("wrong-digest");
+            }
+            fs::write(path, manifest.to_string()).unwrap();
+        }
+    }
+    let now = chrono::Utc::now();
+    assert!(record(Some(&pool), &boot, TerminalOutcome::Completed, now).await);
+    for (state, status, nonce) in [
+        (&sent, "sent", sent.turn_nonce.as_deref()),
+        (&boot, "sent", sent.turn_nonce.as_deref()),
+        (&pending, "pending", pending.turn_nonce.as_deref()),
+    ] {
+        let message = OutboxMessage {
+            target: &format!("channel:{}", state.channel_id),
+            content: "fixture body",
+            bot: "claude",
+            source: "headless_turn",
+            reason_code: Some("headless.delivery"),
+            session_key: None,
+        };
+        let OutboxEnqueueOutcome::Enqueued { id } = enqueue_outbox_pg_with_exact_origin(
+            &pool,
+            message,
+            &format!("headless-fixture-{}", state.channel_id),
+            None,
+            None,
+            None,
+            nonce,
+        )
+        .await
+        .unwrap() else {
+            panic!("fixture outbox enqueue was cancelled");
+        };
+        sqlx::query("UPDATE message_outbox SET status = $1 WHERE id = $2")
+            .bind(status)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let other = env.dir().with_file_name("reader-fixture");
+    fs::rename(custody(&env), &other).unwrap();
+    let before = snapshot(&other);
+    let enqueued = enqueue_custody_notices(&other, &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(enqueued, 4);
+    for (state, first_line) in [
+        (
+            boot,
+            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+        ),
+        (live, "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음."),
+        (
+            pending,
+            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+        ),
+        (
+            invalid,
+            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+        ),
+    ] {
+        let target = format!("channel:{}", state.channel_id);
+        let notice = notices.iter().find(|row| row.0 == target).unwrap();
+        assert_eq!(notice.5.lines().next(), Some(first_line));
+    }
+    assert_eq!(notices.len(), 4);
+    assert_eq!(snapshot(&other), before);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn native_input_only_needs_not_sent_for_an_input_notice_pg() {
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+    let (env, db, pool) = harness("native custody input notice")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let runtime = env.dir().with_file_name("runtime-fixture");
+    for (channel, not_sent) in [(751, false), (761, true)] {
+        let fixture = Fixture::at(
+            runtime.join(format!("history-{channel}.json")),
+            channel,
+            true,
+        );
+        if not_sent {
+            fixture
+                .history
+                .native_not_sent_blocking("native-fixture", &fixture.ticket)
+                .unwrap();
+        }
+        let record = fixture
+            .history
+            .native_boot_record("native-fixture", &fixture.ticket)
+            .unwrap();
+        super::boot_custody::persist_native_boot_record(&runtime, &record).unwrap();
+    }
+    let custody = runtime.join("discord_custody").join("claude");
+    for (path, bytes) in snapshot(&custody) {
+        if path.ends_with("manifest.json") {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            manifest.as_object_mut().unwrap().remove("preservation");
+            fs::write(path, manifest.to_string()).unwrap();
+        }
+    }
+    let before = snapshot(&custody);
+    let input = notices(&custody, &CLAUDE)
+        .into_iter()
+        .find(|notice| notice.target == "channel:761")
+        .unwrap();
+    seed_legacy_notice(
+        &pool,
+        &input,
+        "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+    )
+    .await;
+    let enqueued = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(enqueued, 1);
+    let [obsolete, notice] = notices.try_into().unwrap();
+    assert_eq!(obsolete.6, "cancelled");
+    assert_eq!(notice.0, "channel:761");
+    assert_eq!(notice.6, "pending");
+    assert_eq!(
+        notice.5.lines().next(),
+        Some("⚠️ 이 턴의 입력이 전달되지 않았습니다.")
+    );
+    assert_eq!(snapshot(&custody), before);
+}
+
 // Contract: a TUI-direct turn in custody is one notify-bot row for its channel naming the episode,
 // and boots after that row was sent, past any rolling window, add none.
 #[tokio::test(flavor = "current_thread")]
@@ -716,6 +1507,119 @@ async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg()
     finish(db, pool).await;
 }
 
+#[tokio::test]
+async fn runtime_hygiene_custody_expires_inactive_non_direct_episodes() {
+    let env = Env::new();
+    let root = custody(&env);
+    let live = row(41, None);
+    let retired = row(42, None);
+    env.seed(&live, 0);
+    for (state, name, direct) in [
+        (&live, "live", Some(false)),
+        (&retired, "retired", Some(false)),
+        (&retired, "older-marker", None),
+        (&retired, "recent", Some(false)),
+    ] {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let mut marker = json!({
+            "episode": {
+                "provider": CLAUDE.as_str(),
+                "channel_id": state.channel_id,
+                "anchor_id": state.user_msg_id,
+                "anchorless": null,
+            },
+        });
+        if let Some(direct) = direct {
+            marker["tui_direct"] = json!(direct);
+        }
+        fs::write(dir.join("episode.json"), marker.to_string()).unwrap();
+        if name != "recent" {
+            age_tree(&dir, chrono::Utc::now().timestamp() - 8 * 24 * 60 * 60);
+        }
+    }
+
+    assert_eq!(enqueue_custody_notices(&root, &CLAUDE, None).await, 0);
+    assert!(root.join("live/episode.json").is_file());
+    assert!(root.join("recent/episode.json").is_file());
+    assert!(!root.join("retired").exists());
+    assert!(!root.join("older-marker").exists());
+}
+
+thread_local! {
+    static OWNER_HANDOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn between_owner_probes() {
+    if let Some(handoff) = OWNER_HANDOFF.with(|slot| slot.take()) {
+        handoff();
+    }
+}
+
+fn old_retention_episode(root: &Path, channel: u64) -> PathBuf {
+    let dir = root.join(format!("episode-{channel}"));
+    fs::create_dir_all(&dir).unwrap();
+    let episode = json!({
+        "episode": {
+            "provider": CLAUDE.as_str(), "channel_id": channel,
+            "anchor_id": channel + 1, "anchorless": null,
+        },
+        "tui_direct": false,
+    });
+    fs::write(dir.join("episode.json"), episode.to_string()).unwrap();
+    age_tree(&dir, chrono::Utc::now().timestamp() - 8 * 24 * 60 * 60);
+    dir
+}
+
+#[tokio::test]
+async fn runtime_hygiene_owner_custody_keeps_unreadable_pending_start() {
+    let env = Env::new();
+    let root = custody(&env);
+    let live = old_retention_episode(&root, 61);
+    let unreadable = old_retention_episode(&root, 63);
+    let expired = old_retention_episode(&root, 65);
+    pending_start(61, "test-pending-session");
+    let pending = crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();
+    fs::create_dir(pending.join("claude_63_64.json")).unwrap();
+
+    assert_eq!(enqueue_custody_notices(&root, &CLAUDE, None).await, 0);
+    assert!(!expired.exists());
+    assert!(live.join("episode.json").is_file());
+    assert!(unreadable.join("episode.json").is_file());
+}
+
+#[tokio::test]
+async fn runtime_hygiene_owner_custody_keeps_episode_during_pending_to_inflight_handoff() {
+    let env = Env::new();
+    let root = custody(&env);
+    let channel = 67;
+    let episode = old_retention_episode(&root, channel);
+    pending_start(channel, "test-pending-session");
+    let pending = crate::services::discord::runtime_store::tui_direct_pending_start_root()
+        .unwrap()
+        .join("claude_67_68.json");
+    let handoff_path = pending.clone();
+    OWNER_HANDOFF.with(|slot| {
+        assert!(
+            slot.replace(Some(Box::new(move || {
+                crate::services::discord::inflight::save_inflight_state(&row(channel, None))
+                    .unwrap();
+                fs::remove_file(handoff_path).unwrap();
+            })))
+            .is_none()
+        );
+    });
+
+    assert_eq!(enqueue_custody_notices(&root, &CLAUDE, None).await, 0);
+    assert!(!pending.exists(), "handoff ran between the owner probes");
+    assert!(
+        crate::services::discord::inflight::load_inflight_state_read_only(&CLAUDE, channel)
+            .is_some()
+    );
+    assert!(episode.join("episode.json").is_file());
+}
+
 fn age_tree(path: &Path, timestamp: i64) {
     if path.is_dir() {
         for entry in fs::read_dir(path).unwrap().flatten() {
@@ -806,8 +1710,12 @@ async fn custody_lock_contention_preserves_pending_recovery_pg() {
         .await
         .expect("mandatory PostgreSQL fixture");
     tui_direct(&env, 7_264_101, true);
-    assert_eq!(boot(&env, Some(&pool)).await, 1);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
     let root = custody(&env);
+    assert_eq!(
+        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
+        1
+    );
     let before = snapshot(&root);
     let lock = fs::OpenOptions::new()
         .read(true)
