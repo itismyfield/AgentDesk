@@ -331,9 +331,8 @@ fn rejected_error_rewind_keeps_a_successor_episode_out_of_the_local_7219() {
     assert_eq!(std::fs::read(&path).unwrap(), successor_bytes);
 }
 
-/// On a Claude TUI channel O owns, a tick that saves a local body ahead of the row consumes it
-/// in place; a stream arm that then empties the body drops both offsets, so the next tick saves
-/// `("", 0)` instead of the consumed offset beside an empty body.
+/// On an O-owned Claude TUI channel, a stream arm that empties the O-consumed body drops both
+/// offsets, so the next tick saves `("", 0)` rather than the consumed offset beside "".
 #[test]
 fn an_o_channel_body_emptied_by_a_stream_arm_saves_no_consumed_offset() {
     const ROW: &str = "답장";
