@@ -15,8 +15,8 @@ fn log_source_parked(
         LazyLock::new(Observations::default);
     let change = OBSERVATIONS.record((provider, channel, source.clone()), captured_through);
     if let Some(captured_through) = captured_through {
-        crate::log_observation!(
-            change, WARN, channel, path = %source.path.display(), captured_through,
+        crate::logging::observation::log_observation!(
+            change, WARN, target: module_path!(), channel, path = %source.path.display(), captured_through,
             "[tui_o] missing source parked; later bytes cannot be recovered"
         );
     } else if change == Change::Changed {

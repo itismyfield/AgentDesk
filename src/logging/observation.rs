@@ -64,7 +64,6 @@ macro_rules! log_observation {
             tracing::event!(target: $target, tracing::Level::$level, $($fields)+);
         }
     };
-    ($change:expr, $level:ident, $($fields:tt)+) => {
-        $crate::log_observation!($change, $level, target: module_path!(), $($fields)+);
-    };
 }
+
+pub use log_observation;

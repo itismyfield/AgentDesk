@@ -15,16 +15,21 @@ use super::gateway_lease_recovery::{TerminalProof, terminal_proof};
 #[cfg(unix)]
 use crate::logging::observation::{Change, Observations};
 #[cfg(unix)]
-use health::reachability::verdict::ReachabilityUnknownReason;
-#[cfg(unix)]
 use std::sync::LazyLock;
 
 #[cfg(unix)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum ReachabilityLogState {
     Waiting,
-    Unavailable(ReachabilityUnknownReason),
+    Unavailable(String),
     Available,
+}
+
+#[cfg(unix)]
+impl ReachabilityLogState {
+    fn unavailable(reason: impl std::fmt::Debug) -> Self {
+        Self::Unavailable(format!("{reason:?}"))
+    }
 }
 
 #[cfg(unix)]
@@ -37,14 +42,18 @@ fn log_reachability_observation(
     type Watcher = (ProviderKind, u64, String);
     static OBSERVATIONS: LazyLock<Observations<Watcher, ReachabilityLogState>> =
         LazyLock::new(Observations::default);
-    let change = OBSERVATIONS.record((provider.clone(), channel_id, session.to_owned()), state);
+    let change = OBSERVATIONS.record(
+        (provider.clone(), channel_id, session.to_owned()),
+        state.clone(),
+    );
     match state {
         ReachabilityLogState::Unavailable(reason) => adk_runtime::log_observation!(
             change,
             WARN,
+            target: module_path!(),
             provider = provider.as_str(),
             channel_id,
-            ?reason,
+            %reason,
             "reachability observation unavailable; provider runtime continues"
         ),
         ReachabilityLogState::Available if change == Change::Changed => tracing::info!(
@@ -153,7 +162,7 @@ pub(super) fn run_bot_spawn_reachability_observation(
                     let snapshot = match snapshot.expect("output path checked above") {
                         Ok(snapshot) => snapshot,
                         Err(reason) => {
-                            log_observation(ReachabilityLogState::Unavailable(reason));
+                            log_observation(ReachabilityLogState::unavailable(reason));
                             continue;
                         }
                     };
@@ -200,7 +209,7 @@ pub(super) fn run_bot_spawn_reachability_observation(
                         health::reachability::observation::ReachabilityObservationState::Unknown {
                             reason,
                         } => {
-                            log_observation(ReachabilityLogState::Unavailable(reason));
+                            log_observation(ReachabilityLogState::unavailable(reason));
                         }
                     }
                 }

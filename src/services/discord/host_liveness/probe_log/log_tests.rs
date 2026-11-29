@@ -1,4 +1,4 @@
-use super::local_tmux;
+use super::super::local_tmux;
 use crate::services::tmux_common::session_temp_path;
 
 fn probe_logs(run: impl FnOnce(&str, &str)) -> Vec<String> {
@@ -102,24 +102,25 @@ fn a_death_marker_is_new_evidence_for_a_deferred_probe() {
 #[test]
 fn concurrent_observations_agree_on_one_first_sighting() {
     use crate::logging::observation::{Change, Observations};
-    use std::sync::Barrier;
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+    use std::sync::{Arc, Barrier};
 
-    let observations = Observations::default();
-    let barrier = Barrier::new(8);
-    let changes = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..8)
-            .map(|_| {
-                scope.spawn(|| {
-                    barrier.wait();
-                    observations.record("session", "deferred")
-                })
+    let observations = Arc::new(Observations::default());
+    let barrier = Arc::new(Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let observations = Arc::clone(&observations);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                observations.record("session", "deferred")
             })
-            .collect();
-        handles
-            .into_iter()
-            .map(|task| task.join().unwrap())
-            .collect::<Vec<_>>()
-    });
+        })
+        .collect();
+    let changes: Vec<_> = handles
+        .into_iter()
+        .map(|task| join_within(task, WAIT_CAP))
+        .collect();
     assert_eq!(
         changes
             .iter()

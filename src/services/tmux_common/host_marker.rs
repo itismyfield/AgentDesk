@@ -49,7 +49,7 @@ pub fn marker_refusal(tmux_name: &str) -> Option<String> {
         LazyLock::new(Observations::default);
     let change = OBSERVATIONS.record(tmux_name.to_owned(), (!tmux).then(|| marker.clone()));
     if !tmux {
-        crate::log_observation!(
+        crate::logging::observation::log_observation!(
             change, INFO, target: "agentdesk::services::session_host::operation_policy",
             name = tmux_name, ?marker, row_present = false, "tmux probe deferred: host is not tmux"
         );

@@ -119,6 +119,7 @@ pub(crate) async fn kill_tmux_session_impl(
         adk_runtime::log_observation!(
             change,
             WARN,
+            target: module_path!(),
             session_key,
             preserved_reason = refusal.reason(),
             reason,
