@@ -568,3 +568,173 @@ async fn a_renumbered_transcript_is_not_recopied_but_a_replaced_one_is() {
         Some(b"turn\nturn\n".to_vec())
     );
 }
+
+// Contract: boot custody keeps a refused attempt only while no attempt delivered its message,
+// whether the delivery executed into the passive list or is a confirmed membership still running.
+#[cfg(unix)]
+#[test]
+fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
+    use crate::services::tui_input::human_frame::history::v2::native::{self, Disposition};
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+    use sha2::{Digest, Sha256};
+    const INPUT_NOT_SENT: &str = "⚠️ 이 턴의 입력이 전달되지 않았습니다.";
+
+    let env = Env::new();
+    let root = env.dir().parent().unwrap().to_path_buf();
+    let (ns, channel) = ("native-fixture", 81_505_000);
+    let mut frames: Vec<serde_json::Value> = Vec::new();
+    for (message, step) in [(1, "no"), (1, "ran"), (2, "no"), (2, "member"), (3, "no")] {
+        let path = root.join(format!("history-{step}-{message}.json"));
+        let target =
+            serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
+        let primary = step != "ran";
+        let f = Fixture::at_message(path.clone(), channel, channel + message, primary, target);
+        let h = &f.history;
+        match step {
+            "no" => h.native_not_sent_blocking(ns, &f.ticket).unwrap(),
+            "ran" => {
+                let outcome = Fixture::outcome(Disposition::Executed);
+                assert!(h.record_native_outcome(ns, &f.ticket, &outcome).unwrap());
+                assert!(h.ack_native_cleanup(ns, &f.ticket, &outcome).unwrap());
+                let identity = &f.ticket.key["identity"];
+                h.project(&serde_json::json!({"namespace":ns,"head_injection":null,
+                    "retained_inputs":[],"terminal_identities":[{"identity":identity}]}))
+                    .unwrap();
+            }
+            _ => {
+                h.note_native_any_key(ns, &f.ticket).unwrap();
+                let hash = format!("{:x}", Sha256::digest("한국어 원본 입력".as_bytes()));
+                let views = h.native_classification_registrations().unwrap();
+                let stamp = native::registrations_fingerprint(&views).unwrap();
+                let receipt = ("user", "row", (0, 4), 4, hash.as_str());
+                h.try_native_receipt(ns, &f.ticket, receipt, &stamp)
+                    .unwrap();
+            }
+        }
+        frames.push(serde_json::from_slice(&fs::read(path).unwrap()).unwrap());
+    }
+    let mut merged = frames[0].clone();
+    for frame in &frames[1..] {
+        for list in ["live", "planned", "passive"] {
+            let extra = frame[list].as_array().cloned().unwrap_or_default();
+            merged[list].as_array_mut().unwrap().extend(extra);
+        }
+    }
+    fs::write(root.join("injected_frames.json"), merged.to_string()).unwrap();
+
+    super::boot_custody::preserve_native_before_boot_reap(&root, &CLAUDE).unwrap();
+    let custody = root.join("discord_custody/claude");
+    let mut warned: Vec<_> = super::custody_notice::notices(&custody, &CLAUDE)
+        .into_iter()
+        .filter(|notice| notice.text.starts_with(INPUT_NOT_SENT))
+        .map(|notice| {
+            let marker = fs::read(notice.dir.join("episode.json")).unwrap();
+            let marker: serde_json::Value = serde_json::from_slice(&marker).unwrap();
+            marker["episode"]["anchor_id"].as_u64()
+        })
+        .collect();
+    warned.sort_unstable();
+    assert_eq!(warned, [Some(channel + 3)]);
+}
+
+// Contract: once a follower delivers a message, its kept refused copy raises no input notice and a
+// queued one is cancelled before send; undelivered input and lost output keep their notices.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
+    use super::custody_notice::enqueue_custody_notices;
+    use super::custody_notice_tests::{
+        NativeOutcome, custody, finish, harness, native_attempt, rows, tui_direct,
+    };
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+    use crate::services::discord::bot_role::UtilityBotRole;
+    use crate::services::discord::session_notice_delivery::register_test_provider;
+    use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+    use std::sync::Arc;
+
+    let (env, db, pool) = harness("input notice against delivery evidence")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let mock = Discord::new().await;
+    let registry = mock.registry().await;
+    let http = registry
+        .utility_bot_http_clone(UtilityBotRole::Notify)
+        .await
+        .unwrap();
+    let runtime = env.dir().with_file_name("");
+    let (delivered, undelivered, lost) = (72_285_100, 72_285_200, 72_285_300);
+    let mut providers = Vec::new();
+    for channel in [delivered, undelivered, lost] {
+        let (http, pool) = (http.clone(), pool.clone());
+        let provider = register_test_provider(&registry, CLAUDE.as_str(), channel, http, pool);
+        providers.push(provider.await);
+        let refused = format!("refused-{channel}");
+        native_attempt(&runtime, channel, &refused, NativeOutcome::NotSent);
+    }
+    tui_direct(&env, lost, true);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    let custody = custody(&env);
+    let first = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    assert_eq!(first, 3);
+
+    // A follower then executes each message; its settled record lands in the passive list.
+    let mut passive = Vec::new();
+    for channel in [delivered, lost] {
+        let path = runtime.join(format!("follower-{channel}.json"));
+        let target =
+            serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
+        let f = Fixture::at_message(path.clone(), channel, channel + 1, false, target);
+        let outcome = Fixture::outcome(Disposition::Executed);
+        let (h, ns) = (&f.history, "native-fixture");
+        assert!(h.record_native_outcome(ns, &f.ticket, &outcome).unwrap());
+        assert!(h.ack_native_cleanup(ns, &f.ticket, &outcome).unwrap());
+        let identity = &f.ticket.key["identity"];
+        h.project(&serde_json::json!({"namespace":ns,"head_injection":null,
+            "retained_inputs":[],"terminal_identities":[{"identity":identity}]}))
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        passive.extend(value["passive"].as_array().unwrap().clone());
+    }
+    let frames = serde_json::json!({"version":3,"live":[],"planned":[],"passive":passive});
+    fs::write(runtime.join("injected_frames.json"), frames.to_string()).unwrap();
+
+    let shared = Arc::new(pool.clone());
+    for _ in 0..3 {
+        drain_message_outbox_once(&shared, &registry, "send-custody-notices").await;
+    }
+    let again = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    let posts = mock.posts();
+    let entries = rows(&pool).await;
+    finish(db, pool).await;
+
+    assert_eq!(again, 0, "a withdrawn input notice is not queued again");
+    let mut states: Vec<_> = entries
+        .iter()
+        .map(|row| (row.0.clone(), row.6.clone()))
+        .collect();
+    states.sort();
+    let state = |channel: u64, status: &str| (format!("channel:{channel}"), status.to_owned());
+    let expected = [
+        (delivered, "cancelled"),
+        (undelivered, "sent"),
+        (lost, "sent"),
+    ];
+    assert_eq!(
+        states,
+        expected.map(|(channel, status)| state(channel, status))
+    );
+    let posted: String = posts
+        .iter()
+        .map(|post| post.1["content"].to_string())
+        .collect();
+    assert_eq!(posts.len(), 2, "{posted}");
+    assert!(
+        posted.contains("이 턴의 입력이 전달되지 않았습니다"),
+        "{posted}"
+    );
+    assert!(
+        posted.contains("출력 일부가 전달되지 않았을 수 있음"),
+        "{posted}"
+    );
+}
