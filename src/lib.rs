@@ -256,7 +256,7 @@ use adk_runtime::utils;
 pub(crate) use adk_runtime::auto_queue_log;
 
 #[cfg(test)]
-mod high_risk_recovery;
+pub(crate) use ke_services_test_host::high_risk_recovery;
 
 use anyhow::{Context, Result};
 

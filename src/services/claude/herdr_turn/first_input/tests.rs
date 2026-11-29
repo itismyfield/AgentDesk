@@ -1,6 +1,3 @@
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
-};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::claude::herdr_turn::{
     Attached, HerdrTurn, not_held, submit_for_test, submit_owned_for_test,
@@ -9,56 +6,14 @@ use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
 use crate::services::discord::health::turn_deliver::inject::first_input::v2_cold_bootstrap;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
-use crate::services::session_host::HerdrTarget;
-use crate::services::session_host::herdr_endpoints;
+use crate::services::krx_claude_tests::claude_herdr_first_input::{NONCE, bound_target};
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use std::sync::Arc;
 
-pub(crate) const NONCE: &str = "00112233445566778899aabbccddee01";
 fn pane(above: &str, input: &str) -> String {
     format!(
         "{above}\n\n────────────────────────────────────────────────────\n❯ {input}\n────────────────────────────────────────────────────\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
     )
-}
-
-pub(crate) fn bound_target(
-    rig: &HerdrRig,
-    logical: &str,
-    channel: u64,
-) -> (HostedOwner, HerdrTarget) {
-    let owner = HostedOwner {
-        provider: "claude".into(),
-        discord_token_hash: "hash".into(),
-        channel_id: channel.to_string(),
-        logical_key: logical.into(),
-        owner_node: NODE.into(),
-        runtime_root: "test".into(),
-    };
-    let record = HostedExecution {
-        schema: 1,
-        state: HostedState::Bound,
-        execution_nonce: NONCE.into(),
-        owner: owner.clone(),
-        location: Some(HostedLocation {
-            host: "herdr".into(),
-            execution_node: NODE.into(),
-            endpoint_config_key: KEY.into(),
-            socket_addr: rig.socket().display().to_string(),
-            named_session: SESSION.into(),
-            pane_id: PANE.into(),
-        }),
-        expected: Some(rig.expected(NONCE)),
-        source_ref: SourceRef {
-            runtime_root: "test".into(),
-            channel: channel.to_string(),
-            provider: "claude".into(),
-            logical_key: logical.into(),
-            execution_nonce: NONCE.into(),
-            initial_source: None,
-            baseline_event_seq: None,
-        },
-    };
-    (owner, herdr_endpoints().target(&record).unwrap())
 }
 
 #[test]

@@ -161,7 +161,7 @@ pub mod turn_orchestrator;
 pub(crate) use adk_runtime::services::turn_summary_line;
 
 #[cfg(test)]
-mod krx_claude_tests;
+pub(crate) mod krx_claude_tests;
 #[cfg(test)]
 mod krx_config_tests;
 #[cfg(test)]

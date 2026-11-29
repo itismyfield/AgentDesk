@@ -115,7 +115,7 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "ke_services_test_host.rs": "Mounts KE service tests that use root and Discord fixtures.",
     "ke_services_unix_test_host.rs": "Mounts KE service tests under `cfg(all(test, unix))`.",
     "ke_routines_tests.rs": "Test-only host that declares KE routine and scheduled-message tests calling root-crate items.",
-    "krx_claude_tests.rs": "Test-only host that declares KRX claude tests calling root-crate items, so they leave the KRX crate.",
+    "krx_claude_tests.rs": "Shares the Claude Herdr first-input fixtures with KE, ROOT, and Discord tests.",
     "krx_claude_tests/": "Test files moved out of KRX claude modules because they call root-crate items.",
     "krx_config_tests.rs": "Test-only host that declares KRX config/services tests calling root-crate items, so they leave the KRX crate.",
     "krx_config_tests/": "Test functions moved out of KRX config/services inline test modules because they call root-crate items.",

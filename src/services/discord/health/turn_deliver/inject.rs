@@ -4,12 +4,12 @@
 
 mod catch_up_race;
 #[cfg(all(test, unix))]
-pub(in crate::services) mod first_input;
+pub(crate) mod first_input;
 pub(in crate::services::discord) mod herdr;
 mod names;
-pub(in crate::services) mod queued_owner;
+pub(crate) mod queued_owner;
 mod queued_provider;
-pub(in crate::services) mod queued_reconcile;
+pub(crate) mod queued_reconcile;
 mod queued_support;
 
 use futures::FutureExt;

@@ -2,7 +2,7 @@
 //! the input on the channel mailbox with the reason it could not start.
 
 pub(crate) mod decision_target;
-pub(in crate::services) mod inject;
+pub(crate) mod inject;
 #[cfg(all(test, unix))]
 mod inject_codex_tests;
 #[cfg(all(test, unix))]
