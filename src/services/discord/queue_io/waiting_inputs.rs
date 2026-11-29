@@ -119,9 +119,28 @@ pub(super) async fn record_cancelled(
     .await;
 }
 
+/// A queue or dispatch marker file on disk (kept across a restart or a purge), or a mailbox with
+/// inputs waiting; an unreadable file or mailbox counts so the cancel can report it.
+async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool {
+    let present =
+        crate::services::turn_orchestrator::pending_queue_persistence::channel_queue_files_present(
+            &shared.provider,
+            &shared.token_hash,
+            channel_id,
+        );
+    if present.is_none_or(|files| files > 0) {
+        return true;
+    }
+    let Some(mailbox) = shared.mailboxes.peek(channel_id) else {
+        return false;
+    };
+    let inputs = list_waiting_inputs(&mailbox).await;
+    !matches!(inputs, Ok(inputs) if inputs.is_empty())
+}
+
 /// Why no single runtime answered for a channel's waiting inputs.
 pub(crate) enum WaitingInputsError {
-    /// Several runtimes hold a mailbox for the channel; the caller names one by provider.
+    /// Several providers hold waiting state for the channel; the caller names one by provider.
     Ambiguous(Vec<String>),
     Unreadable(String),
 }
@@ -142,17 +161,32 @@ pub(crate) struct WaitingCancelReport {
 }
 
 impl HealthRegistry {
+    /// Per provider name, the runtime that owns the channel the way `/api/turns` picks it, kept
+    /// only when it holds waiting state; several providers holding some is the caller's to name.
     async fn waiting_input_runtime(
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,
     ) -> Result<Option<(String, Arc<SharedData>)>, WaitingInputsError> {
-        let mut holders: Vec<(String, Arc<SharedData>)> = (self.provider_entries_snapshot().await)
+        let mut names: Vec<String> = (self.provider_entries_snapshot().await)
             .into_iter()
-            .filter(|entry| provider.is_none_or(|name| entry.name.eq_ignore_ascii_case(name)))
-            .filter(|entry| entry.shared.mailboxes.peek(channel_id).is_some())
-            .map(|entry| (entry.name, entry.shared))
+            .map(|entry| entry.name)
+            .filter(|name| provider.is_none_or(|wanted| name.eq_ignore_ascii_case(wanted)))
             .collect();
+        names.sort_unstable_by_key(|name| name.to_ascii_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let mut holders = Vec::new();
+        for name in names {
+            let Some(kind) = ProviderKind::from_str(&name) else {
+                continue;
+            };
+            let Some(shared) = self.shared_for_provider_on_channel(&kind, channel_id).await else {
+                continue;
+            };
+            if holds_waiting_state(&shared, channel_id).await {
+                holders.push((name, shared));
+            }
+        }
         if holders.len() > 1 {
             return Err(WaitingInputsError::Ambiguous(
                 holders.into_iter().map(|(name, _)| name).collect(),

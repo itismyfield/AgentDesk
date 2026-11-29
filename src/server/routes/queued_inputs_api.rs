@@ -3,6 +3,7 @@
 
 use axum::{
     Json,
+    body::Bytes,
     extract::{Path, Query, State},
     http::StatusCode,
 };
@@ -60,7 +61,7 @@ fn runtime_error(error: WaitingInputsError) -> Reply {
         WaitingInputsError::Ambiguous(providers) => (
             StatusCode::CONFLICT,
             Json(json!({
-                "error": "several runtimes hold a mailbox for this channel; name one with provider",
+                "error": "several providers hold waiting inputs for this channel; name one with provider",
                 "providers": providers,
             })),
         ),
@@ -94,12 +95,23 @@ pub async fn list_queued_inputs(
 }
 
 /// `POST /api/channels/{id}/queued-inputs/cancel`: removes one waiting input by `message_id`, or
-/// every waiting input when it is absent. Nothing removed is reported as `not_waiting`.
+/// every waiting input when it is absent or the body is empty. Nothing removed is `not_waiting`.
 pub async fn cancel_queued_inputs(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
-    Json(body): Json<CancelWaitingInputsBody>,
+    body: Bytes,
 ) -> Reply {
+    // No body, or only whitespace, is the same as `{}`; a client need not send JSON to clear.
+    let body: CancelWaitingInputsBody = if body.iter().all(u8::is_ascii_whitespace) {
+        CancelWaitingInputsBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(body) => body,
+            Err(error) => {
+                return refusal(StatusCode::BAD_REQUEST, format!("invalid body: {error}"));
+            }
+        }
+    };
     let (channel_id, registry) = match (channel(&channel_id), registry(&state)) {
         (Ok(channel_id), Ok(registry)) => (channel_id, registry),
         (Err(reply), _) | (_, Err(reply)) => return reply,

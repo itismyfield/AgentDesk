@@ -122,7 +122,7 @@ fn pending_dispatch_marker_file_path(
 
 /// Counts this channel's own queue/marker entries by `lstat`, as `remove_file` sees them,
 /// so a dangling symlink still counts. `None` when the root is unset or `lstat` fails otherwise.
-pub(super) fn channel_queue_files_present(
+pub(crate) fn channel_queue_files_present(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: ChannelId,

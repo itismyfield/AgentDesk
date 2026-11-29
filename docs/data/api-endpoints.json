@@ -8762,7 +8762,7 @@
         "type": "string"
       },
       "message_id": {
-        "description": "Waiting input to cancel (string or number); omit the field to cancel every waiting input. An explicit null is refused with 400",
+        "description": "Waiting input to cancel (string or number); omit the field, or send no body, to cancel every waiting input. An explicit null is refused with 400",
         "location": "body",
         "required": false,
         "type": "string"
