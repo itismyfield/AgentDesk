@@ -1,4 +1,4 @@
-use super::notification_policy::progress;
+use adk_runtime::services::discord::outbound::notification_policy::progress;
 use crate::services::discord::admin_host_guard::tests::Recorder;
 
 fn posted_flags(api: &Recorder) -> Vec<Option<u64>> {

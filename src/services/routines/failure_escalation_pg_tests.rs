@@ -6,11 +6,11 @@ use chrono::{Duration, Utc};
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
-use super::runtime::RoutineRunOutcome;
-use super::store::{NewRoutine, RoutinePatch, RoutineStore};
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::health::routine_ports::build_routine_discord_logger;
+use crate::services::routines::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
+use crate::services::routines::runtime::RoutineRunOutcome;
+use crate::services::routines::store::{NewRoutine, RoutinePatch, RoutineStore};
 
 fn store(pool: &PgPool) -> RoutineStore {
     RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -257,10 +257,10 @@ async fn thread_mode_runs_reserve_no_headless_events_and_headless_stalls_go_prim
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_headless_routine_logs_no_lifecycle_event_and_no_census_verdict_pg() {
-    use super::RoutineLifecycleEvent;
+    use crate::services::routines::RoutineLifecycleEvent;
     let (db, pool, store) = setup().await;
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
-    let census = super::legacy_body_census::SCRIPT_REF;
+    let census = crate::services::routines::legacy_body_census::SCRIPT_REF;
     let definition = ExecutionDefinition {
         mode: RoutineExecutionMode::Headless,
         runner: json!({"kind": "quickjs", "script_ref": census}),
@@ -426,7 +426,7 @@ async fn every_notice_of_a_run_its_thread_failed_goes_to_the_primary_channel_pg(
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (db, pool, store) = setup().await;
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
-    let census = super::legacy_body_census::SCRIPT_REF;
+    let census = crate::services::routines::legacy_body_census::SCRIPT_REF;
 
     // The routine kept a thread. Its run ends for each way a thread can fail, or (control) for
     // another reason; an ordinary routine and the census routine are both logged.

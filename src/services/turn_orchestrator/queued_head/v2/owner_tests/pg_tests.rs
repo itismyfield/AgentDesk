@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
-use crate::services::discord::health::turn_deliver::inject::queued_owner::v2_effect;
+use crate::services::discord::health::v2_effect;
 use crate::services::discord::queue_io::retained_notice;
 
 #[tokio::test]

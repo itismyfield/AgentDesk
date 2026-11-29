@@ -22,6 +22,7 @@ use crate::services::provider::ProviderKind;
 //     send-to-agent/outbound dispatch, re-exported here for compatibility
 pub(in crate::services::discord) mod boot_hold;
 mod consumer_ports;
+pub(super) use consumer_ports::registry_for;
 pub(crate) use consumer_ports::resume_ports;
 mod headless_turn;
 pub(in crate::services::discord) mod liveness_authority;
@@ -59,7 +60,7 @@ pub(crate) async fn run_orphan_token_auto_heal_pass_for_tests(
     let tick = tick_mailboxes::TickMailboxes::enumerate(provider, runtimes.to_vec()).await;
     relay_auto_heal::run_orphan_token_auto_heal_pass(registry, provider, &tick).await
 }
-pub(in crate::services::discord) use relay_auto_heal::relay_recovery_retry_delay_secs;
+pub(in crate::services::discord) use super::relay_health::retry_delay::relay_recovery_retry_delay_secs;
 mod relay_dead_reattach;
 mod relay_progress;
 mod routine_process;
@@ -94,7 +95,7 @@ pub(crate) use thread_turn::ThreadTurnRuntime;
 pub(in crate::services) mod turn_deliver;
 mod unbound_owners;
 mod unpaired_active_token;
-pub(in crate::services::discord) use unbound_owners::UnboundRuntimeSnapshot;
+pub(in crate::services::discord) use super::shared_state::health_ports::UnboundRuntimeSnapshot;
 pub(in crate::services::discord) mod watcher_respawn;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use watcher_respawn::lock_watcher_absence_for_test;
@@ -119,7 +120,7 @@ pub(crate) use super::turn_presence::supervisor::{
 };
 #[cfg(test)]
 pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
-pub use crate::services::discord::outbound::send_api::{handle_send, handle_senddm};
+pub(crate) use crate::services::discord::outbound::send_api::{handle_send, handle_senddm};
 use crate::services::discord::outbound::send_gate::dm_default_agent_authorizes_unmapped_private_channel;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
@@ -139,9 +140,15 @@ pub(crate) use presence_unknown::attach_turn_presence_unknown;
 pub(crate) use transcript_binding_stall::attach_o_stall_reasons;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
-#[cfg(unix)]
 pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::decision_target;
+#[cfg(test)]
+#[cfg(unix)]
+pub(crate) use turn_deliver::inject::{
+    first_input::{pg_tests::v2_cold_fixture, v2_cold_bootstrap},
+    queued_owner::v2_effect,
+    queued_reconcile::v2_settle_exact,
+};
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
     InjectPane, claim_kinded, end_turn, inject_hook, queue_texts, register_inject_runtime,
@@ -158,8 +165,6 @@ pub(crate) use turn_deliver::{
 // #5147: re-exported as a module (not as loose constants) so a consumer reads
 // `self_watchdog::TCP_TIMEOUT` — a name that says which timeout — rather than a
 // bare `TCP_TIMEOUT` at the health root.
-#[cfg(all(test, unix))]
-pub(crate) use recovery::InflightDisposition;
 #[cfg(test)]
 pub(crate) use recovery::STALL_WATCHDOG_INTERVAL_SECS;
 #[cfg(all(test, unix))]
