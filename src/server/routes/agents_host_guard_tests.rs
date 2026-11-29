@@ -369,36 +369,68 @@ async fn command_unattributed_legacy_stop_and_dispatch_keep_off_fallback_pg() {
 /// A synthetic Discord thread id; no real channel carries it.
 const THREAD_ID: &str = "1489000000000000001";
 
-/// A channel thread session is listed under the agent that owns its parent channel session.
+/// A thread session is listed under its parent channel's agent, also when the thread name
+/// truncates the parent name or the thread row was stored with an empty agent.
 #[tokio::test(flavor = "current_thread")]
 async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _tmux = ScriptedTmux::install();
     let (pg_db, pool) = postgres().await;
     let agent = "thread-parent-agent";
-    crate::db::agents::insert_agent_channels_for_tests(&pool, agent, Some("7884890"), None).await;
-    let host = crate::services::platform::hostname_short();
-    let parent_key = format!("{host}:AgentDesk-claude-adk-cc");
-    let thread_key = format!("{parent_key}-t{THREAD_ID}");
-    sqlx::query(
-        "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
-         VALUES ($1, $2, 'claude', 'idle', NOW())",
+    // Synthetic parent channel ids the agent binds; no real channel carries them.
+    let (long_parent, korean_parent) = ("1489000000000000002", "1489000000000000003");
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        agent,
+        Some(long_parent),
+        Some(korean_parent),
     )
-    .bind(&parent_key)
-    .bind(agent)
-    .execute(&pool)
-    .await
-    .unwrap();
+    .await;
+    let host = crate::services::platform::hostname_short();
+    let claude = crate::services::provider::ProviderKind::Claude;
+    // (parent channel name, parent channel id sent by the runtime, thread id, stored thread agent)
+    let cases = [
+        ("adk-cc", None, THREAD_ID, None),
+        (
+            "abcdefghijklmnopqrstuvwxyz-cc",
+            Some(long_parent),
+            "1489000000000000011",
+            Some(None),
+        ),
+        (
+            "에이전트데스크-작업채널",
+            Some(korean_parent),
+            "1489000000000000021",
+            Some(Some("")),
+        ),
+    ];
+    let mut thread_keys = Vec::new();
+    for (parent_name, parent_channel, thread_id, stored_agent) in cases {
+        let parent_key = format!("{host}:{}", claude.build_tmux_session_name(parent_name));
+        let thread_name = claude.build_tmux_session_name(&format!("{parent_name}-t{thread_id}"));
+        let thread_key = format!("{host}:{thread_name}");
+        let insert =
+            "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
+                      VALUES ($1, $2, 'claude', 'idle', NOW())";
+        let parent = sqlx::query(insert).bind(&parent_key).bind(agent);
+        parent.execute(&pool).await.unwrap();
+        if let Some(stored) = stored_agent {
+            let thread = sqlx::query(insert).bind(&thread_key).bind(stored);
+            thread.execute(&pool).await.unwrap();
+        }
 
-    // The runtime reports a thread turn with the thread's own channel id, which no agent binds.
-    let body = serde_json::json!({"session_key": thread_key, "provider": "claude",
-        "status": "turn_active", "channel_id": THREAD_ID});
-    let answer = super::super::dispatched_sessions::hook_session(
-        State(state(pool.clone())),
-        Query(Default::default()),
-        Json(serde_json::from_value(body).unwrap()),
-    );
-    assert_eq!(answer.await.unwrap().0, StatusCode::OK);
+        // The runtime reports a thread turn with the thread's own channel id, which no agent binds.
+        let body = serde_json::json!({"session_key": thread_key, "provider": "claude",
+            "status": "turn_active", "channel_id": thread_id,
+            "parent_channel_id": parent_channel});
+        let answer = super::super::dispatched_sessions::hook_session(
+            State(state(pool.clone())),
+            Query(Default::default()),
+            Json(serde_json::from_value(body).unwrap()),
+        );
+        assert_eq!(answer.await.unwrap().0, StatusCode::OK, "{thread_key}");
+        thread_keys.push(thread_key);
+    }
 
     let listed =
         crate::services::agents::query::load_agent_dispatched_sessions_pg_json(&pool, agent, None)
@@ -408,7 +440,12 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
         .iter()
         .filter_map(|session| session["session_key"].as_str())
         .collect();
-    assert!(keys.contains(&thread_key.as_str()), "{keys:?}");
+    for thread_key in &thread_keys {
+        assert!(
+            keys.contains(&thread_key.as_str()),
+            "{thread_key}: {keys:?}"
+        );
+    }
     pool.close().await;
     pg_db.drop().await;
 }
