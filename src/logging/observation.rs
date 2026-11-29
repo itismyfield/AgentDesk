@@ -12,7 +12,7 @@ pub enum Change {
 }
 
 pub fn record<T: PartialEq>(previous: &mut Option<T>, state: T) -> Change {
-    if previous.as_ref() == Some(&state) {
+    if previous.is_some() {
         Change::Repeated
     } else if previous.replace(state).is_some() {
         Change::Changed
