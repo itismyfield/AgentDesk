@@ -9,6 +9,7 @@ pub(super) fn active_sessions_json(sessions: &[AgentTurnSession]) -> Value {
     let active = sessions
         .iter()
         .filter(|session| session.is_working)
+        .take(1)
         .map(|session| {
             json!({
                 "session_key": session.session_key,
