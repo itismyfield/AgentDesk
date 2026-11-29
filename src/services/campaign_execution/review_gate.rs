@@ -1,4 +1,5 @@
-pub use crate::domain::campaign::review_gate::*;
+#[cfg(test)]
+use crate::domain::campaign::review_gate::*;
 
 #[cfg(test)]
 #[path = "review_gate_tests.rs"]

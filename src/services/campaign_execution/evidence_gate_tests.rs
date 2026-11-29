@@ -2,13 +2,15 @@ use std::collections::BTreeMap;
 
 use super::test_support::{REPO, a1_finish, claim, workspace};
 use super::*;
-use crate::services::campaign_execution::{
+use crate::domain::campaign::{
     candidate_seal::CandidateSeal,
-    control::test_support as domain,
     definition::{AcceptanceCondition, VerificationKind},
     model::*,
     profile::*,
-    verification_run::{test_support as a1, *},
+    verification_run::*,
+};
+use crate::services::campaign_execution::{
+    control::test_support as domain, verification_run::test_support as a1,
 };
 
 pub(crate) const OUTPUT: &str = "output-h1";

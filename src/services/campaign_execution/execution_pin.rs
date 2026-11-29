@@ -1,4 +1,5 @@
-pub use crate::domain::campaign::execution_pin::*;
+#[cfg(test)]
+use crate::domain::campaign::execution_pin::*;
 
 #[cfg(test)]
 #[path = "execution_pin_tests.rs"]

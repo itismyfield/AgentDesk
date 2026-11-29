@@ -10,11 +10,11 @@ use crate::{
     db::server_campaigns::{
         CommandOutcome, CommandReply, ReceiptResponse, StoreError, StoreResult,
     },
-    error::{AppError, AppResult, ErrorCode},
-    services::campaign_execution::{
+    domain::campaign::{
         definition::{self, DefinitionErrorCode},
         model::{Rejection, RejectionCode},
     },
+    error::{AppError, AppResult, ErrorCode},
 };
 
 pub(super) fn id(id: &str) -> AppResult<()> {
