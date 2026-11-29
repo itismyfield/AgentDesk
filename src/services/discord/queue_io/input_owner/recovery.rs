@@ -12,7 +12,6 @@ pub(crate) async fn recover(
     pool: Option<&sqlx::PgPool>,
     (provider, channel, now): (&str, u64, u64),
 ) -> Result<usize, String> {
-    let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
     handle.v2_ensure(path, namespace).await?;
     handle
         .v2_request(move |slot| slot.as_mut().ok_or("no input owner")?.tick(now))
@@ -25,7 +24,7 @@ pub(crate) async fn recover(
     handle
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("no input owner")?;
-            owner.recover_retained_inputs(pre_key_hold).map(drop)
+            owner.recover_retained_inputs(false).map(drop)
         })
         .await?;
     let synced = handle

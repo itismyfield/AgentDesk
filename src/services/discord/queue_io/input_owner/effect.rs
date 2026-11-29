@@ -41,12 +41,10 @@ pub(crate) enum Completion {
 pub(crate) const MODAL: &str = "Modal";
 
 /// Classifies the leaf's no-key evidence before the owner commits custody.
-fn refused(reason: String, wait: Wait, pre_key_hold: bool) -> Completion {
+fn refused(reason: String, wait: Wait, _pre_key_hold: bool) -> Completion {
     owner_input::vetoed(&reason);
     match wait {
-        Wait::Turn => Completion::Held(reason),
-        Wait::Unproven if pre_key_hold => Completion::ReadinessHeld(reason),
-        Wait::Unproven => Completion::Held(reason),
+        Wait::Turn | Wait::Unproven => Completion::Held(reason),
         Wait::Never => Completion::NotSent(reason),
     }
 }
@@ -113,7 +111,7 @@ pub(crate) async fn run(
         })?;
     let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
     if let Some(mut proof) = outcome.not_sent {
-        let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
+        let pre_key_hold = false;
         let readiness_held = matches!(&completion, Completion::ReadinessHeld(_))
             || (pre_key_hold
                 && match &completion {

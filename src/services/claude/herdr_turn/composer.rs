@@ -273,11 +273,11 @@ pub(crate) fn when_idle(
 fn own_turn(
     end: crate::services::claude_tui::readiness::Unproven,
     capture: impl FnOnce() -> Option<String>,
-    pre_key_hold: bool,
+    _pre_key_hold: bool,
 ) -> bool {
     use crate::services::claude_tui::readiness::Unproven;
     match end {
-        Unproven::Refused => !pre_key_hold,
+        Unproven::Refused => true,
         Unproven::Retained => capture().is_some_and(|pane| {
             let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&pane);
             crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&plain)
