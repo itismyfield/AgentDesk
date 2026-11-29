@@ -90,7 +90,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `intake_outbox` (terminal statuses)    | `done` 7 days; `unknown`/`failed_pre_accept`/`failed_post_accept` 30 days; held custody (`routing_state='held'`) and replay-only receipt rows never count | Count candidates only (`intake_outbox:candidates=N`, per-status `status_candidates`; a COUNT ended by its 30 s `statement_timeout` or an operator cancel reports `candidates_cancelled`); no `DELETE` yet | `storage.db_retention` | Weekly |
 | PG `prompt_manifest_layers`               | 30 days                                     | `UPDATE full_content = NULL, is_truncated = TRUE` (preserves hashes) | `storage.prompt_manifest_retention`| Daily    |
 | PG `kanban_cards`                         | **Forever**                                 | None — intentional permanent history                         | —                                 | —        |
-| `dcserver.stdout.log`                         | 100 MB × 10 files by default            | Internal dcserver tracing writer rotates before append; launchd stdout/stderr are bootstrap-only | Built into `logging.rs` startup    | Continuous |
+| `dcserver.stdout.log`                         | 100 MB × 10 files by default            | Internal dcserver tracing writer rotates before append. Launchd stdout/stderr receive startup and error output only, with no periodic heartbeat. | Built into `logging.rs` startup    | Continuous |
 
 Job implementations live under `src/services/maintenance/jobs/`; the production
 leader-only wrappers are registered by `src/server/maintenance`. Prompt-manifest
