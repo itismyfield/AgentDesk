@@ -548,21 +548,23 @@ def _use_tree_entries(raw: str) -> list[str]:
 def workspace_dependencies(
     repo_root: Path, binary: str, libraries: dict[str, tuple[Path, rust_test_sources.Inventory]]
 ) -> dict[str, rust_test_sources.Inventory]:
-    """Crate name -> inventory of every workspace library ``binary`` can name, re-exports followed transitively."""
+    """Crate name -> inventory of every workspace library ``binary`` can name, re-exports followed transitively.
+
+    The name is the Cargo dependency key, as Rust code names it; the package name only links the inventory."""
     names = {}
     for manifest, cargo in rust_test_sources.workspace_packages(repo_root.resolve()):
         tables = [cargo, *cargo.get("target", {}).values()]
         names[cargo.get("package", {}).get("name", "agentdesk")] = {
-            dep.get("package", name) for table in tables
+            (key, dep.get("package", key)) for table in tables
             for kind in ("dependencies", "dev-dependencies")
-            for name, dep in table.get(kind, {}).items() if isinstance(dep, dict) and "path" in dep}
-    seen, pending = set(), [*names.get(binary, ())]
+            for key, dep in table.get(kind, {}).items() if isinstance(dep, dict) and "path" in dep}
+    seen, pending = {}, [*names.get(binary, ())]
     while pending:
-        name = pending.pop()
-        if name in libraries and name != binary and name not in seen:
-            seen.add(name)
+        key, name = pending.pop()
+        if name in libraries and name != binary and key not in seen:
+            seen[key] = name
             pending.extend(names.get(name, ()))
-    return {name.replace("-", "_"): libraries[name][1] for name in sorted(seen)}
+    return {key.replace("-", "_"): libraries[name][1] for key, name in sorted(seen.items())}
 
 
 def discover_pg_inventory(
@@ -844,11 +846,16 @@ def discover_pg_inventory(
             for base in glob_bases(target[:-1]):
                 found |= by_path.get((base, target[-1]), set())
         if not found and hops:
+            # Each prefix may pass through a named re-export or a `use …::*` of the module above it.
             for cut in range(len(target), 0, -1):
                 head = target[:cut]
                 reexport = use_aliases.get(head[:-1], {}).get(head[-1])
-                if reexport and reexport != head:
-                    found = lookup((*reexport, *target[cut:]), hops - 1)
+                heads = [reexport] if reexport and reexport != head else []
+                heads += [(*base, head[-1]) for base in glob_bases(head[:-1])
+                          if (*base, head[-1]) in known_modules or base[:1] and base[0] in unloaded]
+                for rewritten in heads:
+                    found |= lookup((*rewritten, *target[cut:]), hops - 1)
+                if heads:
                     break
         lookup_memo[target] = found
         return set(found)
@@ -1143,6 +1150,7 @@ def classify(repo_root: Path, exempt: dict[str, str] | None = None, *,
     libraries = rust_test_sources.lib_tests_by_binary(repo_root) if inventory is None or workspace_crates is None else {}
     if workspace_crates is None:
         workspace_crates = {name.replace("-", "_") for name in libraries}
+        workspace_crates |= {key for binary in libraries for key in workspace_dependencies(repo_root, binary, libraries)}
     if inventory is None:
         primary = next(iter(libraries), None)
         inventory = libraries[primary][1] if primary else None
@@ -1175,10 +1183,12 @@ def main(argv=None):
         return 1
     primary = next(iter(libraries))
     pg_by_binary = {}
+    crates = {name.replace("-", "_") for name in libraries}
+    crates |= {key for binary in libraries for key in workspace_dependencies(repo_root, binary, libraries)}
     for binary, (_, inventory) in libraries.items():
         pg, errors = classify(repo_root, EXEMPT if binary == primary else {}, inventory=inventory,
                               dependencies=workspace_dependencies(repo_root, binary, libraries),
-                              workspace_crates={name.replace("-", "_") for name in libraries})
+                              workspace_crates=crates)
         pg_by_binary[binary] = dict(sorted(pg.items()))
         problems.extend(f"{binary}: {error}" if len(libraries) > 1 else error for error in errors)
     result = {"pg": pg_by_binary[primary], "pg_by_binary": pg_by_binary,
