@@ -1,7 +1,7 @@
 //! Real Codex and Claude screens through `/stop`, the Herdr socket's `pane.read` and Escape.
 
 use super::super::codex_stop_delivery_hook_test_support::TestBindingRoot;
-use super::super::codex_stop_delivery_test_support::{Case, Switch};
+use super::super::codex_stop_delivery_test_support::{Case, Switch, capture_stop_events};
 use super::super::stop_host::tests::Fixture;
 use super::*;
 use crate::services::discord::commands::stop::run_slash_stop;
