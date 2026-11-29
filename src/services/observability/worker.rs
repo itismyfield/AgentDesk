@@ -14,7 +14,7 @@ use super::pg_io::{
     insert_events_pg, insert_events_pg_row_isolated, insert_quality_events_pg,
     insert_quality_events_pg_row_isolated, insert_snapshots_pg,
 };
-use super::retention::run_retention_sweep;
+use super::retention::spawn_retention_sweep;
 use super::{
     AnalyticsFilters, EVENT_BATCH_SIZE, EVENT_FLUSH_INTERVAL, ObservabilityRuntime, QueuedEvent,
     QueuedQualityEvent, RETENTION_SWEEP_INTERVAL, SNAPSHOT_FLUSH_INTERVAL, SnapshotRow,
@@ -121,7 +121,7 @@ async fn worker_loop(
                 if deferrable_flush_should_yield(&runtime, &mut last_pressure_log, "retention sweep") {
                     continue;
                 }
-                run_retention_sweep(&runtime).await;
+                spawn_retention_sweep(&runtime);
             }
         }
     }

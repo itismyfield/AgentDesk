@@ -1,9 +1,9 @@
-//! #2049 Finding 9: retention sweep split out of `mod.rs`. Prunes old
-//! observability rows so disk and index growth stay bounded on long-lived
-//! single-node deployments. Schedule lives in the worker loop; this module
-//! is pure I/O.
+//! Bounded retention for PostgreSQL observability tables. The worker schedules
+//! sweeps in a separate task so cleanup can run alongside ingestion.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -15,16 +15,21 @@ use super::{
     DEFAULT_QUALITY_EVENT_RETENTION_DAYS, ObservabilityRuntime,
 };
 
-/// #2049 Finding 9: prune old rows from observability tables to bound disk
-/// and index growth on long-lived single-node deployments. Retention windows
-/// are conservative; `observability_counter_snapshots` is pruned aggressively
-/// (7d) because analytics only queries the latest snapshot per
-/// `(provider, channel_id)`.
-pub(super) async fn run_retention_sweep(runtime: &Arc<ObservabilityRuntime>) {
-    let handles = storage_handles(runtime);
-    if let Some(pool) = handles.pg_pool.as_ref() {
-        sweep_pool(pool).await;
+const EVENT_RETENTION_BATCH: i64 = 5_000;
+const EVENT_RETENTION_BUDGET: Duration = Duration::from_secs(30);
+
+pub(super) fn spawn_retention_sweep(runtime: &Arc<ObservabilityRuntime>) {
+    let Some(pool) = storage_handles(runtime).pg_pool else {
+        return;
+    };
+    if runtime.sweep_running.swap(true, Ordering::AcqRel) {
+        return;
     }
+    let runtime = Arc::clone(runtime);
+    tokio::spawn(async move {
+        sweep_pool(&pool).await;
+        runtime.sweep_running.store(false, Ordering::Release);
+    });
 }
 
 pub async fn sweep_pool(pool: &PgPool) {
@@ -42,7 +47,22 @@ pub async fn sweep_pool(pool: &PgPool) {
     );
 
     if event_days > 0 {
-        prune_table_by_created_at(pool, "observability_events", event_days).await;
+        let started = Instant::now();
+        let result = prune_events_batched(pool, event_days, EVENT_RETENTION_BATCH, || {
+            started.elapsed() >= EVENT_RETENTION_BUDGET
+                || crate::db::postgres::background_should_yield(pool)
+        })
+        .await;
+        match result {
+            Ok((0, _)) => {}
+            Ok((deleted, drained)) => tracing::info!(
+                drained,
+                "[observability] retention sweep deleted {deleted} rows from observability_events (>{event_days}d)"
+            ),
+            Err(error) => tracing::warn!(
+                "[observability] retention sweep on observability_events failed (days={event_days}): {error}"
+            ),
+        }
     }
     if quality_days > 0 {
         match prune_quality_events_with_turn_rollup(pool, quality_days).await {
@@ -99,27 +119,32 @@ pub async fn prune_quality_events_with_turn_rollup(
     Ok(deleted as u64)
 }
 
-async fn prune_table_by_created_at(pool: &PgPool, table: &'static str, days: i64) {
-    // `table` is sourced from a `&'static str` whitelist — never user input.
-    let sql =
-        format!("DELETE FROM {table} WHERE created_at < NOW() - ($1::bigint || ' days')::interval");
-    match sqlx::query(AssertSqlSafe(sql))
+async fn prune_events_batched(
+    pool: &PgPool,
+    days: i64,
+    batch_size: i64,
+    should_stop: impl Fn() -> bool,
+) -> Result<(u64, bool), sqlx::Error> {
+    let mut deleted = 0;
+    loop {
+        let batch = sqlx::query(
+            "DELETE FROM observability_events WHERE ctid IN (
+                 SELECT ctid FROM observability_events
+                 WHERE created_at < NOW() - ($1::bigint || ' days')::interval
+                 ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED
+             )",
+        )
         .bind(days)
+        .bind(batch_size)
         .execute(pool)
-        .await
-    {
-        Ok(result) => {
-            let affected = result.rows_affected();
-            if affected > 0 {
-                tracing::info!(
-                    "[observability] retention sweep deleted {affected} rows from {table} (>{days}d)"
-                );
-            }
+        .await?
+        .rows_affected();
+        deleted += batch;
+        if batch < batch_size as u64 {
+            return Ok((deleted, true));
         }
-        Err(error) => {
-            tracing::warn!(
-                "[observability] retention sweep on {table} failed (days={days}): {error}"
-            );
+        if should_stop() {
+            return Ok((deleted, false));
         }
     }
 }
@@ -162,7 +187,7 @@ mod tests {
             "ADK_OBSERVABILITY_EVENT_RETENTION_DAYS",
         );
         let db = DispatchPostgresTestDb::create("observability_retention", "event retention").await;
-        let pool = db.connect_and_migrate().await;
+        let pool = db.connect_and_migrate_with_max_connections(2).await;
         sqlx::query(
             "INSERT INTO observability_events (event_type, created_at)
              SELECT 'old', NOW() - make_interval(days => age)
@@ -173,6 +198,31 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+
+        let mut peer = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM observability_events WHERE event_type = 'locked' FOR UPDATE")
+            .fetch_one(&mut *peer)
+            .await
+            .unwrap();
+        let first_batch = tokio::time::timeout(
+            Duration::from_secs(5),
+            prune_events_batched(&pool, 30, 2, || true),
+        )
+        .await;
+        peer.rollback().await.unwrap();
+        assert_eq!(
+            first_batch
+                .expect("first batch waited on a peer row lock")
+                .unwrap(),
+            (2, false)
+        );
+        let locked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM observability_events WHERE event_type = 'locked'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(locked, 1);
 
         sweep_pool(&pool).await;
         let remaining: Vec<String> =
