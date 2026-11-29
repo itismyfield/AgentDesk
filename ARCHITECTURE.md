@@ -3946,6 +3946,7 @@ src/
 │   │   ├── dl_turn_presence_unix_test_host.rs
 │   │   ├── e2e_control.rs
 │   │   ├── execution_identity.rs
+│   │   ├── followup_retry_requeue_tests.rs
 │   │   ├── footer_retirement.rs
 │   │   ├── footer_retirement_boot_tests.rs
 │   │   ├── formatting.rs
@@ -3953,6 +3954,7 @@ src/
 │   │   ├── gateway_lease_diagnostics.rs
 │   │   ├── gateway_lease_diagnostics_tests.rs
 │   │   ├── gateway_queue_owner.rs
+│   │   ├── global_active_counter_tests.rs
 │   │   ├── health.rs
 │   │   ├── herdr_owner_port.rs
 │   │   ├── herdr_terminate.rs
@@ -3968,7 +3970,9 @@ src/
 │   │   ├── host_teardown_gate.rs
 │   │   ├── http.rs
 │   │   ├── id_bridge.rs
+│   │   ├── idle_cleanup_selector_tests.rs
 │   │   ├── idle_detector.rs
+│   │   ├── idle_queue_background_supersede_tests.rs
 │   │   ├── idle_relay_drift.rs
 │   │   ├── inflight.rs
 │   │   ├── inflight_heartbeat_sweeper.rs
@@ -3982,6 +3986,7 @@ src/
 │   │   ├── krx_config_tests.rs
 │   │   ├── krx_session_host_test_host.rs
 │   │   ├── krx_tui_o_test_host.rs
+│   │   ├── last_message_checkpoint_tests.rs
 │   │   ├── live_bridge.rs
 │   │   ├── mailbox_finish.rs
 │   │   ├── mailbox_ops.rs
@@ -4001,10 +4006,12 @@ src/
 │   │   ├── placeholder_sweeper.rs
 │   │   ├── queue_dispatch.rs
 │   │   ├── queue_exit.rs
+│   │   ├── queue_exit_feedback_reconciler_tests.rs
 │   │   ├── queue_io.rs
 │   │   ├── queue_marker.rs
 │   │   ├── queue_overflow_dlq.rs
 │   │   ├── queue_reactions.rs
+│   │   ├── queued_placeholder_cluster_characterization_tests.rs
 │   │   ├── queued_placeholders_store.rs
 │   │   ├── reaction_cleanup.rs
 │   │   ├── reaction_lifecycle.rs
