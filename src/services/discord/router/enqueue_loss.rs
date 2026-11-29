@@ -23,7 +23,7 @@ pub(in crate::services::discord::router) enum EnqueueVerdict {
 fn verdict(outcome: &MailboxEnqueueOutcome) -> EnqueueVerdict {
     use EnqueueRefusalReason as R;
     if outcome.owner_pending {
-        return EnqueueVerdict::Pending;
+        return EnqueueVerdict::Lost;
     }
     if outcome.persistence_error.is_some() {
         return EnqueueVerdict::Lost;
