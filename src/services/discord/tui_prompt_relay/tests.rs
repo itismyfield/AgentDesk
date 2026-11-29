@@ -5307,7 +5307,7 @@ fn save_ownerless_tui_direct_inflight_for_mailbox_release_test(
         RelayOwnerKind::None,
     );
     state.turn_nonce = turn_nonce.map(str::to_owned);
-    state.set_restart_mode(super::super::InflightRestartMode::DrainRestart);
+    state.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     if stale_started_at {
         let stale_started_at = chrono::Local::now()
             - chrono::Duration::seconds(

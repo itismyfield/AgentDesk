@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::services::discord::InflightRestartMode;
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::provider::cancel_token_cleanup::executor::{
     CleanupOutcome, CleanupRequest, TmuxCleanupIntent,
 };

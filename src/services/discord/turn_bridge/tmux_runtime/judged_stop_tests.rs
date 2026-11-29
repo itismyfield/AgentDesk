@@ -298,7 +298,7 @@ fn an_idle_skip_reads_the_judged_session_not_a_later_binding() {
         let judge = crate::services::discord::health::judge_provider_channel_stop;
         let stop = judge(&registry, "claude", channel).await;
         token.bind_claude_tmux_session(later);
-        let restart_mode = crate::services::discord::InflightRestartMode::DrainRestart;
+        let restart_mode = crate::domain::lifecycle::InflightRestartMode::DrainRestart;
         let policy = TmuxCleanupPolicy::PreserveSessionAndInflight { restart_mode };
 
         let stop_judged = crate::services::discord::health::stop_judged_provider_channel;

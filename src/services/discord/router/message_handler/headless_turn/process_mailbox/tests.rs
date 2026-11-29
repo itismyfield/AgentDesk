@@ -392,7 +392,7 @@ async fn admission_watcher_and_token_guards_preserve_the_actor() {
                     );
                 }
                 "restart" => fixture.token.set_restart_mode(Some(
-                    crate::services::discord::InflightRestartMode::DrainRestart,
+                    crate::domain::lifecycle::InflightRestartMode::DrainRestart,
                 )),
                 "token_tmux" => fixture
                     .token

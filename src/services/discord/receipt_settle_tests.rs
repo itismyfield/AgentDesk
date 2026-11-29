@@ -296,7 +296,7 @@ async fn a_forced_stop_that_removes_the_row_records_the_cancel_pg() {
     )
     .await;
     let preserve = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionAndInflight {
-        restart_mode: crate::services::discord::InflightRestartMode::HotSwapHandoff,
+        restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
     };
     stopped(
         &shared,

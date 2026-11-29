@@ -606,7 +606,7 @@ async fn a_hand_over_stop_records_no_receipt_pg() {
     let pool = db.connect_and_migrate().await;
     let (h, row) = zero_byte_turn(88, &pool).await;
     let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionAndInflight {
-        restart_mode: crate::services::discord::InflightRestartMode::HotSwapHandoff,
+        restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
     };
     let stop = crate::services::discord::health::stop_channel_runtime;
     stop(

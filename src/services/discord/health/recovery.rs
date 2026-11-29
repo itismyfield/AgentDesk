@@ -1034,8 +1034,8 @@ mod stall_watchdog_pure_tests {
         revalidate_and_clear_explicit_background_inflight,
     };
     use crate::config::TestEnvVarGuard;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-    use crate::services::discord::InflightRestartMode;
     use crate::services::discord::inflight::{
         self, GuardedClearOutcome, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState,
         RelayOwnerKind,

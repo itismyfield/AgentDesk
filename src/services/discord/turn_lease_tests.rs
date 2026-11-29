@@ -595,7 +595,7 @@ async fn restart_mode_row_still_refuses_operator_inspect_and_release() {
         let request = seed(&shared, channel).await;
         let token = mailbox.snapshot().await.cancel_token.unwrap();
         let mut row = inflight::load_inflight_state(&PROVIDER, channel.get()).unwrap();
-        row.set_restart_mode(crate::services::discord::InflightRestartMode::HotSwapHandoff);
+        row.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff);
         inflight::save_inflight_state(&row).unwrap();
         let before = inflight::load_inflight_state(&PROVIDER, channel.get()).unwrap();
         assert!(before.restart_mode.is_some());
@@ -726,7 +726,7 @@ async fn restart_mode_pinned_token_still_refuses_release_without_any_row() {
             "precondition: the projection is gone, so only the token carries the pin"
         );
         token.set_restart_mode(Some(
-            crate::services::discord::InflightRestartMode::DrainRestart,
+            crate::domain::lifecycle::InflightRestartMode::DrainRestart,
         ));
         let mut rx = turn_completion_events::subscribe_turn_completion_events(&shared);
         let inspect_error = identity(&shared, &PROVIDER, channel).await.unwrap_err();

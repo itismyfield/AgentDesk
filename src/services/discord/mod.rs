@@ -307,7 +307,6 @@ pub(in crate::services::discord) use recovery_engine as recovery;
 // #3038 S1: re-export the extracted cluster type so the `SharedData` field
 // declaration and constructor literals reference it without a module-qualified
 // path (surface freeze, #3294/#3295 pattern).
-pub(crate) use crate::domain::lifecycle::InflightRestartMode;
 pub(crate) use crate::services::cluster::intake_turn::{IntakeExecution, IntakeRequest};
 pub(crate) use crate::services::turn_orchestrator::HeadlessTurnStartError;
 pub(crate) use queue_io::decision_drain;

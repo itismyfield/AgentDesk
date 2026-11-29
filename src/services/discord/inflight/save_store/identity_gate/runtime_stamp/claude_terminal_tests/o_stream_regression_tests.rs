@@ -549,7 +549,7 @@ async fn i7453_native_restart_marker_refuses_admission() {
     f.local.full_response = "answer".into();
     f.local.response_sent_offset = 6;
     f.local
-        .set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+        .set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     save_inflight_state_in_root(&inflight_runtime_root().unwrap(), &f.local).unwrap();
     let bytes = f.durable();
     let frame = f.frame();
