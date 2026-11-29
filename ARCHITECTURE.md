@@ -3568,7 +3568,8 @@ src/
 │   │   │   │   │   └── turn_mode_anchor_tests.rs
 │   │   │   │   ├── empty_response_recovery/
 │   │   │   │   │   ├── guidance.rs
-│   │   │   │   │   └── handler.rs
+│   │   │   │   │   ├── handler.rs
+│   │   │   │   │   └── output_growth_test_support.rs
 │   │   │   │   ├── busy_followup_retry.rs
 │   │   │   │   ├── cancel_prompt_replace.rs
 │   │   │   │   ├── cancelled_body_retirement_tests.rs
@@ -3678,6 +3679,7 @@ src/
 │   │   │   ├── stream_loop.rs
 │   │   │   ├── stream_receiver.rs
 │   │   │   ├── stream_tick.rs
+│   │   │   ├── stream_trace_test_support.rs
 │   │   │   ├── streaming_edit_text.rs
 │   │   │   ├── task_notification_lifecycle.rs
 │   │   │   ├── terminal_controller_cutover.rs
