@@ -23,7 +23,6 @@ pub struct WaitingInputsQuery {
 
 /// Only `message_id` and `provider`: a misspelt key is refused rather than read as a clear.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CancelWaitingInputsBody {
     /// One waiting input; absent cancels every waiting input, as `/cancel-queued` without an ID.
     /// An explicit `null` stays `Some(Null)` so it is refused instead of clearing everything.
