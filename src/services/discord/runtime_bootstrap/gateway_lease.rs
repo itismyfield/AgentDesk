@@ -632,7 +632,7 @@ fn create_gateway_self_fence_restart_request(
     }
 }
 
-async fn self_fence_gateway(
+pub(super) async fn self_fence_gateway(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     shard_manager: &Arc<serenity::gateway::ShardManager>,
