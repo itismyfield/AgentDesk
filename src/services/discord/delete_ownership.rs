@@ -1,6 +1,5 @@
 //! Last ownership check before a common cleanup deletes a Discord message: only a proven absence
 //! in every material permits the delete, and an unreadable material keeps the message.
-#![cfg_attr(not(test), allow(dead_code))]
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::SharedData;

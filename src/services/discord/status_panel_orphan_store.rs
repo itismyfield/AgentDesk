@@ -820,7 +820,7 @@ pub(in crate::services::discord) async fn drain(
 /// the last ownership check, where a late owner can appear.
 async fn drain_with(
     http: &Arc<serenity::Http>,
-    _shared: &Arc<crate::services::discord::SharedData>,
+    shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     token_hash: &str,
     mut before_last_check: impl FnMut(u64),
@@ -891,6 +891,16 @@ async fn drain_with(
             continue;
         }
         before_last_check(panel_msg_id);
+        let target = super::delete_ownership::DeleteTarget {
+            provider,
+            token_hash,
+            channel_id,
+            message_id: panel_msg_id,
+        };
+        let source = "status_panel_orphan_store_drain";
+        if !super::delete_ownership::delete_permitted(shared, target, None, source) {
+            continue;
+        }
         let channel = serenity::ChannelId::new(channel_id);
         let message = serenity::MessageId::new(panel_msg_id);
         let delete_result = channel.delete_message(http, message).await;

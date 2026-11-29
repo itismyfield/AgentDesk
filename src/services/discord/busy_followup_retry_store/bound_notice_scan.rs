@@ -1,5 +1,4 @@
 //! Whether any input of a channel still binds a given notice card.
-#![cfg_attr(not(test), allow(dead_code))]
 use std::fs;
 
 use super::{locked_root, read_source_in_root, refused};
