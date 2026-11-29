@@ -10,6 +10,14 @@ use sha2::Digest;
 
 const A: u64 = 9001;
 const B: u64 = 9002;
+const C: u64 = 9003;
+type Range = std::ops::Range<u64>;
+/// A case name, the piece prepared first from the two answers' ranges, and its expected reply.
+type Case = (
+    &'static str,
+    fn(&Fixture, Range, Range) -> Derived,
+    Option<u64>,
+);
 
 fn absorbed(body: &str) -> Value {
     let mut row = queue("remove", body);
@@ -99,6 +107,15 @@ fn piece(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
             range,
         })),
     })
+}
+
+/// The piece with its reply source replaced, as a retry or a notice carries it.
+fn fixed(item: Derived, reply: Option<ReplyRef>) -> Derived {
+    let Derived::Piece(mut work) = item else {
+        unreachable!("a piece")
+    };
+    work.reply = reply;
+    Derived::Piece(work)
 }
 
 /// A tool card or turn tail line: the same coordinate under a tool unit.
@@ -192,19 +209,38 @@ async fn each_joined_input_gets_one_reply() {
     }
 }
 
-/// A stop between a piece's `ReplyTo` and its `Prepared`: after restart that serial still posts as
-/// the reply whether or not analysis caught up, and the next answer posts plain.
+/// A `ReplyTo` an older writer left before its `Prepared` belongs to no piece: whichever piece
+/// prepares that serial keeps its own reply, also after a restart re-reads the ledger.
 #[tokio::test]
-async fn reply_to_left_before_its_prepared_still_replies_after_restart() {
-    for settled in [true, false] {
+async fn reply_to_left_before_its_prepared_is_no_other_pieces_reply() {
+    let cases: [Case; 5] = [
+        ("same", |f, x, _| piece(f, "x", x), Some(B)),
+        ("tool", |f, x, _| tool(f, "card", x), None),
+        ("other input", |f, _, y| piece(f, "y", y), Some(C)),
+        (
+            "retry",
+            |f, x, _| fixed(piece(f, "retry", x), Some(ReplyRef::Fixed(A))),
+            Some(A),
+        ),
+        (
+            "no reply",
+            |f, x, _| fixed(piece(f, "plain", x), None),
+            None,
+        ),
+    ];
+    for (case, first, reply) in cases {
         let f = Fixture::new();
-        f.register("b", "ours");
+        f.register("b", "first");
+        f.register("c", "second");
         f.append(&[
-            user("external", "TUI"),
-            queue("enqueue", "ours"),
-            absorbed("ours"),
+            user("u1", "TUI"),
+            queue("enqueue", "first"),
+            absorbed("first"),
         ]);
-        let (one, two) = (append(&f, &[answer("one")]), append(&f, &[answer("two")]));
+        let x = append(&f, &[answer("x")]);
+        f.append(&[close(), user("u2", "TUI 2"), queue("enqueue", "second")]);
+        f.append(&[absorbed("second")]);
+        let y = append(&f, &[answer("y"), close()]);
         let harness = Harness::new();
         harness.gate.acquired();
         let orphan = LedgerEntry::ReplyTo {
@@ -214,16 +250,13 @@ async fn reply_to_left_before_its_prepared_still_replies_after_restart() {
         harness.channel().append_ledger(orphan).unwrap();
         let (mut writer, anchors) = (harness.writer(), Anchors::default());
         writer.attach_reply_anchors(anchors.clone());
-        if settled {
-            settle(&f, &anchors, &registrations(&f, &[("b", B)]));
-        }
-        for (key, at) in [("one", one), ("two", two)] {
-            assert_eq!(writer.deliver(&piece(&f, key, at)).await, Step::Done);
-        }
-        assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(B), None]);
-        let ledger = writer.store().ledger();
-        let replies = (ledger.violation(), ledger.reply_to(0), ledger.reply_to(1));
-        assert_eq!(replies, (None, Some(B), None), "settled={settled}");
+        settle(&f, &anchors, &registrations(&f, &[("b", B), ("c", C)]));
+        assert_eq!(writer.deliver(&first(&f, x, y)).await, Step::Done, "{case}");
+        assert_eq!(*harness.port.reply_to.lock().unwrap(), [reply], "{case}");
+        drop(writer);
+        let ledger = harness.writer().store().ledger().clone();
+        let replies = (ledger.violation(), ledger.reply_to(0));
+        assert_eq!(replies, (None, reply), "{case}");
     }
 }
 
