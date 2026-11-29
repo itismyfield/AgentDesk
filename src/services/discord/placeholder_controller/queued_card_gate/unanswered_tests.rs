@@ -1,10 +1,14 @@
 //! A mailbox actor that never answers measured no queue; the gate keeps the card instead.
 
-use super::*;
+use poise::serenity_prelude::{ChannelId, MessageId};
+
+use crate::services::discord::placeholder_controller::queued_card_gate::StalePlaceholderDeleter;
 use crate::services::discord::{
     gateway, make_shared_data_for_tests, queue_exit_drain_queued_placeholders, runtime_bootstrap,
 };
-use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueueExitEvent, QueueExitKind};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxRegistry, Intervention, QueueExitEvent, QueueExitKind,
+};
 
 struct RecordingDeleter(std::sync::Mutex<Vec<MessageId>>);
 

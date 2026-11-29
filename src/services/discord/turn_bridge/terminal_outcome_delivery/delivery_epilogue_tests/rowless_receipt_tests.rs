@@ -3,9 +3,6 @@
 use super::recovery_retry_guard_tests as summary_assertions;
 use super::*;
 
-mod o_after_done_chain_tests;
-#[cfg(unix)]
-mod o_stream_regression_tests;
 #[cfg(test)]
 mod pg_tests;
 mod preloop_cleanup_tests;
@@ -106,7 +103,7 @@ fn receipt_parts(
     (ctx, state, source)
 }
 
-async fn run(
+pub(crate) async fn run(
     ctx: TerminalOutcomeDeliveryContext,
     state: TerminalOutcomeDeliveryState,
 ) -> TerminalOutcomeDeliveryOutput {
@@ -437,11 +434,11 @@ async fn exact_receipt_rowless_terminal_survives_newer_frontier_at_another_ancho
 // unrelated transcript/accounting inputs are neutral; projection and inflight
 // settlement run through the production caller.
 #[rustfmt::skip]
-pub(super) async fn run_postlude(driver: &TerminalDeliveryDriver, output: TerminalOutcomeDeliveryOutput, footer: bool, cancelled: bool) {
+pub(crate) async fn run_postlude(driver: &TerminalDeliveryDriver, output: TerminalOutcomeDeliveryOutput, footer: bool, cancelled: bool) {
     run_postlude_for_owner(driver, output, footer, cancelled, None).await;
 }
 
-async fn run_postlude_for_owner(
+pub(crate) async fn run_postlude_for_owner(
     driver: &TerminalDeliveryDriver,
     output: TerminalOutcomeDeliveryOutput,
     footer: bool,

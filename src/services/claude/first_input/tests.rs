@@ -2,8 +2,8 @@
 use crate::services::claude::first_input::*;
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::input::submission::tests::{frame_renderer, screen};
-use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
-use crate::services::discord::health::turn_deliver::inject::first_input::v2_cold_bootstrap;
+use crate::services::discord::health::v2_cold_bootstrap;
+use crate::services::discord::health::v2_cold_fixture;
 use crate::services::provider::CancelToken;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 

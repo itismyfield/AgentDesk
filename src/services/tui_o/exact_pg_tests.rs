@@ -201,7 +201,7 @@ async fn exact_off_pg_statement_trace_and_files_zero() {
     command
         .args([
             "--exact",
-            "services::discord::krx_tui_o_test_host::exact_pg::exact_off_pg_statement_trace_and_files_zero",
+            "services::discord::dl_misc_test_host::tui_o_exact_pg_tests::exact_off_pg_statement_trace_and_files_zero",
             "--nocapture",
         ])
         .env("C2A_OFF_DATABASE", &db.database_url)
@@ -309,7 +309,7 @@ async fn exact_pg_process_reader_uses_only_metadata() {
     let run = |root: &std::path::Path| {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
-                "services::discord::krx_tui_o_test_host::exact_pg::exact_pg_process_reader_uses_only_metadata",
+                "services::discord::dl_misc_test_host::tui_o_exact_pg_tests::exact_pg_process_reader_uses_only_metadata",
                 "--exact",
                 "--nocapture",
             ])

@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::tui_input::human_frame::history::CAPACITY;
 
-pub(super) fn identity(item: &PendingQueueItem) -> QueueIdentity {
+pub(crate) fn identity(item: &PendingQueueItem) -> QueueIdentity {
     let item = super::super::super::pending_queue_persistence::pending_queue_item_to_intervention(
         item.clone(),
         std::time::SystemTime::now(),
@@ -177,7 +177,7 @@ fn ungroup(snapshot: &mut SnapshotV2, head: &InputAttempt) -> Result<(), String>
 
 /// Parked without positive evidence of no attempt is retained, never rejected or retried.
 #[cfg(test)]
-pub(super) fn migrate_parked(
+pub(crate) fn migrate_parked(
     owner: &mut Owner,
     item: &PendingQueueItem,
     proven_unattempted: bool,

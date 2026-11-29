@@ -309,10 +309,11 @@ fn a_busy_registration_failure_keeps_live_input_and_submits_once_on_idle_pg() {
     let original_runtime;
     let mut intake = Intake::new(&fx, &started);
     original_runtime = recording_runtime(&mut intake, &fx, false);
-    let screen = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/tui_input/claude-2.1.293-idle.txt"
-    ));
+    let screen = std::fs::read_to_string(
+        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
+    )
+    .expect("read Claude idle screen fixture");
     let screen_at = |text: &str| {
         json!({"type":"pane_read","read":{
             "pane_id":PANE, "source":"recent_unwrapped", "text":text,
@@ -369,7 +370,7 @@ fn a_busy_registration_failure_keeps_live_input_and_submits_once_on_idle_pg() {
         // Keep the original inode so the same pinned source can become Idle.
         std::fs::rename(parked, &started.path).unwrap();
         append_terminal(&started, "registration-working");
-        fx.rig.answer("pane.read", screen_at(screen));
+        fx.rig.answer("pane.read", screen_at(&screen));
         assert!(crate::services::claude_tui::readiness::observe(fx.logical(), Some(&started.path)).is_some());
         let state = super::source_input_settled(&intake, &original, &heads).await;
         assert_eq!(state["items"], json!([]));
