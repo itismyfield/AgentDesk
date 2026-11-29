@@ -1,5 +1,7 @@
 # Release Cargo wiring
 
+Set one short hostname in `$ADK_REL/config/deploy-builder.txt` to restrict release source builds. Blank lines and comments are ignored. `AGENTDESK_DEPLOY_BUILD_ANYWHERE=1` bypasses the check.
+
 `python3 scripts/check_release_token_wiring.py --evidence /tmp/release-token-evidence`
 runs both release scripts with stub Cargo for `release` and `release-fast`.
 Build uses an explicit supported target (also avoiding Bash 3.2's nounset
