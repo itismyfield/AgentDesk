@@ -145,28 +145,7 @@ impl Owner {
         // The withdrawn grant or claim can no longer reserve, so a late writer sends no key.
         self.revoke_front();
         self.held = None;
-        let front = &unit[0];
-        tracing::warn!(
-            channel_id = front.channel_id,
-            message_id = front.message_id,
-            error = %format_args!("readiness_deadline: {}", expected.cause),
-            "owner front not delivered"
-        );
         Ok(true)
-    }
-
-    #[cfg(any(unix, test))]
-    pub(crate) fn has_readiness_refusal(&self, message: u64, generation: u64) -> bool {
-        // Queue identity resolves an unset generation against this process when reading legacy inputs.
-        let generation = if generation == 0 {
-            crate::services::discord::runtime_store::process_generation()
-        } else {
-            generation
-        };
-        self.snapshot.refused_fronts.iter().any(|refused| {
-            let identity = &refused.input.identity;
-            identity.primary == message && identity.queued_generation == generation
-        })
     }
 
     /// Refuses the current front if its hold expired; `tick` and the boot recovery call it before

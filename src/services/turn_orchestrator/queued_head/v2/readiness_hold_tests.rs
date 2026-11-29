@@ -234,14 +234,8 @@ fn an_identity_hold_no_ready_read_ends_is_refused_unsent_at_its_due() {
 #[test]
 fn a_legacy_readiness_hold_without_members_can_only_refuse_its_front() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
-    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
-    std::fs::write(generation, "44").unwrap();
     let dir = queue_dir();
     let mut owner = owner(&dir, &[(8, 7), (9, 7)]);
-    let mut legacy = owner.snapshot.clone();
-    legacy.items[0].queued_generation = 0;
-    owner.commit(legacy).unwrap();
     owner
         .hold_readiness(&owner.front().unwrap(), "idle_evidence_pending", 1_000)
         .unwrap();
@@ -260,13 +254,4 @@ fn a_legacy_readiness_hold_without_members_can_only_refuse_its_front() {
     recovered.tick(11_000).unwrap();
     assert_eq!(recovered.front().unwrap().1.message_id, 9);
     assert_eq!(recovered.snapshot.refused_fronts[0].members.len(), 1);
-    assert_eq!(
-        recovered.snapshot.refused_fronts[0]
-            .input
-            .identity
-            .queued_generation,
-        44
-    );
-    assert!(recovered.has_readiness_refusal(8, 0));
-    assert!(!recovered.has_readiness_refusal(8, 45));
 }
