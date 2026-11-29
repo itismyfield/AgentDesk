@@ -6,7 +6,7 @@ use poise::serenity_prelude as serenity;
 use crate::services::discord::{MailboxEnqueueOutcome, SharedData};
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 
-pub(in crate::services::discord::router) const LOST_NOTICE: &str =
+const LOST_NOTICE: &str =
     "⚠️ 이 메시지는 큐에 넣지 못해 처리되지 않을 수 있어요. 필요하면 다시 보내 주세요.";
 
 /// A refusal keeps the input only when the same source is already queued, merged, active or
@@ -30,16 +30,16 @@ fn lost(outcome: &MailboxEnqueueOutcome) -> bool {
         )
 }
 
-/// Warns and replies once to a lost input asking for a resend; true when the input was lost.
+/// Warns and replies once to a lost input asking for a resend; an absorbed refusal stays silent.
 pub(in crate::services::discord::router) async fn notify_if_lost(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     (channel_id, message_id): (serenity::ChannelId, serenity::MessageId),
     outcome: &MailboxEnqueueOutcome,
     site: &'static str,
-) -> bool {
+) {
     if !lost(outcome) {
-        return false;
+        return;
     }
     tracing::warn!(
         channel_id = channel_id.get(),
@@ -64,5 +64,4 @@ pub(in crate::services::discord::router) async fn notify_if_lost(
     if let Err(error) = sent {
         tracing::warn!(%error, site, "failed to send the lost-input notice");
     }
-    true
 }
