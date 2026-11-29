@@ -537,13 +537,17 @@ src/
 ├── engine/
 │   ├── ops/
 │   │   ├── db_ops/
-│   │   │   └── tests/
-│   │   │       └── policy_sql_schema_tests.rs
+│   │   │   ├── tests/
+│   │   │   │   └── policy_sql_schema_tests.rs
+│   │   │   ├── register.rs
+│   │   │   └── work_deadline.rs
 │   │   ├── exec_ops/
 │   │   │   ├── circuit_evidence_tests.rs
 │   │   │   ├── exec_allowlist_tests.rs
 │   │   │   ├── inflight_remove_tests.rs
 │   │   │   └── session_liveness_tests.rs
+│   │   ├── http_ops/
+│   │   │   └── loopback.rs
 │   │   ├── read_bridge/
 │   │   │   ├── contract_tests.rs
 │   │   │   └── epoch_tests.rs
@@ -4067,6 +4071,7 @@ src/
 │   │   ├── herdr_probe_tests.rs
 │   │   ├── hook.rs
 │   │   ├── hosted_cleanup.rs
+│   │   ├── idle_candidates.rs
 │   │   ├── listing.rs
 │   │   ├── listing_tests.rs
 │   │   ├── output.rs
@@ -4641,6 +4646,7 @@ src/
 │   │   ├── herdr_terminate_real_tests.rs
 │   │   ├── host_decision.rs
 │   │   ├── host_decision_tests.rs
+│   │   ├── idle_cleanup.rs
 │   │   ├── legacy_collapse.rs
 │   │   ├── model.rs
 │   │   ├── operation_policy.rs
