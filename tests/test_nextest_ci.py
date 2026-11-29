@@ -2170,6 +2170,33 @@ pub async fn open() { TestPostgresDb::create().await; }
         self.assertIn("q::tests::auto::mend::grandchild", pg)
         self.assertNotIn("q::tests::auto::mend::pure", pg)
 
+    def test_a_fixture_re_exported_from_a_workspace_crate_makes_the_test_pg(self):
+        # #8528: `services::cluster` re-exports a sibling crate, so its test-support Fixture lives in that crate.
+        self.tree({"Cargo.toml": '[package]\nname = "x"\n[workspace]\nmembers = ["crates/rt"]\n'
+                                 '[dependencies]\nrt = { path = "crates/rt" }\n',
+                   "src/lib.rs": "mod db;\nmod support;\nmod services;\n#[cfg(test)]\nmod krx_tests;\n",
+                   "src/services.rs": "pub use rt::services::cluster;\n",
+                   "src/krx_tests.rs": "use crate::services::cluster::snapshot::tests::Fixture;\n"
+                                       "#[test]\nfn reaches_fixture() { let _f = Fixture::new(); }\n#[test]\nfn pure() {}\n",
+                   "crates/rt/Cargo.toml": '[package]\nname = "rt"\n[lib]\npath = "src/lib.rs"\n',
+                   "crates/rt/src/lib.rs": "pub mod services;\n",
+                   "crates/rt/src/services.rs": "pub mod cluster;\n",
+                   "crates/rt/src/services/cluster.rs": "pub mod snapshot;\n",
+                   "crates/rt/src/services/cluster/snapshot.rs":
+                       '#[cfg(any(test, feature = "test-support"))]\n#[path = "snapshot_tests.rs"]\npub mod tests;\n',
+                   "crates/rt/src/services/cluster/snapshot_tests.rs":
+                       "use crate::db::TestPostgresDb;\npub struct Fixture { pub db: TestPostgresDb }\n"
+                       "impl Fixture {\n    pub fn new() -> Self { Fixture { db: TestPostgresDb::create() } }\n}\n"})
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual(problems, [])
+        self.assertIn("krx_tests::reaches_fixture", pg)
+        self.assertNotIn("krx_tests::pure", pg)
+        # Without the crate's items the reach is unknown: a problem, not a silent non-PG.
+        pg, problems = pgc.classify(self.root, exempt={}, dependencies={})
+        self.assertNotIn("krx_tests::reaches_fixture", pg)
+        self.assertTrue(any(p.startswith("unloaded-workspace-crate: krx_tests::reaches_fixture: rt::services::cluster")
+                            for p in problems), problems)
+
     def test_a_use_of_a_child_module_is_relative_to_its_module(self):
         self.tree({"src/lib.rs": "mod db;\nmod support;\nmod h;\n",
                    "src/h.rs": "#[cfg(test)]\nmod tests {\n    mod service {\n        pub(super) struct Service;\n"

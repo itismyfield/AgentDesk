@@ -34,6 +34,7 @@ EXEMPT = {
 # Findings that mean part of the tree was not analysed; omitted scope must not read as non-PG.
 UNANALYZABLE = frozenset({
     "unresolved-external-test-module", "pg-reach-depth-exhausted", "test-not-in-inventory", "unresolved-self-exec",
+    "unloaded-workspace-crate",
 })
 
 
@@ -544,8 +545,29 @@ def _use_tree_entries(raw: str) -> list[str]:
     return entries
 
 
+def workspace_dependencies(
+    repo_root: Path, binary: str, libraries: dict[str, tuple[Path, rust_test_sources.Inventory]]
+) -> dict[str, rust_test_sources.Inventory]:
+    """Crate name -> inventory of every workspace library ``binary`` can name, re-exports followed transitively."""
+    names = {}
+    for manifest, cargo in rust_test_sources.workspace_packages(repo_root.resolve()):
+        tables = [cargo, *cargo.get("target", {}).values()]
+        names[cargo.get("package", {}).get("name", "agentdesk")] = {
+            dep.get("package", name) for table in tables
+            for kind in ("dependencies", "dev-dependencies")
+            for name, dep in table.get(kind, {}).items() if isinstance(dep, dict) and "path" in dep}
+    seen, pending = set(), [*names.get(binary, ())]
+    while pending:
+        name = pending.pop()
+        if name in libraries and name != binary and name not in seen:
+            seen.add(name)
+            pending.extend(names.get(name, ()))
+    return {name.replace("-", "_"): libraries[name][1] for name in sorted(seen)}
+
+
 def discover_pg_inventory(
-    repo_root: Path, findings: list[Finding] | None = None, *, inventory: rust_test_sources.Inventory | None = None
+    repo_root: Path, findings: list[Finding] | None = None, *, inventory: rust_test_sources.Inventory | None = None,
+    dependencies: dict[str, rust_test_sources.Inventory] | None = None, workspace_crates: Iterable[str] = (),
 ) -> PgInventory:
     """Discover PG tests with a deliberately bounded Rust call model.
 
@@ -566,7 +588,10 @@ def discover_pg_inventory(
     receivers containing generic, tuple, reference, or ``dyn`` type syntax. A
     real Rust parser would be required to cover those forms without broad false
     positives. Only files the lib root reaches (mod, ``#[path]``, ``include!``)
-    take part, under the module path that walk gives them. ``#[ignore]`` tests
+    take part, under the module path that walk gives them; workspace crates the lib
+    depends on lend their items under ``<crate>::…`` so a fixture re-exported across a
+    crate boundary is followed, and a path into a workspace crate that was not loaded
+    is an unanalysable finding. ``#[ignore]`` tests
     remain selection/debt because their execution belongs to the ignore ledger.
     """
     repo_root = repo_root.resolve()
@@ -575,6 +600,13 @@ def discover_pg_inventory(
     if inventory is None:
         inventory = rust_test_sources.lib_inventory(repo_root)
     external_tests = _external_test_files(repo_root, inventory, brace_counter, findings)
+    dependencies = dependencies or {}
+    # A path into a workspace crate whose items were not loaded would otherwise read as non-PG.
+    unloaded = set(workspace_crates) - set(dependencies)
+    unloaded_hits: dict[tuple[str, ...], str] = {}
+    reaching = [""]
+    for dependency in dependencies.values():
+        external_tests |= _external_test_files(repo_root, dependency, brace_counter)
     declared_tests = set(inventory.tests)
     item_bodies: dict[tuple[tuple[str, ...], str, str], str] = {}
     impl_methods: dict[tuple[tuple[str, ...], str, str], list[str]] = {}
@@ -595,7 +627,7 @@ def discover_pg_inventory(
         if not parts:
             return ()
         if parts[0] == "crate":
-            return parts[1:]
+            return (*module[:1], *parts[1:]) if module[:1] and module[0] in dependencies else parts[1:]
         if parts[0] == "self":
             return (*module, *parts[1:])
         if parts[0] == "super":
@@ -626,17 +658,28 @@ def discover_pg_inventory(
 
     # Files the lib does not compile lend nothing; a file reached as several modules is read once per module.
     reached = sorted((path, base) for path, bases in inventory.modules.items() for base in bases)
+    reached += sorted((path, (crate, *base)) for crate, dependency in dependencies.items()
+                      for path, bases in dependency.modules.items() for base in bases)
+    known_modules.update((crate, *base) for crate, dependency in dependencies.items()
+                         for bases in dependency.modules.values() for base in bases)
     for path, reached_base in reached:
         source = path.read_text("utf-8")
         clean = strip_rust(source)
         ranges = _module_ranges(source, clean, brace_counter)
         external = path.resolve() in external_tests
         rel = path.relative_to(repo_root).as_posix()
+        # A dependency's own tests belong to its binary; it only lends items here.
+        lent = reached_base[:1] != () and reached_base[0] in dependencies
 
         def logical_at(*tail: str, reached_base=reached_base) -> tuple[str, ...]:
             return (*reached_base, *tail)
 
         known_modules.update(logical_at(*_scope_at(item.start + 1, ranges)) for item in ranges)
+        if lent and not external and not _CFG_TEST.search(clean):
+            # A dependency file with no test region lends only its re-exports.
+            module_uses.extend((logical_at(*_scope_at(use.start(), ranges)), use.group("path"))
+                               for use in _USE.finditer(clean))
+            continue
 
         fn_ranges: list[tuple[int, int, re.Match[str], int]] = []
         for match in _FN.finditer(clean):
@@ -738,7 +781,7 @@ def discover_pg_inventory(
             raw_parameters[key] = [()]
 
         for match in _ATTR_FN.finditer(clean):
-            if not _TEST_ATTR.search(match.group("attrs")):
+            if lent or not _TEST_ATTR.search(match.group("attrs")):
                 continue
             opening = _function_body_opening(clean, match.end())
             if opening is None:
@@ -786,13 +829,29 @@ def discover_pg_inventory(
             glob_closure[module] = seen
         return seen
 
+    lookup_memo: dict[tuple[str, ...], set[tuple[tuple[str, ...], str, str]]] = {}
+
     def lookup(target: tuple[str, ...], hops: int = 8) -> set[tuple[tuple[str, ...], str, str]]:
-        """Items at a path, following `use` re-exports of the module the path names."""
+        """Items at a path, following `use` re-exports of the path or of any module it passes through."""
+        if target[0] in unloaded:
+            unloaded_hits.setdefault(target, reaching[0])
+        if target in lookup_memo:
+            return set(lookup_memo[target])
+        lookup_memo[target] = set()
         found = set(by_path.get((target[:-1], target[-1]), set()))
-        reexport = use_aliases.get(target[:-1], {}).get(target[-1])
-        if not found and hops and reexport and reexport != target:
-            found = lookup(reexport, hops - 1)
-        return found
+        if not found and hops and len(target) > 1:
+            # `pub use other::module::*` re-exports every item of that module under this path.
+            for base in glob_bases(target[:-1]):
+                found |= by_path.get((base, target[-1]), set())
+        if not found and hops:
+            for cut in range(len(target), 0, -1):
+                head = target[:cut]
+                reexport = use_aliases.get(head[:-1], {}).get(head[-1])
+                if reexport and reexport != head:
+                    found = lookup((*reexport, *target[cut:]), hops - 1)
+                    break
+        lookup_memo[target] = found
+        return set(found)
 
     def resolve(module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=()) -> set[tuple[tuple[str, ...], str, str]]:
         bindings = {**use_aliases.get(module, {}), **(local_aliases or {})}
@@ -1015,6 +1074,7 @@ def discover_pg_inventory(
     tests: dict[str, str] = {}
     children: dict[str, set[str]] = {}
     for name, path, module, body, raw, line in records:
+        reaching[0] = name
         visible_body = _mask_nested_items(body, brace_counter)
         direct = any(pattern.search(visible_body) for pattern in SEED_PATTERNS)
         referenced = body_references(module, visible_body)
@@ -1048,6 +1108,10 @@ def discover_pg_inventory(
                 f"{path}: helper calls continue past the call-depth limit, so "
                 "whether this test needs PG is undecided",
             ))
+    if findings is not None:
+        findings.extend(Finding("unloaded-workspace-crate", reacher or "helper", "::".join(target)
+                                + ": names a workspace crate whose items were not loaded")
+                        for target, reacher in sorted(unloaded_hits.items()))
     # A self-exec parent needs PG when a test it runs does; repeat until stable so cycles settle.
     paths = {name: path for name, path, *_rest in records}
     changed = True
@@ -1070,11 +1134,22 @@ def discover_pg_inventory(
 
 
 def classify(repo_root: Path, exempt: dict[str, str] | None = None, *,
-             inventory: rust_test_sources.Inventory | None = None) -> tuple[dict[str, str], list[str]]:
+             inventory: rust_test_sources.Inventory | None = None,
+             dependencies: dict[str, rust_test_sources.Inventory] | None = None,
+             workspace_crates: Iterable[str] | None = None) -> tuple[dict[str, str], list[str]]:
     """(active PG test -> file, problems); problems make the classification unusable."""
     exempt = EXEMPT if exempt is None else exempt
     findings: list[Finding] = []
-    inventory = discover_pg_inventory(repo_root, findings, inventory=inventory)
+    libraries = rust_test_sources.lib_tests_by_binary(repo_root) if inventory is None or workspace_crates is None else {}
+    if workspace_crates is None:
+        workspace_crates = {name.replace("-", "_") for name in libraries}
+    if inventory is None:
+        primary = next(iter(libraries), None)
+        inventory = libraries[primary][1] if primary else None
+        if dependencies is None and primary:
+            dependencies = workspace_dependencies(repo_root, primary, libraries)
+    inventory = discover_pg_inventory(repo_root, findings, inventory=inventory, dependencies=dependencies,
+                                      workspace_crates=workspace_crates)
     problems = [f"{f.kind}: {f.source}: {f.detail}" for f in findings if f.kind in UNANALYZABLE]
     problems += [f"stale exemption: {name} is no longer classified as PG"
                  for name in sorted(set(exempt) - set(inventory.tests))]
@@ -1101,7 +1176,9 @@ def main(argv=None):
     primary = next(iter(libraries))
     pg_by_binary = {}
     for binary, (_, inventory) in libraries.items():
-        pg, errors = classify(repo_root, EXEMPT if binary == primary else {}, inventory=inventory)
+        pg, errors = classify(repo_root, EXEMPT if binary == primary else {}, inventory=inventory,
+                              dependencies=workspace_dependencies(repo_root, binary, libraries),
+                              workspace_crates={name.replace("-", "_") for name in libraries})
         pg_by_binary[binary] = dict(sorted(pg.items()))
         problems.extend(f"{binary}: {error}" if len(libraries) > 1 else error for error in errors)
     result = {"pg": pg_by_binary[primary], "pg_by_binary": pg_by_binary,
