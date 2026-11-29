@@ -1,9 +1,5 @@
-//! History catch-up waits while a non-preferred node only briefly holds the gateway.
-//!
-//! A deploy restart of the preferred node routinely lets this node win the lease for a minute.
-//! Replaying channel history then queues inputs the preferred node handles itself, and the
-//! hand-back self-fence persists them. The tenure settles once the preferred node has been silent
-//! for [`SETTLE_AFTER`] or has not asked for the gateway in that time.
+//! History catch-up waits while a non-preferred node only briefly holds the gateway, so the
+//! hand-back self-fence never persists inputs the preferred node handles itself.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
