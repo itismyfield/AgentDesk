@@ -574,6 +574,10 @@ fn run_with_content(test: &str, branches: &[Branch], fail_save: bool, content: O
                 outcome.logs
             );
             assert!(
+                !outcome.logs.contains("was not accepted"),
+                "{branch:?}: the WARN replaces the old refusal INFO"
+            );
+            assert!(
                 !outcome
                     .logs
                     .lines()

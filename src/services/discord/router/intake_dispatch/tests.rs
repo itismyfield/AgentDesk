@@ -25,7 +25,6 @@ mod admission_policy_reentry_tests;
 mod codex_turn_hold;
 mod fallback_queued_tests;
 mod final_guards;
-mod open_route_loss;
 #[cfg(unix)]
 mod owner_ingress_tests;
 mod replay_hold;

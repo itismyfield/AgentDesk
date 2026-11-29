@@ -870,5 +870,47 @@ async fn automatic_ingress_and_handoff_keep_the_first_hold_reason() {
     }
 }
 
+/// A Pending open-route deferral is not a loss: no notice or WARN, the ticket and checkpoint
+/// stay, and the recovered owner admits the same original once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pending_open_route_deferral_keeps_its_ticket_without_a_lost_notice() {
+    use super::final_guards::{defer_open_route, lost_notices};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    seed_generation();
+    let (channel, message) = (ChannelId::new(8_515_121), 8_515_122_u64);
+    let mock = crate::services::discord::health::test_support::MockDiscord::start().await;
+    let (logs, _logs) = crate::services::discord::router::enqueue_loss::test_logs::Logs::install();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let (handle, path) = adopt(&shared, channel).await;
+    let deps = deps(&mock.http, &shared);
+    let fail = Plan {
+        fail: vec![Step::ParentSync],
+        ..Default::default()
+    };
+    let watch = Watch::new(&path, fail);
+    let pending = defer_open_route(&deps, channel.get(), message).await;
+    drop(watch);
+    assert!(
+        pending.is_err(),
+        "a Pending admission leaves the checkpoint unread"
+    );
+    let ticket = input_ingress::discord_ticket(&ProviderKind::Claude, channel, message, &[message]);
+    assert_ne!(
+        input_admission::status(&handle, &ticket).await,
+        Ok(input_admission::AdmissionState::Absent)
+    );
+    handle
+        .v2_adopt(path, shared.token_hash.clone())
+        .await
+        .unwrap();
+    defer_open_route(&deps, channel.get(), message)
+        .await
+        .expect("the recovered owner admits the same original");
+    let admitted = items(&handle).await;
+    assert_eq!(admitted.len(), 1, "the original is admitted once");
+    let warned = logs.lost_warnings("open_route_deferred", message);
+    assert_eq!((lost_notices(&mock, channel.get()), warned), (0, 0));
+}
+
 #[path = "owner_ingress_tests/readiness_member_tests.rs"]
 mod readiness_member_tests;

@@ -411,7 +411,8 @@ async fn c1_actor_unreachable_race_loss_clears_only_matching_pending_attempt() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(6_325_461);
     let message = MessageId::new(100_000_000_632_546);
-    let http = Arc::new(serenity::http::Http::new("fixture"));
+    let mock = crate::services::discord::health::test_support::MockDiscord::start().await;
+    let (logs, _logs) = crate::services::discord::router::enqueue_loss::test_logs::Logs::install();
     let target = TurnViewTarget::intake_user_message(channel, message);
     let attempt = shared
         .turn_view_reconciler
@@ -431,9 +432,41 @@ async fn c1_actor_unreachable_race_loss_clears_only_matching_pending_attempt() {
         .unwrap();
     shared.mailboxes.insert_reply_dropping_for_test(channel);
     let before = shared.turn_view_reconciler.ops().len();
-    let result = handle_race_loss_enqueue(
-        &http,
-        &shared,
+    let result = lose_race(&mock.http, &shared, (channel, message), Some(attempt)).await;
+    assert!(result.is_err());
+    let ops = shared.turn_view_reconciler.ops();
+    assert!(
+        ops[before..]
+            .iter()
+            .any(|op| op.target == target && !op.add),
+        "refused intake clears its pending reaction"
+    );
+    assert_eq!(
+        (
+            lost_notices(&mock, channel),
+            logs.lost_warnings("race_loss", message.get())
+        ),
+        (1, 1),
+        "an unreachable mailbox still fails its caller after one notice and WARN"
+    );
+    shared.mailboxes.remove_fixture_for_test(channel);
+}
+
+/// A fresh live input that lost its start claim on `channel`'s own route.
+async fn lose_race(
+    http: &Arc<serenity::http::Http>,
+    shared: &Arc<crate::services::discord::SharedData>,
+    (channel, message): (ChannelId, MessageId),
+    attempt: Option<crate::services::discord::turn_view_reconciler::TurnStartAttempt>,
+) -> Result<(), Error> {
+    let route = crate::services::turn_orchestrator::QueuedRoute {
+        target: channel,
+        parent: None,
+        role: None,
+    };
+    handle_race_loss_enqueue(
+        http,
+        shared,
         "fixture",
         &ProviderKind::Claude,
         channel,
@@ -448,25 +481,42 @@ async fn c1_actor_unreachable_race_loss_clears_only_matching_pending_attempt() {
         &[],
         false,
         &None,
-        Some(attempt),
+        attempt,
         false,
         QueuedIntakeCause::RaceLoss,
-        crate::services::turn_orchestrator::QueuedRoute {
-            target: channel,
-            parent: None,
-            role: None,
-        },
+        route,
     )
-    .await;
-    assert!(result.is_err());
-    let ops = shared.turn_view_reconciler.ops();
-    assert!(
-        ops[before..]
-            .iter()
-            .any(|op| op.target == target && !op.add),
-        "refused intake clears its pending reaction"
+    .await
+}
+
+fn lost_notices(
+    mock: &crate::services::discord::health::test_support::MockDiscord,
+    channel: ChannelId,
+) -> usize {
+    let lost = |request: &&String| request.contains("큐에 넣지 못해");
+    mock.requests_for(channel.get()).iter().filter(lost).count()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_race_loss_save_failure_drops_the_input_asks_once_and_still_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let _env = crate::config::set_agentdesk_root_for_test(root.path());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let (channel, message) = (ChannelId::new(8_515_211), MessageId::new(8_515_212));
+    let mock = crate::services::discord::health::test_support::MockDiscord::start().await;
+    let (logs, _logs) = crate::services::discord::router::enqueue_loss::test_logs::Logs::install();
+    crate::services::turn_orchestrator::test_support::fail_queue_saves(channel, 1);
+    let result = lose_race(&mock.http, &shared, (channel, message), None).await;
+    assert!(result.is_err(), "the failed save still fails its caller");
+    let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel).await;
+    assert!(snapshot.intervention_queue.is_empty() && snapshot.pending_user_dispatch.is_none());
+    assert_eq!(
+        (
+            lost_notices(&mock, channel),
+            logs.lost_warnings("race_loss", message.get())
+        ),
+        (1, 1)
     );
-    shared.mailboxes.remove_fixture_for_test(channel);
 }
 
 #[tokio::test]
@@ -642,12 +692,13 @@ async fn owner_return_preserves_marker_rejects_wrong_lease_and_runs_once() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_race_loss_refusal_asks_once_for_a_lost_input_but_not_for_a_duplicate() {
-    use crate::services::turn_orchestrator::{QueuePersistenceContext, QueuedRoute};
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (channel, message) = (ChannelId::new(8_515_201), MessageId::new(8_515_202));
     let mock = crate::services::discord::health::test_support::MockDiscord::start().await;
+    let (logs, _logs) = crate::services::discord::router::enqueue_loss::test_logs::Logs::install();
     let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
     let (mailbox, item) = (
         shared.mailbox(channel),
@@ -660,40 +711,14 @@ async fn a_race_loss_refusal_asks_once_for_a_lost_input_but_not_for_a_duplicate(
             let cleared = mailbox.discard_waiting_or_refused(ctx.clone()).await;
             assert!(cleared.unwrap().discarded_message_ids.contains(&message));
         }
-        let route = QueuedRoute {
-            target: channel,
-            parent: None,
-            role: None,
-        };
-        let result = handle_race_loss_enqueue(
-            &mock.http,
-            &shared,
-            "fixture",
-            &ProviderKind::Claude,
-            channel,
-            channel,
-            TurnKind::Foreground,
-            UserId::new(1),
-            message,
-            "requeued",
-            &None,
-            false,
-            false,
-            &[],
-            false,
-            &None,
-            None,
-            false,
-            QueuedIntakeCause::RaceLoss,
-            route,
-        );
+        let result = lose_race(&mock.http, &shared, (channel, message), None);
         assert!(result.await.is_ok());
-        let lost = |request: &&String| request.contains("큐에 넣지 못해");
-        notices.push(mock.requests_for(channel.get()).iter().filter(lost).count());
+        let warned = logs.lost_warnings("race_loss", message.get());
+        notices.push((lost_notices(&mock, channel), warned));
     }
+    let expected = [(0, 0), (1, 1), (1, 2)];
     assert_eq!(
-        notices,
-        [0, 1, 1],
-        "only the clear-dropped input is asked, once"
+        notices, expected,
+        "only the clear-dropped input is asked once, warned per refusal"
     );
 }
