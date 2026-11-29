@@ -196,7 +196,8 @@ else
 fi
 
 echo "§5 the real deploy reports a kept degraded release as such"
-if sed -n 1,10p "$DEPLOY" | grep -qxF '. "$(dirname "$0")/lib/deploy_preexisting_degraded.sh"'; then
+if grep -A1 -xF '. "$(dirname "$0")/lib/deploy_allow_degraded.sh"' "$DEPLOY" \
+    | grep -qxF '. "$(dirname "$0")/lib/deploy_preexisting_degraded.sh"'; then
     pass "deploy-release sources the helper"
 else
     fail "deploy-release does not source the helper"
