@@ -2308,7 +2308,7 @@ pub(in crate::services::discord) async fn tmux_output_watcher_with_restore(
                     shared.pg_pool.as_ref(),
                     &provider_kind,
                     channel_id,
-                    user_msg_id,
+                    serenity::MessageId::new(state.user_msg_id),
                     role_binding.as_ref(),
                     dispatch_id.as_deref(),
                     state.session_key.as_deref(),

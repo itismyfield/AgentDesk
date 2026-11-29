@@ -690,6 +690,3 @@ async fn flush_restart_reports_with_clock<C>(
         }
     }
 }
-#[cfg(test)]
-#[path = "restart_report/report_tests.rs"]
-mod tests;

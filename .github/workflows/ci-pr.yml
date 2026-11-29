@@ -379,6 +379,7 @@ jobs:
               - 'src/services/discord/org_writer.rs'
               - 'src/services/discord/outbound/**'
               - 'src/services/discord/placeholder_live_events/**'
+              - 'src/services/discord/placeholder_sweeper.rs'
               - 'src/services/discord/placeholder_sweeper/**'
               - 'src/services/discord/queue_dispatch.rs'
               - 'src/services/discord/queue_dispatch/**'
@@ -446,6 +447,7 @@ jobs:
               - 'src/services/discord/turn_presence/supervisor_fixture_test_support.rs'
               - 'src/services/discord/turn_presence/supervisor_tests.rs'
               - 'src/services/discord/turn_presence/unknown_notice.rs'
+              - 'src/services/discord/turn_view_reconciler/**'
               - 'src/services/discord/zombie_foreground_release.rs'
               - 'src/services/git/**'
               # Cover Windows-compiled cfg consumers outside the relay tree;
