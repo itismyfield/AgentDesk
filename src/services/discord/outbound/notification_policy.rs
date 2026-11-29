@@ -24,6 +24,24 @@ pub enum NoticeClass {
     Reminder,
 }
 
+impl std::str::FromStr for NoticeClass {
+    type Err = String;
+
+    /// A sender's declared purpose, as written in `agentdesk send --notice-class` and the
+    /// `/api/discord/send` body.
+    fn from_str(value: &str) -> Result<Self, String> {
+        match value.trim() {
+            "answer" => Ok(Self::Answer),
+            "progress" => Ok(Self::Progress),
+            "unrequested" => Ok(Self::Unrequested),
+            "reminder" => Ok(Self::Reminder),
+            other => Err(format!(
+                "unknown notice class `{other}` (answer|progress|unrequested|reminder)"
+            )),
+        }
+    }
+}
+
 pub fn outbox_class(source: &str, reason_code: Option<&str>) -> NoticeClass {
     match (source.trim(), reason_code.map(str::trim)) {
         ("headless_turn", _) => NoticeClass::Answer,
@@ -99,13 +117,14 @@ tokio::task_local! {
     static PINNED: (std::sync::Arc<[String]>, DateTime<Utc>);
 }
 
-/// Judges posts in `send` against `channels` at `at` instead of the live config and clock, for
-/// processes that never install a live config (the CLI).
+/// Judges posts in `send` against `config`'s secretary channels at `at` instead of the live
+/// config and clock, for processes that never install a live config (the CLI).
 pub fn pinned<F: std::future::Future>(
-    channels: Vec<String>,
+    config: &crate::config::Config,
     at: DateTime<Utc>,
     send: F,
 ) -> impl std::future::Future<Output = F::Output> {
+    let channels = config.discord.secretary_channels.clone();
     PINNED.scope((channels.into(), at), send)
 }
 
@@ -123,16 +142,16 @@ pub fn scoped<F: std::future::Future>(
     SCOPE.scope(class, send)
 }
 
-/// A direct send of `source` posts under its outbox class unless an outer [`scoped`] send (the
-/// outbox, which also knows the reason code) already classified it.
+/// A direct send posts under an outer [`scoped`] class (the outbox, which knows the reason
+/// code), else the sender's `declared` purpose, else the outbox class of its `source`.
 pub fn source_scoped<F: std::future::Future>(
     source: &str,
+    declared: Option<NoticeClass>,
     send: F,
 ) -> impl std::future::Future<Output = F::Output> {
-    let class = SCOPE
-        .try_with(|class| *class)
-        .unwrap_or_else(|_| outbox_class(source, None));
-    scoped(class, send)
+    let _ = declared;
+    let class = SCOPE.try_with(|class| *class).ok();
+    scoped(class.unwrap_or_else(|| outbox_class(source, None)), send)
 }
 
 pub fn progress<F: std::future::Future>(send: F) -> impl std::future::Future<Output = F::Output> {

@@ -1277,6 +1277,12 @@
         "required": false,
         "type": "string"
       },
+      "notice_class": {
+        "description": "Purpose of the message for secretary-channel push: answer, progress, unrequested or reminder; without it the source label decides",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "source": {
         "description": "Source label allowed for the caller class: CLI uses agentdesk-cli/operator, dashboard uses dashboard or an agent role_id, and internal labels such as system/headless_turn require a loopback internal caller",
         "location": "body",

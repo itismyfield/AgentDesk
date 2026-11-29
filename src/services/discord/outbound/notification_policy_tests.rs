@@ -1,5 +1,5 @@
-use adk_runtime::services::discord::outbound::notification_policy::progress;
 use crate::services::discord::admin_host_guard::tests::Recorder;
+use adk_runtime::services::discord::outbound::notification_policy::progress;
 
 fn posted_flags(api: &Recorder) -> Vec<Option<u64>> {
     api.take()
@@ -39,23 +39,40 @@ async fn scoped_progress_silences_the_shared_card_and_relay_builders() {
     assert_eq!(posted_flags(&api), [Some(4096), Some(4096), None]);
 }
 
-// Contract: a direct send (`agentdesk send`, `/api/discord/send`) takes its source's outbox
-// class, so a system notice reaches a secretary channel silently only in KST quiet hours.
+// Contract: a direct send posts under an outer scope, else its declared purpose, else its source's
+// outbox class, judged against the secretary channels of the pinned CLI config.
 #[tokio::test(flavor = "current_thread")]
-async fn direct_send_push_follows_source_class_and_quiet_hours() {
+async fn direct_send_push_follows_declared_purpose_then_source_class() {
     use super::manual_delivery::{
         ManualNotification, ResolvedManualMessage, send_authorized_manual_message,
+    };
+    use adk_runtime::services::discord::outbound::notification_policy::{
+        self as policy, NoticeClass,
     };
     use chrono::TimeZone;
     let api = Recorder::start().await;
     let client = super::send_gate::production_manual_outbound_client(api.http.clone());
     let kst = chrono::FixedOffset::east_opt(9 * 3600).unwrap();
-    let options = super::send_gate::ManualOutboundOptions::default();
-    for (hour, channel, source, flags) in [
-        (23, 74_190_302_u64, "system", Some(4096)),
-        (12, 74_190_302, "system", None),
-        (23, 74_190_302, "headless_turn", None),
-        (23, 74_190_303, "system", None),
+    let mut config = crate::config::Config::default();
+    config.discord.secretary_channels = vec!["74190302".into()];
+    let (answer, progress) = (Some(NoticeClass::Answer), Some(NoticeClass::Progress));
+    // (KST hour, channel, source, declared, outer scope, flags)
+    for (hour, channel, source, declared, outer, flags) in [
+        (23, 74_190_302_u64, "system", None, None, Some(4096)),
+        (12, 74_190_302, "system", None, None, None),
+        (23, 74_190_302, "headless_turn", None, None, None),
+        (23, 74_190_303, "system", None, None, None),
+        (23, 74_190_302, "td", answer, None, None),
+        (12, 74_190_302, "td", progress, None, Some(4096)),
+        (23, 74_190_302, "td", None, None, Some(4096)),
+        (
+            12,
+            74_190_302,
+            "retained_input_notice",
+            None,
+            progress,
+            Some(4096),
+        ),
     ] {
         let (id, target) = (channel.to_string(), format!("channel:{channel}"));
         let notification = ManualNotification {
@@ -76,12 +93,20 @@ async fn direct_send_push_follows_source_class_and_quiet_hours() {
             record_transcript: false,
             transcript_source_label: None,
         };
+        let options = super::send_gate::ManualOutboundOptions {
+            notice_class: declared,
+            ..Default::default()
+        };
         let dedup = super::OutboundDeduper::new();
         let send = send_authorized_manual_message(&client, &dedup, request, &options);
         let at = kst.with_ymd_and_hms(2026, 11, 29, hour, 30, 0).unwrap();
-        let channels = vec!["74190302".to_string()];
-        let (status, _) = super::notification_policy::pinned(channels, at.to_utc(), send).await;
+        let send = policy::pinned(&config, at.to_utc(), send);
+        let (status, _) = match outer {
+            Some(class) => policy::scoped(class, send).await,
+            None => send.await,
+        };
         assert_eq!(status, "200 OK");
-        assert_eq!(posted_flags(&api), [flags], "{hour}h {channel} {source}");
+        let case = format!("{hour}h {channel} {source} {declared:?} {outer:?}");
+        assert_eq!(posted_flags(&api), [flags], "{case}");
     }
 }
