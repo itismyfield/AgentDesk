@@ -41,10 +41,7 @@ impl Scope {
     pub(in crate::services::discord) async fn cancel_and_join_all(&self) -> Vec<(u64, Outcome)> {
         let records = self.records.lock().unwrap().clone();
         for record in &records {
-            crate::services::discord::tmux::tmux_watcher::cancel_for_test(
-                &record.cancel,
-                Ordering::Release,
-            );
+            cancel_for_test(&record.cancel, Ordering::Release);
         }
         self.join_all().await
     }
@@ -121,4 +118,8 @@ pub(super) fn finished(record: &Option<Arc<Record>>, outcome: Outcome) {
     if let Some(record) = record {
         *record.outcome.lock().unwrap() = outcome;
     }
+}
+
+pub(in crate::services::discord) fn cancel_for_test(cancel: &Arc<AtomicBool>, ordering: Ordering) {
+    cancel.store(true, ordering);
 }
