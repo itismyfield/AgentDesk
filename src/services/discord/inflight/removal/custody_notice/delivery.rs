@@ -172,7 +172,7 @@ pub(super) async fn reconcile(
             SET custody_notice_validated=TRUE,
                 status=CASE WHEN status='held' THEN 'pending' ELSE status END,
                 dedupe_expires_at=NULL,
-                custody_notice_owner=CASE WHEN $2 THEN $3 ELSE custody_notice_owner END
+                custody_notice_owner=CASE WHEN $2 AND FALSE THEN $3 ELSE custody_notice_owner END
           WHERE id=$1",
     )
     .bind(id)
