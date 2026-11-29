@@ -159,3 +159,43 @@ pub fn spawn_batch_flusher(tx: BroadcastTx) -> BatchBuffer {
     });
     buffer
 }
+
+#[cfg(test)]
+mod replay_incarnation_tests {
+    use super::BroadcastBus;
+    use serde_json::json;
+
+    fn ids(events: &[super::BroadcastEvent]) -> Vec<String> {
+        events.iter().map(|event| event.id.clone()).collect()
+    }
+
+    /// A cursor saved before a restart must not hide the new process's events,
+    /// even when the old cursor is numerically ahead of the new ids.
+    #[test]
+    fn cursor_from_previous_process_replays_new_process_history() {
+        let previous = BroadcastBus::new();
+        let mut cursor = String::new();
+        for n in 0..5 {
+            cursor = previous.send("before_restart", json!({ "n": n })).id;
+        }
+
+        let restarted = BroadcastBus::new();
+        let emitted: Vec<String> = (0..3)
+            .map(|n| restarted.send("after_restart", json!({ "n": n })).id)
+            .collect();
+
+        assert_eq!(ids(&restarted.replay_since(&cursor)), emitted);
+    }
+
+    /// Reconnecting to the same process still replays only events after the cursor.
+    #[test]
+    fn cursor_from_same_process_replays_only_newer_events() {
+        let bus = BroadcastBus::new();
+        let emitted: Vec<String> = (0..4)
+            .map(|n| bus.send("live", json!({ "n": n })).id)
+            .collect();
+
+        assert_eq!(ids(&bus.replay_since(&emitted[1])), emitted[2..].to_vec());
+        assert!(bus.replay_since(&emitted[3]).is_empty());
+    }
+}
