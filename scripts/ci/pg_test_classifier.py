@@ -531,6 +531,20 @@ def _scan_to(clean: str, start: int, stops: str) -> int:
 _IN = re.compile(r"\bin\b")
 
 
+_BLOCK_EXPRESSION = re.compile(r"\b(?:match|if|else|loop|while|for|unsafe|async|move|const)\b")
+
+
+def _body_brace(clean: str, start: int) -> int | None:
+    """The `{` opening an `if let`/`while let`/`for` body whose scrutinee starts at ``start``, or None when the
+    first brace at depth 0 might still belong to the scrutinee (a block, `match`, closure or operator)."""
+    brace = _scan_to(clean, start, "{")
+    scrutinee = clean[start:brace].strip()
+    if brace >= len(clean) or clean[brace] != "{" or not scrutinee or _BLOCK_EXPRESSION.search(scrutinee) \
+            or not (scrutinee[-1].isalnum() or scrutinee[-1] in "_)]?"):
+        return None
+    return brace
+
+
 _BINDER = re.compile(r"\b(?P<kw>(?:if|while)\s+let|let|for)\b|(?P<closure>(?:^|[=(,{;]|\bmove|\breturn)\s*\|)|=>")
 
 
@@ -560,13 +574,13 @@ def _bound_at(clean: str, name: str, offset: int) -> bool:
                 end = _IN.search(clean, match.end(), offset)
                 if not end:
                     continue
-                pattern, block = clean[match.end():end.start()], _scan_to(clean, end.end(), "{")
+                pattern, block = clean[match.end():end.start()], _body_brace(clean, end.end())
             else:
                 equals = _scan_to(clean, match.end(), "=;")
                 pattern = clean[match.end():equals]
-                block = equals if clean[equals:equals + 1] == ";" else _scan_to(
-                    clean, equals + 1, "{" if keyword != "let" else ";")
-            if named.search(pattern) and block < offset and _in_scope(clean, block + 1, offset):
+                block = equals if clean[equals:equals + 1] == ";" else _scan_to(clean, equals + 1, ";") \
+                    if keyword == "let" else _body_brace(clean, equals + 1)
+            if block is not None and named.search(pattern) and block < offset and _in_scope(clean, block + 1, offset):
                 return True
         elif match.group("closure"):
             end = clean.find("|", match.end(), offset)
@@ -861,10 +875,7 @@ def discover_pg_inventory(
         for start, end, match, opening in fn_ranges:
             if match.start("name") in test_name_offsets:
                 continue
-            other_fns = ((outer_start, outer_end) for outer_start, outer_end in all_fn_ranges if outer_start != start)
-            if nested(start, other_fns) or nested(start, impl_ranges):
-                continue
-            if not _inside_test_region(start, ranges, external):
+            if not module_level(start) or not _inside_test_region(start, ranges, external):
                 continue
             module = logical_at(*_scope_at(start, ranges))
             key = (module, match.group("name"), "fn")
@@ -877,9 +888,7 @@ def discover_pg_inventory(
                 seeded.add(key)
 
         for match in _STRUCT.finditer(clean):
-            if not _inside_test_region(match.start(), ranges, external):
-                continue
-            if nested(match.start(), all_fn_ranges) or nested(match.start(), impl_ranges):
+            if not module_level(match.start()) or not _inside_test_region(match.start(), ranges, external):
                 continue
             opening = _function_body_opening(clean, match.end())
             if opening is None:
@@ -916,12 +925,10 @@ def discover_pg_inventory(
                 seeded.add(key)
 
         for match in _TYPE_ITEM.finditer(clean):
-            if _inside_test_region(match.start(), ranges, external):
+            if module_level(match.start()) and _inside_test_region(match.start(), ranges, external):
                 item_bodies.setdefault((logical_at(*_scope_at(match.start(), ranges)), match.group("name"), "type"), "")
         for match in _CONST.finditer(clean):
-            if not _inside_test_region(match.start(), ranges, external):
-                continue
-            if nested(match.start(), all_fn_ranges) or nested(match.start(), impl_ranges):
+            if not module_level(match.start()) or not _inside_test_region(match.start(), ranges, external):
                 continue
             end = clean.find(";", clean.find("=", match.end()))
             if end < 0:
@@ -982,6 +989,10 @@ def discover_pg_inventory(
             glob_closure[module] = seen
         return seen
 
+    def direct_bases(module: tuple[str, ...], local_wildcards=()) -> list[tuple[str, ...]]:
+        """The modules a module's own `use …::*` names; an item lookup recurses into each for the rest."""
+        return list(dict.fromkeys(map(canonical_module, (*wildcard_uses.get(module, []), *local_wildcards))))
+
     # Per path: (items, unresolved evidence, names a declared item that is not indexed). Evidence is
     # (path, kind) and becomes a problem only in settle().
     lookup_memo: dict[tuple[str, ...], tuple[frozenset, frozenset, bool]] = {}
@@ -1035,17 +1046,17 @@ def discover_pg_inventory(
         found, evidence, known = set(by_path.get((target[:-1], target[-1]), set())), set(), False
         if target[0] in unloaded:
             evidence.add((target, "unloaded"))
-        if not found and target in known_modules:
-            # A module names no item; whoever asked falls back or reports through its own path.
+        if not found and namespace == "type" and target in known_modules:
+            # A module fills the type namespace only; a value of the same name is still looked up.
             lookup_memo[memo] = (frozenset(), frozenset(), False)
             return lookup_memo[memo]
         # The module's own item or named import shadows its globs.
         known = not found and declares(target[:-1], target[-1], namespace)
-        shadowed = found or known or target[-1] in use_aliases.get(target[:-1], {})
+        shadowed = known or target[-1] in use_aliases.get(target[:-1], {}) or any(key[2] != "impl" for key in found)
         if not shadowed and hops and len(target) > 1:
-            # `pub use other::module::*` re-exports every item of that module under this path; each source
-            # keeps the evidence of its own lookup.
-            bases = glob_bases(target[:-1])
+            # `pub use other::module::*` re-exports every item of that module under this path; each direct
+            # source is looked up in turn, so its own named imports shadow its globs, and keeps its evidence.
+            bases = direct_bases(target[:-1])
             for base in bases:
                 items, more, was_known = lookup_items((*base, target[-1]), namespace, hops - 1)
                 found |= items
@@ -1060,10 +1071,16 @@ def discover_pg_inventory(
                 head = target[:cut]
                 reexport = use_aliases.get(head[:-1], {}).get(head[-1])
                 heads = [reexport] if reexport and reexport != head else []
-                heads += [(*base, head[-1]) for base in glob_bases(head[:-1])
-                          if (*base, head[-1]) in known_modules or head[-1] in use_aliases.get(base, {})
-                          or base[:1] and base[0] in unloaded]
+                if not heads and cut < len(target):
+                    # Globs count only where no named import of this segment shadows them.
+                    heads = [(*base, head[-1]) for base in glob_bases(head[:-1])
+                             if (*base, head[-1]) in known_modules or head[-1] in use_aliases.get(base, {})
+                             or base[:1] and base[0] in unloaded]
                 for rewritten in heads:
+                    if rewritten[:1] not in known_modules and rewritten[0] not in {*dependencies, *unloaded}:
+                        # A named import of an external crate's item binds the name outside this index.
+                        known = True
+                        continue
                     items, more, was_known = lookup_items((*rewritten, *target[cut:]), namespace, hops - 1)
                     found |= items
                     known |= was_known
@@ -1096,7 +1113,10 @@ def discover_pg_inventory(
         alias = bindings.get(raw)
         if alias:
             targets.update(lookup(alias, namespace=namespace))
-        for base in glob_bases(module, local_wildcards):
+        if alias or declares(module, raw, namespace) or any(key[2] != "impl" for key in targets):
+            # The module's own item or named import shadows its globs; an `impl` block declares no name.
+            return targets
+        for base in direct_bases(module, local_wildcards):
             targets.update(lookup((*base, raw), probe=True, namespace=namespace))
         return targets
 

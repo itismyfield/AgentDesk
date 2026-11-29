@@ -2190,7 +2190,8 @@ pub async fn open() { TestPostgresDb::create().await; }
                        "impl Fixture {\n    pub fn new() -> Self { Fixture { db: TestPostgresDb::create() } }\n}\n"
                        "pub fn open_db() -> TestPostgresDb { TestPostgresDb::create() }\n"
                        "pub enum Mode { Fast }\nimpl Mode {\n    pub fn parse() -> Self { Mode::Fast }\n}\n"
-                       "pub struct Marker;\nimpl Marker {\n    pub fn open_fixture() {}\n}\nfixture_fn!(open_fixture);\n"})
+                       "pub struct Marker;\nimpl Marker {\n    pub fn open_fixture() {}\n}\n"
+                       "pub trait TraitMarker {\n    fn open_fixture() {}\n}\nfixture_fn!(open_fixture);\n"})
 
     def run_cli(self, unloaded=False):
         """(exit code, stderr) of `classify` with the real exemptions cleared; `unloaded` drops every dependency."""
@@ -2282,8 +2283,9 @@ pub async fn open() { TestPostgresDb::create().await; }
         self.assertEqual(self.run_cli(), (0, ""))
 
     # form -> (root `services`, rt `services` or None, rt module holding `cluster`, test-file import,
-    #          a call that resolves to a PG fixture, a call that reaches test support but cannot resolve, dep key).
-    # The unresolvable `open_fixture` is macro-made beside a same-name method `Marker::open_fixture`.
+    #          a call that resolves to a PG fixture, a call that reaches test support but cannot resolve, dep key,
+    #          optionally a call that must stay non-PG without a problem). The unresolvable `open_fixture` is
+    #          macro-made beside a same-name method `Marker::open_fixture` and trait default `TraitMarker::open_fixture`.
     REACH_FORMS = {
         "glob re-export": ("pub use rt::services::*;\n", None, "services", "tests;", "tests::Fixture::new()",
                            "tests::open_fixture()", "rt"),
@@ -2297,6 +2299,25 @@ pub async fn open() { TestPostgresDb::create().await; }
                                 "let _ = Some(open_fixture())", "rt"),
         "call shadowed by its result": ("pub use rt::services::cluster;\n", None, "services", "tests::*;", "open_db()",
                                         "let open_fixture = open_fixture()", "rt"),
+        "if let with a block scrutinee": ("pub use rt::services::cluster;\n", None, "services", "tests::*;", "open_db()",
+                                          "if let Some(open_fixture) = { Some(open_fixture()) } { let _ = open_fixture; }",
+                                          "rt"),
+        "for with a block iterator": ("pub use rt::services::cluster;\n", None, "services", "tests::*;", "open_db()",
+                                      "for open_fixture in { [open_fixture()] } { let _ = open_fixture; }", "rt"),
+        "named re-export over a glob": ("pub use rt::services::*;\n", "pub mod cluster;\npub mod helper {\n    pub fn "
+                                        "open_fixture() {}\n}\npub mod ordinary {\n    pub use super::helper::open_fixture;"
+                                        "\n}\npub use self::cluster::snapshot::tests::open_fixture;\n"
+                                        "pub use self::ordinary::*;\n", "services", "tests;", "tests::open_db()",
+                                        "crate::services::open_fixture()", "rt"),
+        "glob under a named re-export": ("pub use rt::services::*;\n", "pub mod cluster;\npub mod ordinary {\n    pub fn "
+                                         "open_fixture() {}\n}\npub use self::ordinary::open_fixture;\n"
+                                         "pub use self::cluster::snapshot::tests::*;\n", "services", "tests;",
+                                         "crate::services::open_db()", "tests::open_fixture()", "rt",
+                                         "crate::services::open_fixture();"),
+        "facade glob beside a same-name module": ("pub use rt::services::cluster;\npub mod open_db {\n    pub fn other() {}\n}\n"
+                                                  "pub use rt::services::cluster::snapshot::tests::*;\n", None,
+                                                  "services", "tests;", "crate::services::open_db()",
+                                                  "crate::services::open_fixture()", "rt"),
         "facade glob of test support": ("pub use rt::services::cluster;\npub use rt::services::cluster::snapshot::tests::*;\n",
                                         None, "services", "tests;", "crate::services::open_db()",
                                         "crate::services::open_fixture()", "rt"),
@@ -2312,15 +2333,15 @@ pub async fn open() { TestPostgresDb::create().await; }
     def test_a_reach_into_test_support_is_pg_when_resolved_and_a_problem_otherwise(self):
         controls = ("#[test]\nfn controls() { snapshot::seal(); let _ = snapshot::tests::Mode::Fast; "
                     "snapshot::tests::Mode::parse(); snapshot::tests::Marker::open_fixture(); let f = || (); f(); "
-                    "for f in [f] { f(); } drop(()); local(); fn local() {} #[cfg(not(unix))] let _ = 1; }\n"
-                    "#[test]\nfn pure() {}\n")
-        for form, (root, rt_services, cluster, imports, resolved, unresolved, dep) in self.REACH_FORMS.items():
+                    "for f in [f] { f(); } if let Some(g) = Some(f) { g(); } drop(()); local(); fn local() {} "
+                    "#[cfg(not(unix))] let _ = 1; {extra} }\n#[test]\nfn pure() {}\n")
+        for form, (root, rt_services, cluster, imports, resolved, unresolved, dep, *extra) in self.REACH_FORMS.items():
             with self.subTest(form):
                 self.rt_tree(root, dep, cluster)
                 if rt_services:
                     self.tree({"crates/rt/src/services.rs": rt_services})
                 head = (f"use crate::services::cluster::snapshot::{{self, {imports.rstrip(';')}}};\n"
-                        f"#[test]\nfn resolved() {{ {resolved}; }}\n{controls}")
+                        f"#[test]\nfn resolved() {{ {resolved}; }}\n" + controls.replace("{extra}", "".join(extra)))
                 for body, rc in ((head, 0), (head + f"#[test]\nfn unresolved() {{ {unresolved}; }}\n", 1)):
                     self.tree({"src/krx_tests.rs": body})
                     pg, problems = pgc.classify(self.root, exempt={})
