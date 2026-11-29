@@ -104,16 +104,7 @@ pub(in crate::services::discord) async fn mailbox_cancel_queued_primary_message(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> CancelQueuedMessageResult {
-    let mailbox = match waiting_inputs::load_waiting_queue(shared, provider, channel_id).await {
-        Ok(mailbox) => mailbox,
-        Err(error) => {
-            return CancelQueuedMessageResult {
-                removed: None,
-                queue_exit_events: Vec::new(),
-                persistence_error: Some(error),
-            };
-        }
-    };
+    let mailbox = shared.mailbox(channel_id);
     let result: CancelQueuedMessageResult = mailbox
         .cancel_queued_primary_message(
             crate::services::turn_orchestrator::QueuedCancelTarget::SingleSelection(message_id),

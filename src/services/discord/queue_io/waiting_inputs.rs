@@ -104,8 +104,8 @@ pub(in crate::services::discord) async fn loaded_waiting_inputs(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Result<Vec<WaitingInput>, String> {
-    let mailbox = load_waiting_queue(shared, provider, channel_id).await?;
-    list_waiting_inputs(&mailbox).await
+    let _ = provider;
+    list_waiting_inputs(&shared.mailbox(channel_id)).await
 }
 
 /// The removed input that carried `id`, narrowed to that one original and its own text.
