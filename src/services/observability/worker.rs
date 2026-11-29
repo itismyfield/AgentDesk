@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tokio::sync::mpsc;
+use tracing::Instrument as _;
 
 use super::events;
 use super::helpers::matches_filters;
@@ -268,7 +269,10 @@ async fn flush_counter_snapshots(runtime: &Arc<ObservabilityRuntime>) {
 
     let handles = storage_handles(runtime);
     if let Some(pool) = handles.pg_pool.as_ref() {
-        match insert_snapshots_pg(pool, &snapshots).await {
+        match insert_snapshots_pg(pool, &snapshots)
+            .instrument(crate::logging::pg_census::path("observability.flush"))
+            .await
+        {
             Ok(()) => return,
             Err(error) => {
                 tracing::warn!("[observability] postgres snapshot flush failed: {error}");

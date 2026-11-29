@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+use tracing::Instrument as _;
 mod host;
 mod o_input;
 #[cfg(unix)]
@@ -606,6 +607,7 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
             &cancelled,
             port,
         )
+        .instrument(crate::logging::pg_census::path("intake_worker"))
         .await;
 
         let sleep_for = match tick {

@@ -261,6 +261,9 @@ async fn assemble(
         json["rate_limit_dispatch_gate"] = gate;
         json["delivery_record_rollout"] = delivery_record_rollout_health_json();
         json["resident_loops"] = crate::services::resident_loops::health_json();
+        if detailed {
+            json["pg_census"] = crate::logging::pg_census::health_json(state.pg_pool_ref());
+        }
         json["release_source"] = release_source;
         crate::services::running_binary::attach(&mut json, detailed);
         json["boot_incarnation"] = serde_json::json!(boot_incarnation());
@@ -373,6 +376,9 @@ async fn assemble(
         }
         json["delivery_record_rollout"] = delivery_record_rollout_health_json();
         json["resident_loops"] = crate::services::resident_loops::health_json();
+        if detailed {
+            json["pg_census"] = crate::logging::pg_census::health_json(state.pg_pool_ref());
+        }
         json["release_source"] = release_source;
         crate::services::running_binary::attach(&mut json, detailed);
         attach_runtime_profile(&mut json, &state.config);
