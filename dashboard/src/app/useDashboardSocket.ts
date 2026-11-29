@@ -11,11 +11,11 @@ type RawDashboardSocketEvent = Partial<WSEvent> & {
   id?: unknown;
 };
 
-// Envelope id (numeric string assigned by BroadcastBus on the server). Tracked so
+// Envelope id (`<incarnation>-<seq>` assigned by BroadcastBus on the server). Tracked so
 // we can ask the server to replay any events that were emitted while we were
 // disconnected — see #2050 P1 finding 2.
 export interface WSEventWithId extends WSEvent {
-  /** Server-assigned envelope id (numeric string), if present. */
+  /** Server-assigned envelope id (`<incarnation>-<seq>`), if present. */
   id?: string;
 }
 

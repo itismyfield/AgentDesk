@@ -51,6 +51,9 @@ pub struct PendingEvent {
 pub struct BroadcastBus {
     tx: broadcast::Sender<BroadcastEvent>,
     history: StdMutex<VecDeque<BroadcastEvent>>,
+    /// Random per-process token prefixed to every event id, so a cursor saved
+    /// before a restart is never compared numerically with the new sequence.
+    incarnation: String,
     next_event_id: AtomicU64,
 }
 
@@ -60,16 +63,18 @@ impl BroadcastBus {
         Self {
             tx,
             history: StdMutex::new(VecDeque::with_capacity(BROADCAST_HISTORY_LIMIT)),
+            incarnation: format!("{:016x}", rand::random::<u64>()),
             next_event_id: AtomicU64::new(1),
         }
     }
 
     fn send(&self, event: &str, data: serde_json::Value) -> BroadcastEvent {
         let envelope = BroadcastEvent {
-            id: self
-                .next_event_id
-                .fetch_add(1, Ordering::Relaxed)
-                .to_string(),
+            id: format!(
+                "{}-{}",
+                self.incarnation,
+                self.next_event_id.fetch_add(1, Ordering::Relaxed)
+            ),
             event: event.to_string(),
             data,
         };
@@ -87,26 +92,31 @@ impl BroadcastBus {
         self.tx.subscribe()
     }
 
+    /// Events after `last_event_id`. A cursor from another incarnation (or the
+    /// legacy bare-number form) replays the whole retained history instead.
     pub fn replay_since(&self, last_event_id: &str) -> Vec<BroadcastEvent> {
-        let Ok(last_seen) = last_event_id.parse::<u64>() else {
-            return Vec::new();
-        };
+        let last_seen = self.sequence_of(last_event_id);
         self.history
             .lock()
             .map(|history| {
                 history
                     .iter()
                     .filter(|event| {
-                        event
-                            .id
-                            .parse::<u64>()
-                            .ok()
-                            .is_some_and(|event_id| event_id > last_seen)
+                        last_seen.is_none_or(|seen| self.sequence_of(&event.id) > Some(seen))
                     })
                     .cloned()
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Sequence number of an id minted by this incarnation, `None` otherwise.
+    fn sequence_of(&self, event_id: &str) -> Option<u64> {
+        let (incarnation, sequence) = event_id.rsplit_once('-')?;
+        if incarnation != self.incarnation {
+            return None;
+        }
+        sequence.parse().ok()
     }
 }
 
@@ -185,6 +195,8 @@ mod replay_incarnation_tests {
             .collect();
 
         assert_eq!(ids(&restarted.replay_since(&cursor)), emitted);
+        // Tabs open across the upgrade still hold a bare numeric cursor.
+        assert_eq!(ids(&restarted.replay_since("10000")), emitted);
     }
 
     /// Reconnecting to the same process still replays only events after the cursor.
