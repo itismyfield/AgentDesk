@@ -2188,6 +2188,7 @@ pub async fn open() { TestPostgresDb::create().await; }
                    f"crates/rt/src/{cluster}/cluster/snapshot_tests.rs":
                        "use crate::db::TestPostgresDb;\npub struct Fixture { pub db: TestPostgresDb }\n"
                        "impl Fixture {\n    pub fn new() -> Self { Fixture { db: TestPostgresDb::create() } }\n}\n"
+                       "pub fn open_db() -> TestPostgresDb { TestPostgresDb::create() }\n"
                        "pub enum Mode { Fast }\nfixture_fn!(open_fixture);\n"})
 
     def run_cli(self, unloaded=False):
@@ -2279,17 +2280,59 @@ pub async fn open() { TestPostgresDb::create().await; }
         self.assertFalse({"krx_tests::production_and_enum", "krx_tests::pure"} & set(pg))
         self.assertEqual(self.run_cli(), (0, ""))
 
+    # form -> (root `services`, rt `services` or None, rt module holding `cluster`, test-file import,
+    #          a call that resolves to a PG fixture, a call that reaches test support but cannot resolve, dep key)
+    REACH_FORMS = {
+        "glob re-export": ("pub use rt::services::*;\n", None, "services", "tests;", "tests::Fixture::new()",
+                           "tests::open_fixture()", "rt"),
+        "glob then named re-export": ("pub use rt::services::*;\n", "pub use crate::implementation::cluster;\n",
+                                      "implementation", "tests;", "tests::open_db()", "tests::open_fixture()", "rt"),
+        "wildcard import, bare call": ("pub use rt::services::cluster;\n", None, "services", "tests::*;", "open_db()",
+                                       "open_fixture()", "rt"),
+        "macro fixture imported by name": ("pub use rt::services::cluster;\n", None, "services",
+                                           "tests::{open_db, open_fixture};", "open_db()", "open_fixture()", "rt"),
+        "unknown module in test support": ("pub use rt::services::cluster;\n", None, "services", "tests;",
+                                           "tests::open_db()", "tests::generated::open()", "rt"),
+        "alias as glob source": ("pub use rt::services::*;\n", "pub use crate::implementation as facade;\n"
+                                 "pub use self::facade::*;\n", "implementation", "tests::*;", "open_db()",
+                                 "open_fixture()", "rt"),
+        "hyphenated Cargo key": ("pub use shared_runtime::services::cluster;\n", None, "services", "tests::*;",
+                                 "open_db()", "open_fixture()", "shared-runtime"),
+    }
+
+    def test_a_reach_into_test_support_is_pg_when_resolved_and_a_problem_otherwise(self):
+        controls = ("#[test]\nfn controls() { snapshot::seal(); let _ = snapshot::tests::Mode::Fast; "
+                    "snapshot::tests::Mode::parse(); let f = || (); f(); drop(()); }\n#[test]\nfn pure() {}\n")
+        for form, (root, rt_services, cluster, imports, resolved, unresolved, dep) in self.REACH_FORMS.items():
+            with self.subTest(form):
+                self.rt_tree(root, dep, cluster)
+                if rt_services:
+                    self.tree({"crates/rt/src/services.rs": rt_services})
+                head = (f"use crate::services::cluster::snapshot::{{self, {imports.rstrip(';')}}};\n"
+                        f"#[test]\nfn resolved() {{ {resolved}; }}\n{controls}")
+                for body, rc in ((head, 0), (head + f"#[test]\nfn unresolved() {{ {unresolved}; }}\n", 1)):
+                    self.tree({"src/krx_tests.rs": body})
+                    pg, problems = pgc.classify(self.root, exempt={})
+                    self.assertEqual((bool(problems), rc), (bool(rc), rc), problems)
+                    self.assertTrue(all(p.startswith("unresolved-test-support-item: krx_tests::unresolved: ")
+                                        for p in problems), problems)
+                    self.assertIn("krx_tests::resolved", pg)
+                    self.assertFalse({"krx_tests::controls", "krx_tests::pure", "krx_tests::unresolved"} & set(pg))
+                    self.assertEqual(self.run_cli()[0], rc)
+
     def test_one_cargo_key_naming_two_workspace_packages_fails_closed(self):
-        self.rt_tree("pub use rt::services::cluster;\n")
-        self.tree({"Cargo.toml": '[package]\nname = "x"\n[workspace]\nmembers = ["crates/rt", "crates/other"]\n'
-                                 '[dependencies]\nrt = { path = "crates/rt" }\nshared = { package = "rt", path = "crates/rt" }\n',
-                   "crates/rt/Cargo.toml": '[package]\nname = "rt"\n[lib]\npath = "src/lib.rs"\n'
-                                           '[dependencies]\nshared = { package = "other", path = "../other" }\n',
-                   "crates/other/Cargo.toml": '[package]\nname = "other"\n[lib]\npath = "src/lib.rs"\n',
-                   "crates/other/src/lib.rs": ""})
-        rc, err = self.run_cli()
-        self.assertEqual(rc, 1)
-        self.assertIn("dependency key shared names both", err)
+        for root_key, rt_key in (("shared", "shared"), ("shared-runtime", "shared_runtime")):
+            with self.subTest(root_key):
+                self.rt_tree("pub use rt::services::cluster;\n")
+                self.tree({"Cargo.toml": '[package]\nname = "x"\n[workspace]\nmembers = ["crates/rt", "crates/other"]\n'
+                                         f'[dependencies]\nrt = {{ path = "crates/rt" }}\n{root_key} = {{ package = "rt", path = "crates/rt" }}\n',
+                           "crates/rt/Cargo.toml": '[package]\nname = "rt"\n[lib]\npath = "src/lib.rs"\n'
+                                                   f'[dependencies]\n{rt_key} = {{ package = "other", path = "../other" }}\n',
+                           "crates/other/Cargo.toml": '[package]\nname = "other"\n[lib]\npath = "src/lib.rs"\n',
+                           "crates/other/src/lib.rs": ""})
+                rc, err = self.run_cli()
+                self.assertEqual(rc, 1)
+                self.assertIn(f"dependency key {rt_key} names both", err)
 
     def test_a_use_of_a_child_module_is_relative_to_its_module(self):
         self.tree({"src/lib.rs": "mod db;\nmod support;\nmod h;\n",

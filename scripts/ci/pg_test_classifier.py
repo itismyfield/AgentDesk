@@ -563,12 +563,13 @@ def workspace_dependencies(
 ) -> dict[str, rust_test_sources.Inventory]:
     """Crate name -> inventory of every workspace library ``binary`` can name, re-exports followed transitively.
 
-    The name is the Cargo dependency key, as Rust code names it; the package name only links the inventory."""
+    The name is the Cargo dependency key as Rust code names it (`-` read as `_` before keys are compared);
+    the package name only links the inventory."""
     names = {}
     for manifest, cargo in rust_test_sources.workspace_packages(repo_root.resolve()):
         tables = [cargo, *cargo.get("target", {}).values()]
         names[cargo.get("package", {}).get("name", "agentdesk")] = {
-            (key, dep.get("package", key)) for table in tables
+            (key.replace("-", "_"), dep.get("package", key)) for table in tables
             for kind in ("dependencies", "dev-dependencies")
             for key, dep in table.get(kind, {}).items() if isinstance(dep, dict) and "path" in dep}
     seen, pending = {}, [*names.get(binary, ())]
@@ -579,7 +580,7 @@ def workspace_dependencies(
         if name in libraries and name != binary and key not in seen:
             seen[key] = name
             pending.extend(names.get(name, ()))
-    return {key.replace("-", "_"): libraries[name][1] for key, name in sorted(seen.items())}
+    return {key: libraries[name][1] for key, name in sorted(seen.items())}
 
 
 def discover_pg_inventory(
@@ -608,7 +609,9 @@ def discover_pg_inventory(
     take part, under the module path that walk gives them; workspace crates the lib
     depends on lend their items under ``<crate>::…`` so a fixture re-exported across a
     crate boundary is followed, and a path into a workspace crate that was not loaded
-    is an unanalysable finding. ``#[ignore]`` tests
+    is an unanalysable finding. A reference that reaches test support (``cfg(test)`` or
+    test files) yet resolves nowhere is an unanalysable finding too, decided once per
+    reference in ``settle()``. ``#[ignore]`` tests
     remain selection/debt because their execution belongs to the ignore ledger.
     """
     repo_root = repo_root.resolve()
@@ -620,17 +623,14 @@ def discover_pg_inventory(
     dependencies = dependencies or {}
     # A path into a workspace crate whose items were not loaded would otherwise read as non-PG.
     unloaded = set(workspace_crates) - set(dependencies)
-    unloaded_hits: dict[tuple[str, ...], str] = {}
-    # Test-only modules of loaded dependencies; a named path into one that resolves nowhere is unanalysable.
+    # Test-support modules (cfg(test) or test files) of every loaded crate; see support_gap().
     test_modules: set[tuple[str, ...]] = set()
-    dead_ends: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
-    # Every item a dependency declares, test or production, so a production item is never a dead end.
+    # Every item a loaded file declares, test or production, so a declared item is never unresolved.
     declared: set[tuple[tuple[str, ...], str]] = set()
-    # Every item name any loaded file declares; a bare call naming none of them may be a macro-made fixture.
-    declared_names: set[str] = set()
-    # Dependency test-support modules whose exports include macro-made items.
+    # Test-support modules whose exports include macro-made items.
     opaque_modules: set[tuple[str, ...]] = set()
-    test_item_hits: dict[tuple[str, ...], tuple[str, str]] = {}
+    # (unloaded last-flag, *path) -> (first test or "", reason, evidence kind); filled only by settle().
+    unresolved_hits: dict[tuple, tuple[str, str, str]] = {}
     reaching = [""]
     for dependency in dependencies.values():
         external_tests |= _external_test_files(repo_root, dependency, brace_counter)
@@ -702,16 +702,13 @@ def discover_pg_inventory(
             return (*reached_base, *tail)
 
         known_modules.update(logical_at(*_scope_at(item.start + 1, ranges)) for item in ranges)
-        declared_names.update(match.group("name") for pattern in (_FN, _TYPE_ITEM, _CONST) for match in pattern.finditer(clean))
-        declared_names.update(match.group(1) for match in _STRUCT.finditer(clean))
-        if lent:
-            declared.update((logical_at(*_scope_at(match.start(), ranges)), match.group("name"))
-                            for pattern in (_FN, _TYPE_ITEM, _CONST) for match in pattern.finditer(clean))
-            declared.update((logical_at(*_scope_at(match.start(), ranges)), match.group(1))
-                            for match in _STRUCT.finditer(clean))
-            test_modules.update({logical_at()} if external else set())
-            test_modules.update(logical_at(*_scope_at(item.start + 1, ranges)) for item in ranges
-                                if _inside_test_region(item.start + 1, ranges, external))
+        declared.update((logical_at(*_scope_at(match.start(), ranges)), match.group("name"))
+                        for pattern in (_FN, _TYPE_ITEM, _CONST) for match in pattern.finditer(clean))
+        declared.update((logical_at(*_scope_at(match.start(), ranges)), match.group(1))
+                        for match in _STRUCT.finditer(clean))
+        test_modules.update({logical_at()} if external else set())
+        test_modules.update(logical_at(*_scope_at(item.start + 1, ranges)) for item in ranges
+                            if _inside_test_region(item.start + 1, ranges, external))
         if lent and not external and not _CFG_TEST.search(clean):
             # A dependency file with no test region lends only its re-exports.
             module_uses.extend((logical_at(*_scope_at(use.start(), ranges)), use.group("path"))
@@ -732,7 +729,7 @@ def discover_pg_inventory(
                 (match.start(), _matching_brace(clean, opening, brace_counter))
             )
 
-        for match in _ITEM_MACRO.finditer(clean) if lent else ():
+        for match in _ITEM_MACRO.finditer(clean):
             statement_start = clean[:match.start()].rstrip()[-1:] in ("", ";", "{", "}", "]")
             if statement_start and _inside_test_region(match.start(), ranges, external) and not nested(
                     match.start(), [(a, b) for a, b, _, _ in fn_ranges]) and not nested(match.start(), impl_ranges):
@@ -867,7 +864,8 @@ def discover_pg_inventory(
             return glob_closure[module]
         seen, pending = [], [*wildcard_uses.get(module, []), *local_wildcards]
         while pending:
-            base = pending.pop(0)
+            # A glob source may itself be a named re-export (`pub use a as b; pub use self::b::*;`).
+            base = canonical_module(pending.pop(0))
             if base not in seen:
                 seen.append(base)
                 pending.extend(wildcard_uses.get(base, []))
@@ -875,24 +873,50 @@ def discover_pg_inventory(
             glob_closure[module] = seen
         return seen
 
-    lookup_memo: dict[tuple[str, ...], set[tuple[tuple[str, ...], str, str]]] = {}
+    # Per path: (items, unresolved evidence, names a declared item that is not indexed). Evidence is
+    # (path, kind) and becomes a problem only in settle().
+    lookup_memo: dict[tuple[str, ...], tuple[frozenset, frozenset, bool]] = {}
+    # One frame per reference being resolved: [evidence, resolved to a declared item].
+    traces: list[list] = []
 
-    def lookup(target: tuple[str, ...], hops: int = 8, probe: bool = False) -> set[tuple[tuple[str, ...], str, str]]:
-        """Items at a path; a named (not glob-probed) path left unresolved in test support is recorded."""
-        found = lookup_items(target, hops)
-        for dead in dead_ends.get(target, ()) if not found and not probe else ():
-            test_item_hits.setdefault(dead, (reaching[0], "names a dependency's test-support item "
-                                             "the classifier cannot resolve"))
-        return found
+    def support_gap(target: tuple[str, ...]) -> str | None:
+        """Why a path no re-export rewrites stays unresolved, when it reaches test support; else None.
 
-    def lookup_items(target: tuple[str, ...], hops: int = 8) -> set[tuple[tuple[str, ...], str, str]]:
+        "declared": an item exists but is not indexed (tuple struct, production item); "opaque": the module's
+        exports are not fully visible (item macros, glob of an unknown module); "missing": a fully visible
+        module lacks the name."""
+        module, name = target[:-1], target[-1]
+        if target in known_modules or not any(module[:cut] in test_modules for cut in range(1, len(module) + 1)):
+            return None
+        sources = [module, *glob_bases(module)]
+        # A path through a declared item (`Type::Variant`, an associated item) names something real.
+        if any((source, name) in declared for source in sources) or any(
+                target[:cut] not in known_modules and (target[:cut - 1], target[cut - 1]) in declared
+                for cut in range(2, len(target))):
+            return "declared"
+        if any(source in opaque_modules for source in sources) or any(
+                source not in known_modules for source in sources[1:]):
+            return "opaque"
+        return "missing"
+
+    def lookup(target: tuple[str, ...], probe: bool = False) -> set[tuple[tuple[str, ...], str, str]]:
+        """Items at a path; its unresolved evidence joins the current trace. A glob probe may find the name
+        elsewhere, so a visible module merely lacking it is no evidence."""
+        found, evidence, known = lookup_items(target)
+        if traces:
+            traces[-1][1] |= known
+            traces[-1][0].update((path, "dead" if not probe and kind in ("missing", "opaque") else kind)
+                                 for path, kind in evidence if not (probe and kind == "missing"))
+        return set(found)
+
+    def lookup_items(target: tuple[str, ...], hops: int = 8) -> tuple[frozenset, frozenset, bool]:
         """Items at a path, following `use` re-exports of the path or of any module it passes through."""
-        if target[0] in unloaded:
-            unloaded_hits.setdefault(target, reaching[0])
         if target in lookup_memo:
-            return set(lookup_memo[target])
-        lookup_memo[target], dead_ends[target] = set(), set()
-        found, dead = set(by_path.get((target[:-1], target[-1]), set())), set()
+            return lookup_memo[target]
+        lookup_memo[target] = (frozenset(), frozenset(), False)
+        found, evidence, known = set(by_path.get((target[:-1], target[-1]), set())), set(), False
+        if target[0] in unloaded:
+            evidence.add((target, "unloaded"))
         if not found and hops and len(target) > 1:
             # `pub use other::module::*` re-exports every item of that module under this path.
             for base in glob_bases(target[:-1]):
@@ -907,19 +931,25 @@ def discover_pg_inventory(
                           if (*base, head[-1]) in known_modules or head[-1] in use_aliases.get(base, {})
                           or base[:1] and base[0] in unloaded]
                 for rewritten in heads:
-                    found |= lookup_items((*rewritten, *target[cut:]), hops - 1)
-                    dead |= dead_ends.get((*rewritten, *target[cut:]), set())
+                    items, more, was_known = lookup_items((*rewritten, *target[cut:]), hops - 1)
+                    found |= items
+                    known |= was_known
+                    # A re-export naming the item itself claims it exists, so its absence is definite.
+                    named = rewritten == reexport and cut == len(target)
+                    evidence.update((path, "dead" if named and kind in ("missing", "opaque") else kind)
+                                    for path, kind in more)
                 if heads:
                     break
             else:
-                if target[0] in dependencies and target[:-1] in test_modules and not any(
-                        (module, target[-1]) in declared for module in (target[:-1], *glob_bases(target[:-1]))):
-                    dead.add(target)
-        lookup_memo[target], dead_ends[target] = found, dead
-        return set(found)
+                gap = support_gap(target)
+                known = gap == "declared"
+                if gap and not known:
+                    evidence.add((target, gap))
+        lookup_memo[target] = (frozenset(found), frozenset(evidence), known)
+        return lookup_memo[target]
 
-    def resolve(module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=(),
-                call=None) -> set[tuple[tuple[str, ...], str, str]]:
+    def resolve(module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=()
+                ) -> set[tuple[tuple[str, ...], str, str]]:
         bindings = {**use_aliases.get(module, {}), **(local_aliases or {})}
         if "::" in raw:
             parts = tuple(part for part in raw.split("::") if part)
@@ -932,13 +962,8 @@ def discover_pg_inventory(
         alias = bindings.get(raw)
         if alias:
             targets.update(lookup(alias))
-        bases = glob_bases(module, local_wildcards)
-        for base in bases:
+        for base in glob_bases(module, local_wildcards):
             targets.update(lookup((*base, raw), probe=True))
-        if call is not None and not targets and not alias and raw not in _KEYWORDS and raw not in call[1] and not re.search(
-                rf"(?:\blet\s+(?:mut\s+)?|\bfn\s+|[|(,]\s*(?:mut\s+)?)\b{re.escape(raw)}\b|\b{re.escape(raw)}\s*:", call[0]):
-            # `call` is (calling body, its parameters); a name the caller binds itself is not imported.
-            settle_wildcard_call(raw, bases)
         return targets
 
     def canonical_module(path: tuple[str, ...], hops: int = 8) -> tuple[str, ...]:
@@ -954,22 +979,39 @@ def discover_pg_inventory(
                 break
         return path
 
-    def settle_wildcard_call(raw: str, bases: list[tuple[str, ...]]) -> None:
-        """Glob probes leave no evidence; a bare call none of them resolved is judged once all were seen."""
-        for base in map(canonical_module, bases):
-            if not (base[:1] and base[0] in dependencies and base in test_modules):
+    def settle(module: tuple[str, ...], raw: str, targets, local_aliases=None, local_wildcards=(), call=None) -> None:
+        """The one place an unresolved reference becomes a problem: it reached test support yet resolved nowhere.
+
+        Opaque evidence from a glob counts only for a bare call the caller neither binds nor can name otherwise,
+        since such a module cannot show which names it exports; the fix is to import the name explicitly."""
+        evidence, known = traces.pop()
+        if targets or known:
+            return
+        sources = (module, *glob_bases(module, local_wildcards)) if call is not None else ()
+        if call is not None and "::" not in raw and raw not in _KEYWORDS and raw != "drop" and raw not in call[1] \
+                and not raw[:1].isupper() and raw not in (local_aliases or {}) and not any(
+                (source, raw) in declared or raw in use_aliases.get(source, {}) for source in sources) \
+                and not re.search(r"#!?\s*\[\s*$", call[0][:call[2]]) and not re.search(
+                rf"(?:\b(?:let|for)\s+(?:mut\s+)?|\bfn\s+|[|(,]\s*(?:mut\s+)?)\b{re.escape(raw)}\b|\b{re.escape(raw)}\s*:", call[0]):
+            # `call` is (calling body, its parameters, call offset); a name the caller binds, declares, imports
+            # by name, or uses as an attribute is not the glob's.
+            opaque = "may be made by a macro in this wildcard-imported test-support module; import it by name"
+        else:
+            opaque = None
+        for path, kind in sorted(evidence):
+            if kind == "unloaded":
+                reason = "names a workspace crate whose items were not loaded"
+            elif kind == "opaque" and opaque:
+                reason = opaque
+            elif kind == "dead":
+                owner = "a dependency's" if path[0] in dependencies else "a"
+                reason = f"names {owner} test-support item the classifier cannot resolve"
+            else:
                 continue
-            if raw in use_aliases.get(base, {}):
-                # A test-support module re-exports the name, and that named chain ended unresolved.
-                for dead in dead_ends.get((*base, raw), ()):
-                    test_item_hits.setdefault(dead, (reaching[0], "names a dependency's test-support item "
-                                                     "the classifier cannot resolve"))
-            elif base in opaque_modules and raw not in declared_names and not raw[:1].isupper():
-                test_item_hits.setdefault((*base, raw), (reaching[0], "may be made by a macro in this wildcard-imported "
-                                                         "test-support module; import it by name"))
+            unresolved_hits.setdefault((kind != "unloaded", *path), (reaching[0], reason, kind))
 
     def resolve_call(
-        module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=(), methods=False, call=None
+        module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=(), methods=False
     ) -> set[tuple[tuple[str, ...], str, str]]:
         """Resolve a free call or one whole associated-call receiver path.
 
@@ -978,10 +1020,13 @@ def discover_pg_inventory(
         ``a::b::TestDatabase`` receiver. Individual qualifier segments are never
         reinterpreted in the caller's module.
         """
-        targets = set(resolve(module, raw, local_aliases, local_wildcards, call=call))
+        targets = set(resolve(module, raw, local_aliases, local_wildcards))
         receiver, separator, method = raw.rpartition("::")
         if separator and not targets:
             owners = resolve(module, receiver, local_aliases, local_wildcards)
+            # A resolved receiver settles the reference even when the method is not indexed.
+            if traces:
+                traces[-1][1] |= bool(owners)
             if methods:
                 targets.update((owner[0], owner[1], "method:" + method) for owner in owners
                                if (owner[0], owner[1], "method:" + method) in item_raw)
@@ -1011,21 +1056,24 @@ def discover_pg_inventory(
         occupied = [match.span() for match in (*calls, *ufcs_calls)]
         targets = set()
         for call in (*calls, *ufcs_calls):
+            traces.append([set(), False])
             if call.re is _UFCS_CALL and not methods:
-                found = resolve(module, call.group("type"), local_aliases, local_wildcards)
+                path = call.group("type")
+                found = resolve(module, path, local_aliases, local_wildcards)
             else:
                 path = call.group("path") if call.re is _CALL else call.group("type") + "::" + call.group("method")
-                found = resolve_call(module, path, local_aliases, local_wildcards, methods,
-                                     call=(body, bound) if call.re is _CALL and "!" not in call.group(0) else None)
+                found = resolve_call(module, path, local_aliases, local_wildcards, methods)
+            settle(module, path, found, local_aliases, local_wildcards,
+                   (body, bound, call.start()) if call.re is _CALL and "!" not in call.group(0) else None)
             targets.update(found)
             if call_sites is not None:
                 call_sites.extend((target, call.end() - 1) for target in found if target in item_raw)
-        targets.update(
-            target
-            for mention in _BARE_REFERENCE.finditer(body)
-            if not any(start <= mention.start() < end for start, end in occupied)
-            for target in resolve(module, mention.group("name"), local_aliases, local_wildcards)
-        )
+        for mention in _BARE_REFERENCE.finditer(body):
+            if not any(start <= mention.start() < end for start, end in occupied):
+                traces.append([set(), False])
+                found = resolve(module, mention.group("name"), local_aliases, local_wildcards)
+                settle(module, mention.group("name"), found)
+                targets.update(found)
         return targets
 
     parameters_of: dict[tuple[tuple[str, ...], str], frozenset[str]] = {}
@@ -1214,11 +1262,9 @@ def discover_pg_inventory(
                 "whether this test needs PG is undecided",
             ))
     if findings is not None:
-        findings.extend(Finding("unloaded-workspace-crate", reacher or "helper", "::".join(target)
-                                + ": names a workspace crate whose items were not loaded")
-                        for target, reacher in sorted(unloaded_hits.items()))
-        findings.extend(Finding("unresolved-test-support-item", reacher or "helper", f"{'::'.join(target)}: {reason}")
-                        for target, (reacher, reason) in sorted(test_item_hits.items()))
+        findings.extend(Finding("unloaded-workspace-crate" if kind == "unloaded" else "unresolved-test-support-item",
+                                reacher or "helper", f"{'::'.join(key[1:])}: {reason}")
+                        for key, (reacher, reason, kind) in sorted(unresolved_hits.items()))
     # A self-exec parent needs PG when a test it runs does; repeat until stable so cycles settle.
     paths = {name: path for name, path, *_rest in records}
     changed = True
