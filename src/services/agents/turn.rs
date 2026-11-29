@@ -943,3 +943,7 @@ mod tests {
         assert_eq!(value["tool"], "bash");
     }
 }
+
+#[cfg(test)]
+#[path = "turn_active_sessions_pg_tests.rs"]
+mod active_sessions_pg_tests;

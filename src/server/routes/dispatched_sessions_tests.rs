@@ -2049,3 +2049,6 @@ async fn fenced_late_hook_skips_the_status_change_hook_pg() {
 
 #[path = "routines/session_patch_tests.rs"]
 mod session_patch_tests;
+
+#[path = "dispatched_sessions_thread_agent_tests.rs"]
+mod thread_agent_tests;
