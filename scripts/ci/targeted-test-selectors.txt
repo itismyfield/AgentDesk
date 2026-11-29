@@ -63,7 +63,7 @@ services::discord::queue_io::
 [High-risk recovery: Codex resume ownership regressions]
 services::discord::session_canonical_identity::krx_services_dl_tests::krx_dedupe_dl_tests::codex_verified::executed_resume::
 services::discord::router::message_handler::codex_resume_companion_queue_tests::
-services::discord::tmux::watcher_lifecycle::resume_companion_restore_tests::
+services::discord::dl_tmux_watcher_unix_test_host::resume_companion_restore_tests::
 services::tui_o::writer::binding::terminal_tests::
 services::tui_o::writer::adoption::terminal_tests::
 services::discord::krx_tui_o_test_host::executed_resume::resume_companion_live_era_advances_past_exact_terminals_and_restarts_without_repost
