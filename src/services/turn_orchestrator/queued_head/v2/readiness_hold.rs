@@ -146,7 +146,7 @@ impl Owner {
         self.revoke_front();
         self.held = None;
         let front = &unit[0];
-        tracing::warn!(
+        tracing::debug!(
             channel_id = front.channel_id,
             message_id = front.message_id,
             error = %format_args!("readiness_deadline: {}", expected.cause),
