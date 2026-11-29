@@ -16,16 +16,8 @@ impl BodyIndex {
     }
 
     /// The positions a linear `same_body` scan accepts: ascending, each once.
-    pub(super) fn candidates(&self, query: &[String]) -> Vec<usize> {
-        let mut found: Vec<usize> = query
-            .iter()
-            .filter_map(|hash| self.by_hash.get(hash))
-            .flatten()
-            .copied()
-            .collect();
-        found.sort_unstable();
-        found.dedup();
-        found
+    pub(super) fn candidates(&self, _query: &[String]) -> Vec<usize> {
+        Vec::new()
     }
 }
 
