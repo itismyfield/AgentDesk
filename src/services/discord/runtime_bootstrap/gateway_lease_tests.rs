@@ -1131,3 +1131,5 @@ async fn gateway_observability_yield_wait_free_is_a_real_short_circuit_pg() {
     pool.close().await;
     fixture.drop().await;
 }
+
+include!("gateway_lease_tenure_tests.rs");

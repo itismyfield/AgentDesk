@@ -247,6 +247,7 @@ pub(super) fn run_bot_build_shared_data(
         last_message_ids: dashmap::DashMap::new(),
         catch_up_retry_pending: dashmap::DashMap::new(),
         catch_up_scan_in_progress: dashmap::DashMap::new(),
+        tenure_gate: Default::default(),
         channel_rosters: dashmap::DashMap::new(),
         http: RuntimeHttpCache {
             cached_serenity_ctx: tokio::sync::OnceCell::new(),

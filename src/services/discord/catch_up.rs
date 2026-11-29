@@ -88,6 +88,7 @@ mod scan_progress;
 use checkpoint_retention::prune_stale_checkpoint_files;
 mod settled_frontier;
 mod settled_ledger_consult;
+pub(in crate::services::discord) mod tenure_gate;
 
 #[cfg(test)]
 #[path = "catch_up/classification_order_tests.rs"]

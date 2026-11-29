@@ -10,6 +10,7 @@ use super::gateway_lease_recovery::{
     gateway_lease_application_name, reap_orphaned_gateway_lease_once, restart_file_nonce,
     try_create_restart_marker,
 };
+use crate::services::discord::catch_up::tenure_gate;
 use crate::services::tui_o::ownership::release_gateway;
 use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
@@ -545,6 +546,13 @@ pub(super) async fn run_bot_acquire_gateway_lease(
             match acquired {
                 Ok(Some(lease)) => {
                     diagnostics.adopted();
+                    tenure_gate::begin(
+                        shared,
+                        preference
+                            .as_ref()
+                            .filter(|pref| !pref.self_is_preferred())
+                            .map(|pref| pref.preferred_instance_id.as_str()),
+                    );
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
                         provider = provider.as_str(),
@@ -751,6 +759,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
     // O admission follows this gate; each transition below lands before its lease effect.
     let gate = crate::services::tui_o::ownership::gate(provider.as_str());
     let epoch = gate.acquired();
+    tenure_gate::armed(shared);
     tracing::info!(
         provider = provider.as_str(),
         epoch,
@@ -872,6 +881,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                         provider_for_lease.display_name()
                     );
                     gate.reacquired();
+                    tenure_gate::restart(&shared_for_lease);
                     shared_for_lease.restart.gateway_lease_diagnostics.adopted();
                     current_lease = Some(new_lease);
                 }
