@@ -826,9 +826,9 @@ def discover_pg_inventory(
         for pattern, namespaces in ((_FN, ("value",)), (_CONST, ("value",)), (_STRUCT, ("value", "type")),
                                     (_TYPE_ITEM, ("type",))):
             for match in pattern.finditer(clean):
-                if module_level(match.start()) and not match.group(0).startswith("macro_rules"):
+                if not match.group(0).startswith("macro_rules"):
                     declared.setdefault((logical_at(*_scope_at(match.start(), ranges)), match.group(1)),
-                                        set()).update(namespaces)
+                                        set()).update(("value", "type"))
         test_modules.update({logical_at()} if external else set())
         test_modules.update(logical_at(*_scope_at(item.start + 1, ranges)) for item in ranges
                             if _inside_test_region(item.start + 1, ranges, external))
