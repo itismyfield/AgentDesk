@@ -1145,7 +1145,8 @@ def discover_pg_inventory(
         if call is not None and "::" not in raw and raw not in _KEYWORDS and raw != "drop" and raw not in call[1] \
                 and not raw[:1].isupper() and raw not in (local_aliases or {}) and not any(
                 declares(source, raw, "value") or raw in use_aliases.get(source, {}) for source in sources) \
-                and not _in_attribute(call[0], call[2]) and not _bound_at(call[0], raw, call[2]):
+                and not _in_attribute(call[0], call[2]) and not re.search(
+                rf"(?:\b(?:let|for)\s+(?:mut\s+)?|\bfn\s+|[|(,]\s*(?:mut\s+)?)\b{re.escape(raw)}\b|\b{re.escape(raw)}\s*:", call[0]):
             # `call` is (calling body, its parameters, call offset); a name the caller binds in scope, declares
             # as a value, imports by name, or uses as an attribute is not the glob's.
             opaque = "may be made by a macro in this wildcard-imported test-support module; import it by name"
