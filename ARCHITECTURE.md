@@ -1172,6 +1172,7 @@ src/
 │   │   │   ├── never_attached.rs
 │   │   │   ├── pending.rs
 │   │   │   ├── provider_terminal_tests.rs
+│   │   │   ├── resume_strikes.rs
 │   │   │   ├── retry_probe.rs
 │   │   │   ├── start_offset.rs
 │   │   │   ├── start_offset_tests.rs

@@ -171,9 +171,6 @@ pub(super) fn launched_source(
     )
     .map_err(|e| super::retry_probe::armed(turn, &session_id, e))
     .map_err(|e| launch_error("session_start", e))?;
-    if resumed.is_some() {
-        super::resume_strikes::started(logical, &session_id);
-    }
     if let Some(captured) = fence {
         runtime
             .block_on(provider_resume_fence::release_pg(turn.pool, &captured))

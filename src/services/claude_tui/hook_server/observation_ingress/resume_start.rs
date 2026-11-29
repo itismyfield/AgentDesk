@@ -2,7 +2,9 @@
 //! so a restart between that record and the attach still attaches the Pending row.
 
 use super::NotDurableReason;
-use crate::services::tui_prompt_dedupe::binding_context::{CapturedContext, HookBindingEnvelope};
+use crate::services::tui_prompt_dedupe::binding_context::{
+    CapturedContext, HookBindingEnvelope, execution_context,
+};
 use crate::services::tui_prompt_dedupe::binding_events::{
     CauseSource, Committed, HookSignal, Proposal, herdr_resume_launch, logged_by, record_source,
 };
@@ -26,9 +28,7 @@ pub(super) fn record(
     };
     let own = context.provider == "claude"
         && context.launch_mode == "resume"
-        && context.expected_native_session_id.as_deref() == Some(payload_session)
-        && herdr_resume_launch(&context.tmux_session).as_deref()
-            == Some(context.execution_nonce.as_str());
+        && context.expected_native_session_id.as_deref() == Some(payload_session);
     if !own {
         return Ok(());
     }
@@ -44,22 +44,31 @@ pub(super) fn record(
         hook: Some(hook),
     };
     let nonce = context.execution_nonce.as_str();
-    // A start logged once a termination chose this execution would name a pane about to close.
-    let committed = crate::services::tmux_common::with_tmux_source_authority(tmux, |_| {
-        (!crate::services::session_host::execution_closing(nonce)).then(|| record_source(&proposal))
-    });
-    let Some(committed) = committed else {
-        return Err(NotDurableReason::ExecutionChanged);
-    };
-    // Only a record of this execution's start answers the hook; anything else is retried.
-    let logged = match committed {
-        Ok(Committed::Appended) => Ok(()),
-        Ok(Committed::Unchanged) if logged_by(channel_id, tmux, nonce, payload_session) => Ok(()),
-        Ok(other) => Err(format!("{other:?}")),
-        Err(error) => Err(error.to_string()),
-    };
-    logged.map_err(|error| {
-        tracing::warn!(tmux, %error, "resumed start not logged; the hook retries");
-        NotDurableReason::Append
+    crate::services::tmux_common::with_tmux_source_authority(tmux, |_| {
+        if herdr_resume_launch(tmux).as_deref() != Some(nonce) {
+            return Ok(());
+        }
+        // A start logged once a termination chose this execution would name a pane about to close.
+        if crate::services::session_host::execution_closing(nonce)
+            || !execution_context("claude", nonce).is_ok_and(|canonical| canonical == **context)
+        {
+            return Err(NotDurableReason::ExecutionChanged);
+        }
+        // Only a record of this execution's start answers the hook; anything else is retried.
+        let logged = match record_source(&proposal) {
+            Ok(Committed::Appended) => Ok(()),
+            Ok(Committed::Unchanged) if logged_by(channel_id, tmux, nonce, payload_session) => {
+                Ok(())
+            }
+            Ok(other) => Err(format!("{other:?}")),
+            Err(error) => Err(error.to_string()),
+        };
+        logged.map_err(|error| {
+            tracing::warn!(tmux, %error, "resumed start not logged; the hook retries");
+            NotDurableReason::Append
+        })?;
+        #[cfg(unix)]
+        crate::services::claude::herdr_turn::resume_strikes::started(tmux, payload_session);
+        Ok(())
     })
 }
