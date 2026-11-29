@@ -3,11 +3,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::bot_role::UtilityBotRole;
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
+use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
 mod js_handoff;

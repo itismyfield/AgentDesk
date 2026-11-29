@@ -328,7 +328,7 @@ mod tests {
     fn planned_restart_missing_marker_does_not_dead_letter() {
         with_readopted_crash_turn(|mut state, _root| {
             state.readopted_from_inflight = false;
-            state.set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+            state.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
             assert!(
                 !readopt_relay_black_hole_dead_letter_required(&state),
                 "a planned-restart row is resumed by the restart_mode escape hatch, not black-holed"

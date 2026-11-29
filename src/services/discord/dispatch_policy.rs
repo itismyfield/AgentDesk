@@ -464,7 +464,7 @@ pub(in crate::services::discord) async fn resolve_announce_bot_user_id(
 ) -> Option<u64> {
     let registry = shared.health_registry()?;
     registry
-        .utility_bot_user_id(super::bot_role::UtilityBotRole::Announce)
+        .utility_bot_user_id(crate::domain::bot_role::UtilityBotRole::Announce)
         .await
 }
 

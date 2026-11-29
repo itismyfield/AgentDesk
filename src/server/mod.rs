@@ -363,7 +363,7 @@ pub(crate) async fn run(
 
     let dashboard_dir = dashboard_provision::prepare_dashboard(modules.dashboard).await;
 
-    let broadcast_tx = ws::new_broadcast();
+    let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = worker_registry.start_after_websocket_broadcast(broadcast_tx.clone())?;
     let control_plane_auth_state = routes::AppState {
         pg_pool: pg_pool.clone(),

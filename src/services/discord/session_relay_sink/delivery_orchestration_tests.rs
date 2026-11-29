@@ -409,7 +409,7 @@ async fn native_codex_restart_sink_fixture() {
         row.injected_prompt_message_id = Some(row.user_msg_id);
         row.output_path = Some(path.display().to_string());
         row.turn_nonce = Some("37157420-570f-43c9-9c65-561a7ee8fddc".into());
-        row.set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+        row.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
         row.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
         assert_eq!(row.current_msg_id, 0);
         assert!(row.session_id.is_none());

@@ -197,7 +197,7 @@ mod tests {
             None,
             0,
         );
-        state.restart_mode = Some(crate::services::discord::InflightRestartMode::DrainRestart);
+        state.restart_mode = Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
         state.full_response = "partial response".to_string();
         state.response_sent_offset = state.full_response.len();
         state.set_relay_owner_kind(inflight::RelayOwnerKind::None);

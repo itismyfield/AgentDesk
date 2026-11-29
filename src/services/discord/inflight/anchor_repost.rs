@@ -209,7 +209,7 @@ mod tests {
         bump_anchor_repost_attempts_if_matches_identity_in_root,
         mark_anchor_reposted_if_matches_identity_in_root,
     };
-    use crate::services::discord::InflightRestartMode;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::discord::recovery_paths::shared::anchor_repost_send_new_permitted;
     use crate::services::provider::ProviderKind;
 

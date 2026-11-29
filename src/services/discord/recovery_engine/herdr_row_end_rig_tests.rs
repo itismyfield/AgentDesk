@@ -4,10 +4,11 @@
 use crate::db::dispatched_sessions::hosted_execution::{
     self as hosted, HostedLookup, HostedLookupKey, HostedRecord,
 };
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::discord::recovery_engine::{
     interrupted_recovery_message_for_test as interrupted_recovery_message, restore_inflight_turns,
 };
-use crate::services::discord::{InflightRestartMode, SharedData, inflight};
+use crate::services::discord::{SharedData, inflight};
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::{self as serenity, ChannelId};
 use std::sync::{Arc, atomic::Ordering};

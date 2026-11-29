@@ -846,8 +846,8 @@ mod manual_decision_gate_tests {
 
         let mut config = crate::config::Config::default();
         config.discord.owner_id = Some(111);
-        let tx = crate::server::ws::new_broadcast();
-        let buf = crate::server::ws::spawn_batch_flusher(tx.clone());
+        let tx = crate::eventbus::new_broadcast();
+        let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         let mut state = AppState {
             pg_pool: Some(pool.clone()),
             engine: test_engine_with_pg(pool.clone()),
@@ -916,8 +916,8 @@ mod manual_decision_gate_tests {
     fn test_state(pool: &sqlx::PgPool, owner_id: Option<u64>) -> AppState {
         let mut config = crate::config::Config::default();
         config.discord.owner_id = owner_id;
-        let tx = crate::server::ws::new_broadcast();
-        let buf = crate::server::ws::spawn_batch_flusher(tx.clone());
+        let tx = crate::eventbus::new_broadcast();
+        let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: Some(pool.clone()),
             engine: test_engine_with_pg(pool.clone()),

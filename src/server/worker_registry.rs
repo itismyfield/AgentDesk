@@ -13,7 +13,7 @@ use crate::services::routines::validate_routine_runtime_config;
 use sqlx::PgPool;
 
 use super::worker_recovery::WorkerLocalTerminalReason;
-use super::ws::{BatchBuffer, BroadcastTx};
+use crate::eventbus::{BatchBuffer, BroadcastTx};
 use crate::services::cluster::node_registry::ClusterRuntime;
 
 mod registry;

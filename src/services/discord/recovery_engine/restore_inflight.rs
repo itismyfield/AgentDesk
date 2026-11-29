@@ -2431,8 +2431,8 @@ pub(in crate::services::discord) async fn restore_inflight_states(
 #[cfg(test)]
 mod tests {
     pub(super) use super::ready_without_output_fixture_tests::recovery_state;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
-    use crate::services::discord::InflightRestartMode;
     use crate::services::discord::inflight::{
         self, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState, RelayOwnerKind,
     };

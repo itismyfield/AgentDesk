@@ -142,7 +142,10 @@ fn p7340_exact_retry_keeps_the_origin_on_the_same_execution_pg() {
         let channel = ChannelId::new(7_340_405);
         let host = Host::new(&[channel]).await;
         host.stale_cli(None);
-        let _active = crate::services::discord::router::intake_dispatch::replay_admission::test_activation::activate(channel.get());
+        let _active =
+            crate::services::discord::replay_policy::activation::test_activation::activate(
+                channel.get(),
+            );
         let reservation = health::reserve_headless_agent_turn(channel);
         let turn_id = reservation.turn_id().to_owned();
         let metadata = serde_json::json!({

@@ -132,8 +132,8 @@ fn app(
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
     let engine = crate::engine::PolicyEngine::new(&engine_config).unwrap();
-    let tx = crate::server::ws::new_broadcast();
-    let buf = crate::server::ws::spawn_batch_flusher(tx.clone());
+    let tx = crate::eventbus::new_broadcast();
+    let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
     crate::server::routes::api_router_with_pg(engine, config, tx, buf, registry, Some(pool.clone()))
 }
 
@@ -330,12 +330,12 @@ fn state(
 ) -> super::AppState {
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
-    let broadcast_tx = crate::server::ws::new_broadcast();
+    let broadcast_tx = crate::eventbus::new_broadcast();
     super::AppState {
         pg_pool: Some(pool.clone()),
         engine: crate::engine::PolicyEngine::new(&engine_config).unwrap(),
         config: Arc::new(config),
-        batch_buffer: crate::server::ws::spawn_batch_flusher(broadcast_tx.clone()),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
         health_registry: registry,
         cluster_instance_id: None,

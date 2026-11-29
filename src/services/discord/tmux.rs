@@ -1275,7 +1275,7 @@ mod lifecycle_stage_pause_matrix_tests {
 #[cfg(test)]
 mod active_bridge_turn_guard_tests {
     use super::watcher_should_yield_to_inflight_state;
-    use crate::services::discord::InflightRestartMode;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::discord::inflight::{InflightTurnState, RelayOwnerKind};
     use crate::services::provider::ProviderKind;
     use std::ffi::OsString;

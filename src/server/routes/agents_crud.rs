@@ -478,7 +478,7 @@ pub(super) async fn create_agent(
             Ok(Some(agent)) => {
                 // #2050 P1 finding 1 — broadcast agent_created so other dashboards
                 // refresh their agent rosters without a manual reload.
-                crate::server::ws::emit_event(
+                crate::eventbus::emit_event(
                     &state.broadcast_tx,
                     "agent_created",
                     json!({ "id": body.id, "agent": agent }),
@@ -932,7 +932,7 @@ pub(super) async fn delete_agent(
             }
             Ok(_) => {
                 // #2050 P1 finding 1 — broadcast agent_deleted to other dashboards.
-                crate::server::ws::emit_event(
+                crate::eventbus::emit_event(
                     &state.broadcast_tx,
                     "agent_deleted",
                     json!({ "id": id }),

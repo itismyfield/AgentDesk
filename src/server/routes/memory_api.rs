@@ -571,8 +571,8 @@ mod request_body_tests {
     }
 
     fn test_state_with_pg(pg_pool: sqlx::PgPool) -> AppState {
-        let tx = crate::server::ws::new_broadcast();
-        let buf = crate::server::ws::spawn_batch_flusher(tx.clone());
+        let tx = crate::eventbus::new_broadcast();
+        let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: Some(pg_pool.clone()),
             engine: test_engine_with_pg(pg_pool),

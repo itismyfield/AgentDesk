@@ -264,7 +264,7 @@ impl ManagedResetVerdict {
         }
         let cleared = super::mailbox_clear_channel(&shared, &provider, channel_id).await;
         if let Some(token) = cleared.removed_token {
-            let policy = super::TmuxCleanupPolicy::PreserveSession;
+            let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession;
             let stop = super::turn_bridge::stop_approved_turn;
             stop(
                 &provider,

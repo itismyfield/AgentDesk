@@ -378,7 +378,7 @@ async fn s3act_b1_scoped_invalidation_preserves_replay_and_foreign_rows_pg() {
 fn s3act_b3a1_scoped_probe_excludes_stale_planned_restart() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let mut state = row(5340405);
-    state.set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+    state.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     state.restart_generation = Some(1);
     let path = write_row(&state);
     let generation = runtime_store::generation_path().unwrap();

@@ -17,6 +17,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self as hosted, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedRecord, HostedState,
 };
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::agent_protocol::NativeTerminalKind;
 use crate::services::claude::herdr_turn::{HoldRelease, Terminal, TurnOutput, release_hold};
 use crate::services::claude_tui::host_input::{HostCapture, HostInputOutcome, InputTarget};
