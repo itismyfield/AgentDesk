@@ -10,6 +10,18 @@ fn executions(
     ids: &[SourceId],
     run: impl Fn(u64) -> (&'static str, String),
 ) {
+    let body = |i: usize| row(&format!("m{i}"), "body");
+    executions_with(harness, bindings, ids, run, body);
+}
+
+/// As `executions`, writing `body(i)` to source `i`.
+fn executions_with(
+    harness: &Harness,
+    bindings: &Arc<FakeBindings>,
+    ids: &[SourceId],
+    run: impl Fn(u64) -> (&'static str, String),
+    body: impl Fn(usize) -> Vec<u8>,
+) {
     for (seq, pair) in (2..).zip(ids.windows(2)) {
         bindings.commit(hop(seq, &pair[0], &pair[1]));
     }
@@ -18,7 +30,7 @@ fn executions(
         (event.tmux_session, event.execution_nonce) = (pane.into(), nonce);
     }
     for (i, source) in ids.iter().enumerate() {
-        append(&source.path, &row(&format!("m{i}"), "body"));
+        append(&source.path, &body(i));
     }
     let (mut sources, mut writer, mut deriver, _) = resume(harness, bindings.clone());
     let captured = sources.capture(&mut writer, &mut deriver, &mut VecDeque::new());
@@ -160,12 +172,20 @@ fn unreadable_binding_log_counts_every_reader_until_read_again() {
 async fn claude_retained_sources_alarm_only_once_age_could_release_them() {
     use std::time::{Duration, SystemTime};
     let reason = format!("tui_o:reader_retention_stalled:{CHANNEL}");
-    for (days, alarmed) in [(0, false), (8, true)] {
+    // Days since the last dialogue (`None`: no timestamp) and since the mtime.
+    for (dialogue, mtime, alarmed) in [
+        (Some(1), 0, false),
+        (Some(8), 8, true),
+        (Some(8), 0, true),
+        (None, 0, true),
+    ] {
         let (harness, ids, bindings) = fixture(MAX_READERS);
-        executions(&harness, &bindings, &ids, |seq| {
-            ("tmux", format!("execution-{seq}"))
+        let run = |seq: u64| ("tmux", format!("execution-{seq}"));
+        executions_with(&harness, &bindings, &ids, run, |i| match dialogue {
+            Some(days) => row_at(&format!("m{i}"), "body", Utc::now() - TimeDelta::days(days)),
+            None => row(&format!("m{i}"), "body"),
         });
-        let modified = SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+        let modified = SystemTime::now() - Duration::from_secs(mtime * 24 * 3600);
         for source in &ids[..MAX_READERS - 1] {
             let file = std::fs::File::options().append(true).open(&source.path);
             file.unwrap().set_modified(modified).unwrap();
@@ -173,7 +193,8 @@ async fn claude_retained_sources_alarm_only_once_age_could_release_them() {
         let (mut sources, (mut writer, health, _), _) = restarted(&harness, bindings);
         tokio::time::advance(Duration::from_secs(2 * 3600 + 1)).await;
         sources.tend(&mut writer).unwrap();
-        assert_eq!(active(&health).contains(&reason), alarmed, "{days} days");
+        let alarm = active(&health).contains(&reason);
+        assert_eq!(alarm, alarmed, "dialogue {dialogue:?}, mtime {mtime}");
     }
 }
 
