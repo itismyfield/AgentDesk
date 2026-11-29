@@ -675,7 +675,6 @@ src/
 │   ├── outbox_worker/
 │   │   ├── attachment_pg_tests.rs
 │   │   ├── claim.rs
-│   │   ├── custody_selection_pg_tests.rs
 │   │   ├── guard_retry_pg_tests.rs
 │   │   └── session_notice_pg_tests.rs
 │   ├── rate_limit_sync/
@@ -904,7 +903,6 @@ src/
 │   │   ├── peer_filter.rs
 │   │   └── tests.rs
 │   ├── worker_registry/
-│   │   ├── custody_owner_pg_tests.rs
 │   │   ├── outbox_slot_reset_pg_tests.rs
 │   │   ├── registry.rs
 │   │   └── status.rs

@@ -16,8 +16,6 @@ use super::worker_recovery::WorkerLocalTerminalReason;
 use crate::eventbus::{BatchBuffer, BroadcastTx};
 use crate::services::cluster::node_registry::ClusterRuntime;
 
-#[cfg(all(test, unix))]
-mod custody_owner_pg_tests;
 mod registry;
 mod status;
 

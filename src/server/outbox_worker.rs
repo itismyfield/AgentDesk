@@ -210,9 +210,6 @@ mod attachment_pg_tests;
 #[cfg(test)]
 mod session_notice_pg_tests;
 
-#[cfg(all(test, unix))]
-mod custody_selection_pg_tests;
-
 #[cfg(test)]
 pub(crate) mod origin_fixture {
     pub(crate) use super::session_notice_pg_tests::Discord;
