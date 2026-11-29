@@ -370,7 +370,7 @@ async fn command_unattributed_legacy_stop_and_dispatch_keep_off_fallback_pg() {
 const THREAD_ID: &str = "1489000000000000001";
 
 /// A thread session is listed under its parent channel's agent, also when the thread name
-/// truncates the parent name or the thread row was stored with an empty agent.
+/// truncates the parent name or the thread row was stored with no agent.
 #[tokio::test(flavor = "current_thread")]
 async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -388,24 +388,24 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     .await;
     let host = crate::services::platform::hostname_short();
     let claude = crate::services::provider::ProviderKind::Claude;
-    // (parent channel name, parent channel id sent by the runtime, thread id, stored thread agent)
+    // (parent channel name, parent channel id sent by the runtime, thread id, seed agentless thread row)
     let cases = [
-        ("adk-cc", None, THREAD_ID, None),
+        ("adk-cc", None, THREAD_ID, false),
         (
             "abcdefghijklmnopqrstuvwxyz-cc",
             Some(long_parent),
             "1489000000000000011",
-            Some(None),
+            true,
         ),
         (
             "에이전트데스크-작업채널",
             Some(korean_parent),
             "1489000000000000021",
-            Some(Some("")),
+            false,
         ),
     ];
     let mut thread_keys = Vec::new();
-    for (parent_name, parent_channel, thread_id, stored_agent) in cases {
+    for (parent_name, parent_channel, thread_id, seed_agentless_thread) in cases {
         let parent_key = format!("{host}:{}", claude.build_tmux_session_name(parent_name));
         let thread_name = claude.build_tmux_session_name(&format!("{parent_name}-t{thread_id}"));
         let thread_key = format!("{host}:{thread_name}");
@@ -414,8 +414,9 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
                       VALUES ($1, $2, 'claude', 'idle', NOW())";
         let parent = sqlx::query(insert).bind(&parent_key).bind(agent);
         parent.execute(&pool).await.unwrap();
-        if let Some(stored) = stored_agent {
-            let thread = sqlx::query(insert).bind(&thread_key).bind(stored);
+        // The agent FK admits no empty string, so an unattributed thread row holds NULL.
+        if seed_agentless_thread {
+            let thread = sqlx::query(insert).bind(&thread_key).bind(None::<&str>);
             thread.execute(&pool).await.unwrap();
         }
 
