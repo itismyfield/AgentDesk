@@ -377,9 +377,7 @@ pub async fn refresh_worker_node_runtime_capabilities(
     let capabilities = capabilities_with_runtime_state(&base);
     sqlx::query(
         "UPDATE worker_nodes
-            SET capabilities = $2 || CASE WHEN worker_nodes.capabilities ? 'running_build'
-                    THEN jsonb_build_object('running_build', worker_nodes.capabilities->'running_build')
-                    ELSE '{}'::jsonb END,
+            SET capabilities = $2,
                 updated_at = NOW()
           WHERE instance_id = $1",
     )
