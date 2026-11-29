@@ -39,9 +39,8 @@ mod tests {
     /// cluster fixtures above. The bounded constructor inventory below checks
     /// both lists against direct calls in `src/**/*.rs`, including the fixture
     /// in `db::postgres::tests`.
-    /// `engine::ops::read_bridge::contract_tests` uses the base helpers that
-    /// `dispatch::test_support` re-exports from the listed `db::dispatch_test_db_tests`.
-    /// The delegated fixture is exempt from direct base-call checks.
+    /// `engine::ops::read_bridge::contract_tests` delegates base selection to `dispatch::test_support`.
+    /// The listed `db::dispatch_test_db_tests` covers the re-exported helpers' direct base calls.
     /// Its source still participates in the address/environment token checks. Target-parser and tunnel contract
     /// tests have no direct constructor calls and need no inventory exception.
     const PG_FIXTURE_SOURCES: &[(&str, &str)] = &[
