@@ -468,6 +468,20 @@ pub(super) async fn flush_restart_reports(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
+    flush_restart_reports_with_clock(http, shared, provider, || {
+        chrono::Local::now().naive_local()
+    })
+    .await;
+}
+
+async fn flush_restart_reports_with_clock<C>(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    now: C,
+) where
+    C: Fn() -> chrono::NaiveDateTime + Send + Sync,
+{
     let runtime_root = super::runtime_store::agentdesk_root();
     let mut reports = load_restart_reports(provider);
     let predecessors: HashSet<_> = reports
@@ -483,12 +497,7 @@ pub(super) async fn flush_restart_reports(
         }
     });
     for (path, mut report) in reports {
-        if !settle_awaiting_for_flush(
-            &path,
-            &mut report,
-            runtime_root.as_deref(),
-            chrono::Local::now().naive_local(),
-        ) {
+        if !settle_awaiting_for_flush(&path, &mut report, runtime_root.as_deref(), now()) {
             continue;
         }
         if let Some(predecessor) = report.predecessor.as_ref() {
@@ -563,7 +572,18 @@ pub(super) async fn flush_restart_reports(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::TestRuntimeRootGuard;
+    use crate::services::discord::make_shared_data_for_tests;
     use crate::services::provider::ProviderKind;
+    use axum::{
+        Json, Router,
+        extract::State,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
     use tempfile::tempdir;
 
     fn context() -> RestartReportContext {
@@ -626,5 +646,134 @@ mod tests {
         let now = chrono::NaiveDateTime::parse_from_str("2026-08-01 00:06:00", "%Y-%m-%d %H:%M:%S").unwrap(); assert!(settle_awaiting_for_flush(&path, &mut migrated, Some(root.path()), now)); assert!(matches!(report(root.path(), &migrated.attempt).state, RestartReportState::Failed(RestartFailure::Unverified)));
         fs::write(&path, "{").unwrap(); assert!(load_restart_reports_in_root(root.path(), &ctx.provider).is_empty()); assert!(path.with_extension("json.invalid").exists());
         let fresh = announce_restart_in_root(root.path(), &ctx).unwrap(); consume_report_for_routing_failure(&path, &fresh, BotChannelRoutingGuardFailure::ChannelNotAllowed); assert_eq!(report(root.path(), &fresh).attempt, fresh); settle_restart_in_root(root.path(), &ctx, &fresh, RestartReportState::Succeeded).unwrap(); consume_report_for_routing_failure(&path, &fresh, BotChannelRoutingGuardFailure::ProviderMismatch); assert!(!path.exists());
+    }
+
+    #[derive(Default)]
+    struct FlushMock {
+        second: AtomicI64,
+        post_finishes_at: AtomicI64,
+        gets: AtomicUsize,
+        posts: Mutex<Vec<Value>>,
+    }
+
+    async fn mock_discord(channel_name: &'static str) -> (Arc<serenity::Http>, Arc<FlushMock>) {
+        let mock = Arc::<FlushMock>::default();
+        let app = Router::new()
+            .route(
+                "/api/v10/channels/42",
+                get(move |State(mock): State<Arc<FlushMock>>| async move {
+                    mock.gets.fetch_add(1, Relaxed);
+                    if mock.second.load(Relaxed) == 1802 {
+                        mock.second.store(1804, Relaxed);
+                    }
+                    Json(json!({"id": "42", "type": 0, "guild_id": "1", "name": channel_name}))
+                }),
+            )
+            .route(
+                "/api/v10/channels/42/messages",
+                post(
+                    |State(mock): State<Arc<FlushMock>>, Json(body): Json<Value>| async move {
+                        mock.posts.lock().unwrap().push(body);
+                        mock.second
+                            .store(mock.post_finishes_at.load(Relaxed), Relaxed);
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({"code": 0, "message": "fixture unavailable"})),
+                        )
+                    },
+                ),
+            )
+            .with_state(mock.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = serenity::HttpBuilder::new("restart-report-fixture")
+            .proxy(format!("http://{}", listener.local_addr().unwrap()))
+            .ratelimiter_disabled(true)
+            .build();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (Arc::new(http), mock)
+    }
+
+    fn seed_terminal_report(root: &Path, channel_name: &str) -> (PathBuf, RestartAttempt) {
+        let reports = root.join("runtime").join("discord_restart_reports");
+        let path = restart_report_path(&reports, &ProviderKind::Claude, 42);
+        let attempt = RestartAttempt::new();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            json!({
+                "version": 2, "provider": "claude", "channel_id": 42, "attempt": attempt,
+                "state": {"state": "succeeded"}, "created_at": "2026-08-01 00:00:00",
+                "channel_name": channel_name,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        (path, attempt)
+    }
+
+    #[tokio::test]
+    async fn flush_backs_off_transient_failures_from_failure_time_and_stops_at_cap() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let (path, attempt) = seed_terminal_report(root.path(), "adk-cc");
+        let (http, mock) = mock_discord("adk-cc").await;
+        let mut shared = make_shared_data_for_tests();
+        let epoch = chrono::NaiveDateTime::parse_from_str("2026-08-01 00:00:00", "%F %T").unwrap();
+        let nonce = restart_delivery_nonce(&attempt);
+
+        for (tick, post_finishes_at, gets, posts) in [
+            (0, 3, 1, 1),
+            (4, 4, 1, 1),
+            (5, 8, 2, 2),
+            (10, 10, 2, 2),
+            (12, 15, 3, 3),
+            (1802, 1804, 4, 3),
+        ] {
+            if matches!(tick, 10 | 1802) {
+                shared = make_shared_data_for_tests();
+            }
+            mock.second.store(tick, Relaxed);
+            mock.post_finishes_at.store(post_finishes_at, Relaxed);
+            flush_restart_reports_with_clock(&http, &shared, &ProviderKind::Claude, || {
+                epoch + chrono::Duration::seconds(mock.second.load(Relaxed))
+            })
+            .await;
+            let requests = mock.posts.lock().unwrap();
+            assert_eq!(requests.len(), posts, "POST count at c={tick}");
+            assert_eq!(mock.gets.load(Relaxed), gets, "GET count at c={tick}");
+            assert_eq!(path.exists(), tick < 1802, "file at c={tick}");
+            for request in requests.iter() {
+                assert_eq!(request["nonce"], nonce);
+                assert_eq!(request["enforce_nonce"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn flush_warns_once_when_provider_routing_drops_report() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let (path, _) = seed_terminal_report(root.path(), "adk-cdx");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+            runtime.block_on(async {
+                let (http, mock) = mock_discord("adk-cdx").await;
+                let shared = make_shared_data_for_tests();
+                for _ in 0..2 {
+                    flush_restart_reports(&http, &shared, &ProviderKind::Claude).await;
+                    assert!(!path.exists());
+                }
+                assert_eq!(mock.gets.load(Relaxed), 1);
+                assert!(mock.posts.lock().unwrap().is_empty());
+            });
+        });
+        let warnings = logs
+            .lines()
+            .filter(|line| {
+                line.contains("WARN") && line.contains("restart report provider mismatch")
+            })
+            .count();
+        assert_eq!(warnings, 1, "{logs}");
     }
 }
