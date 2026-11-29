@@ -29,12 +29,7 @@ pub(crate) fn initialize() {
         let path = std::env::current_exe().ok()?;
         running_source(&path)
     });
-    if let Some(record) = record {
-        super::cluster::intake_worker_capabilities::publish_running_build(
-            &record.source_sha,
-            &record.target,
-        );
-    }
+    let _ = record;
 }
 
 /// Preserve a verified package record when `init` copies this running executable.
