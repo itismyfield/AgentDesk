@@ -76,34 +76,33 @@ pub(super) fn spawn_boot_custody_notice(
     let task = crate::services::discord::task_supervisor::spawn_observed(
         "boot_custody_notice",
         async move {
-            if try_enqueue_custody_notices(&custody, &provider, pool.as_ref())
+            while try_enqueue_custody_notices(&custody, &provider, pool.as_ref())
                 .await
-                .is_some()
+                .is_none()
             {
-                return;
+                // The blocking worker releases the guard before returning to the async task.
+                let path = custody.clone();
+                let wait =
+                    tokio::task::spawn_blocking(move || retention::lock(&path, true).map(drop));
+                tracing::warn!(
+                    name: "boot_custody_lock_contended",
+                    provider = provider.as_str(),
+                    "custody notices wait for custody lock"
+                );
+                if let Err(error) = wait.await.map_err(std::io::Error::other).flatten() {
+                    tracing::warn!(provider = provider.as_str(), %error, "custody notices could not acquire custody lock");
+                    return;
+                }
+                #[cfg(all(test, unix))]
+                super::custody_notice_tests::pause_before_boot_custody_retry().await;
             }
-
-            // The blocking worker releases the guard before returning to the async task.
-            let path = custody.clone();
-            let wait = tokio::task::spawn_blocking(move || retention::lock(&path, true).map(drop));
-            tracing::warn!(
-                name: "boot_custody_lock_contended",
-                provider = provider.as_str(),
-                "custody notices wait for custody lock"
-            );
-            if let Err(error) = wait.await.map_err(std::io::Error::other).flatten() {
-                tracing::warn!(provider = provider.as_str(), %error, "custody notices could not acquire custody lock");
-                return;
-            }
-            #[cfg(all(test, unix))]
-            super::custody_notice_tests::pause_before_boot_custody_retry().await;
-            enqueue_custody_notices(&custody, &provider, pool.as_ref()).await;
         },
     );
     Some(task)
 }
 
 /// Recovers undelivered notices and retires expired delivered custody when its lock is free.
+#[cfg(test)]
 pub(super) async fn enqueue_custody_notices(
     custody: &Path,
     provider: &ProviderKind,
