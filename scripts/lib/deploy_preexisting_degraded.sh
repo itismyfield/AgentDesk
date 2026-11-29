@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# #8496: when the health gate fails only on degraded reasons the old runtime already
+# reported, a rollback cannot clear them and the old binary may not read state the
+# new one wrote. Keep the new binary then; any other failure still rolls back.
+
+_deploy_gate_body_is_serving_degraded() {
+    local health_json="$1"
+    [ "$(_health_json_status "$health_json")" = degraded ] || return 1
+    _health_json_field_is_true "$health_json" db || return 1
+    _health_json_field_is_true "$health_json" server_up || return 1
+    _health_json_field_is_false "$health_json" dashboard_required \
+        || _health_json_field_is_true "$health_json" dashboard
+}
+
+_deploy_reason_is_preexisting() {
+    # Exact string equality: a tui_o reason is tui_o:<kind>:<channel>, so a match
+    # means the same channel and the same kind, never a similar one.
+    case ",$2," in *",$1,"*) return 0 ;; esac
+    return 1
+}
+
+_deploy_keep_new_on_preexisting_degraded() {
+    # $1 last gate body, $2 pre-restart reasons. 0 keeps the new binary.
+    local health_json="$1" before="$2" blocking="" new="" reason ere verdict=rollback
+    if _deploy_gate_body_is_serving_degraded "$health_json" \
+        && ere=$(_health_json_deploy_nonblocking_ere_for_body "$health_json" 1 1); then
+        blocking=$(_health_json_deploy_blocking_reasons "$health_json" "$ere")
+    fi
+    case "$blocking" in
+        ''|unreadable_degraded_reasons) new="${blocking:-not_a_serving_degraded_body}" ;;
+        *)
+            local IFS=','
+            for reason in $blocking; do
+                _deploy_reason_is_preexisting "$reason" "$before" || new="${new:+$new,}$reason"
+            done
+            ;;
+    esac
+    [ -z "$new" ] && verdict=keep-new
+    echo "▸ [rollback-verdict] ${verdict} blocking=<${blocking:-none}> before=<${before:-none}> new=<${new:-none}>"
+    [ "$verdict" = keep-new ]
+}

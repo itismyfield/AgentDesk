@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 . "$(dirname "$0")/lib/deploy_allow_degraded.sh"
+. "$(dirname "$0")/lib/deploy_preexisting_degraded.sh"
 _deploy_allow_degraded_validate "$@" || exit 2
 # --strict-prompts: prompt 0건 = inspection unavailable(exit 2); release deploy stops.
 # Under a build-token holder, refuse before detach and the deploy lock: waiting for the lock
@@ -1169,7 +1170,9 @@ _wait_release_stopped() {
 _capture_deploy_preexisting_reader_alarms() {
     local health_body
     DEPLOY_PREEXISTING_READER_CHANNEL_IDS=""
+    DEPLOY_DEGRADED_BEFORE=""
     if health_body=$(curl -s --max-time 5 "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}/api/health" 2>/dev/null); then
+        DEPLOY_DEGRADED_BEFORE=$(_health_json_reasons "$health_body" || true)
         DEPLOY_PREEXISTING_READER_CHANNEL_IDS=$(printf '%s' "$health_body" | python3 -c '
 import json
 import re
@@ -3890,6 +3893,8 @@ REL_HEALTHY=false
 # /api/health keeps reporting unhealthy for monitoring; only this gate relaxes.
 if _deploy_wait_with_allow_degraded "$PLIST_REL" "$REL_PORT" "$DEPLOY_HEALTH_RETRIES" "$DEPLOY_HEALTH_DELAY_SECS" 1 1 1 1; then
     REL_HEALTHY=true
+elif _deploy_keep_new_on_preexisting_degraded "${WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON:-}" "${DEPLOY_DEGRADED_BEFORE:-}"; then
+    REL_HEALTHY=true DEPLOY_KEPT_PREEXISTING_DEGRADED=1
 fi
 
 if [ "$REL_HEALTHY" != true ]; then
@@ -3994,6 +3999,8 @@ elif _health_json_field_exists "${WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON:-}" "fu
     echo "✓ Release is serving on :${REL_PORT} (startup recovery still in progress)"
 elif _health_json_reconcile_only "${WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON:-}"; then
     echo "✓ Release is serving on :${REL_PORT} (provider reconcile in progress)"
+elif [ "${DEPLOY_KEPT_PREEXISTING_DEGRADED:-0}" = 1 ]; then
+    echo "⚠ Release is serving on :${REL_PORT} degraded only by causes present before the deploy (#8496)"
 else
     echo "✓ Release is healthy on :${REL_PORT}"
 fi
