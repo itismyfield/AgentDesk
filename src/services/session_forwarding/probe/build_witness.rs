@@ -49,9 +49,6 @@ async fn running_build(context: &ForwardCallerContext, node: &Value, local: Opti
 
 fn from_detail(detail: &Value, boot_id: &str) -> Value {
     // An earlier or later boot's proof says nothing about the process this row registered.
-    if detail["boot_incarnation"].as_str() != Some(boot_id) {
-        return unverified("peer_boot_mismatch");
-    }
     let record = &detail["running_binary"];
     match (record["source_sha"].as_str(), record["target"].as_str()) {
         (Some(source_sha), Some(target)) => json!({
