@@ -284,7 +284,7 @@ async fn a_forced_stop_that_removes_the_row_records_the_cancel_pg() {
     for state in [&cleared, &handed] {
         inflight::save_inflight_state(state).unwrap();
     }
-    let clear = crate::services::discord::TmuxCleanupPolicy::CleanupSession {
+    let clear = crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession {
         termination_reason_code: Some("test"),
     };
     stopped(
@@ -295,7 +295,7 @@ async fn a_forced_stop_that_removes_the_row_records_the_cancel_pg() {
         None,
     )
     .await;
-    let preserve = crate::services::discord::TmuxCleanupPolicy::PreserveSessionAndInflight {
+    let preserve = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionAndInflight {
         restart_mode: crate::services::discord::InflightRestartMode::HotSwapHandoff,
     };
     stopped(

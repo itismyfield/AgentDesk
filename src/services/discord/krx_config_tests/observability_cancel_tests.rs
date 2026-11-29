@@ -26,7 +26,7 @@ async fn turn_cancelled_emit_records_normalized_payload_without_pg_scenario() {
         turn_lifecycle::TurnCancellationDetails::new(
             " queue-api cancel_turn (preserve) ",
             crate::services::turn_lifecycle::cleanup_policy_observability_surface(
-                crate::services::discord::TmuxCleanupPolicy::PreserveSessionAndInflight {
+                crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionAndInflight {
                     restart_mode: crate::services::discord::InflightRestartMode::HotSwapHandoff,
                 },
             ),

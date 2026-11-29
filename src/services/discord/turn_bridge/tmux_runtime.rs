@@ -71,7 +71,7 @@ pub(in crate::services::discord) fn tmux_generation_file_mtime_ns(_tmux_session_
     0
 }
 
-pub(crate) use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
+use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
 /// Upper bound for how long we wait for the provider CLI to exit on its own
 /// after the C-c / SIGINT-fallback interrupt was delivered. #2426: this used

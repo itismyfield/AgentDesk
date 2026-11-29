@@ -6,7 +6,8 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use super::stop_host::{LegacyTmuxName, StopOutcome, StopTarget};
-use super::{TmuxCleanupPolicy, bind_judged_legacy, stop_active_turn_on};
+use super::{bind_judged_legacy, stop_active_turn_on};
+use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::{SharedData, inflight};
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
 use crate::services::provider::{CancelToken, ProviderKind};

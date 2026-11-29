@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
+use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::turn_bridge::tmux_runtime::TmuxCleanupPolicy;
 use crate::services::discord::turn_bridge::tmux_runtime::judged_stop::{
     ChannelStop, CommandStop, begin_command_stop, begin_user_stop,
 };

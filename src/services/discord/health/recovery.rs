@@ -289,7 +289,7 @@ pub async fn clear_provider_channel_runtime(
         discord::turn_bridge::stop_active_turn(
             &provider,
             &token,
-            discord::TmuxCleanupPolicy::PreserveSession,
+            crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
             "auto-queue slot clear",
         )
         .await;
@@ -1034,12 +1034,13 @@ mod stall_watchdog_pure_tests {
         revalidate_and_clear_explicit_background_inflight,
     };
     use crate::config::TestEnvVarGuard;
+    use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
+    use crate::services::discord::InflightRestartMode;
     use crate::services::discord::inflight::{
         self, GuardedClearOutcome, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState,
         RelayOwnerKind,
     };
     use crate::services::discord::relay_health::{RelayActiveTurn, RelayStallState};
-    use crate::services::discord::{InflightRestartMode, TmuxCleanupPolicy};
     use crate::services::provider::ProviderKind;
     use chrono::TimeZone;
     use poise::serenity_prelude::ChannelId;
