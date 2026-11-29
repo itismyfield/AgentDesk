@@ -234,13 +234,18 @@ fn b2b_batch(f: &Fixture) -> Observation {
         rows.iter().map(|r| format!("{r}\n")).collect::<String>(),
     )
     .unwrap();
+    b2b_observation(f, 0)
+}
+
+fn b2b_observation(f: &Fixture, opener: u64) -> Observation {
+    let source = f.ticket.source.as_ref().unwrap();
     assert_eq!(
         f.history.receipt(
             "native-fixture",
             &f.ticket.key,
             (
                 &source.transcript,
-                0,
+                opener,
                 "user",
                 Some("own"),
                 "한국어 원본 입력"
@@ -261,7 +266,12 @@ fn b2b_batch(f: &Fixture) -> Observation {
     let mut facts =
         crate::services::tui_o::writer::input_facts::InputFacts::open(binding.clone()).unwrap();
     facts.observe_native().unwrap();
-    facts.poll(u64::MAX).unwrap();
+    let end = std::fs::metadata(&source.transcript).unwrap().len();
+    while facts.observation_progress().0 < end {
+        let before = facts.observation_progress().0;
+        facts.poll(16 * 1024 * 1024).unwrap();
+        assert!(facts.observation_progress().0 > before, "capture stalled");
+    }
     Observation {
         devices: Vec::new(),
         receipts: Vec::new(),
@@ -281,6 +291,9 @@ fn b2b_batch(f: &Fixture) -> Observation {
             .unwrap(),
     }
 }
+
+#[path = "native_reaction_b2b_tests.rs"]
+mod native_reaction_b2b_tests;
 
 fn b2b_row(f: &Fixture) -> super::super::super::inflight::InflightTurnState {
     let episode = f.ticket.owning_episode.as_ref().unwrap();

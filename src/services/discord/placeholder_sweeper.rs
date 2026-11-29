@@ -45,6 +45,8 @@ use abandon_guard::{
     AbandonedTmuxCleanupDecision, abandoned_tmux_cleanup_decision_for,
     finalize_owner_dead_cleanup_if_same_turn,
 };
+#[cfg(all(test, unix))]
+pub(super) use tick::run_first_tick_for_test;
 pub(super) use tick::spawn_placeholder_sweeper;
 
 /// Age (seconds since `updated_at`) at which a placeholder is treated as

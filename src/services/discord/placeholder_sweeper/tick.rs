@@ -112,6 +112,20 @@ pub(super) async fn run_placeholder_sweeper_tick(
     }
 }
 
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) async fn run_first_tick_for_test(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+) {
+    run_placeholder_sweeper_tick(
+        http,
+        shared,
+        &ProviderKind::Claude,
+        &mut StalledEditTracker::default(),
+    )
+    .await;
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

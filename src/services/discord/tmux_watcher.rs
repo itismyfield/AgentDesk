@@ -143,6 +143,8 @@ mod terminal_readiness;
 #[path = "tmux_watcher/path_b_record.rs"]
 mod path_b_record;
 #[cfg(test)]
+pub(in crate::services::discord) use path_b_record::complete as path_b_complete_for_test;
+#[cfg(test)]
 pub(in crate::services::discord) use path_b_record::{WatcherDispatch, finalize_dispatch};
 
 #[path = "tmux_watcher/utf8_chunk_decoder.rs"]
