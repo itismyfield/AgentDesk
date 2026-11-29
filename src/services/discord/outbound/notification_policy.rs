@@ -149,7 +149,8 @@ pub fn source_scoped<F: std::future::Future>(
     declared: Option<NoticeClass>,
     send: F,
 ) -> impl std::future::Future<Output = F::Output> {
-    let class = SCOPE.try_with(|class| *class).ok().or(declared);
+    let _ = declared;
+    let class = SCOPE.try_with(|class| *class).ok();
     scoped(class.unwrap_or_else(|| outbox_class(source, None)), send)
 }
 
