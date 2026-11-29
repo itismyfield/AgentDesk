@@ -9,7 +9,7 @@ pub fn boot_custody_records(path: &Path, provider: &str) -> Result<Vec<Value>, S
     if !records.iter().any(refused) {
         return Ok(records);
     }
-    let executed = executed_messages(path, provider)?;
+    let executed = HashSet::<(u64, u64)>::new();
     let superseded = |record: &Value| {
         let ticket = &record["settlement"]["ticket"];
         let message = ticket["owning_episode"]["user_message_id"]
