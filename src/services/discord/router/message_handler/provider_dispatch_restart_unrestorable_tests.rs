@@ -391,6 +391,170 @@ fn an_idle_pane_whose_identity_never_resolves_is_settled_unsent_at_its_due_pg() 
     identity_unresolved_idle_front("restart-identity-idle-unresolved", false);
 }
 
+#[test]
+fn an_unrestored_identity_warns_once_when_the_owner_refuses_its_front_pg() {
+    use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, run_for_tests};
+    use tracing::instrument::WithSubscriber;
+
+    let fx = Fixture::with_root(
+        "restart-identity-warning",
+        None,
+        crate::config::TestRuntimeRootGuard::new(),
+    );
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
+    let intake = Intake::new(&fx, &started);
+    restored(&fx, &started, true);
+    assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(fx.logical()));
+
+    crate::logging::test_capture::pin_callsite_interest();
+    let logs = WarningLog::default();
+    let writer = logs.clone();
+    let trace = tracing::Dispatch::new(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+
+    intake.runtime.block_on(async {
+        let front = intake.front().await;
+        let message = front.1.message_id;
+        let seed = trace.clone();
+        let due = intake
+            .mailbox
+            .v2_request(move |slot| {
+                tracing::dispatcher::with_default(&seed, || {
+                    // Keep the real timer out of the scripted order of handoff and expiry.
+                    let now = chrono::Utc::now().timestamp_millis() as u64 + 60_000;
+                    let owner = slot.as_mut().ok_or("no owner")?;
+                    Ok(owner
+                        .hold_identity(&front, "busy_identity_unproven", now)?
+                        .due_at_ms)
+                })
+            })
+            .await
+            .unwrap();
+
+        for expire_during_handoff in [false, true] {
+            let (shared, mailbox) = (intake.shared.clone(), intake.mailbox.clone());
+            let (capture, captured) = (trace.clone(), logs.clone());
+            let handoff: Handoff = Arc::new(move |front| {
+                let (shared, mailbox) = (shared.clone(), mailbox.clone());
+                let (capture, captured) = (capture.clone(), captured.clone());
+                Box::pin(async move {
+                    let result =
+                        dispatch::start_idle_for_test(shared, ChannelId::new(CHANNEL), front).await;
+                    assert_eq!(
+                        result.as_ref().map_err(String::as_str),
+                        Err("NotSent(\"retire: ProviderRunning\")")
+                    );
+                    assert!(
+                        captured.front_warnings().is_empty(),
+                        "reobserving a hold is quiet"
+                    );
+                    if expire_during_handoff {
+                        mailbox
+                            .v2_request(move |slot| {
+                                tracing::dispatcher::with_default(&capture, || {
+                                    let owner = slot.as_mut().ok_or("no owner")?;
+                                    owner.tick(due - 1)?;
+                                    assert_eq!(
+                                        owner.front_hold().map(|hold| hold.due_at_ms),
+                                        Some(due)
+                                    );
+                                    owner.tick(due)?;
+                                    owner.tick(due)
+                                })
+                            })
+                            .await
+                            .unwrap();
+                        assert_eq!(
+                            captured.front_warnings().len(),
+                            1,
+                            "the committed refusal warns once"
+                        );
+                    }
+                    result
+                })
+            });
+            let (entered, resume) =
+                discord::router::intake_dispatch::after_upload_take(ChannelId::new(CHANNEL))
+                    .await
+                    .pause();
+            let drive = Arc::new(Drive {
+                mailbox: intake.mailbox.clone(),
+                channel: CHANNEL,
+                handoff,
+                settled: None,
+            });
+            let record = async {
+                tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
+                let guard = discord::shared_state::test_rest::install(intake._api.http.clone());
+                resume.send(()).unwrap();
+                guard
+            };
+            let (finished, _record) = tokio::join!(
+                tokio::time::timeout(LIMIT, run_for_tests(drive).with_subscriber(trace.clone())),
+                record
+            );
+            finished.unwrap();
+        }
+
+        let snapshot = intake
+            .mailbox
+            .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
+            .await
+            .unwrap();
+        assert_eq!(snapshot["items"], json!([]));
+        assert_eq!(
+            snapshot["refused_fronts"][0]["input"]["identity"]["primary"],
+            message
+        );
+        assert_eq!(fx.rig.sends().len(), before);
+        let warnings = logs.front_warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains(&format!("message_id={message}")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[0].contains("readiness_deadline: busy_identity_unproven"),
+            "{warnings:?}"
+        );
+    });
+}
+
+#[derive(Clone, Default)]
+struct WarningLog(Arc<Mutex<Vec<u8>>>);
+
+impl WarningLog {
+    fn front_warnings(&self) -> Vec<String> {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains("owner front not delivered"))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl std::io::Write for WarningLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Starts the restored front: it is held with no key, no notice and a watch.
 async fn front_is_held(
     fx: &Fixture,

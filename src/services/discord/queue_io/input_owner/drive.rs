@@ -212,6 +212,13 @@ async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
 mod tests;
 
 #[cfg(test)]
+pub(crate) async fn run_for_tests(drive: Arc<Drive>) {
+    let lane = lane(drive.channel);
+    assert!(!lane.running.swap(true, Ordering::SeqCst));
+    run(lane, drive).await;
+}
+
+#[cfg(test)]
 pub(crate) async fn grant_stalled_for_tests(
     mailbox: ChannelMailboxHandle,
     channel: u64,

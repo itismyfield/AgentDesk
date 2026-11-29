@@ -1,8 +1,29 @@
+use super::super::BusyObservation;
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use std::cell::Cell;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+
+#[test]
+fn all_held_reasons_keep_their_log_names() {
+    use HeldReason::*;
+    for (reason, name) in [
+        (HostUnavailable, "host_unavailable"),
+        (ExecutionDead, "execution_dead"),
+        (OutputNotReady, "output_not_ready"),
+        (CaptureUnreadable, "capture_unreadable"),
+        (Modal, "modal"),
+        (SourceAuthorityBusy, "source_authority_busy"),
+        (SourceMissing, "source_missing"),
+        (SourceChanged, "source_changed"),
+        (JsonlUnknown, "jsonl_unknown"),
+    ] {
+        assert_eq!(reason.as_str(), name);
+    }
+    let held = BusyObservation::only(BusyState::Held);
+    assert_eq!(held.held_reason(), Some("host_unavailable"));
+}
 
 #[test]
 fn held_reason_is_selected_by_the_first_failed_live_observation() {
