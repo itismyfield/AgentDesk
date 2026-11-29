@@ -2,14 +2,14 @@ use super::*;
 use filetime::{FileTime, set_file_mtime};
 use std::io::{Cursor, Write};
 
-pub(in crate::services::session_resume) struct Fixture {
+pub(crate) struct Fixture {
     pub(in crate::services::session_resume) root: tempfile::TempDir,
-    pub(in crate::services::session_resume) home: PathBuf,
-    pub(in crate::services::session_resume) current: PathBuf,
-    pub(in crate::services::session_resume) sibling: PathBuf,
+    pub(crate) home: PathBuf,
+    pub(crate) current: PathBuf,
+    pub(crate) sibling: PathBuf,
 }
 impl Fixture {
-    pub(in crate::services::session_resume) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let current = root.path().join("claude-adk-cc-20260101-000001");
@@ -23,13 +23,7 @@ impl Fixture {
             sibling,
         }
     }
-    pub(in crate::services::session_resume) fn transcript(
-        &self,
-        cwd: &Path,
-        id: &str,
-        contents: &str,
-        mtime: i64,
-    ) -> PathBuf {
+    pub(crate) fn transcript(&self, cwd: &Path, id: &str, contents: &str, mtime: i64) -> PathBuf {
         self.transcript_in(&self.home, cwd, id, contents, mtime)
     }
     fn transcript_in(
@@ -49,7 +43,7 @@ impl Fixture {
         set_file_mtime(&path, FileTime::from_unix_time(mtime, 0)).unwrap();
         path
     }
-    pub(in crate::services::session_resume) fn choices(
+    pub(crate) fn choices(
         &self,
         current: Option<&str>,
         live: &HashSet<String>,

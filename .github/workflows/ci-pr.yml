@@ -459,6 +459,7 @@ jobs:
               - 'src/services/provider_cli/**'
               - 'src/services/review_decision/**'
               - 'src/services/routines/**'
+              - 'src/services/scheduled_messages/owner_input.rs'
               - 'src/services/scheduled_messages/owner_input_tests.rs'
               - 'src/services/session_backend/**'
               - 'src/services/slo/**'
@@ -1172,7 +1173,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py c19a273c124eb7869a0e5dc489b99379974b9632d35224ccb613a6af00f78d6f
-          pin scripts/check-ci-runner-hardening.sh 49401589f6a7af4ad09f74cb0d380ffde746cdaa1197359da3b18dfa84ea28af
+          pin scripts/check-ci-runner-hardening.sh 2f23dbc083a4efcfbf4cb42dca5a0a6de6de82e4c0842c68fc11160fe99014ea
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1312,11 +1313,11 @@ jobs:
           krx_db_tests::run_owner_guard_pg_tests::review_recovery_refuses_failed_dispatch_of_cancelled_run_pg
           krx_db_tests::run_owner_guard_pg_tests::review_recovery_waits_for_run_cancel_and_refuses_pg
           krx_db_tests::run_owner_guard_pg_tests::verdict_rollback_revival_refused_for_cancelled_owner_pg
-          services::auto_queue::cancel_run::malformed_context_pg_tests::owner_context_extract_matrix_pg
-          services::auto_queue::cancel_run::malformed_context_pg_tests::public_cancel_census_failure_rolls_back_pg
-          services::auto_queue::cancel_run::malformed_context_pg_tests::public_cancel_counts_surviving_associated_dispatch_pg
-          services::auto_queue::cancel_run::malformed_context_pg_tests::public_cancel_ignores_unrelated_malformed_context_pg
-          services::auto_queue::cancel_run::malformed_context_pg_tests::public_end_ignores_unrelated_malformed_context_pg
+          ke_auto_queue_test_host::malformed_context_pg_tests::owner_context_extract_matrix_pg
+          ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_census_failure_rolls_back_pg
+          ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_counts_surviving_associated_dispatch_pg
+          ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_ignores_unrelated_malformed_context_pg
+          ke_auto_queue_test_host::malformed_context_pg_tests::public_end_ignores_unrelated_malformed_context_pg
 
           python3 scripts/run_test_lane.py --lane pg --max-summaries 4
           --expected-ids scripts/ci/pg15_required_runtime_ids.txt --
