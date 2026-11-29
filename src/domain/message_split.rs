@@ -241,9 +241,10 @@ pub(crate) fn split_for_shadow(text: &str) -> Vec<(u32, String, usize)> {
         (index, piece.to_owned(), discord_message_units(piece))
     };
     let pieces = split_message(text);
-    let trimmed = pieces.iter().map(|piece| piece.trim()).enumerate();
-    trimmed
-        .filter(|(_, piece)| !piece.is_empty())
+    let trimmed = pieces.iter().map(|piece| piece.trim());
+    let kept: Vec<_> = trimmed.filter(|piece| !piece.is_empty()).collect();
+    kept.into_iter()
+        .enumerate()
         .map(with_units)
         .collect()
 }
