@@ -882,7 +882,7 @@ def discover_pg_inventory(
                 reexport = use_aliases.get(head[:-1], {}).get(head[-1])
                 heads = [reexport] if reexport and reexport != head else []
                 heads += [(*base, head[-1]) for base in glob_bases(head[:-1])
-                          if (*base, head[-1]) in known_modules or head[-1] in use_aliases.get(base, {})
+                          if (*base, head[-1]) in known_modules
                           or base[:1] and base[0] in unloaded]
                 for rewritten in heads:
                     found |= lookup_items((*rewritten, *target[cut:]), hops - 1)
