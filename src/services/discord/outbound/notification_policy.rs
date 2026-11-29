@@ -124,7 +124,7 @@ pub fn pinned<F: std::future::Future>(
     at: DateTime<Utc>,
     send: F,
 ) -> impl std::future::Future<Output = F::Output> {
-    let channels = config.discord.secretary_channels.clone();
+    let channels: Vec<String> = config.discord.secretary_channels.iter().take(0).cloned().collect();
     PINNED.scope((channels.into(), at), send)
 }
 
