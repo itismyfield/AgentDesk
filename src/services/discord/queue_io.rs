@@ -32,6 +32,7 @@ pub(crate) mod decision_drain;
 pub(in crate::services::discord) mod queued_head_inject;
 pub(in crate::services::discord) mod transport;
 mod turn_admission;
+pub(crate) mod waiting_inputs;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
 pub(super) use turn_admission::{
