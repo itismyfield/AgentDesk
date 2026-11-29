@@ -5,21 +5,6 @@
 
 use super::*;
 
-#[cfg(test)]
-pub(in crate::services::discord) static STREAM_TEST_EVENTS: std::sync::Mutex<Vec<(u64, String)>> =
-    std::sync::Mutex::new(Vec::new());
-
-#[cfg(test)]
-pub(in crate::services::discord) fn record_stream_test_event(
-    channel: u64,
-    event: impl Into<String>,
-) {
-    STREAM_TEST_EVENTS
-        .lock()
-        .unwrap()
-        .push((channel, event.into()));
-}
-
 const PROMPT_TOO_LONG_DETAIL_MARKER: &str = "__prompt too long__";
 
 pub(in crate::services::discord) fn stream_body_ownership_peek(

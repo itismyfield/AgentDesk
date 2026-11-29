@@ -3495,7 +3495,9 @@ src/
 │   │   │   │   ├── delivery_rewind.rs
 │   │   │   │   └── replay.rs
 │   │   │   ├── runtime_handoff_loop/
+│   │   │   │   ├── codex_replacement_fixture_test_support.rs
 │   │   │   │   ├── codex_replacement_tests.rs
+│   │   │   │   ├── gateway_ready_hook_test_support.rs
 │   │   │   │   ├── guarded_save.rs
 │   │   │   │   ├── herdr_owner_tests.rs
 │   │   │   │   ├── read_error_fallback_tests.rs
@@ -3566,7 +3568,8 @@ src/
 │   │   │   │   │   └── turn_mode_anchor_tests.rs
 │   │   │   │   ├── empty_response_recovery/
 │   │   │   │   │   ├── guidance.rs
-│   │   │   │   │   └── handler.rs
+│   │   │   │   │   ├── handler.rs
+│   │   │   │   │   └── output_growth_test_support.rs
 │   │   │   │   ├── busy_followup_retry.rs
 │   │   │   │   ├── cancel_prompt_replace.rs
 │   │   │   │   ├── cancelled_body_retirement_tests.rs
@@ -3588,6 +3591,8 @@ src/
 │   │   │   │   ├── claude_stop_pane_tests.rs
 │   │   │   │   ├── codex_stop_delivery.rs
 │   │   │   │   ├── codex_stop_delivery_cut_tests.rs
+│   │   │   │   ├── codex_stop_delivery_hook_test_support.rs
+│   │   │   │   ├── codex_stop_delivery_test_support.rs
 │   │   │   │   ├── codex_stop_delivery_tests.rs
 │   │   │   │   ├── codex_stop_idle_evidence.rs
 │   │   │   │   ├── codex_stop_idle_evidence_tests.rs
@@ -3595,25 +3600,30 @@ src/
 │   │   │   │   ├── herdr_stop_pane_tests.rs
 │   │   │   │   ├── interrupt_policy.rs
 │   │   │   │   ├── judged_stop.rs
+│   │   │   │   ├── judged_stop_test_support.rs
 │   │   │   │   ├── judged_stop_tests.rs
 │   │   │   │   ├── native_stop.rs
 │   │   │   │   ├── native_stop_contract_tests.rs
 │   │   │   │   ├── native_stop_gate_tests.rs
 │   │   │   │   ├── native_stop_identity_tests.rs
 │   │   │   │   ├── native_stop_ownership_tests.rs
+│   │   │   │   ├── native_stop_probe_test_support.rs
 │   │   │   │   ├── owned_input_stop.rs
 │   │   │   │   ├── pid_exit.rs
 │   │   │   │   ├── process_backend_cancel.rs
 │   │   │   │   ├── process_force_kill_tests.rs
 │   │   │   │   ├── process_table.rs
 │   │   │   │   ├── session_stop.rs
+│   │   │   │   ├── session_stop_hook_test_support.rs
 │   │   │   │   ├── session_stop_tests.rs
 │   │   │   │   ├── stop_host.rs
+│   │   │   │   ├── stop_host_fixture_test_support.rs
 │   │   │   │   └── stop_host_tests.rs
 │   │   │   ├── activity_heartbeat.rs
 │   │   │   ├── before_start_stop.rs
 │   │   │   ├── before_start_stop_clear_order_tests.rs
 │   │   │   ├── before_start_stop_disk_gate_tests.rs
+│   │   │   ├── before_start_stop_hook_test_support.rs
 │   │   │   ├── before_start_stop_o_reply_tests.rs
 │   │   │   ├── before_start_stop_policy_tests.rs
 │   │   │   ├── before_start_stop_protected_tests.rs
@@ -3636,6 +3646,7 @@ src/
 │   │   │   ├── current_message_anchor.rs
 │   │   │   ├── early_tui_completion.rs
 │   │   │   ├── entry_abort_cold_error_tests.rs
+│   │   │   ├── entry_abort_fixture_test_support.rs
 │   │   │   ├── entry_abort_mailbox_tests.rs
 │   │   │   ├── finalize_epilogue.rs
 │   │   │   ├── followup_requeue.rs
@@ -3647,12 +3658,14 @@ src/
 │   │   │   ├── native_input.rs
 │   │   │   ├── output_lifecycle.rs
 │   │   │   ├── panel_lifecycle.rs
+│   │   │   ├── panel_mode_hook_test_support.rs
 │   │   │   ├── post_loop_finalize.rs
 │   │   │   ├── recall_feedback.rs
 │   │   │   ├── recovery_text.rs
 │   │   │   ├── recovery_text_snapshot_tests.rs
 │   │   │   ├── replay_policy.rs
 │   │   │   ├── response_delivery.rs
+│   │   │   ├── resume_pin_hook_test_support.rs
 │   │   │   ├── resume_pin_tests.rs
 │   │   │   ├── retry_prompt_store.rs
 │   │   │   ├── retry_state.rs
@@ -3666,6 +3679,7 @@ src/
 │   │   │   ├── stream_loop.rs
 │   │   │   ├── stream_receiver.rs
 │   │   │   ├── stream_tick.rs
+│   │   │   ├── stream_trace_test_support.rs
 │   │   │   ├── streaming_edit_text.rs
 │   │   │   ├── task_notification_lifecycle.rs
 │   │   │   ├── terminal_controller_cutover.rs
@@ -4013,6 +4027,7 @@ src/
 │   │   ├── shared_data.rs
 │   │   ├── shared_memory.rs
 │   │   ├── shared_state.rs
+│   │   ├── shared_state_rest_hook_test_support.rs
 │   │   ├── sidecar_interaction.rs
 │   │   ├── single_message_panel.rs
 │   │   ├── single_message_panel_tests.rs
