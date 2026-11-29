@@ -32,7 +32,6 @@ pub(super) fn note(
     };
     let streak = streaks.entry(channel).or_insert((None, 0));
     match (&nonce, &streak.0) {
-        (Some(seen), Some(held)) if seen != held => *streak = (nonce, 0),
         (Some(_), None) => streak.0 = nonce,
         _ => {}
     }
