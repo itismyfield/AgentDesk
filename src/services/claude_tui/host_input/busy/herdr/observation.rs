@@ -147,7 +147,7 @@ fn observe(
         return Reading::held(HeldReason::OutputNotReady);
     }
     let Some(capture) = capture() else {
-        return Reading::held(HeldReason::CaptureUnreadable);
+        return Reading::held(HeldReason::ExecutionDead);
     };
     if busy_inject::modal(&capture) {
         return Reading::held(HeldReason::Modal);
