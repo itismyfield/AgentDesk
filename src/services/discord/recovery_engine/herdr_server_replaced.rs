@@ -120,6 +120,9 @@ pub(in crate::services::discord) async fn absent(launch: &HerdrLaunchEndpoint) -
     matches!(seen, Ok(Presence::Absent(_)))
 }
 
+#[path = "herdr_server_replaced/attempts.rs"]
+mod attempts;
+
 static RECOVERING: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Default::default);
 
 struct Claim(u64);
@@ -151,13 +154,9 @@ pub(in crate::services::discord) fn request(
     let (shared, provider) = (shared.clone(), provider.clone());
     super::task_supervisor::spawn_observed("herdr_server_replaced", async move {
         let _claim = claim;
-        let outcome = recover(&shared, &provider, channel).await;
-        tracing::info!(
-            provider = provider.as_str(),
-            channel_id = channel.get(),
-            ?outcome,
-            "herdr_server_replaced"
-        );
+        let mut seen = None;
+        let outcome = recover_noting(&shared, &provider, channel, &mut seen).await;
+        attempts::note(provider.as_str(), channel.get(), seen, &outcome);
         if outcome.is_ok() {
             super::schedule_deferred_idle_queue_kickoff_immediate(
                 shared.clone(),
@@ -169,10 +168,21 @@ pub(in crate::services::discord) fn request(
     });
 }
 
+#[cfg(test)]
 async fn recover(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
+) -> Result<(), String> {
+    recover_noting(shared, provider, channel, &mut None).await
+}
+
+/// Recovers the channel's row; `seen` keeps the execution nonce it judged, once it read one.
+async fn recover_noting(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    seen: &mut Option<String>,
 ) -> Result<(), String> {
     let launch = local_endpoint(channel.get()).ok_or("not a local user_default channel")?;
     if let Ensured::Refused(why) = autostart::ensure(&launch).await {
@@ -189,6 +199,7 @@ async fn recover(
         .await
         .ok_or("row unavailable")?;
     let nonce = on_endpoint(&row, &launch).ok_or("row is not held on this endpoint")?;
+    *seen = Some(nonce.clone());
     let server = match granted_server(&launch, &nonce).await {
         Some(GrantedServer::Replaced(server)) if server.startup => server,
         other => return Err(format!("no replaced server with startup proof: {other:?}")),

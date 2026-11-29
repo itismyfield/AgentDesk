@@ -416,6 +416,8 @@ async fn a_failing_server_replacement_recovery_warns_twice_at_most_pg() {
         ..current
     });
     let channel = ChannelId::new(CHANNEL);
+    // Earlier tests on this channel may have left a streak; a success ends it.
+    attempts::note("claude", CHANNEL, None, &Ok(()));
     let warns = Warns::default();
     let _capture = warns.capture();
     for _ in 0..11 {
@@ -433,4 +435,30 @@ async fn a_failing_server_replacement_recovery_warns_twice_at_most_pg() {
     }
     assert_eq!(warns.recovery(), 2);
     fx.close().await;
+}
+
+/// A new execution warns afresh although its channel's previous one was already quieted, while a
+/// failure that read no nonce continues the current streak.
+#[test]
+fn a_new_execution_does_not_inherit_a_quieted_failure_streak() {
+    let channel = CHANNEL + 1;
+    let failed = Err("policy: unread".to_string());
+    let note = |nonce: Option<&str>, outcome: &Result<(), String>| {
+        attempts::note("claude", channel, nonce.map(str::to_owned), outcome)
+    };
+    note(None, &Ok(()));
+    let warns = Warns::default();
+    let _capture = warns.capture();
+    for _ in 0..11 {
+        note(Some("n1"), &failed);
+    }
+    note(None, &failed);
+    assert_eq!(warns.recovery(), 2, "the first execution warns twice");
+    note(Some("n2"), &failed);
+    note(Some("n2"), &failed);
+    assert_eq!(
+        warns.recovery(),
+        3,
+        "the new execution warns on its second failure"
+    );
 }
