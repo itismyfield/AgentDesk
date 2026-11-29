@@ -1,9 +1,7 @@
 mod guard;
 mod orchestration;
-#[cfg(test)]
-mod owner_tests;
 mod thread_reuse;
-mod transport;
+pub(crate) mod transport;
 
 pub(crate) use guard::send_dispatch_with_delivery_guard;
 #[cfg(any(test, feature = "test-support"))]

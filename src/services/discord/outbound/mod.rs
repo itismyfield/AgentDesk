@@ -6,6 +6,7 @@
 
 use std::sync::OnceLock;
 pub(in crate::services::discord) mod body_census;
+pub(in crate::services::discord) mod bot_http;
 
 pub(crate) mod completed_turn_ledger; // #4564
 pub(crate) mod confirmation;
@@ -21,8 +22,6 @@ pub(crate) mod message;
 #[cfg(unix)]
 pub(in crate::services::discord) mod native_reaction;
 pub(crate) use adk_runtime::services::discord::outbound::notification_policy;
-#[cfg(all(test, unix))]
-mod notification_policy_tests;
 #[cfg(unix)]
 pub(in crate::services::discord) mod o_delivery_evidence;
 #[cfg(unix)]
@@ -38,6 +37,7 @@ pub(in crate::services::discord) mod reaction_control;
 pub(in crate::services::discord) mod raw_output;
 #[cfg(unix)]
 pub(in crate::services::discord) mod receipt_index;
+pub(in crate::services::discord) mod restart_report_types;
 pub(crate) mod result;
 pub(crate) mod send_api;
 pub(crate) mod send_gate;

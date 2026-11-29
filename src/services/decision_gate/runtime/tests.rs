@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::wait::{WAIT_CAP, await_within};
+use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use std::io::Write;
 use std::sync::{
     Mutex,
