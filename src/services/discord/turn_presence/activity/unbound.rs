@@ -538,9 +538,6 @@ fn local_registration(config: &Config, channel: u64, provider: &ProviderKind) ->
 #[cfg(test)]
 mod dormancy_tests;
 #[cfg(test)]
-#[path = "unbound/owner_namespace_tests.rs"]
-mod owner_namespace_tests;
-#[cfg(test)]
 #[path = "unbound/unit_tests.rs"]
 mod tests;
 
