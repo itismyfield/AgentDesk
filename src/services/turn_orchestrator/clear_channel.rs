@@ -277,15 +277,15 @@ impl super::ChannelMailboxSnapshot {
             self.active_user_message_id,
             &self.active_absorbed_source_ids,
         );
-        let queued = (self.intervention_queue.iter()).flat_map(|item| {
+        let mut queued = (self.intervention_queue.iter()).flat_map(|item| {
             std::iter::once(item.message_id).chain(item.source_message_ids.iter().copied())
         });
         let reserved = reserved_ids(
             self.pending_user_dispatch,
             &self.pending_user_dispatch_source_ids,
         );
-        queued.chain(reserved).any(|id| !protected.contains(&id))
-            || self.clear_takes_injection_reservation
+        drop(reserved);
+        queued.any(|id| !protected.contains(&id)) || self.clear_takes_injection_reservation
     }
 }
 
