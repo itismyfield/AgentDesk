@@ -29,6 +29,8 @@ pub(in crate::services::discord) mod missing_marker {
     }
 }
 #[cfg(unix)]
+mod no_key_inflight;
+#[cfg(unix)]
 pub(in crate::services::discord) mod preclaim;
 
 use super::*;
@@ -314,6 +316,16 @@ async fn quiet(
     channel: ChannelId,
     logical: &str,
 ) -> Result<(), String> {
+    actor_quiet(shared, channel).await?;
+    if super::super::inflight::load_inflight_state_read_only_result(provider, channel.get())?
+        .is_some()
+    {
+        return Err("inflight execution exists".into());
+    }
+    admission_quiet(logical)
+}
+
+async fn actor_quiet(shared: &SharedData, channel: ChannelId) -> Result<(), String> {
     if let Some(mailbox) = shared.mailbox_peek(channel) {
         let state = mailbox
             .try_snapshot()
@@ -330,16 +342,36 @@ async fn quiet(
             return Err("actor or dispatch is active".into());
         }
     }
-    if super::super::inflight::load_inflight_state_read_only_result(provider, channel.get())?
-        .is_some()
-    {
-        return Err("inflight execution exists".into());
-    }
+    Ok(())
+}
+
+fn admission_quiet(logical: &str) -> Result<(), String> {
     if dedupe::herdr_claim_admission(logical, true).is_ok() {
         return Err("Herdr execution is admitted".into());
     }
     Ok(())
 }
+async fn settle_retired_inflight(
+    shared: &SharedData,
+    pool: &PgPool,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    row: &HostedObservation,
+    record: &HostedExecution,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        actor_quiet(shared, channel).await?;
+        admission_quiet(&record.owner.logical_key)?;
+        no_key_inflight::settle(shared, pool, provider, channel, row, record).await
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pool, row);
+        quiet(shared, provider, channel, &record.owner.logical_key).await
+    }
+}
+
 pub(crate) async fn recover(
     shared: &Arc<SharedData>,
     pool: &PgPool,
@@ -453,7 +485,8 @@ async fn recover_inner(
         if let Err(e) = current(pool, row).await {
             return held(e);
         }
-        if let Err(e) = quiet(shared, &provider, channel, &record.owner.logical_key).await {
+        if let Err(e) = settle_retired_inflight(shared, pool, &provider, channel, row, record).await
+        {
             return held(e);
         }
         return cleanup(shared, &provider, row, record).await;
@@ -561,7 +594,9 @@ async fn recover_inner(
     if let Err(e) = current(pool, &retired).await {
         return Recovery::RetiredCleanupPending(e);
     }
-    if let Err(e) = quiet(shared, &provider, channel, &record.owner.logical_key).await {
+    if let Err(e) =
+        settle_retired_inflight(shared, pool, &provider, channel, &retired, &expected).await
+    {
         return Recovery::RetiredCleanupPending(e);
     }
     cleanup(shared, &provider, &retired, &expected).await

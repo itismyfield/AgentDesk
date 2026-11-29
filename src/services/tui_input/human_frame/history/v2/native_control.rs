@@ -92,6 +92,77 @@ impl Registry {
             Ok(current.clone())
         })
     }
+    /// Confirms one durable primary no-key settlement, including abandoned registrations.
+    pub fn try_retired_not_sent(
+        &self,
+        namespace: &str,
+        channel: u64,
+        episode: &native::Episode,
+        target: &Value,
+        expected_source: (&str, &str),
+    ) -> Result<(), String> {
+        self.try_with_transaction_cache(|cache, _| {
+            let state = cache.state().ok_or("history cache unavailable")?;
+            let mut proven = false;
+            let registrations = state
+                .live
+                .iter()
+                .map(|b| (&b.registration, false))
+                .chain(state.planned.iter().map(|r| (r, false)))
+                .chain(state.passive.iter().filter_map(|passive| {
+                    passive
+                        .registration
+                        .as_ref()
+                        .map(|r| (r, passive.state == collision::ABANDONED))
+                }));
+            for (registration, abandoned) in registrations {
+                if registration.namespace != namespace {
+                    continue;
+                }
+                let same_execution = registration.key["attempt"]["target"]["execution_nonce"]
+                    == target["execution_nonce"];
+                let settlement = registration.native_settlement.as_ref();
+                let primary = settlement
+                    .is_some_and(|native| native.ticket.owning_episode.as_ref() == Some(episode));
+                if !same_execution && !primary {
+                    continue;
+                }
+                let Some(native) = settlement else {
+                    if abandoned {
+                        continue;
+                    }
+                    return Err("unsettled execution registration".into());
+                };
+                native.validate(registration)?;
+                let key = &native.ticket.key;
+                if native.ticket.channel_id != channel
+                    || key["attempt"]["provider"] != "claude"
+                    || key["attempt"]["target"] != *target
+                {
+                    return Err("native no-key target changed".into());
+                }
+                let not_sent = native.not_sent()
+                    && native.outcome.is_none()
+                    && matches!(native.extra.get("any_key"), None | Some(Value::Bool(false)));
+                if primary {
+                    if proven
+                        || !not_sent
+                        || !matches_retired_source(&native.ticket, expected_source)
+                    {
+                        return Err("native primary no-key evidence changed".into());
+                    }
+                    proven = true;
+                } else if native.outcome.is_none() && !not_sent {
+                    return Err("unsettled input for retired execution".into());
+                }
+            }
+            if !proven {
+                return Err("durable primary no-key evidence missing".into());
+            }
+            self.confirm_native_durability()
+        })
+    }
+
     pub fn try_ack_native_cleanup(
         &self,
         namespace: &str,
@@ -363,6 +434,26 @@ impl Registry {
         }
         Ok(())
     }
+}
+
+fn matches_retired_source(ticket: &Ticket, (session, path): (&str, &str)) -> bool {
+    let attempt = &ticket.key["attempt"];
+    let source = &attempt["source"];
+    let expected = match source["kind"].as_str() {
+        Some("pre_source") => {
+            source["expected_session_id"] == session && source["expected_transcript"] == path
+        }
+        Some("existing") => source["session_id"] == session && source["transcript"] == path,
+        _ => false,
+    };
+    expected
+        && ticket.source.as_ref().is_none_or(|bound| {
+            bound.provider == "claude"
+                && bound.target == attempt["target"]
+                && bound.file != [0, 0]
+                && bound.session_id == session
+                && bound.transcript.as_path() == std::path::Path::new(path)
+        })
 }
 
 fn check_not_sent(state: &Snapshot, namespace: &str, ticket: &Ticket) -> Result<(), String> {

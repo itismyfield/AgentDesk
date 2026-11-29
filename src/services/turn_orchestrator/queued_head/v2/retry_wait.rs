@@ -63,6 +63,15 @@ impl Owner {
         self.enter_retry_wait(front, cause, now).map(Some)
     }
 
+    /// A queued original still owes a wake after its exact execution settles.
+    #[cfg(unix)]
+    pub(crate) fn has_retired_unsent_front(&self, nonce: &str) -> bool {
+        self.pending.is_none()
+            && self
+                .front()
+                .is_some_and(|front| self.snapshot.has_unsent_execution(&front, nonce))
+    }
+
     /// A retired attach can start fresh for the exact original with proof it has no key there.
     #[cfg(unix)]
     pub(crate) fn resume_retired_attach(

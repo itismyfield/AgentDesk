@@ -3,7 +3,7 @@ use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedObservation, HostedOwner, HostedRecord, HostedState,
-    retire_pg,
+    HostedTransitionError, retire_pg,
 };
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
 use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
@@ -58,6 +58,23 @@ pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
     .await
     .unwrap_or_else(|error| (PaneReading::Unreadable(error.to_string()), false));
     Ok(Proof { reading, ended })
+}
+
+/// Retires the observed execution and withholds its admission only after the CAS writes.
+pub async fn retire_and_withhold(
+    pool: &PgPool,
+    row: &HostedObservation,
+    record: &HostedExecution,
+) -> Result<HostedCasOutcome, HostedTransitionError> {
+    let nonce = &record.execution_nonce;
+    let result = retire_pg(pool, row, &record.owner, nonce).await?;
+    if result == HostedCasOutcome::Written {
+        crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+            &record.owner.logical_key,
+            Some(nonce),
+        );
+    }
+    Ok(result)
 }
 
 /// Reads only the registered exact endpoint, then retires only that observed row and nonce.

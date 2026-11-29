@@ -1357,6 +1357,7 @@ mod herdr_owner_resume {
                     }
                 }
                 periodic_retire(&fx, &intake);
+                periodic_retire(&fx, &intake);
                 assert!(snapshot(&intake)["retry"]["wait"].is_null());
                 assert_eq!(fx.rig.sends().len(), after_command);
                 assert_successor(

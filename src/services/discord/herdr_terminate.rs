@@ -231,16 +231,8 @@ pub(super) async fn retire_confirmed(
     row: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<(), TerminationResult> {
-    match hosted_execution::retire_pg(pool, row, &record.owner, &record.execution_nonce).await {
-        Ok(HostedCasOutcome::Written) => {
-            // A retired execution stays listed but no longer admitted (Claude's move back to tmux
-            // releases its listing); a newer listing is kept.
-            crate::services::tui_prompt_dedupe::withhold_herdr_execution(
-                &record.owner.logical_key,
-                Some(&record.execution_nonce),
-            );
-            Ok(())
-        }
+    match crate::services::herdr_launch::retire::retire_and_withhold(pool, row, record).await {
+        Ok(HostedCasOutcome::Written) => Ok(()),
         Ok(HostedCasOutcome::Stale) => {
             Err(TerminationResult::Indeterminate("retire CAS stale".into()))
         }

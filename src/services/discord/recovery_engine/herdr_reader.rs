@@ -263,7 +263,9 @@ fn reconnect_pass(
             if runtime.block_on(root_replaced::recover_retired(shared, pool, row, None))
                 == Recovery::Retired
             {
-                if incomplete.contains(&row.session_id()) {
+                if incomplete.contains(&row.session_id())
+                    || runtime.block_on(retired_unsent_front(shared, record))
+                {
                     complete(record);
                 }
             } else {
@@ -331,6 +333,38 @@ fn reconnect_pass(
             "herdr_root_replaced",
         );
     }
+}
+
+#[cfg(unix)]
+async fn retired_unsent_front(
+    shared: &crate::services::discord::SharedData,
+    record: &HostedExecution,
+) -> bool {
+    if shared.provider.as_str() != record.owner.provider {
+        return false;
+    }
+    let Some(channel) = record
+        .owner
+        .channel_id
+        .parse::<u64>()
+        .ok()
+        .filter(|id| *id != 0)
+    else {
+        return false;
+    };
+    let Some(mailbox) = shared.mailbox_peek(crate::services::discord::ChannelId::new(channel))
+    else {
+        return false;
+    };
+    let nonce = record.execution_nonce.clone();
+    mailbox
+        .v2_request(move |slot| {
+            Ok(slot
+                .as_ref()
+                .is_some_and(|owner| owner.has_retired_unsent_front(&nonce)))
+        })
+        .await
+        .unwrap_or(false)
 }
 
 /// Resolves the pass's own Pending launches under their channel transition leases.
