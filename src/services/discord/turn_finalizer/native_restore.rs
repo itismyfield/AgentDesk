@@ -457,6 +457,9 @@ impl BootInputs {
 /// its exact attempt; key evidence, a result or a missing proof leaves it a boot input.
 fn owner_proves_not_sent(record: &RestoredRecord) -> bool {
     let settlement = &record.settlement;
+    let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(
+        settlement.ticket.channel_id,
+    );
     let Some(token) = record.namespace.strip_prefix("claude/") else {
         return false;
     };
@@ -477,6 +480,7 @@ fn owner_proves_not_sent(record: &RestoredRecord) -> bool {
                     &path,
                     &namespace,
                     &settlement.ticket.key,
+                    pre_key_hold,
                 )
         })
 }

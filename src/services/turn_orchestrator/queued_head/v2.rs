@@ -21,6 +21,9 @@ pub(crate) mod projection;
 mod readiness_hold;
 mod refused;
 mod retained;
+mod unkeyed;
+#[cfg(unix)]
+pub(crate) use retained::permanent_no_key;
 pub(crate) mod retry_wait;
 pub(crate) mod rotation;
 pub(crate) mod routine_settlement;
@@ -201,6 +204,7 @@ impl Owner {
                 retained_inputs: vec![],
                 refused_inputs: vec![],
                 readiness_holds: vec![],
+                unkeyed_attempts: vec![],
                 refused_fronts: vec![],
                 terminal_identities: vec![],
                 source_bindings: Vec::new(),

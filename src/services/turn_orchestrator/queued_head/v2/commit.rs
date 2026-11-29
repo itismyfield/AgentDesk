@@ -16,6 +16,7 @@ pub(crate) enum Fault {
 impl Owner {
     pub(super) fn commit(&mut self, mut next: SnapshotV2) -> Result<(), String> {
         next.prune_retry_wait();
+        next.mark_unkeyed_departures(&self.snapshot);
         if self.pending.is_some() {
             return Err("commit unknown: recovery required".into());
         }

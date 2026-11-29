@@ -593,6 +593,7 @@ pub fn capture_owner_scope<R>(
         .then(|| scope.target.get("_attempt").cloned())
         .flatten()
         .map(|attempt| NotSentProof {
+            channel: scope.channel,
             preparation_watch: scope
                 .preparation_watch
                 .lock()
@@ -724,10 +725,19 @@ pub struct NotSentProof {
     #[cfg(unix)]
     preparation_watch: Option<(u64, PreparationWatch)>,
     attempt: serde_json::Value,
+    channel: u64,
     herdr_stop: bool,
     reason: String,
 }
 impl NotSentProof {
+    pub fn channel(&self) -> u64 {
+        self.channel
+    }
+
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+
     /// Whether a Herdr user stop, not a refusal, kept every key back.
     pub fn herdr_user_stop(&self) -> bool {
         self.herdr_stop
@@ -742,6 +752,27 @@ impl NotSentProof {
         }
         Ok(self.reason)
     }
+}
+
+const PRE_KEY_HOLD_ENABLED: bool = false;
+
+/// The staged policy is enabled at input entry points before a hold can change custody.
+pub fn pre_key_hold_enabled(channel: u64) -> bool {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    if PRE_KEY_HOLD_TEST_CHANNELS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(&channel)
+    {
+        return true;
+    }
+    let _ = channel;
+    PRE_KEY_HOLD_ENABLED
+}
+
+#[cfg(unix)]
+pub fn scope_pre_key_hold_enabled() -> bool {
+    current().is_some_and(|scope| pre_key_hold_enabled(scope.channel))
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

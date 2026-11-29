@@ -12,6 +12,7 @@ pub(crate) async fn recover(
     pool: Option<&sqlx::PgPool>,
     (provider, channel, now): (&str, u64, u64),
 ) -> Result<usize, String> {
+    let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
     handle.v2_ensure(path, namespace).await?;
     handle
         .v2_request(move |slot| slot.as_mut().ok_or("no input owner")?.tick(now))
@@ -20,11 +21,11 @@ pub(crate) async fn recover(
     if let Some(pool) = pool {
         crate::services::discord::decision_drain::settle_channel(pool, handle, channel).await;
     }
-    // Requeued before the notice drain, so an input requeued here never gets a resend ask.
+    // Settle retained custody before the notice drain.
     handle
-        .v2_request(|slot| {
+        .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("no input owner")?;
-            owner.requeue_known_not_sent().map(drop)
+            owner.recover_retained_inputs(pre_key_hold).map(drop)
         })
         .await?;
     let synced = handle

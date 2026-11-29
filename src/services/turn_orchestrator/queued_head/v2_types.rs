@@ -39,6 +39,8 @@ pub(crate) struct SnapshotV2 {
     /// The fixed deadline of each front readiness held before any attempt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) readiness_holds: Vec<ReadinessHold>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unkeyed_attempts: Vec<UnkeyedAttempt>,
     /// Fronts refused for good before any attempt, kept like `refused_inputs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) refused_fronts: Vec<RefusedFront>,
@@ -226,6 +228,13 @@ pub(crate) enum RetainedReason {
 pub(crate) struct AttemptRef {
     pub(crate) identity: QueueIdentity,
     pub(crate) attempt: AttemptIdentity,
+}
+
+/// The durable proof left when an attempt rolls back before the first key.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct UnkeyedAttempt {
+    pub(crate) key: AttemptRef,
+    pub(crate) at_ms: u64,
 }
 
 /// What stays of an input the owner refused for good; nothing here can run again.

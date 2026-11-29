@@ -265,7 +265,7 @@ async fn bootstrap_held_by_modal<T>(
     let held = handle.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("no owner")?;
         let key = serde_json::from_value(identity).map_err(|e| e.to_string())?;
-        owner.hold_not_sent(&key, proof)
+        owner.hold_not_sent(&key, proof, 0)
     });
     held.await.unwrap();
     during

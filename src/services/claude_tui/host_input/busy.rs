@@ -16,10 +16,17 @@ use crate::services::session_host::HerdrTarget;
 
 pub type BusyProbe = Box<dyn FnMut() -> Screen + Send>;
 
+#[derive(Clone, Copy)]
+pub enum BusyWait {
+    Turn,
+    Unproven,
+    Never,
+}
+
 pub enum BusyOutcome {
     NotSent {
         reason: String,
-        waits: bool,
+        wait: BusyWait,
         probe: Option<BusyProbe>,
     },
     Submitted,
@@ -44,7 +51,16 @@ impl BusyReport {
     fn not_sent(veto: Veto, probe: Option<BusyProbe>) -> Self {
         Self::outcome(BusyOutcome::NotSent {
             reason: format!("{veto:?}"),
-            waits: veto != Veto::InvalidInput,
+            wait: match veto {
+                Veto::Modal | Veto::CopyMode => BusyWait::Turn,
+                Veto::InvalidInput => BusyWait::Never,
+                Veto::LockContended
+                | Veto::PaneUnavailable
+                | Veto::NotBusy
+                | Veto::TranscriptUnavailable
+                | Veto::LoadFailed
+                | Veto::ScreenUnread => BusyWait::Unproven,
+            },
             probe,
         })
     }
@@ -52,7 +68,7 @@ impl BusyReport {
     fn refused(reason: String) -> Self {
         Self::outcome(BusyOutcome::NotSent {
             reason,
-            waits: false,
+            wait: BusyWait::Never,
             probe: None,
         })
     }
@@ -276,7 +292,7 @@ impl BusyObservation {
     fn held(&self) -> BusyReport {
         BusyReport::outcome(BusyOutcome::NotSent {
             reason: "busy_source_unavailable".into(),
-            waits: true,
+            wait: BusyWait::Unproven,
             probe: Some(self.probe()),
         })
     }

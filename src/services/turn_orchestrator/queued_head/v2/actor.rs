@@ -98,6 +98,7 @@ pub(crate) fn proves_not_sent(
     path: &std::path::Path,
     namespace: &str,
     key: &serde_json::Value,
+    include_rolled_back: bool,
 ) -> bool {
     let (Ok(raw), Ok(key)) = (
         std::fs::read_to_string(path),
@@ -114,5 +115,10 @@ pub(crate) fn proves_not_sent(
             .refused_inputs
             .iter()
             .any(|entry| entry.input == key)
+            || (include_rolled_back
+                && snapshot
+                    .unkeyed_attempts
+                    .iter()
+                    .any(|entry| entry.key == key))
     })
 }
