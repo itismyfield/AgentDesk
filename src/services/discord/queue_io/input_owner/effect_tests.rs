@@ -431,3 +431,77 @@ fn a_claude_busy_pane_failure_is_a_timed_hold_and_a_modal_or_copy_mode_waits_unt
         assert_eq!(result, Ok(expected(reason.into())), "{reason}");
     }
 }
+
+// Under the staged policy a refusal a later look may clear holds its original past the hold's due,
+// a person's screen ends that episode, and the next grant starts one its first reserve records.
+#[test]
+fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
+    use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let channel = 8_459_231;
+    let _switch = owner_input::force_pre_key_hold_for_test(channel);
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+    let attempt = |nonce: String| {
+        json!({"nonce":nonce,"provider":"claude",
+               "target":{"host":"herdr","owner":"fixture","root":"/test","execution_nonce":"boot"},
+               "source":{"kind":"pre_source","expected_session_id":null,
+                         "expected_transcript":null,"binding_watermark":null}})
+    };
+    const WINDOW: &str = "preparation window ended";
+    let rows: [(u64, &str, fn(String) -> Completion, usize); 4] = [
+        (1_000, WINDOW, Completion::Refused, 1),
+        (700_000, WINDOW, Completion::Refused, 1),
+        (700_001, MODAL, Completion::Held, 0),
+        (700_002, WINDOW, Completion::Refused, 1),
+    ];
+    runtime.block_on(async {
+        let path = root.path().join(format!("effect-{channel}.json"));
+        let first = attempt("first".into());
+        v2_cold_fixture(&mailbox, path, first, "fixture original".into(), channel)
+            .await
+            .unwrap();
+        for (row, (now, reason, leaf, holds)) in rows.into_iter().enumerate() {
+            if row == 3 {
+                let granted =
+                    super::super::drive::grant_stalled_for_tests(mailbox.clone(), channel);
+                assert!(granted.await.is_some(), "the held front is granted again");
+            }
+            if row > 0 {
+                let attempt = attempt(format!("retry-{row}"));
+                let reserved = mailbox.v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("owner absent")?;
+                    let payload =
+                        json!({"frame":"fixture original","digest":"fixture","attribution":{}});
+                    let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
+                    let payload = serde_json::from_value(payload).map_err(|e| e.to_string())?;
+                    owner.reserve(attempt, payload).map(drop)
+                });
+                reserved.await.unwrap();
+            }
+            let leaf: Leaf = Box::new(move |_| {
+                owner_input::vetoed(reason);
+                Ok(leaf(reason.into()))
+            });
+            run(&mailbox, Arc::new(move || now), leaf).await.unwrap();
+            let state = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
+            let state = state.await.unwrap();
+            assert_eq!(state["items"][0]["text"], "fixture original", "row {row}");
+            let held = state["readiness_holds"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(held.len(), holds, "row {row}: {state}");
+            let Some(hold) = held.first() else { continue };
+            match row {
+                3 => assert_eq!(hold["cause"], "first_attempt", "counted from its grant"),
+                _ => assert_eq!(hold["started_at_ms"], 1_000, "row {row}: the first clock"),
+            }
+        }
+    });
+}

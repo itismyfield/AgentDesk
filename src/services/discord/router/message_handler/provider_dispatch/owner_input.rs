@@ -747,8 +747,8 @@ mod start_wait;
 /// Why a start waits unclaimed: a later event wakes it, or a read of its pane's native turn does.
 enum Wait {
     Go,
-    Event,
-    Watch(crate::services::discord::queue_io::input_owner::held_watch::ScreenProbe),
+    Event(Screen),
+    Watch(Screen, held_watch::ScreenProbe),
     /// Its channel's Bound execution can never be recovered by this owner: settled after claim.
     Reject(String),
 }
@@ -758,7 +758,7 @@ enum Wait {
 async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
     if !crate::services::discord::turn_finalizer::native_prepare::boot_ready(shared, channel).await
     {
-        return Wait::Event;
+        return Wait::Event(Screen::Unknown);
     }
     use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
     use crate::services::discord::turn_presence::activity::{Activity, activity_now};
@@ -767,7 +767,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
     let row = load_inflight_state_read_only(provider, id)
         .is_some_and(|row| row.turn_source != TurnSource::Managed);
     if row || rest(provider, id) {
-        return Wait::Event;
+        return Wait::Event(Screen::Unknown);
     }
     match start_wait::observe(shared, channel, context).await {
         start_wait::Observed::Legacy => {}
@@ -778,7 +778,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
     if crate::services::tui_o::turn_mode::transcript_turns(id) {
         let busy = activity_now(shared, provider, channel).await.activity != Activity::Idle;
         if busy {
-            return Wait::Event;
+            return Wait::Event(Screen::Unknown);
         }
         // The activity read the channel's own pane; a start bound for another pane reads that one.
         return match start_target(shared, channel, context).await {
@@ -826,13 +826,16 @@ async fn start_target(
 /// wakes the drive, whose next look reads that pane.
 fn named_wait(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
     let (shared, context) = (shared.clone(), context.clone());
-    Wait::Watch(Box::new(move || {
-        let pane = super::super::headless_turn::owner_start_pane(&shared, channel, &context);
-        match tokio::runtime::Handle::current().block_on(pane) {
-            Ok(_) => Screen::Ready,
-            Err(_) => Screen::Unknown,
-        }
-    }))
+    Wait::Watch(
+        Screen::Unknown,
+        Box::new(move || {
+            let pane = super::super::headless_turn::owner_start_pane(&shared, channel, &context);
+            match tokio::runtime::Handle::current().block_on(pane) {
+                Ok(_) => Screen::Ready,
+                Err(_) => Screen::Unknown,
+            }
+        }),
+    )
 }
 
 /// A start's read of its own pane: a running or unreadable native turn holds it with a watch of
@@ -841,7 +844,7 @@ fn native_wait(provider: &ProviderKind, target: NativeTarget) -> Wait {
     let provider = provider.clone();
     let read = move || native_read(&provider, &target);
     match read() {
-        Screen::Blocked | Screen::Unknown => Wait::Watch(Box::new(read)),
+        Screen::Blocked | Screen::Unknown => Wait::Watch(Screen::Unknown, Box::new(read)),
         Screen::Ready | Screen::Gone => Wait::Go,
     }
 }
@@ -945,12 +948,12 @@ async fn start_idle(
         Some(_) => Wait::Go,
         None => Wait::Go,
     };
-    if let Wait::Watch(read) = wait {
+    if let Wait::Watch(_, read) = wait {
         crate::services::discord::queue_io::input_owner::held_watch::arm(channel.get(), read);
         hold_start(&mailbox, channel, &front).await;
         return Err(START_WAITS.into());
     }
-    if let Wait::Event = wait {
+    if let Wait::Event(_) = wait {
         return Err(START_WAITS.into());
     }
     let (held, holder) = (front.clone(), mailbox.clone());

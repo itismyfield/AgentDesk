@@ -315,7 +315,9 @@ async fn readiness_at_resolved_host(bound: bool) {
                 let hold = owner
                     .front_hold()
                     .expect("a readiness hold does not require a probe");
-                assert_eq!(owner.settle_due(), Some(hold.due_at_ms));
+                // The hold times the wait and is no due: nothing takes its front out there.
+                assert_eq!(hold.due_at_ms - hold.started_at_ms, 600_000);
+                assert!(owner.settle_due().is_none());
             } else {
                 assert!(owner.front_hold().is_none());
                 assert!(owner.settle_due().is_none());

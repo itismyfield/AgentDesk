@@ -187,15 +187,18 @@ pub(super) fn wait(
         _ => {}
     }
     let (shared, context) = (shared.clone(), context.clone());
-    super::Wait::Watch(Box::new(move || {
-        tokio::runtime::Handle::current().block_on(async {
-            let observed = observe(&shared, channel, &context).await;
-            if let Observed::Unrecovered(reason) = &observed {
-                note(channel, reason, &mut said);
-            }
-            observed.native().unwrap_or(Screen::Ready)
-        })
-    }))
+    super::Wait::Watch(
+        Screen::Unknown,
+        Box::new(move || {
+            tokio::runtime::Handle::current().block_on(async {
+                let observed = observe(&shared, channel, &context).await;
+                if let Observed::Unrecovered(reason) = &observed {
+                    note(channel, reason, &mut said);
+                }
+                observed.native().unwrap_or(Screen::Ready)
+            })
+        }),
+    )
 }
 
 /// A waiting recovery's reason reaches info once per change; a repeated one stays at debug.
@@ -248,3 +251,7 @@ impl super::OwnerTurn {
 #[cfg(test)]
 #[path = "owner_input_start_wait_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "owner_input_start_clock_tests.rs"]
+mod clock_tests;

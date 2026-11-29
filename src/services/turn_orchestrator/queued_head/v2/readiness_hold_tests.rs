@@ -255,3 +255,53 @@ fn a_legacy_readiness_hold_without_members_can_only_refuse_its_front() {
     assert_eq!(recovered.front().unwrap().1.message_id, 9);
     assert_eq!(recovered.snapshot.refused_fronts[0].members.len(), 1);
 }
+
+// Under the staged policy no tick, boot, first key or payload takes a held front out at its due,
+// and the hold leaves with its delivered original; off, the 10 s due still refuses the front.
+#[test]
+fn the_owner_never_takes_a_held_front_out_by_its_due() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for (channel, on) in [(8_459_241_u64, true), (8_459_242, false)] {
+        let _switch = on.then(|| force_pre_key_hold_for_test(channel));
+        let dir = queue_dir();
+        let mut owner = owner(&dir, &[]);
+        let mut original = item(41, 7);
+        original.channel_id = Some(channel);
+        owner.enqueue_fixture(&original).unwrap();
+        let front = owner.front().unwrap();
+        let hold = owner.hold_readiness(&front, "missing_launch", 1_000);
+        assert_eq!(hold.unwrap().due_at_ms, if on { 601_000 } else { 11_000 });
+        if on {
+            let identity = owner.hold_identity(&front, "identity", 5_000).unwrap();
+            let clock = (identity.started_at_ms, identity.identity_held_at_ms);
+            assert_eq!(clock, (1_000, Some(5_000)), "one clock for the original");
+            owner.finish_identity_hold(&front).unwrap();
+        }
+        for now in [11_000, 32_000, 121_000] {
+            owner.tick(now).unwrap();
+        }
+        drop(owner);
+        let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+        owner.tick(661_000).unwrap();
+        let kept = &owner.snapshot;
+        let left = (
+            kept.items.len(),
+            kept.refused_fronts.len(),
+            kept.retained_inputs.len(),
+        );
+        assert_eq!(left, if on { (1, 0, 0) } else { (0, 1, 0) }, "on={on}");
+        if !on {
+            continue;
+        }
+        let started = owner.front_hold().map(|hold| hold.started_at_ms);
+        assert_eq!((started, owner.settle_due()), (Some(1_000), None));
+        let claimed = claim(&mut owner);
+        let key = reserve(&mut owner, &claimed).unwrap();
+        drop(owner.arm_bootstrap(&key, 661_000).unwrap());
+        owner.payload_started(&key, 661_000).unwrap();
+        owner.approve_first_key(&key, &|| 661_000).unwrap();
+        owner.settle(&key, true, 661_001).unwrap();
+        assert!(owner.snapshot.readiness_holds.is_empty(), "left with it");
+    }
+}
