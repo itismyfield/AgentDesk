@@ -2418,5 +2418,7 @@ async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
     );
 }
 
+#[path = "guarded_terminal_tests.rs"]
+mod guarded_terminal;
 #[path = "previous_v3_reader_tests.rs"]
 mod previous_v3_reader;
