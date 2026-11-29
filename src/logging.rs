@@ -11,6 +11,8 @@ use tracing_subscriber::fmt::writer::MakeWriter;
 pub mod auto_queue;
 pub mod intake_stage;
 pub mod intake_timing;
+#[cfg(test)]
+pub(crate) mod pg_census;
 
 const DEFAULT_DCSERVER_LOG_MAX_BYTES: u64 = 100 * 1024 * 1024;
 const DEFAULT_DCSERVER_LOG_MAX_FILES: usize = 10;

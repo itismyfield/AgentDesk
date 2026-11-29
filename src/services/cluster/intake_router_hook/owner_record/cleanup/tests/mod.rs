@@ -118,6 +118,25 @@ impl Fixture {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn advance_pending_without_held_rows_reads_once() {
+    let db = TestPostgresDb::create().await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db.database_url)
+        .await
+        .unwrap();
+    crate::db::postgres::migrate(&pool).await.unwrap();
+
+    let (result, statements) =
+        crate::logging::pg_census::tests::count_statements(advance_pending(&pool, "claude")).await;
+    pool.close().await;
+    db.drop().await;
+
+    result.unwrap();
+    assert_eq!(statements, 1, "advance_pending SQLx query events");
+}
+
 #[tokio::test]
 async fn owner_cleanup_fixed_deadline_busy_and_unavailable_release_only_new_source_pg() {
     let fx = Fixture::new(73369201).await;
