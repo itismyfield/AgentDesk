@@ -24,9 +24,9 @@ retries = 0
 flaky-result = "fail"
 fail-fast = false
 test-threads = 1
-# Slow warning at 3 minutes (the longest passing tests take about 4); a test still running at
-# 12 minutes is killed as TIMEOUT so one stuck test cannot use up the worker's step limit.
-slow-timeout = { period = "180s", terminate-after = 4 }
+# A test still running at 6 minutes is killed as TIMEOUT; with the all-once retry a stuck test
+# costs 12 minutes, not the worker's whole step limit. Tests that pass past 3 minutes get 12.
+slow-timeout = { period = "180s", terminate-after = 2 }
 # A child that keeps the output handles open after the parent exits is a failure, not a pass.
 leak-timeout = { period = "2s", result = "fail" }
 
@@ -42,3 +42,8 @@ slow-timeout = { period = "120s", terminate-after = 1, grace-period = "0s" }
 [[profile.ci.overrides]]
 filter = 'test(=services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::restart_replay_host_settled_20000_posts_once_and_reports_first_post_ms)'
 success-output = "immediate"
+
+# The two tests that pass past 3 minutes (about 240s and 193s) keep a 12-minute limit.
+[[profile.ci.overrides]]
+filter = 'test(=services::discord::krx_claude_unix_tests::claude_fresh_hold::a2_fresh_readiness_hold_never_kills_the_session_or_owner_marker) | test(=services::discord::session_relay_sink::tests::dc1_actual_scanner_contract)'
+slow-timeout = { period = "180s", terminate-after = 4 }
