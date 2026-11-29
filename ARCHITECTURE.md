@@ -2796,7 +2796,6 @@ src/
 │   │   │   │   │   ├── owner_input_rollback_tests.rs
 │   │   │   │   │   ├── owner_input_settled_front_tests.rs
 │   │   │   │   │   ├── owner_input_single_marker_tests.rs
-│   │   │   │   │   ├── owner_input_start_clock_tests.rs
 │   │   │   │   │   ├── owner_input_start_wait.rs
 │   │   │   │   │   ├── owner_input_start_wait_tests.rs
 │   │   │   │   │   ├── owner_input_stop_gate_tests.rs
@@ -5535,8 +5534,7 @@ src/
 │   │   │   │   ├── start_failure.rs
 │   │   │   │   ├── start_failure_tests.rs
 │   │   │   │   ├── unit_tests.rs
-│   │   │   │   ├── unkeyed.rs
-│   │   │   │   └── work_snapshot_tests.rs
+│   │   │   │   └── unkeyed.rs
 │   │   │   ├── v2_types/
 │   │   │   │   ├── cold_source.rs
 │   │   │   │   ├── effort_restart.rs

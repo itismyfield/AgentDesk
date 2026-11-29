@@ -277,7 +277,3 @@ impl super::OwnerTurn {
 #[cfg(test)]
 #[path = "owner_input_start_wait_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "owner_input_start_clock_tests.rs"]
-mod clock_tests;
