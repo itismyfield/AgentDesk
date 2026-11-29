@@ -6,6 +6,7 @@
 
 use std::sync::OnceLock;
 pub(in crate::services::discord) mod body_census;
+pub(in crate::services::discord) mod bot_http;
 
 pub(crate) mod completed_turn_ledger; // #4564
 pub(crate) mod confirmation;
@@ -36,6 +37,7 @@ pub(in crate::services::discord) mod reaction_control;
 pub(in crate::services::discord) mod raw_output;
 #[cfg(unix)]
 pub(in crate::services::discord) mod receipt_index;
+pub(in crate::services::discord) mod restart_report_types;
 pub(crate) mod result;
 pub(crate) mod send_api;
 pub(crate) mod send_gate;
