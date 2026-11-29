@@ -288,15 +288,7 @@ async fn note_busy_result_routed(
                             }))
                         })
                         .await
-                        .unwrap_or_else(|error| {
-                            tracing::warn!(
-                                channel_id = channel.get(),
-                                message_id = message.get(),
-                                %error,
-                                "busy result marker skipped: owner queue unreadable"
-                            );
-                            false
-                        });
+                        .unwrap_or(false);
                     if queued {
                         let owner = TurnViewOwner::for_message(channel, message, generation);
                         view.note_queue_marker_added(
