@@ -80,6 +80,45 @@ pub(super) async fn message_outbox_loop(
     }
 }
 
+/// Sends this node's own custody notices on every node, leader or not; never runs the GC.
+pub(super) async fn custody_notice_owner_loop(
+    pg_pool: Arc<PgPool>,
+    health_registry: Arc<HealthRegistry>,
+    owner_key: String,
+) {
+    use std::time::Duration;
+    crate::services::legacy_body_census::ensure_ready().await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let claim_owner = format!(
+        "custody-notice-owner:{}:{}",
+        std::env::var("HOSTNAME").unwrap_or_else(|_| "local".to_string()),
+        std::process::id()
+    );
+    let scope = ClaimScope::CustodyOwner(owner_key);
+    let mut poll_interval = Duration::from_millis(500);
+    loop {
+        tokio::time::sleep(poll_interval).await;
+        let claimed = super::drain_message_outbox_batch_scoped(
+            pg_pool.as_ref(),
+            Some(claim_owner.as_str()),
+            &scope,
+            |row| {
+                let (health_registry, pg_pool) = (health_registry.clone(), pg_pool.clone());
+                async move {
+                    outbox_actionable_delivery::deliver(&health_registry, pg_pool.as_ref(), &row)
+                        .await
+                }
+            },
+        )
+        .await;
+        poll_interval = if claimed == 0 {
+            poll_interval.mul_f64(1.5).min(Duration::from_secs(5))
+        } else {
+            Duration::from_millis(500)
+        };
+    }
+}
+
 /// One stale-row GC pass of the leader loop; returns the held, failed and sent rows pruned.
 pub(crate) async fn gc_outbox_once(pool: &PgPool) -> Result<(u64, u64, u64), sqlx::Error> {
     crate::services::message_outbox::gc_stale_outbox_rows(pool).await
