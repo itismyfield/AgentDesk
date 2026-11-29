@@ -170,7 +170,7 @@ async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool
 }
 
 /// Whether a clear of the channel takes anything, judged as the clear judges it: the V2 owner's
-/// own clear targets (retained and same-ID inputs included), else any input in the mailbox queue.
+/// own clear targets, else the queue and dispatch reservation a `Preserve` clear discards.
 async fn holds_clear_targets(shared: &SharedData, channel_id: ChannelId) -> bool {
     if nothing_kept(shared, channel_id) {
         return false;
@@ -183,7 +183,7 @@ async fn holds_clear_targets(shared: &SharedData, channel_id: ChannelId) -> bool
         Ok(Some(takes)) => takes,
         Ok(None) => {
             let snapshot = mailbox.try_snapshot().await;
-            !matches!(snapshot, Ok(snapshot) if snapshot.intervention_queue.is_empty())
+            !matches!(snapshot, Ok(snapshot) if !snapshot.preserve_clear_takes_anything())
         }
         Err(_) => true,
     }
