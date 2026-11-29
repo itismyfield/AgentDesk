@@ -56,8 +56,7 @@ async fn idle_cursor_restarts_a_rebind_replaced_relay_at_zero() {
     );
 
     inflight::clear_inflight_state(&ProviderKind::Claude, 58080001);
-    // Production grace is the monotonic OS clock. Tokio advance alone cannot expire it.
-    std::thread::sleep(Duration::from_millis(10_100));
+    DC1_GRACE.store(true, Ordering::Relaxed); // The next tick lands past the 10s grace.
     f.producer(true);
     dc1_tick().await;
     f.frame(0, rebuilt).await;

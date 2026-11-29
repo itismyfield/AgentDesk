@@ -3982,13 +3982,14 @@ pub(super) fn dc1_observe_tick(
     }
 }
 
+static DC1_GRACE: AtomicBool = AtomicBool::new(false);
 pub(super) async fn dc1_tick() -> Dc1Snapshot {
-    let ticks = DC1_TICKS.get().unwrap();
-    let before = ticks.lock().unwrap().len();
-    tokio::time::advance(Duration::from_millis(500)).await;
+    let before = DC1_TICKS.get().unwrap().lock().unwrap().len();
+    let grace = 10_100 * u64::from(DC1_GRACE.swap(false, Ordering::Relaxed));
+    tokio::time::advance(Duration::from_millis(500 + grace)).await;
     for _ in 0..100 {
         tokio::task::yield_now().await;
-        let samples = ticks.lock().unwrap();
+        let samples = DC1_TICKS.get().unwrap().lock().unwrap();
         if samples.len() > before {
             return samples.last().unwrap().clone();
         }
@@ -4139,8 +4140,7 @@ async fn dc1_isolated_scanner_child() {
             super::super::inflight::clear_inflight_state(&ProviderKind::Claude, 58080001);
         }
     }
-    // Production grace is the monotonic OS clock. Tokio advance alone cannot expire it.
-    std::thread::sleep(Duration::from_millis(10_100));
+    DC1_GRACE.store(true, Ordering::Relaxed); // The next tick lands past the 10s grace.
     match case.as_str() {
         case if case.starts_with("empty-") => {
             if case == "empty-read" {
@@ -4318,7 +4318,7 @@ async fn dc1_isolated_scanner_child() {
                 4,
                 "restart resumes verified durable frontier, not EOF"
             );
-            std::thread::sleep(Duration::from_millis(10_100));
+            DC1_GRACE.store(true, Ordering::Relaxed);
             dc1_tick().await;
             f.frame(4, payload).await;
             std::fs::File::open(&marker)
