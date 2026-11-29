@@ -561,7 +561,7 @@ async fn upsert_worker_node(
     .bind(effective_role.registry_value())
     .bind(labels)
     .bind(registration_capabilities(capabilities))
-    .bind(process_started_at())
+    .bind(crate::services::process_boot::initialize().started_at_ms)
     .execute(pool)
     .await
     .map(|_| ())
