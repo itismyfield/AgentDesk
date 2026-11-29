@@ -121,6 +121,8 @@ fn young(reader: &mut Reader, store: &ChannelStore, now: SystemTime) -> bool {
     let Some(fp) = (reader.capture.as_ref()).and_then(|c| c.fingerprint().ok()) else {
         return false;
     };
+    let week = std::time::Duration::from_secs(7 * 24 * 3600);
+    return fp.len <= 32 << 20 && now.duration_since(fp.modified).is_ok_and(|age| age < week);
     let last = match &reader.age {
         Some((seen, last)) if *seen == fp => *last,
         _ => {
