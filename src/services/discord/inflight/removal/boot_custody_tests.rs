@@ -577,33 +577,23 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
     use crate::services::tui_input::human_frame::history::v2::native::{self, Disposition};
     use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
     use sha2::{Digest, Sha256};
+    const INPUT_NOT_SENT: &str = "⚠️ 이 턴의 입력이 전달되지 않았습니다.";
 
     let env = Env::new();
     let root = env.dir().parent().unwrap().to_path_buf();
     let (ns, channel) = ("native-fixture", 81_505_000);
     let mut frames: Vec<serde_json::Value> = Vec::new();
-    for (message, step) in [
-        (1, "refused"),
-        (1, "executed"),
-        (2, "refused"),
-        (2, "member"),
-        (3, "refused"),
-    ] {
+    for (message, step) in [(1, "no"), (1, "ran"), (2, "no"), (2, "member"), (3, "no")] {
         let execution = format!("{step}-{message}");
         let path = root.join(format!("history-{execution}.json"));
         let target =
             serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":execution});
-        let f = Fixture::at_message(
-            path.clone(),
-            channel,
-            channel + message,
-            step != "executed",
-            target,
-        );
+        let primary = step != "ran";
+        let f = Fixture::at_message(path.clone(), channel, channel + message, primary, target);
         let h = &f.history;
         match step {
-            "refused" => h.native_not_sent_blocking(ns, &f.ticket).unwrap(),
-            "executed" => {
+            "no" => h.native_not_sent_blocking(ns, &f.ticket).unwrap(),
+            "ran" => {
                 let outcome = Fixture::outcome(Disposition::Executed);
                 assert!(h.record_native_outcome(ns, &f.ticket, &outcome).unwrap());
                 assert!(h.ack_native_cleanup(ns, &f.ticket, &outcome).unwrap());
@@ -639,11 +629,7 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
     let custody = root.join("discord_custody").join("claude");
     let mut warned: Vec<_> = super::custody_notice::notices(&custody, &CLAUDE)
         .into_iter()
-        .filter(|notice| {
-            notice
-                .text
-                .starts_with("⚠️ 이 턴의 입력이 전달되지 않았습니다.")
-        })
+        .filter(|notice| notice.text.starts_with(INPUT_NOT_SENT))
         .map(|notice| {
             let marker = fs::read(notice.dir.join("episode.json")).unwrap();
             let marker: serde_json::Value = serde_json::from_slice(&marker).unwrap();

@@ -1,5 +1,4 @@
-//! Input notices of kept custody copies against the registry's delivery evidence, at enqueue and
-//! again before the outbox sends them.
+//! Input notices of kept custody copies against the registry's delivery evidence.
 
 use super::custody_notice::enqueue_custody_notices;
 use super::custody_notice_tests::{
@@ -51,9 +50,8 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
     let mut frames = serde_json::json!({"version":3,"live":[],"planned":[],"passive":[]});
     for channel in [delivered, lost] {
         let path = runtime.join(format!("follower-{channel}.json"));
-        let execution = format!("follower-{channel}");
         let target =
-            serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":execution});
+            serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
         let f = Fixture::at_message(path.clone(), channel, channel + 1, false, target);
         let outcome = Fixture::outcome(Disposition::Executed);
         let (h, ns) = (&f.history, "native-fixture");
@@ -78,36 +76,33 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
     let entries = rows(&pool).await;
     finish(db, pool).await;
 
-    let status = |channel: u64| {
-        let target = format!("channel:{channel}");
-        let row = entries.iter().find(|row| row.0 == target);
-        row.map(|row| row.6.clone())
-    };
     assert_eq!(again, 0, "a withdrawn input notice is not queued again");
-    assert_eq!(entries.len(), 3);
-    assert_eq!(status(delivered).as_deref(), Some("cancelled"));
-    assert_eq!(status(undelivered).as_deref(), Some("sent"));
-    assert_eq!(status(lost).as_deref(), Some("sent"));
-    let mut first: Vec<_> = posts
+    let mut states: Vec<_> = entries
         .iter()
-        .filter_map(|post| {
-            post.1["content"]
-                .as_str()?
-                .lines()
-                .next()
-                .map(str::to_owned)
-        })
+        .map(|row| (row.0.clone(), row.6.clone()))
         .collect();
-    first.sort();
-    assert_eq!(first.len(), 2, "{first:?}");
+    states.sort();
+    let state = |channel: u64, status: &str| (format!("channel:{channel}"), status.to_owned());
+    let expected = [
+        (delivered, "cancelled"),
+        (undelivered, "sent"),
+        (lost, "sent"),
+    ];
+    assert_eq!(
+        states,
+        expected.map(|(channel, status)| state(channel, status))
+    );
+    let posted: String = posts
+        .iter()
+        .map(|post| post.1["content"].to_string())
+        .collect();
+    assert_eq!(posts.len(), 2, "{posted}");
     assert!(
-        first
-            .iter()
-            .any(|line| line.contains("이 턴의 입력이 전달되지 않았습니다"))
+        posted.contains("이 턴의 입력이 전달되지 않았습니다"),
+        "{posted}"
     );
     assert!(
-        first
-            .iter()
-            .any(|line| line.contains("출력 일부가 전달되지 않았을 수 있음"))
+        posted.contains("출력 일부가 전달되지 않았을 수 있음"),
+        "{posted}"
     );
 }
