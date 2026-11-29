@@ -65,12 +65,6 @@ pub(crate) fn sweep_due(
         let mut last = LAST_SWEEPS
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if last
-            .get(&marker_dir)
-            .is_some_and(|previous| now.signed_duration_since(*previous) < TimeDelta::hours(1))
-        {
-            return None;
-        }
         last.insert(marker_dir, now);
     }
 
