@@ -1,7 +1,15 @@
-use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::cluster::attachment_transfer::{self as assets, uploads::Upload};
 use crate::services::discord::health::turn_deliver::inject::queued_owner::v2_effect;
+use crate::services::turn_orchestrator::queued_head::v2::{
+    Fault,
+    source_admission::{
+        Admitted, Custody,
+        tests::{fixture_path, original as original_item},
+    },
+};
+use crate::services::turn_orchestrator::queued_head::v2_types::{AttemptIdentity, PreparedPayload};
+use std::sync::{Arc, Mutex};
 
 #[tokio::test]
 async fn admission_failure_keeps_consumed_assets_and_ack_custody_pg() {
@@ -19,7 +27,7 @@ async fn admission_failure_keeps_consumed_assets_and_ack_custody_pg() {
         .v2_adopt(path.clone(), "admission-pg".into())
         .await
         .unwrap();
-    let mut original = original(8_000_000_000_000_001_200, "custody original\n_ WIP");
+    let mut original = original_item(8_000_000_000_000_001_200, "custody original\n_ WIP");
     let message = poise::serenity_prelude::MessageId::new(original.message_id);
     let identity = assets::AttachmentMessageIdentity {
         provider: "claude".into(),
@@ -118,7 +126,7 @@ async fn admission_failure_keeps_consumed_assets_and_ack_custody_pg() {
         .unwrap();
     mixed.v2_request(|s| {
         let owner = s.as_mut().unwrap();
-        owner.enqueue(&super::original(100, "known A"))?;
+        owner.enqueue(&original_item(100, "known A"))?;
         let attempt: AttemptIdentity = serde_json::from_value(json!({
             "nonce":"known-A", "provider":"claude", "target":{"host":"tmux","owner":"mixed-pg","root":"/test","execution_nonce":"execution"},
             "source":{"kind":"existing","session_id":"session","transcript":"/test/transcript","file":[1,2],"offset":0}
@@ -129,13 +137,13 @@ async fn admission_failure_keeps_consumed_assets_and_ack_custody_pg() {
     }).await.unwrap();
     assert_eq!(
         mixed
-            .v2_admit(Arc::new(Mutex::new(Custody::new(&super::original(
+            .v2_admit(Arc::new(Mutex::new(Custody::new(&original_item(
                 100, "known A"
             )))))
             .await,
         Ok(Admitted::Duplicate)
     );
-    let mut envelope = super::original(100, "known A\nfresh B\n_ literal");
+    let mut envelope = original_item(100, "known A\nfresh B\n_ literal");
     envelope.source_message_ids = vec![100, 200];
     envelope.source_text_segments = serde_json::from_value(json!([
         {"message_id":100,"text":"known A"},{"message_id":200,"text":"fresh B\n_ literal"}]))

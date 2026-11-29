@@ -251,7 +251,7 @@ fn run_case(case: Case) {
                                 &owner.discord_token_hash,
                                 7272392,
                             );
-                            crate::test_support::wait::join_within(
+                            adk_test_support::test_support::wait::join_within(
                                 std::thread::spawn(move || {
                                     install_worker();
                                     let _runtime = runtime.enter();

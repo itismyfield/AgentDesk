@@ -5,13 +5,13 @@ use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
-fn original(id: u64, text: &str) -> PendingQueueItem {
+pub(crate) fn original(id: u64, text: &str) -> PendingQueueItem {
     serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":7272,
         "source_message_ids":[id],"queued_generation":5,"text":text}))
     .unwrap()
 }
 
-fn fixture_path(channel: u64) -> std::path::PathBuf {
+pub(crate) fn fixture_path(channel: u64) -> std::path::PathBuf {
     crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path(
         &crate::services::provider::ProviderKind::Claude,
         "s3b",
@@ -202,9 +202,6 @@ async fn two_mailbox_requests_share_custody_and_ack_once() {
         1
     );
 }
-
-#[cfg(unix)]
-mod pg_tests;
 
 #[tokio::test]
 async fn pending_a_and_fresh_b_keep_separate_originals_and_finish_once() {

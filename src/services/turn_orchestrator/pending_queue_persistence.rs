@@ -14,7 +14,7 @@ use super::{
 use crate::services::discord::runtime_store;
 use crate::services::provider::ProviderKind;
 
-pub(super) mod queued_recovery;
+pub(crate) mod queued_recovery;
 mod snapshot_io;
 #[cfg(unix)]
 pub(crate) use queued_recovery::v2_channels;
