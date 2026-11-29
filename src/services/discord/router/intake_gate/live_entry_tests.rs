@@ -549,14 +549,29 @@ fn run_with_content(test: &str, branches: &[Branch], fail_save: bool, content: O
             continue;
         }
         if fail_save {
+            let lost = matches!(branch, Branch::DrainMode | Branch::IdleBacklog);
+            let notice = if lost {
+                "큐에 넣지 못해"
+            } else {
+                "메시지 큐 저장 중 오류"
+            };
             assert_eq!(
                 outcome
                     .notices
                     .iter()
-                    .filter(|text| text.contains("메시지 큐 저장 중 오류"))
+                    .filter(|text| text.contains(notice))
                     .count(),
                 1,
                 "{branch:?}: exactly one save-failure notice, including later duplicate replay"
+            );
+            let warned = format!("message_id={}", outcome.message);
+            assert_eq!(
+                lost,
+                outcome.logs.lines().any(|line| line.contains("WARN")
+                    && line.contains("input lost")
+                    && line.contains(&warned)),
+                "{branch:?}: a lost input is warned: {}",
+                outcome.logs
             );
             assert!(
                 !outcome
@@ -570,12 +585,13 @@ fn run_with_content(test: &str, branches: &[Branch], fail_save: bool, content: O
             );
             assert_eq!(
                 outcome.held,
-                !matches!(branch, Branch::BusyActiveTurn),
+                !lost && !matches!(branch, Branch::BusyActiveTurn),
                 "guards return failure while the existing busy-turn return contract stays intact"
             );
+            let kept = |rows: &[Intervention]| rows.iter().all(|row| row.text == "older backlog");
             assert!(
-                outcome.queued.is_empty() && outcome.durable.is_empty(),
-                "failed save retains no queue row"
+                kept(&outcome.queued) && kept(&outcome.durable),
+                "failed save retains no queue row beyond the idle backlog"
             );
             assert_eq!(
                 outcome.checkpoint, None,
@@ -662,6 +678,15 @@ fn busy_active_turn_reports_queue_save_failure() {
     run(
         "busy_active_turn_reports_queue_save_failure",
         &[Branch::BusyActiveTurn],
+        true,
+    );
+}
+
+#[test]
+fn drain_and_idle_backlog_ask_to_resend_a_lost_input() {
+    run(
+        "drain_and_idle_backlog_ask_to_resend_a_lost_input",
+        &[Branch::DrainMode, Branch::IdleBacklog],
         true,
     );
 }
