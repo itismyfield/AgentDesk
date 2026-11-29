@@ -11,10 +11,7 @@ use crate::services::{
     discord::{
         SharedData,
         serenity::{ChannelId, MessageId},
-        turn_view_reconciler::{
-            TurnViewTerminalExpect, TurnViewTerminalMark, TurnViewTerminalOutcome,
-            note_intake_turn_terminal_if_pending,
-        },
+        turn_view_reconciler::{self, TurnViewTerminalMark, TurnViewTerminalOutcome},
     },
     provider::ProviderKind,
     tui_o::writer::DiscordPort,
@@ -134,18 +131,40 @@ pub(in crate::services::discord) async fn advance(
         return Ok(());
     };
     let (channel, primary) = (record.work.channel, record.work.primary);
-    let outcome = note_intake_turn_terminal_if_pending(
-        shared,
-        ChannelId::new(channel),
-        MessageId::new(primary),
-        TurnViewTerminalExpect {
-            episode_generation: record.work.generation,
-            captured: record.work.captured,
-        },
-        mark,
-        "native_reaction_settle",
-    )
-    .await;
+    let Some(http) = shared.serenity_http_or_token_fallback() else {
+        return Err("unguarded reaction needs a Discord transport".into());
+    };
+    let (channel, primary) = (ChannelId::new(channel), MessageId::new(primary));
+    let generation = record.work.generation;
+    let applied = match mark {
+        TurnViewTerminalMark::Completed => {
+            turn_view_reconciler::note_intake_turn_completed(
+                shared,
+                &http,
+                channel,
+                primary,
+                generation,
+                "native_reaction_settle",
+            )
+            .await
+        }
+        TurnViewTerminalMark::Failed => {
+            turn_view_reconciler::note_intake_turn_failed(
+                shared,
+                &http,
+                channel,
+                primary,
+                generation,
+                "native_reaction_settle",
+            )
+            .await
+        }
+    };
+    let outcome = if applied {
+        TurnViewTerminalOutcome::Applied
+    } else {
+        TurnViewTerminalOutcome::RetryableFailure
+    };
     match outcome {
         TurnViewTerminalOutcome::RetryableFailure => record
             .work
@@ -153,8 +172,8 @@ pub(in crate::services::discord) async fn advance(
         _ => {
             if outcome == TurnViewTerminalOutcome::ForeignAttempt {
                 tracing::warn!(
-                    channel,
-                    primary,
+                    ?channel,
+                    ?primary,
                     "native reaction belongs to another turn execution"
                 );
             }
