@@ -1,0 +1,102 @@
+---
+title: "Claude O channel: who turns an input's hourglass into done"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Watcher attached
+    lg1: Path to the HourglassEventuallyClears bug
+    lg2: Repeats forever, so HourglassEventuallyClears breaks
+  }
+  class lg0 blue
+  class lg1 bugPath
+  class lg2 repeats
+  s0: turn1 waiting none | turn2 waiting none
+  s1: turn1 running none | turn2 waiting none
+  s2: turn1 running pending | turn2 waiting none
+  s3: turn1 TUI ended none | turn2 waiting none
+  s4: turn1 TUI ended pending | turn2 waiting none
+  s5: turn1 row cleared none | turn2 waiting none
+  s6: turn1 row cleared pending | turn2 waiting none
+  s7: turn1 row cleared none | turn2 running none
+  s8: turn1 row cleared none | turn2 running pending
+  s9: turn1 row cleared pending | turn2 running none
+  s10: turn1 row cleared pending | turn2 running pending
+  s11: turn1 TUI ended done | turn2 waiting none
+  s12: turn1 row cleared none | turn2 TUI ended none
+  s13: turn1 row cleared none | turn2 TUI ended pending
+  s14: turn1 row cleared pending | turn2 TUI ended none
+  s15: turn1 row cleared pending | turn2 TUI ended pending
+  s16: turn1 row cleared done | turn2 waiting none
+  s17: turn1 row cleared none | turn2 row cleared none
+  s18: turn1 row cleared none | turn2 row cleared pending
+  s19: turn1 row cleared pending | turn2 row cleared none
+  s20: turn1 row cleared pending | turn2 row cleared pending
+  s21: turn1 row cleared done | turn2 running none
+  s22: turn1 row cleared done | turn2 running pending
+  s23: turn1 row cleared none | turn2 TUI ended done
+  s24: turn1 row cleared pending | turn2 TUI ended done
+  s25: turn1 row cleared done | turn2 TUI ended none
+  s26: turn1 row cleared done | turn2 TUI ended pending
+  s27: turn1 row cleared none | turn2 row cleared done
+  s28: turn1 row cleared pending | turn2 row cleared done
+  s29: turn1 row cleared done | turn2 row cleared none
+  s30: turn1 row cleared done | turn2 row cleared pending
+  s31: turn1 row cleared done | turn2 TUI ended done
+  s32: turn1 row cleared done | turn2 row cleared done
+  [*] --> s0
+  s0 --> s1: mailbox starts the next input (hourglass on a user input)
+  s0 --> s2: mailbox starts the next input (hourglass on a user input)
+  s0 --> s0: the legacy tmux watcher attaches (late or never)
+  s1 --> s3: the native Claude turn ends
+  s2 --> s4: the native Claude turn ends
+  s3 --> s5: turn_bridge clears the inflight row
+  s4 --> s6: turn_bridge clears the inflight row
+  s5 --> s7: mailbox starts the next input (hourglass on a user input)
+  s5 --> s8: mailbox starts the next input (hourglass on a user input)
+  s6 --> s9: mailbox starts the next input (hourglass on a user input)
+  s6 --> s10: mailbox starts the next input (hourglass on a user input)
+  s4 --> s11: watcher Path B completes a live committed row
+  s7 --> s12: the native Claude turn ends
+  s8 --> s13: the native Claude turn ends
+  s9 --> s14: the native Claude turn ends
+  s10 --> s15: the native Claude turn ends
+  s11 --> s16: turn_bridge clears the inflight row
+  s12 --> s17: turn_bridge clears the inflight row
+  s13 --> s18: turn_bridge clears the inflight row
+  s14 --> s19: turn_bridge clears the inflight row
+  s15 --> s20: turn_bridge clears the inflight row
+  s10 --> s10: the O writer posts the anchor's answer and turn end
+  s16 --> s21: mailbox starts the next input (hourglass on a user input)
+  s16 --> s22: mailbox starts the next input (hourglass on a user input)
+  s13 --> s23: watcher Path B completes a live committed row
+  s15 --> s24: watcher Path B completes a live committed row
+  s21 --> s25: the native Claude turn ends
+  s22 --> s26: the native Claude turn ends
+  s23 --> s27: turn_bridge clears the inflight row
+  s24 --> s28: turn_bridge clears the inflight row
+  s25 --> s29: turn_bridge clears the inflight row
+  s26 --> s30: turn_bridge clears the inflight row
+  s26 --> s31: watcher Path B completes a live committed row
+  s15 --> s15: the O writer posts the anchor's answer and turn end
+  s31 --> s32: turn_bridge clears the inflight row
+  class s0 bugPath
+  class s2 bugPath
+  class s4 bugPath
+  class s6 bugPath
+  class s10 bugPath
+  class s11 blue
+  class s15 bugPath
+  class s16 blue
+  class s20 repeats
+  class s21 blue
+  class s22 blue
+  class s23 blue
+  class s24 blue
+  class s25 blue
+  class s26 blue
+  class s27 blue
+  class s28 blue
+  class s29 blue
+  class s30 blue
+  class s31 blue
+  class s32 blue

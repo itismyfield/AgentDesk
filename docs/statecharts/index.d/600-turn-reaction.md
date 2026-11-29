@@ -1,0 +1,2 @@
+key: 600-turn-reaction
+| `turn-reaction` input done mark on a Claude O channel (#8510) | `c5d85a1c73` | Current: the hourglass stays when turn_bridge clears the row before watcher Path B; BridgeMarks/PresenceAllUnguarded: a second completion cold-adds done twice; PresenceLast: a back-to-back turn misses idle | PresenceAll, PresenceAllPathBGuarded and WriterEnd keep every rule; [report](turn-reaction/turn-reaction.report.md) |

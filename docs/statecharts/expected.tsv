@@ -2372,6 +2372,13 @@ turn-presence/TurnPresenceRetiredRestartBeforeLiveness.cfg	TurnPresence	-	NewInp
 turn-presence/TurnPresenceRetiredRestartFixed.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRetiredSweep.cfg	TurnPresence	RetiredOnlyQuietNotUnknown	NewInputEventuallyStarts
 turn-presence/TurnPresenceRetiredUnsafe.cfg	TurnPresence	NoForeignMarkerRemoval,NoLiveMarkerRemoval	-
+turn-reaction/BridgeMarks.cfg	TurnReaction	DoneOnce	-
+turn-reaction/Current.cfg	TurnReaction	-	HourglassEventuallyClears
+turn-reaction/PresenceAll.cfg	TurnReaction	-	-
+turn-reaction/PresenceAllPathBGuarded.cfg	TurnReaction	-	-
+turn-reaction/PresenceAllUnguarded.cfg	TurnReaction	DoneOnce	-
+turn-reaction/PresenceLast.cfg	TurnReaction	-	HourglassEventuallyClears
+turn-reaction/WriterEnd.cfg	TurnReaction	-	-
 turn-view/BusyActiveBefore.cfg	TurnView	OneBusyResult	-
 turn-view/BusyActiveFixed.cfg	TurnView	-	-
 turn-view/BusyActiveNoFallback.cfg	TurnView	OneBusyResult,NoInvisibleSettled	AcceptedEventuallyVisible
