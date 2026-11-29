@@ -131,7 +131,7 @@ fn restored(
         if drain {
             let report = inflight::mark_restart_mode_blocking(
                 provider.clone(),
-                crate::services::discord::InflightRestartMode::DrainRestart,
+                crate::domain::lifecycle::InflightRestartMode::DrainRestart,
             )
             .await;
             assert_eq!(report.marked, 1);

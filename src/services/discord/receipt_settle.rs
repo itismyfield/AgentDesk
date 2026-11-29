@@ -449,7 +449,7 @@ pub(in crate::services::discord) async fn stopped(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    policy: super::TmuxCleanupPolicy,
+    policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
     judged: Option<&crate::services::provider::CancelToken>,
 ) {
     if !policy.should_clear_inflight() {

@@ -241,7 +241,7 @@ mod tests {
                 .expect("durable row during send");
                 match self.marker {
                     AuthorityMarker::Restart => durable.set_restart_mode(
-                        crate::services::discord::InflightRestartMode::DrainRestart,
+                        crate::domain::lifecycle::InflightRestartMode::DrainRestart,
                     ),
                     AuthorityMarker::Rebind => durable.rebind_origin = true,
                     AuthorityMarker::Watcher => {

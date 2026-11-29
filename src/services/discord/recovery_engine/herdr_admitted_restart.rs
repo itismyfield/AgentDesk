@@ -91,7 +91,7 @@ impl AdmittedRestartTerminal {
         // A hot swap may still overlap the prior process; a drain restart left the row to settle.
         let hot_swap = matches!(
             state.restart_mode,
-            Some(crate::services::discord::InflightRestartMode::HotSwapHandoff)
+            Some(crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff)
         );
         if hot_swap {
             return kept(state, "a hot-swap handoff owns the row");

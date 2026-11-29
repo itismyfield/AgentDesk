@@ -7,7 +7,8 @@ use poise::serenity_prelude::ChannelId;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{AppState, state};
+use super::AppState;
+use crate::services::monitoring_store::global_monitoring_store;
 
 // Category: ops
 
@@ -38,7 +39,7 @@ pub async fn upsert_monitoring(
     }
 
     let active_count = {
-        let monitoring = state::global_monitoring_store();
+        let monitoring = global_monitoring_store();
         let mut store = monitoring.lock().await;
         store.upsert(channel_id, key.to_string(), description.to_string())
     };
@@ -55,7 +56,7 @@ pub async fn remove_monitoring(
     Path((channel_id, key)): Path<(u64, String)>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let active_count = {
-        let monitoring = state::global_monitoring_store();
+        let monitoring = global_monitoring_store();
         let mut store = monitoring.lock().await;
         store.remove(channel_id, &key)
     };
@@ -72,7 +73,7 @@ pub async fn list_monitoring(
     Path(channel_id): Path<u64>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let entries = {
-        let monitoring = state::global_monitoring_store();
+        let monitoring = global_monitoring_store();
         let store = monitoring.lock().await;
         store.list(channel_id)
     };
@@ -89,7 +90,7 @@ pub async fn list_monitoring(
 
 fn schedule_render(state: &AppState, channel_id: u64) {
     crate::services::discord::monitoring_status::schedule_render_channel(
-        state::global_monitoring_store(),
+        global_monitoring_store(),
         state.health_registry.clone(),
         ChannelId::new(channel_id),
     );

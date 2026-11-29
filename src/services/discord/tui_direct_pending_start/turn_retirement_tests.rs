@@ -37,7 +37,7 @@ fn row(channel: u64, owner: u64) -> InflightTurnState {
     );
     row.turn_source = TurnSource::ExternalInput;
     row.set_relay_owner_kind(RelayOwnerKind::Watcher);
-    row.restart_mode = Some(crate::services::discord::InflightRestartMode::DrainRestart);
+    row.restart_mode = Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     row
 }
 fn save(row: &InflightTurnState) -> PathBuf {

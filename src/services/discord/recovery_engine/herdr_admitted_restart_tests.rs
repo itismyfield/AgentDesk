@@ -1,7 +1,7 @@
 //! The admitted-kind restart terminal: which rows it takes, what each kind shows, and that each
 //! refused or unconfirmed step keeps the row.
 use super::*;
-use crate::services::discord::InflightRestartMode;
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 
 const CHANNEL: u64 = 1_479_671_301_387_170_000;

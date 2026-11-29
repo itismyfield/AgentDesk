@@ -605,8 +605,8 @@ async fn a_hand_over_stop_records_no_receipt_pg() {
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (h, row) = zero_byte_turn(88, &pool).await;
-    let policy = crate::services::discord::TmuxCleanupPolicy::PreserveSessionAndInflight {
-        restart_mode: crate::services::discord::InflightRestartMode::HotSwapHandoff,
+    let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionAndInflight {
+        restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
     };
     let stop = crate::services::discord::health::stop_channel_runtime;
     stop(

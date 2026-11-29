@@ -422,7 +422,7 @@ async fn p10_fin_clear_refusal_is_nonreleasing() {
         (
             "planned restart",
             Some(|row| {
-                row.restart_mode = Some(crate::services::discord::InflightRestartMode::DrainRestart)
+                row.restart_mode = Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
             }),
             PolicyClear::Mismatch,
         ),

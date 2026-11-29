@@ -415,7 +415,7 @@ pub async fn create_card(
 
         return match load_card_json_pg(pool, &id).await {
             Ok(Some(card)) => {
-                crate::server::ws::emit_event(
+                crate::eventbus::emit_event(
                     &state.broadcast_tx,
                     "kanban_card_created",
                     card.clone(),
@@ -535,7 +535,7 @@ pub async fn update_card(
 
     match load_card_json_pg(pool, &id).await {
         Ok(Some(card)) => {
-            crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
+            crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
             Ok((StatusCode::OK, Json(json!({"card": card}))))
         }
         Ok(None) => Err(database_error("failed to read card after update")),
@@ -576,7 +576,7 @@ pub async fn assign_card(
 
         return match load_card_json_pg(pool, &id).await {
             Ok(Some(card)) => {
-                crate::server::ws::emit_event(
+                crate::eventbus::emit_event(
                     &state.broadcast_tx,
                     "kanban_card_updated",
                     card.clone(),
@@ -728,7 +728,7 @@ pub async fn retry_card(
 
     match load_card_json_pg(pool, &id).await {
         Ok(Some(card)) => {
-            crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
+            crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
             Ok((
                 StatusCode::OK,
                 Json(json!({
@@ -867,7 +867,7 @@ pub async fn redispatch_card(
 
     match load_card_json_pg(pool, &id).await {
         Ok(Some(card)) => {
-            crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
+            crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
             Ok((
                 StatusCode::OK,
                 Json(json!({
@@ -1038,7 +1038,7 @@ pub async fn assign_issue(
                 } else {
                     "kanban_card_updated"
                 };
-                crate::server::ws::emit_event(&state.broadcast_tx, event_name, card.clone());
+                crate::eventbus::emit_event(&state.broadcast_tx, event_name, card.clone());
                 Ok((
                     if upserted.created {
                         StatusCode::CREATED
@@ -1524,7 +1524,7 @@ pub async fn pm_decision(
 
     // Emit kanban_card_updated for the affected card
     if let Ok(Some(card)) = load_card_json_pg(transition_pool, &body.card_id).await {
-        crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card);
+        crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card);
     }
 
     Ok((
@@ -1775,7 +1775,7 @@ pub async fn rereview_card(
         }
     }
 
-    crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
+    crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card.clone());
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -2042,7 +2042,7 @@ pub async fn reopen_card(
 
                 return match card {
                     Ok(Some(card)) => {
-                        crate::server::ws::emit_event(
+                        crate::eventbus::emit_event(
                             &state.broadcast_tx,
                             "kanban_card_updated",
                             card.clone(),
@@ -2358,7 +2358,7 @@ pub async fn force_transition(
                 });
             match card {
                 Ok(c) => {
-                    crate::server::ws::emit_event(
+                    crate::eventbus::emit_event(
                         &state.broadcast_tx,
                         "kanban_card_updated",
                         c.clone(),

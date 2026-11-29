@@ -11,7 +11,7 @@ mod wake_tests;
 
 pub(super) fn preserve_cancel_should_skip_provider_interrupt_for_idle_tui(
     provider: &ProviderKind,
-    cleanup_policy: discord::TmuxCleanupPolicy,
+    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
     tmux_ready_for_input: bool,
     inflight_safe_to_clear: bool,
 ) -> bool {
@@ -26,7 +26,7 @@ fn preserve_cancel_can_skip_provider_interrupt_for_idle_tui(
     provider: &ProviderKind,
     channel_id: ChannelId,
     legacy_name: Option<&str>,
-    cleanup_policy: discord::TmuxCleanupPolicy,
+    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
 ) -> bool {
     let Some(tmux_session) = legacy_name.filter(|session| !session.trim().is_empty()) else {
         return false;
@@ -70,7 +70,7 @@ pub(super) async fn stop_judged_channel_runtime(
     channel_id: ChannelId,
     stop: discord::turn_bridge::ChannelJudgement,
     reason: &str,
-    cleanup_policy: discord::TmuxCleanupPolicy,
+    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
     _approved: Option<Option<&str>>,
 ) -> RuntimeTurnStopResult {
     // A turn that could not be read is kept as a refused host's is.
@@ -318,7 +318,7 @@ pub async fn force_kill_provider_channel_runtime(
         provider_name,
         channel_id,
         reason,
-        discord::TmuxCleanupPolicy::CleanupSession {
+        crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession {
             termination_reason_code: Some(termination_reason_code),
         },
     )

@@ -3,7 +3,7 @@
 
 use super::{CHANNEL_ID, RelayE2eHarness, discord_mock::user_message};
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::discord::router::replay_test_activation as test_activation;
+use crate::services::discord::replay_policy::activation::test_activation;
 use crate::services::discord::{advance_last_message_checkpoint, runtime_store};
 use poise::serenity_prelude::{ChannelId, MessageId};
 

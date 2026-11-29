@@ -188,7 +188,7 @@ async fn planned_drain_pinned_row_baseline() {
     const THIRD: &str = "ADK6284 second turn after the pin";
     let (mut h, f) = delivered_t0(6).await;
     let mut row = h.row_at(f);
-    row.set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+    row.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     h.save(&row);
     h.spawn(f);
     h.append(user("T1").as_bytes());

@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::discord::InflightRestartMode;
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 
 const CHANNEL: u64 = 1_479_671_301_387_250_000;

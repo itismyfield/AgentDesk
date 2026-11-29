@@ -349,14 +349,14 @@ async fn restart_cases(phase: &Phase) {
                     }
                     if n == 15 {
                         row.set_restart_mode(
-                            crate::services::discord::InflightRestartMode::HotSwapHandoff,
+                            crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
                         );
                     }
                     // Case 7 stopped after its delivery was recorded, before its row was cleared.
                     row.terminal_delivery_committed = n == 7;
                     if n == 9 {
                         row.set_restart_mode(
-                            crate::services::discord::InflightRestartMode::DrainRestart,
+                            crate::domain::lifecycle::InflightRestartMode::DrainRestart,
                         );
                     }
                     if n == 13 || n == 14 {

@@ -2024,7 +2024,7 @@ async fn restart_with_held_input(
     };
 
     // SIGTERM marks the rows and exits without dropping the guard; memory is lost, the mirror stays.
-    let mode = crate::services::discord::InflightRestartMode::DrainRestart;
+    let mode = crate::domain::lifecycle::InflightRestartMode::DrainRestart;
     let marked = inflight::mark_restart_mode_blocking(ProviderKind::Codex, mode).await;
     assert_eq!(marked.marked, 1, "{marked:?}");
     dedupe::reset_state_for_tests();
@@ -2304,7 +2304,7 @@ async fn markerless_saved_custody(root: PathBuf, custody: bool) {
     let b = fx.append(&(opening_record(&turn(1), ORIGIN) + &user_record(STEER, &turn(2))));
     let marked = inflight::mark_restart_mode_blocking(
         ProviderKind::Codex,
-        crate::services::discord::InflightRestartMode::DrainRestart,
+        crate::domain::lifecycle::InflightRestartMode::DrainRestart,
     )
     .await;
     assert_eq!(marked.marked, 1);

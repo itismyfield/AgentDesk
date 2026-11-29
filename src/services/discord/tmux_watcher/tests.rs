@@ -2647,9 +2647,9 @@ fn placeholderless_rollback_sender_cleans_prefix_before_rewind_4154() {
             }),
         );
 
-        let body = "x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 32);
+        let body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 32);
         assert!(
-            body.len() > crate::services::discord::DISCORD_MSG_LIMIT,
+            body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT,
             "test body must force multi-chunk send"
         );
 
@@ -4000,8 +4000,8 @@ mod watcher_short_replace_controller {
             ch(),
             "AgentDesk-claude-8141",
             MessageId::new(MSG),
-            &"x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10),
-            &"x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10),
+            &"x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10),
+            &"x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10),
             cell,
             turn(),
             Some(lease_key()),
@@ -4218,7 +4218,7 @@ mod watcher_short_replace_controller {
                     &provider, ch(), session, "replacement long body",
                 )
             );
-            let delayed_body = "x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10);
+            let delayed_body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10);
             assert!(
                 !crate::services::discord::outbound::delivery_record::recent_delivered_content_matches(
                     &provider,
@@ -5239,7 +5239,7 @@ mod watcher_short_replace_controller {
 // block of the FROZEN (#3016, baseline 8223) file => ZERO production LoC.
 mod a0_characterization_tests {
     use super::super::watcher_should_send_ordered_new_chunks_for_terminal_fallback as should_send;
-    use crate::services::discord::DISCORD_MSG_LIMIT;
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
     #[test]
     fn a0_watcher_fallback_predicate_gates_on_full_body_and_over_limit() {

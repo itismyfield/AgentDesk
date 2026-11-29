@@ -170,7 +170,7 @@ async fn persist_sigterm_state_with_boundaries(
     let ts2 = chrono::Local::now().format("%H:%M:%S");
     let report = inflight::mark_restart_mode_blocking(
         provider.clone(),
-        crate::services::discord::InflightRestartMode::DrainRestart,
+        crate::domain::lifecycle::InflightRestartMode::DrainRestart,
     )
     .await;
     if report.marked > 0 {

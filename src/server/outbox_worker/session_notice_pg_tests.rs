@@ -1,6 +1,6 @@
 use super::drain_message_outbox_once;
 use crate::dispatch::test_support::DispatchPostgresTestDb;
-use crate::services::discord::bot_role::UtilityBotRole;
+use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::message_outbox::{self, OutboxMessage};
 use poise::serenity_prelude::{Http, HttpBuilder};

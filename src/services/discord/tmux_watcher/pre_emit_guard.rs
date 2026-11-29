@@ -442,7 +442,7 @@ fn session_bound_terminal_ack_can_reconcile(
     };
     if ctx.watcher_provider != &ProviderKind::Codex
         || bound.runtime_kind != Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui)
-        || bound.restart_mode != Some(crate::services::discord::InflightRestartMode::DrainRestart)
+        || bound.restart_mode != Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
         || bound.readopted_from_inflight
         || bound.relay_ownership_only
         || bound.watcher_owns_live_relay

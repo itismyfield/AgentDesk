@@ -129,7 +129,7 @@ mod tests {
         save_inflight_state_if_matches_identity_in_root, save_inflight_state_in_root,
     };
     use super::bump_recovery_relay_attempts_if_matches_identity_in_root;
-    use crate::services::discord::InflightRestartMode;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::provider::ProviderKind;
 
     fn make_state(channel_id: u64) -> InflightTurnState {

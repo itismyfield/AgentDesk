@@ -234,7 +234,10 @@ async fn direct_phase(fx: &Fixture, path: &Path, original: &hosted_source::Hoste
             .build(),
     );
     health
-        .set_utility_bot_http_for_tests(discord::bot_role::UtilityBotRole::Notify, http.clone())
+        .set_utility_bot_http_for_tests(
+            crate::domain::bot_role::UtilityBotRole::Notify,
+            http.clone(),
+        )
         .await;
     let _rest = discord::shared_state::test_rest::install(http);
     health

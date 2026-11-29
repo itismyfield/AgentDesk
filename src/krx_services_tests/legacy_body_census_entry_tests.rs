@@ -172,7 +172,7 @@ async fn production_entry_writes_header_and_boot_ready() {
     assert_eq!(health["boot_id"], id.id);
     assert_eq!(
         header(&root, id)["doctor_boot_id"],
-        crate::cli::doctor::startup::current_boot_id_at(&root).unwrap()
+        crate::runtime_layout::boot_id::current_boot_id_at(&root).unwrap()
     );
     assert_eq!(
         records(&root, id)
@@ -232,7 +232,7 @@ async fn doctor_pid_mtime_is_preserved_as_a_distinct_identity() {
         std::process::id().to_string(),
     )
     .unwrap();
-    let doctor = crate::cli::doctor::startup::current_boot_id_at(root.path()).unwrap();
+    let doctor = crate::runtime_layout::boot_id::current_boot_id_at(root.path()).unwrap();
     let boot = Boot::for_test(
         uuid::Uuid::new_v4().to_string(),
         chrono::Utc::now().timestamp_millis(),

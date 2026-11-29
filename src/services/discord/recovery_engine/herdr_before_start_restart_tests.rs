@@ -1,8 +1,8 @@
 //! Restart and the before-start policy receipt: which rows it takes, that it shows one stop and
 //! clears the row, and that every row it cannot settle stays untouched and silent.
 use super::*;
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::agent_protocol::{NativeTerminalKind, RuntimeHandoffKind};
-use crate::services::discord::InflightRestartMode;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 
 const CHANNEL: u64 = 1_479_671_301_387_200_000;

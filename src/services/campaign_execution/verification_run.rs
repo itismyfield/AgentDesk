@@ -1,4 +1,5 @@
-pub use crate::domain::campaign::verification_run::*;
+#[cfg(test)]
+use crate::domain::campaign::verification_run::*;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "verification_run_test_support.rs"]

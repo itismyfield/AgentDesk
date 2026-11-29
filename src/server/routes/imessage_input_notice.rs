@@ -64,7 +64,7 @@ pub(super) fn notice_line(source: Option<&str>, text: &str) -> Option<String> {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    Some(crate::services::discord::input_notice_line(&text))
+    Some(crate::services::discord::session_notice::input_notice::input_notice_line(&text))
 }
 
 pub(super) fn not_echoed(line: Option<&str>, channel: u64, identity: &str, status: &str) {
