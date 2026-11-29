@@ -170,11 +170,17 @@ async fn resolve_agent_id_from_thread_channel_id_pg(
     resolve_known_agent_id_pg(pool, card_agent_id.as_deref()).await
 }
 
+/// Agent of the parent session, found by the parent key through its primary or alias locator.
 async fn resolve_agent_id_from_parent_session_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Option<String> {
     let parent_key = parent_session_key_for_thread(session_key)?;
+    let parent_key =
+        crate::db::dispatched_session_canonical_identity::resolve_session_key_pg(pool, &parent_key)
+            .await
+            .ok()
+            .flatten()?;
     let agent_id = sqlx::query_scalar::<_, Option<String>>(
         "SELECT agent_id FROM sessions WHERE session_key = $1",
     )
@@ -185,6 +191,22 @@ async fn resolve_agent_id_from_parent_session_pg(
     .flatten()
     .flatten();
     resolve_known_agent_id_pg(pool, agent_id.as_deref()).await
+}
+
+/// Agent of a thread session's parent: the agent bound to the confirmed parent channel, else the
+/// agent of the parent session row.
+async fn resolve_agent_id_from_thread_parent_pg(
+    pool: &PgPool,
+    parent_channel_id: Option<&str>,
+    session_key: Option<&str>,
+) -> Option<String> {
+    if let Some(parent_channel_id) = normalize_thread_channel_id(parent_channel_id)
+        && let Some(agent_id) =
+            resolve_agent_id_from_channel_name_pg(pool, &parent_channel_id).await
+    {
+        return Some(agent_id);
+    }
+    resolve_agent_id_from_parent_session_pg(pool, session_key?).await
 }
 
 async fn load_session_context_pg(
@@ -210,6 +232,19 @@ async fn load_session_context_pg(
     })
 }
 
+/// What a caller knows about which agent owns a session.
+#[derive(Clone, Copy, Default)]
+pub struct SessionAgentEvidence<'a> {
+    pub explicit_agent_id: Option<&'a str>,
+    pub session_key: Option<&'a str>,
+    pub session_name: Option<&'a str>,
+    pub thread_channel_id: Option<&'a str>,
+    pub dispatch_id: Option<&'a str>,
+    pub channel_id: Option<&'a str>,
+    /// Numeric parent channel of a thread session, as the runtime confirmed it.
+    pub parent_channel_id: Option<&'a str>,
+}
+
 pub async fn resolve_agent_id_for_session_pg(
     pool: &PgPool,
     explicit_agent_id: Option<&str>,
@@ -219,6 +254,33 @@ pub async fn resolve_agent_id_for_session_pg(
     dispatch_id: Option<&str>,
     channel_id: Option<&str>,
 ) -> Option<String> {
+    let evidence = SessionAgentEvidence {
+        explicit_agent_id,
+        session_key,
+        session_name,
+        thread_channel_id,
+        dispatch_id,
+        channel_id,
+        parent_channel_id: None,
+    };
+    resolve_session_agent_pg(pool, evidence).await
+}
+
+/// Explicit, stored, channel and dispatch evidence decide first; a thread session with none
+/// of them belongs to its parent's agent.
+pub async fn resolve_session_agent_pg(
+    pool: &PgPool,
+    evidence: SessionAgentEvidence<'_>,
+) -> Option<String> {
+    let SessionAgentEvidence {
+        explicit_agent_id,
+        session_key,
+        session_name,
+        thread_channel_id,
+        dispatch_id,
+        channel_id,
+        parent_channel_id,
+    } = evidence;
     if let Some(agent_id) = resolve_known_agent_id_pg(pool, explicit_agent_id).await {
         return Some(agent_id);
     }
@@ -253,13 +315,6 @@ pub async fn resolve_agent_id_for_session_pg(
     let session_dispatch_id = normalize_nonempty(session_dispatch_id.as_deref());
 
     if let Some(agent_id) = session_agent_id {
-        return Some(agent_id);
-    }
-
-    // A thread session belongs to the agent that owns its parent channel session.
-    if let Some(session_key) = session_key
-        && let Some(agent_id) = resolve_agent_id_from_parent_session_pg(pool, session_key).await
-    {
         return Some(agent_id);
     }
 
@@ -299,7 +354,7 @@ pub async fn resolve_agent_id_for_session_pg(
         }
     }
 
-    None
+    resolve_agent_id_from_thread_parent_pg(pool, parent_channel_id, session_key).await
 }
 
 #[cfg(test)]

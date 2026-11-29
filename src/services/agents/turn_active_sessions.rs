@@ -17,7 +17,7 @@ pub(super) fn active_sessions_json(sessions: &[AgentTurnSession]) -> Value {
                 "status": session.effective_status,
                 "thread_channel_id": session.thread_channel_id,
                 "active_dispatch_id": session.effective_active_dispatch_id,
-                "started_at": session.created_at,
+                "session_created_at": session.created_at,
                 "last_heartbeat": session.last_heartbeat,
             })
         })
