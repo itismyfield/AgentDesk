@@ -249,8 +249,6 @@ mod tui_prompt_relay;
 pub(crate) use adk_runtime::services::discord::replay_policy;
 use adk_runtime::services::discord::tui_task_card;
 #[cfg(test)]
-pub(crate) use session_notice::input_notice::INPUT_NOTICE_RUNS;
-#[cfg(test)]
 pub(crate) use session_notice::input_notice::input_notice_content;
 #[cfg(all(test, unix))]
 pub(crate) use tmux::commit_codex_watcher_restore_for_tests;

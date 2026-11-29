@@ -269,7 +269,9 @@ async fn legacy_actual_skill_dispatch_preserves_base_enforce_refusal_without_con
 async fn legacy_actual_worker_entry_retains_replay_defer_without_consent_io() {
     let f = Fixture::new("disabled").await;
     let _boot = session_hosts::force_for_test(Some("node"), &[(discord_mock::CHANNEL_ID, "node")]);
-    let _active = intake::replay_admission::test_activation::activate(discord_mock::CHANNEL_ID);
+    let _active = crate::services::discord::replay_policy::activation::test_activation::activate(
+        discord_mock::CHANNEL_ID,
+    );
     let mut request = request(8_916_025);
     request.intake_outbox_id = Some(77);
     let reads = STORE_READS.load(Ordering::SeqCst);

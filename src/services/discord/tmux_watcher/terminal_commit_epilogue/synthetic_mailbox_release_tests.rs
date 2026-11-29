@@ -620,7 +620,9 @@ mod continuation_marker {
             crate::services::discord::host_teardown_gate::test_support::shared_on(&pool).await;
         let channel = serenity::ChannelId::new(1_479_671_301_387_183_000);
         let _active =
-            crate::services::discord::router::replay_test_activation::activate(channel.get());
+            crate::services::discord::replay_policy::activation::test_activation::activate(
+                channel.get(),
+            );
         let h = handle("p3-watcher-only-fixture", "p3-output-unused");
         let mut state = InflightTurnState::new(
             ProviderKind::Claude,

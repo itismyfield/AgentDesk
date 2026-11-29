@@ -1152,7 +1152,9 @@ async fn p5_off_completed_key_is_consumed_pg() {
 async fn p5_scoped_admission_cannot_produce_for_unsupported_runtimes_pg() {
     let (db, pool) = setup().await;
     let channel = "7330506";
-    let _selected = test_activation::activate(channel.parse().unwrap());
+    let _selected = crate::services::discord::replay_policy::activation::test_activation::activate(
+        channel.parse().unwrap(),
+    );
     let mut count = 0;
     for provider in ["claude", "codex", "qwen", "gemini"] {
         for runtime in [
@@ -1229,7 +1231,9 @@ async fn p5_scoped_admission_cannot_produce_for_unsupported_runtimes_pg() {
 async fn p5_off_before_registration_does_not_create_another_owner_pg() {
     let (db, pool) = setup().await;
     let channel = "7330507";
-    let selected = test_activation::activate(channel.parse().unwrap());
+    let selected = crate::services::discord::replay_policy::activation::test_activation::activate(
+        channel.parse().unwrap(),
+    );
     drop(selected);
     let mut input = request("not-registered", &["not-registered"]);
     input.channel = channel.into();
@@ -1314,7 +1318,9 @@ async fn p5_off_exact_continuation_drains_only_its_existing_budget_pg() {
 async fn p5_registered_read_can_reach_a_scoped_start_without_producer_rights_pg() {
     let (db, pool) = setup().await;
     let channel = "7330521";
-    let _selected = test_activation::activate(channel.parse().unwrap());
+    let _selected = crate::services::discord::replay_policy::activation::test_activation::activate(
+        channel.parse().unwrap(),
+    );
     let mut input = request("registered-scope", &["registered-scope"]);
     input.channel = channel.into();
     let row = write::register_or_reuse(&pool, &input, "node")

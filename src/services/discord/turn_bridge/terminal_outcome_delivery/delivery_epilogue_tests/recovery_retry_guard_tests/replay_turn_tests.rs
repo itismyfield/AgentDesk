@@ -845,8 +845,9 @@ async fn legacy_and_protected_retries_claim_a_request_once_pg() {
 #[tokio::test]
 async fn recovery_bridge_legacy_stale_cannot_bypass_a_canonical_hold_pg() {
     let case = "p3-recovered-legacy-stale";
-    let _active =
-        crate::services::discord::router::replay_test_activation::activate(case_channel(case));
+    let _active = crate::services::discord::replay_policy::activation::test_activation::activate(
+        case_channel(case),
+    );
     let end = bridge_turn(case, Request::Recovered, vec![error(STALE)]).await;
     assert_eq!(end.disposition.as_deref(), Some("withheld"), "{end:?}");
     assert_eq!((end.legacy, end.exact.len()), (0, 0), "{end:?}");

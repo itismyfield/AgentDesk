@@ -28,8 +28,6 @@ pub(in crate::services::discord) fn replay_producers_dormant(channel: &str) -> b
 }
 
 use intake_dispatch::prepare_admitted_live_attachments;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use intake_dispatch::replay_admission::test_activation as replay_test_activation;
 pub(crate) use intake_dispatch::{
     IntakeOrigin, IntakeSubmission, QueuedAdmissionDisposition, admit_queued_intake,
     admit_text_intake, checkpoint_waits_for_admission, dispatch_live_text_intake,
