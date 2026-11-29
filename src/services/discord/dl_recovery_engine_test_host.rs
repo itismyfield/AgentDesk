@@ -19,3 +19,15 @@ mod raw_request_tests;
 
 #[path = "outbound/confirmation/terminal_notice_tests.rs"]
 mod terminal_notice_tests;
+
+#[path = "placeholder_controller/queued_card_gate/tests.rs"]
+mod queued_card_gate_tests;
+
+#[path = "placeholder_controller/queued_card_gate/unanswered_tests.rs"]
+mod queued_card_gate_unanswered_tests;
+
+#[path = "recovery_engine/routing_orphan_tests.rs"]
+mod routing_orphan_tests;
+
+#[path = "recovery_engine/restore_inflight/scheduled_body_restore_tests.rs"]
+mod scheduled_body_restore_tests;

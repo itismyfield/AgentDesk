@@ -2762,9 +2762,6 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
-#[path = "restore_inflight/host_probe_tests.rs"]
-mod host_probe_tests;
 #[cfg(test)]
 #[path = "restore_inflight/kickoff_identity_tests.rs"]
 mod kickoff_identity_tests;
@@ -2775,7 +2772,3 @@ pub(in crate::services::discord) mod ready_without_output_fixture_tests;
 #[cfg(test)]
 #[path = "restore_inflight/ready_without_output_tests.rs"]
 mod ready_without_output_tests;
-
-#[cfg(test)]
-#[path = "restore_inflight/scheduled_body_restore_tests.rs"]
-mod scheduled_body_restore_tests;

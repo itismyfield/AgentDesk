@@ -86,7 +86,7 @@ mod manual_rebind_output_path;
 #[path = "recovery_engine/manual_rebind_override.rs"]
 mod manual_rebind_override;
 #[path = "recovery_engine/routing_orphan.rs"] // #3869 routing-orphan finalize
-mod routing_orphan;
+pub(in crate::services::discord) mod routing_orphan;
 #[path = "recovery_engine/terminal_text_idempotency.rs"]
 mod terminal_text_idempotency;
 // #3834: behavior-preserving extraction of the runtime-rediscovery recovery path

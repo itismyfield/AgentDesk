@@ -691,3 +691,26 @@ mod placeholder_sweeper_tick_tests {
         );
     }
 }
+
+#[test]
+fn production_readers_hide_but_never_unlink_retirable_rows() {
+    use crate::services::discord::inflight::load_inflight_states;
+    use crate::services::discord::inflight::stale_read_test_support::{
+        CLAUDE, Env, STALE, row, seed_retirable, snapshot,
+    };
+    use crate::services::discord::zombie_foreground_release as zombie;
+
+    let env = Env::new();
+    let [stale, malformed, foreign] = seed_retirable(&env);
+    let named = env.seed(&row(5_996_004, Some("AgentDesk-claude-r4")), STALE);
+    let paths = [stale, malformed, foreign, named];
+    let before = paths.each_ref().map(|path| snapshot(path));
+
+    assert!(load_inflight_states(&CLAUDE).is_empty());
+    assert!(!crate::services::discord::has_fresh_inflight_for_channel(
+        5_996_001
+    ));
+    let lookup = zombie::inflight_episode_lookup_for_tmux_name(&CLAUDE, "AgentDesk-claude-r4");
+    assert_eq!(lookup, zombie::InflightEpisodeLookup::Unclaimed);
+    assert_eq!(paths.each_ref().map(|path| snapshot(path)), before);
+}

@@ -8,3 +8,6 @@ mod o_stream_regression_tests;
 
 #[path = "outbound/notification_policy_tests.rs"]
 mod notification_policy_tests;
+
+#[path = "recovery_engine/restore_inflight/host_probe_tests.rs"]
+mod host_probe_tests;

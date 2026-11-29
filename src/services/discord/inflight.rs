@@ -154,6 +154,9 @@ use self::rebind_reap::{
 mod removal;
 #[cfg(all(test, unix))]
 use removal::persist_native_boot_record;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "inflight/removal/stale_read_test_support.rs"]
+pub(in crate::services::discord) mod stale_read_test_support;
 #[cfg(test)]
 pub(in crate::services::discord) use removal::{
     invalidate_stale_generation_scoped, load_inflight_probe_scoped,
@@ -4495,14 +4498,7 @@ mod stall_recovery_tests {
         );
     }
 
-    /// Process-wide mutex so the two halves of the alive/dead override
-    /// regression do not race against each other when cargo test runs them
-    /// in parallel (the override is global state). `pub(super)` so the
-    /// #3293 `recovery_relay_attempts_tests` module serializes on it too.
-    pub(super) fn stale_override_test_mutex() -> &'static std::sync::Mutex<()> {
-        static M: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        M.get_or_init(|| std::sync::Mutex::new(()))
-    }
+    pub(super) use super::stale_read_test_support::stale_override_test_mutex;
 
     #[test]
     fn stale_preservation_log_does_not_claim_unconfirmed_tmux_alive() {

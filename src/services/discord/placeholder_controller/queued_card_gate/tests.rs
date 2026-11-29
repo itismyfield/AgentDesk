@@ -4,15 +4,23 @@
 //! cases share one `SharedData` and one queue set-up, each on its own channel.
 //! No assertion of any merged case was dropped.
 
-use super::super::{PlaceholderEntrySlot, PlaceholderKey};
-use super::*;
+use std::sync::Arc;
+
+use crate::services::discord::placeholder_controller::queued_card_gate::{
+    QueueExitRetryDeleter, QueueExitTeardownOutcome, QueuedCardDisposition,
+    StalePlaceholderDeleter, release_or_rekey, teardown_defer, teardown_exit_body,
+};
+use crate::services::discord::placeholder_controller::{PlaceholderEntrySlot, PlaceholderKey};
 use crate::services::discord::{
-    apply_queue_exit_feedback, gateway, make_shared_data_for_tests, queue_dispatch,
-    queue_exit_drain_queued_placeholders, runtime_bootstrap,
+    QueueExitVisibleCard, SharedData, apply_queue_exit_feedback, gateway,
+    make_shared_data_for_tests, queue_dispatch, queue_exit_drain_queued_placeholders,
+    runtime_bootstrap,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{InterventionMode, QueueExitEvent, QueueExitKind};
-use poise::serenity_prelude::{self as serenity, UserId};
+use crate::services::turn_orchestrator::{
+    Intervention, InterventionMode, QueueExitEvent, QueueExitKind,
+};
+use poise::serenity_prelude::{self as serenity, ChannelId, MessageId, UserId};
 
 fn scoped_root() -> (tempfile::TempDir, crate::config::TestEnvVarGuard) {
     let root = tempfile::tempdir().expect("runtime root");
