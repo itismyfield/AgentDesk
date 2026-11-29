@@ -28,7 +28,7 @@ pub(crate) fn prepare(
     readiness: PromptReadinessKind,
 ) -> Result<Proof, Stopped> {
     #[cfg(unix)]
-    let mut observe_first = super::super::owner_input::scope_pre_key_hold_enabled();
+    let mut observe_first = false;
     #[cfg(not(unix))]
     let mut observe_first = false;
     let owner_deadline = (readiness == PromptReadinessKind::ProvenWarmFollowup)

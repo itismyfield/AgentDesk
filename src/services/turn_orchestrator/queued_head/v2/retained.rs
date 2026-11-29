@@ -177,8 +177,7 @@ impl Owner {
         now: u64,
         readiness: bool,
     ) -> Result<(), String> {
-        let pre_key_hold =
-            crate::services::claude_tui::owner_input::pre_key_hold_enabled(proof.channel());
+        let pre_key_hold = false;
         if self.routine_delivery_closed(key) {
             return self.refuse_not_sent(key, proof);
         }
@@ -338,7 +337,6 @@ impl RetainedInput {
 /// Refusals that no later look can turn into a submit; their originals stay retained.
 pub(crate) fn permanent_no_key(reason: &str) -> bool {
     matches!(reason, "vetoed: frame_mismatch" | "vetoed: InvalidInput")
-        || reason.starts_with("vetoed: invalid_prompt:")
 }
 
 /// Whether the owner refused a retained input for a reason no later look clears.

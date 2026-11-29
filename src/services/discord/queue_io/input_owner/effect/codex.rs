@@ -186,12 +186,7 @@ pub(crate) fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64)
                 }
                 Err(Ok(veto)) => return vetoed(veto),
                 Err(Err(prompt)) => {
-                    let reason = if pre_key_hold {
-                        format!("invalid_prompt: {prompt}")
-                    } else {
-                        prompt
-                    };
-                    return refused(reason, super::Wait::Never, pre_key_hold);
+                    return refused(prompt, super::Wait::Never, pre_key_hold);
                 }
             };
             let buffer = format!("agentdesk-owner-idle-{session}");
