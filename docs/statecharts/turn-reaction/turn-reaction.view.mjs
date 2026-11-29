@@ -3,10 +3,10 @@ const word = { wait: "waiting", run: "running", ended: "TUI ended", final: "row 
 const turn = (v, t) =>
   `turn${t}${v.native[t] ? "" : " non-native"}${v.fail[t] ? " error" : ""} ${word[v.st[t]] ?? v.st[t]} ${v.view[t]}` +
   `${v.pb[t] ? " pathB-ran" : ""}${v.post[t] !== "none" ? ` posted-${v.post[t]}` : ""}` +
-  `${v.sett[t] ? " settled" : ""}${v.work[t] === "owed" ? " owed" : ""}${v.xc[t] ? " cleared-outside" : ""}`;
+  `${v.sett[t] ? " settled" : ""}${v.work[t] === "owed" ? " owed" : ""}${v.work[t] === "owedR" ? " owed-recovered" : ""}${v.xc[t] ? " cleared-outside" : ""}`;
 export const state = (v) =>
   `${v.watcher ? "watcher" : "no watcher"}${v.rs ? " restarted" : ""}${v.rb ? " rolled-back" : ""}` +
-  `${v.ep === 2 ? ` rerun-${v.rr}` : ""} | ${turn(v, 1)} | ${turn(v, 2)}`;
+  `${v.ep === 2 ? ` rerun-${v.rr}` : ""}${v.og < v.eg ? " promoted-head" : ""} | ${turn(v, 1)} | ${turn(v, 2)}`;
 export const colors = { "Watcher attached": "blue", "No watcher": "tan" };
 export const group = (v) => (v.watcher ? "Watcher attached" : "No watcher");
 const steps = {

@@ -6,24 +6,32 @@
 \* Owner "settle": the durable native settlement owes a reaction; a separate store keeps the
 \* owed work, a recovery scan rebuilds it from the settlement, and the work completes the
 \* exact episode only after O posted the whole run.
+\* Turn 1 may have been queued one generation before the restart that starts it, and may end
+\* with a closer the proof has to accept: no `result` record, or a raw last record without a
+\* newline that the capture cursor never passes.
 EXTENDS Naturals
 CONSTANT Owner, Guarded, PathBGuarded, BridgeClears, BridgeMarks, Durable, AllowRestart,
          NativeGuard, OwnerChecked, WholePost, FailAware, NativeProof, CaptureCanFail,
-         Recovery, SharedStore, AllowRollback, AllowRerun, AllowOutsideClear
+         Recovery, SharedStore, AllowRollback, AllowRerun, AllowOutsideClear, Shapes,
+         RangeComplete, RawWitness, GenRule, AllowPromote
 T == {1, 2}
 VARIABLES st, kind, native, fail, shape, watcher, post, sett, work, view, live, adds, pb,
-          bs, rs, rb, ep, rr, xc
+          bs, rs, rb, ep, rr, xc, og, eg
 vars == <<st, kind, native, fail, shape, watcher, post, sett, work, view, live, adds, pb,
-          bs, rs, rb, ep, rr, xc>>
+          bs, rs, rb, ep, rr, xc, og, eg>>
 Fixed == <<kind, native, fail, shape>>
 Term == {"done", "failed"}
+\* Owed work: written at the settlement with the pending owner captured, or rebuilt by the
+\* recovery scan with nothing captured.
+Owed == {"owed", "owedR"}
+Gen == IF rs THEN 2 ELSE 1
 
 Init == /\ st = [t \in T |-> "wait"]
         /\ kind \in {<<k, "user">> : k \in {"user", "cont"}}
         /\ native \in [T -> BOOLEAN]
         \* An error run and an odd run shape are enough on turn 1.
         /\ fail \in {<<f, FALSE>> : f \in BOOLEAN}
-        /\ shape \in {<<k, "plain">> : k \in {"plain", "odd"}}
+        /\ shape \in {<<k, "plain">> : k \in Shapes}
         /\ watcher \in {w \in BOOLEAN : (\E t \in T : ~native[t]) => w}
         /\ post = [t \in T |-> "none"]
         /\ sett = [t \in T |-> FALSE]
@@ -38,6 +46,8 @@ Init == /\ st = [t \in T |-> "wait"]
         /\ ep = 1
         /\ rr = "none"
         /\ xc = [t \in T |-> FALSE]
+        /\ og = 0
+        /\ eg = 0
 
 \* The reconciler: a foreign owner is refused; pending -> terminal; a live terminal is a no-op;
 \* otherwise a cold terminal removes every reaction and adds the mark again. A guarded call
@@ -61,15 +71,19 @@ Start(t) == /\ st[t] = "wait" /\ (t = 1 \/ st[1] = "final")
             /\ st' = [st EXCEPT ![t] = "run"]
             /\ view' = [view EXCEPT ![t] = IF kind[t] = "user" THEN "pending" ELSE "none"]
             /\ live' = [live EXCEPT ![t] = kind[t] = "user"]
+            \* A head queued at generation 1 keeps that generation as its reaction owner when a
+            \* later generation promotes it; the native episode carries the current generation.
+            /\ og' = IF t # 1 THEN og ELSE IF AllowPromote THEN 1 ELSE Gen
+            /\ eg' = IF t = 1 THEN Gen ELSE eg
             /\ UNCHANGED <<Fixed, watcher, post, sett, work, adds, pb, bs, rs, rb, ep, rr>>
             /\ UNCHANGED xc
 EndTui(t) == /\ st[t] = "run" /\ st' = [st EXCEPT ![t] = "ended"]
              /\ UNCHANGED <<Fixed, watcher, post, sett, work, view, live, adds, pb, bs, rs, rb,
                             ep, rr>>
-             /\ UNCHANGED xc
+             /\ UNCHANGED <<xc, og, eg>>
 Attach == /\ ~watcher /\ watcher' = TRUE
           /\ UNCHANGED <<st, Fixed, post, sett, work, view, live, adds, pb, bs, rs, rb, ep, rr>>
-          /\ UNCHANGED xc
+          /\ UNCHANGED <<xc, og, eg>>
 \* Path B reads the live row or its pre-relay copy. With NativeGuard it leaves a native turn's
 \* reaction to that turn's settlement owner.
 PathB(t) == /\ watcher /\ st[t] \in {"ended", "final"} /\ kind[t] = "user" /\ ~pb[t]
@@ -77,26 +91,26 @@ PathB(t) == /\ watcher /\ st[t] \in {"ended", "final"} /\ kind[t] = "user" /\ ~p
             /\ IF native[t] /\ NativeGuard THEN UNCHANGED <<view, live, adds>>
                ELSE Complete(t, PathBGuarded, "done", TRUE)
             /\ UNCHANGED <<st, Fixed, watcher, post, sett, work, bs, rs, rb, ep, rr>>
-            /\ UNCHANGED xc
+            /\ UNCHANGED <<xc, og, eg>>
 \* The durable native settlement, before the row CAS. Its owed-work write may fail.
 Record(t) == /\ Owner = "settle" /\ native[t] /\ st[t] = "ended" /\ ~sett[t]
              /\ sett' = [sett EXCEPT ![t] = TRUE]
              /\ \/ work' = [work EXCEPT ![t] = IF kind[t] = "user" THEN "owed" ELSE @]
                 \/ CaptureCanFail /\ UNCHANGED work
              /\ UNCHANGED <<st, Fixed, watcher, post, view, live, adds, pb, bs, rs, rb, ep, rr>>
-             /\ UNCHANGED xc
+             /\ UNCHANGED <<xc, og, eg>>
 \* The recovery scan rebuilds owed work from a durable Executed settlement with no record.
 Recover(t) == /\ Owner = "settle" /\ Recovery /\ sett[t] /\ kind[t] = "user"
               /\ work[t] = "none"
-              /\ work' = [work EXCEPT ![t] = "owed"]
+              /\ work' = [work EXCEPT ![t] = "owedR"]
               /\ UNCHANGED <<st, Fixed, watcher, post, sett, view, live, adds, pb, bs, rs, rb,
                              ep, rr>>
-              /\ UNCHANGED xc
+              /\ UNCHANGED <<xc, og, eg>>
 BridgeClear(t) == /\ BridgeClears /\ native[t] /\ st[t] = "ended" /\ bs[t] = "idle"
                   /\ bs' = [bs EXCEPT ![t] = "cleared"]
                   /\ IF kind[t] = "user" THEN Clear(t) ELSE UNCHANGED <<view, live>>
                   /\ UNCHANGED <<st, Fixed, watcher, post, sett, work, adds, pb, rs, rb, ep, rr>>
-                  /\ UNCHANGED xc
+                  /\ UNCHANGED <<xc, og, eg>>
 \* The row clear: native cleanup after its settlement, or the bridge's end.
 Finalize(t) == /\ st[t] = "ended"
                /\ ~BridgeClears \/ ~native[t] \/ bs[t] = "cleared"
@@ -106,65 +120,77 @@ Finalize(t) == /\ st[t] = "ended"
                   THEN Complete(t, FALSE, "done", TRUE)
                   ELSE UNCHANGED <<view, live, adds>>
                /\ UNCHANGED <<Fixed, watcher, post, sett, work, pb, bs, rs, rb, ep, rr>>
-               /\ UNCHANGED xc
+               /\ UNCHANGED <<xc, og, eg>>
 \* O posts a native run's pieces: some, then all. The r2 writer owner arms its hook at the end.
 PostPart(t) == /\ native[t] /\ st[t] \in {"ended", "final"} /\ post[t] = "none"
                /\ post' = [post EXCEPT ![t] = "part"]
                /\ UNCHANGED <<st, Fixed, watcher, sett, work, view, live, adds, pb, bs, rs, rb,
                               ep, rr>>
-               /\ UNCHANGED xc
+               /\ UNCHANGED <<xc, og, eg>>
 PostAll(t) == /\ post[t] = "part" /\ post' = [post EXCEPT ![t] = "all"]
               /\ work' = [work EXCEPT ![t] = IF Owner = "writer_end" /\ kind[t] = "user"
                                             THEN "owed" ELSE @]
               /\ UNCHANGED <<st, Fixed, watcher, sett, view, live, adds, pb, bs, rs, rb, ep, rr>>
-              /\ UNCHANGED xc
+              /\ UNCHANGED <<xc, og, eg>>
 \* The run proof: the whole run is posted (or only part, as a mutant), and the proof mode
-\* accepts every run shape (joined, no output, a large session, after a Stop hook).
+\* accepts the run's shape. "odd": joined, no output or a large session. "soft": the closer is
+\* `turn_duration` or `stop_hook_summary`, which the settled range ends on. "raw": the closer
+\* has no newline, so the capture cursor stops at its start and only its witness proves it.
 Proved(t) == /\ post[t] = "all" \/ (~WholePost /\ post[t] = "part")
-             /\ shape[t] = "plain" \/ NativeProof
+             /\ \/ shape[t] = "plain"
+                \/ shape[t] = "odd" /\ NativeProof
+                \/ shape[t] = "soft" /\ NativeProof /\ RangeComplete
+                \/ shape[t] = "raw" /\ NativeProof /\ RawWitness
+\* The guarded call's episode check on turn 1's target. Captured work pins the pending owner
+\* and its start attempt; recovered work has only the generation rule.
+GenOK == IF GenRule = "eq" THEN og = eg ELSE og <= eg
+Ours(t) == \/ ~OwnerChecked \/ t # 1
+           \/ work[t] = "owed" /\ ep = 1 /\ (GenRule = "le" \/ og = eg)
+           \/ work[t] = "owedR" /\ GenOK
 Mark(t) == IF fail[t] /\ FailAware THEN "failed" ELSE "done"
-React(t) == /\ work[t] = "owed"
+React(t) == /\ work[t] \in Owed
             /\ Owner = "writer_end" \/ Proved(t)
             /\ work' = [work EXCEPT ![t] = "done"]
-            /\ Complete(t, Guarded, Mark(t), ~OwnerChecked \/ t # 1 \/ ep = 1)
+            /\ Complete(t, Guarded, Mark(t), Ours(t))
             /\ UNCHANGED <<st, Fixed, watcher, post, sett, pb, bs, rs, rb, ep, rr>>
-            /\ UNCHANGED xc
+            /\ UNCHANGED <<xc, og, eg>>
 \* A later execution of turn 1's message: a new episode owns the same target.
 Rerun == /\ AllowRerun /\ rr = "none" /\ st[1] = "final" /\ kind[1] = "user" /\ native[1]
          /\ rr' = "run" /\ ep' = 2
          /\ view' = [view EXCEPT ![1] = "pending"] /\ live' = [live EXCEPT ![1] = TRUE]
          /\ adds' = [adds EXCEPT ![1] = 0] /\ xc' = [xc EXCEPT ![1] = FALSE]
-         /\ UNCHANGED <<st, Fixed, watcher, post, sett, work, pb, bs, rs, rb>>
+         /\ og' = Gen
+         /\ UNCHANGED <<st, Fixed, watcher, post, sett, work, pb, bs, rs, rb, eg>>
 RerunEnd == /\ rr = "run" /\ rr' = "ended"
             /\ UNCHANGED <<st, Fixed, watcher, post, sett, work, view, live, adds, pb, bs, rs, rb,
                            ep>>
-            /\ UNCHANGED xc
+            /\ UNCHANGED <<xc, og, eg>>
 RerunDone == /\ rr = "ended" /\ rr' = "done" /\ Complete(1, TRUE, "done", TRUE)
              /\ UNCHANGED <<st, Fixed, watcher, post, sett, work, pb, bs, rs, rb, ep>>
-             /\ UNCHANGED xc
+             /\ UNCHANGED <<xc, og, eg>>
 \* One dcserver restart: memory is lost; durable work survives.
 Restart == /\ AllowRestart /\ ~rs /\ rs' = TRUE
            /\ live' = [t \in T |-> FALSE]
-           /\ work' = [t \in T |-> IF Durable \/ work[t] # "owed" THEN work[t] ELSE "none"]
+           /\ work' = [t \in T |-> IF Durable \/ work[t] \notin Owed THEN work[t] ELSE "none"]
            /\ UNCHANGED <<st, Fixed, watcher, post, sett, view, adds, pb, bs, rb, ep, rr>>
-           /\ UNCHANGED xc
+           /\ UNCHANGED <<xc, og, eg>>
 \* One rollback to the previous binary: its catch-up projection consumes a posted entry from a
 \* shared pending file and leaves no record.
 Rollback == /\ AllowRollback /\ ~rb /\ rb' = TRUE
-            /\ work' = [t \in T |-> IF SharedStore /\ work[t] = "owed" /\ post[t] = "all"
+            /\ work' = [t \in T |-> IF SharedStore /\ work[t] \in Owed /\ post[t] = "all"
                                     THEN "none" ELSE work[t]]
             /\ UNCHANGED <<st, Fixed, watcher, post, sett, view, live, adds, pb, bs, rs, ep, rr>>
-            /\ UNCHANGED xc
+            /\ UNCHANGED <<xc, og, eg>>
 \* A clear the owner does not control: the health watchdog or the 7-day intake sweep.
 OutsideClear(t) == /\ AllowOutsideClear /\ view[t] = "pending"
                    /\ view' = [view EXCEPT ![t] = "none"] /\ live' = [live EXCEPT ![t] = FALSE]
                    /\ xc' = [xc EXCEPT ![t] = TRUE]
                    /\ UNCHANGED <<st, Fixed, watcher, post, sett, work, adds, pb, bs, rs, rb, ep,
-                                  rr>>
+                                  rr, og, eg>>
 Evict(t) == /\ view[t] \in Term /\ live[t] /\ live' = [live EXCEPT ![t] = FALSE]
             /\ UNCHANGED <<st, Fixed, watcher, post, sett, work, view, adds, pb, bs, rs, rb, ep,
                            rr>>
-            /\ UNCHANGED xc
+            /\ UNCHANGED <<xc, og, eg>>
 
 Next == \/ Attach \/ Restart \/ Rollback \/ Rerun \/ RerunEnd \/ RerunDone
         \/ \E t \in T : \/ Start(t) \/ EndTui(t) \/ PathB(t) \/ Record(t) \/ Recover(t)
