@@ -488,6 +488,9 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
         pending_retry_channels,
         clock,
     } = deps;
+    if !tenure_gate::sweep_allowed(shared, provider).await {
+        return;
+    }
     let Some(root) = runtime_store::last_message_root() else {
         return;
     };

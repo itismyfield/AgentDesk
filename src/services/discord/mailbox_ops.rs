@@ -266,6 +266,9 @@ pub(super) fn maybe_schedule_catch_up_retry_after_queue_drain(
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         return false;
     };
+    if !super::catch_up::tenure_gate::retry_may_take(shared, provider) {
+        return false;
+    }
 
     let Some(retry_state) =
         take_catch_up_retry_checkpoint_after_queue_drain(shared, channel_id, queue_len_after)
