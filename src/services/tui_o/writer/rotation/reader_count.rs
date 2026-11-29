@@ -1,6 +1,6 @@
 //! The reader count health alarms on: readers that may still be written. An old source whose
 //! execution a later one replaced in its pane is left out while fully read.
-//! The retention alarm also leaves out such Claude sources that the age policy alone will release.
+//! The retention alarm also leaves out such Claude sources whose known dialogue age is still Young.
 
 use super::*;
 use crate::services::tui_o::writer::actor::automatic_age;
@@ -21,15 +21,18 @@ impl<B: BindingEvents> Sources<B> {
     ) {
         let raw = self.readers.iter().filter(|r| r.reading()).count();
         self.judge_replaced(writer);
-        let left_out: Vec<&Reader> = (self.readers.iter())
-            .filter(|r| r.reading() && self.replaced_and_read(r))
+        let left_out: Vec<usize> = (0..self.readers.len())
+            .filter(|&i| self.readers[i].reading() && self.replaced_and_read(&self.readers[i]))
             .collect();
         let count = raw - left_out.len();
-        let now = SystemTime::now();
-        let stalled: Vec<_> = (left_out.into_iter())
-            .filter(|r| !(self.provider == ShadowProvider::Claude && held_by_age(r, now)))
-            .map(|r| source_key(&r.source))
-            .collect();
+        let (claude, now) = (self.provider == ShadowProvider::Claude, SystemTime::now());
+        let mut stalled = Vec::new();
+        for i in left_out {
+            let reader = &mut self.readers[i];
+            if !(claude && young(reader, writer.store(), now)) {
+                stalled.push(source_key(&reader.source));
+            }
+        }
         if count > MAX_READERS && !self.readers_alarmed {
             writer.alarm(WriterAlarm::TooManyReaders { count });
         }
@@ -112,11 +115,23 @@ impl<B: BindingEvents> Sources<B> {
     }
 }
 
-/// A stat failure keeps the source counted.
-fn held_by_age(reader: &Reader, now: SystemTime) -> bool {
-    (reader.capture.as_ref())
-        .and_then(|c| c.fingerprint().ok())
-        .is_some_and(|fp| automatic_age::held_by_age(fp.len, fp.modified, now))
+/// Whether the sweep's age check would hold this Claude source as Young; an unknown age or a
+/// stat failure keeps it counted. The age is read again only after the descriptor changed.
+fn young(reader: &mut Reader, store: &ChannelStore, now: SystemTime) -> bool {
+    let Some(fp) = (reader.capture.as_ref()).and_then(|c| c.fingerprint().ok()) else {
+        return false;
+    };
+    let last = match &reader.age {
+        Some((seen, last)) if *seen == fp => *last,
+        _ => {
+            let read =
+                |c: &Cursor| automatic_age::last_dialogue_for(c, ShadowProvider::Claude, None);
+            let last = store.cursor(&reader.source).and_then(read);
+            reader.age = Some((fp, last));
+            last
+        }
+    };
+    automatic_age::young(last, now)
 }
 
 /// Every bind of `key` ran in `pane` before the hop, under a nonce the pane's latest known
