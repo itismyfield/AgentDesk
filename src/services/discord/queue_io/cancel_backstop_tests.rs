@@ -747,7 +747,7 @@ mod waiting_input_cancel {
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::queued_head::v2::Owner;
     use crate::services::turn_orchestrator::{
-        ActiveTurnKind, pending_queue_item_to_intervention, v2_queue,
+        ActiveTurnKind, QueueExitKind, pending_queue_item_to_intervention, v2_queue,
     };
     use axum::http::StatusCode;
 
@@ -1023,11 +1023,8 @@ mod waiting_input_cancel {
         ) -> (StatusCode, serde_json::Value) {
             use tower::ServiceExt;
             let registry = Some(self.registry.clone());
-            let app = crate::services::discord::herdr_terminate::route_tests::app(
-                None,
-                registry,
-                Some(pool.clone()),
-            );
+            let app =
+                crate::server::routes::herdr_terminate_test_app(None, registry, Some(pool.clone()));
             let request = axum::http::Request::builder().method(method).uri(uri);
             let request = match content_type {
                 Some(value) => request.header("content-type", value),
