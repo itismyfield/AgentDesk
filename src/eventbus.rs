@@ -112,10 +112,7 @@ impl BroadcastBus {
 
     /// Sequence number of an id minted by this incarnation, `None` otherwise.
     fn sequence_of(&self, event_id: &str) -> Option<u64> {
-        let (incarnation, sequence) = event_id.rsplit_once('-')?;
-        if incarnation != self.incarnation {
-            return None;
-        }
+        let (_, sequence) = event_id.rsplit_once('-')?;
         sequence.parse().ok()
     }
 }
