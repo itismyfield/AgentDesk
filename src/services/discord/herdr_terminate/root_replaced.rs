@@ -365,8 +365,7 @@ async fn settle_retired_inflight(
 ) -> Result<(), String> {
     #[cfg(unix)]
     {
-        actor_quiet(shared, channel).await?;
-        admission_quiet(&record.owner.logical_key)?;
+        quiet(shared, provider, channel, &record.owner.logical_key).await?;
         no_key_inflight::settle(shared, pool, provider, channel, row, record).await
     }
     #[cfg(not(unix))]

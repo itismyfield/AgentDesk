@@ -1,9 +1,5 @@
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
-#[cfg(not(unix))]
-use crate::db::dispatched_sessions::hosted_execution::retire_pg;
-#[cfg(unix)]
-use crate::services::herdr_launch::retire::retire_and_withhold;
+use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, retire_pg};
 use crate::services::herdr_launch::retire_own_pending;
 use crate::services::session_host::HostPresence;
 
@@ -154,18 +150,9 @@ async fn retire_missing(
     location: &HostedLocation,
 ) -> Result<Resolution, String> {
     let outcome = if record.expected.is_some() {
-        #[cfg(unix)]
-        {
-            retire_and_withhold(target.pool, observed, record)
-                .await
-                .map_err(|error| format!("{error:?}"))?
-        }
-        #[cfg(not(unix))]
-        {
-            retire_pg(target.pool, observed, target.owner, target.nonce)
-                .await
-                .map_err(|error| format!("{error:?}"))?
-        }
+        retire_pg(target.pool, observed, target.owner, target.nonce)
+            .await
+            .map_err(|error| format!("{error:?}"))?
     } else {
         retire_own_pending(target.pool, target.owner, target.nonce, Some(location)).await?
     };
