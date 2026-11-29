@@ -129,9 +129,6 @@ fn decide(
         if heartbeat_age.is_some_and(|age| age >= SETTLE_AFTER) {
             return Decision::Settle;
         }
-        if crate::services::cluster::node_registry::node_awaits_gateway(row, provider.as_str()) {
-            return Decision::Deny;
-        }
     }
     match SETTLE_AFTER.checked_sub(tenure_age) {
         Some(left) if !left.is_zero() => Decision::Wait(left),
