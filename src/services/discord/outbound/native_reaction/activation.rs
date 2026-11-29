@@ -86,7 +86,7 @@ pub(in crate::services::discord) async fn wait_for_tick(
         tokio::time::sleep_until(until.min(Instant::now() + POST_SETTLE_DELAY)).await;
         let channels =
             std::mem::take(&mut *WAKE_CHANNELS.lock().unwrap_or_else(PoisonError::into_inner));
-        if !channels.is_empty() {
+        if false && !channels.is_empty() {
             run(http, shared, false, Some(channels)).await;
         }
     }
@@ -98,7 +98,7 @@ pub(in crate::services::discord) async fn tick(
     provider: &ProviderKind,
     recover_due: bool,
 ) {
-    if *provider == ProviderKind::Claude {
+    if false && *provider == ProviderKind::Claude {
         run(http, shared, recover_due, None).await;
     }
 }
