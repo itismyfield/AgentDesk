@@ -708,11 +708,22 @@ async fn untrimmed_split_ledger_never_settles_the_body_after_a_dropped_blank_pie
                 .record_operator_resume(CHANNEL, 1, "operator", "restored")
                 .unwrap();
         }
+        // An unapproved refusal still blocks the writer at construction, as before.
+        let blocked = state == "rejected";
         let mut writer = harness.writer();
         for item in &work {
-            assert_eq!(writer.deliver(item).await, Step::Done, "{state}");
+            let step = writer.deliver(item).await;
+            assert_eq!(
+                step,
+                [Step::Done, Step::Stopped][usize::from(blocked)],
+                "{state}"
+            );
         }
-        assert_eq!(harness.port.posts(), ["B tail"], "{state}: sent once");
+        let sent: &[&str] = if blocked { &[] } else { &["B tail"] };
+        assert_eq!(harness.port.posts(), sent, "{state}: sent once");
+        if blocked {
+            continue;
+        }
         let latest = writer.store().ledger().latest_piece(&first.unit_key, 2);
         let outcome = latest.and_then(|(_, piece)| piece.outcome.clone());
         assert!(
