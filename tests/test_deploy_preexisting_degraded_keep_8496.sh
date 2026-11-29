@@ -77,15 +77,23 @@ run_gate() {
         CURL_FIXTURE_BODY="$2"
         eval "$GATE_BLOCK"
         [ "$REL_HEALTHY" = true ] && echo GATE_KEPT_NEW
-    ) > "$TMP_ROOT/gate.log" 2>&1 || true
+    ) > "$TMP_ROOT/gate.log" 2>&1 || GATE_RC=$?
 }
 expect_keep() {
+    GATE_RC=0
     run_gate "$2" "$3"
     if grep -q GATE_KEPT_NEW "$TMP_ROOT/gate.log"; then pass "$1"; else fail "$1 — rolled back: $(tail -3 "$TMP_ROOT/gate.log")"; fi
 }
+# A rollback is the gate's own exit 1 after a rollback verdict, not any other failure.
 expect_rollback() {
+    GATE_RC=0
     run_gate "$2" "$3"
-    if grep -q GATE_KEPT_NEW "$TMP_ROOT/gate.log"; then fail "$1 — kept the new binary"; else pass "$1"; fi
+    if [ "$GATE_RC" = 1 ] && grep -q '^▸ \[rollback-verdict\] rollback ' "$TMP_ROOT/gate.log" \
+        && ! grep -q GATE_KEPT_NEW "$TMP_ROOT/gate.log"; then
+        pass "$1"
+    else
+        fail "$1 — rc=$GATE_RC without a rollback verdict: $(tail -3 "$TMP_ROOT/gate.log")"
+    fi
 }
 
 [ -n "$GATE_BLOCK" ] || { echo "release gate block not found" >&2; exit 1; }
@@ -114,6 +122,8 @@ expect_rollback "a channel prefix is not the same channel" "$BEFORE" \
 expect_rollback "a channel suffix is not the same channel" "$BEFORE" \
     "$(body '["tui_o:schema_blocked:11100000000000000000"]')"
 expect_rollback "an empty baseline accepts nothing" "" "$KNOWN"
+expect_rollback "the same channel and kind absent from the baseline rolls back" "$SCHEMA_B" \
+    "$(body "[\"$SCHEMA_A\"]")"
 expect_rollback "a regex-shaped baseline is not a pattern" 'tui_o:schema_blocked:.*' "$KNOWN"
 
 echo "§2 a body that is not serving degraded still rolls back"
@@ -144,9 +154,9 @@ capture() {
     DEPLOY_DEGRADED_BEFORE=stale
     REL_PORT=1 _capture_deploy_preexisting_reader_alarms >/dev/null
 }
-capture "$(body "[\"$SCHEMA_A\",\"tui_o:too_many_readers:7\"]")"
-expect_equal "the snapshot keeps every pre-restart reason" "${DEPLOY_DEGRADED_BEFORE:-}" \
-    "$SCHEMA_A,tui_o:too_many_readers:7"
+capture "$(body "[\"$SCHEMA_A\",\"tui_o:too_many_readers:7\",\"tui_o:released:9\"]")"
+expect_equal "the snapshot keeps only the reasons that already blocked" "${DEPLOY_DEGRADED_BEFORE:-}" \
+    "$SCHEMA_A"
 expect_equal "the reader snapshot is unchanged" "$DEPLOY_PREEXISTING_READER_CHANNEL_IDS" 7
 for malformed in '' '{' '[]' '{"degraded_reasons":"x"}' '{"degraded_reasons":["a",null]}' \
     '{"degraded_reasons":["a,b"]}'; do
@@ -155,6 +165,19 @@ for malformed in '' '{' '[]' '{"degraded_reasons":"x"}' '{"degraded_reasons":["a
 done
 capture "$(body '[]')"
 expect_equal "a healthy snapshot has an empty baseline" "${DEPLOY_DEGRADED_BEFORE:-}" ""
+
+echo "§3b a reason nonblocking before by structural proof is no baseline once the proof is gone"
+STANDBY_BEFORE=$(cat "$REPO_ROOT/tests/fixtures/health_mixed_standby_7908.json")
+capture "$STANDBY_BEFORE"
+expect_equal "the proven standby reasons are not baseline blockers" "${DEPLOY_DEGRADED_BEFORE:-}" ""
+STANDBY_LOST=${STANDBY_BEFORE/standby:complete/standby:incomplete}
+expect_rollback "the same standby reasons without their proof roll back" "$DEPLOY_DEGRADED_BEFORE" "$STANDBY_LOST"
+capture "${STANDBY_BEFORE/\"provider:codex:gateway_standby\",/\"provider:codex:gateway_standby\",\"$SCHEMA_A\",}"
+expect_equal "a known blocker beside proven standby reasons is captured alone" "${DEPLOY_DEGRADED_BEFORE:-}" "$SCHEMA_A"
+expect_keep "the known blocker with standby proof intact keeps" "$DEPLOY_DEGRADED_BEFORE" \
+    "${STANDBY_BEFORE/\"provider:codex:gateway_standby\",/\"provider:codex:gateway_standby\",\"$SCHEMA_A\",}"
+expect_rollback "the known blocker with standby proof lost rolls back" "$DEPLOY_DEGRADED_BEFORE" \
+    "${STANDBY_LOST/\"provider:codex:gateway_standby\",/\"provider:codex:gateway_standby\",\"$SCHEMA_A\",}"
 
 echo "§4 the decision agrees with and without jq"
 if ! command -v jq >/dev/null 2>&1; then
@@ -173,22 +196,88 @@ else
 fi
 
 echo "§5 the real deploy reports a kept degraded release as such"
-if python3 - "$DEPLOY" <<'PY'
-from pathlib import Path
-import sys
-
-text = Path(sys.argv[1]).read_text()
-lines = text.splitlines()
-sourced = '. "$(dirname "$0")/lib/deploy_preexisting_degraded.sh"' in lines[:10]
-healthy = next(i for i, line in enumerate(lines) if line.strip() == 'echo "✓ Release is healthy on :${REL_PORT}"')
-kept = [i for i, line in enumerate(lines) if "DEPLOY_KEPT_PREEXISTING_DEGRADED" in line]
-raise SystemExit(0 if sourced and len(kept) >= 2 and kept[-1] < healthy else 1)
-PY
-then
-    pass "deploy-release sources the helper and labels the kept release"
+if sed -n 1,10p "$DEPLOY" | grep -qxF '. "$(dirname "$0")/lib/deploy_preexisting_degraded.sh"'; then
+    pass "deploy-release sources the helper"
 else
-    fail "deploy-release does not source the helper or label the kept release"
+    fail "deploy-release does not source the helper"
 fi
+SUMMARY_BLOCK=$(awk '
+    /^if (\[ "\$\{DEPLOY_KEPT_PREEXISTING_DEGRADED|_health_json_unhealthy_only_no_provider_runtimes )/ { printing = 1 }
+    printing { print }
+    printing && /^fi$/ { exit }
+' "$DEPLOY")
+summary=$(
+    export REL_PORT=1 DEPLOY_KEPT_PREEXISTING_DEGRADED=1
+    export WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON="{\"db\":true,\"server_up\":true,\"status\":\"degraded\",\"fully_recovered\":false,\"degraded_reasons\":[\"$SCHEMA_A\"]}"
+    eval "$SUMMARY_BLOCK"
+)
+if [[ "$summary" == *"degraded only by causes present before the deploy (#8496)"* ]]; then
+    pass "the kept-release warning wins over startup recovery in the summary"
+else
+    fail "the summary hid the kept-release warning: $summary"
+fi
+
+echo "§6 the primary re-judges a peer keep-new with the peer's own baseline"
+definition=$(extract_function _wait_for_peer_deploy_verdict)
+[ -n "$definition" ] || { echo "missing function: _wait_for_peer_deploy_verdict" >&2; exit 1; }
+eval "$definition"
+export DEPLOY_PEER_VERDICT_TIMEOUT_SECS=0 DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
+PEER_MARKER=success PEER_HEAD=target-head PEER_BODY="$KNOWN" PEER_BASELINE="kept:$SCHEMA_A,$SCHEMA_B"
+_probe_peer_deploy_state() {
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$PEER_MARKER" fixture-marker "$PEER_HEAD" read \
+        false fixture-health "$PEER_BODY" "$PEER_BASELINE"
+}
+_report_peer_verdict_failure() { printf '%s\n' "$@"; }
+peer_ok() {
+    DEPLOY_DEGRADED_BEFORE="$PRIMARY_BASELINE" _wait_for_peer_deploy_verdict fixture-peer log manifest 1 target-head \
+        > "$TMP_ROOT/peer.log" 2>&1
+}
+expect_peer() {
+    if peer_ok; then
+        [ "$2" = ok ] && pass "$1" || fail "$1 — the primary accepted the peer"
+    else
+        [ "$2" = fail ] && pass "$1" || fail "$1 — the primary refused: $(head -3 "$TMP_ROOT/peer.log")"
+    fi
+}
+PRIMARY_BASELINE=""
+expect_peer "a peer kept on its own known reasons verifies on the primary" ok
+PEER_BODY=$(body "[\"$SCHEMA_A\",\"tui_o:ledger_violation:1110000000000000000\"]")
+expect_peer "a new reason on the peer after its keep-new fails" fail
+PEER_BODY=$(printf '{"db":false,"dashboard":true,"server_up":true,"status":"degraded","degraded_reasons":["%s"]}' "$SCHEMA_A")
+expect_peer "a peer whose DB went down fails" fail
+PEER_BODY=$(printf '{"db":true,"dashboard":true,"server_up":false,"status":"degraded","degraded_reasons":["%s"]}' "$SCHEMA_A")
+expect_peer "a peer whose server went down fails" fail
+PEER_BODY="$KNOWN" PEER_HEAD=other-head
+expect_peer "a peer on another target SHA fails" fail
+PEER_HEAD=target-head PEER_BASELINE=none
+expect_peer "a peer log without its keep-new baseline fails" fail
+PEER_BASELINE=""
+expect_peer "a probe without the baseline field fails" fail
+PRIMARY_BASELINE="$SCHEMA_A,$SCHEMA_B" PEER_BASELINE=none
+expect_peer "the primary's own baseline is never applied to the peer" fail
+PRIMARY_BASELINE="" PEER_BASELINE="kept:$SCHEMA_A,$SCHEMA_B" PEER_MARKER=running
+expect_peer "a peer without its success marker is not verified" fail
+
+echo "§7 the peer probe binds the baseline to the deploy log that carries the marker"
+definition=$(extract_function _probe_peer_deploy_state)
+[ -n "$definition" ] || { echo "missing function: _probe_peer_deploy_state" >&2; exit 1; }
+eval "$definition"
+export DEPLOY_SSH_CONNECT_TIMEOUT=1
+ssh() { local command="${*: -1}"; eval "${command/bash -lc/bash -c}"; }
+probe_baseline() {
+    printf '%s\n' "$@" > "$TMP_ROOT/peer-deploy.log"
+    printf '{"repo_head":"target-head"}' > "$TMP_ROOT/peer-manifest.json"
+    _probe_peer_deploy_state fixture-peer "$TMP_ROOT/peer-deploy.log" "$TMP_ROOT/peer-manifest.json" 1 \
+        | awk -F '\t' '{ print $NF }'
+}
+KEEP_LINE="▸ [rollback-verdict] keep-new blocking=<$SCHEMA_A> before=<$SCHEMA_A,$SCHEMA_B> new=<none>"
+expect_equal "a keep-new line yields the peer's own baseline" \
+    "$(probe_baseline "$KEEP_LINE" '═══ Deploy Complete ═══')" "kept:$SCHEMA_A,$SCHEMA_B"
+expect_equal "a later rollback verdict clears the baseline" \
+    "$(probe_baseline "$KEEP_LINE" "▸ [rollback-verdict] rollback blocking=<x> before=<none> new=<x>")" none
+expect_equal "an empty keep-new baseline yields none" \
+    "$(probe_baseline "▸ [rollback-verdict] keep-new blocking=<x> before=<none> new=<none>")" none
+expect_equal "a log without a verdict yields none" "$(probe_baseline '═══ Deploy Complete ═══')" none
 
 if [ "$FAILURES" -gt 0 ]; then
     echo "$FAILURES failure(s)" >&2
