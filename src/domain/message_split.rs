@@ -241,3 +241,28 @@ pub(crate) fn split_for_shadow(text: &str) -> Vec<(String, usize)> {
     };
     split_message(text).into_iter().map(with_units).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shadow_pieces_drop_the_edge_and_blank_whitespace_discord_trims() {
+        let a = "a".repeat(1980);
+        let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        for text in [
+            format!("{a}\n\n{}", "b".repeat(100)),
+            format!("{a}\n  - item"),
+            format!("{a}\n{}\nb", " ".repeat(1995)),
+        ] {
+            let pieces = split_for_shadow(&text);
+            assert!(pieces.len() > 1, "{text:?} must split");
+            for (piece, units) in &pieces {
+                assert!(!piece.is_empty() && piece.trim() == piece, "{piece:?}");
+                assert_eq!(*units, discord_message_units(piece));
+            }
+            let joined: Vec<_> = pieces.iter().map(|(piece, _)| piece.as_str()).collect();
+            assert_eq!(words(&joined.join(" ")), words(&text), "no content is lost");
+        }
+    }
+}

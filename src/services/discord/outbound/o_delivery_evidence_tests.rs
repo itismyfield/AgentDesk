@@ -2015,3 +2015,22 @@ async fn i7441d5_durable_post_confirmation_rejects_foreign_or_changed_identity()
         );
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn pieces_split_at_paragraph_and_list_edges_are_confirmed_and_prove_the_episode() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let body = format!("{}\n\n{}\n  - item", "a".repeat(1980), "b".repeat(1985));
+    let f = Fixture::confirmed_with_prefix(744600, &[&body], 0, false).await;
+    let plan = f.plan();
+    let local = fixture_local(&f).unwrap();
+    assert_eq!(plan.pieces.len(), 3);
+    for piece in &plan.pieces {
+        let confirmed = local.confirmed_post(&piece.key, piece.index, 42);
+        assert!(confirmed.is_some(), "{:?}", piece.payload);
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    let proof = episode(&f.root, None, &*f.port, &plan, deadline).await;
+    assert!(proof.is_some(), "every piece is proven");
+}
