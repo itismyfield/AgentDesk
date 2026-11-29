@@ -635,6 +635,7 @@ mod tests {
     fn prepared(serial: u64, anchor_id: u64) -> LedgerEntry {
         let (unit_key, payload) = (unit(&format!("m{serial}")), format!("piece {serial}"));
         LedgerEntry::Prepared {
+            reply_to: None,
             notice_origin: None,
             local_retry: None,
             serial,

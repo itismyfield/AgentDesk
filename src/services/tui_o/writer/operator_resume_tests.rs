@@ -10,6 +10,7 @@ async fn operator_resume_latest_legacy_posted_does_not_reblock_old_rejection() {
     let mut channel = harness.channel();
     for entry in [
         LedgerEntry::Prepared {
+            reply_to: None,
             notice_origin: None,
             local_retry: None,
             serial: 0,
@@ -24,6 +25,7 @@ async fn operator_resume_latest_legacy_posted_does_not_reblock_old_rejection() {
             status: 403,
         },
         LedgerEntry::Prepared {
+            reply_to: None,
             notice_origin: None,
             local_retry: None,
             serial: 1,

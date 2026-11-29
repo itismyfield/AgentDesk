@@ -65,6 +65,7 @@ fn large_notice_does_not_hide_body_receipt(notice_first: bool) {
     }
     channel
         .append_ledger(LedgerEntry::Prepared {
+            reply_to: None,
             serial: 0,
             unit_key: body.clone(),
             piece_index: 0,
@@ -138,6 +139,7 @@ fn corrupt_large_notice_and_oversized_delivery_rows_stay_unavailable() {
     };
     channel
         .append_ledger(LedgerEntry::Prepared {
+            reply_to: None,
             serial: 0,
             unit_key: body.clone(),
             piece_index: 0,
@@ -193,6 +195,7 @@ fn corrupt_large_notice_and_oversized_delivery_rows_stay_unavailable() {
         &serde_json::to_vec(&ledger::LedgerLine {
             at: chrono::Utc::now(),
             entry: LedgerEntry::Prepared {
+                reply_to: None,
                 serial: 1,
                 unit_key: body.clone(),
                 piece_index: 1,
@@ -251,6 +254,7 @@ fn growing_ledger_is_read_past_the_last_observation_with_the_full_answer() {
     };
     let prepared = |serial: u64, unit_key: &UnitKey, payload: &str| {
         line(LedgerEntry::Prepared {
+            reply_to: None,
             serial,
             unit_key: unit_key.clone(),
             piece_index: 0,

@@ -12,6 +12,7 @@ fn key() -> UnitKey {
 
 fn prepared(serial: u64) -> LedgerEntry {
     LedgerEntry::Prepared {
+        reply_to: None,
         notice_origin: None,
         local_retry: None,
         serial,

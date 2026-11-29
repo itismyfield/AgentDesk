@@ -571,9 +571,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             anchor_id,
                             epoch,
                             local_retry: local_retry.clone(),
+                            reply_to: Some(reply_to),
                         };
                         let origin = piece.output_origin.clone();
-                        prepared::append_origins(store, serial, origin, reply_to)
+                        prepared::append_origins(store, serial, origin)
                             .map_err(Refusal::Violation)?;
                         store
                             .append_ledger(prepared())
@@ -913,7 +914,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         let ledger = self.store.ledger();
         let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
         let (origin, reply) = self.piece_origins(permit.key());
-        prepared::append_origins(&mut self.store, serial, origin, reply)?;
+        prepared::append_origins(&mut self.store, serial, origin)?;
         let prepared = || LedgerEntry::Prepared {
             notice_origin: None,
             serial,
@@ -923,6 +924,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
             anchor_id,
             epoch,
             local_retry: None,
+            reply_to: Some(reply),
         };
         // As for an original: a failed append created no request, and recovery may drop it.
         if let Err(error) = self.store.append_ledger(prepared()) {

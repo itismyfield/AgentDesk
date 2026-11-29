@@ -1,5 +1,5 @@
-//! What a piece's `Prepared` relies on besides its payload: the output origin and the reply
-//! anchor, each written to the ledger before the `Prepared` itself.
+//! What a piece's `Prepared` relies on besides its payload: the output origin, written to the
+//! ledger before it, and the reply anchor it carries.
 
 use super::*;
 pub(super) use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
@@ -11,17 +11,11 @@ pub(super) fn append_origins(
     store: &mut ChannelStore,
     serial: u64,
     origin: Option<Artifact>,
-    reply_to: Option<u64>,
 ) -> Result<(), String> {
     if let Some(artifact) = origin {
         store
             .append_ledger(LedgerEntry::OutputOrigin { serial, artifact })
             .map_err(|e| format!("output origin: {e:?}"))?;
-    }
-    if let Some(anchor) = reply_to {
-        store
-            .append_ledger(LedgerEntry::ReplyTo { serial, anchor })
-            .map_err(|e| format!("reply anchor: {e:?}"))?;
     }
     Ok(())
 }
@@ -40,11 +34,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     /// The anchor the piece replies to, durable before it is returned; `Err` keeps it owed.
     pub(super) async fn reply_for(&mut self, piece: &PieceWork) -> Result<Option<u64>, Step> {
-        // A `ReplyTo` left durable without its `Prepared` stays that serial's reply.
-        let ledger = self.store.ledger();
-        if let Some(anchor) = ledger.reply_to(ledger.next_serial()) {
-            return Ok(Some(anchor));
-        }
         let coord = match &piece.reply {
             Some(ReplyRef::At(coord)) => coord,
             Some(ReplyRef::Fixed(anchor)) => return Ok(Some(*anchor)),

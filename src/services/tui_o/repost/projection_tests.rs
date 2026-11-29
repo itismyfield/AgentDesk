@@ -66,6 +66,7 @@ fn seed_rejection(harness: &Harness, native: &str, serial: u64, approve: bool) {
     let mut channel = harness.channel();
     let anchor_id = channel.ledger().anchor();
     let prepared = LedgerEntry::Prepared {
+        reply_to: None,
         notice_origin: None,
         local_retry: None,
         serial,

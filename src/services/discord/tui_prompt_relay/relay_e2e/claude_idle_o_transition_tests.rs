@@ -624,6 +624,7 @@ fn only_posted_or_legitimate_excluded_anchor_and_all_pieces_count() {
                 e.writer
                     .store()
                     .append_ledger(LedgerEntry::Prepared {
+                        reply_to: None,
                         notice_origin: None,
                         serial: 0,
                         unit_key: p.unit_key.clone(),
@@ -867,6 +868,7 @@ fn multipart_anchor_needs_every_piece_posted() {
             e.writer
                 .store()
                 .append_ledger(LedgerEntry::Prepared {
+                    reply_to: None,
                     notice_origin: None,
                     serial: i as u64,
                     unit_key: p.unit_key.clone(),
@@ -895,6 +897,7 @@ fn multipart_anchor_needs_every_piece_posted() {
         e.writer
             .store()
             .append_ledger(LedgerEntry::Prepared {
+                reply_to: None,
                 notice_origin: None,
                 serial,
                 unit_key: last.unit_key.clone(),
