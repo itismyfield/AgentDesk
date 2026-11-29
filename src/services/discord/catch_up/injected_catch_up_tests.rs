@@ -432,8 +432,9 @@ async fn drain_retry(
 ) -> (bool, bool, bool) {
     let channel_id = ChannelId::new(8_518_021);
     let (_log, _rest) = discord::shared_state::test_rest::recording_mock(1, channel_id.get()).await;
-    let retry = crate::services::discord::catch_up::CatchUpRetryState::new(
+    let retry = crate::services::discord::catch_up::CatchUpRetryState::new_at(
         message_id_with_age(1, Duration::from_secs(60)).get(),
+        std::time::Instant::now(),
     );
     shared.catch_up_retry_pending.insert(channel_id, retry);
     let took =
