@@ -6,6 +6,7 @@ use tracing::{Event, Span, Subscriber};
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::Context;
+use tracing_subscriber::registry::LookupSpan;
 
 // The pre-census tests can still count real SQLx events for the held-gate control.
 #[derive(Clone, Default)]
@@ -35,7 +36,10 @@ impl Census {
         Self::default()
     }
 
-    fn layer<S: Subscriber>(&self) -> impl Layer<S> {
+    fn layer<S>(&self) -> impl Layer<S>
+    where
+        S: Subscriber + for<'a> LookupSpan<'a>,
+    {
         self.clone()
             .with_filter(filter_fn(|meta| meta.target() == "sqlx::query"))
     }
@@ -55,7 +59,10 @@ impl Census {
     }
 }
 
-impl<S: Subscriber> Layer<S> for Census {
+impl<S> Layer<S> for Census
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
     fn on_event(&self, _: &Event<'_>, _: Context<'_, S>) {
         self.0.fetch_add(1, Ordering::Relaxed);
     }
