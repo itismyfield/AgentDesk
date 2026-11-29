@@ -26,9 +26,6 @@ pub(in crate::services::tui_o::writer) fn last_dialogue_for(
     provider: ShadowProvider,
     provider_root: Option<&Path>,
 ) -> Option<SystemTime> {
-    if cursor.captured_through > MAX_BYTES {
-        return None;
-    }
     let file = File::open(&cursor.source.path).ok()?;
     let before = Fingerprint::of(&file.metadata().ok()?).ok()?;
     if before.len != cursor.captured_through
