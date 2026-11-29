@@ -96,6 +96,23 @@ pub(crate) fn live_suppresses_push(channel: u64, class: NoticeClass) -> bool {
 
 tokio::task_local! {
     static SCOPE: NoticeClass;
+    static PINNED: (std::sync::Arc<[String]>, DateTime<Utc>);
+}
+
+/// Judges posts in `send` against `channels` at `at` instead of the live config and clock, for
+/// processes that never install a live config (the CLI).
+pub fn pinned<F: std::future::Future>(
+    channels: Vec<String>,
+    at: DateTime<Utc>,
+    send: F,
+) -> impl std::future::Future<Output = F::Output> {
+    PINNED.scope((channels.into(), at), send)
+}
+
+fn suppresses_now(channel: u64, class: NoticeClass) -> bool {
+    PINNED
+        .try_with(|(channels, at)| suppresses_push(channels, channel, class, *at))
+        .unwrap_or_else(|_| live_suppresses_push(channel, class))
 }
 
 /// Runs `send` with `class`; every Discord post it makes is judged against its resolved channel.
@@ -114,7 +131,7 @@ pub fn progress<F: std::future::Future>(send: F) -> impl std::future::Future<Out
 pub(crate) fn scoped_suppresses(channel: u64) -> bool {
     SCOPE
         .try_with(|class| *class)
-        .is_ok_and(|class| live_suppresses_push(channel, class))
+        .is_ok_and(|class| suppresses_now(channel, class))
 }
 
 /// `message` for `channel` carrying the current scope's push decision.
