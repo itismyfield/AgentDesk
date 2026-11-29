@@ -26,6 +26,13 @@ pub fn parse_thread_channel_id_from_session_key(session_key: &str) -> Option<Str
     })
 }
 
+/// Key of the channel session a thread session (`...-t<thread id>`) was opened from.
+fn parent_session_key_for_thread(session_key: &str) -> Option<String> {
+    let thread_id = parse_thread_channel_id_from_session_key(session_key)?;
+    let parent = session_key.trim().strip_suffix(&format!("-t{thread_id}"))?;
+    Some(parent.to_string())
+}
+
 pub fn normalize_thread_channel_id(thread_channel_id: Option<&str>) -> Option<String> {
     let trimmed = thread_channel_id?.trim();
     if trimmed.len() < 15 || !trimmed.chars().all(|c| c.is_ascii_digit()) {
@@ -163,6 +170,23 @@ async fn resolve_agent_id_from_thread_channel_id_pg(
     resolve_known_agent_id_pg(pool, card_agent_id.as_deref()).await
 }
 
+async fn resolve_agent_id_from_parent_session_pg(
+    pool: &PgPool,
+    session_key: &str,
+) -> Option<String> {
+    let parent_key = parent_session_key_for_thread(session_key)?;
+    let agent_id = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT agent_id FROM sessions WHERE session_key = $1",
+    )
+    .bind(parent_key)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    resolve_known_agent_id_pg(pool, agent_id.as_deref()).await
+}
+
 async fn load_session_context_pg(
     pool: &PgPool,
     session_key: &str,
@@ -229,6 +253,13 @@ pub async fn resolve_agent_id_for_session_pg(
     let session_dispatch_id = normalize_nonempty(session_dispatch_id.as_deref());
 
     if let Some(agent_id) = session_agent_id {
+        return Some(agent_id);
+    }
+
+    // A thread session belongs to the agent that owns its parent channel session.
+    if let Some(session_key) = session_key
+        && let Some(agent_id) = resolve_agent_id_from_parent_session_pg(pool, session_key).await
+    {
         return Some(agent_id);
     }
 
