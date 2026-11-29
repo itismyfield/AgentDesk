@@ -140,7 +140,6 @@ impl Owner {
                 if owed <= notice.stage {
                     return Ok(None);
                 }
-                notice.stage = owed;
                 notice.pending = Some(owed);
                 notice.tries = 0;
                 notice.next_try_ms = Some(now.saturating_add(CLAIM_RETRY_MS));
