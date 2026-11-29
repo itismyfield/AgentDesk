@@ -171,6 +171,7 @@ function createAgentdeskMock(options) {
     runtimeSignals: [],
     orphanMaintenanceCalls: 0,
     httpPosts: [],
+    idleCleanupChecks: [],
     httpGets: [],
     deadlockAlerts: [],
     escalations: [],
@@ -211,14 +212,17 @@ function createAgentdeskMock(options) {
     registerPolicy(policy) {
       state.registeredPolicies.push(policy);
     },
+    withWorkDeadline(reserveMs, work) {
+      return settings.withWorkDeadline ? settings.withWorkDeadline(reserveMs, work) : work();
+    },
     db: {
-      query(sql, params) {
+      query(sql, params, reserveMs) {
         state.queries.push({ sql, params: params || [] });
-        return clone(dbQuery(sql, params || [], state));
+        return clone(dbQuery(sql, params || [], state, reserveMs));
       },
-      execute(sql, params) {
+      execute(sql, params, reserveMs) {
         state.executions.push({ sql, params: params || [] });
-        return dbExecute(sql, params || [], state);
+        return dbExecute(sql, params || [], state, reserveMs);
       }
     },
     exec(cmd, args, execOptions) {
@@ -405,6 +409,12 @@ function createAgentdeskMock(options) {
         return { cluster: { local_instance_id: null, configured_forward_owner_ids: [], lease_ttl_secs: 30 }, nodes: [] };
       },
       post(url, body) {
+        if (url.endsWith("/api/sessions/idle-cleanup-candidates")) {
+          state.idleCleanupChecks.push(clone(body));
+          return clone(settings.idleCleanupCandidates
+            ? settings.idleCleanupCandidates(body, state)
+            : { decisions: Object.fromEntries(body.keys.map((key) => [key, { supported: true }])) });
+        }
         state.httpPosts.push({ url, body: clone(body || null) });
         if (typeof settings.httpPost === "function") {
           return clone(settings.httpPost(url, body, state));

@@ -2,6 +2,7 @@ use super::*;
 use binding_events::{BindingPersistError, CauseSource, HookSignal, Proposal};
 mod adopt_skip;
 mod claude_source;
+pub(crate) use claude_source::observe_current_claude_hook;
 #[cfg(test)]
 pub(crate) use claude_source::{AFTER_CHECK, BEFORE_AUTHORITY, after_check, before_authority};
 pub use claude_source::{Persisted, Record, reclaim_with_current_prompt};
@@ -26,6 +27,11 @@ pub use binding_access::{
     runtime_binding_for_tmux_session, runtime_binding_for_tmux_session_under_source_authority,
     runtime_bindings_for_kind, runtime_observation_under_source_authority,
 };
+#[cfg(unix)]
+pub use binding_access::{
+    evict_previous_tmux_mirror_under_source_authority,
+    evict_tmux_mirror_if_current_under_source_authority,
+};
 pub mod codex_verified;
 #[cfg(test)]
 pub(crate) use codex_hook::SHADOW_IO_CALLS;
@@ -43,7 +49,8 @@ pub use codex_verified::{
 pub use codex_verified::{
     channel_allowed_under_source_authority as codex_verified_channel_allowed_under_source_authority,
     codex_verified_discovered_channel, observe_verified_codex_hook,
-    recover_discovered_codex_binding, resolve_registered_claims as resolve_codex_claims,
+    recover_discovered_codex_binding, recover_discovered_codex_binding_under_source_authority,
+    resolve_registered_claims as resolve_codex_claims,
 };
 pub mod pane_registration;
 pub use adopt_skip::*;
@@ -751,6 +758,7 @@ fn adopt_continuation(
     command_session_id: &str,
     payload_session_id: &str,
     hook: &HookSignal,
+    refresh: bool,
     failure: &mut Option<BindingPersistError>,
     skip: &mut Option<AdoptSkip>,
     previous: &mut Option<String>,
@@ -815,7 +823,7 @@ fn adopt_continuation(
         hook,
         opened: &opened,
     };
-    if !judged.judge(failure, skip) {
+    if !judged.judge(failure, skip, refresh) {
         return None;
     }
     let new_output_path = candidate;
@@ -851,38 +859,12 @@ fn adopt_continuation(
     }
 
     let binding = state.runtime_by_tmux.get_mut(&tmux_session_name)?;
-    // #5188 (R1/R2): record the rotation BEFORE the fields are overwritten. The
-    // pre-rotation transcript and cursor are the only evidence of what may still
-    // be owed to Discord, and the adopted session id is what stops the
-    // launch-script rehydration pass from reverting this binding to the frozen
-    // file. Without this, adoption stayed a purely local mutation: the log said
-    // "adopted" while delivery kept reading a transcript that never grew again.
-    super::session_rotation::record_claude_session_rotation(
-        super::session_rotation::ClaudeSessionRotation {
-            tmux_session_name: tmux_session_name.clone(),
-            old_session_id: binding.value.session_id.clone(),
-            old_output_path: binding.value.output_path.clone(),
-            old_last_offset: binding.value.relay_last_offset(),
-            new_session_id: payload_session_id.to_string(),
-            new_output_path: new_output_path.clone(),
-            observed_drain_frontier: 0,
-            polls_without_drain_progress: 0,
-            selector_followed: false,
-            left_session_ids: Vec::new(),
-        },
+    *previous = claude_source::switch_transcript(
+        &tmux_session_name,
+        binding,
+        payload_session_id,
+        &new_output_path,
     );
-    binding.value.output_path = new_output_path.clone();
-    binding.value.relay_output_path = None;
-    *previous = binding
-        .value
-        .session_id
-        .replace(payload_session_id.to_string());
-    // Start conservatively at the new transcript head. Stable prompt-entry
-    // identities suppress replay; starting at EOF would silently skip the
-    // continuation boundary that taught us the new UUID.
-    binding.value.last_offset = 0;
-    binding.value.relay_last_offset = None;
-    binding.recorded_at = Instant::now();
     state.tmux_by_provider_session.insert(
         PromptKey::new("claude", payload_session_id),
         TimedValue {
@@ -949,16 +931,23 @@ pub fn evict_dead_tmux_mirror(tmux_session_name: &str) -> bool {
         return false;
     }
     let removed = with_runtime_binding_authority(tmux_session_name, |state| {
-        let removed_runtime = state.runtime_by_tmux.remove(tmux_session_name).is_some();
-        pane_registration::forget_restore_scope(state, tmux_session_name);
-        let removed_channel = state.channel_by_tmux.remove(tmux_session_name).is_some();
-        let removed_provider_sessions =
-            state.remove_provider_session_mappings_for_tmux(tmux_session_name);
-        removed_runtime || removed_channel || removed_provider_sessions
+        remove_tmux_mirror(state, tmux_session_name)
     });
+    clear_evicted_mirror_compact_state(tmux_session_name);
+    removed
+}
+
+fn remove_tmux_mirror(state: &mut TuiPromptDedupeState, tmux_session_name: &str) -> bool {
+    let runtime = state.runtime_by_tmux.remove(tmux_session_name).is_some();
+    pane_registration::forget_restore_scope(state, tmux_session_name);
+    let channel = state.channel_by_tmux.remove(tmux_session_name).is_some();
+    let sessions = state.remove_provider_session_mappings_for_tmux(tmux_session_name);
+    runtime || channel || sessions
+}
+
+fn clear_evicted_mirror_compact_state(tmux_session_name: &str) {
     crate::services::claude_compact_context::clear_launch_provenance_for_tmux(tmux_session_name);
     crate::services::claude_compact_trigger::clear_for_tmux(tmux_session_name);
-    removed
 }
 
 #[cfg(test)]
