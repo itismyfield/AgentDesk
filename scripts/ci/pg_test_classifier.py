@@ -875,7 +875,8 @@ def discover_pg_inventory(
         for start, end, match, opening in fn_ranges:
             if match.start("name") in test_name_offsets:
                 continue
-            if not module_level(start) or not _inside_test_region(start, ranges, external):
+            other_fns = ((outer_start, outer_end) for outer_start, outer_end in all_fn_ranges if outer_start != start)
+            if nested(start, other_fns) or nested(start, impl_ranges) or not _inside_test_region(start, ranges, external):
                 continue
             module = logical_at(*_scope_at(start, ranges))
             key = (module, match.group("name"), "fn")
