@@ -352,7 +352,7 @@ pub(super) fn reduce(
                         (matches.is_empty()
                             && !absorption
                             && !unmatched_dequeue
-                            && bodies.candidates(body).is_empty())
+                            && !bodies.candidates(body).into_iter().any(|at| inputs[at].stage != Stage::Removed))
                         .then(|| {
                             candidate(body, false).filter(|i| registered[*i].receipts.is_empty())
                         })
