@@ -34,9 +34,9 @@ pub(crate) use source_admission::Ticket;
 
 pub(crate) struct Owner {
     pub(crate) snapshot: SnapshotV2,
-    pub(crate) path: PathBuf,
-    pub(crate) bytes: Option<String>,
-    pub(crate) pending: Option<(String, SnapshotV2)>,
+    path: PathBuf,
+    bytes: Option<String>,
+    pending: Option<(String, SnapshotV2)>,
     pub(crate) fault: Fault,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
     unacknowledged: Vec<(String, source_admission::Admitted)>,
@@ -247,7 +247,7 @@ impl Owner {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn enqueue(&mut self, item: &PendingQueueItem) -> Result<bool, AdmitError> {
+    fn enqueue(&mut self, item: &PendingQueueItem) -> Result<bool, AdmitError> {
         if self.pending.is_some() {
             return Err(AdmitError::NotCommitted("owner recovery required".into()));
         }
@@ -670,6 +670,10 @@ pub(super) fn front_holds(items: &[PendingQueueItem], input: &InputAttempt) -> b
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) mod retry_wait_test_support;
+// Owner fixtures require a confirmed parent directory fsync for adoption and commits.
+#[cfg(all(test, unix))]
+#[path = "v2/owner_tests.rs"]
+mod tests;
 // Unit fixtures adopt real owner files, which need a confirmed parent directory fsync.
 #[cfg(all(test, unix))]
 #[path = "v2/retry_wait_tests.rs"]

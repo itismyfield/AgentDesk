@@ -41,7 +41,7 @@ enum State {
 }
 
 pub(crate) struct Custody {
-    pub(crate) original: PendingQueueItem,
+    original: PendingQueueItem,
     state: State,
     ticket: Option<Ticket>,
 }
@@ -1039,4 +1039,4 @@ pub(crate) mod restart_seed;
 
 // Admission fixtures require an owner backed by confirmed parent directory fsync.
 #[cfg(all(test, unix))]
-pub(crate) mod tests;
+mod tests;

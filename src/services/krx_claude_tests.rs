@@ -1,55 +1,15 @@
-//! Shared Claude Herdr first-input fixtures.
+//! KRX (claude/codex) test files that call KE items, declared here so they leave the KRX crate.
+//! Each file stays in place; every `mod` keeps the cfg chain of its original declaration.
 
 #[cfg(unix)]
-pub(crate) mod claude_herdr_first_input {
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
-    };
-    use crate::services::session_host::HerdrTarget;
-    use crate::services::session_host::herdr_endpoints;
-    use crate::services::session_host::herdr_socket_rig_tests::{
-        HerdrRig, KEY, NODE, PANE, SESSION,
-    };
-
-    pub(crate) const NONCE: &str = "00112233445566778899aabbccddee01";
-
-    pub(crate) fn bound_target(
-        rig: &HerdrRig,
-        logical: &str,
-        channel: u64,
-    ) -> (HostedOwner, HerdrTarget) {
-        let owner = HostedOwner {
-            provider: "claude".into(),
-            discord_token_hash: "hash".into(),
-            channel_id: channel.to_string(),
-            logical_key: logical.into(),
-            owner_node: NODE.into(),
-            runtime_root: "test".into(),
-        };
-        let record = HostedExecution {
-            schema: 1,
-            state: HostedState::Bound,
-            execution_nonce: NONCE.into(),
-            owner: owner.clone(),
-            location: Some(HostedLocation {
-                host: "herdr".into(),
-                execution_node: NODE.into(),
-                endpoint_config_key: KEY.into(),
-                socket_addr: rig.socket().display().to_string(),
-                named_session: SESSION.into(),
-                pane_id: PANE.into(),
-            }),
-            expected: Some(rig.expected(NONCE)),
-            source_ref: SourceRef {
-                runtime_root: "test".into(),
-                channel: channel.to_string(),
-                provider: "claude".into(),
-                logical_key: logical.into(),
-                execution_nonce: NONCE.into(),
-                initial_source: None,
-                baseline_event_seq: None,
-            },
-        };
-        (owner, herdr_endpoints().target(&record).unwrap())
-    }
-}
+#[path = "claude/first_input/tests.rs"]
+mod claude_first_input;
+#[cfg(unix)]
+#[path = "claude/herdr_turn/first_input/tests.rs"]
+pub(crate) mod claude_herdr_first_input;
+#[cfg(unix)]
+#[path = "codex/herdr_turn/first_input/pg_tests.rs"]
+mod codex_herdr_first_input_pg;
+#[cfg(unix)]
+#[path = "codex/tui_session_launch/first_input/tests.rs"]
+mod codex_tui_session_launch_first_input;

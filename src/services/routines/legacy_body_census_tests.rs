@@ -1,6 +1,8 @@
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::health::routine_ports::build_routine_discord_logger;
-use crate::services::routines::legacy_body_census::{SCRIPT_REF, TEST_INPUT, applies};
+use crate::services::routines::legacy_body_census::{
+    MAX_RESPONSE_BYTES, SCRIPT_REF, TEST_INPUT, applies,
+};
 use crate::services::routines::store::RoutineStore;
 use crate::services::routines::{RoutineScriptLoader, run_due_tick, store::NewRoutine};
 use crate::services::session_forwarding;

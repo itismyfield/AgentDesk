@@ -157,13 +157,10 @@ fn current_writer_compat_golden() -> String {
         .unwrap();
     let bytes = std::fs::read_to_string(&owner.path).unwrap();
     assert!(matches!(
-        crate::services::turn_orchestrator::queued_head::compat::inspect(&bytes).unwrap(),
-        crate::services::turn_orchestrator::queued_head::compat::SnapshotRead::ReadOnlyV2(_)
+        super::super::super::compat::inspect(&bytes).unwrap(),
+        super::super::super::compat::SnapshotRead::ReadOnlyV2(_)
     ));
-    assert!(
-        crate::services::turn_orchestrator::queued_head::compat::require_legacy_write(&owner.path)
-            .is_err()
-    );
+    assert!(super::super::super::compat::require_legacy_write(&owner.path).is_err());
     assert_eq!(std::fs::read_to_string(&owner.path).unwrap(), bytes);
     drop(writer);
     bytes

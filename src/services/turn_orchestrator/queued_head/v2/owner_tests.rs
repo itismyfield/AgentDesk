@@ -1,21 +1,11 @@
+use super::super::super::{ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext};
+use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::health::turn_deliver::inject::queued_owner::v2_effect;
 use crate::services::discord::health::turn_deliver::inject::queued_reconcile::v2_settle_exact;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::pending_queue_persistence::{
-    PendingQueueItem, pending_queue_file_path,
-};
-use crate::services::turn_orchestrator::queued_head::{
-    self, HeadPhase, QueueIdentity,
-    v2::{Fault, Owner},
-    v2_types::*,
-};
-use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
-};
 use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
-use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -55,7 +45,12 @@ fn payload() -> PreparedPayload {
 }
 
 fn path(channel: u64) -> PathBuf {
-    pending_queue_file_path(&ProviderKind::Claude, "v2-owner", ChannelId::new(channel)).unwrap()
+    super::super::pending_queue_file_path(
+        &ProviderKind::Claude,
+        "v2-owner",
+        ChannelId::new(channel),
+    )
+    .unwrap()
 }
 
 fn owner(channel: u64) -> Owner {
@@ -331,7 +326,7 @@ fn v2_restart_adopts_reserved_and_unknown_without_reset_or_resend() {
             drop(restored);
             let context = QueuePersistenceContext::new(&ProviderKind::Claude, "v2-owner", None);
             let catalog =
-                crate::services::turn_orchestrator::pending_queue_persistence::queued_recovery::read_catalog(
+                super::super::super::pending_queue_persistence::queued_recovery::read_catalog(
                     &context.provider,
                     &context.token_hash,
                 );
@@ -635,14 +630,14 @@ fn v2_legacy_restore_uses_positive_reserved_proof_and_retains_unknown_without_le
         let mut original = item(100);
         original.created_at_wall_time_ms = Some(12345);
         let intervention =
-            crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_item_to_intervention(
+            super::super::super::pending_queue_persistence::pending_queue_item_to_intervention(
                 original.clone(),
                 std::time::SystemTime::now(),
                 std::time::Instant::now(),
             );
-        let canonical = queued_head::canonical_item(&intervention, ChannelId::new(7272));
-        let meta = queued_head::SnapshotMeta {
-            head_injection: Some(queued_head::PersistedHeadInjection {
+        let canonical = super::super::canonical_item(&intervention, ChannelId::new(7272));
+        let meta = super::super::SnapshotMeta {
+            head_injection: Some(super::super::PersistedHeadInjection {
                 identity: sources::identity(&original),
                 original: canonical,
                 phase,
@@ -650,7 +645,7 @@ fn v2_legacy_restore_uses_positive_reserved_proof_and_retains_unknown_without_le
             }),
             ..Default::default()
         };
-        let raw = queued_head::snapshot_json(vec![original], Some(&meta)).unwrap();
+        let raw = super::super::snapshot_json(vec![original], Some(&meta)).unwrap();
         let file = path(channel);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, raw).unwrap();

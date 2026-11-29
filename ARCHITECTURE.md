@@ -5769,7 +5769,7 @@ This table is generated from the current `src/` root and fails CI when a new top
 | `src/ke_routines_tests.rs` | Test-only host that declares KE routine and scheduled-message tests calling root-crate items. |
 | `src/ke_services_test_host.rs` | Mounts KE service tests that use root and Discord fixtures. |
 | `src/ke_services_unix_test_host.rs` | Mounts KE service tests under `cfg(all(test, unix))`. |
-| `src/krx_claude_tests.rs` | Shares the Claude Herdr first-input fixtures with KE, ROOT, and Discord tests. |
+| `src/krx_claude_tests.rs` | Test-only host that declares KRX claude tests calling root-crate items, so they leave the KRX crate. |
 | `src/krx_config_tests.rs` | Test-only host that declares KRX config/services tests calling root-crate items, so they leave the KRX crate. |
 | `src/krx_config_unix_tests.rs` | Test-only host for KRX config tests (config_live_reload, test_instance) declared under cfg(all(test, unix)) that call root-crate items. |
 | `src/krx_db_b_tests.rs` | Test-only host that declares the second slice of KRX db tests calling root-crate items. |

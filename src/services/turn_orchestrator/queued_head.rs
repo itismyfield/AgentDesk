@@ -86,7 +86,7 @@ impl SnapshotMeta {
     }
 }
 
-pub(crate) mod compat;
+pub(super) mod compat;
 mod snapshot;
 pub(crate) mod v2;
 #[cfg(unix)]
@@ -112,8 +112,7 @@ pub(crate) use v2_types::cold_source::PreKeyPin;
 #[cfg(unix)]
 pub(crate) use v2_types::retry_wait::RetryCause as RetryWaitCause;
 pub(crate) mod v2_types;
-pub(super) use snapshot::parse_snapshot;
-pub(crate) use snapshot::snapshot_json;
+pub(super) use snapshot::{parse_snapshot, snapshot_json};
 pub(crate) use v2_types::effort_restart as effort_intent;
 
 /// The head and submitted sources a queue file holds; `None` for a missing file or a legacy array,
@@ -148,7 +147,7 @@ pub(super) fn purge_keeps(queue_file: &Path) -> bool {
 }
 
 /// The payload a reserved head is compared by: no clock or override field, every segment kept.
-pub(crate) fn canonical_item(item: &Intervention, channel_id: ChannelId) -> PendingQueueItem {
+fn canonical_item(item: &Intervention, channel_id: ChannelId) -> PendingQueueItem {
     let epoch = std::time::SystemTime::UNIX_EPOCH;
     let mut canonical =
         pending_queue_item_from_intervention(item, channel_id, None, epoch, item.created_at);

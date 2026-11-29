@@ -9,7 +9,7 @@ pub(crate) const SCRIPT_REF: &str = "monitoring/legacy-body-census.js";
 const HOSTS: [&str; 2] = ["mac-mini-release", "mac-book-release"];
 const HOST_TIMEOUT: Duration = Duration::from_secs(10);
 const TICK_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) fn applies(script_ref: &str) -> bool {
     script_ref == SCRIPT_REF
