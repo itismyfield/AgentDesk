@@ -166,7 +166,7 @@ pub(super) fn spawn(drive: Arc<Drive>, claimed: HoldNoticeRequest) {
                 reply_to: claimed.reply_to,
                 content,
                 correlation_id: claimed.correlation_id(),
-                semantic_id: claimed.semantic_id(),
+                semantic_id: format!("{}:{}", claimed.semantic_id(), uuid::Uuid::new_v4()),
             },
         };
         let answer = (notice.send)(request).await;
