@@ -371,8 +371,8 @@ pub(crate) use inflight::open_tui_thread_hints;
 #[cfg(test)]
 use inflight::save_inflight_state;
 pub(crate) use inflight::{
-    clear_inflight_state, custody_notice_owner, fence_custody_notice, is_custody_input_notice_row,
-    policy_op,
+    clear_inflight_state, custody_notice_owner, expire_custody_notices, fence_custody_notice,
+    is_custody_input_notice_row, policy_op,
 };
 use placeholder_controller::queued_card_gate::{self, QueuedCardDisposition, QueuedCardTeardown};
 use poise::serenity_prelude as serenity;

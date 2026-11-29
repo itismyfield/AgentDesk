@@ -121,6 +121,10 @@ pub(super) async fn custody_notice_owner_loop(
 
 /// One stale-row GC pass of the leader loop; returns the held, failed and sent rows pruned.
 pub(crate) async fn gc_outbox_once(pool: &PgPool) -> Result<(u64, u64, u64), sqlx::Error> {
+    let stale = super::MESSAGE_OUTBOX_CLAIM_STALE_SECS;
+    if let Err(error) = crate::services::discord::expire_custody_notices(pool, stale).await {
+        tracing::warn!("[outbox] custody notice expiry failed: {error}");
+    }
     crate::services::message_outbox::gc_stale_outbox_rows(pool).await
 }
 
