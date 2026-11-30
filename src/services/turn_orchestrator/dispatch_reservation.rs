@@ -28,12 +28,12 @@ pub(super) fn queue_unread(error: String) -> String {
 }
 
 /// Whether `error` is a pending queue file that could not be read or parsed.
-pub(crate) fn is_queue_unread(error: &str) -> bool {
+pub fn is_queue_unread(error: &str) -> bool {
     error.starts_with(QUEUE_UNREAD)
 }
 
-pub(crate) const PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER: Duration = Duration::from_secs(10);
-pub(crate) const VALVE_CLEARED_DISPATCH_MARKER_GRACE: Duration = Duration::from_secs(600);
+pub const PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER: Duration = Duration::from_secs(10);
+pub const VALVE_CLEARED_DISPATCH_MARKER_GRACE: Duration = Duration::from_secs(600);
 
 pub(super) fn set_pending_user_dispatch(
     state: &mut ChannelMailboxState,
@@ -201,7 +201,7 @@ fn take_marker_removal_fault(channel: ChannelId) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 impl super::ChannelMailboxRegistry {
     /// Test-only: the channel's next settled-marker removal fails and leaves the marker on disk.
-    pub(crate) fn fail_next_marker_settle(channel: ChannelId) {
+    pub fn fail_next_marker_settle(channel: ChannelId) {
         let mut armed = MARKER_REMOVAL_FAULTS
             .lock()
             .unwrap_or_else(|e| e.into_inner());

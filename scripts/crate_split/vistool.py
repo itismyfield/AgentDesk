@@ -12,6 +12,8 @@ tool builds two throwaway copies of HEAD under `<repo>/target/crate_split_probe/
   upper  the whole tree again, depending on `probe_lower`; each below leaf group's `mod x;` line becomes
          `pub use probe_lower::<path>::x;`, the parent re-export a member split will add. Where the line's cfg
          opens for upper but lower's build has no such module, an empty `mod x {}` stands in (vistool_gate.py).
+  A below group a workspace member already declares (its `[lib] path` root; M-KRX and later) is skipped in
+  both: the root tree only `use`s it, and the real crate boundary already enforces its visibility.
 
 Every round runs `cargo check --lib` on lower and `cargo check --lib --tests` on upper, reads the visibility
 diagnostics (E0603 E0624 E0616 E0451 E0364 E0365, lower E0446 and `private_interfaces`/`private_bounds`), and
@@ -21,13 +23,15 @@ items, foreign impls and macro paths are classified and reported, not fixed.
 
 stdout line 1 is `VISTOOL_OK ...` or `VISTOOL_FAIL <reason> ...` (exit 2). `--apply` writes the patch into the
 worktree only on success; the manifest and the (partial) patch go to `--out-dir` and are never committed.
+The patch and `--apply` start from HEAD's text (only widened lines change); `--resume <manifest>` re-applies a
+stopped run's `final_edits` (same crate, its files unchanged since its head, every `before` checked) before round 1.
 `--out-dir` also gets `vistool-<X>-test-cfg.json` (vistool_testcfg.py): every upper test use of a lower
 `#[cfg(test)]` item. `--real <workspace> --lower <member>` runs the same rounds on an existing member crate
 (vistool_real.py) and fails unless no residue is left.
 """
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import difflib
 import json
 import os
@@ -38,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 VERSION = "mkrxv-1"
 VIS_CODES = {"E0603", "E0624", "E0616", "E0451", "E0364", "E0365"}
@@ -50,7 +55,7 @@ TEST_CFG_CODES = {"E0425", "E0412", "E0433", "E0599", "E0432", "E0422"}
 IMPL_CODES = {"E0116", "E0117", "E0390"}
 # Two copies of an above type (one compiled inside lower, one in upper) surface as these.
 CUT_CODES = {"E0308", "E0277", "E0271", "E0631", "E0053", "E0369", "E0614", "E0605", "E0606", "E0282", "E0283"}
-RESIDUES = ("cut_residue", "test_cfg", "impl_residue", "macro_path", "glob_hidden", "unclassified")
+RESIDUES = ("cut_residue", "test_cfg", "impl_residue", "macro_path", "glob_hidden", "masked", "unclassified")
 # Names a newly visible glob member would shadow from the std prelude (or the macro prelude).
 PRELUDE = {"Result", "Option", "Error", "Box", "Vec", "String", "Ok", "Err", "Some", "None", "Clone", "Copy",
            "Send", "Sync", "Sized", "Unpin", "Drop", "Fn", "FnMut", "FnOnce", "Default", "Debug", "Eq",
@@ -68,7 +73,7 @@ MOD_DECL = r"^(?P<indent>\s*)(?:(?P<vis>" + VIS + r")\s+)?mod\s+{name}\s*(?P<end
 ALREADY_PUB = "is already pub"
 NAME_IN_MSG = re.compile(r"`([^`]+)`")
 SCOPE = {"cut_residue": "cut", "test_cfg": "T/M test-support", "impl_residue": "I", "macro_path": "macro",
-         "glob_hidden": "glob", "unclassified": "?"}
+         "glob_hidden": "glob", "masked": "behind E0603", "unclassified": "?"}
 
 TOOL_REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOL_REPO / "scripts" / "ci"))
@@ -165,6 +170,19 @@ def block_at(blocks, line):
     return max((b for b in blocks if b[0] <= line <= b[1]), key=lambda b: len(b[2]), default=(0, 0, ()))
 
 
+def member_modules(repo):
+    """Module path -> name of the workspace member whose lib root (its `Cargo.toml` `[lib] path`) declares it.
+    The first lib root (the root package) is the tree the probe copies; it is not a member here."""
+    out = {}
+    for name, (manifest, root) in list(rts.workspace_lib_roots(repo).items())[1:]:
+        inv = rts.walk(root, repo, manifest_dir=manifest.parent)
+        for modules in inv.modules.values():
+            for m in modules:
+                out.setdefault(tuple(x for x in m if x != "crate"), name)
+    out.pop((), None)
+    return out
+
+
 class Layout:
     """Files and module paths of one source tree, split by partition crate."""
 
@@ -196,12 +214,19 @@ class Layout:
         parents = lambda g, pool: any(len(paths[h]) > len(paths[g]) and paths[h][:len(paths[g])] == paths[g]
                                       for h in pool)
         self._inline = {}
+        # A below group a member crate already owns (M-KRX: `use adk_runtime::config;` in the root tree,
+        # `pub mod config;` in src/adk_runtime_lib.rs) is past its cut: the crate boundary already enforces its
+        # visibility, so the probe neither opens its `mod` chain in lower nor re-exports it in upper.
+        owned = member_modules(self.repo)
+        self.moved = {g: owned[group_path(g)] for g in sorted(self.below)
+                      if g not in ONE_FILE and group_path(g) in owned and self.locate(group_path(g)) is None}
         # transform_upper's record, per file it rewrote: for each upper line the index of lower's line it
         # still is (None: a line upper has of its own).
         self.upper_origin = {}
         # A one-file group that parents other groups (discord::(mod.rs), services) is chain only. Any other
         # below group goes to upper whole, so a deep key under it needs no line of its own.
-        whole = sorted(g for g in self.below if g != "(root)" and not (g in ONE_FILE and parents(g, self.owner)))
+        whole = sorted(g for g in self.below if g != "(root)" and g not in self.moved
+                       and not (g in ONE_FILE and parents(g, self.owner)))
         self.leaves = [g for g in whole if not any(parents(h, [g]) for h in whole)]
 
     def module_at(self, rel, line):
@@ -447,14 +472,16 @@ def run_check(cargo, cwd, args, target_dir, own_root, manifest=None):
         if manifest is not None and Path(msg.get("manifest_path", "")).resolve() != Path(manifest).resolve():
             continue
         diag = msg["message"]
-        diag["_test"] = bool(msg.get("target", {}).get("test")) or msg.get("profile", {}).get("test", False)
+        # compiler-message carries no profile and target.test is true on every lib: `--lib --tests` builds
+        # the lib twice, so an error only one build reports is the cfg(test) one's.
+        diag["_test"] = True
         primary = next((s for s in diag.get("spans", []) if s.get("is_primary")), None)
         key = (diag.get("level"), (diag.get("code") or {}).get("code"), diag.get("message"),
                primary and (primary["file_name"], primary["line_start"], primary["column_start"]))
         if key in seen:
-            if diag["_test"]:
-                continue
-            out = [d for d in out if d["_key"] != key]
+            for d in out:
+                d["_test"] = d["_test"] and d["_key"] != key
+            continue
         seen.add(key)
         diag["_key"], diag["_root"] = key, str(cwd)
         out.append(diag)
@@ -524,13 +551,14 @@ def definition_span(diag, marks=DEF_MARKS):
 
 
 def message_target(diag):
-    """(kind, name, owner) parsed from the message: kind in item/method/field/ctor/reexport/interface."""
+    """(kind, name, owner) from the message. For field diagnostics, name is a tuple and owner is a path."""
     code, msg = code_of(diag), diag.get("message", "")
+    if code in ("E0616", "E0451"):
+        import vistool_fields
+        fields, owner = vistool_fields.message_target(code, msg)
+        return "field", fields, owner
     # `session_probe::SessionProbe`, `Foo<T>`: the declaration carries the last segment only.
     names = [re.sub(r"<.*", "", n).split("::")[-1] for n in NAME_IN_MSG.findall(msg)]
-    if code == "E0616" or code == "E0451":
-        owner = names[1] if len(names) > 1 else ""
-        return "field", names[0] if names else "", owner
     if code in CTOR_CODES:
         return "ctor", "", ""
     if code == "E0624":
@@ -597,10 +625,63 @@ def item_level_lines(lines):
     return out
 
 
+TRAIT_HEAD = re.compile(r"^\s*(?:(?:" + VIS + r")\s+)?(?:unsafe\s+)?(?:auto\s+)?trait\s+\w")
+IMPL_HEAD = re.compile(r"^\s*(?:unsafe\s+)?impl\b")
+
+
+def trait_body_owner(lines, index):
+    """('trait' | 'impl', header line) when lines[index] sits directly in a `trait .. {` or `impl .. {`
+    body, else None (module level, a fn body, a struct ...)."""
+    stack, toks = [], rts.rust_tokens("\n".join(lines))
+    for t in toks:
+        if t.line - 1 >= index:
+            break  # a `{` on the item's own line opens its body, not the block it sits in
+        if t.kind != "punct":
+            continue
+        if t.value == "{":
+            stack.append(t.line - 1)
+        elif t.value == "}" and stack:
+            stack.pop()
+    if not stack:
+        return None
+    opener = stack[-1]
+    for j in range(opener, max(opener - 8, -1), -1):
+        if TRAIT_HEAD.match(lines[j]):
+            return "trait", j
+        if IMPL_HEAD.match(lines[j]):
+            # Only `impl Trait for T` items take no visibility; an inherent `impl T` item keeps its own.
+            head = " ".join(lines[j:opener + 1]).split("{")[0]
+            return ("impl", j) if re.search(r"\bfor\b", re.sub(r"<[^<>]*>", "", head)) else None
+        if j < opener and lines[j].rstrip().endswith((";", "}", "{")):
+            break
+    return None
+
+
+LOCAL_MACRO = re.compile(r"^\s*(?:[\w:]+::)?\w+_local!\s*\{\s*$")
+
+
+def local_statics(lines, levels, first, last, name):
+    """`static name` lines inside a module-level `thread_local! {` / `tokio::task_local! {` block in
+    [first - 1, last): the macro body holds the declaration and its visibility token."""
+    out, opener = [], None
+    for j in range(max(first - 1, 0), min(last, len(lines))):
+        if j in levels:
+            opener = j if LOCAL_MACRO.match(lines[j]) else None
+            if re.match(r"^\s*(?:[\w:]+::)?\w+_local!\s*\{.*\bstatic\s+" + re.escape(name) + r"\b", lines[j]):
+                out.append(j)  # `tokio::task_local! { pub(crate) static NAME: T; }` on one line
+            continue
+        if opener is not None and re.match(r"^\s*(?:(?:" + VIS + r")\s+)?static\s+" + re.escape(name) + r"\b", lines[j]):
+            out.append(j)
+    return out
+
+
 def widen_line(line, to="pub"):
     """`to` (`pub`, or the `pub(crate)` notch) for the item on this line; None if it is already that wide or
     not an item."""
     m = ITEM.match(line)
+    lm = not m and re.match(r"^(\s*(?:[\w:]+::)?\w+_local!\s*\{\s*)(?:(" + VIS + r")\s+)?(static\b.*)$", line)
+    if lm:  # one-line `tokio::task_local! { pub(crate) static X: T; }`
+        return None if re.sub(r"\s", "", lm.group(2) or "") in ("pub", to) else lm.group(1) + to + " " + lm.group(3)
     if not m or m.group("kw") == "macro_rules!":
         return None
     if re.sub(r"\s", "", m.group("vis") or "") in ("pub", to):
@@ -682,6 +763,10 @@ def widen_field(line):
 
 def apply_op(line, op):
     """One widening on one line; ops on the same line commute (prefix vs. tuple fields vs. field)."""
+    if op[0] == "line":
+        return op[1]  # a resumed edit (--resume): the line a previous run of the tool wrote
+    if op[0] == "fields":
+        return apply_ops(line, op[1])
     if op[0] == "item":
         new = widen_line(line)
     elif op[0] == "crate":
@@ -726,19 +811,6 @@ class Widener:
                     hits.append((rel, i))
         return hits
 
-    def _struct_at_path(self, diag, hits, side, lib):
-        """Same-named structs narrowed to the module of the message's type path. Lower reports its own
-        types as `a::b::Name`; upper names a lower type `<lib>::a::b::Name`, and any other path is not ours."""
-        names = NAME_IN_MSG.findall(diag.get("message", ""))
-        segs = re.sub(r"<.*", "", names[1] if len(names) > 1 else "").split("::")[:-1]
-        if side == "lower" and segs:
-            module = segs[1:] if segs[0] == "crate" else segs
-        elif side == "upper" and lib and segs[:1] == [lib]:
-            module = segs[1:]
-        else:
-            return []
-        return [(rel, i) for rel, i in hits if self.layout.module_at(rel, i + 1) == tuple(module)]
-
     def _edit(self, rel, index, op, what):
         if apply_op(self.lines(rel)[index], op) == self.lines(rel)[index]:
             return {}, ("unresolved", f"{what} already pub: {rel}:{index + 1}")
@@ -758,31 +830,34 @@ class Widener:
 
         outcome: 'edit' | (residue class | 'outside_crate' | 'unresolved', why)."""
         kind, name, owner = message_target(diag)
+        reporter = side
         if code_of(diag) in ("E0364", "E0365"):
             return self._reexport(diag, name, resolver, run_root)
         span = definition_span(diag)
-        if span is None and kind == "field":
-            hits = self.unique_struct(owner)
-            if len(hits) > 1:
-                hits = self._struct_at_path(diag, hits, side, lib) or hits
-            if len(hits) != 1:
-                return {}, ("unresolved", f"struct `{owner}` defined {len(hits)} times in {self.layout.crate}")
-            return self._field(*hits[0], name, owner)
+        if kind == "field":
+            import vistool_fields
+            if not name or not owner:
+                return {}, ("unresolved", "incomplete private field list")
+            if span is None:
+                return vistool_fields.resolve_without_span(self, name, owner, side, lib)
         if span is None:
             return {}, ("unresolved", "no definition span")
         side, rel = resolver.rel(span["file_name"], run_root)
+        while side is None and span.get("expansion"):  # `tokio::task_local!`: the call site holds the item
+            span = span["expansion"]["span"]
+            side, rel = resolver.rel(span["file_name"], run_root)
         if side == "upper":
             # Declared in the upper copy itself: a method of an upper `impl` on a lower type, or an above type.
             return {}, ("impl_residue" if code_of(diag) == "E0624" else "cut_residue", f"upper {rel}")
-        if self._place(rel, span["line_start"]):
-            return {}, self._place(rel, span["line_start"])
+        place = self._place(rel, span["line_start"])
+        if place and place[0] == "cut_residue" and self._leak_from_above(diag, resolver, run_root, reporter):
+            place = None
+        if place:
+            return {}, place
         lines = self.lines(rel)
         start, end = span["line_start"] - 1, span["line_end"] - 1
         if kind == "field":
-            sline = find_item_line(lines, start, end, owner, "item")
-            if sline is None:
-                return {}, ("unresolved", f"struct `{owner}` not at {rel}:{start + 1}")
-            return self._field(rel, sline, name, owner)
+            return vistool_fields.resolve_at_span(self, rel, start, end, name, owner)
         if kind == "ctor":
             tuple_line = next((i for i in range(start, end + 1)
                                if widen_tuple_fields(lines[i], name or None, probe=True)), None)
@@ -808,7 +883,29 @@ class Widener:
             # A re-export (often an already-`pub` `pub use inner::*;`): the blocker may be behind it, and
             # a `use` of an above item must stay restricted (P1-2), so resolve it before widening.
             return self._through_use(rel, index, name)
+        if code_of(diag) in VIS_LINTS:
+            # `associated type Trait::X is more private`: X takes its trait's visibility and a trait item
+            # cannot carry one (E0449), so the trait line widens; an item of `impl Trait for T` is not edited.
+            owner = trait_body_owner(lines, index)
+            if owner is not None:
+                kind_, at = owner
+                if kind_ == "impl":
+                    return {}, ("unresolved", f"`{name}` is an item of the trait impl at {rel}:{at + 1}")
+                index = at
         return self._edit(rel, index, self._notch(diag, rel, index), name)
+
+    def _leak_from_above(self, diag, resolver, run_root, reporter):
+        """Lower's interface leak (E0446, private_interfaces, private_bounds) whose leaking interface is itself
+        in an above file: once X's trait is `pub`, an above `impl XTrait for T { type A = AboveType; }` needs
+        AboveType as wide (VIS-KE: HealthRegistry's `type Shared = SharedData`). Its declaration widens even
+        though it is above; a prior crate's or an unpartitioned one never does (`_place` says so first)."""
+        if reporter != "lower" or (code_of(diag) != IFACE_CODE and code_of(diag) not in VIS_LINTS):
+            return False
+        primary = primary_span(diag)
+        if not primary:
+            return False
+        where_side, where_rel = resolver.rel(primary["file_name"], run_root)
+        return where_side == "lower" and self.layout.side_of(where_rel, primary["line_start"]) == "above"
 
     def _notch(self, diag, rel, index):
         """`pub`, except for E0446 on a type narrower than the crate: rustc does not say how visible the
@@ -860,8 +957,15 @@ class Widener:
             segs = list(segs)
             module = module_path(segs, base)
             found = self.layout.locate(module)
+            alias = self._binding(rel, base, segs[0], index) if found is None and segs else None
+            if alias is not None:
+                # `use crate::x::inner;` then `pub(crate) use inner::{a, b};`: the first segment is a name this
+                # module imported, not another crate (reconcile.rs over dispatches::notify_recovery).
+                segs = alias + segs[1:]
+                module = module_path(segs, base)
+                found = self.layout.locate(module)
             if found is None:
-                if named and segs and segs[0] not in ("crate", "self", "super") and \
+                if segs and segs[0] not in ("crate", "self", "super") and \
                         self.layout.locate(base + (segs[0],)) is None:
                     reached = True  # another crate's (public) item: only this line may need `pub`
                     continue
@@ -880,13 +984,27 @@ class Widener:
             else:
                 via = {}
             target, first, last = found
+            if self._prior_pub(found, module, orig):
+                stuck = own and self._prior_sibling(entries, base, hops)
+                if stuck:
+                    return {}, ("outside_crate", f"{stuck} (prior), bound beside `{name}` at {rel}:{index + 1}")
+                reached = True  # a lower crate's item that is already `pub`: only the lines in front may widen
+                edits.update(via)
+                continue
             if self._place(target, first):
                 return {}, self._place(target, first)
             tl, levels = self.lines(target), self._levels(target)
+            inline = re.compile(MOD_DECL.format(name=re.escape(orig)))
+            # An inline `mod orig {` line belongs to `orig` itself (module_at), yet it is declared in `module`.
+            at_module = lambda j: self.layout.module_at(target, j + 1) == module or (
+                self.layout.module_at(target, j + 1) == module + (orig,)
+                and (lambda m: bool(m) and m.group("end") == "{")(inline.match(tl[j])))
             cand = [j for j in range(max(first - 1, 0), min(last, len(tl)))
                     if j in levels and find_item_line(tl, j, j, orig, "item") == j
-                    and self.layout.module_at(target, j + 1) == module and (target, j) != (rel, index)]
-            is_use = lambda j: ITEM.match(tl[j]).group("kw") == "use"
+                    and at_module(j) and (target, j) != (rel, index)]
+            is_use = lambda j: (lambda m: bool(m) and m.group("kw") == "use")(ITEM.match(tl[j]))
+            if not [j for j in cand if not is_use(j) or orig in use_leaf_names(use_text(tl, j))]:
+                cand = local_statics(tl, levels, first, last, orig) or cand  # a private glob is no declaration
             direct = [j for j in cand if not is_use(j) or orig in use_leaf_names(use_text(tl, j))]
             globs = [j for j in cand if j not in direct and ITEM.match(tl[j]).group("vis")]
             for j in direct or globs:
@@ -914,6 +1032,54 @@ class Widener:
             return {}, ("unresolved", f"`{name}` behind {rel}:{index + 1} {ALREADY_PUB}")
         return edits, "edit"
 
+    def _prior_pub(self, found, module, name):
+        """Whether every explicit declaration or re-export of `name` in `module` of a lower (prior) crate is
+        plain `pub`: nothing there to widen. A restricted or glob-only one stays `outside_crate`."""
+        rel, first, last = found
+        if self.layout.side_of(rel, first) != "prior":
+            return False
+        tl, levels = self.lines(rel), self._levels(rel)
+        inline = re.compile(MOD_DECL.format(name=re.escape(name)))
+        vis = []
+        for j in range(max(first - 1, 0), min(last, len(tl))):
+            m = ITEM.match(tl[j]) if j in levels else None
+            if not m or find_item_line(tl, j, j, name, "item") != j:
+                continue
+            owner, is_inline = self.layout.module_at(rel, j + 1), bool(inline.match(tl[j]))
+            if owner != module and not (is_inline and owner == module + (name,)):
+                continue
+            if m.group("kw") != "use" or name in use_leaf_names(use_text(tl, j)):
+                vis.append(m.group("vis"))
+        return bool(vis) and all(v == "pub" for v in vis)
+
+    def _prior_sibling(self, entries, base, hops):
+        """`name in file` of the first name of one `use` tree a lower (prior) crate does not declare plain `pub`:
+        widening the line would re-export it too and lower would fail with E0364. None when there is none."""
+        for segs, orig, _ in entries:
+            module = module_path(list(segs), base)
+            found = self.layout.locate(module)
+            if found is None and hops:
+                module = self._resolve_module(module, hops)[0]
+                found = self.layout.locate(module) if module is not None else None
+            if orig != "*" and found and self.layout.side_of(found[0], found[1]) == "prior" \
+                    and not self._prior_pub(found, module, orig):
+                return f"`{orig}` in {found[0]}"
+        return None
+
+    def _binding(self, rel, module, name, skip):
+        """Path segments a module-level `use` of `module` in `rel` binds to `name` (not a glob), else None."""
+        if name in ("crate", "self", "super"):
+            return None
+        lines, levels = self.lines(rel), self._levels(rel)
+        for j in sorted(levels):
+            m = ITEM.match(lines[j])
+            if j == skip or not m or m.group("kw") != "use" or self.layout.module_at(rel, j + 1) != module:
+                continue
+            hit = [list(p) + [o] for p, o, b in use_entries(use_text(lines, j)) if b == name and o != "*"]
+            if hit:
+                return hit[0]
+        return None
+
     def _resolve_module(self, module, hops):
         """(module that locates, or None when it lives in another crate; ops widening the `use` lines that
         re-export it; 'edit' or a failure outcome) for a module path no file or inline block declares."""
@@ -935,7 +1101,12 @@ class Widener:
                 for p, o, _ in use_entries(use_text(tl, j))
                 if o == "*" and self.layout.locate(module_path(list(p), module[:cut]) + (module[cut],))]
             for j, hit in picks[:1]:
-                sub, out = self._through_use(rel, j, module[cut], hops - 1)
+                segs = list(hit[0][0]) + [hit[0][1]]
+                if segs[0] not in ("crate", "self", "super") and self.layout.locate(module[:cut] + (segs[0],)) is None \
+                        and self._place(rel, j + 1):
+                    return None, {}, "edit"  # another crate's module bound on a line X does not own: no widening
+                sub, out = ({}, "edit") if self._prior_pub(found, module[:cut], module[cut]) else \
+                    self._through_use(rel, j, module[cut], hops - 1)
                 if out != "edit" and ALREADY_PUB not in out[1]:
                     return None, {}, out
                 segs = list(hit[0][0]) + [hit[0][1]]
@@ -961,6 +1132,22 @@ class Widener:
         if index is None:
             return {}, ("unresolved", f"field {owner}.{field} not found from {rel}:{sline + 1}")
         return self._edit(rel, index, ("field",), f"{owner}.{field}")
+
+    def preload(self, edits):
+        """--resume: re-apply a previous run's `final_edits` ({file, line, before, after}) to both copies.
+        Every `before` must still be the line here, so a stale manifest stops the run before round 1."""
+        ops = {}
+        for e in edits:
+            rel, index = e["file"], e["line"] - 1
+            place = self._place(rel, index + 1)
+            # An above declaration is a recorded edit `_leak_from_above` allowed; another crate's never is.
+            if place and place[0] != "cut_residue":
+                raise VisFail("resume_mismatch", f"{rel}:{index + 1} {place[1]}")
+            lines = self.lines(rel)
+            if index >= len(lines) or lines[index] != e["before"]:
+                raise VisFail("resume_mismatch", f"{rel}:{index + 1} is not `{e['before'].strip()}`")
+            ops[(rel, index)] = {("line", e["after"])}
+        return self.apply(ops)
 
     def apply(self, ops):
         """Apply {(rel, idx): {op, ...}} to the text and both probe copies; returns {(rel, idx): new line}.
@@ -1259,6 +1446,15 @@ def unified_patch(original, final):
     return "".join(chunks)
 
 
+def head_texts(repo, head, rels, fallback):
+    """{rel: lines} of each file at `head` (git show); a file git cannot show keeps `fallback[rel]`."""
+    out = {}
+    for rel in rels:
+        proc = subprocess.run(["git", "-C", str(repo), "show", f"{head}:{rel}"], capture_output=True)
+        out[rel] = proc.stdout.decode("utf-8").split("\n") if proc.returncode == 0 else list(fallback[rel])
+    return out
+
+
 def changed_pairs(original, final):
     pairs = []
     for rel in sorted(final):
@@ -1284,6 +1480,8 @@ class ShadowProbe:
         manifest["partition_base"] = self.partition["base"]
         layout = Layout(self.repo, self.partition, self.crate)
         manifest["x_files"] = len(layout.x_files)
+        manifest["moved_groups"] = {m: sum(1 for v in layout.moved.values() if v == m)
+                                    for m in sorted(set(layout.moved.values()))}
         if self.probe.exists():
             shutil.rmtree(self.probe)
         extract_head(self.repo, self.lower)
@@ -1316,13 +1514,116 @@ class ShadowProbe:
 
 
 def vistool(repo, partition_path, crate, *, out_dir, max_iters=10, apply=False, keep_probe=False,
-            cargo="cargo", log=print):
+            cargo="cargo", log=print, resume=None):
     repo = Path(repo).resolve()
     return run_probe(ShadowProbe(repo, partition_path, crate), repo, out_dir=out_dir, max_iters=max_iters,
-                     apply=apply, keep_probe=keep_probe, cargo=cargo, log=log)
+                     apply=apply, keep_probe=keep_probe, cargo=cargo, log=log, resume=resume)
 
 
-def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=False, cargo="cargo", log=print):
+def classify_round(low, up, widener, resolver, probe, restricted):
+    """One round's verdict on lower's and upper's diagnostics (run_probe and vis_replay.py share it):
+    vis, residue {class: [diag]}, low_err, edits {(rel, idx): [ops, codes, sites]}, unresolved, outside, and
+    sites, a Counter of definition sites `rel:line code` the visibility diagnostics point at."""
+    vis, residue, low_err = [], defaultdict(list), []
+    for d in low:
+        code = code_of(d)
+        if is_vis(d) or (code in VIS_LINTS and d.get("level") == "warning") or code == IFACE_CODE:
+            vis.append((d, probe.lower, True))
+        elif d.get("level") == "error":
+            low_err.append(d)
+    for d in up:
+        if d.get("level") != "error":
+            continue
+        if probe_reexport_error(d) or code_of(d) == IFACE_CODE:
+            # Lower lacks a module upper re-exports, or upper's interface leaks a type no edit here
+            # reaches: as residue it would hide every edit behind it and pass a build that failed.
+            raise VisFail("upper_probe_broken", f"{where(d, resolver)} {d.get('message')}")
+        if is_vis(d):
+            vis.append((d, probe.upper, False))
+        else:
+            residue[classify_residue(d, restricted)].append(d)
+    edits, unresolved, outside = {}, [], []
+    sites = Counter()
+    for d, run_root, from_lower in vis:
+        new, outcome = widener.resolve(d, resolver, run_root, "lower" if from_lower else "upper",
+                                       probe.lib_name)
+        sites[def_site(d, new, resolver, run_root)] += 1
+        if outcome == "edit":
+            for key, op in new.items():
+                entry = edits.setdefault(key, [set(), set(), set()])
+                entry[0].add(op)
+                entry[1].add(code_of(d))
+                entry[2].add(where(d, resolver))
+            continue
+        kind, why = outcome
+        if from_lower and d.get("level") == "error":
+            # A lower error nothing here repairs keeps upper from running: never a success (P1-2).
+            low_err.append(d)
+        elif kind in ("cut_residue", "macro_path", "impl_residue"):
+            residue[kind].append(d)
+        elif kind == "outside_crate":
+            outside.append(f"{code_of(d)} {why} <- {where(d, resolver)}")
+        else:
+            unresolved.append(f"{code_of(d)} {d.get('message')} :: {why} <- {where(d, resolver)}")
+    mask_residue(residue, up, widener, resolver)
+    for d in list(residue.get("glob_hidden", [])):
+        names = [n.split("::")[-1] for n in NAME_IN_MSG.findall(d.get("message", ""))]
+        defs = [(rel, i) for rel in sorted(widener.layout.x_files) for i in widener._levels(rel)
+                if names and re.match(r"^\s*pub\s*\([^)]*\)\s+" + QUALS + r"(?:fn|struct|enum|union|trait|type|const|static)\s+"
+                                      + re.escape(names[0]) + r"\b", widener.lines(rel)[i])] if names else []
+        if len(defs) == 1 and restricted.get(names[0]) == [False]:  # one ungated definition: the glob hid it
+            edits.setdefault(defs[0], [set(), set(), set()])[0].add(("item",))
+            residue["glob_hidden"].remove(d)
+    return SimpleNamespace(vis=vis, residue=residue, low_err=low_err, edits=edits, unresolved=unresolved,
+                           outside=outside, sites=sites)
+
+
+def mask_residue(residue, up, widener, resolver):
+    """Residue an import error explains -> `masked` (tcfg §3 rule 1): a name whose file or `use super::*` parent
+    has an E0603/E0432 import; a type-inference error while any name error stands."""
+    file_of = lambda d: resolver.rel((primary_span(d) or {}).get("file_name", ""), Path(d.get("_root", ".")))[1]
+    errs = [(code_of(d), file_of(d)) for d in up if d.get("level") == "error"]
+    blocked = {rel for code, rel in errs if code in ("E0603", "E0432")}
+    named = {rel for code, rel in errs if code in TEST_CFG_CODES | {"E0603", "E0432"}}
+    impl_files = {file_of(d) for d in residue.get("impl_residue", [])}
+
+    def chain(rel):
+        while rel:
+            yield rel
+            module = widener.layout.module_of.get(rel)
+            text = "\n".join(widener.lines(rel)) if module else ""
+            rel = widener.layout.file_of.get(module[:-1]) if module and "use super::*" in text else None
+
+    for kind in ("test_cfg", "glob_hidden", "cut_residue"):
+        keep = []
+        for d in residue.get(kind, []):
+            rel = file_of(d)
+            hit = (not is_vis(d) and code_of(d) in CUT_CODES and bool(named)) if kind == "cut_residue" else \
+                any(r in blocked for r in chain(rel))
+            span = is_vis(d) and code_of(d) == "E0624" and definition_span(d)
+            if kind == "cut_residue" and span and resolver.rel(span["file_name"], Path("."))[1] in impl_files:
+                residue["impl_residue"].append(d)  # a method of an upper inherent impl that is itself E0116
+                continue
+            (residue["masked"] if hit else keep).append(d)
+        residue[kind] = keep
+
+
+def def_site(diag, new, resolver, run_root):
+    """`rel:line code` of the definition a visibility diagnostic is about: its first edit, else its span."""
+    if new:
+        rel, index = min(new)
+        return f"{rel}:{index + 1} {code_of(diag)}"
+    span = definition_span(diag) or primary_span(diag) or {}
+    rel = resolver.rel(span["file_name"], run_root)[1] if span.get("file_name") else "?"
+    return f"{rel}:{span.get('line_start', 0)} {code_of(diag)}"
+
+
+def top_defs_line(sites, n=10):
+    return " ".join(f"{site.split(' ')[0]}×{count}({site.split(' ')[-1]})" for site, count in sites.most_common(n))
+
+
+def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=False, cargo="cargo", log=print,
+              resume=None):
     """The widening rounds shared by shadow and real mode; `probe` owns the copies and the cargo calls."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1334,6 +1635,17 @@ def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=Fal
     try:
         layout, resolver = probe.prepare(manifest)
         widener = Widener(layout, probe.lower, probe.upper)
+        if resume:
+            # A previous run's edits (same head) go in before round 1, so its rounds are not paid again.
+            prior = json.loads(Path(resume).read_text("utf-8"))
+            files = sorted({e["file"] for e in prior.get("final_edits", [])})
+            moved = prior.get("head") != head and (not prior.get("head") or subprocess.run(
+                ["git", "-C", str(repo), "diff", "--quiet", prior["head"], head, "--", *files]).returncode != 0)
+            if prior.get("crate") != probe.crate or moved:
+                # Another head is fine only when none of the files its edits touch changed in between.
+                raise VisFail("resume_mismatch", f"{resume}: head {prior.get('head')} crate {prior.get('crate')}")
+            manifest["resumed"] = {"from": str(resume), "edits": len(widener.preload(prior.get("final_edits", [])))}
+            log(f"vistool: resumed {manifest['resumed']['edits']} edits from {resume}", file=sys.stderr)
         restricted = restricted_defs(layout, widener.lines)
         while True:
             iters += 1
@@ -1345,45 +1657,9 @@ def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=Fal
                 ran_upper = True
             (out_dir / f"vistool-{label}-diags-{iters}.json").write_text(
                 json.dumps({"lower": low, "upper": up}, indent=0, ensure_ascii=False), "utf-8")
-            vis, residue, low_err = [], defaultdict(list), []
-            for d in low:
-                code = code_of(d)
-                if is_vis(d) or (code in VIS_LINTS and d.get("level") == "warning") or code == IFACE_CODE:
-                    vis.append((d, probe.lower, True))
-                elif d.get("level") == "error":
-                    low_err.append(d)
-            for d in up:
-                if d.get("level") != "error":
-                    continue
-                if probe_reexport_error(d) or code_of(d) == IFACE_CODE:
-                    # Lower lacks a module upper re-exports, or upper's interface leaks a type no edit here
-                    # reaches: as residue it would hide every edit behind it and pass a build that failed.
-                    raise VisFail("upper_probe_broken", f"{where(d, resolver)} {d.get('message')}")
-                if is_vis(d):
-                    vis.append((d, probe.upper, False))
-                else:
-                    residue[classify_residue(d, restricted)].append(d)
-            edits, unresolved, outside = {}, [], []
-            for d, run_root, from_lower in vis:
-                new, outcome = widener.resolve(d, resolver, run_root, "lower" if from_lower else "upper",
-                                               probe.lib_name)
-                if outcome == "edit":
-                    for key, op in new.items():
-                        entry = edits.setdefault(key, [set(), set(), set()])
-                        entry[0].add(op)
-                        entry[1].add(code_of(d))
-                        entry[2].add(where(d, resolver))
-                    continue
-                kind, why = outcome
-                if from_lower and d.get("level") == "error":
-                    # A lower error nothing here repairs keeps upper from running: never a success (P1-2).
-                    low_err.append(d)
-                elif kind in ("cut_residue", "macro_path", "impl_residue"):
-                    residue[kind].append(d)
-                elif kind == "outside_crate":
-                    outside.append(f"{code_of(d)} {why} <- {where(d, resolver)}")
-                else:
-                    unresolved.append(f"{code_of(d)} {d.get('message')} :: {why} <- {where(d, resolver)}")
+            r = classify_round(low, up, widener, resolver, probe, restricted)
+            vis, residue, low_err, edits, unresolved, outside = r.vis, r.residue, r.low_err, r.edits, r.unresolved, r.outside
+            log(f"LANE_NOTE top_defs iter={iters} " + top_defs_line(r.sites), file=sys.stderr)
             vis_count = len(vis)
             # rustc skips its field-privacy pass (E0451) while any other error stands: say so, never hide it.
             manifest["privacy_pass_masked"] = any(d.get("level") == "error" for d in up) or not ran_upper
@@ -1405,7 +1681,8 @@ def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=Fal
             if low_err:
                 manifest["lower_errors"] = [f"{code_of(d)} {where(d, resolver)} {d.get('message')}"
                                             for d in low_err[:20]]
-                raise VisFail("lower_probe_broken" if iters == 1 and not manifest["edits"] else "lower_broken",
+                raise VisFail("lower_probe_broken" if iters == 1 and not manifest["edits"] and not resume
+                              else "lower_broken",
                               manifest["lower_errors"][0])
             if outside:
                 manifest["outside"] = outside[:50]
@@ -1448,7 +1725,16 @@ def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=Fal
             out_dir / f"vistool-{label}-test-cfg.json", test_cfg, resolver, layout, read_original,
             {"tool": VERSION, "mode": probe.mode, "crate": probe.crate, "head": head})
     pairs = changed_pairs(original, final)
-    patch = unified_patch(original, final)
+    # `original` is lower's probe text, where transform_lower already opened `mod` lines; the patch and
+    # --apply start from HEAD's text with only the widened lines replaced (same line count either way).
+    base, on_head = head_texts(repo, head, sorted({p[0] for p in pairs}), original), {}
+    for rel, n, before, after in pairs:
+        if len(base[rel]) != len(original[rel]) or base[rel][n - 1] != before:
+            if status == "ok":
+                status, reason = "fail", VisFail("probe_line_conflict", f"{rel}:{n}")
+            continue
+        on_head.setdefault(rel, list(base[rel]))[n - 1] = after
+    patch = unified_patch(base, {rel: on_head.get(rel, base[rel]) for rel in base})
     bad = self_classify(pairs)
     edits_final = []
     for rel, n, before, after in pairs:
@@ -1476,14 +1762,13 @@ def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=Fal
     if status == "ok":
         (out_dir / f"vistool-{label}.patch").write_text(patch, "utf-8")
         if apply:
-            for rel in sorted(final):
-                if read_lines(repo / rel) != original[rel]:
+            for rel in sorted(on_head):
+                if read_lines(repo / rel) != base[rel]:
                     status, reason = "fail", VisFail("dirty_worktree", rel)
                     break
             else:
-                for rel in sorted(final):
-                    if final[rel] != original[rel]:
-                        write_lines(repo / rel, final[rel])
+                for rel in sorted(on_head):
+                    write_lines(repo / rel, on_head[rel])
                 manifest["applied"] = True
     if status != "ok":
         manifest.setdefault("fail", {"reason": reason.reason, "detail": reason.detail})
@@ -1511,6 +1796,8 @@ def main(argv=None):
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--keep-probe", action="store_true")
     ap.add_argument("--cargo", default="cargo")
+    ap.add_argument("--resume", metavar="MANIFEST",
+                    help="shadow mode: start from a previous run's final_edits (same head and crate)")
     args = ap.parse_args(argv)
     common = dict(out_dir=args.out_dir, max_iters=args.max_iters, apply=args.apply, keep_probe=args.keep_probe,
                   cargo=args.cargo)
@@ -1528,7 +1815,7 @@ def main(argv=None):
         if not args.crate:
             ap.error("--crate is required (or --real WORKSPACE --lower DIR)")
         try:
-            ok, line, manifest = vistool(args.repo, args.partition, args.crate, **common)
+            ok, line, manifest = vistool(args.repo, args.partition, args.crate, resume=args.resume, **common)
         except VisFail as exc:
             print(f"VISTOOL_FAIL {exc.reason} crate={args.crate} iters=0")
             print(exc.detail, file=sys.stderr)

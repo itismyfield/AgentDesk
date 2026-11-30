@@ -1,7 +1,7 @@
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, CreateAttachment, MessageId};
 use std::sync::Arc;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{LazyLock, Mutex};
 
 use crate::domain::message_split::DISCORD_MSG_LIMIT;
@@ -31,7 +31,7 @@ fn watcher_send_failure_message(
 }
 
 pub(super) use super::reaction_lifecycle::is_real_discord_message_id;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use super::reaction_lifecycle::reaction_target_channel_for_shared;
 
 #[path = "formatting/long_send_rollback.rs"]
@@ -59,7 +59,7 @@ use self::rollback_journal::{
     unclaim_replace_continuation_rollback,
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod rollback_transport_test_hook {
     use super::*;
 
@@ -135,7 +135,7 @@ pub(in crate::services::discord) mod rollback_transport_test_hook {
 /// Separate from [`rollback_transport_test_hook`] so installing one never
 /// changes which requests the other intercepts. Yields `(returned channel,
 /// message id)` so a channel mismatch is expressible.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod chunk_transport_test_hook {
     use super::*;
 

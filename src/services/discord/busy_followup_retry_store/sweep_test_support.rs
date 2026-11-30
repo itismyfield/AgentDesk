@@ -2,11 +2,7 @@ use std::path::Path;
 
 use super::{BusyFollowupRetryState, ProviderKind};
 
-pub(in crate::services::discord) fn legacy(
-    notice_message_id: u64,
-    count: u32,
-    first_ms: u64,
-) -> BusyFollowupRetryState {
+pub fn legacy(notice_message_id: u64, count: u32, first_ms: u64) -> BusyFollowupRetryState {
     let json = serde_json::json!({
         "notice_message_id": notice_message_id,
         "busy_retry_count": count,
@@ -15,7 +11,7 @@ pub(in crate::services::discord) fn legacy(
     serde_json::from_value(json).expect("legacy record")
 }
 
-pub(in crate::services::discord) fn with_root(test: impl FnOnce()) {
+pub fn with_root(test: impl FnOnce()) {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let root = tempfile::tempdir().expect("runtime root");
     let _guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -25,7 +21,7 @@ pub(in crate::services::discord) fn with_root(test: impl FnOnce()) {
     test();
 }
 
-pub(in crate::services::discord) fn save_in_root(
+pub fn save_in_root(
     root: &Path,
     provider: &ProviderKind,
     channel_id: u64,
@@ -35,11 +31,11 @@ pub(in crate::services::discord) fn save_in_root(
     super::save_in_root(root, provider, channel_id, user_msg_id, state)
 }
 
-pub(in crate::services::discord) fn sweep_expired_in_root_at(root: &Path, now_ms: u64) -> usize {
+pub fn sweep_expired_in_root_at(root: &Path, now_ms: u64) -> usize {
     super::sweep_expired_in_root_at(root, now_ms)
 }
 
-pub(in crate::services::discord) fn load_in_root(
+pub fn load_in_root(
     root: &Path,
     provider: &ProviderKind,
     channel_id: u64,

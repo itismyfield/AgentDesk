@@ -4,7 +4,7 @@ use super::*;
 use crate::services::tmux_common;
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events as p5};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static OWNERSHIP_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -116,7 +116,7 @@ pub(super) fn collect(
         .as_deref()
         .filter(|nonce| !nonce.is_empty())
         .ok_or("binding metadata has no execution nonce")?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     OWNERSHIP_LOOKUPS.with(|count| count.set(count.get() + 1));
     let context = p5::codex::context_for_nonce(channel, &event.tmux_session, Some(nonce))
         .map_err(|error| error.to_string())?
@@ -162,7 +162,7 @@ pub(super) fn collect(
     {
         return Err("binding metadata source identity conflicts".into());
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if std::env::var("AGENTDESK_N2B_TEST_MUTATION")
         .is_ok_and(|mutation| mutation == "joint-metadata-missing")
     {

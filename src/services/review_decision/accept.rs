@@ -33,8 +33,8 @@ use super::tuning_aggregate::record_decision_tuning;
 /// auto-approval). Pure extraction of the original `"accept" =>` match arm;
 /// every path returns a `DecisionResponse` exactly as before. Behavior,
 /// logging, and side-effect ordering are unchanged.
-pub(super) async fn decision_route_accept(
-    state: &AppState,
+pub(super) async fn decision_route_accept<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     submitted_commit: &Option<String>,
     pending_rd_id: &Option<String>,
@@ -350,8 +350,8 @@ pub(super) async fn decision_route_accept(
 /// exactly as the inline block did — so control flow, side-effect ordering and
 /// the resulting locals are identical.
 #[allow(clippy::too_many_arguments)]
-async fn decision_route_accept_direct_review_reentry(
-    state: &AppState,
+async fn decision_route_accept_direct_review_reentry<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     effective_pipeline: &crate::pipeline::PipelineConfig,
     rework_target: &str,
@@ -491,8 +491,8 @@ async fn decision_route_accept_direct_review_reentry(
 /// original inline block; it performs the same side effects in the same order
 /// and pushes to `accept_failures` through `&mut` exactly as before.
 #[allow(clippy::too_many_arguments)]
-async fn decision_route_accept_rework_dispatch(
-    state: &AppState,
+async fn decision_route_accept_rework_dispatch<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     rework_target: &str,
     direct_review_created: bool,
@@ -595,8 +595,8 @@ async fn decision_route_accept_rework_dispatch(
 /// response>)`; the success / no-op paths return `Ok(())`. The caller
 /// propagates `Err` immediately, so the net return + short-circuit points are
 /// identical.
-async fn decision_route_accept_finalize_pending_dispatch(
-    state: &AppState,
+async fn decision_route_accept_finalize_pending_dispatch<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     pending_rd_id: &Option<String>,
     rd_consumed: bool,

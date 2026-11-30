@@ -144,8 +144,8 @@ fn build_active_review_dispatch(id: String, context_raw: Option<String>) -> Acti
     }
 }
 
-pub(super) async fn latest_active_review_dispatch_pg_first(
-    state: &AppState,
+pub(super) async fn latest_active_review_dispatch_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Option<ActiveReviewDispatch> {
     if let Some(pool) = state.pg_pool_ref() {
@@ -177,8 +177,8 @@ pub(super) async fn latest_active_review_dispatch_pg_first(
     None
 }
 
-pub(super) async fn latest_completed_review_context_pg_first(
-    state: &AppState,
+pub(super) async fn latest_completed_review_context_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Option<serde_json::Value> {
     if let Some(pool) = state.pg_pool_ref() {
@@ -231,8 +231,8 @@ pub(super) struct CompletedReviewDispatch {
     pub(super) target_repo: Option<String>,
 }
 
-async fn latest_completed_review_dispatch_pg_first(
-    state: &AppState,
+async fn latest_completed_review_dispatch_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Option<CompletedReviewDispatch> {
     if let Some(pool) = state.pg_pool_ref() {
@@ -302,8 +302,8 @@ pub(super) enum SourceReviewLookup {
 ///   * `UnresolvedSourceId(srid)` — context has a source id but it does not
 ///     resolve; caller MUST fail closed (no silent fallback that could
 ///     bind to the wrong review row).
-pub(super) async fn source_review_dispatch_for_decision_pg_first(
-    state: &AppState,
+pub(super) async fn source_review_dispatch_for_decision_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
     rd_id: &str,
 ) -> SourceReviewLookup {
@@ -378,7 +378,7 @@ pub(super) async fn source_review_dispatch_for_decision_pg_first(
     )
 }
 
-async fn stale_review_dispatch_ids_pg_first(state: &AppState, card_id: &str) -> Vec<String> {
+async fn stale_review_dispatch_ids_pg_first<R>(state: &AppState<R>, card_id: &str) -> Vec<String> {
     if let Some(pool) = state.pg_pool_ref() {
         return match sqlx::query_scalar::<_, String>(
             "SELECT id
@@ -406,8 +406,8 @@ async fn stale_review_dispatch_ids_pg_first(state: &AppState, card_id: &str) -> 
     Vec::new()
 }
 
-async fn stale_review_dispatch_ids_required_pg_first(
-    state: &AppState,
+async fn stale_review_dispatch_ids_required_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Result<Vec<String>, String> {
     let Some(pool) = state.pg_pool_ref() else {
@@ -426,8 +426,8 @@ async fn stale_review_dispatch_ids_required_pg_first(
     .map_err(|error| format!("load postgres stale review dispatches for {card_id}: {error}"))
 }
 
-pub(super) async fn cancel_stale_review_dispatches_required_pg_first(
-    state: &AppState,
+pub(super) async fn cancel_stale_review_dispatches_required_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
     reason: &str,
 ) -> Result<usize, String> {
@@ -439,8 +439,8 @@ pub(super) async fn cancel_stale_review_dispatches_required_pg_first(
     Ok(cancelled)
 }
 
-pub(super) async fn cancel_stale_review_dispatches_for_scope_mismatch_pg_first(
-    state: &AppState,
+pub(super) async fn cancel_stale_review_dispatches_for_scope_mismatch_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
     reason: &str,
     expected_lifecycle: &CardLifecycleSnapshot,

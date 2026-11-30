@@ -7,13 +7,13 @@ use super::super::lease::DeliveryLeaseCell;
 use super::FrontierResetState;
 
 /// Pure relay emission and delivery state for one channel.
-pub(in crate::services) struct RelayState {
+pub struct RelayState {
     /// Non-zero while some watcher instance is actively emitting a relay for
     /// this channel. Holds the `data_start_offset` of the in-progress emission.
     /// Acquired via `compare_exchange(0, offset)` — only one watcher can
     /// hold the slot, so concurrent attempts from outgoing+incoming watchers
     /// serialize rather than double-fire.
-    pub(in crate::services) relay_slot: Arc<std::sync::atomic::AtomicU64>,
+    pub relay_slot: Arc<std::sync::atomic::AtomicU64>,
     /// End offset (exclusive) of the last relay this process has confirmed
     /// delivery for; 0 = none yet this process lifetime (#3017).
     ///
@@ -24,16 +24,16 @@ pub(in crate::services) struct RelayState {
     /// this watermark so an already-committed byte-range relays exactly once
     /// regardless of observer order (E-13). For a normal Discord-origin turn
     /// the watcher remains sole relay owner.
-    pub(in crate::services) confirmed_end_offset: Arc<std::sync::atomic::AtomicU64>,
-    pub(in crate::services) reset_state: std::sync::Mutex<FrontierResetState>,
+    pub confirmed_end_offset: Arc<std::sync::atomic::AtomicU64>,
+    pub reset_state: std::sync::Mutex<FrontierResetState>,
     /// Wall-clock timestamp (ms since epoch) of the most recent confirmed
     /// relay. 0 = no confirmed relay observed yet. Read by the
     /// `watcher-state` observability endpoint (#964). Monotonic is NOT
     /// required — this is a telemetry field only.
-    pub(in crate::services) last_relay_ts_ms: Arc<std::sync::atomic::AtomicI64>,
+    pub last_relay_ts_ms: Arc<std::sync::atomic::AtomicI64>,
     /// Number of watcher reattach/reconnect spawns observed for this channel
     /// in the current dcserver process. Exposed through watcher-state (#964).
-    pub(in crate::services) reconnect_count: Arc<std::sync::atomic::AtomicU64>,
+    pub reconnect_count: Arc<std::sync::atomic::AtomicU64>,
     /// `.generation` marker file mtime (ns since epoch) snapshotted the last
     /// time `confirmed_end_offset` was advanced; 0 = never observed.
     ///
@@ -45,7 +45,7 @@ pub(in crate::services) struct RelayState {
     /// the wrapper-identity signal because it is written once per spawn and
     /// never touched by the live wrapper: its mtime survives jsonl rotation
     /// but flips on a fresh spawn.
-    pub(in crate::services) confirmed_end_generation_mtime_ns: Arc<std::sync::atomic::AtomicI64>,
+    pub confirmed_end_generation_mtime_ns: Arc<std::sync::atomic::AtomicI64>,
     /// The live per-channel delivery lease (#3041 P1-1), added alongside
     /// `relay_slot` (not yet removed — guard migration is a later step). The
     /// watcher acquires this before delivering the terminal response and
@@ -53,14 +53,11 @@ pub(in crate::services) struct RelayState {
     /// (replacing the watcher's inline advance). Shared via `Arc` across all
     /// watcher instances so a replacement watcher observes a live holder's
     /// lease and skips the duplicate send (§5.2 B2).
-    pub(in crate::services) delivery_lease: Arc<DeliveryLeaseCell>,
+    pub delivery_lease: Arc<DeliveryLeaseCell>,
 }
 
 impl RelayState {
-    pub(in crate::services) fn new(
-        channel_id: ChannelId,
-        relay_slot: Arc<std::sync::atomic::AtomicU64>,
-    ) -> Self {
+    pub fn new(channel_id: ChannelId, relay_slot: Arc<std::sync::atomic::AtomicU64>) -> Self {
         Self {
             relay_slot,
             confirmed_end_offset: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -72,7 +69,7 @@ impl RelayState {
         }
     }
 
-    pub(in crate::services) fn note_relay_progress_heartbeat(&self, now_ms: i64) {
+    pub fn note_relay_progress_heartbeat(&self, now_ms: i64) {
         self.last_relay_ts_ms.store(now_ms, Ordering::Release);
     }
 }

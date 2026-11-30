@@ -16,7 +16,7 @@ use crate::services::session_host::{herdr_endpoints, host_for};
 use crate::services::tmux_common::host_marker::read_host_kind_marker;
 
 /// Legacy rows also require every locator's marker to be absent or tmux.
-pub(crate) fn cleanup_row_deletable(row: &CleanupRow) -> bool {
+pub fn cleanup_row_deletable(row: &CleanupRow) -> bool {
     row.record_deletable() && (!row.is_legacy() || first_non_tmux_marker(row).is_none())
 }
 
@@ -95,7 +95,7 @@ pub(crate) async fn confirm_idle_cleanup_key_pg(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CleanupHostRefusal {
+pub enum CleanupHostRefusal {
     /// No sessions row: never read as a legacy tmux session.
     RowMissing,
     LookupFailed,
@@ -106,7 +106,7 @@ pub(crate) enum CleanupHostRefusal {
 }
 
 impl CleanupHostRefusal {
-    pub(crate) fn reason(self) -> &'static str {
+    pub fn reason(self) -> &'static str {
         match self {
             Self::RowMissing => "host_row_missing",
             Self::LookupFailed => "host_lookup_failed",
@@ -157,7 +157,7 @@ pub(crate) async fn confirm_legacy_tmux_key_pg(
 
 /// Checks the channel's canonical row first; `session_key` names the tmux session only
 /// after that, and its row must be the canonical one when both exist.
-pub(crate) async fn confirm_legacy_tmux_channel_pg(
+pub async fn confirm_legacy_tmux_channel_pg(
     pool: &PgPool,
     provider: &str,
     token_hash: &str,

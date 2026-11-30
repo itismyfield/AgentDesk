@@ -280,7 +280,7 @@ async fn s1_snapshot_shrink_and_resume_tamper_hold_actual_effects() {
             &path,
         );
         let mutate = path.clone();
-        let _hook = tail::tests::HandoffHook::new(
+        let _hook = tail::handoff::HandoffHook::new(
             channel,
             shrink.then(|| {
                 Box::new(move || {
@@ -476,7 +476,7 @@ async fn s1_append_after_bootstrap_snapshot_cannot_release_old_closed_fact() {
             &path,
         );
         let changed = path.clone();
-        let _hook = tail::tests::HandoffHook::new(
+        let _hook = tail::handoff::HandoffHook::new(
             channel,
             append.then(|| Box::new(move || write(&changed, &[prompt("B")])) as Job),
             None,

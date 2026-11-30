@@ -5,7 +5,9 @@ CONSTANTS Policy, Turn, Mutant
 VARIABLE r
 vars == <<r>>
 
-TurnOpen == Turn \in {"tool", "streaming", "compacting", "new-prompt", "tool-result", "unknown", "torn"}
+TurnOpen == Turn \in {"tool", "streaming", "compacting", "new-prompt", "tool-result", "unknown", "torn",
+             "bracket-talk", "bracket-unclosed"}
+\* bracket-*: a record inside a compaction that its notice closed (or, unclosed, did not close).
 StopCase == Turn \in {"stop-continuation", "quiet-stop"}
 Observed == IF Turn = "stop-continuation"
                THEN IF r.continuationComplete THEN "Idle"
@@ -14,6 +16,7 @@ Observed == IF Turn = "stop-continuation"
             ELSE IF Turn = "quiet-stop" THEN "Idle"
             ELSE IF Mutant = "AnyMetaIdle" THEN "Idle"
             ELSE IF Turn = "closed" /\ Policy = "Fixed" THEN "Idle"
+            ELSE IF Turn = "bracket-unlisted" /\ Policy = "Fixed" /\ Mutant # "ListedOnly" THEN "Idle"
             ELSE IF Turn = "tool" THEN "Busy" ELSE "Held"
 \* Idle readiness returns before source capture. A previously captured busy operation
 \* therefore refuses, then its shared probe wakes the owner to take the Idle route.
@@ -79,7 +82,7 @@ TypeOK == r.phase \in {"before-tail", "tail", "queued", "busy-ready", "held",
           /\ r.idlePastes \in 0..1 /\ r.busyFrames \in 0..1
 NoIdlePasteOnRunningTurn == TurnOpen => r.idlePastes = 0
 NoRunningIdleDelegation == TurnOpen => ~r.idleVerified
-IdleNeedsClosedReply == r.idleVerified => Turn \in {"closed", "quiet-stop"}
+IdleNeedsClosedReply == r.idleVerified => Turn \in {"closed", "quiet-stop", "bracket-unlisted"}
     \/ (Turn = "stop-continuation" /\ r.continuationComplete)
 AtMostOneDelivery == r.idlePastes + r.busyFrames <= 1
 NoIdlePasteDuringStopContinuation == r.continuingStop /\ ~r.continuationComplete => r.idlePastes = 0

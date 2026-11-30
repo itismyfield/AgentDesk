@@ -239,7 +239,7 @@ pub(super) async fn poll_watcher_output_or_continue(
         }
     };
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     crate::services::discord::inflight::o_seed_observation::source_read(
         watcher_provider,
         channel_id.get(),
@@ -258,7 +258,7 @@ pub(super) async fn poll_watcher_output_or_continue(
 
     let bytes_available = data.len().saturating_add(all_data.len());
     let poll_decision = if bytes_available == 0 {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::discord::inflight::o_seed_observation::record_event(
             watcher_provider,
             channel_id.get(),

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
@@ -301,7 +301,7 @@ impl Reading {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Reading {
     /// A judgment with no watch behind it, published unconditionally.
     pub(in crate::services::discord) fn unwatched_for_tests(
@@ -420,7 +420,7 @@ pub(super) fn with_busy_source(
         };
         let seq = ports.binding_seq(channel).ok()?;
         let watch = lock(&WATCHES).get(&channel)?.clone();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if !claude_activity::busy_source_permitted() {
             return None;
         }

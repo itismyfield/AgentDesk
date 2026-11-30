@@ -90,8 +90,8 @@ pub async fn cancel_dispatch_and_reset_auto_queue_on_pg(
 /// emit on the next drain. Only the auto-queue cancel/end paths persist it; the
 /// other callers keep the in-process handoff.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct CancelTransitionMeta {
-    pub(crate) dispatch_id: String,
+pub struct CancelTransitionMeta {
+    pub dispatch_id: String,
     kanban_card_id: Option<String>,
     to_agent_id: Option<String>,
     dispatch_type: Option<String>,
@@ -203,7 +203,7 @@ pub async fn cancel_dispatch_and_reset_auto_queue_on_pg_tx(
     )
 }
 
-pub(crate) async fn cancel_dispatches_for_runs_on_pg_tx_with_meta(
+pub async fn cancel_dispatches_for_runs_on_pg_tx_with_meta(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     run_ids: &[String],
     reason: Option<&str>,

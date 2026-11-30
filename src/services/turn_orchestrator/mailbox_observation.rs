@@ -3,13 +3,13 @@ use std::collections::HashMap;
 use super::{ChannelId, ChannelMailboxRegistry, ChannelMailboxSnapshot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MailboxObservationFailure {
+pub enum MailboxObservationFailure {
     Missing,
     Unreachable,
 }
 
 impl MailboxObservationFailure {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Missing => "missing",
             Self::Unreachable => "unreachable",
@@ -31,11 +31,11 @@ fn count_enumeration() {
 impl ChannelMailboxRegistry {
     /// Whole-registry reads this thread has made through `snapshot_all` or the health read.
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub(crate) fn enumerations_for_tests() -> usize {
+    pub fn enumerations_for_tests() -> usize {
         ENUMERATIONS.with(std::cell::Cell::get)
     }
 
-    pub(crate) async fn snapshot_all(&self) -> HashMap<ChannelId, ChannelMailboxSnapshot> {
+    pub async fn snapshot_all(&self) -> HashMap<ChannelId, ChannelMailboxSnapshot> {
         count_enumeration();
         let handles: Vec<_> = self
             .handles
@@ -50,7 +50,7 @@ impl ChannelMailboxRegistry {
     }
 
     /// Observe existing actors and required channels without creating actors or defaulting failures.
-    pub(crate) async fn try_snapshot_all_observed(
+    pub async fn try_snapshot_all_observed(
         &self,
         required_channels: impl IntoIterator<Item = ChannelId>,
     ) -> HashMap<ChannelId, Result<ChannelMailboxSnapshot, MailboxObservationFailure>> {
@@ -78,7 +78,7 @@ impl ChannelMailboxRegistry {
 
     /// `/api/health`'s read: every existing actor at once, each cut at `deadline`, without
     /// creating actors or defaulting failures.
-    pub(crate) async fn try_snapshot_all_for_health(
+    pub async fn try_snapshot_all_for_health(
         &self,
         required_channels: impl IntoIterator<Item = ChannelId>,
         deadline: tokio::time::Instant,

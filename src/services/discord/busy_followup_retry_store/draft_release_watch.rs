@@ -5,16 +5,13 @@ static DRAFT_RELEASE_WATCHES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<(u64, String)>>,
 > = std::sync::LazyLock::new(Default::default);
 
-pub(in crate::services::discord) static OBSERVED_HINTS: std::sync::LazyLock<
+pub static OBSERVED_HINTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<(u64, String), String>>,
 > = std::sync::LazyLock::new(Default::default);
 
 /// An unseen idle observation holds the queue until the existing watch releases its source.
 #[cfg(unix)]
-pub(in crate::services::discord) fn idle_release_pending(
-    channel: u64,
-    session: &str,
-) -> Option<bool> {
+pub fn idle_release_pending(channel: u64, session: &str) -> Option<bool> {
     let key = (channel, session.to_string());
     if !draft_release_watches().contains(&key) {
         return None;
@@ -38,7 +35,7 @@ pub(in crate::services::discord) fn idle_release_pending(
     )
 }
 
-pub(in crate::services::discord) fn draft_release_watches()
+pub fn draft_release_watches()
 -> std::sync::MutexGuard<'static, std::collections::HashSet<(u64, String)>> {
     DRAFT_RELEASE_WATCHES
         .lock()

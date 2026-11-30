@@ -27,7 +27,7 @@ tokio::task_local! {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn with_preflight_review_enter_outbox_suppressed<F>(future: F) -> F::Output
+pub async fn with_preflight_review_enter_outbox_suppressed<F>(future: F) -> F::Output
 where
     F: std::future::Future,
 {

@@ -46,16 +46,16 @@ pub struct AgentTurnSession {
     /// Why the session may not be probed or captured by its tmux name, if it may not.
     pub host_unsupported: Option<String>,
     #[cfg(unix)]
-    pub(crate) herdr_stop: Option<AgentHerdrStop>,
+    pub herdr_stop: Option<AgentHerdrStop>,
 }
 
 #[cfg(unix)]
 #[derive(Debug, Clone)]
-pub(crate) struct AgentHerdrStop {
+pub struct AgentHerdrStop {
     session_id: i64,
     agent_id: String,
-    pub(crate) execution: Box<HostedExecution>,
-    pub(crate) turn_nonce: Option<String>,
+    pub execution: Box<HostedExecution>,
+    pub turn_nonce: Option<String>,
 }
 
 #[cfg(unix)]
@@ -76,12 +76,12 @@ impl AgentHerdrStop {
         }))
     }
 
-    pub(crate) fn matches(&self, row: &HostedObservation) -> bool {
+    pub fn matches(&self, row: &HostedObservation) -> bool {
         row.session_id() == self.session_id
             && matches!(&row.record, HostedRecord::Known(record) if record == self.execution.as_ref())
     }
 
-    pub(crate) async fn still_assigned(&self, pool: &sqlx::PgPool) -> bool {
+    pub async fn still_assigned(&self, pool: &sqlx::PgPool) -> bool {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sessions
                 WHERE id = $1 AND agent_id = $2 AND active_turn_nonce = $3 AND hosted_execution = $4)",

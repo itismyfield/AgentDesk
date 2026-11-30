@@ -21,7 +21,7 @@ use super::dispatch_context::{
 use super::dispatch_query::query_dispatch_row_pg;
 use super::{DispatchCreateOptions, cancel_dispatch_and_reset_auto_queue_on_pg_tx};
 
-pub(crate) fn dispatch_context_requests_sidecar(context: &serde_json::Value) -> bool {
+pub fn dispatch_context_requests_sidecar(context: &serde_json::Value) -> bool {
     context
         .get("sidecar_dispatch")
         .and_then(|value| value.as_bool())
@@ -551,7 +551,7 @@ fn normalize_required_capabilities(required: serde_json::Value) -> Option<serde_
     }
 }
 
-pub(crate) fn dispatch_required_capabilities_from_routing(
+pub fn dispatch_required_capabilities_from_routing(
     context: &serde_json::Value,
     dispatch_type: &str,
     routing: &crate::config::ClusterDispatchRoutingConfig,
@@ -1280,7 +1280,7 @@ pub(crate) async fn apply_dispatch_attached_intents_pg(
 /// This exists for callers like review-automation handoff paths that need to
 /// compose dispatch creation with surrounding PG updates in one atomic unit.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn apply_dispatch_attached_intents_on_pg_tx(
+pub async fn apply_dispatch_attached_intents_on_pg_tx(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     card_id: &str,
     to_agent_id: &str,

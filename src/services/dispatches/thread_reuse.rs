@@ -18,19 +18,19 @@ use crate::services::dispatches::discord_delivery::{
 use crate::services::dispatches::outbox_route::parse_channel_id;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LinkDispatchThreadInput {
+pub struct LinkDispatchThreadInput {
     pub dispatch_id: String,
     pub thread_id: String,
     pub channel_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LinkDispatchThreadOutcome {
+pub struct LinkDispatchThreadOutcome {
     pub card_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CardThreadLookupOutcome {
+pub struct CardThreadLookupOutcome {
     pub card_id: String,
     pub card_title: String,
     pub github_issue_url: Option<String>,
@@ -47,7 +47,7 @@ pub(crate) struct CardThreadLookupOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DispatchThreadReuseError {
+pub enum DispatchThreadReuseError {
     NotFound(&'static str),
     Internal(String),
 }
@@ -95,7 +95,7 @@ struct CardThreadChannelSelection {
     lookup_plan: CardThreadLookupPlan,
 }
 
-pub(crate) async fn link_dispatch_thread_pg(
+pub async fn link_dispatch_thread_pg(
     pool: &PgPool,
     input: LinkDispatchThreadInput,
 ) -> Result<LinkDispatchThreadOutcome, DispatchThreadReuseError> {
@@ -160,7 +160,7 @@ pub(crate) async fn link_dispatch_thread_pg(
     Ok(LinkDispatchThreadOutcome { card_id })
 }
 
-pub(crate) async fn get_card_thread_pg(
+pub async fn get_card_thread_pg(
     pool: &PgPool,
     dispatch_id: &str,
 ) -> Result<CardThreadLookupOutcome, DispatchThreadReuseError> {
@@ -241,7 +241,7 @@ pub(crate) async fn get_card_thread_pg(
     })
 }
 
-pub(crate) async fn get_pending_dispatch_for_thread_pg(
+pub async fn get_pending_dispatch_for_thread_pg(
     pool: &PgPool,
     thread_id: &str,
 ) -> Result<Option<String>, DispatchThreadReuseError> {

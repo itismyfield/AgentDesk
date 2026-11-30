@@ -22,7 +22,7 @@ impl ExplicitAuthMutationRoute {
 
     /// Preserve the existing token/channel policy while sharing the operation
     /// label with the audit. The explicit guard does not accept Origin/Referer.
-    pub(crate) fn require(
+    pub fn require(
         self,
         headers: &axum::http::HeaderMap,
     ) -> Result<(), (axum::http::StatusCode, axum::Json<serde_json::Value>)> {

@@ -15,7 +15,7 @@ const DEFAULT_EXEC_TIMEOUT_MS: u64 = 30_000;
 
 /// The JS `agentdesk.inflight.remove` result; only `Removed` means the row was unlinked.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PolicyOpRemoveOutcome {
+pub enum PolicyOpRemoveOutcome {
     Removed,
     Missing,
     ProtectedReceipt,
@@ -27,7 +27,7 @@ pub(crate) enum PolicyOpRemoveOutcome {
 static POLICY_OP_REMOVE: std::sync::OnceLock<fn(&std::path::Path) -> PolicyOpRemoveOutcome> =
     std::sync::OnceLock::new();
 
-pub(crate) fn install_policy_op_remove(remove: fn(&std::path::Path) -> PolicyOpRemoveOutcome) {
+pub fn install_policy_op_remove(remove: fn(&std::path::Path) -> PolicyOpRemoveOutcome) {
     let _ = POLICY_OP_REMOVE.set(remove);
 }
 
@@ -176,11 +176,11 @@ fn register_session_liveness_op<'js>(
     )
 }
 
-pub(crate) fn register_exec_ops<'js>(ctx: &Ctx<'js>) -> JsResult<()> {
+pub fn register_exec_ops<'js>(ctx: &Ctx<'js>) -> JsResult<()> {
     register_exec_ops_with_runner(ctx, run_exec_command)
 }
 
-pub(crate) fn register_exec_ops_with_runner<'js>(
+pub fn register_exec_ops_with_runner<'js>(
     ctx: &Ctx<'js>,
     runner: impl Fn(&str, &OsStr, &[String], u64) -> Result<Output, String> + 'js,
 ) -> JsResult<()> {
@@ -412,7 +412,7 @@ pub(crate) fn register_exec_ops_with_runner<'js>(
 }
 
 /// The tmux side effects of `session.sendCommand`/`kill`; tests record them instead.
-pub(crate) trait SessionTmux {
+pub trait SessionTmux {
     fn send_keys(
         &self,
         name: &str,
@@ -424,7 +424,7 @@ pub(crate) trait SessionTmux {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct SystemTmux;
+pub struct SystemTmux;
 
 impl SessionTmux for SystemTmux {
     fn send_keys(
@@ -474,7 +474,7 @@ pub(super) fn register_session_command_ops<'js>(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn register_session_command_ops_for_test<'js>(
+pub fn register_session_command_ops_for_test<'js>(
     ctx: &Ctx<'js>,
     pg_pool: Option<sqlx::PgPool>,
     tmux: impl SessionTmux + Clone + 'js,

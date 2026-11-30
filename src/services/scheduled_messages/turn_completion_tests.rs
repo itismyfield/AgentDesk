@@ -3,14 +3,14 @@ use crate::db::scheduled_messages as db;
 
 /// One agent delivery whose `turn_id` crossed the launch barrier, as the
 /// scheduler leaves it right before the agent turn runs.
-pub(crate) struct LaunchedDelivery {
-    pub(crate) message_id: String,
+pub struct LaunchedDelivery {
+    pub message_id: String,
     pub(crate) delivery_id: String,
 }
 
 /// Seed a due agent message (a snapshot one when `snapshot`), claim it and
 /// commit `turn_id`'s launch. `agent_id` must be unique per database.
-pub(crate) async fn launch_agent_delivery(
+pub async fn launch_agent_delivery(
     pool: &PgPool,
     agent_id: &str,
     turn_id: &str,
@@ -108,7 +108,7 @@ pub(crate) async fn launch_agent_delivery(
 }
 
 /// The outcome stored on the delivery that launched `turn_id`.
-pub(crate) async fn stored_outcome(pool: &PgPool, turn_id: &str) -> Option<String> {
+pub async fn stored_outcome(pool: &PgPool, turn_id: &str) -> Option<String> {
     sqlx::query_scalar("SELECT turn_outcome FROM scheduled_message_deliveries WHERE turn_id = $1")
         .bind(turn_id)
         .fetch_optional(pool)
@@ -118,13 +118,13 @@ pub(crate) async fn stored_outcome(pool: &PgPool, turn_id: &str) -> Option<Strin
 }
 
 /// One pass of the scheduler's production agent-delivery poll.
-pub(crate) async fn poll_once(pool: &PgPool) -> bool {
+pub async fn poll_once(pool: &PgPool) -> bool {
     super::super::poll_running_agent_deliveries(pool, "i7420-poller", super::super::LEASE_SECS, 10)
         .await
 }
 
 /// `(status, turn_outcome)` of the delivery that launched `turn_id`.
-pub(crate) async fn delivery_state(pool: &PgPool, turn_id: &str) -> (String, Option<String>) {
+pub async fn delivery_state(pool: &PgPool, turn_id: &str) -> (String, Option<String>) {
     sqlx::query_as(
         "SELECT status, turn_outcome FROM scheduled_message_deliveries WHERE turn_id = $1",
     )

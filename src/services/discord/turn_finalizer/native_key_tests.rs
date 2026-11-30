@@ -1,43 +1,12 @@
+use super::super::hook_test_support::{BIND_ON_READ, KeyRead};
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::claude_tui::owner_input;
 use crate::services::discord::{inflight, turn_finalizer::native_prepare::Handle};
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 use crate::services::tui_input::human_frame::history::v2::native::Outcome;
-use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::pin::Pin;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord::turn_finalizer) enum KeyRead {
-    Ticket,
-    Settlement,
-}
-
-type Bind = Pin<Box<dyn Future<Output = ()> + Send>>;
-thread_local! {
-    static BIND_ON_READ: RefCell<Option<(KeyRead, Bind)>> = const { RefCell::new(None) };
-}
-
-pub(in crate::services::discord::turn_finalizer) async fn bind_at(read: KeyRead) {
-    let bind = BIND_ON_READ.with(|slot| {
-        let mut hook = slot.borrow_mut();
-        if hook.as_ref().is_some_and(|(at, _)| *at == read) {
-            hook.take().map(|(_, action)| action)
-        } else {
-            None
-        }
-    });
-    if let Some(bind) = bind {
-        bind.await;
-    }
-}
-
-pub(in crate::services::discord::turn_finalizer) async fn bind_before_key_witness() {
-    bind_at(KeyRead::Ticket).await;
-    bind_at(KeyRead::Settlement).await;
-}
 
 enum Order {
     KeyFirst,

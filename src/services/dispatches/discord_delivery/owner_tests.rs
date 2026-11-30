@@ -23,6 +23,9 @@ fn dispatch_thread_owner_comes_from_discord_owner_id() {
 
 mod transport_tests {
     use crate::services::dispatches::discord_delivery::transport::*;
+    use crate::services::dispatches::discord_delivery::transport::{
+        DISCORD_RATE_LIMIT_MAX_BACKOFF, discord_error_code_from_body, parse_retry_after,
+    };
     use axum::{Router, extract::State, http::StatusCode, response::IntoResponse, routing::post};
     use std::sync::{Arc, Mutex};
 
@@ -392,6 +395,10 @@ mod transport_tests {
 
 mod issue_announcements_tests {
     use crate::services::issue_announcements::*;
+    use crate::services::issue_announcements::{
+        IssueAnnouncementRow, render_active_card, render_completed_card,
+        send_issue_announcement_message,
+    };
     use chrono::{DateTime, Utc};
 
     #[tokio::test(flavor = "current_thread")]

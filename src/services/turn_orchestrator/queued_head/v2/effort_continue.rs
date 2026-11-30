@@ -6,7 +6,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 impl ChannelMailboxHandle {
-    pub(crate) fn effort_input(context: Option<&serde_json::Value>) -> bool {
+    pub fn effort_input(context: Option<&serde_json::Value>) -> bool {
         context
             .is_some_and(|context| context["origin"] == "headless" && context["source"] == SOURCE)
     }
@@ -14,7 +14,7 @@ impl ChannelMailboxHandle {
 
 impl Owner {
     /// A verified caller updates the intent; ingress may only restore it with `None`.
-    pub(crate) fn prepare_effort(
+    pub fn prepare_effort(
         &mut self,
         request: Option<Request>,
         channel: u64,
@@ -115,7 +115,7 @@ impl Owner {
 
     /// Closes `operation`'s unsubmitted continuation and barrier, or an idle intent's owed resume, in
     /// one commit; `false` when the stored intent is another operation's or has nothing left to close.
-    pub(crate) fn cancel_effort(&mut self, operation: &str) -> Result<bool, String> {
+    pub fn cancel_effort(&mut self, operation: &str) -> Result<bool, String> {
         self.recover()?;
         let mut next = self.snapshot.clone();
         let Some(intent) = next.effort_restart.as_mut() else {
@@ -135,7 +135,7 @@ impl Owner {
 
     /// Settles an unconfirmed commit, then reads the intent still owing a step; `true` when the
     /// settle dropped a candidate whose barrier held the queue.
-    pub(crate) fn effort_owed_settled(
+    pub fn effort_owed_settled(
         &mut self,
     ) -> Result<(Option<EffortRestart<PendingQueueItem>>, bool), String> {
         let blocked = self.effort_blocks(None);

@@ -4,6 +4,7 @@ use crate::services::discord::host_teardown_gate::test_support::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::turn_lifecycle::*;
+use crate::services::turn_lifecycle::{HOST_GUARD_KEPT_PATH, force_kill_verdict};
 use poise::serenity_prelude::ChannelId;
 
 // A force-kill the registry can key reads the stored rows before its tombstone, stop

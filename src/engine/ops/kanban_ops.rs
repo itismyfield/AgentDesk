@@ -196,12 +196,7 @@ pub(super) fn register_kanban_ops<'js>(ctx: &Ctx<'js>, pg_pool: Option<PgPool>) 
     Ok(())
 }
 
-pub(crate) fn set_status_raw_pg(
-    pool: &PgPool,
-    card_id: &str,
-    new_status: &str,
-    force: bool,
-) -> String {
+pub fn set_status_raw_pg(pool: &PgPool, card_id: &str, new_status: &str, force: bool) -> String {
     use crate::engine::transition::{
         self, CardState, ForceIntent, GateSnapshot, TransitionContext, TransitionOutcome,
     };
@@ -450,7 +445,7 @@ pub(crate) fn set_status_raw_pg(
     }
 }
 
-pub(crate) async fn reopen_done_auto_queue_entries_on_pg_tx(
+pub async fn reopen_done_auto_queue_entries_on_pg_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     card_id: &str,
     trigger_source: &str,
@@ -518,7 +513,7 @@ pub(crate) async fn reopen_done_auto_queue_entries_on_pg_tx(
     Ok(())
 }
 
-pub(crate) fn reopen_raw_pg(pool: &PgPool, card_id: &str, new_status: &str) -> String {
+pub fn reopen_raw_pg(pool: &PgPool, card_id: &str, new_status: &str) -> String {
     let card_id = card_id.to_string();
     let new_status = new_status.to_string();
     match run_async_bridge_pg(pool, move |pool| async move {

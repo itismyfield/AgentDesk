@@ -193,7 +193,7 @@ fn preserves_completion_output(tool_name: Option<&str>) -> bool {
     })
 }
 
-pub(crate) fn matched_or_last_tool<'a>(
+pub fn matched_or_last_tool<'a>(
     matched: Option<&'a str>,
     fallback: Option<&'a str>,
 ) -> Option<&'a str> {

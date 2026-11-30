@@ -168,7 +168,7 @@ impl<'a> BodyMutationCorrelation<'a> {
     /// so this exists purely so the tests can assert the difference between a
     /// correlation that CAN move the bucket and [`Self::unavailable`], which
     /// cannot, without standing up an `InflightTurnState` for each one.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord::turn_bridge) const fn new(
         provider: &'a str,
         channel_id: u64,

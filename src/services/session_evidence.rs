@@ -4,7 +4,7 @@ use crate::db::session_evidence::{SessionEvidence, load_session_evidence_rows_pg
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 
-pub(crate) async fn load_session_evidence_pg(
+pub async fn load_session_evidence_pg(
     pool: &PgPool,
     identifier: &str,
 ) -> Result<Vec<SessionEvidence>, sqlx::Error> {

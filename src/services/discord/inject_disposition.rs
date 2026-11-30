@@ -18,14 +18,14 @@ pub(crate) const MEMORY_CAP: usize = 512;
 pub(crate) const MEMORY_TTL: Duration = Duration::from_secs(15 * 60);
 /// Terminals the provider file keeps, and for how long.
 pub(crate) const DISK_CAP: usize = 2048;
-pub(crate) const DISK_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+pub const DISK_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// A thread's claim on a promoted message lasts as long as intake's message-id dedup.
 pub(crate) const THREAD_INTAKE_TTL: Duration = Duration::from_secs(60);
 
 /// How an injection ended once the pane took the input or may have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum InjectionOutcome {
+pub enum InjectionOutcome {
     Observed,
     /// Delivery unknown; the same message is never sent again on its own.
     Unconfirmed,
@@ -112,7 +112,7 @@ fn lock_table(
 
 /// Records `message`'s terminal, ending any claim on it; an injection with no message records
 /// nothing.
-pub(crate) fn note_terminal(
+pub fn note_terminal(
     provider: &ProviderKind,
     channel: ChannelId,
     message: Option<MessageId>,
@@ -145,10 +145,7 @@ pub(crate) fn note_unconfirmed_delivery(provider: &ProviderKind, channel: Channe
 }
 
 /// When `channel`'s latest unconfirmed injection settled in this process.
-pub(crate) fn last_unconfirmed_delivery(
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Option<Instant> {
+pub fn last_unconfirmed_delivery(provider: &ProviderKind, channel: ChannelId) -> Option<Instant> {
     let deliveries = DELIVERIES.get()?.lock().unwrap_or_else(|e| e.into_inner());
     deliveries
         .get(&(provider.as_str().to_string(), channel.get()))
@@ -157,7 +154,7 @@ pub(crate) fn last_unconfirmed_delivery(
 
 /// `message`'s live terminal. With no provider (an actor that has not seen its persistence yet)
 /// any provider's terminal counts: Discord ids are unique, so this only blocks more.
-pub(crate) fn terminal(
+pub fn terminal(
     provider: Option<&ProviderKind>,
     message: MessageId,
     now: Instant,
@@ -205,7 +202,7 @@ pub(crate) fn in_progress(
 pub(crate) struct SourceLease;
 
 /// One injection's claim on `(provider, message)`, released when dropped.
-pub(crate) struct SourceGuard {
+pub struct SourceGuard {
     provider: String,
     message: u64,
     lease: Arc<SourceLease>,
@@ -236,7 +233,7 @@ impl Drop for SourceGuard {
 
 /// Claims `message` for a parent's injection unless a terminal, another injection or a thread's
 /// intake already owns it. Called only on a channel the injection gate opens.
-pub(crate) fn claim_source(
+pub fn claim_source(
     provider: &ProviderKind,
     message: MessageId,
     now: Instant,
@@ -265,7 +262,7 @@ pub(crate) fn claim_source(
 
 /// Lets a thread take a message its parent passed on, recording the thread's intake, unless the
 /// parent's injection owns it or already ended it. Called only on a parent the gate opens.
-pub(crate) fn promote_thread(provider: &ProviderKind, message: MessageId, now: Instant) -> bool {
+pub fn promote_thread(provider: &ProviderKind, message: MessageId, now: Instant) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     test_support::note_call("promote_thread", message.get());
     let mut tables = lock_table(TABLE.get_or_init(Default::default));
@@ -283,12 +280,7 @@ pub(crate) fn promote_thread(provider: &ProviderKind, message: MessageId, now: I
 
 /// Whether a live arrival of `message` was already taken by an injection: in progress, or ended
 /// in the process table or the provider file. Called only on a channel the gate opens.
-pub(crate) fn taken(
-    provider: &ProviderKind,
-    message: MessageId,
-    now_ms: i64,
-    now: Instant,
-) -> bool {
+pub fn taken(provider: &ProviderKind, message: MessageId, now_ms: i64, now: Instant) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     test_support::note_call("taken", message.get());
     let ended = terminal(Some(provider), message, now).is_some();
@@ -362,7 +354,7 @@ fn load(path: &Path) -> (Vec<DiskEntry>, bool) {
 }
 
 /// Records `message`'s terminal in the provider file under its flock. Blocking.
-pub(crate) fn record_terminal(
+pub fn record_terminal(
     provider: &ProviderKind,
     channel: ChannelId,
     message: MessageId,
@@ -398,11 +390,11 @@ pub(crate) fn record_terminal(
 }
 
 /// One scan's view of the provider's terminals: the process table, then the provider file.
-pub(in crate::services::discord) struct InjectedView {
+pub struct InjectedView {
     terminal: HashMap<u64, InjectionOutcome>,
 }
 
-pub(in crate::services::discord) fn scan_view(provider: &ProviderKind) -> InjectedView {
+pub fn scan_view(provider: &ProviderKind) -> InjectedView {
     let now_ms = chrono::Utc::now().timestamp_millis();
     scan_view_at(provider, now_ms, Instant::now())
 }
@@ -424,11 +416,7 @@ pub(in crate::services::discord) fn scan_view_at(
 
 impl InjectedView {
     /// Adds each terminal to the scan's known ids; an arm the mailbox already gave an id stays.
-    pub(in crate::services::discord) fn merge(
-        &self,
-        arms: &mut HashMap<u64, RecoveryKnownIdArm>,
-        known: &mut HashSet<u64>,
-    ) {
+    pub fn merge(&self, arms: &mut HashMap<u64, RecoveryKnownIdArm>, known: &mut HashSet<u64>) {
         for (id, outcome) in &self.terminal {
             arms.entry(*id).or_insert(outcome.arm());
             known.insert(*id);
@@ -437,7 +425,7 @@ impl InjectedView {
 
     /// Logs how many fetched ids this view holds. An observation only: a fetched id the scan
     /// never reached, or one a mailbox arm already covered, counts too.
-    pub(in crate::services::discord) fn log_hits(
+    pub fn log_hits(
         &self,
         phase: &'static str,
         channel: ChannelId,
@@ -468,11 +456,11 @@ impl InjectedView {
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inject_disposition_test_support.rs"]
-pub(crate) mod test_support;
+pub mod test_support;
 
 #[cfg(test)]
 #[path = "inject_disposition_tests.rs"]
 mod tests;
 
 /// Durable claim evidence read only by catch-up scanners.
-pub(in crate::services::discord) mod dispatched;
+pub mod dispatched;

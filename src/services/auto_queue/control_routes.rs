@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::engine_runtime::health_port::slot_runtime_health;
+use crate::services::engine_runtime::health_port::{ManagedResetPort, slot_runtime_health};
 use axum::extract::Extension;
 
 use crate::api_caller_observability::{
@@ -7,8 +7,8 @@ use crate::api_caller_observability::{
 };
 
 /// PATCH /api/queue/runs/{id}
-pub async fn update_run(
-    State(state): State<AppState>,
+pub async fn update_run<R>(
+    State(state): State<AppState<R>>,
     Path(id): Path<String>,
     Json(body): Json<UpdateRunBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
@@ -55,8 +55,8 @@ pub async fn update_run(
 }
 
 /// POST /api/queue/slots/{agent_id}/{slot_index}/reset-thread
-pub async fn reset_slot_thread(
-    State(state): State<AppState>,
+pub async fn reset_slot_thread<R>(
+    State(state): State<AppState<R>>,
     Path((agent_id, slot_index)): Path<(String, i64)>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(pool) = state.pg_pool_ref() else {
@@ -110,8 +110,8 @@ pub(super) fn reset_error_status(error: &str) -> StatusCode {
 
 /// POST /api/queue/reset: reset the one `run_id` run (`agent_id`/`repo` only narrow it).
 /// A run that still owns live work gets 409 naming its end/cancel route.
-pub async fn reset(
-    State(state): State<AppState>,
+pub async fn reset<R>(
+    State(state): State<AppState<R>>,
     body: Bytes,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let body: ResetBody = match parse_json_body(body, "reset") {
@@ -154,8 +154,8 @@ pub async fn reset(
 
 /// POST /api/queue/reset-global
 /// Global reset requires an explicit confirmation token.
-pub async fn reset_global(
-    State(state): State<AppState>,
+pub async fn reset_global<R>(
+    State(state): State<AppState<R>>,
     body: Bytes,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let body: ResetGlobalBody = match parse_json_body(body, "reset-global") {
@@ -193,8 +193,8 @@ pub async fn reset_global(
 }
 
 /// POST /api/queue/pause — soft-pause active runs; `force=true` keeps the legacy cancel path
-pub async fn pause(
-    State(state): State<AppState>,
+pub async fn pause<R: ManagedResetPort>(
+    State(state): State<AppState<R>>,
     body: Bytes,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let body: PauseBody = match parse_json_body(body, "pause") {
@@ -243,8 +243,8 @@ pub(super) fn cancel_route_error_response(
 }
 
 /// POST /api/queue/resume — resume paused runs and dispatch next entry
-pub async fn resume_run(
-    State(state): State<AppState>,
+pub async fn resume_run<R: ManagedResetPort>(
+    State(state): State<AppState<R>>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err(auto_queue_tuple_error(pg_unavailable_response()));
@@ -480,8 +480,8 @@ fn log_phase_gate_repair_identity_consumption(
 }
 
 /// POST /api/queue/runs/{id}/phase-gates/repair
-pub async fn repair_phase_gates(
-    State(state): State<AppState>,
+pub async fn repair_phase_gates<R>(
+    State(state): State<AppState<R>>,
     Path(id): Path<String>,
     headers: HeaderMap,
     principal: Option<Extension<RequestPrincipal>>,
@@ -828,8 +828,8 @@ fn audit_phase_gate_repair_idempotency_claimed(
 }
 
 /// POST /api/queue/cancel — cancel all active/paused runs and pending entries
-pub async fn cancel(
-    State(state): State<AppState>,
+pub async fn cancel<R: ManagedResetPort>(
+    State(state): State<AppState<R>>,
     Query(query): Query<CancelQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(pool) = state.pg_pool_ref() else {
@@ -866,8 +866,8 @@ pub async fn cancel(
 }
 
 /// PATCH /api/queue/reorder
-pub async fn reorder(
-    State(state): State<AppState>,
+pub async fn reorder<R>(
+    State(state): State<AppState<R>>,
     Json(body): Json<ReorderBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(pool) = state.pg_pool_ref() else {

@@ -14,7 +14,7 @@ pub(crate) fn is_benign_blocked_reason(reason: &str) -> bool {
         .any(|prefix| reason.starts_with(prefix))
 }
 
-pub(crate) fn manual_intervention_fingerprint(
+pub fn manual_intervention_fingerprint(
     review_status: Option<&str>,
     blocked_reason: Option<&str>,
 ) -> Option<String> {
@@ -27,7 +27,7 @@ pub(crate) fn manual_intervention_fingerprint(
         .map(|reason| format!("blocked:{reason}"))
 }
 
-pub(crate) fn requires_manual_intervention(
+pub fn requires_manual_intervention(
     review_status: Option<&str>,
     blocked_reason: Option<&str>,
 ) -> bool {

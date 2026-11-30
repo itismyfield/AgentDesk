@@ -39,7 +39,7 @@ type_complexity = "deny"
 [features]
 # Test-only items KE·DL·ROOT tests reach once KRX is its own crate (#7353 KRX-TS). Off by default; the
 # upper packages enable it as a dev-dependency only, so release builds never see it.
-test-support = ["adk-runtime/test-support", "dep:adk-test-support", "dep:filetime", "tokio/test-util"]
+test-support = ["adk-runtime/test-support", "dep:adk-test-support", "dep:filetime", "dep:tower", "tokio/test-util"]
 
 [dependencies]
 adk-base = { path = "crates/adk-base" }
@@ -48,6 +48,7 @@ adk-runtime = { path = "crates/adk-runtime" }
 adk-test-support = { path = "crates/adk-test-support", optional = true }
 adk-store = { path = "crates/adk-store" }
 filetime = { version = "0.2", optional = true }
+tower = { version = "0.5", features = ["util"], optional = true }
 # HTTP server
 axum = { version = "0.8", features = ["ws", "macros"] }
 tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip"] }

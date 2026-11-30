@@ -10,7 +10,7 @@ pub(super) use outcome::TurnEvidence;
 
 mod outcome {
     #[derive(Debug, PartialEq, Eq)]
-    pub(crate) enum TurnEvidence {
+    pub enum TurnEvidence {
         Delivered,
         TerminalFailure(String),
     }
@@ -170,10 +170,10 @@ pub(super) async fn poll_running_agent_deliveries(
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_access {
-    pub(crate) use super::outcome::TurnEvidence;
+    pub use super::outcome::TurnEvidence;
     use super::{DateTime, PgPool, Utc};
 
-    pub(crate) async fn find_turn_delivery_evidence(
+    pub async fn find_turn_delivery_evidence(
         pool: &PgPool,
         delivery_id: &str,
         turn_id: &str,

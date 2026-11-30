@@ -26,7 +26,7 @@ impl State {
     }
 }
 
-pub(super) struct GatewayHandbackBreaker {
+pub struct GatewayHandbackBreaker {
     pub(super) health: Option<super::super::shared_state::GatewayHandbackHealth>,
     provider: String,
     owner: String,

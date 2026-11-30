@@ -24,15 +24,21 @@ struct SourceRecord {
     sha256: String,
 }
 
-pub(crate) fn initialize() {
-    RUNNING_BINARY.get_or_init(|| {
+pub fn initialize() {
+    let record = RUNNING_BINARY.get_or_init(|| {
         let path = std::env::current_exe().ok()?;
         running_source(&path)
     });
+    if let Some(record) = record {
+        super::cluster::intake_worker_capabilities::publish_running_build(
+            &record.source_sha,
+            &record.target,
+        );
+    }
 }
 
 /// Preserve a verified package record when `init` copies this running executable.
-pub(crate) fn copy_current_to(source: &Path, destination: &Path) -> io::Result<()> {
+pub fn copy_current_to(source: &Path, destination: &Path) -> io::Result<()> {
     let record = running_source(source);
     let metadata = sidecar(destination);
     let directory = destination.parent().unwrap_or(Path::new("."));
@@ -126,7 +132,7 @@ fn verified(record: &Path, image_digest: impl FnOnce() -> Option<String>) -> Opt
     (image_digest()? == record.sha256).then_some(record)
 }
 
-pub(crate) fn attach(health: &mut Value, detailed: bool) {
+pub fn attach(health: &mut Value, detailed: bool) {
     if detailed && let Some(record) = RUNNING_BINARY.get().and_then(Option::as_ref) {
         health["running_binary"] =
             witness(record, process_boot::initialize().started_at_ms, Utc::now());

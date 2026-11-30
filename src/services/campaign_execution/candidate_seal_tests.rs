@@ -1,4 +1,4 @@
-use super::*;
+use crate::domain::campaign::candidate_seal::*;
 use crate::domain::campaign::{
     profile::{ContractError, TestOutcome},
     verification_run::VerificationCollection,

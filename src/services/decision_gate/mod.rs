@@ -2,13 +2,13 @@ mod policy;
 mod runtime;
 mod types;
 
-pub(crate) use runtime::key::capture_initial_key;
-pub(crate) use runtime::{DecisionGate, KeyLookupOutcome, SecretString, installed};
-pub(crate) use types::{
+pub use runtime::key::capture_initial_key;
+pub use runtime::{DecisionGate, KeyLookupOutcome, SecretString, installed};
+pub use types::{
     DecisionRequest, DecisionResult, Feature, NoAnswerReason, OffReason, Question, Scope,
 };
 
-pub(crate) async fn initialize(
+pub async fn initialize(
     captured: Option<SecretString>,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> KeyLookupOutcome {

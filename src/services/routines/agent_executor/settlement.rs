@@ -111,7 +111,7 @@ pub(super) async fn delivery_deadline(
 }
 
 impl RoutineAgentExecutor {
-    pub(crate) async fn recover_stale_running_runs(
+    pub async fn recover_stale_running_runs(
         &self,
         store: &RoutineStore,
     ) -> Result<Vec<RecoveredRoutineRun>> {

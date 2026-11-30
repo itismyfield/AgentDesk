@@ -1,3 +1,4 @@
+use super::stale_read_test_support::{FIXED_NOW, GUARD_READS};
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::domain::lifecycle::InflightRestartMode;
@@ -804,12 +805,6 @@ async fn s3act_b3b_receipt_free_reaper_results_and_logs_pg() {
     pool.close().await;
 }
 
-thread_local! {
-    static FIXED_NOW: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-pub(super) fn fixed_now() -> Option<&'static str> {
-    FIXED_NOW.get()
-}
 struct FixedClock(Option<&'static str>);
 impl FixedClock {
     fn new() -> Self {
@@ -822,12 +817,6 @@ impl Drop for FixedClock {
     }
 }
 
-thread_local! {
-    static GUARD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-pub(super) fn note_guard_read() {
-    GUARD_READS.set(GUARD_READS.get() + 1);
-}
 fn guard_reads() -> usize {
     GUARD_READS.replace(0)
 }

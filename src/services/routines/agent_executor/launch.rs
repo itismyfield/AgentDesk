@@ -6,7 +6,7 @@ use crate::services::engine_runtime::health_port::{
 use crate::services::routines::provider_choice::AgentProviderChannels;
 use futures::future::BoxFuture;
 
-pub(crate) trait RoutineLaunchRuntime: HeadlessTurnPort {
+pub trait RoutineLaunchRuntime: HeadlessTurnPort {
     fn provider_registered<'a>(&'a self, provider: &'a ProviderKind) -> BoxFuture<'a, bool>;
 }
 

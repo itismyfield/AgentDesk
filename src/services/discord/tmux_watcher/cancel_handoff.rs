@@ -314,7 +314,7 @@ impl Custody {
                 .recorded
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = pending.recorded_episode();
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             crate::services::discord::inflight::o_seed_observation::record_event(
                 &self.provider,
                 channel.get(),
@@ -390,7 +390,7 @@ impl Custody {
             CollectOutcome::Fallthrough(turn) => Some(turn),
             _ => None,
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         record_checkpoint(context, turn);
         self.checkpoint(parser, relay, authority, turn, row.as_ref());
     }

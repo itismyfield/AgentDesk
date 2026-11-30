@@ -112,7 +112,7 @@ pub(super) fn log_kickoff_rejected_restore(provider: &ProviderKind, channel_id: 
 /// queue entry, so callers can pick a different reaction emoji for merged
 /// vs standalone queue entries (#1190 follow-up).
 #[derive(Clone, Debug, Default)]
-pub(in crate::services::discord) struct MailboxEnqueueOutcome {
+pub struct MailboxEnqueueOutcome {
     pub(super) enqueued: bool,
     pub(super) merged: bool,
     /// #2728: present iff `enqueued == false`. Identifies which guard
@@ -120,6 +120,8 @@ pub(in crate::services::discord) struct MailboxEnqueueOutcome {
     /// refusal so callers can surface it in producer-exit diagnostics.
     pub(super) refusal_reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
     pub(super) persistence_error: Option<String>,
+    /// The V2 owner holds the original and its ticket unconfirmed; `persistence_error` names it.
+    pub(super) owner_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,7 +215,7 @@ impl MailboxTakeNextSoftOutcome {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn mailbox_take_next_soft_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -298,8 +300,8 @@ pub(super) async fn mailbox_take_next_automatic_intervention(
         let (selected_message_id, result) =
             match automatic_progression(shared, provider, channel_id, &snapshot) {
                 AutomaticQueueProgression::Eligible(message_id) => {
-                    #[cfg(test)]
-                    input_effect_tests::before_take(channel_id).await;
+                    #[cfg(any(test, feature = "test-support"))]
+                    kickoff::before_take(channel_id).await;
                     (
                         Some(message_id),
                         mailbox_take_soft_intervention(
@@ -547,6 +549,7 @@ where
         merged: false,
         refusal_reason: result.refusal_reason,
         persistence_error: result.persistence_error,
+        owner_pending: false,
     }
 }
 

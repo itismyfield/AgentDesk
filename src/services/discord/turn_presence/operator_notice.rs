@@ -46,8 +46,8 @@ fn text(cause: &str) -> String {
 /// supervising the channel posts it; with none the notice stays pending and counts as unsent.
 pub(crate) async fn observe(notice: &OperatorNotice, cause: Option<&'static str>) -> &'static str {
     let channel = notice.channel;
-    #[cfg(test)]
-    if let Some(send) = tests::sender() {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(send) = test_hooks::sender() {
         return observe_with(notice, cause, move |text| {
             std::future::ready(send(channel, text))
         })
@@ -123,5 +123,44 @@ where
 #[cfg(test)]
 #[path = "operator_notice_tests.rs"]
 mod tests;
-#[cfg(test)]
-pub(crate) use tests::{restart_for_test, send_on_this_thread};
+#[cfg(any(test, feature = "test-support"))]
+mod test_hooks {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    type Poster = Arc<dyn Fn(u64, String) -> Result<(), String> + Send + Sync>;
+
+    thread_local! {
+        static SENDER: RefCell<Option<Poster>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn sender() -> Option<Poster> {
+        SENDER.with(|sender| sender.borrow().clone())
+    }
+
+    struct Restore(Option<Poster>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SENDER.with(|sender| *sender.borrow_mut() = self.0.take());
+        }
+    }
+
+    /// Test-only: this thread's operator notices post through `send` instead of a provider bot.
+    pub(crate) fn send_on_this_thread(
+        send: impl Fn(u64, String) -> Result<(), String> + Send + Sync + 'static,
+    ) -> impl Drop {
+        Restore(SENDER.with(|sender| sender.borrow_mut().replace(Arc::new(send))))
+    }
+
+    /// Test-only: a new process, where this fault's owner is gone and only its receipt is left.
+    pub(crate) fn restart_for_test(notice: &OperatorNotice) -> bool {
+        let mut owners = lock(&OPERATOR);
+        let before = owners.len();
+        owners.retain(|scope, _| scope.token_hash != notice.fault);
+        owners.len() < before
+    }
+}
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use test_hooks::{restart_for_test, send_on_this_thread};

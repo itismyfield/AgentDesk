@@ -319,7 +319,7 @@ pub(super) async fn preserve_or_publish(ctx: Handoff<'_>) -> Outcome {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod custody_test_adapter {
     use super::*;
 
@@ -585,8 +585,8 @@ pub(super) async fn resume_with_gateway(
                 }
                 Ok::<(), String>(())
             };
-            #[cfg(all(test, unix))]
-            crate::services::discord::recovery_engine::o_settlement_tests::before_claim();
+            #[cfg(all(any(test, feature = "test-support"), unix))]
+            crate::services::discord::recovery_engine::completion_delivery::before_claim();
             match census
                 .observe(
                     crate::services::tui_o::cutover::BodySite::BridgeForeignTerminal,

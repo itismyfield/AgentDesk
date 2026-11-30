@@ -19,15 +19,15 @@ use super::{
 
 /// What a held channel may decide on once the actor has done its own upkeep.
 #[derive(Debug, Default)]
-pub(crate) struct HeldSettleProbe {
+pub struct HeldSettleProbe {
     /// The queue or a trusted marker could not be read; nothing is decided then.
-    pub(crate) error: Option<String>,
+    pub error: Option<String>,
     /// Queued, running, or reserved by a caller that still holds the lease.
-    pub(crate) live: HashSet<MessageId>,
+    pub live: HashSet<MessageId>,
     /// Reserved without a caller yet too young to clear, or named by a trusted marker.
-    pub(crate) undecided: HashSet<MessageId>,
+    pub undecided: HashSet<MessageId>,
     /// Every queued primary and source id.
-    pub(crate) queued: HashSet<MessageId>,
+    pub queued: HashSet<MessageId>,
 }
 
 pub(crate) struct HeldSettleMsg {
@@ -103,7 +103,7 @@ fn probe(
 
 impl ChannelMailboxHandle {
     /// The actor's reservation and marker upkeep, then what a held boot restore may decide on.
-    pub(crate) async fn held_settle_probe(
+    pub async fn held_settle_probe(
         &self,
         persistence: QueuePersistenceContext,
     ) -> Result<HeldSettleProbe, MailboxUnreachable> {

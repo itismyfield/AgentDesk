@@ -1,0 +1,5 @@
+resolver | src/services/discord/placeholder_live_events/clock_hook_test_support.rs
+resolver | src/services/discord/turn_bridge/completion_guard/runtime_database_test_support.rs
+resolver | src/services/discord/turn_bridge/runtime_handoff_loop/handoff_fixture_test_support.rs
+resolver | src/services/discord/turn_bridge/runtime_handoff_loop/read_error_fallback_test_support.rs
+resolver | src/services/discord/turn_finalizer/native_binding_hook_test_support.rs

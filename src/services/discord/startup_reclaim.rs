@@ -50,6 +50,7 @@ const FROZEN_PANEL_RECLAIM_DELAY_SECS: u64 = 30;
 const ORPHAN_PLACEHOLDER_RECLAIM_DELAY_SECS: u64 = ORPHAN_PLACEHOLDER_MIN_AGE_SECS as u64 + 1;
 /// Bound destructive work per channel independently from the bounded read page.
 const ORPHAN_PLACEHOLDER_DELETE_LIMIT: usize = 10;
+const SOURCE: &str = "startup_reclaim_orphan_synthetic_placeholder";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ReclaimPass {
@@ -308,55 +309,15 @@ async fn reclaim_orphan_placeholders(
         }
         let operation_kind =
             super::placeholder_cleanup::PlaceholderCleanupOperation::DeleteNonterminal.as_str();
-        if let Some(protection) = super::placeholder_cleanup::terminal_cleanup_protects_delete(
-            &shared.ui.placeholder_cleanup,
+        let target = super::delete_ownership::DeleteTarget {
             provider,
-            channel,
-            msg.id,
-        ) {
-            crate::services::observability::emit_relay_delete(
-                provider.as_str(),
-                channel_id,
-                msg.id.get(),
-                None,
-                None,
-                "startup_reclaim_orphan_synthetic_placeholder",
-                operation_kind,
-                protection.relay_delete_outcome(),
-                None,
-            );
+            token_hash: &shared.token_hash,
+            channel_id,
+            message_id: msg.id.get(),
+        };
+        let base = Some(super::delete_ownership::Extent::Base);
+        if !super::delete_ownership::delete_permitted(shared, target, base, SOURCE) {
             continue;
-        }
-        if !matches!(
-            super::tui_direct_pending_start::holds_for_retention(
-                provider,
-                channel_id,
-                Some(msg.id.get())
-            ),
-            Ok(false)
-        ) || !matches!(
-            super::tui_direct_abort_marker::holds_for_retention(provider, channel_id, msg.id.get()),
-            Ok(false)
-        ) {
-            continue;
-        }
-        // A pending start can publish the inflight row before removing its own record.
-        match super::inflight::load_inflight_state_read_only_result(provider, channel_id) {
-            Err(_) => continue,
-            Ok(Some(row))
-                if row.provider != provider.as_str()
-                    || row.channel_id != channel_id
-                    || [
-                        row.user_msg_id,
-                        row.current_msg_id,
-                        row.status_message_id.unwrap_or(0),
-                        row.injected_prompt_message_id.unwrap_or(0),
-                    ]
-                    .contains(&msg.id.get()) =>
-            {
-                continue;
-            }
-            Ok(_) => {}
         }
         attempted += 1;
         let result = channel.delete_message(http, msg.id).await;
@@ -364,7 +325,7 @@ async fn reclaim_orphan_placeholders(
             provider.as_str(),
             channel_id,
             msg.id.get(),
-            "startup_reclaim_orphan_synthetic_placeholder",
+            SOURCE,
             operation_kind,
             &result,
         );

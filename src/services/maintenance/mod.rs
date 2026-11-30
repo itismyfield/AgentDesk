@@ -2,4 +2,4 @@
 
 pub mod jobs;
 
-pub(crate) mod runtime_retention;
+pub mod runtime_retention;

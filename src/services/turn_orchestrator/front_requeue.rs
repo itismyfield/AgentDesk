@@ -163,7 +163,7 @@ pub(super) fn restore_dequeued(
 }
 
 impl ChannelMailboxHandle {
-    pub(crate) async fn requeue_front(
+    pub async fn requeue_front(
         &self,
         intervention: Intervention,
         persistence: QueuePersistenceContext,
@@ -172,7 +172,7 @@ impl ChannelMailboxHandle {
             .await
     }
 
-    pub(crate) async fn restore_dequeued_head(
+    pub async fn restore_dequeued_head(
         &self,
         intervention: Intervention,
         persistence: QueuePersistenceContext,
@@ -183,7 +183,7 @@ impl ChannelMailboxHandle {
     }
 
     /// Returns only the current lease owner's head, keeping its durable marker.
-    pub(crate) async fn return_dequeued_head(
+    pub async fn return_dequeued_head(
         &self,
         intervention: Intervention,
         persistence: QueuePersistenceContext,

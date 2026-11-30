@@ -1,6 +1,6 @@
 //! Discord runtime intervals, counters, inflight probes and poise user data shared by the bot.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::fs;
 use super::{
     Arc, AtomicUsize, ChannelId, Duration, MessageId, Ordering, ProviderKind, SharedData, inflight,
@@ -103,7 +103,7 @@ pub(crate) fn has_fresh_inflight_for_channel(channel_id: u64) -> bool {
 /// sessions survive process restart, so this helper no longer waits for
 /// `global_active` / `global_finalizing` to drain. Callers must persist cheap
 /// queue/checkpoint state before invoking it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services) fn check_deferred_restart(shared: &SharedData) {
     if !shared
         .restart
@@ -221,7 +221,7 @@ pub(in crate::services) fn mark_reconcile_complete(shared: &SharedData) {
 }
 
 /// `mark_reconcile_complete`, for tests outside `services`.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
 pub(crate) fn mark_reconcile_complete_for_test(shared: &SharedData) {
     mark_reconcile_complete(shared);
 }

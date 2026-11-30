@@ -1,8 +1,8 @@
 //! In-memory test counterpart of the durable task-card claim.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn claim_card_memory(
     scope: &TaskCardScope,
     preferred_bot_key: &str,

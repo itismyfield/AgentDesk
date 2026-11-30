@@ -78,7 +78,7 @@ pub(crate) const QWEN_STREAM_STARTUP_WATCHDOG: Duration = Duration::from_secs(24
 pub(crate) const QWEN_MAX_SESSION_RETRIES: usize = 1;
 const TMUX_PROMPT_B64_PREFIX: &str = "__AGENTDESK_B64__:";
 pub(crate) const QWEN_CODE_SYSTEM_SETTINGS_ENV: &str = "QWEN_CODE_SYSTEM_SETTINGS_PATH";
-pub(crate) const QWEN_SUPPORTED_ALLOWED_TOOLS: &[&str] = &[
+pub const QWEN_SUPPORTED_ALLOWED_TOOLS: &[&str] = &[
     "Bash",
     "Read",
     "Edit",
@@ -672,7 +672,7 @@ fn qwen_read_output_file_until_result_tracked(
     )
 }
 
-pub(crate) fn observe_qwen_user_prompt_line(
+pub fn observe_qwen_user_prompt_line(
     line: &str,
     tmux_session_name: Option<&str>,
 ) -> Option<crate::services::tui_prompt_dedupe::PromptObservation> {

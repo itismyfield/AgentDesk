@@ -35,7 +35,7 @@ const SELECT_WAIT_ROWS_FOR_WAKE_SQL: &str = r#"
 static RUNTIME_CLUSTER_CONFIG: OnceLock<RwLock<ClusterConfig>> = OnceLock::new();
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct DispatchOutboxWakeSummary {
+pub struct DispatchOutboxWakeSummary {
     pub(crate) trigger: String,
     pub(crate) reassigned: u64,
     pub(crate) timed_out: u64,
@@ -48,7 +48,7 @@ impl DispatchOutboxWakeSummary {
     }
 }
 
-pub(crate) fn set_runtime_cluster_config(cluster_config: ClusterConfig) {
+pub fn set_runtime_cluster_config(cluster_config: ClusterConfig) {
     let lock = RUNTIME_CLUSTER_CONFIG.get_or_init(|| RwLock::new(cluster_config.clone()));
     match lock.write() {
         Ok(mut guard) => *guard = cluster_config,
@@ -83,7 +83,7 @@ pub(crate) fn spawn_cached_constraint_release_wake(
     );
 }
 
-pub(crate) async fn wake_cached_constraint_release_pg(
+pub async fn wake_cached_constraint_release_pg(
     pool: &PgPool,
     trigger: &str,
 ) -> Result<DispatchOutboxWakeSummary, String> {

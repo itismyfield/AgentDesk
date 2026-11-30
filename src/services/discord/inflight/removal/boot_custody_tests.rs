@@ -1,25 +1,14 @@
 //! Boot custody contracts, driven through the boot reaper wrapper and read back
 //! from the custody directory on disk.
 
+use super::boot_custody::CUT_BEFORE_COPY;
 use super::nondestructive_loader_tests::{CLAUDE, Env, G, STALE, row};
 use super::*;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 const PANE: &str = "AgentDesk-claude-custody";
-
-/// Truncates the named transcript to a length between the copier's stat and its read.
-static CUT_BEFORE_COPY: Mutex<Option<(PathBuf, u64)>> = Mutex::new(None);
-
-pub(super) fn before_segment_copy(source: &Path) {
-    let cut = CUT_BEFORE_COPY.lock().unwrap().clone();
-    if let Some((path, len)) = cut.filter(|(path, _)| path == source) {
-        let file = fs::File::options().write(true).open(path).unwrap();
-        file.set_len(len).unwrap();
-    }
-}
 
 /// An owner-1 ExternalInput row whose turn starts at `offset` in `transcript`.
 fn tui_direct_row(channel_id: u64, transcript: &Path, offset: u64) -> InflightTurnState {

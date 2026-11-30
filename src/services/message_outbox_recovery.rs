@@ -12,14 +12,14 @@ use crate::services::message_outbox_recovery_support::{
 const RECOVERY_DEDUPE_WINDOW_SECS: i64 = 60 * 60;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RecoveryError {
+pub enum RecoveryError {
     #[error(transparent)]
     Database(#[from] sqlx::Error),
     #[error("message_outbox row {id} source `{label}` is not registered for LoopbackInternal")]
     SourceNotAllowed { id: i64, label: String },
 }
 
-pub(crate) async fn inspect_failed_rows(
+pub async fn inspect_failed_rows(
     pool: &PgPool,
     ids: &[i64],
 ) -> Result<Vec<FailedOutboxInspection>, RecoveryError> {
@@ -50,7 +50,7 @@ pub(crate) async fn inspect_failed_rows(
     Ok(output)
 }
 
-pub(crate) async fn redrive_failed_rows(
+pub async fn redrive_failed_rows(
     pool: &PgPool,
     ids: &[i64],
     idempotency_key: &str,

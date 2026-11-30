@@ -6,8 +6,6 @@ use sqlx::PgPool;
 
 use crate::db::server_campaigns::StoreError;
 use crate::domain::campaign::decision_item::ApprovalBinding;
-#[cfg(test)]
-use crate::domain::campaign::landing::TlcOutcome;
 use crate::domain::campaign::landing::{
     MergeFact, MergeJob, MergeReceipt, MergeStatus, OpenedPr, TlcEvidence,
 };

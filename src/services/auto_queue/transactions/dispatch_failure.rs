@@ -5,7 +5,7 @@ use super::completion::maybe_finalize_run_if_ready_pg;
 use crate::db::auto_queue::EntryDispatchFailureResult;
 use sqlx::PgPool;
 
-pub(crate) async fn record_entry_dispatch_failure_on_pg(
+pub async fn record_entry_dispatch_failure_on_pg(
     pool: &PgPool,
     entry_id: &str,
     max_retries: i64,
@@ -25,7 +25,7 @@ pub(crate) async fn record_entry_dispatch_failure_on_pg(
 
 /// Apply one dispatch failure inside a caller-owned transaction, then attempt run
 /// completion there when the entry became `failed`.
-pub(crate) async fn record_entry_dispatch_failure_on_pg_tx(
+pub async fn record_entry_dispatch_failure_on_pg_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     entry_id: &str,
     max_retries: i64,

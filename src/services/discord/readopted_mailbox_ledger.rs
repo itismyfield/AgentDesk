@@ -224,7 +224,7 @@ impl SharedData {
             .remove(&(provider.clone(), channel_id));
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn readopted_mailbox_turn_pin_for_test(
         &self,
         provider: &ProviderKind,

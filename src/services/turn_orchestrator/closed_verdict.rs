@@ -12,7 +12,7 @@ use super::{
 
 /// Why the actor did not carry out a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MailboxRefusal {
+pub enum MailboxRefusal {
     /// A registry purge closed the actor; the registry serves the channel
     /// with a fresh one.
     Closed,
@@ -46,12 +46,12 @@ impl ChannelMailboxHandle {
         }
     }
 
-    pub(crate) async fn clear_recovery_marker_or_refused(&self) -> Result<(), MailboxRefusal> {
+    pub async fn clear_recovery_marker_or_refused(&self) -> Result<(), MailboxRefusal> {
         self.request_verdict(|reply| ChannelMailboxMsg::ClearRecoveryMarker { reply })
             .await
     }
 
-    pub(crate) async fn take_soft_matching_or_refused(
+    pub async fn take_soft_matching_or_refused(
         &self,
         persistence: QueuePersistenceContext,
         primary_message_id: Option<MessageId>,
@@ -66,7 +66,7 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    pub(crate) async fn clear_or_refused(
+    pub async fn clear_or_refused(
         &self,
         persistence: QueuePersistenceContext,
     ) -> Result<ClearChannelResult, MailboxRefusal> {
@@ -74,7 +74,7 @@ impl ChannelMailboxHandle {
             .await
     }
 
-    pub(crate) async fn discard_waiting_or_refused(
+    pub async fn discard_waiting_or_refused(
         &self,
         persistence: QueuePersistenceContext,
     ) -> Result<ClearChannelResult, MailboxRefusal> {
@@ -95,7 +95,7 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    pub(crate) async fn hydrate_pending_queue_from_disk_or_refused(
+    pub async fn hydrate_pending_queue_from_disk_or_refused(
         &self,
         persistence: QueuePersistenceContext,
     ) -> Result<HydratePendingQueueResult, MailboxRefusal> {
@@ -106,7 +106,7 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    pub(crate) async fn merge_restored_queue_items_or_refused(
+    pub async fn merge_restored_queue_items_or_refused(
         &self,
         items: Vec<Intervention>,
         persistence: QueuePersistenceContext,
@@ -119,7 +119,7 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    pub(crate) async fn merge_restored_dispatch_marker_or_refused(
+    pub async fn merge_restored_dispatch_marker_or_refused(
         &self,
         marker: Intervention,
         restored_override: Option<ChannelId>,

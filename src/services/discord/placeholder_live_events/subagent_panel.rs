@@ -249,7 +249,7 @@ pub(super) struct SubagentKeyTombstones {
 }
 
 impl SubagentKeyTombstones {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn forward_date_for_tests(&mut self, by: std::time::Duration) {
         for (_, recorded_at) in &mut self.entries {
             *recorded_at += by;

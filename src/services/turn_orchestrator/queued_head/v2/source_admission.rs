@@ -4,7 +4,7 @@ use super::*;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum AdmitError {
+pub enum AdmitError {
     NotCommitted(String),
     Full,
     Pending,
@@ -16,7 +16,7 @@ pub(crate) enum AdmitError {
 
 impl AdmitError {
     /// An uncertain publish: neither accepted nor refused, so the caller keeps the same ticket.
-    pub(crate) fn is_pending(&self) -> bool {
+    pub fn is_pending(&self) -> bool {
         *self == Self::Pending
     }
 }
@@ -28,7 +28,7 @@ impl From<AdmitError> for String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Admitted {
+pub enum Admitted {
     Queued,
     Duplicate,
     RetainedOpaque,
@@ -40,8 +40,8 @@ enum State {
     Done,
 }
 
-pub(crate) struct Custody {
-    pub(crate) original: PendingQueueItem,
+pub struct Custody {
+    pub original: PendingQueueItem,
     state: State,
     ticket: Option<Ticket>,
 }
@@ -111,7 +111,7 @@ pub(super) fn digest(value: &impl serde::Serialize) -> String {
 
 /// What the owner holds for a ticket, read without recovery or commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TicketStatus {
+pub enum TicketStatus {
     Committed,
     /// Only an unconfirmed publish names it.
     Pending,
@@ -120,21 +120,21 @@ pub(crate) enum TicketStatus {
 
 /// An attempt for an admitted original and the native source it was bound to, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ExactTurn {
-    pub(crate) attempt: String,
+pub struct ExactTurn {
+    pub attempt: String,
     pub(crate) turn: Option<serde_json::Value>,
 }
 
 impl ExactTurn {
     /// Whether an actual bind names this attempt and this source.
-    pub(crate) fn is(&self, attempt: &str, turn: Option<&serde_json::Value>) -> bool {
+    pub fn is(&self, attempt: &str, turn: Option<&serde_json::Value>) -> bool {
         self.attempt == attempt && self.turn.as_ref() == turn
     }
 }
 
 /// Where a committed ticket's original stands in the owner; each case has one meaning.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TurnBind {
+pub enum TurnBind {
     /// An attempt may have sent it; an actual bind must name this turn.
     Armed(ExactTurn),
     /// Queued, reserved, or retained as proven or opaque unsent.
@@ -148,29 +148,29 @@ pub(crate) enum TurnBind {
 }
 
 impl TurnBind {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn armed(&self) -> bool {
         matches!(self, Self::Armed(_))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn settled(&self) -> bool {
         matches!(self, Self::Settled(_))
     }
 }
 
 impl TicketStatus {
-    pub(crate) fn committed(self) -> bool {
+    pub fn committed(self) -> bool {
         self == Self::Committed
     }
 
-    pub(crate) fn pending(self) -> bool {
+    pub fn pending(self) -> bool {
         self == Self::Pending
     }
 }
 
 impl Custody {
-    pub(crate) fn new(original: &PendingQueueItem) -> Self {
+    pub fn new(original: &PendingQueueItem) -> Self {
         Self {
             original: original.clone(),
             state: State::New,
@@ -192,7 +192,7 @@ impl Custody {
         Self::with_ticket(original, ticket)
     }
 
-    pub(crate) fn advance(&mut self, owner: &mut Owner) -> Result<Admitted, AdmitError> {
+    pub fn advance(&mut self, owner: &mut Owner) -> Result<Admitted, AdmitError> {
         if let Some(ticket) = self.ticket.clone() {
             return self.advance_ticket(&ticket, owner);
         }
@@ -295,7 +295,7 @@ impl Custody {
 
 impl Owner {
     /// Claims the queued ticket's notice durably before any HTTP request, in this actor turn.
-    pub(crate) fn claim_queue_notice(
+    pub fn claim_queue_notice(
         &mut self,
         raw: &str,
         original: &PendingQueueItem,
@@ -761,10 +761,7 @@ impl Owner {
 
 impl super::super::super::ChannelMailboxHandle {
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn v2_admit(
-        &self,
-        custody: Arc<Mutex<Custody>>,
-    ) -> Result<Admitted, AdmitError> {
+    pub async fn v2_admit(&self, custody: Arc<Mutex<Custody>>) -> Result<Admitted, AdmitError> {
         self.v2_request(move |slot| {
             let mut custody = custody.lock().map_err(|_| "admission custody poisoned")?;
             Ok(match slot.as_mut() {
@@ -779,7 +776,7 @@ impl super::super::super::ChannelMailboxHandle {
     /// Admits `original` under the caller's ticket; repeat it with the same ticket after Pending
     /// or a restart. An invalid ticket refuses before the owner is asked.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn v2_admit_ticket(
+    pub async fn v2_admit_ticket(
         &self,
         original: PendingQueueItem,
         ticket: String,
@@ -798,7 +795,7 @@ impl super::super::super::ChannelMailboxHandle {
 
     /// Admits under `ticket` in one actor turn; a ticket the owner already holds resumes its stored
     /// original when `same_input` accepts the caller's copy. Returns the original admitted.
-    pub(crate) async fn v2_resume_ticket(
+    pub async fn v2_resume_ticket(
         &self,
         original: PendingQueueItem,
         ticket: String,
@@ -830,7 +827,7 @@ impl super::super::super::ChannelMailboxHandle {
     }
 
     /// Reads the ticket's standing; it never recovers, commits or admits.
-    pub(crate) async fn v2_admission_status(&self, ticket: String) -> Result<TicketStatus, String> {
+    pub async fn v2_admission_status(&self, ticket: String) -> Result<TicketStatus, String> {
         let ticket = Ticket::new(&ticket)?;
         self.v2_request(move |slot| {
             let owner = slot.as_ref().ok_or("V2 not adopted")?;
@@ -842,17 +839,13 @@ impl super::super::super::ChannelMailboxHandle {
     /// Test fixture: reserves the queue head under `nonce` and arms it, as a pump does before its
     /// effect; an already reserved head is only armed.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn v2_arm_head_for_tests(&self, nonce: &str) -> Result<(), String> {
+    pub async fn v2_arm_head_for_tests(&self, nonce: &str) -> Result<(), String> {
         self.v2_reserve_head_for_tests(nonce, true).await
     }
 
     /// Test fixture: reserves the queue head under `nonce`, arming it when `arm` is set.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn v2_reserve_head_for_tests(
-        &self,
-        nonce: &str,
-        arm: bool,
-    ) -> Result<(), String> {
+    pub async fn v2_reserve_head_for_tests(&self, nonce: &str, arm: bool) -> Result<(), String> {
         use super::super::v2_types::{
             AttemptIdentity, AttemptSource, PreparedPayload, TargetIdentity,
         };
@@ -894,7 +887,7 @@ impl super::super::super::ChannelMailboxHandle {
     }
 
     /// Where the ticket's committed original stands; a ticket naming another original is an error.
-    pub(crate) async fn v2_exact_turn(
+    pub async fn v2_exact_turn(
         &self,
         original: PendingQueueItem,
         ticket: String,
@@ -995,7 +988,7 @@ impl Owner {
 }
 
 impl super::super::super::ChannelMailboxHandle {
-    pub(crate) async fn v2_admit_ticket_with_context(
+    pub async fn v2_admit_ticket_with_context(
         &self,
         original: PendingQueueItem,
         ticket: String,
@@ -1017,7 +1010,7 @@ impl super::super::super::ChannelMailboxHandle {
         .map_err(|_| AdmitError::Pending)?
     }
 
-    pub(crate) async fn v2_admission_context(
+    pub async fn v2_admission_context(
         &self,
         original: PendingQueueItem,
         ticket: String,

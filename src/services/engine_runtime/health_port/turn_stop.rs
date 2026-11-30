@@ -27,7 +27,7 @@ pub struct RuntimeTurnStopResult {
 }
 
 impl RuntimeTurnStopResult {
-    pub(crate) fn native_preserved(
+    pub fn native_preserved(
         path: &'static str,
         queue_depth: usize,
         mailbox_foreground_free: bool,
@@ -43,7 +43,7 @@ impl RuntimeTurnStopResult {
     }
 
     /// The host guard kept the judged turn: nothing was cancelled, finished or cleared.
-    pub(crate) fn preserved_by_host_guard(queue_depth: usize) -> Self {
+    pub fn preserved_by_host_guard(queue_depth: usize) -> Self {
         Self {
             lifecycle_path: "host-guard-preserved",
             had_active_turn: true,
@@ -55,7 +55,7 @@ impl RuntimeTurnStopResult {
     }
 
     /// The judged turn ended and another took the channel: the stop left the successor alone.
-    pub(crate) fn token_superseded(queue_depth: usize, termination_recorded: bool) -> Self {
+    pub fn token_superseded(queue_depth: usize, termination_recorded: bool) -> Self {
         Self {
             lifecycle_path: TOKEN_SUPERSEDED_PATH,
             inflight: InflightDisposition::NotNeeded,
@@ -65,7 +65,7 @@ impl RuntimeTurnStopResult {
     }
 
     /// The finish went unobserved: the turn, its row and session are kept as a refused host's.
-    pub(crate) fn finish_unobserved(queue_depth: usize) -> Self {
+    pub fn finish_unobserved(queue_depth: usize) -> Self {
         Self {
             lifecycle_path: FINISH_UNOBSERVED_PATH,
             inflight: InflightDisposition::PreservedByHostGuard,
@@ -91,7 +91,7 @@ pub enum InflightDisposition {
 }
 
 impl InflightDisposition {
-    pub(crate) fn cleared_if(cleared: bool) -> Self {
+    pub fn cleared_if(cleared: bool) -> Self {
         if cleared {
             Self::Cleared
         } else {
@@ -101,14 +101,14 @@ impl InflightDisposition {
 }
 
 /// A pending-queue snapshot read only: its memory depth, disk presence and queued message ids.
-pub(crate) trait PendingQueueView {
+pub trait PendingQueueView {
     fn queue_depth(&self) -> usize;
     fn disk_present(&self) -> Option<bool>;
     fn message_ids(&self) -> &[u64];
 }
 
 /// A provider channel's turn stop, judged before its first write; nothing written.
-pub(crate) trait TurnStopJudgement {
+pub trait TurnStopJudgement {
     /// The channel's active turn runs on a host that is not a confirmed legacy tmux, or its
     /// turn could not be read.
     fn host_refused(&self) -> bool;
@@ -119,7 +119,7 @@ pub(crate) trait TurnStopJudgement {
 
 /// The runtime reads, host guards and stops a KE turn stop runs against the registry of
 /// provider runtimes.
-pub(crate) trait TurnStopPort: Send + Sync {
+pub trait TurnStopPort: Send + Sync {
     type Shared: Send + Sync;
     type Judged: TurnStopJudgement + Send;
     type Snapshot: PendingQueueView + Send;

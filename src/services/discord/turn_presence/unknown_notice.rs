@@ -441,5 +441,31 @@ pub(super) mod operator;
 #[path = "unknown_notice_tests.rs"]
 mod tests;
 
-#[cfg(test)]
-pub(super) use tests::pause_store_for_tests;
+#[cfg(any(test, feature = "test-support"))]
+mod store_pause {
+    use super::*;
+
+    pub(super) struct StorePause {
+        pub(super) entered: std::sync::atomic::AtomicBool,
+        pub(super) resume: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    pub(super) static STORE_PAUSES: LazyLock<Mutex<HashMap<Scope, Arc<StorePause>>>> =
+        LazyLock::new(Default::default);
+
+    pub(in crate::services::discord::turn_presence::supervisor) fn pause_store_for_tests(
+        scope: &Scope,
+    ) {
+        let pause = lock(&STORE_PAUSES).remove(scope);
+        if let Some(pause) = pause {
+            pause
+                .entered
+                .store(true, std::sync::atomic::Ordering::Release);
+            lock(&pause.resume)
+                .recv_timeout(Duration::from_secs(10))
+                .expect("notice store pause was not released");
+        }
+    }
+}
+#[cfg(any(test, feature = "test-support"))]
+pub(super) use store_pause::pause_store_for_tests;

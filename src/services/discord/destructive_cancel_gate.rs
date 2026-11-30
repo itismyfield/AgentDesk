@@ -11,13 +11,13 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::provider::ProviderKind;
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const DESTRUCTIVE_CANCEL_REPROBE_DELAY: Duration = Duration::from_secs(1);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const DESTRUCTIVE_CANCEL_REPROBE_DELAY: Duration = Duration::from_millis(10);
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const DESTRUCTIVE_CANCEL_REPROBE_ATTEMPTS: usize = 3;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const DESTRUCTIVE_CANCEL_REPROBE_ATTEMPTS: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,10 +105,9 @@ impl DestructiveCancelProbeSnapshot {
             watcher_owner_channel,
             pin.tmux_session_name.as_deref(),
         );
-        let delivery_lease_key = DeliveryLeaseKey::from_inflight_state_for_site(
+        let delivery_lease_key = state.delivery_lease_key(
             watcher_owner_channel,
             shared.restart.current_generation,
-            state,
             DESTRUCTIVE_FENCE_LEASE_SITE,
         );
         Self {
@@ -298,7 +297,7 @@ pub(in crate::services::discord) async fn evaluate(
     // reprobe loop sleeps `DESTRUCTIVE_CANCEL_REPROBE_DELAY` between attempts —
     // so the worst case for a turn that ends up Allowed anyway is
     // `DESTRUCTIVE_CANCEL_REPROBE_ATTEMPTS * DESTRUCTIVE_CANCEL_REPROBE_DELAY`
-    // (3 x 1s = 3s in production; 2 x 10ms under `cfg(test)`) plus the metadata
+    // (3 x 1s = 3s in production; 2 x 10ms in test builds) plus the metadata
     // and frontier reads each attempt makes. Both callers pay it: the
     // relay-recovery dead-frontier path and the TUI-direct claim path
     // (`tui_direct_pending_start`), where it lands inside the interactive

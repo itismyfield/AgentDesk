@@ -21,12 +21,12 @@ pub(super) struct PostStreamExitContext {
     pub(super) host: Arc<HostSnapshot>,
     /// Whether the pane death this watcher judged followed a recent stop; None when it judged none.
     pub(super) tmux_death: Option<bool>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) watcher_provider: ProviderKind,
 }
 
 pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     crate::services::discord::inflight::o_seed_observation::record_event(
         &ctx.watcher_provider,
         ctx.channel_id.get(),

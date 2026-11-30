@@ -1,13 +1,13 @@
 use super::*;
 
-pub(crate) struct TakeNextSoftResult {
-    pub(crate) selection_stale: bool,
-    pub(crate) intervention: Option<Intervention>,
-    pub(crate) dispatch_lease: Option<Arc<DispatchLease>>,
-    pub(crate) has_more: bool,
-    pub(crate) queue_len_after: usize,
-    pub(crate) queue_exit_events: Vec<QueueExitEvent>,
-    pub(crate) persistence_error: Option<String>,
+pub struct TakeNextSoftResult {
+    pub selection_stale: bool,
+    pub intervention: Option<Intervention>,
+    pub dispatch_lease: Option<Arc<DispatchLease>>,
+    pub has_more: bool,
+    pub queue_len_after: usize,
+    pub queue_exit_events: Vec<QueueExitEvent>,
+    pub persistence_error: Option<String>,
 }
 
 impl TakeNextSoftResult {
@@ -24,7 +24,7 @@ impl TakeNextSoftResult {
     }
 }
 
-pub(crate) fn has_soft_intervention_at(
+pub fn has_soft_intervention_at(
     queue: &mut Vec<Intervention>,
     now: Instant,
 ) -> SoftInterventionProbe {

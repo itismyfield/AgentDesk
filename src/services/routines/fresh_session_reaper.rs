@@ -22,7 +22,7 @@ pub struct ReapableFreshRoutineSession {
 
 /// Lists the tmux sessions owned by `fresh` routines with no in-flight run, for
 /// `provider`, under both the primary and fallback agent ids.
-pub(crate) async fn reapable_fresh_routine_sessions(
+pub async fn reapable_fresh_routine_sessions(
     pool: &PgPool,
     provider: &ProviderKind,
 ) -> Result<Vec<ReapableFreshRoutineSession>> {
@@ -61,7 +61,7 @@ async fn load_reapable_fresh_routines(pool: &PgPool) -> Result<Vec<RoutineRecord
 
 /// The tmux session a non-DM `fresh` run owns: the exact name the router builds from the
 /// `routine <name> - <agent>` label, never the agent's shared channel session.
-pub(crate) fn fresh_routine_owned_tmux_session_name(
+pub fn fresh_routine_owned_tmux_session_name(
     routine: &RoutineRecord,
     agent_id: &str,
     provider: &ProviderKind,
@@ -98,10 +98,7 @@ pub(crate) fn fresh_routine_reapable_tmux_names(
 
 /// Re-reads a routine's current row without the reapability filter, so the kill-time
 /// re-check sees a re-claim. `None` means the row was deleted.
-pub(crate) async fn reread_routine(
-    pool: &PgPool,
-    routine_id: &str,
-) -> Result<Option<RoutineRecord>> {
+pub async fn reread_routine(pool: &PgPool, routine_id: &str) -> Result<Option<RoutineRecord>> {
     sqlx::query_as(
         r#"
         SELECT id, agent_id, script_ref, name, status, execution_strategy,
@@ -129,7 +126,7 @@ pub(crate) fn routine_is_reapable_fresh_orphan(routine: &RoutineRecord) -> bool 
 
 /// Kill-time re-check: a claim after the snapshot can relaunch a pane under the same name.
 /// `Ok(())` only if the re-read row is still a reapable orphan and the pane is `DeadOrAbsent`.
-pub(crate) fn revalidate_fresh_orphan_before_kill(
+pub fn revalidate_fresh_orphan_before_kill(
     routine: Option<&RoutineRecord>,
     pane: PaneLiveness,
 ) -> Result<(), &'static str> {

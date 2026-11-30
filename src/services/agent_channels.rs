@@ -1,7 +1,7 @@
 //! Live provider selection after channel bindings have been loaded.
 
 #[path = "session_evidence.rs"]
-pub(crate) mod session_evidence;
+pub mod session_evidence;
 
 use sqlx::PgPool;
 

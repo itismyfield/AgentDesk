@@ -46,7 +46,12 @@ pub fn compacted_tail() -> Vec<Value> {
         json!({"type":"user","isCompactSummary":true,"message":{"role":"user","content":"summary"}}),
         json!({"type":"derived-from"}),
     ];
-    for kind in ["file", "compact_file_reference", "invoked_skills"] {
+    for kind in [
+        "file",
+        "compact_file_reference",
+        "invoked_skills",
+        "deferred_tools_delta",
+    ] {
         records.push(json!({"type":"attachment","attachment":{"type":kind}}));
     }
     records.push(json!({"type":"attachment","attachment":{"type":"hook_success","hookEvent":"SessionStart"}}));
@@ -61,8 +66,8 @@ const MEASURED: &str = "reply:3942 stop:855 system/stop_hook_summary:1083 system
     last-prompt:279 ai-title:115 mode:82 permission-mode:114 repl-mode:87 session-owner:186
     atis-latch:82 derived-from:184 data-flow-records:263 system/compact_boundary:1526
     data-flow-records:26268 summary:15629 @file:12360 @file:19582 @file:3508
-    @compact_file_reference:1262 @file:3044 @invoked_skills:10740 @agent_listing_delta:20764
-    @skill_listing:66752 @mcp_instructions_delta:20141 @environment:2654 @model:954 @language:1101
+    @compact_file_reference:1262 @file:3044 @invoked_skills:10740
+    @deferred_tools_delta:9447 @agent_listing_delta:20764 @skill_listing:66752 @mcp_instructions_delta:20141 @environment:2654 @model:954 @language:1101
     start:917 system/informational:658 last-prompt:279 ai-title:115 mode:82 permission-mode:114
     repl-mode:87 session-owner:186 atis-latch:82 data-flow-records:192 cost-state:864";
 
@@ -199,4 +204,57 @@ fn a_compaction_hides_the_terminal_beneath_it_until_its_notice_closes_it() {
             records.len()
         );
     }
+}
+
+/// `compacted_tail` with `extra` inside its bracket, right after the summary.
+fn bracketed(extra: Value) -> Vec<Value> {
+    let mut records = [vec![end_turn()], compacted_tail()].concat();
+    records.insert(3, extra);
+    records
+}
+
+#[test]
+fn an_unlisted_record_inside_a_closed_compaction_keeps_the_completed_reply() {
+    for extra in [
+        json!({"type":"attachment","attachment":{"type":"future-attachment"}}),
+        json!({"type":"attachment","attachment":{"type":"deferred_tools_delta"}}),
+        json!({"type":"system","subtype":"future-subtype"}),
+        json!({"type":"future-record"}),
+    ] {
+        assert_eq!(
+            observe(bracketed(extra.clone())),
+            TuiTurnState::Idle,
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn a_conversation_record_inside_a_compaction_still_breaks_it() {
+    let added = r#"{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"more"}}"#;
+    for extra in [
+        json!({"type":"assistant","message":{"stop_reason":null,"content":[{"type":"text","text":"Working"}]}}),
+        json!({"type":"user","message":{"content":"next prompt"}}),
+        json!({"type":"user","isMeta":true,"message":{"content":"meta"}}),
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool","content":"done"}]}}),
+        json!({"type":"progress","data":{"type":"hook_progress"}}),
+        json!({"type":"result","result":"old result"}),
+        json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}),
+        json!({"type":"permission-mode"}),
+        json!({"type":"system","subtype":"scheduled_task_fire"}),
+        json!({"type":"attachment","attachment":{"type":"hook_success","hookEvent":"Stop","stdout":added}}),
+    ] {
+        let mut before_summary = bracketed(extra.clone());
+        before_summary.swap(2, 3);
+        for records in [bracketed(extra.clone()), before_summary] {
+            assert_ne!(observe(records), TuiTurnState::Idle, "{extra}");
+        }
+    }
+}
+
+#[test]
+fn an_unlisted_record_cannot_close_a_compaction_no_notice_closed() {
+    let mut records = bracketed(json!({"type":"future-record"}));
+    records.retain(|record| record["subtype"] != "informational");
+    assert_ne!(observe(records), TuiTurnState::Idle);
 }

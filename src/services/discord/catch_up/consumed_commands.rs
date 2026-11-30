@@ -139,6 +139,7 @@ impl ConsumedCommands {
                 merged: false,
                 refusal_reason: Some(EnqueueRefusalReason::ClaimedSinceObservation),
                 persistence_error: None,
+                owner_pending: false,
             };
         }
         #[cfg(test)]

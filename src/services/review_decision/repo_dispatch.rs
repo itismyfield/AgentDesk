@@ -66,8 +66,8 @@ pub(super) enum ReviewDecisionDispatchLookup {
 ///    composing the two without that branch present here would either
 ///    regress sub-1's 200 path or leak `dispatch_status` on what sub-1
 ///    keeps as a generic conflict.
-pub(super) async fn lookup_review_decision_dispatch_by_id(
-    state: &AppState,
+pub(super) async fn lookup_review_decision_dispatch_by_id<R>(
+    state: &AppState<R>,
     card_id: &str,
     dispatch_id: &str,
 ) -> ReviewDecisionDispatchLookup {
@@ -145,8 +145,8 @@ pub(super) async fn lookup_review_decision_dispatch_by_id(
     }
 }
 
-pub(super) async fn pending_review_decision_dispatch_id_pg_first(
-    state: &AppState,
+pub(super) async fn pending_review_decision_dispatch_id_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Option<String> {
     if let Some(pool) = state.pg_pool_ref() {
@@ -365,8 +365,8 @@ impl FinalizedReviewDecisionInfo {
 /// dispatch for the card and the canonical `card_review_state` snapshot. This
 /// is intentionally narrow — it does NOT pick up unrelated dispatch types and
 /// does NOT mutate state.
-pub(super) async fn finalized_review_decision_info_pg_first(
-    state: &AppState,
+pub(super) async fn finalized_review_decision_info_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> FinalizedReviewDecisionInfo {
     let mut info = FinalizedReviewDecisionInfo::default();
@@ -437,8 +437,8 @@ pub(super) async fn finalized_review_decision_info_pg_first(
     info
 }
 
-pub(super) async fn mark_next_review_round_advance_pg_first(
-    state: &AppState,
+pub(super) async fn mark_next_review_round_advance_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Result<bool, String> {
     let pool = state
@@ -460,8 +460,8 @@ pub(super) async fn mark_next_review_round_advance_pg_first(
     Ok(rows > 0)
 }
 
-pub(super) async fn dispatch_status_and_result_pg_first(
-    state: &AppState,
+pub(super) async fn dispatch_status_and_result_pg_first<R>(
+    state: &AppState<R>,
     dispatch_id: &str,
 ) -> Option<(String, Option<String>)> {
     if let Some(pool) = state.pg_pool_ref() {
@@ -487,8 +487,8 @@ pub(super) async fn dispatch_status_and_result_pg_first(
     None
 }
 
-pub(super) async fn consume_review_decision_dispatch_pg_first(
-    state: &AppState,
+pub(super) async fn consume_review_decision_dispatch_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
     dispatch_id: &str,
     decision: &str,
@@ -538,8 +538,8 @@ pub(super) async fn consume_review_decision_dispatch_pg_first(
     Ok(rows == 1)
 }
 
-pub(super) async fn mark_review_decision_side_effects_complete_pg_first(
-    state: &AppState,
+pub(super) async fn mark_review_decision_side_effects_complete_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
     dispatch_id: &str,
     decision: &str,
@@ -581,8 +581,8 @@ pub(super) async fn mark_review_decision_side_effects_complete_pg_first(
     Ok(rows == 1)
 }
 
-pub(super) async fn claim_review_decision_side_effects_resume_pg_first(
-    state: &AppState,
+pub(super) async fn claim_review_decision_side_effects_resume_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
     dispatch_id: &str,
     decision: &str,
@@ -625,8 +625,8 @@ pub(super) async fn claim_review_decision_side_effects_resume_pg_first(
 
 /// `Ok(true)` when the card has a live (`pending`/`dispatched`) review or review-decision
 /// dispatch, `Ok(false)` without one or without a PG pool; query failures are `Err`.
-pub(super) async fn has_pending_reviewish_dispatch_pg_first(
-    state: &AppState,
+pub(super) async fn has_pending_reviewish_dispatch_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Result<bool, String> {
     let Some(pool) = state.pg_pool_ref() else {

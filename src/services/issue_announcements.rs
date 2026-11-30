@@ -9,10 +9,10 @@ use crate::domain::outbound::{
 use crate::services::dispatches::http_outbound::HttpOutbound;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct IssueAnnouncementDeliveryError {
+pub struct IssueAnnouncementDeliveryError {
     detail: String,
-    pub(crate) http_status: Option<reqwest::StatusCode>,
-    pub(crate) discord_error_code: Option<i64>,
+    pub http_status: Option<reqwest::StatusCode>,
+    pub discord_error_code: Option<i64>,
 }
 
 impl IssueAnnouncementDeliveryError {
@@ -85,7 +85,7 @@ pub struct IssueCompletionEvent {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct IssueAnnouncementRow {
+pub struct IssueAnnouncementRow {
     pub(crate) title: String,
     pub(crate) channel_id: String,
     pub(crate) message_id: String,
@@ -309,7 +309,7 @@ async fn load_open_announcement_pg(
     .transpose()
 }
 
-pub(crate) fn render_active_card(
+pub fn render_active_card(
     issue_number: i64,
     title: &str,
     agent_id: Option<&str>,
@@ -325,7 +325,7 @@ pub(crate) fn render_active_card(
     )
 }
 
-pub(crate) fn render_completed_card(
+pub fn render_completed_card(
     title: &str,
     row: &IssueAnnouncementRow,
     event: &IssueCompletionEvent,
@@ -357,7 +357,7 @@ fn format_elapsed(duration: chrono::Duration) -> String {
     }
 }
 
-pub(crate) async fn send_issue_announcement_message(
+pub async fn send_issue_announcement_message(
     token: &str,
     channel_id: &str,
     edit_message_id: Option<&str>,

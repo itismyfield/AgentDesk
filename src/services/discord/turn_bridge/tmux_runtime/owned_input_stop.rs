@@ -30,13 +30,13 @@ pub(super) async fn interrupt(
     channel: ChannelId,
     reason: &str,
 ) -> CommandStop {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let binding_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let root_read = binding_root.clone();
     let shared_read = shared.clone();
     let observed = tokio::task::spawn_blocking(move || {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let _root = TestBindingRoot::enter(root_read.as_deref());
         observe(&shared_read, channel)
     })
@@ -63,7 +63,7 @@ pub(super) async fn interrupt(
     let incarnation = SourceIncarnation::capture(&expected.session);
     let shared = shared.clone();
     let open = Arc::new(move || {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let _root = TestBindingRoot::enter(binding_root.as_deref());
         incarnation.matches(&expected.session)
             && observe(&shared, channel)
@@ -213,10 +213,10 @@ fn source(channel: ChannelId, session: &str) -> Result<SourceBinding, String> {
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct TestBindingRoot(Option<std::path::PathBuf>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TestBindingRoot {
     fn enter(root: Option<&std::path::Path>) -> Self {
         let previous = crate::services::tui_prompt_dedupe::binding_events::test_root();
@@ -225,7 +225,7 @@ impl TestBindingRoot {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestBindingRoot {
     fn drop(&mut self) {
         crate::services::tui_prompt_dedupe::binding_events::set_test_root(self.0.as_deref());

@@ -1,14 +1,14 @@
 //! Headless turn start results shared by the Discord router and the routine and schedule runners.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HeadlessTurnStartOutcome {
+pub struct HeadlessTurnStartOutcome {
     pub turn_id: String,
     pub status: HeadlessTurnStartStatus,
     pub owned_session_key: Option<String>,
 }
 
 impl HeadlessTurnStartOutcome {
-    pub(crate) fn accepted(turn_id: String) -> Self {
+    pub fn accepted(turn_id: String) -> Self {
         Self {
             turn_id,
             status: HeadlessTurnStartStatus::Accepted,
@@ -16,7 +16,7 @@ impl HeadlessTurnStartOutcome {
         }
     }
 
-    pub(crate) fn started(turn_id: String, owned_session_key: Option<String>) -> Self {
+    pub fn started(turn_id: String, owned_session_key: Option<String>) -> Self {
         Self {
             turn_id,
             status: HeadlessTurnStartStatus::Started,
@@ -24,7 +24,7 @@ impl HeadlessTurnStartOutcome {
         }
     }
 
-    pub(crate) fn consumed(turn_id: String) -> Self {
+    pub fn consumed(turn_id: String) -> Self {
         Self {
             turn_id,
             status: HeadlessTurnStartStatus::Consumed,
@@ -34,7 +34,7 @@ impl HeadlessTurnStartOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeadlessTurnStartStatus {
+pub enum HeadlessTurnStartStatus {
     // Owner admission stays dormant until its production ingress is wired.
     Accepted,
     Started,
@@ -42,7 +42,7 @@ pub(crate) enum HeadlessTurnStartStatus {
 }
 
 impl HeadlessTurnStartStatus {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Accepted => "accepted",
             Self::Started => "started",
@@ -50,7 +50,7 @@ impl HeadlessTurnStartStatus {
         }
     }
 
-    pub(crate) fn is_accepted(self) -> bool {
+    pub fn is_accepted(self) -> bool {
         match self {
             Self::Accepted => true,
             Self::Started | Self::Consumed => false,
@@ -63,7 +63,7 @@ impl HeadlessTurnStartStatus {
 /// neither the provider process nor its turn bridge has been spawned. Once the
 /// API returns `Started`, callers must treat any later persistence failure as
 /// ambiguous/fail-closed rather than retrying the external turn.
-pub(crate) enum HeadlessTurnStartError {
+pub enum HeadlessTurnStartError {
     Conflict(String),
     Internal(String),
     InvalidTarget(String),
@@ -85,7 +85,7 @@ const ORIGINAL_START_DEFERRED: &str = "original bridge start deferred; caller re
 
 impl HeadlessTurnStartError {
     /// A watcher recovery held the channel past the start wait; nothing started, so retry later.
-    pub(crate) fn original_start_deferred() -> Self {
+    pub fn original_start_deferred() -> Self {
         Self::Internal(ORIGINAL_START_DEFERRED.into())
     }
 

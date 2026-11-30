@@ -138,7 +138,7 @@ impl StatusPanelState {
     /// whichever of the sink/watcher refresh paths reaches it FIRST for a given
     /// session wins the banner, and the other observes the recorded key and skips
     /// (no double emit, no omission).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn claim_session_banner(&mut self, provider: &ProviderKind) -> Option<String> {
         self.session_banner_claims
             .claim_once(self.session.as_ref(), provider)
@@ -831,10 +831,10 @@ fn trim_subagents(slots: &mut Vec<SubagentSlot>, tombstones: &mut SubagentKeyTom
 }
 
 pub(super) fn panel_now() -> std::time::Instant {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         return std::time::Instant::now() + super::test_clock::offset();
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     std::time::Instant::now()
 }

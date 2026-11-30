@@ -654,7 +654,7 @@ pub(super) fn reset_drift_state_for_tests() {
     map.clear();
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn repair_attempt_recorded_for_tests(tmux_session_name: &str) -> bool {
     let map = DRIFT_STATE
         .lock()

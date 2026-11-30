@@ -6,83 +6,18 @@ use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Json, Router};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{ManualOutboundDeliveryId, send_resolved_manual_message};
 use crate::services::discord::outbound::send_gate::production_manual_outbound_client;
+use crate::services::discord::outbound::send_gate::wire_support::{
+    CHANNEL_ID, discord_message_json,
+};
 use crate::services::discord::outbound::{OutboundDeduper, outbound_fingerprint};
-
-const CHANNEL_ID: u64 = 7001;
-const BOT_ID: u64 = 8002;
 
 #[derive(Clone, Default)]
 struct WireState {
     payloads: Arc<Mutex<Vec<Value>>>,
-}
-
-fn discord_user_json() -> Value {
-    json!({
-        "id": BOT_ID.to_string(),
-        "username": "nonce-test-bot",
-        "discriminator": "0001",
-        "global_name": null,
-        "avatar": null,
-        "bot": true,
-        "system": false,
-        "mfa_enabled": false,
-        "banner": null,
-        "accent_color": null,
-        "locale": "en-US",
-        "verified": true,
-        "email": null,
-        "flags": 0,
-        "premium_type": 0,
-        "public_flags": 0,
-        "member": null,
-        "primary_guild": null,
-        "avatar_decoration_data": null,
-        "collectibles": null
-    })
-}
-
-pub(super) fn discord_message_json(id: u64, content: &str) -> Value {
-    json!({
-        "id": id.to_string(),
-        "channel_id": CHANNEL_ID.to_string(),
-        "author": discord_user_json(),
-        "content": content,
-        "timestamp": "2026-08-24T00:00:00.000000+00:00",
-        "edited_timestamp": null,
-        "tts": false,
-        "mention_everyone": false,
-        "mentions": [],
-        "mention_roles": [],
-        "mention_channels": [],
-        "attachments": [],
-        "embeds": [],
-        "reactions": [],
-        "nonce": null,
-        "pinned": false,
-        "webhook_id": null,
-        "type": 0,
-        "activity": null,
-        "application": null,
-        "application_id": null,
-        "message_reference": null,
-        "flags": 0,
-        "referenced_message": null,
-        "message_snapshots": [],
-        "interaction": null,
-        "interaction_metadata": null,
-        "thread": null,
-        "components": [],
-        "sticker_items": [],
-        "position": null,
-        "role_subscription_data": null,
-        "guild_id": null,
-        "member": null,
-        "poll": null
-    })
 }
 
 async fn discord_rest(State(state): State<WireState>, request: Request<Body>) -> Response {

@@ -57,7 +57,7 @@ impl Owner {
     }
     // The snapshot publish and runtime rights change in one actor turn, before bridge teardown.
     #[cfg(unix)]
-    pub(crate) fn start_failed(
+    pub fn start_failed(
         &mut self,
         front: &Front,
         number: u64,
@@ -160,7 +160,7 @@ impl Owner {
         Ok(Some(retain))
     }
     #[cfg(unix)]
-    pub(crate) fn start_cleanup_completed(&mut self, pin: &serde_json::Value) -> bool {
+    pub fn start_cleanup_completed(&mut self, pin: &serde_json::Value) -> bool {
         if !self
             .starts
             .closing
@@ -172,10 +172,7 @@ impl Owner {
         self.starts.closing = None;
         true
     }
-    pub(crate) fn attemptless_notice_enqueued(
-        &mut self,
-        identity: QueueIdentity,
-    ) -> Result<(), String> {
+    pub fn attemptless_notice_enqueued(&mut self, identity: QueueIdentity) -> Result<(), String> {
         if let Some(told) = self.front_refusal_told(&identity) {
             return told;
         }

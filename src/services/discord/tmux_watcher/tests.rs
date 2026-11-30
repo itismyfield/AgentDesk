@@ -3511,7 +3511,7 @@ mod delivery_lease_heartbeat {
     }
 
     fn lease_turn(ch: ChannelId, user_msg_id: u64) -> DeliveryLeaseKey {
-        DeliveryLeaseKey::from_turn_key(TurnKey::new(ch, user_msg_id, 0))
+        DeliveryLeaseKey::from(TurnKey::new(ch, user_msg_id, 0))
     }
 
     /// (a) A send that runs LONGER than the (short) deadline, but with the
@@ -3915,7 +3915,7 @@ mod watcher_short_replace_controller {
         TurnKey::new(ch(), 11, 0)
     }
     fn lease_key() -> DeliveryLeaseKey {
-        DeliveryLeaseKey::from_turn_key(turn())
+        DeliveryLeaseKey::from(turn())
     }
     fn watcher() -> LeaseHolder {
         LeaseHolder::Watcher {
@@ -4454,9 +4454,7 @@ mod watcher_short_replace_controller {
                 &gw,
                 toc::TurnOutputCtx {
                     turn: turn(),
-                    lease_key: Some(crate::services::discord::DeliveryLeaseKey::from_turn_key(
-                        turn(),
-                    )),
+                    lease_key: Some(crate::services::discord::DeliveryLeaseKey::from(turn())),
                     owner: RelayOwnerKind::Watcher,
                     holder: watcher(),
                     lease: &*cell,
@@ -5316,7 +5314,7 @@ fn s2a1_actor_commit_entry_preserves_outcomes_and_invalidates_only_delivered_mov
             );
             let actor = TurnFinalizer::spawn();
             let lease = shared.delivery_lease(channel);
-            let key = DeliveryLeaseKey::from_turn_key(TurnKey::new(channel, 11, 0));
+            let key = DeliveryLeaseKey::from(TurnKey::new(channel, 11, 0));
             let holder = LeaseHolder::Watcher { instance_id: 1 };
             assert!(lease.try_acquire(key.clone(), holder, 100, 300, 5_000));
             assert!(

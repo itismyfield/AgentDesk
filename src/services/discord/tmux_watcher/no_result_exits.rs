@@ -96,7 +96,7 @@ pub(super) async fn handle_no_result_exits(
             ..
         } = active_read_state.expect("active read state must exist when result was not found");
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if fresh_ready_for_input_idle {
             crate::services::discord::inflight::o_seed_observation::record_event(
                 watcher_provider,
@@ -543,7 +543,7 @@ pub(super) async fn handle_no_result_exits(
             let generation_mtime_ns = read_generation_file_mtime_ns(&tmux_session_name);
             *state.last_relayed_offset = Some(current_offset);
             *state.last_observed_generation_mtime_ns = Some(generation_mtime_ns);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             crate::services::discord::inflight::o_seed_observation::record_event(
                 watcher_provider,
                 channel_id.get(),
@@ -757,7 +757,7 @@ pub(super) async fn handle_no_result_exits(
     NoResultExitOutcome::Fallthrough
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) async fn exercise_fresh_idle_with_row(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::Http>,

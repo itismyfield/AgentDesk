@@ -1,5 +1,5 @@
 //! Pre-key custody belongs to the finalizer actor; a leaf carries only its acknowledged handle.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use super::terminal_handler::native_supply::source_binding::BindingRoot;
 pub(in crate::services::discord) use super::terminal_handler::native_supply::source_binding::{
     pin_source, release_unkeyed_source,
@@ -429,7 +429,7 @@ pub(in crate::services::discord) async fn handle(
                     .get(&input)
                     .ok_or("native registration missing")?;
                 if keyed {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     super::terminal_handler::native_supply::source_binding::bind_before_key_witness()
                         .await;
                     return prepared.any_key(&history);

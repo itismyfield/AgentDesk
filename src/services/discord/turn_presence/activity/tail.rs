@@ -134,8 +134,8 @@ impl TailReader {
         result
     }
     pub(super) fn resume(&mut self) -> Result<(), String> {
-        #[cfg(all(test, unix))]
-        tests::before_resume(self.facts.binding().channel_id);
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        handoff::before_resume(self.facts.binding().channel_id);
         let resume = self
             .facts
             .resume_point()
@@ -147,8 +147,8 @@ impl TailReader {
         Ok(())
     }
     pub(super) fn bootstrap(&mut self) -> Result<(), String> {
-        #[cfg(all(test, unix))]
-        tests::before_bootstrap(self.facts.binding().channel_id);
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        handoff::before_bootstrap(self.facts.binding().channel_id);
         loop {
             let before = self.facts.observation_progress();
             let result = self.poll(
@@ -205,6 +205,74 @@ pub(super) fn limits(channel: u64) -> Limits {
 #[cfg(all(test, unix))]
 #[path = "tail_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(super) mod handoff {
+    use super::*;
+    struct Scheduled {
+        bootstrap: Option<Job>,
+        resume: Option<Job>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    static HANDOFFS: LazyLock<Mutex<HashMap<u64, Scheduled>>> = LazyLock::new(Default::default);
+    pub(in crate::services::discord::turn_presence::activity) struct HandoffHook(
+        u64,
+        Arc<std::sync::atomic::AtomicUsize>,
+    );
+    impl HandoffHook {
+        pub(in crate::services::discord::turn_presence::activity) fn new(
+            channel: u64,
+            bootstrap: Option<Job>,
+            resume: Option<Job>,
+        ) -> Self {
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            assert!(
+                lock(&HANDOFFS)
+                    .insert(
+                        channel,
+                        Scheduled {
+                            bootstrap,
+                            resume,
+                            calls: calls.clone()
+                        }
+                    )
+                    .is_none()
+            );
+            Self(channel, calls)
+        }
+        pub(in crate::services::discord::turn_presence::activity) fn calls(&self) -> usize {
+            self.1.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+    impl Drop for HandoffHook {
+        fn drop(&mut self) {
+            lock(&HANDOFFS).remove(&self.0);
+        }
+    }
+    fn run_handoff(channel: u64, bootstrap: bool) {
+        let job = {
+            let mut guard = lock(&HANDOFFS);
+            guard.get_mut(&channel).and_then(|scheduled| {
+                let job = if bootstrap {
+                    scheduled.bootstrap.take()
+                } else {
+                    scheduled.resume.take()
+                }?;
+                Some((job, scheduled.calls.clone()))
+            })
+        };
+        if let Some((job, calls)) = job {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            job();
+        }
+    }
+    pub(super) fn before_bootstrap(channel: u64) {
+        run_handoff(channel, true);
+    }
+    pub(super) fn before_resume(channel: u64) {
+        run_handoff(channel, false);
+    }
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod overrides {

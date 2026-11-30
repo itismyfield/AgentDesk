@@ -18,8 +18,8 @@ use super::{
     record_raw_provider_transcript_len_watermark_if_observed,
 };
 
-pub(crate) async fn kill_tmux_session_impl(
-    state: &AppState,
+pub async fn kill_tmux_session_impl<R>(
+    state: &AppState<R>,
     headers: &HeaderMap,
     session_key: &str,
     reason: &str,

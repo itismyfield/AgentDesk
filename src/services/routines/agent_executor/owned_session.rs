@@ -3,7 +3,7 @@ use super::*;
 
 impl RoutineAgentExecutor {
     // Process, persistent and DM sessions retain their existing ownership policy.
-    pub(crate) async fn record_owned_fresh_session(
+    pub async fn record_owned_fresh_session(
         &self,
         store: &RoutineStore,
         claimed: &ClaimedRoutineRun,

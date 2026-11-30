@@ -327,7 +327,14 @@ impl BootChannels {
                 let mut kinds = registered_kinds(config, "o_store", &kept)
                     .context("a channel committed to O here left the writer selection")?;
                 kinds.retain(|_, kind| *kind != RuntimeHandoffKind::ProcessBackend);
+                let mut unconfigured = 0usize;
                 for &channel in &kept {
+                    // Config dropped it and its store reads fine: expected, so no health reason.
+                    if !self.configured_binding(channel) && states[&channel] == Adoption::Committed
+                    {
+                        unconfigured += 1;
+                        continue;
+                    }
                     let alarm = if kinds.contains_key(&channel) {
                         tracing::warn!(
                             channel,
@@ -338,6 +345,12 @@ impl BootChannels {
                         WriterAlarm::BindingMissing
                     };
                     alarms.raise_at(channel, &alarm, Instant::now());
+                }
+                if unconfigured > 0 {
+                    tracing::info!(
+                        channels = unconfigured,
+                        "[tui_o] committed channels without a configured binding"
+                    );
                 }
                 self.kinds.extend(kinds);
                 self.channels.extend(kept);

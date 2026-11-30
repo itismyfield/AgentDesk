@@ -67,7 +67,7 @@ pub(super) async fn nameless_channel_deferred(
         return false;
     }
     // Test runtimes built without a pool predate the guard; production requires PostgreSQL.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if shared.pg_pool.is_none() {
         return false;
     }
@@ -383,7 +383,7 @@ pub(super) fn mirror_evict_admitted(
     let epoch = TmuxMirrorEpoch::capture(tmux_name);
     let tmux_admission = || epoch.clone().map_or(MirrorHost::Deferred, MirrorHost::Tmux);
     // Test runtimes built without a pool predate the guard; production requires PostgreSQL.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if shared.pg_pool.is_none() {
         return tmux_admission();
     }

@@ -103,6 +103,19 @@ fn automatic_age_requires_the_captured_file_identity_prefix_and_end_within_budge
 }
 
 #[test]
+fn automatic_age_reads_dialogue_up_to_exactly_the_byte_budget() {
+    let row = b"{\"type\":\"user\",\"timestamp\":\"2026-09-27T00:00:00Z\"}";
+    let mut bytes = row.to_vec();
+    bytes.resize(MAX_BYTES as usize, b' ');
+    bytes.push(b'\n');
+    let dir = tempfile::tempdir().unwrap();
+    let over = last_dialogue(&cursor(dir.path(), &bytes));
+    bytes.remove(row.len());
+    let at = last_dialogue(&cursor(dir.path(), &bytes));
+    assert_eq!((over, at), (None, Some(timestamp("2026-09-27T00:00:00Z"))));
+}
+
+#[test]
 fn automatic_age_seven_days_is_inclusive_and_unknown_or_future_time_is_retained() {
     let last = timestamp("2026-09-27T00:00:00.123456789Z");
     assert!(!old_enough(None, last + MIN_AGE));

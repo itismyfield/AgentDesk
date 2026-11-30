@@ -82,7 +82,7 @@ impl RoutineStore {
         .fetch_one(&*self.pool)
         .await?)
     }
-    pub(crate) async fn record_agent_input_intent(
+    pub async fn record_agent_input_intent(
         &self,
         run_id: &str,
         previous_turn: Option<&str>,
@@ -104,7 +104,7 @@ impl RoutineStore {
         Ok(updated.rows_affected() == 1)
     }
 
-    pub(crate) async fn project_agent_input(
+    pub async fn project_agent_input(
         &self,
         run_id: &str,
         turn_id: &str,

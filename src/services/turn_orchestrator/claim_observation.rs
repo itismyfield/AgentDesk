@@ -16,7 +16,7 @@ use super::{
 
 /// Claims retained after an observation. More claims than this since a
 /// snapshot refuses its enqueue rather than guessing what was evicted.
-pub(crate) const RECENT_CLAIMS_CAP: usize = 64;
+pub const RECENT_CLAIMS_CAP: usize = 64;
 
 /// Incarnation 0 is never minted, so a defaulted observation always refuses.
 static NEXT_INCARNATION: AtomicU64 = AtomicU64::new(1);
@@ -34,7 +34,7 @@ pub(super) fn note_purge(channel_id: ChannelId) {
 
 /// What a snapshot proved about the claims made so far on its channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ClaimObservation {
+pub enum ClaimObservation {
     /// The snapshot read this actor after `claim_seq` claims.
     Actor { incarnation: u64, claim_seq: u64 },
     /// No actor existed; any actor spawned later saw every claim since.
@@ -65,7 +65,7 @@ impl ClaimObservation {
 
 impl ChannelMailboxSnapshot {
     /// The snapshot of a channel with no registered actor.
-    pub(crate) fn no_actor(channel_id: ChannelId) -> Self {
+    pub fn no_actor(channel_id: ChannelId) -> Self {
         Self {
             claim_observation: ClaimObservation::no_actor(channel_id),
             ..Self::default()
@@ -192,7 +192,7 @@ impl ChannelMailboxState {
 impl ChannelMailboxHandle {
     /// Live-intake enqueue (no CAS); production goes through the registry.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn enqueue(
+    pub async fn enqueue(
         &self,
         intervention: Intervention,
         persistence: QueuePersistenceContext,
@@ -202,7 +202,7 @@ impl ChannelMailboxHandle {
 
     /// `observed` is the claim observation of the snapshot that classified the
     /// intervention; `None` (live intake) skips the CAS.
-    pub(crate) async fn enqueue_observed(
+    pub async fn enqueue_observed(
         &self,
         intervention: Intervention,
         persistence: QueuePersistenceContext,

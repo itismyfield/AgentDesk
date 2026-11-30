@@ -103,7 +103,7 @@ impl Scope {
 
     pub(super) fn save(&self, receipt: Option<&Receipt>) -> Result<(), String> {
         let path = self.path()?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         super::notices::pause_store_for_tests(self);
         if receipt.is_none() && !path.try_exists().map_err(|error| error.to_string())? {
             return Ok(());

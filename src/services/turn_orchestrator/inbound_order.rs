@@ -44,7 +44,7 @@ pub(super) fn discount_restored_head(state: &mut ChannelMailboxState, head: &Has
 
 /// Whether a turn claim may take an idle slot ahead of queued work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum TurnAdmissionOrder {
+pub enum TurnAdmissionOrder {
     /// Recovery, reaper and healing claims, plus the headless entry point that
     /// still carries API/routine/voice intake with them (#5983). Never held.
     #[default]

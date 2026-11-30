@@ -8,34 +8,34 @@ use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::ui::ai_screen::HistoryItem;
 
 /// Session values that require one atomic lock.
-pub(crate) struct CoreState {
-    pub(in crate::services) sessions: HashMap<ChannelId, EngineSession>,
+pub struct CoreState {
+    pub sessions: HashMap<ChannelId, EngineSession>,
 }
 
-pub(crate) struct EngineSession {
-    pub(in crate::services) session_id: Option<String>,
-    pub(in crate::services) memento_context_loaded: bool,
-    pub(in crate::services) memento_reflected: bool,
-    pub(in crate::services) current_path: Option<String>,
-    pub(in crate::services) history: Vec<HistoryItem>,
-    pub(in crate::services) pending_uploads: PendingUploads,
-    pub(in crate::services) cleared: bool,
-    pub(in crate::services) channel_id: Option<u64>,
-    pub(in crate::services) channel_name: Option<String>,
-    pub(in crate::services) category_name: Option<String>,
-    pub(in crate::services) last_active: tokio::time::Instant,
-    pub(in crate::services) worktree: Option<WorktreeInfo>,
-    pub(in crate::services) born_generation: u64,
+pub struct EngineSession {
+    pub session_id: Option<String>,
+    pub memento_context_loaded: bool,
+    pub memento_reflected: bool,
+    pub current_path: Option<String>,
+    pub history: Vec<HistoryItem>,
+    pub pending_uploads: PendingUploads,
+    pub cleared: bool,
+    pub channel_id: Option<u64>,
+    pub channel_name: Option<String>,
+    pub category_name: Option<String>,
+    pub last_active: tokio::time::Instant,
+    pub worktree: Option<WorktreeInfo>,
+    pub born_generation: u64,
 }
 
 impl EngineSession {
-    pub(in crate::services) fn clear_provider_session(&mut self) {
+    pub fn clear_provider_session(&mut self) {
         self.session_id = None;
         self.memento_context_loaded = false;
         self.memento_reflected = false;
     }
 
-    pub(in crate::services) fn restore_provider_session(&mut self, session_id: Option<String>) {
+    pub fn restore_provider_session(&mut self, session_id: Option<String>) {
         self.memento_context_loaded = Self::restored_memento_context_loaded(
             self.memento_context_loaded,
             self.session_id.as_deref(),
@@ -45,12 +45,12 @@ impl EngineSession {
         self.memento_reflected = false;
     }
 
-    pub(in crate::services) fn note_memento_context_loaded(&mut self) {
+    pub fn note_memento_context_loaded(&mut self) {
         self.memento_context_loaded = true;
         self.memento_reflected = false;
     }
 
-    pub(in crate::services) fn restored_memento_context_loaded(
+    pub fn restored_memento_context_loaded(
         previous_loaded: bool,
         previous_session_id: Option<&str>,
         next_session_id: Option<&str>,
@@ -81,8 +81,8 @@ impl Clone for EngineSession {
 
 /// Paths and branch identity of a session's managed worktree.
 #[derive(Clone, Debug)]
-pub(crate) struct WorktreeInfo {
-    pub(in crate::services) original_path: String,
-    pub(in crate::services) worktree_path: String,
-    pub(in crate::services) branch_name: String,
+pub struct WorktreeInfo {
+    pub original_path: String,
+    pub worktree_path: String,
+    pub branch_name: String,
 }

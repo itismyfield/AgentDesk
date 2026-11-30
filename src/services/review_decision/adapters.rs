@@ -14,11 +14,11 @@ use super::repo_dispatch::{
 };
 use super::tuning_aggregate::spawn_aggregate_if_needed_with_pg;
 
-pub(super) fn spawn_review_tuning_aggregate_pg_first(state: &AppState) {
+pub(super) fn spawn_review_tuning_aggregate_pg_first<R>(state: &AppState<R>) {
     spawn_aggregate_if_needed_with_pg(state.pg_pool_ref().cloned());
 }
 
-pub(super) async fn emit_card_updated(state: &AppState, card_id: &str) {
+pub(super) async fn emit_card_updated<R>(state: &AppState<R>, card_id: &str) {
     if let Some(pool) = state.pg_pool_ref() {
         match crate::db::kanban_cards::load_card_json_pg(pool, card_id).await {
             Ok(Some(card)) => {
@@ -38,8 +38,8 @@ pub(super) async fn emit_card_updated(state: &AppState, card_id: &str) {
     }
 }
 
-pub(super) async fn consume_pending_review_decision_or_response(
-    state: &AppState,
+pub(super) async fn consume_pending_review_decision_or_response<R>(
+    state: &AppState<R>,
     card_id: &str,
     pending_rd_id: Option<&str>,
     decision: &str,
@@ -86,8 +86,8 @@ pub(super) async fn consume_pending_review_decision_or_response(
     }
 }
 
-pub(super) async fn mark_consumed_review_decision_complete_or_response(
-    state: &AppState,
+pub(super) async fn mark_consumed_review_decision_complete_or_response<R>(
+    state: &AppState<R>,
     card_id: &str,
     pending_rd_id: Option<&str>,
     decision: &str,
@@ -152,8 +152,8 @@ pub(super) async fn mark_consumed_review_decision_complete_or_response(
     }
 }
 
-pub(super) async fn prepare_dispute_review_entry_pg_first(
-    state: &AppState,
+pub(super) async fn prepare_dispute_review_entry_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Result<(), String> {
     // #3038 A1/route_srp: pool extraction stays in the route layer; the tx
@@ -165,8 +165,8 @@ pub(super) async fn prepare_dispute_review_entry_pg_first(
     crate::services::review_decision::prepare_dispute_review_entry(pool, card_id).await
 }
 
-pub(super) async fn finalize_accept_cleanup_pg_first(
-    state: &AppState,
+pub(super) async fn finalize_accept_cleanup_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
     clear_review_status: bool,
 ) -> Result<(), String> {
@@ -178,8 +178,8 @@ pub(super) async fn finalize_accept_cleanup_pg_first(
         .await
 }
 
-pub(super) async fn commit_belongs_to_card_issue_pg_first(
-    state: &AppState,
+pub(super) async fn commit_belongs_to_card_issue_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
     commit_sha: &str,
     target_repo: Option<&str>,
@@ -197,8 +197,8 @@ pub(super) async fn commit_belongs_to_card_issue_pg_first(
     false
 }
 
-pub(super) async fn cancel_dispatch_pg_first(
-    state: &AppState,
+pub(super) async fn cancel_dispatch_pg_first<R>(
+    state: &AppState<R>,
     dispatch_id: &str,
     reason: Option<&str>,
 ) -> Result<usize, String> {
@@ -214,8 +214,8 @@ pub(super) async fn cancel_dispatch_pg_first(
     Err("postgres pool unavailable for cancel dispatch".to_string())
 }
 
-pub(super) async fn dismiss_review_cleanup_pg_first(
-    state: &AppState,
+pub(super) async fn dismiss_review_cleanup_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Result<(), String> {
     // #3038 A1/route_srp: see `prepare_dispute_review_entry_pg_first`.

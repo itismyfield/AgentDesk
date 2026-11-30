@@ -17,7 +17,7 @@ use super::control;
 pub(crate) type RenderReceipt = fn(&CommandOutcome) -> StoreResult<ReceiptResponse>;
 
 /// The caller supplies a stable ID and pure response renderer; replay uses the saved response.
-pub(crate) async fn create(
+pub async fn create(
     pool: &PgPool,
     id: &str,
     input: &DefinitionInput,
@@ -40,7 +40,7 @@ pub(crate) async fn create(
 }
 
 /// Internal domain commands are not an HTTP request DTO or an execution toggle.
-pub(crate) async fn execute(
+pub async fn execute(
     pool: &PgPool,
     id: &str,
     envelope: &CommandEnvelope,
@@ -60,7 +60,7 @@ pub(crate) async fn execute(
     Ok(reply)
 }
 
-pub(crate) async fn apply_in<'a>(
+pub async fn apply_in<'a>(
     tx: Transaction<'a, Postgres>,
     id: &str,
     key: &str,

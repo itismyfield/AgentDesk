@@ -282,19 +282,19 @@ mod requeue_tests;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 impl Owner {
-    pub(crate) fn cancel_sequence_for_tests(&self) -> u64 {
+    pub fn cancel_sequence_for_tests(&self) -> u64 {
         self.last_success_sequence
     }
-    pub(crate) fn cancel_fault_for_tests(&mut self, before: bool) {
+    pub fn cancel_fault_for_tests(&mut self, before: bool) {
         self.fault = if before { Fault::Before } else { Fault::Sync };
     }
 }
 
-pub(crate) struct ClearedWaiting {
-    pub(crate) queued: Vec<PendingQueueItem>,
-    pub(crate) retained: Vec<PendingQueueItem>,
-    pub(crate) uncertain: usize,
-    pub(crate) kept: usize,
+pub struct ClearedWaiting {
+    pub queued: Vec<PendingQueueItem>,
+    pub retained: Vec<PendingQueueItem>,
+    pub uncertain: usize,
+    pub kept: usize,
 }
 
 impl Owner {
@@ -323,7 +323,7 @@ impl Owner {
     }
 
     /// Counts all cancelable originals before text search can hide an ID collision.
-    pub(crate) fn cancelable(&self) -> Vec<(u64, u64, Option<u64>, String, bool)> {
+    pub fn cancelable(&self) -> Vec<(u64, u64, Option<u64>, String, bool)> {
         let counts = self.cancelable_primary_counts();
         self.cancelable_items()
             .filter(|(item, _)| counts.get(&item.message_id) == Some(&1))
@@ -341,7 +341,7 @@ impl Owner {
 
     /// Takes the claimed front and the followers its one input carried once that input finished
     /// without a provider turn; an origin waiting on them is owed `Completed`.
-    pub(crate) fn complete_claimed_locally(
+    pub fn complete_claimed_locally(
         &mut self,
         claimed: (&Front, u64),
         followers: usize,
@@ -351,7 +351,7 @@ impl Owner {
 
     /// Takes the same claimed input when it was refused before any provider write; an origin
     /// waiting on it is owed `Failed`, never a completion.
-    pub(crate) fn fail_claimed_locally(
+    pub fn fail_claimed_locally(
         &mut self,
         claimed: (&Front, u64),
         followers: usize,
@@ -384,7 +384,7 @@ impl Owner {
     }
 
     /// Clears waiting inputs in one commit; in-flight evidence remains available to late settlement.
-    pub(crate) fn clear_waiting(&mut self) -> Result<ClearedWaiting, String> {
+    pub fn clear_waiting(&mut self) -> Result<ClearedWaiting, String> {
         let mut next = requeued(self, |_| true);
         let first = untried(self);
         let at = super::origin::now_ms();
