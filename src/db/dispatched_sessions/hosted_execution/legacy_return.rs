@@ -85,7 +85,7 @@ pub(crate) async fn return_legacy_pg(
 
 /// Whether `row`'s return archived the retired execution `owner` ran as `nonce` on its channel.
 #[cfg(unix)]
-pub(crate) async fn returned_pg(
+pub async fn returned_pg(
     pool: &PgPool,
     row: &HostedObservation,
     (owner, nonce): (&str, &str),
