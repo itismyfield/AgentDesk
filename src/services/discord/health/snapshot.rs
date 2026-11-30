@@ -1146,7 +1146,7 @@ mod tests {
     };
     #[cfg(unix)]
     use crate::services::discord::health::session_enrichment::{
-        ExecutorWitness, TmuxObservationBudget,
+        ExecutorWitness, HealthProbeRuntime, TmuxObservationBudget,
     };
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
@@ -1430,6 +1430,72 @@ mod tests {
             assert_eq!(votes(&registry, idle, Present).await, [true; 2]);
             assert_eq!(votes(&registry, idle, ProbeFailed).await, [true; 2]);
             assert_eq!(votes(&registry, idle, Missing).await, [false; 2]);
+        });
+    }
+
+    /// A provider whose idle, unobserved channel still owns `sessions` without a watcher.
+    #[cfg(unix)]
+    async fn owner_only(registry: &HealthRegistry, sessions: &[&str]) -> ChannelId {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let channel = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+        shared.mailboxes.handle(channel);
+        for session in sessions {
+            let owners = &shared.tmux_watchers;
+            assert!(owners.retain_owner_during_session_rebind(session, channel));
+        }
+        registry.register("claude".into(), shared).await;
+        channel
+    }
+
+    /// A build over the fake tmux, whose sessions answer by the prefix of their name.
+    #[cfg(unix)]
+    async fn built_over(
+        runtime: &HealthProbeRuntime,
+        registry: &HealthRegistry,
+    ) -> super::DiscordHealthSnapshot {
+        let options = super::HealthSnapshotOptions {
+            include_mailbox_details: true,
+            tmux: TmuxObservationBudget::with(runtime.clone(), std::time::Duration::from_secs(2)),
+        };
+        super::build_health_snapshot_with_options(registry, options).await
+    }
+
+    /// An owner binding whose tmux hangs costs the next provider's reads nothing: no probe of it
+    /// runs until every existing read has ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_owner_binding_leaves_the_next_providers_reads_alone() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        runtime.block_on(async {
+            let probes = HealthProbeRuntime::over_fake_tmux(4, false);
+            let registry = HealthRegistry::new();
+            let owner = owner_only(&registry, &["hold-owner"]).await;
+            let next = crate::services::discord::make_shared_data_for_tests();
+            let parent =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            let thread =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            for channel in [parent, thread] {
+                next.mailboxes.handle(channel);
+            }
+            next.dispatch.thread_parents.insert(parent, thread);
+            registry.register("codex".into(), next).await;
+
+            let built = built_over(&probes, &registry).await;
+
+            assert!(
+                built.mailbox_observation_failures.is_empty(),
+                "an owner probe cut the next provider's reads"
+            );
+            assert_eq!(
+                probes.admitted_and_spawned(),
+                (0, 0),
+                "an owner probe ran before every existing read had ended"
+            );
+            let vote = format!("relay_verdict_unknown_claude_{owner}");
+            assert!(built.degraded_reasons.contains(&vote));
         });
     }
 
