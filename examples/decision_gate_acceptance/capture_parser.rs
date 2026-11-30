@@ -18,7 +18,12 @@ pub mod runtime {
 fn enabled(source: &str, public: bool) -> String {
     let lines: Vec<_> = source
         .lines()
-        .filter(|line| line.trim() != "#[cfg(test)]")
+        .filter(|line| {
+            !matches!(
+                line.trim(),
+                "#[cfg(test)]" | "#[cfg(any(test, feature = \"test-support\"))]"
+            )
+        })
         .map(|line| {
             if public && line.trim_start().starts_with("pub(crate) ") {
                 line.replacen("pub(crate)", "pub", 1)
@@ -38,15 +43,19 @@ pub fn validate_views(fixture: &Value) -> Result<(), &'static str> {
             "/src/services/decision_gate/types.rs"
         )),
         true,
-    ) != include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/decision_gate_capture_parser/generated/types.rs"))
-        || enabled(
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/services/decision_gate/runtime/parser.rs"
-            )),
-            false,
-        ) != include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/decision_gate_capture_parser/generated/parser.rs"))
-    {
+    ) != include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/decision_gate_capture_parser/generated/types.rs"
+    )) || enabled(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/services/decision_gate/runtime/parser.rs"
+        )),
+        false,
+    ) != include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/decision_gate_capture_parser/generated/parser.rs"
+    )) {
         return Err("capture_parser_source_drift");
     }
     use types::Question;
