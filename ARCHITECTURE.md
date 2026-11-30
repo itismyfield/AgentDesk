@@ -2754,7 +2754,8 @@ src/
 │   │   │   │   │   ├── owner_input/
 │   │   │   │   │   │   ├── native_input/
 │   │   │   │   │   │   │   ├── tests/
-│   │   │   │   │   │   │   │   └── activation_e2e_tests.rs
+│   │   │   │   │   │   │   │   ├── activation_e2e_tests.rs
+│   │   │   │   │   │   │   │   └── boot_gate_tests.rs
 │   │   │   │   │   │   │   └── tests.rs
 │   │   │   │   │   │   ├── busy_source.rs
 │   │   │   │   │   │   ├── busy_turn.rs
