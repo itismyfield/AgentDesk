@@ -100,6 +100,7 @@ impl Orphan {
         let mut owner = rows::test_support::owner(&self.channel.to_string());
         owner.discord_token_hash.clone_from(&self.token);
         owner.logical_key = owner_name.into();
+        owner.owner_node = herdr::NODE.into();
         let mut record = rows::test_support::record(&owner, nonce, state);
         if state != HostedState::Pending {
             record.expected = Some(self.rig.expected(nonce));
@@ -164,6 +165,11 @@ impl Orphan {
         let reads = match row {
             Row::Bound(read) => HostReconcile::Herdr(*read),
             Row::Gone(_) => HostReconcile::Missing,
+            Row::Retired => {
+                self.rig.show_panes(&[]);
+                self.rig.exists(herdr::PROVIDER, false);
+                return;
+            }
             _ => return,
         };
         // Only a process read that answers needs the fake OS; without one it cannot be read.
@@ -197,6 +203,32 @@ impl Orphan {
         let provider = "claude";
         let key = rows::HostedLookupKey::Canonical { provider, identity };
         rows::load_hosted_execution_pg(&self.pool, key).await
+    }
+
+    /// Retires the row: a missing pane's by the recovery that takes it for the end, another's by
+    /// the CAS alone.
+    async fn retire(&self, row: &Row) {
+        use crate::services::herdr_launch::retire;
+        let rows::HostedLookup::Found(found) = self.lookup().await else {
+            panic!("the row is gone");
+        };
+        if matches!(row, Row::Gone(_)) {
+            let done = retire::observed(&self.pool, &found, retire::Scope::Missing).await;
+            assert!(done.unwrap().now);
+            return;
+        }
+        let rows::HostedRecord::Known(record) = &found.record else {
+            panic!("the row does not read");
+        };
+        let done = rows::retire_pg(&self.pool, &found, &record.owner, &self.nonce).await;
+        assert_eq!(done.unwrap(), rows::HostedCasOutcome::Written);
+    }
+
+    /// Runs the bulk cleanup of disconnected rows; how many it removed.
+    async fn clean(&self) -> u64 {
+        let judged = rows::load_disconnected_cleanup_rows_pg(&self.pool).await;
+        let cleaned = rows::delete_disconnected_sessions_pg(&self.pool, &judged.unwrap()).await;
+        cleaned.unwrap()
     }
 
     /// The next process boots on what these records left.
@@ -350,6 +382,7 @@ async fn an_execution_retired_after_boot_frees_the_next_machine_start_pg() {
     assert!(!orphan.starts(&shared).await, "one live execution holds it");
     orphan.seed(&Row::Retired).await;
     assert!(orphan.starts(&shared).await, "its retirement frees it");
+    let _registry = foreign.rig.registry_on_this_thread();
     assert!(!foreign.starts(&shared).await, "another runtime's record");
     pool.close().await;
     db.drop().await;
@@ -386,4 +419,122 @@ async fn cleanup_removes_only_an_ended_executions_row_and_its_channel_stays_free
     assert!(orphan.starts(&shared).await, "nor does a later boot");
     pool.close().await;
     db.drop().await;
+}
+
+/// A Retired row is an end only while its pane and provider read so again: a recovery retires a
+/// missing pane's execution whose provider may live on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retired_execution_lets_the_machine_start_go_only_when_its_end_reads_again_pg() {
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().join("runtime");
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let cases = [
+        (Row::Gone(ExecutionEnd::ProviderAlive), false),
+        (Row::Gone(ExecutionEnd::Unconfirmed), false),
+        (MATCH, false),
+        (Row::Pending, false),
+        (Row::Gone(ExecutionEnd::Ended), true),
+    ];
+    for (at, (row, starts)) in (0u64..).zip(&cases) {
+        let mut orphan = Orphan::new(&root, 850_071 + at, &pool);
+        let (token, nonce) = (orphan.token.clone(), orphan.nonce.clone());
+        orphan.leave(&root, ("herdr", token.as_str(), nonce.as_str()));
+        let _registry = orphan.rig.registry_on_this_thread();
+        let session = HostSessionRef::tmux(&orphan.owner);
+        let _session = InjectedPresenceGuard::set(session, Missing);
+        orphan.seed(row).await;
+        orphan.mark("spawn_nonce", &nonce);
+        orphan.retire(row).await;
+        let shared = orphan.boot(&root).await;
+        assert_eq!(orphan.starts(&shared).await, *starts, "case {at}");
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut logs = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        logs.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Today's contract, for the change that keeps a deleted row's end evidence to revise: the spawn
+/// nonce a normal end leaves holds the channel once its row is deleted, and one line says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_row_with_its_spawn_nonce_stays_held_until_end_evidence_is_kept_pg() {
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().join("runtime");
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let _logs = tracing::subscriber::set_default(subscriber);
+    let mut orphan = Orphan::new(&root, 850_081, &pool);
+    let (token, nonce) = (orphan.token.clone(), orphan.nonce.clone());
+    orphan.leave(&root, ("herdr", token.as_str(), nonce.as_str()));
+    let _registry = orphan.rig.registry_on_this_thread();
+    let session = HostSessionRef::tmux(&orphan.owner);
+    let _session = InjectedPresenceGuard::set(session, Missing);
+    let ended = Row::Gone(ExecutionEnd::Ended);
+    orphan.seed(&ended).await;
+    orphan.mark("spawn_nonce", &nonce);
+    orphan.retire(&ended).await;
+    let shared = orphan.boot(&root).await;
+    assert!(orphan.starts(&shared).await, "its retirement frees it");
+    assert_eq!(orphan.clean().await, 1);
+    assert!(!orphan.starts(&shared).await, "the marker alone holds it");
+    let shared = orphan.boot(&root).await;
+    assert!(!orphan.starts(&shared).await, "a later boot does too");
+    let told = String::from_utf8(logs.0.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let told = told.unwrap().matches("hosted row is gone").count();
+    assert_eq!(told, 1);
+    let marker = crate::services::tmux_common::session_temp_path(&orphan.owner, "spawn_nonce");
+    std::fs::remove_file(marker).unwrap();
+    assert!(orphan.starts(&shared).await, "without it the start goes");
+    pool.close().await;
+    db.drop().await;
+}
+
+/// A gate whose unsettled inputs could not be read stays shut; an answer with none opens it.
+#[tokio::test]
+async fn a_lost_answer_of_the_unsettled_inputs_holds_the_gate() {
+    use crate::services::discord::turn_finalizer::actor_state::FinalizeMsg;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for answers in [false, true] {
+        let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+        let mut shared = make(None);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let finalizer = &mut std::sync::Arc::get_mut(&mut shared).unwrap().turn_finalizer;
+        std::sync::Arc::get_mut(finalizer).unwrap().tx = tx;
+        tokio::spawn(async move {
+            while let Some(message) = rx.recv().await {
+                match message {
+                    FinalizeMsg::NativeBootReady { ack, .. } => {
+                        let _ = ack.send(false);
+                    }
+                    FinalizeMsg::NativeInputs { ack, .. } if answers => {
+                        let _ = ack.send(Default::default());
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let ready = native_prepare::boot_ready(&shared, ChannelId::new(850_091)).await;
+        assert_eq!(ready, answers);
+    }
 }
