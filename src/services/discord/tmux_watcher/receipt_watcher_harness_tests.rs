@@ -3,7 +3,8 @@
 
 use crate::services::discord::InflightTurnState;
 use crate::services::discord::inflight::TurnSource;
-use crate::services::discord::tmux::tmux_watcher::tests::streaming_harness_tests::{
+use crate::services::discord::make_shared_data_for_tests_with_storage as make;
+use crate::services::discord::tmux::tmux_watcher::fixture_test_support::streaming_harness_tests::{
     CLAUDE, Harness, field, isolated_in_module, said, stop, user,
 };
 use poise::serenity_prelude::{self as serenity, ChannelId};
@@ -48,7 +49,7 @@ async fn run_herdr_soft_terminal_case(
     let prefix = format!("{}{}{}", user("earlier question"), said(T0), stop());
     let start = prefix.len() as u64;
     let origin = format!("i8432-origin-{case}");
-    let mut h = Harness::on(case, &prefix, Some(pool.clone())).await;
+    let mut h = Harness::on_shared(case, &prefix, make(Some(pool.clone()))).await;
     h.commit(0, start);
     let mut prelaunch = InflightTurnState::new(
         CLAUDE,
@@ -205,7 +206,7 @@ async fn a_replaced_watcher_records_nothing_and_the_ending_one_commits_before_th
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());
-    let mut h = Harness::on(75, &seed, Some(pool.clone())).await;
+    let mut h = Harness::on_shared(75, &seed, make(Some(pool.clone()))).await;
     let f = seed.len() as u64;
     h.commit(0, f);
     let placeholder = crate::services::discord::http::send_channel_message(&h.http, h.channel, "…")
@@ -261,7 +262,7 @@ async fn a_watcher_ending_whose_receipt_cannot_commit_keeps_the_row_marked() {
         .connect_lazy("postgres://agentdesk@127.0.0.1:1/blocked")
         .unwrap();
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());
-    let mut h = Harness::on(76, &seed, Some(blocked)).await;
+    let mut h = Harness::on_shared(76, &seed, make(Some(blocked))).await;
     let f = seed.len() as u64;
     h.commit(0, f);
     let placeholder = crate::services::discord::http::send_channel_message(&h.http, h.channel, "…")
@@ -297,7 +298,7 @@ async fn streaming_turn(
     rebind: bool,
 ) -> (Harness, InflightTurnState) {
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());
-    let mut h = Harness::on(case, &seed, Some(pool.clone())).await;
+    let mut h = Harness::on_shared(case, &seed, make(Some(pool.clone()))).await;
     let f = seed.len() as u64;
     h.commit(0, f);
     let mut row = h.row_at(f);
@@ -404,7 +405,7 @@ async fn a_reused_watcher_ends_the_next_stopped_turn_cancelled_pg() {
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());
-    let mut h = Harness::on(79, &seed, Some(pool.clone())).await;
+    let mut h = Harness::on_shared(79, &seed, make(Some(pool.clone()))).await;
     let f = seed.len() as u64;
     h.commit(0, f);
     link_runtime_output(&h);
@@ -513,7 +514,7 @@ async fn a_stop_before_the_first_byte_ends_the_execution_cancelled_pg() {
 /// a token of its own nonce.
 async fn zero_byte_turn(case: u64, pool: &sqlx::PgPool) -> (Harness, InflightTurnState) {
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());
-    let mut h = Harness::on(case, &seed, Some(pool.clone())).await;
+    let mut h = Harness::on_shared(case, &seed, make(Some(pool.clone()))).await;
     let f = seed.len() as u64;
     h.commit(0, f);
     link_runtime_output(&h);
@@ -658,7 +659,7 @@ async fn a_prior_turns_stop_leaves_the_next_turns_pane_death_failed_pg() {
         (86, "cleanup"),
     ] {
         let seed = format!("{}{}{}", user("T0"), said(T0), stop());
-        let mut h = Harness::on(case, &seed, Some(pool.clone())).await;
+        let mut h = Harness::on_shared(case, &seed, make(Some(pool.clone()))).await;
         let f = seed.len() as u64;
         h.commit(0, f);
         link_runtime_output(&h);
@@ -715,7 +716,7 @@ async fn herdr_ending(
     Arc<crate::services::provider::CancelToken>,
 ) {
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());
-    let mut h = Harness::on(case, &seed, Some(storage)).await;
+    let mut h = Harness::on_shared(case, &seed, make(Some(storage))).await;
     let f = seed.len() as u64;
     h.commit(0, f);
     let mut row = h.row_at(f);

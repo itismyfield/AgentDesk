@@ -5272,7 +5272,7 @@ mod a0_characterization_tests {
 
 #[cfg(unix)]
 #[path = "streaming_harness_tests.rs"]
-pub(in crate::services::discord) mod streaming_harness_tests;
+pub mod streaming_harness_tests;
 
 #[cfg(unix)]
 #[test]

@@ -602,7 +602,7 @@ mod task_response_authority {
 
 mod continuation_marker {
     use poise::serenity_prelude as serenity;
-    use crate::services::discord::tmux::tmux_watcher::terminal_commit_epilogue::continuation_marker_tests::{guard_with_stale, handle};
+    use crate::services::discord::tmux::tmux_watcher::terminal_commit_epilogue::continuation_marker_test_support::{guard_with_stale, handle};
     use crate::services::discord::tmux::tmux_watcher::pre_emit_guard::PreEmitGuardOutcome;
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::provider::ProviderKind;

@@ -1,5 +1,5 @@
 //! Native collector -> sink -> receipt -> preview test: synthetic JSONL and local HTTP only.
-use crate::services::discord::tmux::tmux_watcher::streaming_status_tick::committed_progress_tests::{TRAILING_BODY, capture_warns, isolate_root, recorder_for_cycle, seed_recovered_row};
+use crate::services::discord::tmux::tmux_watcher::streaming_status_tick::committed_progress_test_support::{TRAILING_BODY, capture_warns, isolate_root, recorder_for_cycle, seed_recovered_row};
 use crate::services::discord::inflight::{InflightTurnIdentity, load_inflight_state, save_inflight_state};
 use crate::services::discord::tmux::tmux_watcher::turn_stream_collector::*;
 use crate::services::discord::tmux::{HostSnapshot, WatchHost};
