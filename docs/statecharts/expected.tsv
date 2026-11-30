@@ -654,6 +654,10 @@ input-single-path/HerdrComposerWaitCauseUQuietIdle.cfg	HerdrComposerWaitCause	-	
 input-single-path/HerdrComposerWaitCauseUSourceNone.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrIdleMetaAnyMetaIdle.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteOnRunningTurn,NoRunningIdleDelegation	-
 input-single-path/HerdrIdleMetaBefore.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
+input-single-path/HerdrIdleMetaBracketListedOnly.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
+input-single-path/HerdrIdleMetaBracketTalk.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaBracketUnclosed.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaBracketUnlisted.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaCompacting.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaFixed.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaLegacyResult.cfg	HerdrIdleMeta	-	-

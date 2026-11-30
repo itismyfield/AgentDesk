@@ -29,7 +29,13 @@ fn a_restored_reply_after_a_measured_idle_compaction_delivers_once_pg() {
 #[test]
 fn a_restored_reply_stays_unproven_behind_an_unclosed_or_working_compaction_pg() {
     let work = json!({"type":"assistant","message":{"stop_reason":null,"content":[]}});
-    for (change, restored) in [(None, true), (Some(None), false), (Some(Some(work)), false)] {
+    let fired = json!({"type":"system","subtype":"scheduled_task_fire"});
+    for (change, restored) in [
+        (None, true),
+        (Some(None), false),
+        (Some(Some(work)), false),
+        (Some(Some(fired)), false),
+    ] {
         let fx = Fixture::with_root(
             "restart-reply-compaction",
             None,
