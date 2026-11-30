@@ -81,6 +81,7 @@ pub(in super::super) fn read(
                 }
             }
             // Any other row passes unless it opens a turn or ends one, an attachment included.
+            "attachment" => {}
             _ if claude_passes(&value) => {}
             _ => return None,
         }
