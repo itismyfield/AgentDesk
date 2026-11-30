@@ -268,10 +268,11 @@ pub(in crate::services::discord) fn claude(
 }
 
 pub(in crate::services::discord) fn compact_fixture() -> Vec<serde_json::Value> {
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/claude_idle_compact_summary.jsonl"
-    ))
+    std::fs::read_to_string(
+        Path::new(crate::runtime_layout::REPO_ROOT)
+            .join("tests/fixtures/claude_idle_compact_summary.jsonl"),
+    )
+    .unwrap()
     .lines()
     .map(|line| serde_json::from_str(line).unwrap())
     .collect()

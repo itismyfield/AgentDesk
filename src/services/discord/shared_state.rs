@@ -22,7 +22,9 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::provider::ProviderKind;
 
-use super::outbound::restart_report_types::{RestartAttempt, RestartReportContext};
+use super::outbound::restart_report_types::{
+    RestartAttempt, RestartCompletionReport, RestartReportContext,
+};
 use super::{
     ModelPickerPendingState, QueueExitVisibleCard, SharedData, placeholder_cleanup,
     placeholder_controller, placeholder_live_events,
@@ -42,6 +44,13 @@ pub struct RuntimePorts {
         fn(&RestartReportContext) -> Result<RestartAttempt, String>,
     pub(in crate::services::discord) clear_restart_report: fn(&ProviderKind, u64, &RestartAttempt),
     pub(in crate::services::discord) clear_restart_report_for_orphan: fn(&ProviderKind, u64),
+    pub(in crate::services::discord) load_restart_report:
+        fn(&ProviderKind, u64) -> Option<RestartCompletionReport>,
+    pub(in crate::services::discord) clear_loaded_restart_report:
+        fn(Option<&RestartCompletionReport>),
+    #[cfg(unix)]
+    pub(in crate::services::discord) consent_endpoint:
+        fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
 }
 
 /// #3038 cluster F — live-placeholder/status-panel state: cleanup

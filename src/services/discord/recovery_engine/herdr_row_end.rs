@@ -169,7 +169,7 @@ pub(in crate::services::discord) fn request_row_end(
     super::task_supervisor::spawn_observed("herdr_row_end_request", async move {
         let _ending = ending;
         if ask == RowEndAsk::Input {
-            super::herdr_server_replaced::ensure_server(channel.get()).await;
+            super::herdr_server_replaced::ensure_server(&shared, channel.get()).await;
         }
         let transition = shared
             .session_transition_locks
@@ -276,7 +276,7 @@ async fn settle_row(
             return Err("notice_not_delivered");
         }
     }
-    let report = super::restart_report::load_restart_report(provider, row.channel_id);
+    let report = (shared.runtime_ports.load_restart_report)(provider, row.channel_id);
     #[cfg(any(test, feature = "test-support"))]
     row_end_hook_tests::hook("before_clear").await;
     if o_owned {
@@ -290,7 +290,7 @@ async fn settle_row(
         kept(&row, "the fresh row is not this turn");
         return Err("clear_rejected");
     }
-    super::restart_report::clear_loaded_restart_report(report.as_ref());
+    (shared.runtime_ports.clear_loaded_restart_report)(report.as_ref());
     diagnostics::settled(provider, &row);
     drop(transition);
     let notice = super::super::queue_io::input_owner::closed::closed;

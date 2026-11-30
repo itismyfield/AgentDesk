@@ -34,3 +34,38 @@ impl RestartAttempt {
         &self.0
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RestartFailure {
+    Cancelled,
+    RolledBack,
+    Unverified,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "reason", rename_all = "snake_case")]
+pub(crate) enum RestartReportState {
+    Awaiting,
+    Succeeded,
+    Failed(RestartFailure),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct RestartCompletionReport {
+    pub version: u32,
+    pub provider: String,
+    pub channel_id: u64,
+    pub attempt: RestartAttempt,
+    #[serde(default)]
+    pub predecessor: Option<RestartAttempt>,
+    pub state: RestartReportState,
+    pub created_at: String,
+    #[serde(default)]
+    pub current_msg_id: Option<u64>,
+    #[serde(default)]
+    pub channel_name: Option<String>,
+    #[serde(default)]
+    pub user_msg_id: Option<u64>,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default)]
+    pub doctor_summary: Option<serde_json::Value>,
+}

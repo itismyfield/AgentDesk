@@ -3748,21 +3748,18 @@ async fn native_8148_supply_late_offer_preserves_control_results_and_successors_
                 ));
             }
             "operator" => {
-                let registry = crate::services::discord::health::HealthRegistry::new();
-                shared.settings.write().await.allowed_channel_ids = vec![key.channel_id.get()];
-                registry.register("claude".into(), shared.clone()).await;
-                let expected = crate::services::discord::turn_lease::inspect(
-                    &registry,
-                    &ProviderKind::Claude,
-                    key.channel_id,
-                )
-                .await
-                .unwrap()
-                .unwrap();
+                use crate::services::discord::turn_finalizer::terminal_handler::operator_release;
+                let expected =
+                    operator_release::identity(&shared, &ProviderKind::Claude, key.channel_id)
+                        .await
+                        .unwrap()
+                        .unwrap();
                 let result = await_within(
-                    crate::services::discord::turn_lease::release(
-                        &registry,
-                        crate::services::discord::turn_lease::ReleaseRequest {
+                    operator_release::release_on(
+                        &shared,
+                        &ProviderKind::Claude,
+                        key.channel_id,
+                        operator_release::ReleaseRequest {
                             expected,
                             reason: "isolated supply race fixture".into(),
                         },
