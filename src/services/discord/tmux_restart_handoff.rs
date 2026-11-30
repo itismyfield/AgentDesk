@@ -935,7 +935,7 @@ mod retirement_await {
             }
         }
 
-        async fn hold(&self) {
+        pub(super) async fn hold(&self) {
             self.entered.notify_one();
             self.release.notified().await;
         }
