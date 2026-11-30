@@ -2121,7 +2121,7 @@ mod test_support {
         session_id: Option<String>,
         truncate: bool,
     ) -> (bool, usize) {
-        let before = REBIND_WRITER_SPAWNS.with(std::cell::Cell::get);
+        let before = self::REBIND_WRITER_SPAWNS.with(std::cell::Cell::get);
         let result = spawn_codex_tui_rebind_relay_output(
             tmux,
             path,
@@ -2134,7 +2134,7 @@ mod test_support {
         );
         (
             result.is_ok(),
-            REBIND_WRITER_SPAWNS.with(|count| count.get() - before),
+            self::REBIND_WRITER_SPAWNS.with(|count| count.get() - before),
         )
     }
 }
