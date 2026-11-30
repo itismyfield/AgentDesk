@@ -7,6 +7,7 @@
 # Scoped rows cover only that platform; after landing they require its absence and coverage elsewhere.
 # Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
 # Rows that match no loss or continuing platform exclusion warn on every platform.
+adk-runtime services::tui_turn_state::idle_compaction_tests::idle_compaction_tail_does_not_cross_an_old_terminal_or_unknown_record | removed | Renamed to idle_compaction_tail_does_not_cross_an_old_terminal_or_torn_record: a record kind no reader names no longer ends a completed reply (now asserted Idle), while the old terminal, torn record and turn-opening records still do
 agentdesk cli::dcserver::replay_recovery::tests::p5_singleton_requires_exclusive_ownership_across_processes | removed | relocated to services::dcserver_singleton::tests::p5_singleton_requires_exclusive_ownership_across_processes
 agentdesk cli::dcserver::tests::lock_pid_write_removes_stale_suffix | removed | relocated to services::dcserver_singleton::tests::lock_pid_write_removes_stale_suffix
 agentdesk cli::migrate::apply_config_tests::migrate_apply_keeps_disk_secrets_and_adds_the_imported_agent | removed | #8466 A removes the import command and its config write path.
@@ -1135,4 +1136,3 @@ agentdesk voice::utils::tests::passes_through_relative_paths_without_tilde | rem
 agentdesk voice::utils::tests::preserves_non_tilde_path_text_exactly | removed | Voice removed: the Discord voice-channel runtime, STT/TTS, voice routes and voice config this test covered were deleted
 agentdesk voice::utils::tests::preserves_tilde_path_component_trailing_space | removed | Voice removed: the Discord voice-channel runtime, STT/TTS, voice routes and voice config this test covered were deleted
 agentdesk voice::utils::tests::returns_input_when_no_tilde | removed | Voice removed: the Discord voice-channel runtime, STT/TTS, voice routes and voice config this test covered were deleted
-adk-runtime services::tui_turn_state::idle_compaction_tests::idle_compaction_tail_does_not_cross_an_old_terminal_or_unknown_record | removed | Renamed to idle_compaction_tail_does_not_cross_an_old_terminal_or_torn_record: a record kind no reader names no longer ends a completed reply (now asserted Idle), while the old terminal, torn record and turn-opening records still do
