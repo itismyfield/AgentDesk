@@ -6,6 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::test_support::{TOKEN, owne
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::discord::turn_presence::activity::tests::BindingRoot;
 use crate::services::discord::{inflight, make_shared_data_for_tests};
+use crate::services::platform::tmux::session_inventory::EmptyReason;
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvidence, BindingTarget, ChannelBindingLog,
 };
@@ -1019,32 +1020,31 @@ async fn u_host_scope_matrix_pg() {
     ));
 }
 
-// A vacant Legacy row reads as no row: every trace, record or divergence that holds a Herdr
-// channel still holds it, and a tmux channel's answer does not depend on it.
+// A vacant Legacy row needs a read inventory without this channel's session; every trace, record or
+// divergence still holds, and no other row's answer to a failed inventory depends on it.
 #[test]
-fn u_vacant_legacy_row_first_creates_only_on_a_clean_herdr_channel() {
+fn u_vacant_legacy_row_is_absent_only_on_a_clean_herdr_channel_with_a_read_inventory() {
     let owner = test_owner(CHANNEL);
     let key =
         adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, &owner.logical_key);
     let row = |id, raw| HostedLookup::Found(HostedObservation::for_test(id, raw));
     let (legacy, other) = (row(1, None), row(2, None));
-    let known = |state| row(1, Some(wire(&record(&owner, "n1", state))));
+    let known = |state| {
+        let mut record = record(&owner, "n1", state);
+        if let Some(location) = &mut record.location {
+            location.endpoint_config_key = "fixture".into();
+        }
+        row(1, Some(wire(&record)))
+    };
     let (pending, bound) = (known(HostedState::Pending), known(HostedState::Bound));
+    let (missing, retired) = (HostedLookup::Missing, known(HostedState::Retired));
     let absent = HostKindMarker::Absent;
     let herdr = HostKindMarker::Known(HostKind::Herdr);
-    let held = || Scope::Hold("hosted_active_or_unknown");
-    let split = Scope::Hold("exact_canonical_mismatch");
-    let (create, local) = (Scope::HerdrFirstCreate, Scope::LocalInventory);
-    let cases = [
-        (&legacy, &legacy, true, &absent, true, create),
-        (&legacy, &legacy, true, &absent, false, held()),
-        (&legacy, &legacy, true, &herdr, true, held()),
-        (&pending, &pending, true, &absent, true, held()),
-        (&bound, &bound, true, &absent, true, held()),
-        (&legacy, &other, true, &absent, true, split),
-        (&legacy, &legacy, false, &absent, true, local),
-    ];
-    for (exact, canonical, hosted, marker, vacant, expected) in cases {
+    let decide = |(exact, canonical): (&HostedLookup, &HostedLookup),
+                  hosted: bool,
+                  marker: &HostKindMarker,
+                  vacant: bool,
+                  inventory: &Inventory| {
         let config = config(CHANNEL, hosted);
         let _hosts = crate::config::session_hosts::force_config_for_test(&config);
         let mut found = evidence(exact, &key, &owner.logical_key);
@@ -1065,8 +1065,40 @@ fn u_vacant_legacy_row_first_creates_only_on_a_clean_herdr_channel() {
             marker: marker.clone(),
             inflight: &Ok(None),
         });
-        let case = format!("{exact:?} {hosted} {marker:?} {vacant}");
-        assert_eq!(read.result, expected, "{case}");
+        let names = candidates(Some("s0u-host"), &[], vec![], None);
+        decide_unbound(names, read, inventory, &BTreeMap::new())
+    };
+    let empty = Inventory::Empty(EmptyReason::NoServer("/adk/tmux".into()));
+    let held = || Verdict::Hold("hosted_active_or_unknown");
+    let split = Verdict::Hold("exact_canonical_mismatch");
+    let local = Verdict::Absent(Absence::LocalInventory);
+    for (exact, canonical, hosted, marker, vacant, expected) in [
+        (&legacy, &legacy, true, &absent, false, held()),
+        (&legacy, &legacy, true, &herdr, true, held()),
+        (&pending, &pending, true, &absent, true, held()),
+        (&bound, &bound, true, &absent, true, held()),
+        (&legacy, &other, true, &absent, true, split),
+        (&legacy, &legacy, false, &absent, true, local),
+    ] {
+        let verdict = decide((exact, canonical), hosted, marker, vacant, &empty);
+        assert_eq!(verdict, expected, "{exact:?} {hosted} {marker:?} {vacant}");
+    }
+    let unrelated = Inventory::Sessions(vec!["claude".into()]);
+    let related = Inventory::Sessions(vec![owner.logical_key.clone()]);
+    let failed = Inventory::ProbeFailed("tmux failure".into());
+    let create = || Verdict::Absent(Absence::HerdrFirstCreate);
+    let retire = Verdict::Absent(Absence::HerdrRetired);
+    for (exact, inventory, expected) in [
+        (&legacy, &empty, create()),
+        (&legacy, &unrelated, create()),
+        (&legacy, &related, Verdict::Hold("watcher_unbound")),
+        (&legacy, &failed, Verdict::Hold("probe_failed")),
+        (&missing, &failed, create()),
+        (&retired, &failed, retire),
+    ] {
+        let vacant = exact == &legacy;
+        let verdict = decide((exact, exact), true, &absent, vacant, inventory);
+        assert_eq!(verdict, expected, "{exact:?} {inventory:?}");
     }
 }
 
