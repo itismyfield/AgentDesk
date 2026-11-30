@@ -172,7 +172,7 @@ pub async fn for_key(
     channel_key: bool,
 ) -> TurnHost {
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, true).await;
-    if channel_key {
+    if channel_key || true {
         // Synchronous readers of a thread's current execution read this final judgement.
         thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
     }
