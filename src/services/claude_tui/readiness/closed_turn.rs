@@ -19,7 +19,7 @@ pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: Date
     let Some(duration) = rest.next() else {
         return false;
     };
-    let mut rest = rest.skip_while(|record| aside(record));
+    let mut rest = rest.skip_while(|record| system(record) != Some("stop_hook_summary"));
     let Some(summary) = rest.next() else {
         return false;
     };
