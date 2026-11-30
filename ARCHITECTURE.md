@@ -2755,8 +2755,7 @@ src/
 │   │   │   │   │   ├── owner_input/
 │   │   │   │   │   │   ├── native_input/
 │   │   │   │   │   │   │   ├── tests/
-│   │   │   │   │   │   │   │   ├── activation_e2e_tests.rs
-│   │   │   │   │   │   │   │   └── pre_key_row_tests.rs
+│   │   │   │   │   │   │   │   └── activation_e2e_tests.rs
 │   │   │   │   │   │   │   └── tests.rs
 │   │   │   │   │   │   ├── busy_source.rs
 │   │   │   │   │   │   ├── busy_turn.rs
@@ -2812,7 +2811,6 @@ src/
 │   │   │   │   │   ├── start_failure_missing_tests.rs
 │   │   │   │   │   ├── start_failure_seed_tests.rs
 │   │   │   │   │   ├── start_failure_state_tests.rs
-│   │   │   │   │   ├── start_failure_unwind_tests.rs
 │   │   │   │   │   └── stream_json_turn.rs
 │   │   │   │   ├── provider_dispatch_codex_herdr_followup_tests/
 │   │   │   │   │   └── clear_execute_tests.rs
@@ -4598,6 +4596,7 @@ src/
 │   │   └── terminal_usage.rs
 │   ├── session_forwarding/
 │   │   ├── probe/
+│   │   │   ├── build_witness.rs
 │   │   │   ├── fixture_tests.rs
 │   │   │   └── tests.rs
 │   │   ├── trusted_target/
