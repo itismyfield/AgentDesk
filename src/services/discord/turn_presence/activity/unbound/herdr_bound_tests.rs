@@ -21,6 +21,8 @@ enum Case {
     OtherNode,
     OtherExecutionNode,
     Retired,
+    /// The row records no execution and its session disconnected.
+    Legacy,
     Missing,
 }
 
@@ -102,9 +104,16 @@ async fn seed_row_with(
         &key,
         rig.channel.get(),
         &rig.shared.token_hash,
-        Some(serde_json::to_value(execution).unwrap()),
+        (case != Case::Legacy).then(|| serde_json::to_value(execution).unwrap()),
     )
     .await;
+    if case == Case::Legacy {
+        sqlx::query("UPDATE sessions SET status = 'disconnected', active_turn_nonce = 'ended-turn' WHERE session_key = $1")
+            .bind(&key)
+            .execute(rig.shared.pg_pool.as_ref().unwrap())
+            .await
+            .unwrap();
+    }
 }
 
 /// Registers the channel by id alone, live and on disk, as a config without name or aliases does.
@@ -139,7 +148,7 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
     }
     let provider = ProviderKind::Claude;
     // A retired or never created run leaves no binding; were it judged Bound it would read no turn.
-    let _turn = if matches!(case, Case::Retired | Case::Missing) {
+    let _turn = if matches!(case, Case::Retired | Case::Legacy | Case::Missing) {
         crate::services::tui_o::turn_mode::TestConfirmation::new(id)
     } else {
         let path = rig.root.path().join("parent.jsonl");
@@ -203,6 +212,7 @@ async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_wat
         ),
         (Case::Retired, true, "no_session", true),
         (Case::Missing, true, "no_session", true),
+        (Case::Legacy, true, "no_session", true),
         (Case::Admitted, false, "closed", true),
         (Case::Open, false, "open", false),
         (Case::Withheld, false, "session_identity_unresolved", false),

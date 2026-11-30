@@ -582,6 +582,53 @@ async fn s1e_herdr_first_create_keeps_legacy_runtime_trace_pg() {
     );
 }
 
+// A disconnected Legacy row clears the Unknown its live status held, and a later turn on that row
+// supersedes the reading that cleared it.
+#[tokio::test(flavor = "current_thread")]
+async fn herdr_legacy_row_is_no_session_once_disconnected_until_its_turn_changes_pg() {
+    use crate::services::discord::turn_presence::{activity::reading_now, supervisor};
+    let rig = Rig::new(69_182_090, true, false).await;
+    let (id, pool) = (rig.channel.get(), rig.shared.pg_pool.as_ref().unwrap());
+    let (provider, hash) = (ProviderKind::Claude, &rig.shared.token_hash);
+    let key = adk_session::build_namespaced_session_key(hash, &provider, &rig.name());
+    inflight::seed_session_row_hashed(pool, &key, id, hash, None).await;
+    let set = |status: &'static str, nonce: &'static str| {
+        sqlx::query(
+            "UPDATE sessions SET status = $2, active_turn_nonce = $3 WHERE session_key = $1",
+        )
+        .bind(key.clone())
+        .bind(status)
+        .bind(nonce)
+        .execute(pool)
+    };
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let live = supervisor::tests::LiveSupervisor::new(rig.shared.clone(), provider.clone(), id);
+    let past = tokio::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(61))
+        .unwrap();
+    let hold = || Some("hosted_active_or_unknown".to_owned());
+    for (status, held) in [("turn_active", Some(hold())), ("disconnected", None)] {
+        set(status, "ended-turn").await.unwrap();
+        live.tick_at(past).await;
+        let unknown = supervisor::unknown_snapshots();
+        let unknown = unknown.into_iter().find(|seen| seen.channel_id == id);
+        assert_eq!(unknown.map(|seen| seen.hold_leaf), held, "{status}");
+    }
+    let reading = settled_owner_observation(
+        "HERDR_LEGACY superseded_retries",
+        || reading_now(&rig.shared, &provider, rig.channel),
+        |sample| sample.observed.reason == "superseded",
+    )
+    .await;
+    assert_eq!(reading.observed, observed(Activity::Idle, "no_session"));
+    assert!(reading.publish_if_current(|| ()).await.is_some());
+    set("disconnected", "next-turn").await.unwrap();
+    assert!(
+        reading.publish_if_current(|| ()).await.is_none(),
+        "a later turn kept the old reading"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_successful_unbound_reads_complete_in_reverse_order_pg() {
     let rig = Rig::new(69_182_010, false, false).await;

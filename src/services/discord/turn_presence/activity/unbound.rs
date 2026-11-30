@@ -175,6 +175,7 @@ struct HostReads<'a> {
     exact: &'a HostedLookup,
     canonical: &'a HostedLookup,
     legacy_absence: bool,
+    herdr_legacy_vacant: bool,
     evidence: Result<SessionTargetEvidence, String>,
     marker: HostKindMarker,
     inflight: &'a Result<Option<InflightTurnState>, String>,
@@ -198,6 +199,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     #[cfg(any(test, feature = "test-support"))]
     dormancy_hook_test_support::reached(reads.channel, dormancy_hook_test_support::Site::Scope);
     let hold = Scope::Hold;
+    let _ = reads.herdr_legacy_vacant;
     let (Ok(mut evidence), Ok(row)) = (reads.evidence, reads.inflight.as_ref()) else {
         return hold("probe_failed");
     };
@@ -544,6 +546,7 @@ mod tests;
 mod binding_metadata;
 pub(in crate::services::discord) mod cross_runtime_owners;
 pub(super) mod herdr_bound;
+mod herdr_vacancy;
 pub(super) mod hold_leaf;
 pub(in crate::services::discord) mod live;
 pub(in crate::services::discord) mod routine_owner;
