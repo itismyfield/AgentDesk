@@ -100,10 +100,7 @@ impl RetiredExclusion {
     }
 
     /// [`Self::disconnect_session`] that keeps the provider session id, as a session force-kill does.
-    pub async fn disconnect_session_keeping_provider(
-        &self,
-        pool: &PgPool,
-    ) -> Result<bool, String> {
+    pub async fn disconnect_session_keeping_provider(&self, pool: &PgPool) -> Result<bool, String> {
         self.disconnect(pool, true).await
     }
 

@@ -99,10 +99,7 @@ pub fn record(
     runtime_store::fsync_parent_dir(&path).map_err(|e| e.to_string())
 }
 
-pub fn read(
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> HashSet<u64> {
+pub fn read(provider: &ProviderKind, channel: ChannelId) -> HashSet<u64> {
     let Some(path) = path(provider) else {
         return HashSet::new();
     };

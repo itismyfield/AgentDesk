@@ -49,11 +49,7 @@ impl DecisionGate {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(
-        config: DecisionGateConfig,
-        key: Option<&str>,
-        endpoint: String,
-    ) -> Self {
+    pub fn for_test(config: DecisionGateConfig, key: Option<&str>, endpoint: String) -> Self {
         let mut gate = Self::new(
             Arc::new(move || Some(config.clone())),
             key.and_then(|value| SecretString::new(value.into())),

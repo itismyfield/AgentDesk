@@ -532,9 +532,7 @@ impl ChannelMailboxHandle {
             .await
     }
 
-    pub async fn cancel_token(
-        &self,
-    ) -> Result<Option<Arc<CancelToken>>, MailboxUnreachable> {
+    pub async fn cancel_token(&self) -> Result<Option<Arc<CancelToken>>, MailboxUnreachable> {
         self.request(|reply| ChannelMailboxMsg::CancelToken { reply })
             .await
     }
@@ -556,10 +554,7 @@ impl ChannelMailboxHandle {
     ///    same protection PR #2373 added to the caller-side write.
     ///  - If no active token exists, this is a no-op (returns
     ///    `token: None`).
-    pub async fn cancel_active_turn_with_reason(
-        &self,
-        reason: String,
-    ) -> CancelActiveTurnResult {
+    pub async fn cancel_active_turn_with_reason(&self, reason: String) -> CancelActiveTurnResult {
         self.request(|reply| ChannelMailboxMsg::CancelActiveTurnWithReason { reason, reply })
             .await
             .unwrap_or(CancelActiveTurnResult {
@@ -880,10 +875,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn take_next_soft(
-        &self,
-        persistence: QueuePersistenceContext,
-    ) -> TakeNextSoftResult {
+    pub async fn take_next_soft(&self, persistence: QueuePersistenceContext) -> TakeNextSoftResult {
         self.take_soft_matching(persistence, None).await
     }
 
@@ -933,10 +925,7 @@ impl ChannelMailboxHandle {
         })
     }
 
-    pub async fn finish_turn(
-        &self,
-        persistence: QueuePersistenceContext,
-    ) -> FinishTurnResult {
+    pub async fn finish_turn(&self, persistence: QueuePersistenceContext) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishTurn { persistence, reply })
             .await
             .unwrap_or(FinishTurnResult {
@@ -1055,10 +1044,7 @@ impl ChannelMailboxHandle {
             .unwrap_or_default()
     }
 
-    pub async fn restart_drain(
-        &self,
-        persistence: QueuePersistenceContext,
-    ) -> RestartDrainResult {
+    pub async fn restart_drain(&self, persistence: QueuePersistenceContext) -> RestartDrainResult {
         self.request(|reply| ChannelMailboxMsg::RestartDrain { persistence, reply })
             .await
             .unwrap_or(RestartDrainResult {

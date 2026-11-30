@@ -16,8 +16,6 @@ pub use self::issues::{
     process_api_friction_patterns,
 };
 #[allow(unused_imports)]
-pub use self::markers::{
-    ApiFrictionExtraction, ApiFrictionReport, extract_api_friction_reports,
-};
+pub use self::markers::{ApiFrictionExtraction, ApiFrictionReport, extract_api_friction_reports};
 #[allow(unused_imports)]
 pub(crate) use self::patterns::ApiFrictionPattern;

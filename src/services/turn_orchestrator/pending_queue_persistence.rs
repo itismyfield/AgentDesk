@@ -18,9 +18,7 @@ pub(super) mod queued_recovery;
 mod snapshot_io;
 #[cfg(unix)]
 pub use queued_recovery::v2_channels;
-pub use queued_recovery::{
-    load_pending_queues_checked, queue_holds_source, v2_held_sources,
-};
+pub use queued_recovery::{load_pending_queues_checked, queue_holds_source, v2_held_sources};
 
 const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
 
@@ -60,8 +58,7 @@ pub struct PendingQueueItem {
     pub merge_consecutive: bool,
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub pending_uploads:
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    pub pending_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     /// Channel this item belongs to (routing snapshot - used by the kickoff guard).
     #[serde(default)]
     pub channel_id: Option<u64>,
@@ -291,8 +288,7 @@ pub(super) fn cleanup_stale_pending_queue_tmp_files_under_root(
     audits
 }
 
-pub fn cleanup_stale_pending_queue_tmp_files_all_tokens() -> Vec<PendingQueueTmpCleanupAudit>
-{
+pub fn cleanup_stale_pending_queue_tmp_files_all_tokens() -> Vec<PendingQueueTmpCleanupAudit> {
     let Some(root) = pending_queue_root() else {
         return Vec::new();
     };

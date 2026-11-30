@@ -128,16 +128,13 @@ pub fn discord_api_url(base_url: &str, path: &str) -> String {
 /// terminal PermanentFailure with no backoff. The budget is capped so a long
 /// (or hostile) Retry-After cannot stall a dispatch worker indefinitely.
 const DISCORD_RATE_LIMIT_MAX_RETRIES: u32 = 3;
-pub const DISCORD_RATE_LIMIT_MAX_BACKOFF: std::time::Duration =
-    std::time::Duration::from_secs(10);
+pub const DISCORD_RATE_LIMIT_MAX_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
 const DISCORD_RATE_LIMIT_DEFAULT_BACKOFF: std::time::Duration =
     std::time::Duration::from_millis(500);
 
 /// Parse Discord's `Retry-After` header (seconds, possibly fractional) into a
 /// backoff duration. Returns `None` when the header is absent or unparseable.
-pub fn parse_retry_after(
-    headers: &reqwest::header::HeaderMap,
-) -> Option<std::time::Duration> {
+pub fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {
     headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())

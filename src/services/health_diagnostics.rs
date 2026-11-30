@@ -237,10 +237,7 @@ pub struct MailboxSessions {
 }
 
 /// Writes each mailbox row's session fields, or its `session_lookup_error`, from `sessions`.
-pub async fn enrich_mailbox_sessions(
-    json: &mut serde_json::Value,
-    sessions: &MailboxSessions,
-) {
+pub async fn enrich_mailbox_sessions(json: &mut serde_json::Value, sessions: &MailboxSessions) {
     let cause = sessions.not_started.then_some("not_started");
     session_state::enrich_with(json, cause, |channel_id| {
         std::future::ready(

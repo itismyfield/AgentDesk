@@ -196,12 +196,7 @@ pub(super) fn register_kanban_ops<'js>(ctx: &Ctx<'js>, pg_pool: Option<PgPool>) 
     Ok(())
 }
 
-pub fn set_status_raw_pg(
-    pool: &PgPool,
-    card_id: &str,
-    new_status: &str,
-    force: bool,
-) -> String {
+pub fn set_status_raw_pg(pool: &PgPool, card_id: &str, new_status: &str, force: bool) -> String {
     use crate::engine::transition::{
         self, CardState, ForceIntent, GateSnapshot, TransitionContext, TransitionOutcome,
     };

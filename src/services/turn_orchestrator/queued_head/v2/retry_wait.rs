@@ -91,11 +91,7 @@ impl Owner {
     /// A read that cleared the cause front `message` waits on ends that armed wait `wait_seq`
     /// early; a read left by another wait, or of a held root recovery, changes nothing.
     #[cfg(unix)]
-    pub fn release_retry_wait(
-        &mut self,
-        message: u64,
-        wait_seq: u64,
-    ) -> Result<bool, String> {
+    pub fn release_retry_wait(&mut self, message: u64, wait_seq: u64) -> Result<bool, String> {
         self.disarm(|wait| {
             wait.wait_seq == wait_seq
                 && wait.front.identity.primary == message
@@ -138,10 +134,7 @@ impl Owner {
     /// The execution the current claim `number` of `front` may close as never started: the one
     /// its wait consumed a due on. A claim a later one replaced names none.
     #[cfg(unix)]
-    pub fn never_started_close_claimed(
-        &self,
-        (front, number): (&Front, u64),
-    ) -> Option<String> {
+    pub fn never_started_close_claimed(&self, (front, number): (&Front, u64)) -> Option<String> {
         let nonce = self.snapshot.retry.wait.as_ref()?.cause.nonce()?.to_owned();
         let current = number == self.claim_number && self.claimed(front.1.message_id, front);
         (current && self.never_started_close_qualified(front, &nonce)).then_some(nonce)
@@ -149,11 +142,7 @@ impl Owner {
 
     /// Drops the wait of `front` on execution `nonce` once that execution was closed and retired.
     #[cfg(unix)]
-    pub fn end_never_started_wait(
-        &mut self,
-        front: &Front,
-        nonce: &str,
-    ) -> Result<bool, String> {
+    pub fn end_never_started_wait(&mut self, front: &Front, nonce: &str) -> Result<bool, String> {
         if !self.never_started_close_qualified(front, nonce) {
             return Ok(false);
         }

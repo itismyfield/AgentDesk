@@ -12,11 +12,7 @@ use crate::services::turn_orchestrator::queued_head::v2_types::cold_source::{
 
 #[cfg(unix)]
 impl Owner {
-    pub fn pin_source(
-        &mut self,
-        ticket: NativeTicket,
-        pin: PreKeyPin,
-    ) -> Result<(), String> {
+    pub fn pin_source(&mut self, ticket: NativeTicket, pin: PreKeyPin) -> Result<(), String> {
         self.recover()?;
         if let Some(old) = self.source_binding(&ticket)? {
             if old.pin != pin {
@@ -63,10 +59,7 @@ impl Owner {
             .collect()
     }
 
-    pub fn source_binding(
-        &self,
-        ticket: &NativeTicket,
-    ) -> Result<Option<BindingIntent>, String> {
+    pub fn source_binding(&self, ticket: &NativeTicket) -> Result<Option<BindingIntent>, String> {
         let found = self
             .snapshot
             .source_bindings
@@ -86,11 +79,7 @@ impl Owner {
         Ok(found.cloned())
     }
 
-    pub fn select_source(
-        &mut self,
-        ticket: &NativeTicket,
-        source: &Source,
-    ) -> Result<(), String> {
+    pub fn select_source(&mut self, ticket: &NativeTicket, source: &Source) -> Result<(), String> {
         let intent = self
             .source_binding(ticket)?
             .ok_or("source binding intent missing")?;

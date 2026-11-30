@@ -189,10 +189,7 @@ pub(crate) async fn cleanup_row_is_unoccupied_pg(
 
 /// Keep background work and approval waits even if the foreground provider is
 /// at a prompt. DB errors or missing rows are unknown, hence not cleanup proof.
-pub async fn idle_cleanup_session_is_unoccupied(
-    pool: &sqlx::PgPool,
-    session_key: &str,
-) -> bool {
+pub async fn idle_cleanup_session_is_unoccupied(pool: &sqlx::PgPool, session_key: &str) -> bool {
     sqlx::query_scalar::<_, bool>(
         "SELECT status IN ('idle', 'disconnected', 'aborted')
              AND active_dispatch_id IS NULL

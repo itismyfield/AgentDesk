@@ -76,11 +76,7 @@ impl Owner {
     pub fn arm(&mut self, key: &AttemptRef, now: u64) -> Result<EffectPermit, String> {
         self.arm_phase(key, now, false)
     }
-    pub fn arm_bootstrap(
-        &mut self,
-        key: &AttemptRef,
-        now: u64,
-    ) -> Result<EffectPermit, String> {
+    pub fn arm_bootstrap(&mut self, key: &AttemptRef, now: u64) -> Result<EffectPermit, String> {
         self.arm_phase(key, now, true)
     }
     fn arm_phase(

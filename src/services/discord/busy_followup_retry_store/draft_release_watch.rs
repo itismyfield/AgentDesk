@@ -11,10 +11,7 @@ pub static OBSERVED_HINTS: std::sync::LazyLock<
 
 /// An unseen idle observation holds the queue until the existing watch releases its source.
 #[cfg(unix)]
-pub fn idle_release_pending(
-    channel: u64,
-    session: &str,
-) -> Option<bool> {
+pub fn idle_release_pending(channel: u64, session: &str) -> Option<bool> {
     let key = (channel, session.to_string());
     if !draft_release_watches().contains(&key) {
         return None;

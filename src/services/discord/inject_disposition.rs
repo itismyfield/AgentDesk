@@ -145,10 +145,7 @@ pub(crate) fn note_unconfirmed_delivery(provider: &ProviderKind, channel: Channe
 }
 
 /// When `channel`'s latest unconfirmed injection settled in this process.
-pub fn last_unconfirmed_delivery(
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Option<Instant> {
+pub fn last_unconfirmed_delivery(provider: &ProviderKind, channel: ChannelId) -> Option<Instant> {
     let deliveries = DELIVERIES.get()?.lock().unwrap_or_else(|e| e.into_inner());
     deliveries
         .get(&(provider.as_str().to_string(), channel.get()))
@@ -283,12 +280,7 @@ pub fn promote_thread(provider: &ProviderKind, message: MessageId, now: Instant)
 
 /// Whether a live arrival of `message` was already taken by an injection: in progress, or ended
 /// in the process table or the provider file. Called only on a channel the gate opens.
-pub fn taken(
-    provider: &ProviderKind,
-    message: MessageId,
-    now_ms: i64,
-    now: Instant,
-) -> bool {
+pub fn taken(provider: &ProviderKind, message: MessageId, now_ms: i64, now: Instant) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     test_support::note_call("taken", message.get());
     let ended = terminal(Some(provider), message, now).is_some();
@@ -424,11 +416,7 @@ pub(in crate::services::discord) fn scan_view_at(
 
 impl InjectedView {
     /// Adds each terminal to the scan's known ids; an arm the mailbox already gave an id stays.
-    pub fn merge(
-        &self,
-        arms: &mut HashMap<u64, RecoveryKnownIdArm>,
-        known: &mut HashSet<u64>,
-    ) {
+    pub fn merge(&self, arms: &mut HashMap<u64, RecoveryKnownIdArm>, known: &mut HashSet<u64>) {
         for (id, outcome) in &self.terminal {
             arms.entry(*id).or_insert(outcome.arm());
             known.insert(*id);

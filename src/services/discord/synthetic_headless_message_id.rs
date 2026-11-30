@@ -16,9 +16,7 @@ pub fn is_synthetic_headless_message_id_raw(value: u64) -> bool {
 pub const INTERNAL_MESSAGE_ID_START: u64 = 9_000_000_000_000_000_000;
 
 /// Intake skips reactions, placeholder replies and message references for these ids.
-pub fn is_internal_message_id(
-    msg_id: poise::serenity_prelude::MessageId,
-) -> bool {
+pub fn is_internal_message_id(msg_id: poise::serenity_prelude::MessageId) -> bool {
     msg_id.get() >= INTERNAL_MESSAGE_ID_START
 }
 

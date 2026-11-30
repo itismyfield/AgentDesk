@@ -89,9 +89,7 @@ impl CancelQueueLoss {
 /// An unresolvable channel or mailbox yields an *unobserved* capture, which the
 /// record below refuses to call complete: absence of a reading is not a reading
 /// of absence.
-pub async fn capture_queue_before_cancel(
-    target: &TurnLifecycleTarget,
-) -> CancelQueueCapture {
+pub async fn capture_queue_before_cancel(target: &TurnLifecycleTarget) -> CancelQueueCapture {
     let Some(channel_id) = target.channel_id else {
         return CancelQueueCapture::default();
     };
@@ -102,9 +100,7 @@ pub async fn capture_queue_before_cancel(
 }
 
 /// [`capture_queue_before_cancel`] on `handle`, the actor a caller already holds.
-pub async fn capture_queue_before_cancel_on(
-    handle: &ChannelMailboxHandle,
-) -> CancelQueueCapture {
+pub async fn capture_queue_before_cancel_on(handle: &ChannelMailboxHandle) -> CancelQueueCapture {
     match handle.try_snapshot().await {
         Ok(snapshot) => CancelQueueCapture {
             items: snapshot.intervention_queue,

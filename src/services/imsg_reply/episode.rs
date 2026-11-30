@@ -18,11 +18,7 @@ pub struct Holder<'a> {
 }
 
 /// None when the holder names no single turn: a TUI-direct row (id 0) without its start offset.
-pub fn busy(
-    provider: &ProviderKind,
-    channel_id: u64,
-    holder: &Holder<'_>,
-) -> Option<String> {
+pub fn busy(provider: &ProviderKind, channel_id: u64, holder: &Holder<'_>) -> Option<String> {
     let nameable = holder.user_msg_id != 0 || holder.start_offset.is_some();
     if !nameable || holder.session.is_empty() || holder.started_at.is_empty() {
         return None;

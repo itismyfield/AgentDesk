@@ -93,12 +93,7 @@ impl Owner {
         Ok(())
     }
 
-    pub fn settle(
-        &mut self,
-        key: &AttemptRef,
-        delivered: bool,
-        now: u64,
-    ) -> Result<(), String> {
+    pub fn settle(&mut self, key: &AttemptRef, delivered: bool, now: u64) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         let active = next
             .head_injection

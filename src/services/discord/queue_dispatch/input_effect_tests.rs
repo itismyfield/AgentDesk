@@ -1,5 +1,5 @@
-use super::*;
 use super::kickoff::pause_before_take;
+use super::*;
 
 fn item(id: u64) -> Intervention {
     Intervention {

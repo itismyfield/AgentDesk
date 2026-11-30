@@ -620,9 +620,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     result
 }
 
-pub fn cleanup_policy_observability_surface(
-    cleanup_policy: TmuxCleanupPolicy,
-) -> &'static str {
+pub fn cleanup_policy_observability_surface(cleanup_policy: TmuxCleanupPolicy) -> &'static str {
     match cleanup_policy {
         TmuxCleanupPolicy::PreserveSession => "preserve_session_cancel",
         TmuxCleanupPolicy::PreserveSessionAndInflight { .. } => "queue_cancel_preserve",

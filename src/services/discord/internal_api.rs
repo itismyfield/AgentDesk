@@ -303,9 +303,7 @@ pub async fn update_dispatch(
     update_dispatch_request(dispatch_id, Some(&body)).await
 }
 
-pub async fn publish_dispatch_update(
-    dispatch_id: &str,
-) -> Result<DispatchUpdateOutcome, String> {
+pub async fn publish_dispatch_update(dispatch_id: &str) -> Result<DispatchUpdateOutcome, String> {
     update_dispatch_request(dispatch_id, None).await
 }
 

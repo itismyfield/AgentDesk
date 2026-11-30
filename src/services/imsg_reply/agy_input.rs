@@ -143,10 +143,7 @@ pub fn claimed() -> Option<ClaimedInput> {
     CLAIMED_INPUT.try_with(Clone::clone).ok().flatten()
 }
 
-pub async fn with_claim<T>(
-    input: Option<ClaimedInput>,
-    future: impl Future<Output = T>,
-) -> T {
+pub async fn with_claim<T>(input: Option<ClaimedInput>, future: impl Future<Output = T>) -> T {
     CLAIMED_INPUT.scope(input, future).await
 }
 

@@ -289,10 +289,7 @@ pub struct HttpDispatchTransport {
 }
 
 impl HttpDispatchTransport {
-    pub fn from_runtime_with_pg(
-        pg_pool: Option<PgPool>,
-        slot_row_guard: SlotRowGuard,
-    ) -> Self {
+    pub fn from_runtime_with_pg(pg_pool: Option<PgPool>, slot_row_guard: SlotRowGuard) -> Self {
         Self {
             announce_bot_token: crate::credential::read_bot_token(
                 crate::domain::bot_role::UtilityBotRole::Announce.alias(),

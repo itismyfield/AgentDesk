@@ -19,10 +19,7 @@ pub enum Prefix {
 
 /// Parked inputs are passed over and the first ready input ends the walk. An unreadable input
 /// stops it, so nothing behind overtakes.
-pub fn select(
-    queue: &[Intervention],
-    class: impl Fn(&Intervention) -> RetryClass,
-) -> Prefix {
+pub fn select(queue: &[Intervention], class: impl Fn(&Intervention) -> RetryClass) -> Prefix {
     for (at, item) in queue.iter().enumerate() {
         match class(item) {
             RetryClass::Ready => return Prefix::Ready { at },

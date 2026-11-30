@@ -761,10 +761,7 @@ impl Owner {
 
 impl super::super::super::ChannelMailboxHandle {
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn v2_admit(
-        &self,
-        custody: Arc<Mutex<Custody>>,
-    ) -> Result<Admitted, AdmitError> {
+    pub async fn v2_admit(&self, custody: Arc<Mutex<Custody>>) -> Result<Admitted, AdmitError> {
         self.v2_request(move |slot| {
             let mut custody = custody.lock().map_err(|_| "admission custody poisoned")?;
             Ok(match slot.as_mut() {
@@ -848,11 +845,7 @@ impl super::super::super::ChannelMailboxHandle {
 
     /// Test fixture: reserves the queue head under `nonce`, arming it when `arm` is set.
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn v2_reserve_head_for_tests(
-        &self,
-        nonce: &str,
-        arm: bool,
-    ) -> Result<(), String> {
+    pub async fn v2_reserve_head_for_tests(&self, nonce: &str, arm: bool) -> Result<(), String> {
         use super::super::v2_types::{
             AttemptIdentity, AttemptSource, PreparedPayload, TargetIdentity,
         };

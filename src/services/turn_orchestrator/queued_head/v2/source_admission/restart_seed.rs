@@ -214,10 +214,7 @@ impl Owner {
 
     /// Ends the greeting a Herdr user stop closed before any key: its item, binds and claim go
     /// with a cancelled receipt in one commit. Any other authority changes nothing.
-    pub fn cancel_seed_not_sent(
-        &mut self,
-        authority: SeedStopAuthority,
-    ) -> Result<(), String> {
+    pub fn cancel_seed_not_sent(&mut self, authority: SeedStopAuthority) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         match authority {
             SeedStopAuthority::Claimed { front, number } => {

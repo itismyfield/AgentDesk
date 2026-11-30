@@ -437,10 +437,7 @@ pub mod lease {
             self.with_state_locked(|snapshot| snapshot)
         }
 
-        pub fn with_state_locked<T>(
-            &self,
-            act: impl FnOnce(LeaseSnapshot) -> T,
-        ) -> T {
+        pub fn with_state_locked<T>(&self, act: impl FnOnce(LeaseSnapshot) -> T) -> T {
             let guard = self
                 .payload
                 .lock()
@@ -517,10 +514,7 @@ pub mod lease {
             matches
         }
 
-        pub fn watcher_reservation_matches(
-            &self,
-            expected_cancel: &Arc<AtomicBool>,
-        ) -> bool {
+        pub fn watcher_reservation_matches(&self, expected_cancel: &Arc<AtomicBool>) -> bool {
             assert_payload_not_held();
             let guard = self
                 .payload
@@ -858,10 +852,7 @@ pub mod lease {
                 .matches_exact(&self.cell, &self.key, self.token, self.coordinate)
         }
 
-        pub fn commit(
-            mut self,
-            outcome: LeaseOutcome,
-        ) -> Result<PinnedLeaseCell<Committed>, Self> {
+        pub fn commit(mut self, outcome: LeaseOutcome) -> Result<PinnedLeaseCell<Committed>, Self> {
             let key = self.key.clone();
             let coordinate = self.coordinate;
             let token = self.token;

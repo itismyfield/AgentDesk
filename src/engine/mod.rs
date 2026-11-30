@@ -1063,10 +1063,7 @@ impl PolicyEngine {
     /// Evaluate arbitrary JS in the engine context (test-only helper that does
     /// not depend on the legacy SQLite fixture path).
     #[cfg(any(test, feature = "test-support"))]
-    pub fn eval_js<T: for<'js> rquickjs::FromJs<'js> + Send>(
-        &self,
-        code: &str,
-    ) -> Result<T> {
+    pub fn eval_js<T: for<'js> rquickjs::FromJs<'js> + Send>(&self, code: &str) -> Result<T> {
         let inner = self
             .inner
             .lock()

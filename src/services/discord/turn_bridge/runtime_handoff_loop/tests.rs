@@ -1,5 +1,5 @@
-use super::handoff_fixture_test_support::dispatch_process_handoff_with_pin;
 pub(in crate::services::discord) use super::handoff_fixture_test_support::dispatch_process_handoff;
+use super::handoff_fixture_test_support::dispatch_process_handoff_with_pin;
 use super::*;
 use crate::services::discord::inflight::{
     GuardedSaveOutcome, load_inflight_state, save_inflight_state,

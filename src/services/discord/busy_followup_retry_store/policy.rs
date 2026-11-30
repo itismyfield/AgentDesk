@@ -135,10 +135,7 @@ pub struct ReadRefusal {
 }
 
 impl ReadRefusal {
-    pub fn new(
-        reason: UnavailableReason,
-        detail: impl ToString,
-    ) -> Self {
+    pub fn new(reason: UnavailableReason, detail: impl ToString) -> Self {
         Self {
             reason,
             detail: detail.to_string(),
@@ -148,9 +145,7 @@ impl ReadRefusal {
 
 /// Restores a budget from stored bytes without guessing: truncated, partial, unknown or
 /// incomplete records are refused, never read as an empty budget.
-pub fn decode_checked(
-    bytes: &[u8],
-) -> Result<RetryBudget, ReadRefusal> {
+pub fn decode_checked(bytes: &[u8]) -> Result<RetryBudget, ReadRefusal> {
     use UnavailableReason::{IncompleteRecord, InvalidNotice, MalformedRecord};
     let malformed = |error: serde_json::Error| ReadRefusal::new(MalformedRecord, error);
     let fields: serde_json::Map<String, serde_json::Value> =

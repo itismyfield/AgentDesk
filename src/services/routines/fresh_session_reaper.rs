@@ -98,10 +98,7 @@ pub(crate) fn fresh_routine_reapable_tmux_names(
 
 /// Re-reads a routine's current row without the reapability filter, so the kill-time
 /// re-check sees a re-claim. `None` means the row was deleted.
-pub async fn reread_routine(
-    pool: &PgPool,
-    routine_id: &str,
-) -> Result<Option<RoutineRecord>> {
+pub async fn reread_routine(pool: &PgPool, routine_id: &str) -> Result<Option<RoutineRecord>> {
     sqlx::query_as(
         r#"
         SELECT id, agent_id, script_ref, name, status, execution_strategy,

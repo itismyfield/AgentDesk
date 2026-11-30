@@ -15,9 +15,7 @@ pub(crate) mod owner_boundary_tests;
 mod policy_maintenance;
 #[cfg(any(test, feature = "test-support"))]
 mod test_barriers;
-pub use inflight_episode::{
-    InflightEpisodeIdentity, InflightEpisodeLookup, InflightEpisodeProbe,
-};
+pub use inflight_episode::{InflightEpisodeIdentity, InflightEpisodeLookup, InflightEpisodeProbe};
 pub(crate) use policy_maintenance::{PolicyMaintenanceIo, maintain_policy_sessions};
 #[cfg(any(test, feature = "test-support"))]
 use test_barriers::await_stale_sweep_apply_barrier;

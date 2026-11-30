@@ -329,11 +329,7 @@ pub fn state_is_capped(state: Option<BusyFollowupRetryState>) -> bool {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn is_capped(
-    provider: &ProviderKind,
-    channel_id: u64,
-    user_msg_id: u64,
-) -> bool {
+pub fn is_capped(provider: &ProviderKind, channel_id: u64, user_msg_id: u64) -> bool {
     state_is_capped(load(provider, channel_id, user_msg_id))
 }
 
@@ -546,9 +542,7 @@ pub fn bind_legacy_draft_session(
 
 /// Draft-held inputs to watch after a restart; legacy records may have no saved pane.
 /// A missing pane must be resolved from the current runtime binding before watching.
-pub fn draft_held_inputs(
-    provider: &ProviderKind,
-) -> Vec<(u64, u64, Option<String>)> {
+pub fn draft_held_inputs(provider: &ProviderKind) -> Vec<(u64, u64, Option<String>)> {
     let Ok((root, _guard)) = locked_root() else {
         return Vec::new();
     };

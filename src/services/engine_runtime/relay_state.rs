@@ -387,9 +387,7 @@ pub mod registry {
             true
         }
 
-        pub fn iter(
-            &self,
-        ) -> dashmap::iter::Iter<'_, String, TmuxWatcherHandle> {
+        pub fn iter(&self) -> dashmap::iter::Iter<'_, String, TmuxWatcherHandle> {
             self.by_tmux_session.iter()
         }
 
@@ -464,28 +462,19 @@ pub mod registry {
             self.by_tmux_session.contains_key(tmux_session_name)
         }
 
-        pub fn tmux_session_is_stale(
-            &self,
-            tmux_session_name: &str,
-        ) -> Option<bool> {
+        pub fn tmux_session_is_stale(&self, tmux_session_name: &str) -> Option<bool> {
             self.by_tmux_session
                 .get(tmux_session_name)
                 .map(|entry| entry.heartbeat_stale())
         }
 
-        pub fn tmux_session_live_for_relay(
-            &self,
-            tmux_session_name: &str,
-        ) -> Option<bool> {
+        pub fn tmux_session_live_for_relay(&self, tmux_session_name: &str) -> Option<bool> {
             self.by_tmux_session.get(tmux_session_name).map(|entry| {
                 !entry.cancel.load(std::sync::atomic::Ordering::Relaxed) && !entry.heartbeat_stale()
             })
         }
 
-        pub fn watcher_output_path(
-            &self,
-            tmux_session_name: &str,
-        ) -> Option<String> {
+        pub fn watcher_output_path(&self, tmux_session_name: &str) -> Option<String> {
             self.by_tmux_session
                 .get(tmux_session_name)
                 .map(|entry| entry.output_path.clone())
@@ -541,10 +530,7 @@ pub mod registry {
                     .collect()
             }
 
-            pub fn channel_binding(
-                &self,
-                channel_id: &ChannelId,
-            ) -> Option<TmuxWatcherBinding> {
+            pub fn channel_binding(&self, channel_id: &ChannelId) -> Option<TmuxWatcherBinding> {
                 let tmux_session_name = self.tmux_session_by_channel.get(channel_id)?.clone();
                 let owner_channel_id = self
                     .owner_channel_by_tmux_session

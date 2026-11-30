@@ -2,11 +2,7 @@ use std::path::Path;
 
 use super::{BusyFollowupRetryState, ProviderKind};
 
-pub fn legacy(
-    notice_message_id: u64,
-    count: u32,
-    first_ms: u64,
-) -> BusyFollowupRetryState {
+pub fn legacy(notice_message_id: u64, count: u32, first_ms: u64) -> BusyFollowupRetryState {
     let json = serde_json::json!({
         "notice_message_id": notice_message_id,
         "busy_retry_count": count,

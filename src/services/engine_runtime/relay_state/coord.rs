@@ -57,10 +57,7 @@ pub struct RelayState {
 }
 
 impl RelayState {
-    pub fn new(
-        channel_id: ChannelId,
-        relay_slot: Arc<std::sync::atomic::AtomicU64>,
-    ) -> Self {
+    pub fn new(channel_id: ChannelId, relay_slot: Arc<std::sync::atomic::AtomicU64>) -> Self {
         Self {
             relay_slot,
             confirmed_end_offset: Arc::new(std::sync::atomic::AtomicU64::new(0)),

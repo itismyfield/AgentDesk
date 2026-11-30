@@ -9,10 +9,7 @@ use crate::services::platform::tmux::{SessionPresence, session_presence};
 
 use crate::services::tui_o::store::thread_children::ChildStore;
 
-pub async fn gc_stale_thread_sessions_pg(
-    pool: &PgPool,
-    children: &impl ChildStore,
-) -> Vec<String> {
+pub async fn gc_stale_thread_sessions_pg(pool: &PgPool, children: &impl ChildStore) -> Vec<String> {
     gc_stale_thread_sessions_retiring_pg(pool, probe_locally_owned_tmux, children).await
 }
 
@@ -36,10 +33,7 @@ async fn probe_locally_owned_tmux(key: String) -> SessionPresence {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub async fn gc_stale_thread_sessions_with_probe_pg<F, Fut>(
-    pool: &PgPool,
-    probe: F,
-) -> Vec<String>
+pub async fn gc_stale_thread_sessions_with_probe_pg<F, Fut>(pool: &PgPool, probe: F) -> Vec<String>
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = SessionPresence>,

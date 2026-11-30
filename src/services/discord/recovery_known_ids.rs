@@ -57,9 +57,7 @@ pub enum RecoveryKnownIdArm {
     InjectedUnconfirmed,
 }
 
-pub fn queued_message_ids(
-    snapshot: &ChannelMailboxSnapshot,
-) -> std::collections::HashSet<u64> {
+pub fn queued_message_ids(snapshot: &ChannelMailboxSnapshot) -> std::collections::HashSet<u64> {
     let mut ids = std::collections::HashSet::new();
     for item in &snapshot.intervention_queue {
         ids.insert(item.message_id.get());

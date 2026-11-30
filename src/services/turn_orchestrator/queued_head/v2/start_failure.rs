@@ -172,10 +172,7 @@ impl Owner {
         self.starts.closing = None;
         true
     }
-    pub fn attemptless_notice_enqueued(
-        &mut self,
-        identity: QueueIdentity,
-    ) -> Result<(), String> {
+    pub fn attemptless_notice_enqueued(&mut self, identity: QueueIdentity) -> Result<(), String> {
         if let Some(told) = self.front_refusal_told(&identity) {
             return told;
         }

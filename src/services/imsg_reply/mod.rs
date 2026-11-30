@@ -76,12 +76,7 @@ impl ReplyObligation {
         )
     }
 
-    pub async fn hand_back(
-        &self,
-        episode: &str,
-        nonce: &str,
-        queued_message_id: u64,
-    ) -> bool {
+    pub async fn hand_back(&self, episode: &str, nonce: &str, queued_message_id: u64) -> bool {
         let queued = queued_message_id.to_string();
         let handed = hand_back_busy(&self.pool, &self.origin_id, (episode, nonce), &queued);
         committed(handed.await, "handback")

@@ -29,11 +29,7 @@ type PrePurgeHooks = HashMap<ChannelId, (Vec<Intervention>, String)>;
 static PRE_PURGE_HOOK_FOR_TESTS: LazyLock<Mutex<PrePurgeHooks>> = LazyLock::new(Default::default);
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn set_pre_purge_hook_for_test(
-    channel: ChannelId,
-    items: Vec<Intervention>,
-    token: &str,
-) {
+pub fn set_pre_purge_hook_for_test(channel: ChannelId, items: Vec<Intervention>, token: &str) {
     PRE_PURGE_HOOK_FOR_TESTS
         .lock()
         .unwrap()

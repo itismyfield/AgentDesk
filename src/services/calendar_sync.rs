@@ -43,10 +43,7 @@ pub(crate) fn fingerprint(method: &str, path: &str, body: &Value) -> Result<Stri
     ))
 }
 
-pub async fn check_account(
-    pool: &PgPool,
-    account_id: &str,
-) -> Result<Binding, CalendarError> {
+pub async fn check_account(pool: &PgPool, account_id: &str) -> Result<Binding, CalendarError> {
     let client = account::shared_client(account_id, true).await?;
     client.require_durable_credentials().await?;
     let identity = client.calendar_identity().await?;

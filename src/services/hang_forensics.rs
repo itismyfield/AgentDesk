@@ -135,9 +135,7 @@ pub fn spawn_runtime_liveness_beacon() -> BeaconArmed {
     spawn_runtime_liveness_beacon_with_period(RUNTIME_TICK_PERIOD)
 }
 
-pub fn spawn_runtime_liveness_beacon_with_period(
-    period: std::time::Duration,
-) -> BeaconArmed {
+pub fn spawn_runtime_liveness_beacon_with_period(period: std::time::Duration) -> BeaconArmed {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return BeaconArmed { workers: None };
     };
