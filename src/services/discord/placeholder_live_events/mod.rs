@@ -34,6 +34,8 @@ mod workflow_panel;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod footer_activity_test_support;
 #[cfg(test)]
 pub(in crate::services::discord) mod footer_activity_tests;
 
