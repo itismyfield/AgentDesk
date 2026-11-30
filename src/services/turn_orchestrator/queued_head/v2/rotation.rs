@@ -177,18 +177,18 @@ impl Owner {
     pub(crate) async fn reserve_rotation<'a>(
         &mut self,
         soft_bytes: Option<u64>,
-        evidence: &crate::services::transcript_rotation::eligibility::Eligibility<'_>,
+        eligible: impl FnOnce(u64) -> bool,
         request: RotationIntent,
         pending_schedule: impl FnOnce() -> bool,
         latch: impl FnOnce() -> Option<(&'a sqlx::PgPool, &'a str, String)>,
     ) -> Result<bool, String> {
-        use crate::{db::transcript_rotation_requests, services::transcript_rotation::eligibility};
+        use crate::db::transcript_rotation_requests;
         let Some(soft_bytes) = soft_bytes else {
             return Ok(false);
         };
         if self.snapshot.rotation.is_some()
             || self.snapshot.holds_input()
-            || !eligibility::eligible(soft_bytes, evidence)
+            || !eligible(soft_bytes)
             || pending_schedule()
         {
             return Ok(false);

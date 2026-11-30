@@ -3,12 +3,12 @@
 use super::*;
 #[cfg(unix)]
 use crate::services::turn_orchestrator::checked_purge::V2PurgeStop as PurgeStop;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::pending_queue_persistence::{
     load_channel_pending_dispatch_marker_checked, pending_queue_file_path,
     queued_recovery::read_catalog,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, ChannelMailboxState};
 #[cfg(any(test, feature = "test-support"))]

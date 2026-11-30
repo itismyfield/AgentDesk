@@ -77,7 +77,7 @@ impl FinalizeTurnCancelRequest {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn with_completed_at(mut self, completed_at: DateTime<Utc>) -> Self {
         self.completed_at = completed_at;
         self

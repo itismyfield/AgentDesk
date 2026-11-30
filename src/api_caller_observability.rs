@@ -59,7 +59,7 @@ impl IdentityConsumptionFields {
     /// needs emission and projection generated from one declarative field list;
     /// the second needs a seam reporting emitted values back from production.
     /// Both are tracked as sites on umbrella #5003.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn named_values(&self) -> Vec<(&'static str, String)> {
         vec![
             ("endpoint", self.endpoint.to_string()),

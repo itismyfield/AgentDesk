@@ -473,7 +473,7 @@ pub mod prefix;
 
 pub(super) use claim::step;
 pub use claim::{HeadMsg, HeadOutcome, HeadSettle, QueuedHeadClaim};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use claim::{HeadTicket, downgrade_channel_snapshot};
 
 /// The claim and settlement driven by the busy-TUI executor.
@@ -845,7 +845,7 @@ mod claim {
 
     /// Offline, gate off: rewrites a V1 snapshot as the legacy array an older binary reads, refused
     /// while a head is held, a marker stands or a submitted source is not `replay_safe`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn downgrade_channel_snapshot(
         provider: &ProviderKind,
         token_hash: &str,

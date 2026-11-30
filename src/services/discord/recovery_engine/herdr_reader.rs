@@ -161,15 +161,6 @@ fn codex_row(row: &HostedRecord) -> bool {
 
 /// After a restart, reconnects this node's Bound Herdr rows of `provider`'s pass; a settled one is
 /// not read again. Without a local endpoint, or in the Codex pass off Herdr, it reads nothing.
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn reconnect_restarted_herdr_panes(
-    pool: Option<&PgPool>,
-    provider: &ProviderKind,
-) {
-    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool.cloned());
-    reconnect_restarted_herdr_with_shared(&shared, provider);
-}
-
 pub(in crate::services::discord) fn reconnect_restarted_herdr_with_shared(
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,

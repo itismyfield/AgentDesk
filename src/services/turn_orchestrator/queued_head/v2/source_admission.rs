@@ -148,7 +148,7 @@ pub enum TurnBind {
 }
 
 impl TurnBind {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn armed(&self) -> bool {
         matches!(self, Self::Armed(_))
     }

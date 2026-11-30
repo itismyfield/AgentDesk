@@ -303,7 +303,7 @@ impl BlackoutWindowConstraint {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn with_now(
         windows_by_node: BTreeMap<String, Vec<ClusterBlackoutWindowConfig>>,
         now_utc: chrono::NaiveTime,

@@ -1153,7 +1153,7 @@ fn t_r4_a_restart_on_its_own_clear_pending_admits_input_without_a_source_pg() {
 #[test]
 fn the_restart_pass_leaves_an_execution_this_process_launched_pg() {
     use crate::services::discord::recovery_engine::herdr_reader::{
-        ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_panes,
+        ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
     };
     let herdr = &mut Herdr::new("launched-here");
     let a = uuid();
@@ -1179,8 +1179,8 @@ fn the_restart_pass_leaves_an_execution_this_process_launched_pg() {
             let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
             // The listing a launch in this process leaves on the pane.
             admit_herdr_execution(&logical, &nonce);
-            reconnect_restarted_herdr_panes(
-                Some(&pool),
+            reconnect_restarted_herdr_with_shared(
+                &crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool)),
                 &crate::services::provider::ProviderKind::Claude,
             );
             reconnect_counts()

@@ -207,7 +207,7 @@ impl ChannelMailboxHandle {
     /// `finish_turn_if_matches_episode_started_before` (#4595); this nonce-agnostic
     /// entry is retained only to exercise the shared `FinishTurnIfMatches` handler's
     /// start-cutoff branch in tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn finish_turn_if_matches_started_before(
         &self,
         expected_user_message_id: MessageId,
