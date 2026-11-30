@@ -587,7 +587,7 @@ pub(super) async fn run_completion_postlude(
             },
             routine_attempt_owns_turn.then_some(ctx.clear_fence),
             // A silent isolated routine run keeps its evidence out of the channel's conversation.
-            !inflight_state.routine_presentation.out_of_conversation(),
+            !inflight_state.routine_presentation.isolated_run(),
         )
         .await
         {
