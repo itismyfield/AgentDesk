@@ -1643,6 +1643,120 @@ mod git_pointer_fallback_tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    type CleanupEvent = (
+        tracing::Level,
+        std::collections::BTreeMap<&'static str, String>,
+    );
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn capture_cleanup_events(path: &Path) -> (Result<(), &'static str>, Vec<CleanupEvent>) {
+        use std::collections::BTreeMap;
+        use std::fmt::Debug;
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing::{Event, Subscriber};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        #[derive(Default)]
+        struct Fields(BTreeMap<&'static str, String>);
+
+        impl Visit for Fields {
+            fn record_str(&mut self, field: &Field, value: &str) {
+                self.0.insert(field.name(), value.to_owned());
+            }
+
+            fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+                self.0.insert(field.name(), format!("{value:?}"));
+            }
+        }
+
+        struct Capture(Arc<Mutex<Vec<CleanupEvent>>>);
+
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                let mut fields = Fields::default();
+                event.record(&mut fields);
+                if fields.0.remove("message").as_deref() == Some("worktree cleanup completed") {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((*event.metadata().level(), fields.0));
+                }
+            }
+        }
+
+        crate::logging::test_capture::pin_callsite_interest();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&events)));
+        let result =
+            tracing::subscriber::with_default(subscriber, || remove_orphan_worktree_blocking(path));
+        let captured = std::mem::take(&mut *events.lock().unwrap());
+        (result, captured)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_logs_branch_and_head_once_on_removal() {
+        for branch in ["audit/topic", "detached"] {
+            with_worktree(|path| {
+                if branch != "detached" {
+                    git(&path, &["switch", "-c", branch]);
+                    git(&path, &["tag", branch]);
+                }
+                let head = git(&path, &["rev-parse", "--verify", "HEAD"]);
+                let (result, events) = capture_cleanup_events(&path);
+
+                assert_eq!(result, Ok(()));
+                assert!(!path.exists());
+                assert_eq!(events.len(), 1);
+                let (level, fields) = &events[0];
+                assert_eq!(*level, tracing::Level::INFO);
+                assert_eq!(fields.get("path"), Some(&path.display().to_string()));
+                assert_eq!(
+                    fields.get("reason").map(String::as_str),
+                    Some("removed_unowned")
+                );
+                assert_eq!(fields.get("branch").map(String::as_str), Some(branch));
+                assert_eq!(fields.get("head").map(String::as_str), Some(head.trim()));
+            });
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_emits_no_success_on_preservation() {
+        for reason in ["live_cwd", "unreachable_head", "git_remove_failed"] {
+            with_worktree(|path| {
+                let child = match reason {
+                    "live_cwd" => Some(
+                        Command::new("/bin/cat")
+                            .current_dir(&path)
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::null())
+                            .spawn_reaping()
+                            .unwrap(),
+                    ),
+                    "unreachable_head" => {
+                        git(&path, &["commit", "--allow-empty", "-qm", "unreferenced"]);
+                        None
+                    }
+                    "git_remove_failed" => {
+                        std::fs::write(path.join("untracked"), b"user work").unwrap();
+                        None
+                    }
+                    _ => unreachable!(),
+                };
+                let (result, events) = capture_cleanup_events(&path);
+
+                assert_eq!(result, Err(reason));
+                assert!(path.is_dir());
+                assert!(events.is_empty(), "{reason}: {events:?}");
+                drop(child);
+            });
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn guarded_cleanup_preserves_untracked_worktree() {
         with_worktree(|path| {
