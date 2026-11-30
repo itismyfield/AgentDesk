@@ -324,7 +324,10 @@ mod routine_result_process_tests {
     use crate::services::discord::health::routine_ports::build_routine_discord_logger;
     use crate::services::provider::ProviderKind::{Claude, Codex};
     use crate::services::routines::RoutineLifecycleEvent;
-    use crate::services::tui_o::{channel_policy::Adoption, cutover};
+    use crate::services::tui_o::{
+        channel_policy::{Adoption, Candidate},
+        cutover,
+    };
     use poise::serenity_prelude::Channel;
 
     const ANSWER: &str = "routine result delivered to its selected thread";
@@ -396,6 +399,67 @@ mod routine_result_process_tests {
         (mock, registry)
     }
 
+    /// What O made of the result thread before the run starts, or while it runs.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Taken {
+        Undecided,
+        Committed,
+        Fenced,
+        Parked,
+        WhileRunning,
+    }
+
+    fn result_thread() -> Candidate {
+        let boot = cutover::boot_snapshot().unwrap();
+        boot.child(THREAD.get()).unwrap().unwrap().candidate
+    }
+
+    /// Brings the thread there and returns the adoption the run must leave it at.
+    fn take_thread(fixture: &Fixture, taken: Taken) -> Adoption {
+        use crate::services::tui_o::channel_policy::LegacyRun;
+        use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
+        use crate::services::tui_o::writer::binding::{BindingEvent, BindingRecord};
+        let source = fixture._root.path().join("person.jsonl");
+        std::fs::write(&source, "{}\n").unwrap();
+        let source = source_id_for("person", &source).unwrap();
+        match taken {
+            Taken::Undecided => {}
+            Taken::Committed | Taken::WhileRunning => {
+                assert!(result_thread().confirm_store_for_test());
+            }
+            Taken::Fenced => {
+                let dir = fixture._root.path().join("runtime/claude_thread_resumes");
+                std::fs::create_dir_all(&dir).unwrap();
+                let resumes = json!([{"parent": PRIMARY.get(), "tmux": "person", "offset": 0,
+                    "sha256": "", "source": source}]);
+                let file = dir.join(format!("{}.json", THREAD.get()));
+                std::fs::write(file, resumes.to_string()).unwrap();
+            }
+            Taken::Parked => {
+                let binding = BindingEvent {
+                    seq: 2,
+                    channel_id: THREAD.get(),
+                    provider: ShadowProvider::Claude,
+                    tmux_session: "person".into(),
+                    execution_nonce: "person".into(),
+                    record: BindingRecord::Resolved {
+                        resolves_seq: 1,
+                        source,
+                    },
+                    committed_at: chrono::Utc::now(),
+                };
+                let run = LegacyRun {
+                    binding,
+                    turn: None,
+                    observed_end: 0,
+                    delivery: None,
+                };
+                assert!(result_thread().release_child_run_for_test(THREAD.get(), run));
+            }
+        }
+        result_thread().peek()
+    }
+
     fn assert_deferred(kind: RuntimeHandoffKind) {
         let boot = cutover::boot_snapshot().expect("writer selection");
         let child = boot
@@ -409,6 +473,16 @@ mod routine_result_process_tests {
     }
 
     async fn publish_process(fixture: &Fixture, kind: RuntimeHandoffKind, order: ThreadOrder) {
+        publish_process_on(fixture, kind, order, Taken::Undecided).await;
+    }
+
+    /// Runs the routine to its delivered answer and returns the row it ran under.
+    async fn publish_process_on(
+        fixture: &Fixture,
+        kind: RuntimeHandoffKind,
+        order: ThreadOrder,
+        taken: Taken,
+    ) -> crate::services::discord::inflight::InflightTurnState {
         let api = real_api(fixture).await;
         let http = fixture
             .shared
@@ -445,6 +519,10 @@ mod routine_result_process_tests {
                     .unwrap()
             );
             assert_deferred(kind);
+        }
+        let mut adoption = Adoption::Deferred;
+        if !matches!(taken, Taken::Undecided | Taken::WhileRunning) {
+            adoption = take_thread(fixture, taken);
         }
         let claimed = store
             .claim_run_now(&routine.id)
@@ -490,7 +568,11 @@ mod routine_result_process_tests {
                 .count(),
             1
         );
-        assert_deferred(kind);
+        match taken {
+            Taken::Undecided => assert_deferred(kind),
+            Taken::WhileRunning => adoption = take_thread(fixture, taken),
+            _ => {}
+        }
         let before = load_inflight_state_read_only(provider, THREAD.get())
             .expect("routine producer held open");
         assert_eq!(
@@ -568,7 +650,100 @@ mod routine_result_process_tests {
             (ended[0].run_id.as_str(), ended[0].status.as_str()),
             (run.as_str(), "succeeded")
         );
+        assert_eq!(result_thread().peek(), adoption, "{taken:?}");
         api.abort();
+        before
+    }
+
+    /// Whatever O decided about the thread, a run's answer reaches it once and O's decision stays.
+    #[tokio::test]
+    async fn routine_process_on_an_adopted_thread_posts_pg() {
+        if !test_child("routine_process_on_an_adopted_thread_posts_pg") {
+            return;
+        }
+        for taken in [
+            Taken::Committed,
+            Taken::Fenced,
+            Taken::Parked,
+            Taken::WhileRunning,
+        ] {
+            let _boot = cutover::test_override::force_candidates(&[(PRIMARY.get(), ClaudeTui)]);
+            let fixture = fixture_for(Claude, true).await;
+            publish_process_on(&fixture, ClaudeTui, ThreadOrder::MessageBeforeRun, taken).await;
+            fixture.db.drop().await;
+        }
+    }
+
+    /// A person's session on the result thread is, after a run, what it was before; the answer is
+    /// part of their conversation. The session has a folder of its own, or takes the workspace.
+    #[tokio::test]
+    async fn routine_process_leaves_the_human_session_pg() {
+        if !test_child("routine_process_leaves_the_human_session_pg") {
+            return;
+        }
+        use crate::db::session_transcripts::fetch_recent_channel_pairs;
+        let thread = THREAD.get().to_string();
+        let retry = format!("session_retry_context:{thread}");
+        for own_folder in [true, false] {
+            let _boot = cutover::test_override::force_candidates(&[(PRIMARY.get(), ClaudeTui)]);
+            let fixture = fixture_for(Claude, true).await;
+            let folder = tempfile::tempdir().unwrap();
+            {
+                let mut core = fixture.shared.core.lock().await;
+                let session = core.sessions.get_mut(&THREAD).unwrap();
+                session.current_path = own_folder.then(|| folder.path().display().to_string());
+                session.pending_uploads.push("a person's upload".into());
+            }
+            sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, 'a person retries')")
+                .bind(&retry)
+                .execute(&fixture.pool)
+                .await
+                .unwrap();
+            let actor = fixture.shared.mailbox(THREAD);
+            let before = channel_state(&fixture, THREAD).await;
+            let rows = session_rows(&fixture, THREAD).await;
+
+            let (order, taken) = (ThreadOrder::MessageBeforeRun, Taken::Undecided);
+            let row = publish_process_on(&fixture, ClaudeTui, order, taken).await;
+            // It ran under a key of its own, pinned to the thread, in the person's folder.
+            let (pin, key) = (&row.routine_presentation, row.session_key.as_deref());
+            assert!(pin.isolated_run() && pin.process_thread.is_some());
+            let tmux = Claude.build_tmux_session_name("thread-agent");
+            assert_ne!(key, Some(channel_key(&fixture.shared, &tmux).as_str()));
+            assert_eq!(row.session_id, None);
+            let starts = STARTS_RESOLVED.lock().unwrap().clone();
+            let start = starts.iter().rev().find(|(at, _)| *at == THREAD.get());
+            let start = &start.unwrap().1;
+            let used = match own_folder {
+                true => folder.path(),
+                false => fixture._workdir.path(),
+            };
+            let used = used.canonicalize().unwrap().display().to_string();
+            assert!(start.contains(&used), "{used}: {start}");
+
+            assert_eq!(channel_state(&fixture, THREAD).await, before);
+            assert_eq!(session_rows(&fixture, THREAD).await, rows);
+            let kept: Option<String> =
+                sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = $1")
+                    .bind(&retry)
+                    .fetch_optional(&fixture.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(kept.as_deref(), Some("a person retries"));
+            let talk = fetch_recent_channel_pairs(&fixture.pool, &thread, 10).await;
+            let talk = talk.unwrap();
+            assert_eq!(talk.len(), 1, "{talk:?}");
+            assert!(talk[0].assistant_message.contains(ANSWER), "{talk:?}");
+            // The thread's mailbox retires with its run, as before; only a silent run keeps one.
+            let retired = async {
+                let current = || fixture.shared.mailbox_peek(THREAD);
+                while current().is_some_and(|now| now.same_actor(&actor)) {
+                    tokio::task::yield_now().await;
+                }
+            };
+            await_within(retired, WAIT_CAP).await;
+            fixture.db.drop().await;
+        }
     }
 
     #[tokio::test]

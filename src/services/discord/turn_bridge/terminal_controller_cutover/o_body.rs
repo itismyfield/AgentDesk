@@ -251,9 +251,10 @@ mod routine_process_tests {
             assert_eq!(deferred.sends(), (0, 0));
 
             assert!(deferred.confirm_store_for_test());
-            assert!(
-                peek(channel, verified).is_err(),
-                "O cannot ACK a process result"
+            assert_eq!(
+                peek(channel, verified),
+                Ok(false),
+                "O never reads a process result, so Legacy keeps it"
             );
         })
         .await;
@@ -278,13 +279,26 @@ mod routine_process_tests {
                 Err::<BodySend<()>, _>(IdentityError::ChildDeliveryHeld),
             );
             assert!(winner.confirm_store_for_test());
-            assert_eq!(
-                claim_then_send_at(BodySite::BridgeHeadless, Some(first_claim), || async {
-                    panic!("O committed first")
-                })
-                .await,
-                Err::<BodySend<()>, _>(IdentityError::ChildDeliveryHeld),
-            );
+            let sent = claim_then_send_at(BodySite::BridgeHeadless, Some(first_claim), || async {
+                assert_eq!(winner.sends(), (1, 0));
+            })
+            .await;
+            assert_eq!(sent, Ok(BodySend::Sent(())), "O committed first");
+            assert_eq!(winner.sends(), (1, 1));
+            assert_eq!(winner.peek(), Adoption::Committed);
+            for kept in [Adoption::Held, Adoption::Released, Adoption::Pending] {
+                *winner.lock_for_test() = kept;
+                let claim = bridge_body_claim(ChannelId::new(first), &first_row, false);
+                assert_eq!(
+                    claim_then_send_at(BodySite::BridgeHeadless, Some(claim), || async {
+                        panic!("the thread takes no process result here")
+                    })
+                    .await,
+                    Err::<BodySend<()>, _>(IdentityError::ChildDeliveryHeld),
+                    "{kept:?}"
+                );
+                assert_eq!(winner.peek(), kept, "a refusal decides nothing");
+            }
 
             let stores = tempfile::tempdir().unwrap();
             let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, stores.path())

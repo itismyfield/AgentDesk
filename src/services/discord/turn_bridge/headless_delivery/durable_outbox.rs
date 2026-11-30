@@ -313,6 +313,44 @@ mod tests {
         }
     }
 
+    /// A body that must be queued at most once is not queued at all without its exact identity.
+    #[tokio::test]
+    async fn require_exact_without_an_identity_queues_nothing_pg() {
+        use crate::services::message_outbox::{OutboxEnqueueOutcome, OutboxMessage};
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        for (require_exact, queued) in [(true, 0_i64), (false, 1)] {
+            let message = OutboxMessage {
+                target: "channel:5191",
+                content: "routine body",
+                bot: "claude",
+                source: "headless_turn",
+                reason_code: None,
+                session_key: None,
+            };
+            // Generation 0 leaves the body without a durable identity.
+            let outcome = enqueue_headless_outbox_with_origin(
+                &pool,
+                message,
+                Some(MessageId::new(8)),
+                &ProviderKind::Claude,
+                0,
+                None,
+                (false, None, None, require_exact),
+            )
+            .await
+            .unwrap();
+            let refused = matches!(outcome, OutboxEnqueueOutcome::NoRow);
+            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!((refused, rows), (require_exact, queued));
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[test]
     fn exact_identity_requires_owner_and_session_routing_key_is_bounded() {
         assert!(DurableHeadlessOutboxIdentity::new(&ProviderKind::Claude, 5191, None, 7).is_none());
