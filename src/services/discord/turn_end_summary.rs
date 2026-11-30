@@ -393,6 +393,9 @@ pub(in crate::services::discord) async fn post_watcher(
     post_live(&gateway, provider, summary.summary).await;
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[path = "turn_end_summary_test_support.rs"]
+pub mod test_support;
 #[cfg(test)]
 #[path = "turn_end_summary_tests.rs"]
 pub(in crate::services::discord) mod tests;
