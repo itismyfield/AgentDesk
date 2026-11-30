@@ -480,7 +480,6 @@ impl Reservation {
         Source::current(&self.source.session, Some(&self.source.path)).as_ref()
             == Some(&self.source)
             && clear::current(&self.source) == Some(self.clear.clone())
-            && Stamp::read(&self.source.path) == self.stamp
             && (self.origin != ProofOrigin::RestoredReply
                 || self
                     .stamp
