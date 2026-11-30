@@ -232,3 +232,83 @@ fn a_busy_writer_reads_only_an_owed_reply_past_session_metadata() {
         assert_eq!(observe_running(file.path()), expected, "{records:?}");
     }
 }
+
+fn filler(kind: &str, bytes: usize) -> String {
+    format!(r#"{{"type":"{kind}","pad":"{}"}}"#, "x".repeat(bytes))
+}
+
+fn read_both(records: &[&str]) -> (TuiTurnState, TuiTurnState) {
+    let file = transcript(&[records]);
+    (observe(file.path()), observe_running(file.path()))
+}
+
+// A large record never hides the turn behind it, up to 4 MiB back.
+#[test]
+fn a_tail_no_record_decides_is_read_further_back() {
+    let large = TOOL_RESULT.replace("done", &"x".repeat(40_000));
+    let rest = filler("api-request-shape", 30_000);
+    let shape = filler("api-request-shape", 150_000);
+    let running: [&[&str]; 2] = [
+        &[TOOL_USE, &large, ATTACHMENT, &rest],
+        &[PROMPT, &shape, META[0]],
+    ];
+    let finished: [&[&str]; 2] = [
+        &[END_TURN, STOP_HOOK, TURN_DURATION, &shape, META[0]],
+        &[TURN_DURATION, &filler("mode", 3 << 20), META[0]],
+    ];
+    let running = running.map(|records| (records, TuiTurnState::UserSubmitted));
+    for (records, state) in running
+        .into_iter()
+        .chain(finished.map(|r| (r, TuiTurnState::Idle)))
+    {
+        let kinds: Vec<_> = records.iter().map(|r| &r[..r.len().min(40)]).collect();
+        assert_eq!(read_both(records), (state, state), "{kinds:?}");
+    }
+}
+
+// A marker, an open compaction or a torn record stays the answer, and so does a 4 MiB cut.
+#[test]
+fn a_decided_or_unreachable_tail_stays_unknown() {
+    let huge = TOOL_RESULT.replace("done", &"x".repeat(4 << 20));
+    let far = filler("mode", 4 << 20);
+    let meta = filler("file-history-snapshot", 70_000);
+    let boundary = r#"{"type":"system","subtype":"compact_boundary"}"#;
+    let cases: [(&str, &[&str]); 8] = [
+        ("over 4 MiB back", &[TURN_DURATION, &far, META[0]]),
+        ("cut at 4 MiB", &[TURN_DURATION, &huge, META[0]]),
+        ("marker over a reply", &[END_TURN, &meta, PERMISSION_MODE]),
+        ("marker over a tool", &[TOOL_USE, &meta, PERMISSION_MODE]),
+        (
+            "marker further back",
+            &[TURN_DURATION, PERMISSION_MODE, &meta, META[0]],
+        ),
+        ("open compaction", &[TOOL_USE, &meta, boundary]),
+        (
+            "compaction further back",
+            &[TURN_DURATION, boundary, &meta, META[0]],
+        ),
+        ("torn last record", &[TURN_DURATION, &meta, r#"{"ty"#]),
+    ];
+    for (name, records) in cases {
+        let unknown = (TuiTurnState::Unknown, TuiTurnState::Unknown);
+        assert_eq!(read_both(records), unknown, "{name}");
+    }
+}
+
+// The line before the 64 KiB window is not UTF-8, so any wider read fails and answers Unknown.
+#[test]
+fn a_decisive_record_in_the_first_window_is_answered_from_those_bytes() {
+    for (record, expected) in [
+        (TURN_DURATION, TuiTurnState::Idle),
+        (PROMPT, TuiTurnState::UserSubmitted),
+        (TOOL_USE, TuiTurnState::Streaming),
+    ] {
+        let used = filler("mode", 0).len() + record.len() + 2;
+        let tail = format!("\n{record}\n{}", filler("mode", 64 * 1024 - used));
+        assert_eq!(tail.len(), 64 * 1024);
+        let file = transcript(&[]);
+        std::fs::write(file.path(), [&b"\n\xff"[..], tail.as_bytes()].concat()).unwrap();
+        let read = (observe(file.path()), observe_running(file.path()));
+        assert_eq!(read, (expected, expected), "{record}");
+    }
+}
