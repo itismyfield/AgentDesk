@@ -150,12 +150,7 @@ pub(in crate::services::discord) async fn earlier_execution(
                 }
                 Err(_) => return Held,
             },
-            HostedRecord::Known(stored) if stored.execution_nonce != nonce => {
-                if !tmux {
-                    let end = superseded_end(pool, channel, (owner, nonce)).await;
-                    return end.unwrap_or(Held);
-                }
-            }
+            HostedRecord::Known(stored) if stored.execution_nonce != nonce => {}
             HostedRecord::Known(stored) if stored.owner.logical_key == owner => {
                 match (stored_ended(stored).await, stored.state) {
                     (true, HostedState::Retired) => return Ended,
