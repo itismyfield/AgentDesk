@@ -645,7 +645,7 @@ pub(crate) async fn remove_orphan_worktree(path: &Path) -> Result<RemovalResult>
 
 fn remove_orphan_worktree_blocking(path: &Path) -> RemovalResult {
     if let Some(repo) = infer_repo_root_from_worktree(path) {
-        cleanup(path, Removal::Git(&repo, false, None))
+        cleanup(path, Removal::Git(&repo, true, None))
     } else {
         remove_dir_all_plain(path)
     }
