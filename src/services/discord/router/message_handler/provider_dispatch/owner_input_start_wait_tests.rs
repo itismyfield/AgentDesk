@@ -219,15 +219,34 @@ impl Orphan {
     }
 
     /// An attempt `nonce`'s execution on `host` took under `token` and left with no outcome.
-    fn leave(&mut self, root: &std::path::Path, (host, token, nonce): (&str, &str, &str)) {
+    fn leave(&mut self, root: &std::path::Path, execution: (&str, &str, &str)) {
+        self.leave_at(root, execution, (Some(1), &[Some(1)]));
+    }
+
+    /// `leave`, of an input queued at these generations; `None` leaves the field out.
+    fn leave_at(
+        &mut self,
+        root: &std::path::Path,
+        (host, token, nonce): (&str, &str, &str),
+        (primary, sources): (Option<u64>, &[Option<u64>]),
+    ) {
         use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
         let id = self.channel * 10 + self.records.len() as u64;
         let target =
             json!({"host":host,"owner":self.owner,"root":"/orphan","execution_nonce":nonce});
         let warm = root.join(format!("warm-{id}.json"));
         let mut input = Fixture::at_target(warm, id, false, target).input;
-        input["identity"] = json!({"primary":id,"queued_generation":1,
-            "sources":[{"message_id":id,"queued_generation":1}]});
+        let at = |mut facts: serde_json::Value, generation: Option<u64>| {
+            if let Some(generation) = generation {
+                facts["queued_generation"] = json!(generation);
+            }
+            facts
+        };
+        let sources: Vec<_> = (id..)
+            .zip(sources)
+            .map(|(id, generation)| at(json!({"message_id":id}), *generation))
+            .collect();
+        input["identity"] = at(json!({"primary":id,"sources":sources}), primary);
         let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
         let namespace = format!("claude/{token}");
         self.history.prepare(&namespace, &input).unwrap();
@@ -372,8 +391,21 @@ impl Orphan {
         let rows::HostedRecord::Known(record) = &found.record else {
             panic!("the row does not read");
         };
-        let done = rows::retire_pg(&self.pool, &found, &record.owner, &self.nonce).await;
+        let nonce = &record.execution_nonce;
+        let done = rows::retire_pg(&self.pool, &found, &record.owner, nonce).await;
         assert_eq!(done.unwrap(), rows::HostedCasOutcome::Written);
+    }
+
+    /// Installs `nonce`'s launch over the retired row, as a person's next input does.
+    async fn succeed(&self, nonce: &str) {
+        let rows::HostedLookup::Found(found) = self.lookup().await else {
+            panic!("the row is gone");
+        };
+        let next = self.hosted(&self.owner, nonce, HostedState::Pending);
+        let next = serde_json::from_value(next).unwrap();
+        let done = rows::install_pending_pg(&self.pool, &found, next).await;
+        assert_eq!(done.unwrap(), rows::HostedCasOutcome::Written);
+        self.mark("spawn_nonce", nonce);
     }
 
     /// Runs the bulk cleanup of disconnected rows; how many it removed.
@@ -434,6 +466,10 @@ async fn on_each(
         let _registry = orphan.rig.registry_on_this_thread();
         let session = HostSessionRef::tmux(&orphan.owner);
         let _session = InjectedPresenceGuard::set(session, *presence);
+        // What a successor replaced was the orphan's retired execution.
+        if *row == Row::Superseded {
+            orphan.seed(&Row::Retired).await;
+        }
         orphan.seed(row).await;
         match *marker {
             "same" => orphan.mark("spawn_nonce", &nonce),
@@ -527,6 +563,9 @@ async fn an_execution_retired_after_boot_frees_the_next_machine_start_pg() {
         |orphan: &Orphan| InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Missing);
     let _sessions = (presence(&orphan), presence(&foreign));
     let _registry = orphan.rig.registry_on_this_thread();
+    orphan.nonce = "superseded".into();
+    orphan.seed(&Row::Retired).await;
+    orphan.nonce.clone_from(&nonce);
     orphan.seed(&MATCH).await;
     orphan.mark("spawn_nonce", &nonce);
     foreign.seed(&Row::Retired).await;
@@ -605,6 +644,97 @@ async fn a_retired_execution_lets_the_machine_start_go_only_when_its_end_reads_a
     db.drop().await;
 }
 
+/// An execution whose retired record left its row lets the gate open only by its own end: the
+/// successor's nonce, a later return and the row's deletion prove nothing, nor does a failed read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_execution_opens_the_boot_gate_only_by_its_own_end_pg() {
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().join("runtime");
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let ends = [
+        ExecutionEnd::ProviderAlive,
+        ExecutionEnd::Unconfirmed,
+        ExecutionEnd::Ended,
+    ];
+    for (at, end) in (0u64..).zip(ends) {
+        let mut orphan = Orphan::new(&root, 850_101 + at, &pool);
+        let (token, nonce) = (orphan.token.clone(), orphan.nonce.clone());
+        orphan.leave(&root, ("herdr", token.as_str(), nonce.as_str()));
+        let _registry = orphan.rig.registry_on_this_thread();
+        let session = HostSessionRef::tmux(&orphan.owner);
+        let _session = InjectedPresenceGuard::set(session, Missing);
+        let row = Row::Gone(end);
+        orphan.seed(&row).await;
+        orphan.mark("spawn_nonce", &nonce);
+        orphan.retire(&row).await;
+        let shared = orphan.boot(&root).await;
+        let channel = ChannelId::new(orphan.channel);
+        let opens = row == Row::Gone(ExecutionEnd::Ended);
+        for step in ["retired", "replaced", "returned", "deleted", "unread"] {
+            match step {
+                "retired" => {}
+                "replaced" => orphan.succeed("next").await,
+                "returned" => {
+                    orphan.retire(&Row::Superseded).await;
+                    let null = "UPDATE sessions SET hosted_execution = NULL WHERE channel_id = $1";
+                    let null = sqlx::query(null).bind(orphan.channel.to_string());
+                    assert_eq!(null.execute(&pool).await.unwrap().rows_affected(), 1);
+                }
+                "deleted" => assert_eq!(orphan.clean().await, 1),
+                _ if opens => {
+                    let lose = "DROP TABLE superseded_hosted_executions";
+                    sqlx::query(lose).execute(&pool).await.unwrap();
+                }
+                _ => continue,
+            }
+            let ready = native_prepare::boot_ready(&shared, channel).await;
+            assert_eq!(ready, opens && step != "unread", "case {at} {step}");
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+/// Only an input queued wholly before this process is read past the gate: each generation it names
+/// must be known and older.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_an_input_queued_wholly_before_this_process_passes_the_boot_gate_pg() {
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().join("runtime");
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let cases: [(Option<u64>, &[Option<u64>], bool); 14] = [
+        (Some(0), &[Some(0)], true),
+        (Some(1), &[Some(1)], true),
+        (Some(1), &[Some(0), Some(1)], true),
+        (Some(2), &[Some(2)], false),
+        (Some(3), &[Some(3)], false),
+        (None, &[None], false),
+        (Some(2), &[Some(1)], false),
+        (Some(3), &[Some(1)], false),
+        (None, &[Some(1)], false),
+        (Some(1), &[Some(2)], false),
+        (Some(1), &[Some(3)], false),
+        (Some(1), &[None], false),
+        (Some(1), &[Some(2), Some(1)], false),
+        (Some(1), &[Some(1), Some(2)], false),
+    ];
+    for (at, (primary, sources, opens)) in (0u64..).zip(cases) {
+        let mut orphan = Orphan::new(&root, 850_111 + at, &pool);
+        let (token, nonce) = (orphan.token.clone(), orphan.nonce.clone());
+        let execution = ("herdr", token.as_str(), nonce.as_str());
+        orphan.leave_at(&root, execution, (primary, sources));
+        let session = HostSessionRef::tmux(&orphan.owner);
+        let _session = InjectedPresenceGuard::set(session, Missing);
+        let shared = orphan.boot(&root).await;
+        let ready = native_prepare::boot_ready(&shared, ChannelId::new(orphan.channel)).await;
+        assert_eq!(ready, opens, "queued at {primary:?} with {sources:?}");
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[derive(Clone, Default)]
 struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -619,8 +749,8 @@ impl std::io::Write for Logs {
     }
 }
 
-/// Today's contract, for the change that keeps a deleted row's end evidence to revise: the spawn
-/// nonce a normal end leaves holds the channel once its row is deleted, and one line says so.
+/// A deleted row's kept end lets the start go past the spawn nonce a normal end leaves; without it,
+/// as for a row deleted before ends were kept, that nonce holds the channel and one line says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_row_with_its_spawn_nonce_stays_held_until_end_evidence_is_kept_pg() {
     let guard = crate::config::TestRuntimeRootGuard::new();
@@ -649,6 +779,9 @@ async fn a_deleted_row_with_its_spawn_nonce_stays_held_until_end_evidence_is_kep
     let shared = orphan.boot(&root).await;
     assert!(orphan.starts(&shared).await, "its retirement frees it");
     assert_eq!(orphan.clean().await, 1);
+    assert!(orphan.starts(&shared).await, "its kept end frees it");
+    let forget = sqlx::query("DELETE FROM superseded_hosted_executions");
+    forget.execute(&pool).await.unwrap();
     assert!(!orphan.starts(&shared).await, "the marker alone holds it");
     let shared = orphan.boot(&root).await;
     assert!(!orphan.starts(&shared).await, "a later boot does too");
