@@ -309,7 +309,7 @@ pub async fn resume_card(
                 .ok_or_else(|| AppError::internal("postgres pool unavailable"))?;
             match super::kanban::load_card_json_pg(pool, &id).await {
                 Ok(Some(card)) => {
-                    crate::server::ws::emit_event(
+                    crate::eventbus::emit_event(
                         &state.broadcast_tx,
                         "kanban_card_updated",
                         card.clone(),

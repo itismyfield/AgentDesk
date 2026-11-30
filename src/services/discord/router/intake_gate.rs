@@ -343,26 +343,27 @@ pub(in crate::services::discord) async fn handle_event(
             }
             crate::logging::intake_stage::mark(new_message.id.get(), "intake", None);
 
-            let (announce_resolution, notify_resolution) =
-                if let Some(registry) = data.shared.health_registry() {
-                    (
-                        registry
-                            .utility_bot_user_id_resolution(
-                                super::super::bot_role::UtilityBotRole::Announce,
-                            )
-                            .await,
-                        registry
-                            .utility_bot_user_id_resolution(
-                                super::super::bot_role::UtilityBotRole::Notify,
-                            )
-                            .await,
-                    )
-                } else {
-                    (
-                        health::UtilityBotUserIdResolution::Unconfigured,
-                        health::UtilityBotUserIdResolution::Unconfigured,
-                    )
-                };
+            let (announce_resolution, notify_resolution) = if let Some(registry) =
+                crate::services::discord::health::registry_for(&data.shared)
+            {
+                (
+                    registry
+                        .utility_bot_user_id_resolution(
+                            crate::domain::bot_role::UtilityBotRole::Announce,
+                        )
+                        .await,
+                    registry
+                        .utility_bot_user_id_resolution(
+                            crate::domain::bot_role::UtilityBotRole::Notify,
+                        )
+                        .await,
+                )
+            } else {
+                (
+                    health::UtilityBotUserIdResolution::Unconfigured,
+                    health::UtilityBotUserIdResolution::Unconfigured,
+                )
+            };
             let announce_bot_id = announce_resolution.user_id();
 
             // Ignore bot messages, unless they are allowed bot traffic or the
@@ -1182,10 +1183,14 @@ pub(in crate::services::discord) async fn handle_event(
 
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 if !commit.accepted() {
-                    tracing::info!(
-                        "  [{ts}] ⏸ DRAIN: message from [{user_name}] in channel {} was not accepted into restart queue",
-                        channel_id
-                    );
+                    super::enqueue_loss::notify_if_lost(
+                        &ctx.http,
+                        &data.shared,
+                        (channel_id, new_message.id),
+                        &commit.mailbox_outcome,
+                        "drain_mode",
+                    )
+                    .await;
                     return Ok(());
                 }
                 tracing::info!(
@@ -1265,10 +1270,14 @@ pub(in crate::services::discord) async fn handle_event(
                         channel_id
                     );
                 } else {
-                    tracing::info!(
-                        "  [{ts}] ↪ IDLE-QUEUE: message from [{user_name}] was not accepted into channel {} backlog",
-                        channel_id
-                    );
+                    super::enqueue_loss::notify_if_lost(
+                        &ctx.http,
+                        &data.shared,
+                        (channel_id, new_message.id),
+                        &commit.mailbox_outcome,
+                        "idle_backlog",
+                    )
+                    .await;
                 }
                 return Ok(());
             }

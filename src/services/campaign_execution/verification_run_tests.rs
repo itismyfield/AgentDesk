@@ -1,6 +1,6 @@
 use super::test_support::{at, environment, input, receipt, result, spec, spec_with_audit};
 use super::*;
-use crate::services::campaign_execution::{
+use crate::domain::campaign::{
     definition::{self, PROFILE_VERSION, WORKFLOW_VERSION},
     model::{
         Action, ActionKind, ActionState, AttemptBinding, HostGate, Repository, Role,

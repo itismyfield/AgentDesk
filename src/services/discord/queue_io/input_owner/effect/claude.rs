@@ -43,6 +43,7 @@ impl BusyClaude {
                 text,
                 draft_notice,
             } = self;
+            let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
             if busy_inject::frame(&source, &author, &name, &nonce, &text) != frame {
                 owner_input::vetoed("frame_mismatch");
                 return Ok(Completion::NotSent("frame_mismatch".into()));
@@ -92,7 +93,7 @@ impl BusyClaude {
             Ok(match report.outcome {
                 BusyOutcome::NotSent {
                     reason,
-                    waits,
+                    wait,
                     probe,
                 } => {
                     if let Some(probe) = probe {
@@ -102,7 +103,7 @@ impl BusyClaude {
                         };
                         super::super::held_watch::arm(channel, probe);
                     }
-                    refused(reason, waits)
+                    refused(reason, wait, pre_key_hold)
                 }
                 BusyOutcome::Submitted => Completion::Submitted,
                 BusyOutcome::Failed(detail) => Completion::Failed(alert(detail)),
@@ -150,6 +151,9 @@ fn capture_gate(channel: u64) {
     let gate = CAPTURE_GATES.lock().unwrap().remove(&channel);
     if let Some((entered, resumed)) = gate {
         let _ = entered.send(());
-        crate::test_support::wait::recv_within(&resumed, std::time::Duration::from_secs(30));
+        adk_test_support::test_support::wait::recv_within(
+            &resumed,
+            std::time::Duration::from_secs(30),
+        );
     }
 }

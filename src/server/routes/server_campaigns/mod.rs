@@ -13,12 +13,9 @@ use serde_json::{Value, json};
 use super::AppState;
 use crate::{
     db::server_campaigns as store,
+    domain::campaign::model::{CampaignState, Command, CommandEnvelope},
     error::{AppError, AppResult, ErrorCode},
-    services::campaign_execution::{
-        commands,
-        model::{CampaignState, Command, CommandEnvelope},
-        view,
-    },
+    services::campaign_execution::{commands, view},
 };
 
 mod dto;
@@ -207,7 +204,7 @@ pub(super) async fn events(
         || query
             .run_id
             .as_ref()
-            .is_some_and(|run| !crate::services::campaign_execution::definition::valid_id(run))
+            .is_some_and(|run| !crate::domain::campaign::definition::valid_id(run))
     {
         return Err(AppError::bad_request("invalid event pagination or run_id"));
     }

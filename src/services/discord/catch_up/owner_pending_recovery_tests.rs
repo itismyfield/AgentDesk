@@ -1,9 +1,10 @@
 //! A live arrival the input owner left Pending is recovered by the real catch-up sweep under the
 //! same ticket and the same stored original, though catch-up renders the message differently.
 use super::*;
+use crate::services::cluster::intake_turn::IntakeRequest;
+use crate::services::discord::TurnKind;
 use crate::services::discord::queue_io::input_ingress::{self, Intake};
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-use crate::services::discord::{IntakeRequest, TurnKind};
 #[path = "queue_notice_reuse_tests.rs"]
 mod queue_notice_reuse_tests;
 
@@ -189,7 +190,7 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
     let before_reset = std::fs::read(&path).unwrap();
     let runtime_root = path.ancestors().nth(4).unwrap();
     let output = std::process::Command::new("python3")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(crate::runtime_layout::REPO_ROOT)
         .args([
             "-c",
             r#"

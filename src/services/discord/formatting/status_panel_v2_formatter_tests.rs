@@ -12,7 +12,7 @@ const LIVENESS_FOOTER: &str = "⠸ 계속 처리 중";
 #[test]
 fn plan_streaming_rollover_strips_liveness_footer_from_frozen_chunk_s0() {
     let footer = format!("\n\n{LIVENESS_FOOTER}");
-    let body_budget = super::DISCORD_MSG_LIMIT
+    let body_budget = crate::domain::message_split::DISCORD_MSG_LIMIT
         .saturating_sub(super::char_count(&footer) + super::STREAMING_PLACEHOLDER_MARGIN)
         .max(1);
     let current_portion = "x".repeat(body_budget + 64);
@@ -36,17 +36,20 @@ fn rollover_seed_starts_as_liveness_footer_only_s0() {
 #[test]
 fn plan_streaming_rollover_reserves_footer_length_before_2000_char_limit_s0() {
     let footer = format!("\n\n{LIVENESS_FOOTER}");
-    let body_budget = super::DISCORD_MSG_LIMIT
+    let body_budget = crate::domain::message_split::DISCORD_MSG_LIMIT
         .saturating_sub(super::char_count(&footer) + super::STREAMING_PLACEHOLDER_MARGIN)
         .max(1);
     let current_portion = "x".repeat(body_budget + 1);
-    assert!(super::char_count(&current_portion) < super::DISCORD_MSG_LIMIT);
+    assert!(super::char_count(&current_portion) < crate::domain::message_split::DISCORD_MSG_LIMIT);
 
     let plan = plan_streaming_rollover(&current_portion, LIVENESS_FOOTER)
         .expect("body fits raw Discord limit but not the reserved footer budget");
 
     assert_eq!(plan.split_at, body_budget);
-    assert!(super::char_count(&plan.display_snapshot) <= super::DISCORD_MSG_LIMIT);
+    assert!(
+        super::char_count(&plan.display_snapshot)
+            <= crate::domain::message_split::DISCORD_MSG_LIMIT
+    );
     assert!(!plan.display_snapshot.ends_with(&footer));
 }
 
@@ -57,16 +60,16 @@ fn no_rollover_body_and_footer_under_limit_stays_single_message_s0() {
 
     assert!(plan_streaming_rollover(current_portion, LIVENESS_FOOTER).is_none());
     assert_eq!(rendered, current_portion);
-    assert!(super::char_count(&rendered) < super::DISCORD_MSG_LIMIT);
+    assert!(super::char_count(&rendered) < crate::domain::message_split::DISCORD_MSG_LIMIT);
 }
 
 #[test]
 fn empty_body_with_near_limit_footer_stays_footer_only_s0() {
-    let oversized_footer = "⠸".repeat(super::DISCORD_MSG_LIMIT);
+    let oversized_footer = "⠸".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT);
     let rendered = build_streaming_placeholder_text("", &oversized_footer);
 
     assert!(plan_streaming_rollover("", &oversized_footer).is_none());
-    assert!(super::char_count(&rendered) <= super::DISCORD_MSG_LIMIT);
+    assert!(super::char_count(&rendered) <= crate::domain::message_split::DISCORD_MSG_LIMIT);
     assert_eq!(rendered, "⠋ 계속 처리 중");
     assert!(!rendered.contains("\n\n"));
 }

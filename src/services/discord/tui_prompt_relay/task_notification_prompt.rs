@@ -116,7 +116,7 @@ pub(super) async fn resolve_gate(
     }
 
     let registry = shared.health_registry();
-    let notify_role = super::super::bot_role::UtilityBotRole::Notify;
+    let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
     let notify_http = if let Some(registry) = registry.as_ref() {
         match super::super::health::resolve_utility_bot_http(registry.as_ref(), notify_role).await {
             Ok(http) => Some(http),
@@ -201,7 +201,7 @@ async fn legacy_notify_gate(
     channel_id: ChannelId,
     lease: &ExternalInputRelayLease,
 ) -> Option<TaskPromptGate> {
-    let Some(registry) = shared.health_registry() else {
+    let Some(registry) = crate::services::discord::health::registry_for(shared) else {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),

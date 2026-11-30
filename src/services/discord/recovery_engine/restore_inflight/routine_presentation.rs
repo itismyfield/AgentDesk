@@ -5,7 +5,7 @@ use crate::services::agent_protocol::NativeTerminalKind;
 use crate::services::discord::routine_presentation::TerminalPresentation;
 use crate::services::discord::turn_bridge::NoVisibleResultLease;
 
-pub(in crate::services::discord::recovery_engine) async fn settle_routine_no_visible(
+pub(in crate::services::discord) async fn settle_routine_no_visible(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     saved: &inflight::InflightTurnState,
@@ -139,7 +139,7 @@ pub(in crate::services::discord::recovery_engine) fn adopt_quiet_drain_restart(
     if actor.is_some()
         || provider != ProviderKind::Claude
         || current.save_generation != expected.save_generation
-        || current.restart_mode != Some(crate::services::discord::InflightRestartMode::DrainRestart)
+        || current.restart_mode != Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
         || current.restart_mode != expected.restart_mode
         || current.restart_generation != expected.restart_generation
         || marker_generation == 0

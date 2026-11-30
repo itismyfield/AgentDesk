@@ -2647,9 +2647,9 @@ fn placeholderless_rollback_sender_cleans_prefix_before_rewind_4154() {
             }),
         );
 
-        let body = "x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 32);
+        let body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 32);
         assert!(
-            body.len() > crate::services::discord::DISCORD_MSG_LIMIT,
+            body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT,
             "test body must force multi-chunk send"
         );
 
@@ -3254,7 +3254,7 @@ fn tui_direct_watcher_synthetic_newer_offset_does_not_match_4108() {
         256,
     );
     assert!(
-        !crate::services::discord::tui_prompt_relay::tui_direct_watcher_synthetic_inflight_matches(
+        !crate::services::discord::watcher_lifecycle_decision::tui_direct_watcher_synthetic_inflight_matches(
             Some(&state),
             tmux_session_name,
             128,
@@ -3268,7 +3268,7 @@ fn tui_direct_watcher_synthetic_newer_offset_does_not_match_4108() {
         256,
     );
     assert!(
-        !crate::services::discord::tui_prompt_relay::tui_direct_watcher_synthetic_inflight_matches(
+        !crate::services::discord::watcher_lifecycle_decision::tui_direct_watcher_synthetic_inflight_matches(
             Some(&fallback_state),
             tmux_session_name,
             128,
@@ -4000,8 +4000,8 @@ mod watcher_short_replace_controller {
             ch(),
             "AgentDesk-claude-8141",
             MessageId::new(MSG),
-            &"x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10),
-            &"x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10),
+            &"x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10),
+            &"x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10),
             cell,
             turn(),
             Some(lease_key()),
@@ -4218,7 +4218,7 @@ mod watcher_short_replace_controller {
                     &provider, ch(), session, "replacement long body",
                 )
             );
-            let delayed_body = "x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10);
+            let delayed_body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10);
             assert!(
                 !crate::services::discord::outbound::delivery_record::recent_delivered_content_matches(
                     &provider,
@@ -5239,7 +5239,7 @@ mod watcher_short_replace_controller {
 // block of the FROZEN (#3016, baseline 8223) file => ZERO production LoC.
 mod a0_characterization_tests {
     use super::super::watcher_should_send_ordered_new_chunks_for_terminal_fallback as should_send;
-    use crate::services::discord::DISCORD_MSG_LIMIT;
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
     #[test]
     fn a0_watcher_fallback_predicate_gates_on_full_body_and_over_limit() {
@@ -5274,7 +5274,7 @@ mod a0_characterization_tests {
 
 #[cfg(unix)]
 #[path = "streaming_harness_tests.rs"]
-pub(super) mod streaming_harness_tests;
+pub(in crate::services::discord) mod streaming_harness_tests;
 
 #[cfg(unix)]
 #[test]
@@ -5491,112 +5491,5 @@ mod s2a1_frontier_tests {
         );
         assert_eq!(coord.frontier_tuple_for_tests(), (300, 7, 0, false));
         tc::cleanup_session_temp_files("s2a1-late-high");
-    }
-    #[test]
-    fn s2a1_sink_ordered_idle_entry_commits_durably_preserves_noop_and_refuses_old_generation() {
-        use crate::services::cluster::session_matcher::{
-            MatchedChannel, expected_rollout_path_for,
-        };
-        use crate::services::cluster::stream_relay::StreamFrame;
-        use crate::services::cluster::stream_relay::source_read_proof::tests::seal_with_frontier;
-        use crate::services::discord::{
-            self,
-            health::HealthRegistry,
-            session_relay_sink::{SessionBoundDiscordRelaySink, turn_parser::SessionRelayParser},
-        };
-        use crate::services::provider::ProviderKind;
-        use poise::serenity_prelude::ChannelId;
-        use std::sync::Arc;
-        let _host = crate::config::pin_runtime_host_for_test();
-        let channel = ChannelId::new(59_960_420);
-        let provider = ProviderKind::Claude;
-        let session = provider.build_tmux_session_name(&channel.get().to_string());
-        let output = expected_rollout_path_for(&session);
-        std::fs::write(&output, [b'x'; 512]).expect("source");
-        let generation =
-            crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(&session)
-                .expect("generation");
-        let shared = discord::make_shared_data_for_tests();
-        let coord = shared.tmux_relay_coord(channel);
-        let (_source, seal) = seal_with_frontier(&session, 128, (generation, 0));
-        assert_eq!(
-            format!(
-                "{:?}",
-                coord.publish_confirmed_for_tests(128, generation, 0, Some(&seal))
-            ),
-            "Published"
-        );
-        let delivery = |frame_generation| {
-            let frame = StreamFrame {
-                session_name: session.clone(), binding: MatchedChannel { channel_id: channel.get().to_string(), agent_id: "s2a1".into(), provider: provider.clone(), expected_session_name: session.clone(), expected_rollout_path: output.clone() },
-                payload: "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"idle answer\"}]}}\n{\"type\":\"result\",\"result\":\"idle answer\"}\n".into(),
-                sequence: 1, terminal_consumed_end: None, turn_user_msg_id: 0, turn_started_at: String::new(), turn_start_offset: None, relay_range: Some((128,256)), relay_generation_mtime_ns: Some(frame_generation), relay_source_stamp: None, source_span: None, read_source: None,
-            };
-            SessionRelayParser::default()
-                .ingest_frame(&frame)
-                .pop()
-                .expect("terminal parsed")
-        };
-        let sink = SessionBoundDiscordRelaySink::new(Arc::new(HealthRegistry::new()));
-        assert!(!sink.advance_idle_range_after_confirmed_post(
-            &shared,
-            &provider,
-            channel.get(),
-            &session,
-            &delivery(generation + 1)
-        ));
-        assert_eq!(coord.frontier_tuple_for_tests(), (128, generation, 0, true));
-        let candidate = delivery(generation);
-        assert!(!sink.idle_range_already_committed_before_transport(
-            &shared,
-            &provider,
-            channel.get(),
-            &session,
-            &candidate
-        ));
-        assert!(sink.advance_idle_range_after_confirmed_post(
-            &shared,
-            &provider,
-            channel.get(),
-            &session,
-            &candidate
-        ));
-        assert_eq!(
-            coord.frontier_tuple_for_tests(),
-            (256, generation, 0, false)
-        );
-        assert_eq!(
-            discord::outbound::delivery_record::delivered_frontier_end_current_generation(
-                &provider,
-                channel,
-                &session,
-                Some(512)
-            ),
-            256
-        );
-        assert!(sink.idle_range_already_committed_before_transport(
-            &shared,
-            &provider,
-            channel.get(),
-            &session,
-            &candidate
-        ));
-        let (_same, seal) = seal_with_frontier(&session, 256, (generation, 0));
-        assert_eq!(
-            format!(
-                "{:?}",
-                coord.publish_confirmed_for_tests(256, generation, 0, Some(&seal))
-            ),
-            "Published"
-        );
-        assert!(sink.advance_idle_range_after_confirmed_post(
-            &shared,
-            &provider,
-            channel.get(),
-            &session,
-            &candidate
-        ));
-        assert_eq!(coord.frontier_tuple_for_tests(), (256, generation, 0, true));
-        tc::cleanup_session_temp_files(&session);
     }
 }

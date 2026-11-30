@@ -15,17 +15,21 @@ mod commit;
 pub(crate) mod control;
 pub(crate) mod decision;
 mod effort_continue;
+pub(crate) mod hold_notice;
 mod migration;
 pub(crate) mod origin;
 pub(crate) mod projection;
 mod readiness_hold;
 mod refused;
 mod retained;
+mod unkeyed;
+#[cfg(unix)]
+pub(crate) use retained::permanent_no_key;
 pub(crate) mod retry_wait;
 pub(crate) mod rotation;
 pub(crate) mod routine_settlement;
 pub(crate) mod source_admission;
-mod sources;
+pub(crate) mod sources;
 pub(crate) mod start_failure;
 pub(crate) use super::v2_types::AttemptRef;
 pub(crate) use commit::Fault;
@@ -35,9 +39,9 @@ pub(crate) use source_admission::Ticket;
 
 pub(crate) struct Owner {
     pub(crate) snapshot: SnapshotV2,
-    path: PathBuf,
-    bytes: Option<String>,
-    pending: Option<(String, SnapshotV2)>,
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: Option<String>,
+    pub(crate) pending: Option<(String, SnapshotV2)>,
     pub(crate) fault: Fault,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
     unacknowledged: Vec<(String, source_admission::Admitted)>,
@@ -58,6 +62,8 @@ pub(crate) struct Owner {
     due_refused: Option<AttemptRef>,
     /// The attempt whose first key the owner approved before that due; never persisted.
     first_key_approved: Option<AttemptRef>,
+    /// The uncapped original a grant started timing and that start; never persisted.
+    granted: Option<(RefusedMember, u64)>,
     /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
@@ -198,6 +204,8 @@ impl Owner {
                 retained_inputs: vec![],
                 refused_inputs: vec![],
                 readiness_holds: vec![],
+                unkeyed_attempts: vec![],
+                hold_notices: vec![],
                 refused_fronts: vec![],
                 terminal_identities: vec![],
                 source_bindings: Vec::new(),
@@ -222,6 +230,7 @@ impl Owner {
             held: None,
             due_refused: None,
             first_key_approved: None,
+            granted: None,
             claim_number: 0,
             #[cfg(unix)]
             grant_number: 0,
@@ -248,8 +257,13 @@ impl Owner {
         Ok(owner)
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn commit_for_tests(&mut self, next: SnapshotV2) -> Result<(), String> {
+        self.commit(next)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
-    fn enqueue(&mut self, item: &PendingQueueItem) -> Result<bool, AdmitError> {
+    pub(crate) fn enqueue(&mut self, item: &PendingQueueItem) -> Result<bool, AdmitError> {
         if self.pending.is_some() {
             return Err(AdmitError::NotCommitted("owner recovery required".into()));
         }
@@ -308,6 +322,7 @@ impl Owner {
         {
             return Err("retry includes members outside its readiness hold".into());
         }
+        self.time_first_attempt(&mut next, &original, &payload.followers);
         let identity = sources::identity(&original);
         let key = AttemptRef {
             identity: identity.clone(),
@@ -672,10 +687,6 @@ pub(super) fn front_holds(items: &[PendingQueueItem], input: &InputAttempt) -> b
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) mod retry_wait_test_support;
-// Owner fixtures require a confirmed parent directory fsync for adoption and commits.
-#[cfg(all(test, unix))]
-#[path = "v2/owner_tests.rs"]
-mod tests;
 // Unit fixtures adopt real owner files, which need a confirmed parent directory fsync.
 #[cfg(all(test, unix))]
 #[path = "v2/retry_wait_tests.rs"]

@@ -689,5 +689,8 @@ fn decide_with_snapshot(
     fenced(candidate, None)
 }
 
+mod cleanup_reach;
+pub use cleanup_reach::{CleanupReach, cleanup_reach};
+
 #[cfg(test)]
 mod tests;

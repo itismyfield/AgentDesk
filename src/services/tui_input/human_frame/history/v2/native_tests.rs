@@ -794,3 +794,41 @@ fn native_8148_classification_keeps_settled_follower_and_unresolved_source() {
             .any(|r| r.ticket.source.is_none() && r.candidate)
     );
 }
+
+#[test]
+fn a_keyed_open_record_settles_after_its_device_number_changes() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let dir = test_dir(&runtime);
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 85360005, true);
+    let ns = "native-fixture";
+    f.history.note_native_any_key(ns, &f.ticket).unwrap();
+    let [dev, ino] = f.ticket.source.as_ref().unwrap().file;
+    let file = [json!([dev, ino]), json!([dev + 1, ino])].map(|file| file.to_string());
+    let raw = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, raw.replace(&file[0], &file[1])).unwrap();
+    let boot = native::boot_records(&path, "claude").unwrap().remove(0);
+    let record = native::RestoredRecord::decode(boot).unwrap();
+    assert!(record.settlement.outcome.is_none(), "kept open by the boot");
+    let history = Registry::at(path);
+    let adopted = history.adopt_native_records(std::slice::from_ref(&record));
+    let ticket = adopted.unwrap().remove(0).settlement.ticket;
+    let stamp = || {
+        let seen = history.native_classification_registrations().unwrap();
+        native::registrations_fingerprint(&seen).unwrap()
+    };
+    let devices = [dev, dev + 1];
+    let frame_hash = hash(f.input["payload"]["frame"].as_str().unwrap());
+    let row = ("user", "own", (0, 4), 4, frame_hash.as_str());
+    let received = history.try_scoped_native_receipt(ns, &ticket, row, (&stamp(), &devices));
+    assert_eq!(received, Ok(()), "its own row still confirms delivery");
+    let mut outcome = Fixture::outcome(Disposition::Executed);
+    let proof = json!({"membership_row":"own"});
+    outcome.extra.insert("native_proof".into(), proof);
+    let scope = (stamp(), devices);
+    let settled =
+        history.record_scoped_native_outcome_at_stamp(ns, &ticket, &outcome, (&scope.0, &scope.1));
+    assert_eq!(settled, Ok(true));
+    let saved = history.native_settlement(ns, &ticket).unwrap();
+    assert_eq!(saved.outcome, Some(outcome));
+}

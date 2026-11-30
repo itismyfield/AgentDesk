@@ -126,7 +126,7 @@ impl Fixture {
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
         Arc::get_mut(&mut shared)
             .expect("fresh shared")
-            .health_registry = Arc::downgrade(&registry);
+            .health_registry = (&registry).into();
         let codex = if resume {
             resumed_channel(&shared, root, channel, tmux)
         } else {
@@ -151,7 +151,7 @@ impl Fixture {
             recording_discord_failing(codex.channel.get(), failing_posts.clone()).await;
         registry
             .set_utility_bot_http_for_tests(
-                crate::services::discord::bot_role::UtilityBotRole::Notify,
+                crate::domain::bot_role::UtilityBotRole::Notify,
                 http.clone(),
             )
             .await;
@@ -1350,7 +1350,7 @@ fn notify_prompt_entrypoints_use_the_channel_provider_and_preserve_direct_text()
             let (notify_requests, notify_http, _notify_server) = recording_discord(channel).await;
             fx._registry
                 .set_utility_bot_http_for_tests(
-                    crate::services::discord::bot_role::UtilityBotRole::Notify,
+                    crate::domain::bot_role::UtilityBotRole::Notify,
                     notify_http,
                 )
                 .await;

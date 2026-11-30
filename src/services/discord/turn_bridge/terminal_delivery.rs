@@ -99,7 +99,7 @@ pub(super) fn record_stopped_turn_terminal_replace_delivery(
 /// `send_ordered_long_terminal_chunks`); callers treat `None` as "no anchor,
 /// record range only" (safe, identical to the absent-status-panel case).
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn send_ordered_long_terminal_response(
+pub(in crate::services::discord) async fn send_ordered_long_terminal_response(
     shared: &SharedData,
     gateway: &dyn TurnGateway,
     provider: &ProviderKind,
@@ -902,78 +902,6 @@ impl Drop for BridgeDeliveryLease {
 
 #[cfg(test)]
 mod tests {
-    #[tokio::test(flavor = "current_thread")]
-    async fn terminal_body_delivery_keeps_its_site_without_waiting_for_journal() {
-        use crate::services::discord::outbound::raw_output::tests as observation;
-        use observation::{CHANNEL, Mock, reply};
-        if observation::isolated(
-            concat!(
-                module_path!(),
-                "::terminal_body_delivery_keeps_its_site_without_waiting_for_journal"
-            )
-            .trim_start_matches("agentdesk::"),
-        ) {
-            return;
-        }
-        let log = observation::journal().await;
-        let mock = Mock::start(vec![
-            observation::message(9901),
-            reply("204 No Content", &[], ""),
-        ])
-        .await;
-        let shared = make_shared_data_for_tests();
-        let gateway = crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway(
-            Arc::new(observation::client(&mock)), shared.clone(),
-        );
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(log.parent().unwrap().join("writer.lock"))
-            .unwrap();
-        lock.lock().unwrap();
-        let delivery = super::send_ordered_long_terminal_response(
-            &shared,
-            gateway.as_ref(),
-            &ProviderKind::Claude,
-            ChannelId::new(CHANNEL),
-            MessageId::new(9900),
-            None,
-            "provider answer",
-            None,
-            None,
-            None,
-        );
-        tokio::pin!(delivery);
-        let before =
-            tokio::time::timeout(std::time::Duration::from_millis(1500), &mut delivery).await;
-        let completed = before.is_ok();
-        let wire = mock.requests().len();
-        drop(lock);
-        let result = match before {
-            Ok(result) => result,
-            Err(_) => delivery.await,
-        };
-        assert!(result.is_ok());
-        assert!(
-            completed && wire == 2,
-            "observation delayed delivery: completed={completed}, wire={wire}"
-        );
-        observation::flushed().await;
-        let rows: Vec<serde_json::Value> = std::fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .filter(|row: &serde_json::Value| row["kind"] == "target")
-            .collect();
-        assert_eq!(
-            rows.len(),
-            2,
-            "one POST begin/result; cleanup DELETE is excluded"
-        );
-        for row in rows {
-            assert_eq!(row["census"]["site"], "W10d");
-        }
-    }
 
     use super::{
         bridge_epilogue_clears_inflight, bridge_epilogue_marks_watcher_delivered,
@@ -1366,7 +1294,7 @@ mod tests {
             "E15-LINE-150\n".repeat(90)
         );
 
-        assert!(body.len() > crate::services::discord::DISCORD_MSG_LIMIT);
+        assert!(body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT);
         assert!(terminal_delivery_should_send_new_chunks(true, &body));
         assert!(!terminal_delivery_should_send_new_chunks(
             true,
@@ -1386,7 +1314,7 @@ mod tests {
     fn korean_answer_under_the_character_limit_stays_one_message() {
         let body = "한".repeat(900);
         assert!(
-            body.len() > crate::services::discord::DISCORD_MSG_LIMIT,
+            body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT,
             "2700 bytes, over the byte limit"
         );
         assert!(!terminal_delivery_should_send_new_chunks(true, &body));
@@ -1435,7 +1363,7 @@ mod tests {
         assert!(
             chunks
                 .iter()
-                .all(|chunk| chunk.len() <= crate::services::discord::DISCORD_MSG_LIMIT)
+                .all(|chunk| chunk.len() <= crate::domain::message_split::DISCORD_MSG_LIMIT)
         );
         assert_eq!(chunks.concat(), body);
         assert_eq!(
@@ -2195,7 +2123,7 @@ mod tests {
     // this `#[cfg(test)] mod tests` block => ZERO production LoC.
     mod a0_characterization_tests {
         use super::super::terminal_delivery_should_send_new_chunks as should_send;
-        use crate::services::discord::DISCORD_MSG_LIMIT;
+        use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
         #[test]
         fn a0_terminal_delivery_predicate_gates_on_can_chain_and_over_limit() {

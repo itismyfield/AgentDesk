@@ -1,5 +1,5 @@
 //! How a read start waits: Ready goes on, an unrecoverable execution is settled after claim, and an
-//! unrecovered or unclear read is watched by the same observation.
+//! unrecovered or unclear read is watched by the same observation, which carries what it read.
 use super::*;
 
 #[tokio::test]
@@ -16,13 +16,14 @@ async fn a_read_start_goes_on_is_refused_or_is_watched_by_its_own_observation() 
         &context,
     );
     assert!(matches!(refused, super::super::Wait::Reject(reason) if reason == "owner differs"));
-    for observed in [
-        Observed::Unrecovered("session transition busy".into()),
-        Observed::Native(Screen::Unknown),
-        Observed::Native(Screen::Blocked),
+    let unrecovered = Observed::Unrecovered("session transition busy".into());
+    for (observed, cause) in [
+        (unrecovered, Screen::Unknown),
+        (Observed::Native(Screen::Unknown), Screen::Unknown),
+        (Observed::Native(Screen::Blocked), Screen::Blocked),
     ] {
         let watched = wait(observed, &shared, channel, &context);
-        assert!(matches!(watched, super::super::Wait::Watch(_)));
+        assert!(matches!(watched, super::super::Wait::Watch(read, _) if read == cause));
     }
 }
 

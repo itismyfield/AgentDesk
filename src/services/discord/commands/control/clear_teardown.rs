@@ -269,7 +269,7 @@ pub(super) async fn stop_released_turn(
     let Some(token) = token else {
         return true;
     };
-    let policy = super::super::super::turn_bridge::TmuxCleanupPolicy::PreserveSession;
+    let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession;
     let stop = stop_active_turn_with_outcome(provider, &token, policy, clear_source).await;
     // Only a legacy settlement says the stop reached the turn's host.
     stop.may_clear_inflight()

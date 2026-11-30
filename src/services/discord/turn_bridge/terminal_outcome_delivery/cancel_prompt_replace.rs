@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::foreign_terminal_handoff::cancelled_terminal_response;
 use super::*;
+use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::session_banner::DiscordTurnSessionBanner;
 use crate::services::tui_o::cutover::{BodySend, BodySite, claim_then_send_at};

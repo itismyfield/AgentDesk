@@ -237,8 +237,6 @@ pub(super) async fn validate_agent_id_request(
     }
 }
 
-pub(super) use crate::services::agent_recovery::validate_distinct_fallback_agent;
-
 #[cfg(test)]
 mod tests {
     use axum::http::StatusCode;
@@ -246,10 +244,11 @@ mod tests {
     use super::super::PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF;
     use super::{
         ensure_routine_runtime_runnable, initial_attach_status, normalize_routine_run_limit,
-        normalize_script_ref, validate_distinct_fallback_agent,
+        normalize_script_ref,
     };
     use crate::config::RoutinesConfig;
     use crate::error::ErrorCode;
+    use crate::services::agent_recovery::validate_distinct_fallback_agent;
 
     #[test]
     fn run_now_guard_rejects_disabled_routines() {

@@ -61,8 +61,8 @@ mod cases {
 
     use super::super::super::HealthRegistry;
     use super::*;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::discord::InflightRestartMode;
     use crate::services::discord::inflight::{self, InflightTurnState};
     use crate::services::discord::{self, SharedData};
     use crate::services::provider::{CancelToken, ProviderKind};

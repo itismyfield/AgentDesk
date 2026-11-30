@@ -409,7 +409,7 @@ async fn native_codex_restart_sink_fixture() {
         row.injected_prompt_message_id = Some(row.user_msg_id);
         row.output_path = Some(path.display().to_string());
         row.turn_nonce = Some("37157420-570f-43c9-9c65-561a7ee8fddc".into());
-        row.set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+        row.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
         row.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
         assert_eq!(row.current_msg_id, 0);
         assert!(row.session_id.is_none());
@@ -1021,7 +1021,7 @@ impl SessionBoundDiscordRelaySink {
 async fn writer_channel_unknown_destination_is_held_before_transport() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 
-    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("temp runtime root");
+    let temp = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).expect("temp runtime root");
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let binding = matched("0");
     let registry = Arc::new(HealthRegistry::new());

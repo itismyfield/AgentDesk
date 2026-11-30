@@ -109,7 +109,9 @@ pub(crate) fn api_child(test: &str) -> bool {
     if std::env::var_os(CHILD).is_some() {
         return true;
     }
-    let test = test.strip_prefix("agentdesk::").unwrap_or(test);
+    let test = test
+        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap_or(test);
     let exe = std::env::current_exe().expect("test binary");
     let output = std::process::Command::new(exe)
         .args(["--exact", test, "--nocapture"])
@@ -360,7 +362,7 @@ async fn a_refused_dispatch_reset_stops_before_the_turn_pg() {
     let alive = process(&name, 67_000);
     api.take();
 
-    let request = crate::services::discord::IntakeRequest {
+    let request = crate::services::cluster::intake_turn::IntakeRequest {
         intake_outbox_id: None,
         channel_id: thread,
         user_msg_id: poise::serenity_prelude::MessageId::new(thread.get() + 7),
@@ -595,9 +597,12 @@ fn stub_provider_clis() {
     }
 }
 
-fn intake_request(channel: ChannelId, text: &str) -> crate::services::discord::IntakeRequest {
+fn intake_request(
+    channel: ChannelId,
+    text: &str,
+) -> crate::services::cluster::intake_turn::IntakeRequest {
     let message = poise::serenity_prelude::MessageId::new(channel.get() + 7);
-    crate::services::discord::IntakeRequest {
+    crate::services::cluster::intake_turn::IntakeRequest {
         intake_outbox_id: None,
         channel_id: channel,
         user_msg_id: message,
@@ -892,7 +897,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     let _rest = crate::services::discord::shared_state::test_rest::install(api.http.clone());
     let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
     let mut owner = shared_on(&pool).await;
-    Arc::get_mut(&mut owner).unwrap().health_registry = Arc::downgrade(&registry);
+    Arc::get_mut(&mut owner).unwrap().health_registry = (&registry).into();
     owner
         .http
         .cached_bot_token

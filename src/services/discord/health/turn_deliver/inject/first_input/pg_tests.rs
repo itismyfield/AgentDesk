@@ -187,7 +187,7 @@ async fn cold_submit_returns_exact_attempt_and_releases_writer_before_source_pg(
     );
 }
 
-pub(in crate::services) async fn v2_cold_fixture(
+pub(crate) async fn v2_cold_fixture(
     mailbox: &ChannelMailboxHandle,
     path: std::path::PathBuf,
     attempt: serde_json::Value,

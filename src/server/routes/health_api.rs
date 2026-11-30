@@ -560,7 +560,7 @@ pub async fn stale_mailbox_repair_handler(
                     "ok": false,
                     "applied": false,
                     "skipped": true,
-                    "fix_safety": crate::cli::doctor::contract::FixSafety::SafeLocalRepair,
+                    "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
                     "safety_gate": "mailbox_not_found",
                     "skipped_reason": "provider-scoped mailbox registry unavailable",
                     "post_repair_mailbox": null,
@@ -579,7 +579,7 @@ pub async fn stale_mailbox_repair_handler(
                     "ok": false,
                     "applied": false,
                     "skipped": true,
-                    "fix_safety": crate::cli::doctor::contract::FixSafety::SafeLocalRepair,
+                    "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
                     "safety_gate": "mailbox_not_found",
                     "skipped_reason": "no provider-scoped mailbox exists for channel",
                     "provider": provider.as_str(),
@@ -598,7 +598,7 @@ pub async fn stale_mailbox_repair_handler(
                     "ok": false,
                     "applied": false,
                     "skipped": true,
-                    "fix_safety": crate::cli::doctor::contract::FixSafety::SafeLocalRepair,
+                    "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
                     "safety_gate": "mailbox_not_found",
                     "skipped_reason": "no mailbox handle exists for channel",
                     "post_repair_mailbox": null,
@@ -618,7 +618,7 @@ pub async fn stale_mailbox_repair_handler(
                 "ok": false,
                 "applied": false,
                 "skipped": true,
-                "fix_safety": crate::cli::doctor::contract::FixSafety::SafeLocalRepair,
+                "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
                 "safety_gate": "expected_evidence_mismatch",
                 "skipped_reason": "mailbox evidence changed before repair",
                 "post_repair_mailbox": before,
@@ -634,7 +634,7 @@ pub async fn stale_mailbox_repair_handler(
                 "ok": false,
                 "applied": false,
                 "skipped": true,
-                "fix_safety": crate::cli::doctor::contract::FixSafety::SafeLocalRepair,
+                "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
                 "safety_gate": "queue_not_empty",
                 "skipped_reason": "live queue evidence exists",
                 "post_repair_mailbox": before,
@@ -756,7 +756,7 @@ pub async fn stale_mailbox_repair_handler(
                                     || idle_repair.persistent_inflight_cleared
                                     || idle_repair.runtime_session_cleared,
                                 "skipped": false,
-                                "fix_safety": crate::cli::doctor::contract::FixSafety::SafeIdleTmuxRepair,
+                                "fix_safety": crate::domain::fix_safety::FixSafety::SafeIdleTmuxRepair,
                                 "safety_gate": "tmux_ready_for_input_no_unsent_output",
                                 "inflight_cleared": idle_repair.persistent_inflight_cleared,
                                 "runtime_session_cleared": idle_repair.runtime_session_cleared,
@@ -885,7 +885,7 @@ pub async fn stale_mailbox_repair_handler(
                             session_disconnected_count
                         ),
                         "skipped": false,
-                        "fix_safety": crate::cli::doctor::contract::FixSafety::SafeLocalRepair,
+                        "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
                         "safety_gate": "no_live_work_evidence",
                         "inflight_cleared": inflight_cleared,
                         "session_disconnected_count": session_disconnected_count,
@@ -986,7 +986,7 @@ pub async fn send_handler(
         .into_response();
     }
 
-    let Some(ref registry) = state.health_registry else {
+    let Some(registry) = state.health_registry.as_deref() else {
         return legacy_health_error(AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Config,
@@ -1131,7 +1131,7 @@ pub async fn send_to_agent_handler(
         .into_response();
     }
 
-    let Some(ref registry) = state.health_registry else {
+    let Some(registry) = state.health_registry.as_deref() else {
         return legacy_health_error(AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Config,
@@ -1172,7 +1172,7 @@ pub async fn senddm_handler(
         .into_response();
     }
 
-    let Some(ref registry) = state.health_registry else {
+    let Some(registry) = state.health_registry.as_deref() else {
         return legacy_health_error(AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Config,

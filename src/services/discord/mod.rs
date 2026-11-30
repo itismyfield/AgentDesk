@@ -5,7 +5,6 @@ pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
 pub(crate) mod agentdesk_config;
 mod answer_flush_barrier;
-pub(crate) mod bot_role;
 pub(crate) mod busy_followup_retry_store;
 #[cfg(unix)]
 pub(crate) mod herdr_terminate;
@@ -19,6 +18,7 @@ mod completion_footer_metadata;
 pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
+mod delete_ownership;
 mod delivery_lease_cell;
 mod delivery_lease_key;
 mod destructive_cancel_gate;
@@ -195,6 +195,35 @@ mod tmux_watcher_registry;
 #[cfg(test)]
 mod tmux_watcher_registry_restore_tests;
 #[cfg(test)]
+mod dl_herdr_terminate_test_host;
+#[cfg(all(test, unix))]
+mod dl_herdr_terminate_unix_test_host;
+#[cfg(test)]
+mod dl_misc_test_host;
+#[cfg(all(test, unix))]
+mod dl_misc_unix_test_host;
+#[cfg(test)]
+mod dl_recovery_engine_test_host;
+#[cfg(all(test, unix))]
+mod dl_recovery_engine_unix_test_host;
+#[cfg(test)]
+mod dl_tmux_watcher_test_host;
+#[cfg(all(test, unix))]
+mod dl_tmux_watcher_unix_test_host;
+#[cfg(test)]
+mod dl_turn_bridge_test_host;
+#[cfg(all(test, unix))]
+mod dl_turn_bridge_unix_test_host;
+#[cfg(test)]
+#[path = "dl_turn_finalizer_test_host.rs"]
+mod dl_turn_finalizer_tests;
+#[cfg(all(test, unix))]
+mod dl_turn_finalizer_unix_test_host;
+#[cfg(test)]
+mod dl_turn_presence_test_host;
+#[cfg(all(test, unix))]
+mod dl_turn_presence_unix_test_host;
+#[cfg(test)]
 mod krx_claude_tests;
 #[cfg(all(test, unix))]
 mod krx_claude_unix_tests;
@@ -221,10 +250,7 @@ mod tui_prompt_relay;
 pub(crate) use adk_runtime::services::discord::replay_policy;
 use adk_runtime::services::discord::tui_task_card;
 #[cfg(test)]
-pub(crate) use session_notice::input_notice::INPUT_NOTICE_RUNS;
-#[cfg(test)]
 pub(crate) use session_notice::input_notice::input_notice_content;
-pub(crate) use session_notice::input_notice::input_notice_line;
 #[cfg(all(test, unix))]
 pub(crate) use tmux::commit_codex_watcher_restore_for_tests;
 #[cfg(all(test, unix))]
@@ -257,13 +283,8 @@ pub(in crate::services::discord) use {
     delivery_lease_key::DeliveryLeaseKey,
     relay_health::{RelayFrontierMutationGuard, RelayFrontierToken},
 };
-// #3479 item-2: re-export the catch-up subsystem entry points referenced
-// outside the extracted cluster (`maybe_schedule_catch_up_retry_after_queue_drain`
-// here in mod.rs and `catch_up_missed_messages` in runtime_bootstrap recovery).
-pub(in crate::services::discord) use catch_up::{
-    CatchUpRetryState, catch_up_missed_messages, catch_up_missed_messages_for_retry,
-    should_trigger_catch_up_retry, take_catch_up_retry_checkpoint_after_queue_drain,
-};
+// Bootstrap uses this entry point for the startup sweep.
+pub(in crate::services::discord) use catch_up::catch_up_missed_messages;
 #[cfg(test)]
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_cancelled_turn;
 pub(in crate::services::discord) use mailbox_finish::{
@@ -284,8 +305,6 @@ pub(in crate::services::discord) use recovery_engine as recovery;
 // #3038 S1: re-export the extracted cluster type so the `SharedData` field
 // declaration and constructor literals reference it without a module-qualified
 // path (surface freeze, #3294/#3295 pattern).
-pub(crate) use crate::domain::lifecycle::InflightRestartMode;
-pub(crate) use crate::services::cluster::intake_turn::{IntakeExecution, IntakeRequest};
 pub(crate) use crate::services::turn_orchestrator::HeadlessTurnStartError;
 pub(crate) use queue_io::decision_drain;
 pub(crate) use queue_io::input_ingress::takes_start as owner_takes_start;
@@ -328,7 +347,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-pub(crate) use turn_bridge::TmuxCleanupPolicy;
 
 use tokio::sync::Mutex;
 
@@ -351,7 +369,7 @@ pub(crate) use inflight::lock_inflight_state_path;
 pub(crate) use inflight::open_tui_thread_hints;
 #[cfg(test)]
 use inflight::save_inflight_state;
-pub(crate) use inflight::{clear_inflight_state, policy_op};
+pub(crate) use inflight::{clear_inflight_state, fence_custody_notice, policy_op};
 use placeholder_controller::queued_card_gate::{self, QueuedCardDisposition, QueuedCardTeardown};
 use poise::serenity_prelude as serenity;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
@@ -404,8 +422,7 @@ use crate::services::turn_orchestrator::{
     warn_legacy_pending_queue_files,
 };
 pub(super) use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
-    PendingQueueItem,
+    ChannelMailboxRegistry, Intervention, InterventionMode, PendingQueueItem,
 };
 pub use discord_io::{
     retry_failed_dm_notifications, send_file_to_channel, send_message_to_channel,
@@ -424,7 +441,6 @@ pub use settings::{
 pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
 
 /// Discord message length limit
-pub(super) use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
 #[cfg(test)]
 pub(in crate::services::discord) use synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;
@@ -461,9 +477,7 @@ pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_ac
 pub(super) use bot_runtime::single_message_panel_enabled;
 pub(super) use bot_runtime::status_update_interval;
 
-pub(crate) fn clear_inflight_state_for_channel(provider: &ProviderKind, channel_id: u64) -> bool {
-    inflight::clear_inflight_state(provider, channel_id)
-}
+pub(crate) use bot_runtime::clear_inflight_state_for_channel;
 
 pub(in crate::services::discord) use recovery_known_ids::{
     RecoveryKnownIdArm, queued_message_ids, recovery_known_arms_and_ids,
@@ -714,27 +728,7 @@ use queue_exit::queue_exit_card_body;
 use queue_exit::queue_exit_drain_queued_placeholders;
 pub(in crate::services::discord) use queue_exit::queue_exit_feedback_emoji;
 
-struct QueueExitPendingPlaceholderDeleter {
-    http: Arc<serenity::Http>,
-}
-
-impl placeholder_controller::queued_card_gate::StalePlaceholderDeleter
-    for QueueExitPendingPlaceholderDeleter
-{
-    fn delete<'a>(
-        &'a self,
-        channel_id: ChannelId,
-        placeholder_msg_id: MessageId,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async move {
-            channel_id
-                .delete_message(&self.http, placeholder_msg_id)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        })
-    }
-}
+use queue_exit::QueueExitPendingPlaceholderDeleter;
 
 #[cfg(test)]
 mod queue_exit_feedback_reconciler_tests {

@@ -16,10 +16,17 @@ use crate::services::session_host::HerdrTarget;
 
 pub type BusyProbe = Box<dyn FnMut() -> Screen + Send>;
 
+#[derive(Clone, Copy)]
+pub enum BusyWait {
+    Turn,
+    Unproven,
+    Never,
+}
+
 pub enum BusyOutcome {
     NotSent {
         reason: String,
-        waits: bool,
+        wait: BusyWait,
         probe: Option<BusyProbe>,
     },
     Submitted,
@@ -44,7 +51,16 @@ impl BusyReport {
     fn not_sent(veto: Veto, probe: Option<BusyProbe>) -> Self {
         Self::outcome(BusyOutcome::NotSent {
             reason: format!("{veto:?}"),
-            waits: veto != Veto::InvalidInput,
+            wait: match veto {
+                Veto::Modal | Veto::CopyMode => BusyWait::Turn,
+                Veto::InvalidInput => BusyWait::Never,
+                Veto::LockContended
+                | Veto::PaneUnavailable
+                | Veto::NotBusy
+                | Veto::TranscriptUnavailable
+                | Veto::LoadFailed
+                | Veto::ScreenUnread => BusyWait::Unproven,
+            },
             probe,
         })
     }
@@ -52,7 +68,7 @@ impl BusyReport {
     fn refused(reason: String) -> Self {
         Self::outcome(BusyOutcome::NotSent {
             reason,
-            waits: false,
+            wait: BusyWait::Never,
             probe: None,
         })
     }
@@ -150,11 +166,41 @@ pub enum BusyState {
     Busy,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HeldReason {
+    HostUnavailable,
+    ExecutionDead,
+    OutputNotReady,
+    CaptureUnreadable,
+    Modal,
+    SourceAuthorityBusy,
+    SourceMissing,
+    SourceChanged,
+    JsonlUnknown,
+}
+
+impl HeldReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::HostUnavailable => "host_unavailable",
+            Self::ExecutionDead => "execution_dead",
+            Self::OutputNotReady => "output_not_ready",
+            Self::CaptureUnreadable => "capture_unreadable",
+            Self::Modal => "modal",
+            Self::SourceAuthorityBusy => "source_authority_busy",
+            Self::SourceMissing => "source_missing",
+            Self::SourceChanged => "source_changed",
+            Self::JsonlUnknown => "jsonl_unknown",
+        }
+    }
+}
+
 /// The immutable target read for this front and the source its later key must still name.
 #[derive(Clone)]
 pub struct BusyObservation {
     context: Option<Arc<herdr::Context>>,
     state: BusyState,
+    held_reason: Option<HeldReason>,
     source: Option<herdr::Source>,
 }
 
@@ -175,12 +221,18 @@ impl BusyObservation {
         Self {
             context: None,
             state,
+            held_reason: (state == BusyState::Held).then_some(HeldReason::HostUnavailable),
             source: None,
         }
     }
 
     pub fn state(&self) -> BusyState {
         self.state
+    }
+
+    /// A stable diagnostic from the captured observation, for the intake disposition log.
+    pub fn held_reason(&self) -> Option<&'static str> {
+        self.held_reason.map(HeldReason::as_str)
     }
 
     pub fn transcript(&self) -> Option<&Path> {
@@ -276,7 +328,7 @@ impl BusyObservation {
     fn held(&self) -> BusyReport {
         BusyReport::outcome(BusyOutcome::NotSent {
             reason: "busy_source_unavailable".into(),
-            waits: true,
+            wait: BusyWait::Unproven,
             probe: Some(self.probe()),
         })
     }

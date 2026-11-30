@@ -63,7 +63,7 @@ fn legacy_turn_running() {
 
 fn live_input() -> IntakeSubmission {
     let message = MessageId::new(MESSAGE);
-    let request = crate::services::discord::IntakeRequest {
+    let request = crate::services::cluster::intake_turn::IntakeRequest {
         intake_outbox_id: None,
         channel_id: ChannelId::new(CHANNEL),
         user_msg_id: message,
@@ -328,7 +328,7 @@ const LIVE_SESSION: &str = "019e7942-0000-7000-8000-000000000002";
 const ROWS: usize = 40;
 
 fn codex_fixture(name: &str) -> String {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures");
     fs::read_to_string(dir.join(name)).unwrap()
 }
 

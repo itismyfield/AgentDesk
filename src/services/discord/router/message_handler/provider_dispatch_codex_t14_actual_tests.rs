@@ -137,7 +137,7 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     fresh.provider = ProviderKind::Codex;
     fresh.token_hash = TOKEN.into();
     fresh.api_port = 9;
-    fresh.health_registry = Arc::downgrade(&health);
+    fresh.health_registry = (&health).into();
     let sample = discord_mock::user_message(1, "owner identity");
     {
         let mut settings = shared.settings.write().await;
@@ -162,7 +162,10 @@ async fn scenario(server: &mut RealServer, home: &Path) {
         .expect("cache owned mock token");
     shared.restart.reconcile_done.store(true, Ordering::Release);
     health
-        .set_utility_bot_http_for_tests(discord::bot_role::UtilityBotRole::Notify, ctx.http.clone())
+        .set_utility_bot_http_for_tests(
+            crate::domain::bot_role::UtilityBotRole::Notify,
+            ctx.http.clone(),
+        )
         .await;
     let _rest = discord::shared_state::test_rest::install(ctx.http.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

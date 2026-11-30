@@ -16,6 +16,12 @@ pub(crate) enum Fault {
 impl Owner {
     pub(super) fn commit(&mut self, mut next: SnapshotV2) -> Result<(), String> {
         next.prune_retry_wait();
+        next.mark_unkeyed_departures(&self.snapshot);
+        // An uncapped hold leaves in the commit that takes its original out of the queue.
+        if !next.readiness_holds.is_empty() && self.snapshot.uncapped() {
+            next.prune_readiness_holds();
+        }
+        next.prune_hold_notices();
         if self.pending.is_some() {
             return Err("commit unknown: recovery required".into());
         }

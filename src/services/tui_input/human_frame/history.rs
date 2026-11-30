@@ -23,6 +23,7 @@ mod stamped;
 pub use stamped::READS as HISTORY_READS;
 pub(crate) use stamped::Token as KnownToken;
 pub mod v2;
+use v2::native::same_file_at_path;
 
 pub const CAPACITY: usize = 4096;
 
@@ -545,7 +546,7 @@ struct Taken {
 fn taken_rows(path: &Path, file: [u64; 2], from: u64) -> Option<Vec<Taken>> {
     use std::io::{BufRead, Seek, SeekFrom};
     let mut handle = std::fs::File::open(path).ok()?;
-    (file_id(&handle.metadata().ok()?) == file).then_some(())?;
+    same_file_at_path(file_id(&handle.metadata().ok()?), file).then_some(())?;
     handle.seek(SeekFrom::Start(from)).ok()?;
     let mut reader = std::io::BufReader::new(handle);
     let (mut rows, mut line, mut at) = (Vec::new(), Vec::new(), from);
@@ -662,7 +663,7 @@ fn discord_stop_entries(
         if entry.provider != "claude"
             || entry.session != session
             || entry.path != transcript
-            || entry.file != file
+            || !same_file_at_path(entry.file, file)
             || entry.append.is_some()
             || key["attempt"]["nonce"].as_str() != Some(entry.id.as_str())
             || registration["frame"]["class_hash"].as_str() != Some(entry.class_hash.as_str())
@@ -683,7 +684,7 @@ fn discord_stop_entries(
             && source.target["owner"] == session
             && source.session_id == native_session
             && source.transcript == transcript
-            && source.file == file
+            && source.file == entry.file
             && source.offset == entry.offset
         {
             accepted.push(entry);
@@ -781,7 +782,7 @@ fn owner_in(
     }
     for (path, file) in files {
         let mut entries: Vec<&Entry> = (store.entries.iter().filter(same))
-            .filter(|entry| entry.path == path && entry.file == file)
+            .filter(|entry| entry.path == path && same_file_at_path(entry.file, file))
             .collect();
         entries.sort_by_key(|entry| entry.offset);
         let from = entries.first().map_or(0, |entry| entry.offset);

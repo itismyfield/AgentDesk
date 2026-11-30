@@ -5,7 +5,7 @@ use super::{Completion, Leaf, codex_waits, refused};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::{busy_inject, owner_input};
 use crate::services::codex_tui::busy_inject as codex_inject;
-use crate::services::discord::health::CodexLedger;
+use crate::services::discord::queue_io::human_input::CodexLedger;
 use crate::services::session_host::HerdrTarget;
 
 /// One input as main's Codex busy transaction takes it, whichever host the pane runs on.
@@ -45,6 +45,7 @@ impl CodexInput {
         ) -> codex_inject::Outcome,
         probe: impl FnMut() -> Screen + Send + 'static,
     ) -> Completion {
+        let pre_key_hold = owner_input::pre_key_hold_enabled(self.channel);
         let request = codex_inject::Request {
             session: &self.session,
             rollout: &self.rollout,
@@ -70,7 +71,7 @@ impl CodexInput {
         if let Ok(codex_inject::Outcome::NotSent(codex_inject::Veto::Modal)) = outcome {
             super::super::held_watch::arm(self.channel, Box::new(probe));
         }
-        map(outcome, |detail| {
+        map(outcome, pre_key_hold, |detail| {
             unconfirmed(self.channel, &self.session, &self.nonce, detail)
         })
     }
@@ -173,8 +174,9 @@ pub(crate) fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64)
         admit_owned_codex_prompt, try_with_composer_mutation_lock,
     };
     use codex_inject::Veto;
-    let vetoed = |veto: Veto| refused(format!("{veto:?}"), codex_waits(veto));
     Box::new(move |frame| {
+        let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
+        let vetoed = |veto: Veto| refused(format!("{veto:?}"), codex_waits(veto), pre_key_hold);
         let send = || {
             let before = match admit_owned_codex_prompt(&session, &frame) {
                 Ok((_, before)) => Some(before),
@@ -183,7 +185,14 @@ pub(crate) fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64)
                     return vetoed(Veto::Modal);
                 }
                 Err(Ok(veto)) => return vetoed(veto),
-                Err(Err(prompt)) => return refused(prompt, false),
+                Err(Err(prompt)) => {
+                    let reason = if pre_key_hold {
+                        format!("invalid_prompt: {prompt}")
+                    } else {
+                        prompt
+                    };
+                    return refused(reason, super::Wait::Never, pre_key_hold);
+                }
             };
             let buffer = format!("agentdesk-owner-idle-{session}");
             let loaded = tempfile::NamedTempFile::new().ok().filter(|file| {
@@ -202,7 +211,7 @@ pub(crate) fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64)
             }
             if owner_input::ready_payload().is_err() || owner_input::start_payload().is_err() {
                 let _ = pane.ok(&["delete-buffer", "-b", &buffer]);
-                return refused("owner_refused".into(), false);
+                return refused("owner_refused".into(), super::Wait::Never, pre_key_hold);
             }
             owner_input::keyed();
             match codex_inject::key(
@@ -249,11 +258,12 @@ pub(crate) fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64)
 /// and a panic may have, and a local paste and Enter is the submission.
 fn map(
     outcome: std::thread::Result<codex_inject::Outcome>,
+    pre_key_hold: bool,
     alert: impl Fn(&'static str) -> String,
 ) -> Completion {
     use codex_inject::{Outcome, Unconfirmed};
     match outcome {
-        Ok(Outcome::NotSent(veto)) => refused(format!("{veto:?}"), codex_waits(veto)),
+        Ok(Outcome::NotSent(veto)) => refused(format!("{veto:?}"), codex_waits(veto), pre_key_hold),
         Ok(Outcome::Injected) => Completion::Submitted,
         Ok(Outcome::Unconfirmed(Unconfirmed::PasteFailed)) => {
             Completion::WriteUncertain(alert("paste_failed"))

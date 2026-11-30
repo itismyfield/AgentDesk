@@ -45,35 +45,41 @@ use claude_pass_tests::{claude_channel, claude_pane_live, claude_session_names};
 #[path = "../../claude_tui/hook_server/rehydration_ingress_tests.rs"]
 pub(super) mod claude_pass_tests;
 
-/// #3105 (codex P1 sub-case B): a tmux session whose dedupe mirror still holds a
-/// stale ClaudeTui binding but which is genuinely dead/orphaned — pane gone AND no
-/// LIVE watcher handle owns it — under which it is safe to drop the restored-owner
-/// binding and tombstone the mirror. EXCLUDES sub-case A (a live session whose
-/// registry entry was transiently evicted: pane still live → returns false →
-/// self-heals via `restore_owner_channel_for_tmux_session`). A
-/// `restored_owner_by_tmux_session` entry is NOT proof of life — it is the stale
-/// residue this eviction reclaims. P2: eviction is destructive, so the dead verdict
-/// resists a flake — the pane must read dead across `DEAD_ORPHANED_PANE_PROBE_
-/// SAMPLES` consecutive samples AND the hard `tmux_session_exists` must confirm the
-/// session is gone (a single soft "no live pane" read can NEVER evict).
 #[cfg(unix)]
 pub(super) fn claude_tui_session_is_dead_orphaned(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
-) -> bool {
-    // A live watcher handle is conclusive proof of life: never evict, never probe.
-    if shared
-        .tmux_watchers
-        .has_live_watcher_handle(tmux_session_name)
-    {
-        return false;
+    epoch: &TmuxMirrorEpoch,
+) -> Option<bool> {
+    tmux_pane_is_dead_orphaned(shared, tmux_session_name, epoch, claude_pane_live)
+}
+
+#[cfg(unix)]
+fn tmux_pane_is_dead_orphaned(
+    shared: &SharedData,
+    name: &str,
+    epoch: &TmuxMirrorEpoch,
+    pane_live: impl Fn(&str) -> bool,
+) -> Option<bool> {
+    if !epoch.marker_allows_eviction || shared.tmux_watchers.has_live_watcher_handle(name) {
+        return Some(false);
     }
     pane_is_confirmed_dead_orphaned(
-        || claude_pane_live(tmux_session_name),
-        || crate::services::tmux_diagnostics::tmux_session_pane_liveness(tmux_session_name),
+        || epoch.probe(name, || pane_live(name)),
+        || {
+            epoch.probe(name, || {
+                crate::services::tmux_diagnostics::tmux_session_pane_liveness(name)
+            })
+        },
         DEAD_ORPHANED_PANE_PROBE_SAMPLES,
         Some(DEAD_ORPHANED_PANE_PROBE_DELAY),
-    ) && host_admits(shared, &ProviderKind::Claude, tmux_session_name)
+    )
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    pub(super) static AFTER_DEAD_PANE_SAMPLE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// #3105 (codex P2): pure, testable core of the dead/orphaned pane decision (the
@@ -85,17 +91,21 @@ pub(super) fn claude_tui_session_is_dead_orphaned(
 /// every sample AND `session_exists` is false ⇒ true ⇒ the WARN spam stops.
 #[cfg(unix)]
 pub(super) fn pane_is_confirmed_dead_orphaned(
-    mut has_live_pane: impl FnMut() -> bool,
-    session_liveness: impl FnOnce() -> crate::services::platform::tmux::PaneLiveness,
+    mut has_live_pane: impl FnMut() -> Option<bool>,
+    session_liveness: impl FnOnce() -> Option<crate::services::platform::tmux::PaneLiveness>,
     samples: usize,
     inter_probe_delay: Option<Duration>,
-) -> bool {
+) -> Option<bool> {
     let samples = samples.max(1);
     for sample in 0..samples {
-        if has_live_pane() {
+        if has_live_pane()? {
             // Any live observation across the window means the session is alive
             // (or recovered from a flake): never evict.
-            return false;
+            return Some(false);
+        }
+        #[cfg(test)]
+        if let Some(after_sample) = AFTER_DEAD_PANE_SAMPLE.with_borrow_mut(Option::take) {
+            after_sample();
         }
         if sample + 1 < samples {
             if let Some(delay) = inter_probe_delay {
@@ -110,10 +120,10 @@ pub(super) fn pane_is_confirmed_dead_orphaned(
     }
     // Every soft probe agreed the pane is dead. Require the three-state hard
     // probe to confirm death; transport/permission failures preserve the mirror.
-    matches!(
-        session_liveness(),
+    Some(matches!(
+        session_liveness()?,
         crate::services::platform::tmux::PaneLiveness::DeadOrAbsent
-    )
+    ))
 }
 
 /// #3105 (codex P1 sub-case B): evict the stale dedupe mirror for every Claude
@@ -132,61 +142,22 @@ pub(super) fn pane_is_confirmed_dead_orphaned(
 /// session that is gone from this host), which is exactly why the previous
 /// in-`list` dead-pane branch could not reach it.
 #[cfg(unix)]
-pub(super) fn evict_dead_orphaned_claude_tui_mirrors(shared: &Arc<SharedData>) {
-    for (tmux_session_name, _binding) in
-        crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::ClaudeTui)
-    {
-        if !claude_tui_session_is_dead_orphaned(shared, &tmux_session_name) {
-            continue;
-        }
-        // Drop any leftover restored-owner binding (a dead session must never
-        // resolve an authoritative owner), then tombstone the dedupe mirror.
-        shared
-            .tmux_watchers
-            .clear_restored_owner_for_tmux_session(&tmux_session_name);
-        // #5188 (P1-A): the adopted-session authority is scoped to the PANE, so
-        // confirmed pane death is the one event that retires it. This is the
-        // only caller — the settle pass must never reach it, or the authority
-        // goes back to expiring on a ~500ms timer.
-        crate::services::tui_prompt_dedupe::forget_hook_adopted_claude_session_id(
-            &tmux_session_name,
-        );
-        let mirror_channel =
-            crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(&tmux_session_name)
-                .unwrap_or(0);
-        let permanent_loss_count =
-            super::super::idle_relay_drift::record_confirmed_dead_orphan_loss(
-                &ProviderKind::Claude,
-                &tmux_session_name,
-                mirror_channel,
-            );
-        if crate::services::tui_prompt_dedupe::evict_dead_tmux_mirror(&tmux_session_name) {
-            tracing::warn!(
-                tmux_session_name = %tmux_session_name,
-                provider = "claude",
-                permanent_loss_count,
-                "evicted stale dedupe mirror for dead/orphaned Claude TUI session \
-                 (pane gone, no live watcher); idle relay will no longer re-emit \
-                 per-poll drift/skip warnings for it"
-            );
-        }
-    }
+pub(super) fn evict_dead_orphaned_claude_tui_mirrors(shared: &Arc<SharedData>) -> MirrorHosts {
+    evict_dead_orphaned_tui_mirrors(
+        shared,
+        &ProviderKind::Claude,
+        RuntimeHandoffKind::ClaudeTui,
+        claude_tui_session_is_dead_orphaned,
+    )
 }
 
 #[cfg(unix)]
-fn codex_tui_session_is_dead_orphaned(shared: &Arc<SharedData>, tmux_session_name: &str) -> bool {
-    if shared
-        .tmux_watchers
-        .has_live_watcher_handle(tmux_session_name)
-    {
-        return false;
-    }
-    pane_is_confirmed_dead_orphaned(
-        || codex_pass_pane_is_live(tmux_session_name),
-        || crate::services::tmux_diagnostics::tmux_session_pane_liveness(tmux_session_name),
-        DEAD_ORPHANED_PANE_PROBE_SAMPLES,
-        Some(DEAD_ORPHANED_PANE_PROBE_DELAY),
-    ) && host_admits(shared, &ProviderKind::Codex, tmux_session_name)
+fn codex_tui_session_is_dead_orphaned(
+    shared: &Arc<SharedData>,
+    tmux_session_name: &str,
+    epoch: &TmuxMirrorEpoch,
+) -> Option<bool> {
+    tmux_pane_is_dead_orphaned(shared, tmux_session_name, epoch, codex_pass_pane_is_live)
 }
 
 #[cfg(all(unix, test))]
@@ -215,37 +186,87 @@ fn codex_pass_pane_is_live(tmux_session_name: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn evict_dead_orphaned_codex_tui_mirrors(shared: &Arc<SharedData>) {
-    for (tmux_session_name, _binding) in
-        crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::CodexTui)
-    {
-        if !codex_tui_session_is_dead_orphaned(shared, &tmux_session_name) {
-            continue;
-        }
-        shared
-            .tmux_watchers
-            .clear_restored_owner_for_tmux_session(&tmux_session_name);
-        let mirror_channel =
-            crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(&tmux_session_name)
-                .unwrap_or(0);
-        let permanent_loss_count =
-            super::super::idle_relay_drift::record_confirmed_dead_orphan_loss(
-                &ProviderKind::Codex,
-                &tmux_session_name,
-                mirror_channel,
-            );
-        if crate::services::tui_prompt_dedupe::evict_dead_tmux_mirror(&tmux_session_name) {
-            tracing::warn!(
-                tmux_session_name = %tmux_session_name,
-                provider = "codex",
-                permanent_loss_count,
-                "evicted stale dedupe mirror for dead/orphaned Codex TUI session \
-                 (pane gone, no live watcher); idle relay will no longer re-emit \
-                 per-poll drift/skip warnings for it"
-            );
-        }
-    }
+fn evict_dead_orphaned_codex_tui_mirrors(shared: &Arc<SharedData>) -> MirrorHosts {
+    evict_dead_orphaned_tui_mirrors(
+        shared,
+        &ProviderKind::Codex,
+        RuntimeHandoffKind::CodexTui,
+        codex_tui_session_is_dead_orphaned,
+    )
 }
+
+#[cfg(unix)]
+fn evict_dead_orphaned_tui_mirrors(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    kind: RuntimeHandoffKind,
+    dead_orphaned: impl Fn(&Arc<SharedData>, &str, &TmuxMirrorEpoch) -> Option<bool>,
+) -> MirrorHosts {
+    let mut hosts = HashMap::new();
+    for (name, binding) in crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(kind) {
+        let channel = crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(&name);
+        let restored = shared.tmux_watchers.owner_channel_for_tmux_session(&name);
+        let mut host = host_admits(shared, provider, &name, None);
+        match &host {
+            MirrorHost::Herdr(nonce) => {
+                evict_herdr_mirror(shared, &name, &binding, nonce.as_deref())
+            }
+            MirrorHost::Tmux(epoch) => {
+                let outcome = match dead_orphaned(shared, &name, epoch) {
+                    Some(true) => epoch.evict_confirmed_orphan(
+                        shared,
+                        provider,
+                        &name,
+                        Some(&binding),
+                        (channel, channel.unwrap_or(0)),
+                        restored,
+                    ),
+                    Some(false) => Some(()),
+                    None => None,
+                };
+                if outcome.is_none() {
+                    host = MirrorHost::Deferred;
+                }
+            }
+            MirrorHost::Deferred => {}
+        }
+        hosts.insert(name, host);
+    }
+    hosts
+}
+
+#[cfg(unix)]
+fn evict_herdr_mirror(
+    shared: &SharedData,
+    tmux_session_name: &str,
+    binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
+    herdr_nonce: Option<&str>,
+) {
+    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+        if crate::services::tui_prompt_dedupe::evict_previous_tmux_mirror_under_source_authority(
+            authority,
+            binding,
+            herdr_nonce,
+        ) {
+            shared
+                .tmux_watchers
+                .clear_restored_owner_for_tmux_session(tmux_session_name);
+            tracing::debug!(
+                tmux_session_name,
+                "evicted stale tmux mirror for Herdr session"
+            );
+        }
+    });
+}
+
+#[cfg(unix)]
+type MirrorHosts = HashMap<String, MirrorHost>;
+
+#[cfg(unix)]
+type MirrorHost = super::super::host_defer_gate::MirrorHost;
+
+#[cfg(unix)]
+pub(super) type TmuxMirrorEpoch = super::super::host_defer_gate::TmuxMirrorEpoch;
 
 #[cfg(unix)]
 pub(super) fn rehydrate_existing_claude_tui_bindings(shared: &Arc<SharedData>) {
@@ -254,12 +275,16 @@ pub(super) fn rehydrate_existing_claude_tui_bindings(shared: &Arc<SharedData>) {
     // #3105 (codex P1 sub-case B): tombstone stale mirrors for dead/orphaned
     // sessions BEFORE anything else, so the per-poll drift/skip WARN spam stops
     // even when the session is not present in `list_session_names()` at all.
-    evict_dead_orphaned_claude_tui_mirrors(shared);
+    let hosts = evict_dead_orphaned_claude_tui_mirrors(shared);
 
     match claude_session_names() {
         Ok(sessions) => {
+            super::super::host_defer_gate::retain_mirror_lookup_warnings(
+                &ProviderKind::Claude,
+                |name| hosts.contains_key(name) || sessions.iter().any(|listed| listed == name),
+            );
             for tmux_session_name in sessions {
-                let _ = rehydrate_claude_tui_pane(shared, &tmux_session_name);
+                let _ = rehydrate_claude_tui_pane_with_hosts(shared, &tmux_session_name, &hosts);
             }
             crate::services::claude_tui::hook_server::mark_boot_discovery_complete();
         }
@@ -275,14 +300,23 @@ pub(super) fn rehydrate_existing_claude_tui_bindings(shared: &Arc<SharedData>) {
 }
 
 /// One pane of the rehydrate pass; a durable Pending is restored before the binding judgment.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn rehydrate_claude_tui_pane(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
 ) -> Option<tokio::task::JoinHandle<()>> {
+    rehydrate_claude_tui_pane_with_hosts(shared, tmux_session_name, &HashMap::new())
+}
+
+#[cfg(unix)]
+fn rehydrate_claude_tui_pane_with_hosts(
+    shared: &Arc<SharedData>,
+    tmux_session_name: &str,
+    hosts: &MirrorHosts,
+) -> Option<tokio::task::JoinHandle<()>> {
     let before =
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
-    rehydrate_claude_tui_pane_inner(shared, tmux_session_name);
+    rehydrate_claude_tui_pane_inner(shared, tmux_session_name, hosts);
     if crate::services::discord::health::runtime_registry::runtime_registry().is_some() {
         return None;
     }
@@ -315,7 +349,7 @@ fn wake_attached_observer(
         tmux.to_owned(),
         channel,
         binding,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::tui_prompt_dedupe::binding_events::test_root(),
     )
 }
@@ -335,7 +369,7 @@ pub(crate) fn observer_binding_published(
     {
         published();
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let binding_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
     let Some(registry) = crate::services::discord::health::runtime_registry::runtime_registry()
     else {
@@ -369,7 +403,7 @@ pub(crate) fn observer_binding_published(
         let shared = registry.shared_for_provider_on_channel(&provider, ChannelId::new(channel)).await;
         if let Some(shared) = shared
             && let Some(wake) = wake_observed_source(&shared, &provider, tmux, channel, binding,
-                #[cfg(test)] binding_root,
+                #[cfg(any(test, feature = "test-support"))] binding_root,
             )
         {
             let _ = wake.await;
@@ -384,7 +418,7 @@ fn wake_observed_source(
     tmux: String,
     channel: u64,
     binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    #[cfg(test)] binding_root: Option<std::path::PathBuf>,
+    #[cfg(any(test, feature = "test-support"))] binding_root: Option<std::path::PathBuf>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if binding.session_id.as_deref().is_none_or(str::is_empty)
         || std::fs::metadata(&binding.output_path).is_err()
@@ -426,7 +460,7 @@ fn wake_observed_source(
             channel,
             &tmux,
             &binding,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             binding_root,
         )
         .await;
@@ -499,13 +533,16 @@ pub(in crate::services::discord) static OBSERVER_PUBLICATION_FOR_TESTS: std::syn
 > = std::sync::LazyLock::new(Default::default);
 
 #[cfg(unix)]
-fn rehydrate_claude_tui_pane_inner(shared: &Arc<SharedData>, tmux_session_name: &str) {
+fn rehydrate_claude_tui_pane_inner(
+    shared: &Arc<SharedData>,
+    tmux_session_name: &str,
+    hosts: &MirrorHosts,
+) {
     // #3018: dedupe lookup here is a diagnostic/mirror rehydration hint only
     // (subordinate to the freshly resolved channel below), never a routing
     // authority — the authoritative resolver is owner_channel_for_tmux_session.
     let existing_channel =
         crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(tmux_session_name);
-    let (fresh_binding, launch_context) = claude_launch_observation(tmux_session_name);
     // #3105: prefer the settings-derived (authoritative) channel; only fall
     // back to the dedupe mirror's last-seen channel for the dedupe binding
     // refresh below. The mirror's value must NOT be promoted into the
@@ -515,41 +552,41 @@ fn rehydrate_claude_tui_pane_inner(shared: &Arc<SharedData>, tmux_session_name: 
         Some(channel_id) if !names_another_host(tmux_session_name) => channel_id,
         _ => return,
     };
-    if !claude_pane_live(tmux_session_name) {
-        if !host_admits(shared, &ProviderKind::Claude, tmux_session_name) {
-            return;
-        }
-        // #3105: the restored owner binding is only valid for a LIVE session;
-        // drop it once the pane is gone so a dead session can never resolve.
-        shared
-            .tmux_watchers
-            .clear_restored_owner_for_tmux_session(tmux_session_name);
-        // #3105 (codex P1 sub-case B): a listed-but-dead pane with no live
-        // watcher is orphaned — also tombstone its stale dedupe mirror so the
-        // idle relay loop stops re-emitting the per-poll drift/skip WARN for
-        // it (the dead-pane branch previously only cleared the restored owner
-        // and left the mirror to spam). `clear_restored_owner_*` above already
-        // ran, so the dead-orphaned predicate cannot be masked by a stale
-        // restored owner here.
-        if claude_tui_session_is_dead_orphaned(shared, tmux_session_name) {
-            let permanent_loss_count =
-                super::super::idle_relay_drift::record_confirmed_dead_orphan_loss(
+    let host = hosts.get(tmux_session_name).cloned().unwrap_or_else(|| {
+        host_admits(
+            shared,
+            &ProviderKind::Claude,
+            tmux_session_name,
+            Some(channel_id),
+        )
+    });
+    let MirrorHost::Tmux(epoch) = host else {
+        return;
+    };
+    let existing_binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
+    let restored = shared
+        .tmux_watchers
+        .owner_channel_for_tmux_session(tmux_session_name);
+    match epoch.probe(tmux_session_name, || claude_pane_live(tmux_session_name)) {
+        None => return,
+        Some(false) => {
+            if claude_tui_session_is_dead_orphaned(shared, tmux_session_name, &epoch) == Some(true)
+            {
+                epoch.evict_confirmed_orphan(
+                    shared,
                     &ProviderKind::Claude,
                     tmux_session_name,
-                    channel_id,
-                );
-            if crate::services::tui_prompt_dedupe::evict_dead_tmux_mirror(tmux_session_name) {
-                tracing::warn!(
-                    tmux_session_name = %tmux_session_name,
-                    provider = "claude",
-                    permanent_loss_count,
-                    "evicted stale dedupe mirror for dead/orphaned Claude TUI session \
-                     (listed pane dead, no live watcher)"
+                    existing_binding.as_ref(),
+                    (existing_channel, channel_id),
+                    restored,
                 );
             }
+            return;
         }
-        return;
+        Some(true) => {}
     }
+    let (fresh_binding, launch_context) = claude_launch_observation(tmux_session_name);
     // #3105: self-heal the authoritative tmux-session→channel registry for a
     // LIVE Claude TUI session that has no live watcher handle (e.g. the slot
     // was evicted by a compact/restart/rebind and never re-claimed because
@@ -665,7 +702,7 @@ fn rehydrate_claude_tui_pane_inner(shared: &Arc<SharedData>, tmux_session_name: 
 /// One Codex discovery pass: Herdr reconnect, then owner repair and binding of live tmux panes.
 #[cfg(unix)]
 pub(super) fn rehydrate_existing_codex_tui_bindings(shared: &Arc<SharedData>) {
-    evict_dead_orphaned_codex_tui_mirrors(shared);
+    let mut hosts = evict_dead_orphaned_codex_tui_mirrors(shared);
     // Codex Herdr rows, read whether or not tmux answers; off Herdr this reads nothing.
     super::super::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared(
         shared,
@@ -678,16 +715,33 @@ pub(super) fn rehydrate_existing_codex_tui_bindings(shared: &Arc<SharedData>) {
             return;
         }
     };
+    for name in &sessions {
+        if tmux_session_is_codex_tui(name) {
+            hosts.entry(name.clone()).or_insert_with(|| {
+                let channel = resolve_rehydrated_tmux_channel_id(&ProviderKind::Codex, name)
+                    .or_else(|| {
+                        crate::services::tui_prompt_dedupe::codex_verified_discovered_channel(name)
+                    });
+                host_admits(shared, &ProviderKind::Codex, name, channel)
+            });
+        }
+    }
+    super::super::host_defer_gate::retain_mirror_lookup_warnings(&ProviderKind::Codex, |name| {
+        hosts.contains_key(name)
+    });
     sessions.sort_by(|left, right| {
         codex_tui_launch_modified_since(right)
             .cmp(&codex_tui_launch_modified_since(left))
             .then_with(|| left.cmp(right))
     });
 
-    let rehydrate_plan = codex_tui_rehydrate_plan(&sessions);
+    let rehydrate_plan = codex_tui_rehydrate_plan(&sessions, &mut hosts);
     let mut claimed_rollout_paths = claimed_codex_tui_rollout_paths();
 
     for tmux_session_name in sessions {
+        let Some(MirrorHost::Tmux(epoch)) = hosts.get(&tmux_session_name) else {
+            continue;
+        };
         if !tmux_session_is_codex_tui(&tmux_session_name) {
             continue;
         }
@@ -700,37 +754,37 @@ pub(super) fn rehydrate_existing_codex_tui_bindings(shared: &Arc<SharedData>) {
                     )
                 },
             );
-        let Some(channel_id) = authoritative_channel.or_else(|| {
-            crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(&tmux_session_name)
-        }) else {
+        let mirror_channel =
+            crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(&tmux_session_name);
+        let Some(channel_id) = authoritative_channel.or(mirror_channel) else {
             continue;
         };
-
-        if !codex_pass_pane_is_live(&tmux_session_name) {
-            if !host_admits(shared, &ProviderKind::Codex, &tmux_session_name) {
-                continue;
-            }
-            shared
-                .tmux_watchers
-                .clear_restored_owner_for_tmux_session(&tmux_session_name);
-            if codex_tui_session_is_dead_orphaned(shared, &tmux_session_name) {
-                let permanent_loss_count =
-                    super::super::idle_relay_drift::record_confirmed_dead_orphan_loss(
+        let before = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
+            &tmux_session_name,
+        );
+        let restored = shared
+            .tmux_watchers
+            .owner_channel_for_tmux_session(&tmux_session_name);
+        match epoch.probe(&tmux_session_name, || {
+            codex_pass_pane_is_live(&tmux_session_name)
+        }) {
+            None => continue,
+            Some(false) => {
+                if codex_tui_session_is_dead_orphaned(shared, &tmux_session_name, epoch)
+                    == Some(true)
+                {
+                    epoch.evict_confirmed_orphan(
+                        shared,
                         &ProviderKind::Codex,
                         &tmux_session_name,
-                        channel_id,
-                    );
-                if crate::services::tui_prompt_dedupe::evict_dead_tmux_mirror(&tmux_session_name) {
-                    tracing::warn!(
-                        tmux_session_name = %tmux_session_name,
-                        provider = "codex",
-                        permanent_loss_count,
-                        "evicted stale dedupe mirror for dead/orphaned Codex TUI session \
-                         (listed pane dead, no live watcher)"
+                        before.as_ref(),
+                        (mirror_channel, channel_id),
+                        restored,
                     );
                 }
+                continue;
             }
-            continue;
+            Some(true) => {}
         }
 
         if let Some(authoritative_channel) = authoritative_channel {
@@ -738,6 +792,7 @@ pub(super) fn rehydrate_existing_codex_tui_bindings(shared: &Arc<SharedData>) {
                 shared,
                 &tmux_session_name,
                 authoritative_channel,
+                epoch,
             ) else {
                 continue;
             };
@@ -752,11 +807,8 @@ pub(super) fn rehydrate_existing_codex_tui_bindings(shared: &Arc<SharedData>) {
             }
         }
 
-        let before = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
-            &tmux_session_name,
-        );
         let Some(fresh) = rehydrate_codex_tui_binding_transaction(
-            &tmux_session_name,
+            (&tmux_session_name, epoch),
             channel_id,
             &claimed_rollout_paths,
             &rehydrate_plan.reserved_rollout_paths,
@@ -789,7 +841,7 @@ pub(super) fn rehydrate_existing_codex_tui_bindings(shared: &Arc<SharedData>) {
 
 #[cfg(unix)]
 fn rehydrate_codex_tui_binding_transaction(
-    tmux_session_name: &str,
+    pane: (&str, &TmuxMirrorEpoch),
     channel_id: u64,
     claimed_rollout_paths: &HashSet<PathBuf>,
     reserved_rollout_paths: &HashSet<PathBuf>,
@@ -797,10 +849,16 @@ fn rehydrate_codex_tui_binding_transaction(
     allow_markerless_cwd_fallback: bool,
     observe_before_register: impl FnOnce(),
 ) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
+    let (tmux_session_name, epoch) = pane;
     // Restore durable claims before discovery asks the generic publication gate.
-    let recovered = crate::services::tui_prompt_dedupe::recover_discovered_codex_binding(
+    let recovered = crate::services::tmux_common::with_tmux_source_authority(
         tmux_session_name,
-        channel_id,
+        |authority| {
+            epoch.is_current(authority)
+                && crate::services::tui_prompt_dedupe::recover_discovered_codex_binding_under_source_authority(
+                    authority, channel_id,
+                )
+        },
     );
     if !recovered {
         return None;
@@ -811,6 +869,9 @@ fn rehydrate_codex_tui_binding_transaction(
         channel_id,
         observe_before_register,
         |authority, existing| {
+            if !epoch.is_current(authority) {
+                return None;
+            }
             let existing = codex_marker::normalize_existing(authority, existing)?;
             if let Some(existing) = existing
                 && existing.runtime_kind == RuntimeHandoffKind::CodexTui
@@ -876,7 +937,7 @@ fn rehydrate_codex_tui_binding_transaction(
                 return Some((fresh, true));
             }
             rehydrated_codex_tui_binding_for_tmux_session(
-                tmux_session_name,
+                (authority, epoch),
                 claimed_rollout_paths,
                 reserved_rollout_paths,
                 duplicate_marker_paths,
@@ -899,7 +960,10 @@ pub(crate) fn rehydrate_codex_tui_binding_for_tests(
     let none = HashSet::new();
     let claims = claimed_codex_tui_rollout_paths();
     rehydrate_codex_tui_binding_transaction(
-        tmux_session_name,
+        (
+            tmux_session_name,
+            &TmuxMirrorEpoch::capture(tmux_session_name)?,
+        ),
         channel_id,
         &claims,
         &none,
@@ -948,6 +1012,7 @@ struct CodexTuiRehydratePlan {
 #[derive(Debug, Clone)]
 struct CodexTuiRehydrateObservation {
     tmux_session_name: String,
+    deferred: bool,
     live_pane: bool,
     canonical_cwd: Option<PathBuf>,
     existing_binding_path: Option<PathBuf>,
@@ -955,28 +1020,50 @@ struct CodexTuiRehydrateObservation {
 }
 
 #[cfg(unix)]
-fn codex_tui_rehydrate_observations(sessions: &[String]) -> Vec<CodexTuiRehydrateObservation> {
+fn codex_tui_rehydrate_observations(
+    sessions: &[String],
+    hosts: &mut MirrorHosts,
+) -> Vec<CodexTuiRehydrateObservation> {
     let mut observations = Vec::new();
     for tmux_session_name in sessions {
-        if !tmux_session_is_codex_tui(tmux_session_name) {
+        let Some(host) = hosts.get_mut(tmux_session_name) else {
             continue;
+        };
+        let mut live_pane = false;
+        let mut canonical_cwd = None;
+        if let MirrorHost::Tmux(epoch) = &*host
+            && tmux_session_is_codex_tui(tmux_session_name)
+        {
+            match epoch.probe(tmux_session_name, || {
+                codex_pass_pane_is_live(tmux_session_name)
+            }) {
+                Some(true) => {
+                    if let Some(cwd) = epoch.probe(tmux_session_name, || {
+                        crate::services::session_host::TmuxHost.pane_current_path(tmux_session_name)
+                    }) {
+                        live_pane = true;
+                        canonical_cwd = cwd
+                            .map(PathBuf::from)
+                            .map(|cwd| std::fs::canonicalize(&cwd).unwrap_or(cwd));
+                    } else {
+                        *host = MirrorHost::Deferred;
+                    }
+                }
+                Some(false) => {}
+                None => *host = MirrorHost::Deferred,
+            }
         }
-        let live_pane = codex_pass_pane_is_live(tmux_session_name);
-        let canonical_cwd = live_pane
-            .then(|| crate::services::session_host::TmuxHost.pane_current_path(tmux_session_name))
-            .flatten()
-            .map(PathBuf::from)
-            .map(|cwd| std::fs::canonicalize(&cwd).unwrap_or(cwd));
         let marker_path =
             crate::services::codex_tui::session::read_codex_tui_rollout_marker(tmux_session_name)
                 .and_then(|marker| {
-                    marker
-                        .rollout_path
-                        .exists()
-                        .then(|| canonical_rollout_claim_path(&marker.rollout_path))
+                    let path = &marker.rollout_path;
+                    (path.is_file()
+                        && !crate::services::codex_tui::rollout_index::rollout_is_subagent(path))
+                    .then(|| canonical_rollout_claim_path(path))
                 });
         observations.push(CodexTuiRehydrateObservation {
             tmux_session_name: tmux_session_name.clone(),
+            deferred: matches!(host, MirrorHost::Deferred),
             live_pane,
             canonical_cwd,
             existing_binding_path: codex_tui_existing_valid_binding_path(tmux_session_name),
@@ -987,8 +1074,8 @@ fn codex_tui_rehydrate_observations(sessions: &[String]) -> Vec<CodexTuiRehydrat
 }
 
 #[cfg(unix)]
-fn codex_tui_rehydrate_plan(sessions: &[String]) -> CodexTuiRehydratePlan {
-    codex_tui_rehydrate_plan_from_observations(codex_tui_rehydrate_observations(sessions))
+fn codex_tui_rehydrate_plan(sessions: &[String], hosts: &mut MirrorHosts) -> CodexTuiRehydratePlan {
+    codex_tui_rehydrate_plan_from_observations(codex_tui_rehydrate_observations(sessions, hosts))
 }
 
 #[cfg(unix)]
@@ -1037,8 +1124,19 @@ fn codex_tui_rehydrate_plan_from_observations(
                 .flatten()
         })
         .collect();
-    let markerless_fallback_allowed_sessions =
-        markerless_codex_tui_fallback_allowed_from_cwds(markerless_cwd_by_tmux);
+    let unknown_claimant = observations.iter().any(|observation| {
+        observation.deferred
+            && observation.existing_binding_path.is_none()
+            && observation
+                .marker_path
+                .as_ref()
+                .is_none_or(|path| duplicate_marker_paths.contains(path))
+    });
+    let markerless_fallback_allowed_sessions = if unknown_claimant {
+        HashSet::new()
+    } else {
+        markerless_codex_tui_fallback_allowed_from_cwds(markerless_cwd_by_tmux)
+    };
 
     CodexTuiRehydratePlan {
         reserved_rollout_paths,
@@ -1055,7 +1153,7 @@ fn codex_tui_existing_valid_binding_path(tmux_session_name: &str) -> Option<Path
         return None;
     }
     let path = PathBuf::from(binding.output_path);
-    path.exists().then(|| canonical_rollout_claim_path(&path))
+    path.is_file().then(|| canonical_rollout_claim_path(&path))
 }
 
 #[cfg(unix)]
@@ -1126,13 +1224,18 @@ pub(in crate::services::discord) fn codex_tui_rehydrated_binding_from_rollout_pa
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn rehydrated_codex_tui_binding_for_tmux_session(
-    tmux_session_name: &str,
+fn rehydrated_codex_tui_binding_for_tmux_session(
+    pane: (
+        &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        &TmuxMirrorEpoch,
+    ),
     claimed_rollout_paths: &HashSet<PathBuf>,
     reserved_rollout_paths: &HashSet<PathBuf>,
     duplicate_marker_paths: &HashSet<PathBuf>,
     allow_markerless_cwd_fallback: bool,
 ) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
+    let (authority, epoch) = pane;
+    let tmux_session_name = authority.session();
     if let Some(marker) =
         crate::services::codex_tui::session::read_codex_tui_rollout_marker(tmux_session_name)
     {
@@ -1164,6 +1267,9 @@ pub(in crate::services::discord) fn rehydrated_codex_tui_binding_for_tmux_sessio
             tmux_session_name,
             "skipping markerless Codex TUI rollout rehydrate fallback because cwd is ambiguous"
         );
+        return None;
+    }
+    if !epoch.is_current(authority) {
         return None;
     }
     let cwd = crate::services::session_host::TmuxHost.pane_current_path(tmux_session_name)?;
@@ -1277,6 +1383,7 @@ mod tests {
     ) -> CodexTuiRehydrateObservation {
         CodexTuiRehydrateObservation {
             tmux_session_name: tmux_session_name.to_string(),
+            deferred: false,
             live_pane: cwd.is_some(),
             canonical_cwd: cwd.map(PathBuf::from),
             existing_binding_path: existing_binding_path.map(PathBuf::from),
@@ -1362,14 +1469,19 @@ mod tests {
     #[test]
     fn codex_tui_rehydrate_plan_reserves_marker_paths_before_markerless_fallback() {
         let marker_path = "/tmp/agentdesk-marker-backed-rollout.jsonl";
-        let plan = codex_tui_rehydrate_plan_from_observations(vec![
-            codex_tui_observation("AgentDesk-codex-markerless", Some("/repo"), None, None),
-            codex_tui_observation(
+        let host_deferred = CodexTuiRehydrateObservation {
+            deferred: true,
+            live_pane: false,
+            ..codex_tui_observation(
                 "AgentDesk-codex-marker-backed",
-                Some("/repo"),
+                None,
                 None,
                 Some(marker_path),
-            ),
+            )
+        };
+        let plan = codex_tui_rehydrate_plan_from_observations(vec![
+            codex_tui_observation("AgentDesk-codex-markerless", Some("/repo"), None, None),
+            host_deferred,
         ]);
 
         assert!(
@@ -1425,8 +1537,7 @@ mod tests {
             }
         }
 
-        // A dead pane's relay mirror and restored owner are dropped only for a session the host
-        // guard admits, in the unlisted sweep and the listed-pane pass of both providers.
+        // Probe only tmux sessions, and evict only dead orphans or confirmed Herdr mirrors.
         #[test]
         fn a_dead_pane_mirror_is_evicted_only_for_what_the_host_guard_admits_pg() {
             let _root = crate::config::TestRuntimeRootGuard::new();
@@ -1456,7 +1567,40 @@ mod tests {
                                     provider,
                                     &name,
                                 );
-                            case.seed(&pool, &key, &name, channel).await;
+                            match case {
+                                Case::Stored(Stored::Missing) => {}
+                                Case::Stored(Stored::MissingHerdrMarker) => {
+                                    case.seed(&pool, &key, &name, channel).await;
+                                }
+                                _ => {
+                                    let mut row_owner = owner(&channel.to_string());
+                                    row_owner.provider = provider.as_str().to_string();
+                                    row_owner.discord_token_hash = shared.token_hash.clone();
+                                    let mut hosted = record(&row_owner, "fixture", HostedState::Bound);
+                                    hosted.expected.as_mut().unwrap().binding_provider =
+                                        row_owner.provider.clone();
+                                    let raw = match case {
+                                        Case::Stored(Stored::Hosted) => Some(wire(&hosted)),
+                                        Case::Stored(Stored::Future) => Some(future_schema(&row_owner)),
+                                        Case::Conflict => {
+                                            hosted.owner.channel_id = "1".to_string();
+                                            hosted.source_ref.channel = "1".to_string();
+                                            Some(wire(&hosted))
+                                        }
+                                        _ => None,
+                                    };
+                                    let seed = crate::services::discord::host_key_derivation::tests::seed_row;
+                                    seed(&pool, provider.as_str(), Some(&shared.token_hash), &key, channel, raw).await;
+                                    if case == Case::Stored(Stored::LegacyHerdrMarker) {
+                                        Case::Stored(Stored::MissingHerdrMarker)
+                                            .seed(&pool, &key, &name, channel).await;
+                                    }
+                                }
+                            }
+                            if listed && *kind == RuntimeHandoffKind::CodexTui {
+                                crate::services::tmux_common::write_tmux_runtime_kind_marker(&name, *kind)
+                                    .unwrap();
+                            }
                             dedupe::register_tmux_runtime_binding(&name, binding(*kind));
                             dedupe::register_tmux_channel(&name, channel);
                             let owner = ChannelId::new(channel);
@@ -1491,7 +1635,7 @@ mod tests {
                     let tui = binding(RuntimeHandoffKind::ClaudeTui);
                     dedupe::register_tmux_runtime_binding(&name, tui);
                     dedupe::register_tmux_channel(&name, channel);
-                    second.push((name, stored == Stored::Legacy));
+                    second.push((name, matches!(stored, Stored::Legacy | Stored::Hosted)));
                 }
 
                 let unread = "AgentDesk-claude-p4c1-evict-unread";
@@ -1520,6 +1664,8 @@ mod tests {
                 };
                 let keys = || sessions.iter().map(|(_, key, ..)| key.clone()).collect();
                 let rows_before = rows(keys()).await;
+                let live = &sessions[0].0;
+                tmux.live(live);
                 tmux.list(&listed);
                 let pass = shared.clone();
                 tokio::task::spawn_blocking(move || {
@@ -1529,6 +1675,7 @@ mod tests {
                 .await
                 .expect("rehydrate pass");
                 assert_eq!(rows(keys()).await, rows_before, "eviction is memory only");
+                let calls = tmux.take_calls();
                 for (name, _, listed, case) in &sessions {
                     let mirrored = dedupe::runtime_binding_for_tmux_session(name).is_some();
                     let owned = shared
@@ -1536,8 +1683,16 @@ mod tests {
                         .owner_channel_for_tmux_session(name)
                         .is_some();
                     let label = format!("{name} listed={listed} {case:?}");
-                    assert_eq!(mirrored, !case.admitted(), "{label}: mirror");
-                    assert_eq!(owned, !case.admitted(), "{label}: restored owner");
+                    let herdr = matches!(case, Case::Stored(
+                        Stored::Hosted | Stored::MissingHerdrMarker | Stored::LegacyHerdrMarker
+                    ));
+                    let probes = calls.iter().any(|call| call.split_whitespace().any(|arg| {
+                        arg.strip_prefix('=').unwrap_or(arg).trim_end_matches(':') == name
+                    }));
+                    assert_eq!(probes, case.admitted(), "{label}: tmux probe");
+                    let evicted = herdr || (case.admitted() && name != live);
+                    assert_eq!(mirrored, !evicted, "{label}: mirror");
+                    assert_eq!(owned, !evicted, "{label}: restored owner");
                 }
                 for (name, admitted) in &second {
                     let mirrored = dedupe::runtime_binding_for_tmux_session(name).is_some();
@@ -1554,6 +1709,129 @@ mod tests {
                     .expect("rehydrate pass");
                 let kept = dedupe::runtime_binding_for_tmux_session(unread);
                 assert!(kept.is_some(), "a failed row read is not a legacy answer");
+                db.drop().await;
+            });
+        }
+
+        #[test]
+        fn mirror_warning_rearms_after_the_session_leaves_rehydration() {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let _dedupe = dedupe::TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            dedupe::reset_state_for_tests();
+            let _tmux = ScriptedTmux::install();
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let pool = {
+                let _entered = runtime.enter();
+                sqlx::postgres::PgPoolOptions::new()
+                    .connect_lazy("postgres://fixture@127.0.0.1:1/fixture")
+                    .unwrap()
+            };
+            let shared =
+                crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
+            let name = "AgentDesk-claude-mirror-warning-lifetime";
+            let log = tempfile::NamedTempFile::new().unwrap();
+            let writer = log.reopen().unwrap();
+            crate::logging::test_capture::pin_callsite_interest();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.try_clone().unwrap())
+                .finish();
+            let tick = || rehydrate_existing_claude_tui_bindings(&shared);
+            tracing::subscriber::with_default(subscriber, || {
+                for incarnation in 1..=2 {
+                    dedupe::register_tmux_runtime_binding(
+                        name,
+                        binding(RuntimeHandoffKind::ClaudeTui),
+                    );
+                    tick();
+                    tick();
+                    let warnings = std::fs::read_to_string(log.path())
+                        .unwrap()
+                        .lines()
+                        .filter(|line| {
+                            line.contains(name) && line.contains("no runtime for the host check")
+                        })
+                        .count();
+                    assert_eq!(warnings, incarnation);
+                    assert!(dedupe::evict_dead_tmux_mirror(name));
+                    tick();
+                }
+            });
+            dedupe::reset_state_for_tests();
+        }
+
+        #[test]
+        fn mirror_host_timeout_keeps_and_retries_with_one_warning_until_success_pg() {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let _dedupe = dedupe::TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                dedupe::reset_state_for_tests();
+                let tmux = ScriptedTmux::install();
+                let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+                let pool = db.connect_and_migrate_with_max_connections(1).await;
+                let shared =
+                    crate::services::discord::host_teardown_gate::test_support::shared_on(&pool)
+                        .await;
+                let name = "AgentDesk-claude-mirror-timeout-fixture";
+                let register = || {
+                    dedupe::register_tmux_runtime_binding(
+                        name,
+                        binding(RuntimeHandoffKind::ClaudeTui),
+                    )
+                };
+                let mirrored = || dedupe::runtime_binding_for_tmux_session(name).is_some();
+                let log = tempfile::NamedTempFile::new().unwrap();
+                let writer = log.reopen().unwrap();
+                crate::logging::test_capture::pin_callsite_interest();
+                let dispatch = tracing::Dispatch::new(
+                    tracing_subscriber::fmt()
+                        .with_ansi(false)
+                        .with_writer(move || writer.try_clone().unwrap())
+                        .finish(),
+                );
+                let tick = || {
+                    let shared = shared.clone();
+                    let dispatch = dispatch.clone();
+                    tokio::task::spawn_blocking(move || {
+                        tracing::dispatcher::with_default(&dispatch, || {
+                            evict_dead_orphaned_claude_tui_mirrors(&shared);
+                        });
+                    })
+                };
+                let warnings = || {
+                    std::fs::read_to_string(log.path())
+                        .unwrap()
+                        .lines()
+                        .filter(|line| {
+                            line.contains(name)
+                                && line.contains("host check timed out; mirror kept")
+                        })
+                        .count()
+                };
+                register();
+                let held = pool.acquire().await.unwrap();
+                for _ in 0..2 {
+                    tick().await.unwrap();
+                    assert!(mirrored());
+                }
+                let calls = tmux.take_calls();
+                assert_eq!((warnings(), calls.len()), (1, 0), "{calls:?}");
+                drop(held);
+                tick().await.unwrap();
+                assert!(!mirrored(), "the next tick must retry the host lookup");
+                assert!(!tmux.take_calls().is_empty());
+                register();
+                let held = pool.acquire().await.unwrap();
+                tick().await.unwrap();
+                assert!(mirrored());
+                assert!(tmux.take_calls().is_empty());
+                assert_eq!(warnings(), 2, "success must re-arm the warning");
+                drop(held);
+                pool.close().await;
                 db.drop().await;
             });
         }

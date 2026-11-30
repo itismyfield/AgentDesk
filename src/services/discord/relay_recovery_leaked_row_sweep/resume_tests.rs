@@ -243,6 +243,7 @@ async fn run_case(case: Case, channel_id: u64) {
     let delivered = Arc::new(AtomicUsize::new(0));
     let (looked_tx, mut looked) = mpsc::unbounded_channel();
     let owner = Arc::new(Drive {
+        notice: None,
         mailbox: mailbox.clone(),
         channel: channel_id,
         handoff: start_behind_row(mailbox.clone(), channel_id, delivered.clone(), looked_tx),

@@ -95,7 +95,7 @@ impl Pane {
         };
         let dir = tempfile::tempdir().unwrap();
         let rollout = dir.path().join("rollout.jsonl");
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let fixture = Path::new(crate::runtime_layout::REPO_ROOT)
             .join("tests/fixtures/codex_busy_inject/model_turn.jsonl");
         let records: String = std::fs::read_to_string(fixture)
             .unwrap()
@@ -454,6 +454,7 @@ fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
             })
         });
         let drive = Arc::new(Drive {
+            notice: None,
             mailbox: mailbox.clone(),
             channel: pane.channel,
             handoff,

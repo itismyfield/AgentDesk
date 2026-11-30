@@ -1,21 +1,21 @@
 mod activity_heartbeat;
 pub(in crate::services::discord) mod before_start_stop;
-mod bridge_entry_persist;
-mod bridge_latency_spans;
+pub(in crate::services::discord) mod bridge_entry_persist;
+pub(crate) mod bridge_latency_spans;
 mod cancel_finalize_policy;
 pub(in crate::services::discord) mod chunk_compose;
 mod completion_guard;
 mod completion_postlude;
 mod context_window;
-mod current_message_anchor;
+pub(in crate::services::discord) mod current_message_anchor;
 #[cfg(unix)]
 mod early_tui_completion;
-mod finalize_epilogue;
+pub(in crate::services::discord) mod finalize_epilogue;
 pub(in crate::services::discord) mod followup_requeue;
 mod guards;
-mod headless_delivery;
+pub(in crate::services::discord) mod headless_delivery;
 mod memory_lifecycle;
-mod output_lifecycle;
+pub(crate) mod output_lifecycle;
 mod panel_lifecycle;
 mod post_loop_finalize;
 mod recall_feedback;
@@ -24,44 +24,42 @@ pub(in crate::services::discord) mod recovery_text;
 pub(crate) mod replay_policy;
 mod response_delivery;
 pub(super) use response_delivery::stream_body_ownership_peek;
-#[cfg(test)]
-pub(in crate::services::discord) use response_delivery::{
-    STREAM_TEST_EVENTS, record_stream_test_event,
-};
+#[cfg(any(test, feature = "test-support"))]
+mod stream_trace_test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use stream_trace_test_support::{STREAM_TEST_EVENTS, record_stream_test_event};
 pub(in crate::services::discord) mod retry_prompt_store;
 mod retry_state;
-mod runtime_handoff_loop;
-mod single_message_footer;
+pub(in crate::services::discord) mod runtime_handoff_loop;
+pub(in crate::services::discord) mod single_message_footer;
 mod skill_usage;
 pub(in crate::services::discord) use adk_runtime::services::discord::turn_bridge::stale_resume;
 
 pub(in crate::services::discord) mod native_input;
 mod status_panel;
-mod stream_loop;
+pub(in crate::services::discord) mod stream_loop;
 #[cfg(test)]
 pub(crate) use stream_loop::types::terminal_prepare_test::{
     TERMINAL_PREPARE_TEST_HOOK, TerminalPrepareTestHook,
 };
-mod session_row_writer;
+pub(crate) mod session_row_writer;
 mod stream_receiver;
-mod stream_tick;
+pub(in crate::services::discord) mod stream_tick;
 mod streaming_edit_text;
 mod task_notification_lifecycle;
 mod terminal_controller_cutover;
 #[cfg(unix)]
 pub(in crate::services::discord) use stream_loop::types::publish_retained_terminal_recovery;
-mod terminal_delivery;
-mod terminal_outcome_delivery;
+pub(in crate::services::discord) mod terminal_delivery;
+pub(in crate::services::discord) mod terminal_outcome_delivery;
 mod thinking;
-mod tmux_runtime;
+pub(in crate::services::discord) mod tmux_runtime;
 mod turn_analytics;
 mod two_message_panel;
-mod watcher_handoff;
+pub(crate) mod watcher_handoff;
 mod watcher_orphan_cleanup;
 use super::gateway::TurnGateway;
-use super::restart_report::{
-    RestartAttempt, RestartReportContext, announce_restart, clear_restart_report,
-};
+use super::outbound::restart_report_types::{RestartAttempt, RestartReportContext};
 use super::turn_view_reconciler::{
     note_intake_turn_cleared_via_shared as tv_clear,
     note_intake_turn_completed_via_shared as tv_done,
@@ -133,7 +131,6 @@ pub(super) use task_notification_lifecycle::{
     merge_task_notification_kind, release_task_notification_kind,
     task_notification_closes_background_child,
 };
-pub(crate) use tmux_runtime::TmuxCleanupPolicy;
 pub(super) use tmux_runtime::bind_cancel_token_tmux_runtime;
 pub(super) use tmux_runtime::cancel_active_token;
 pub(super) use tmux_runtime::handoff_interrupted_message;
@@ -173,7 +170,7 @@ use current_message_anchor::{
     unbound_current_message_candidate,
 };
 use guards::{make_bridge_guards, resolve_guard_owner_channel};
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use headless_delivery::enqueue_headless_turn_row_for_test;
 use headless_delivery::{
     cleanup_headless_streaming_placeholder_after_delivery, enqueue_claimed_headless_delivery,
@@ -227,7 +224,7 @@ use turn_analytics::{
     turn_duration_ms,
 };
 use watcher_handoff::{live_watcher_registered_for_relay, should_delegate_bridge_relay_to_watcher};
-mod context;
+pub(in crate::services::discord) mod context;
 use super::tmux_watcher_registry::WatcherClaimIncarnation;
 pub(super) use bridge_entry_persist::spawn_turn_bridge;
 pub(super) use context::{BridgeCompletionSignal, TurnBridgeContext, WatcherHandoffClaimOutcome};
@@ -264,13 +261,12 @@ pub(in crate::services::discord) fn spawn_turn_bridge_with_pin(
         session_key = tracing::field::debug(bridge.adk_session_key.as_deref()),
         turn_id = %bridge_turn_id,
     );
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     let probe_channel = bridge.channel_id;
     let _bridge_task = super::task_supervisor::spawn_observed("discord_turn_bridge", async move {
         let _bridge_lifetime = bridge_lifetime;
         let _original_registration = original_registration;
-        #[cfg(test)]
-        #[cfg(unix)]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         cancel_backstop_test_support::pause(bridge.channel_id).await;
         let channel_id = bridge.channel_id;
         let provider = bridge.provider.clone();
@@ -441,7 +437,7 @@ pub(in crate::services::discord) fn spawn_turn_bridge_with_pin(
         // #5707: observe after own clear; the unbounded prior window can overlap provider work.
         let clear_fence = tokio::sync::OnceCell::new();
         let mut rx = capture_bridge_clear_fence(shared_owned.as_ref(), channel_id, rx, &clear_fence).await;
-        #[cfg(all(test, unix))]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         resume_pin_tests::after_bridge_capture(channel_id).await;
         // #3813: observation-only bridge latency spans share `turn_start`.
         let mut bridge_spans = BridgeLatencySpans::starting_at(turn_start);
@@ -972,19 +968,36 @@ pub(in crate::services::discord) fn spawn_turn_bridge_with_pin(
 
         // completion_tx is sent automatically by CompletionGuard on drop
     }.instrument(bridge_span));
-    #[cfg(test)]
-    #[cfg(unix)]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     cancel_backstop_test_support::record(probe_channel, _bridge_task.abort_handle());
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     resume_pin_tests::observe_bridge_completion(probe_channel, _bridge_task);
 }
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) mod cancel_backstop_test_support;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(crate) mod cancel_backstop_test_support;
 #[cfg(test)]
 pub(in crate::services::discord) use terminal_outcome_delivery::custody_test_adapter;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) mod resume_pin_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+mod resume_pin_hook_test_support;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(in crate::services::discord) mod resume_pin_tests {
+    pub(in crate::services::discord) mod probes {
+        pub(in crate::services::discord) use super::super::resume_pin_hook_test_support::{
+            BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE, WRONG_CAPTURE_CHANNEL,
+        };
+    }
+
+    pub(in crate::services::discord) use self::probes::{
+        BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE,
+    };
+    pub(in crate::services::discord) use super::resume_pin_hook_test_support::completion_postlude_fixture;
+    #[cfg(test)]
+    pub(in crate::services::discord) use super::resume_pin_hook_test_support::resume_incident_watcher;
+    pub(super) use super::resume_pin_hook_test_support::{
+        after_bridge_capture, capture_channel, observe_bridge_completion,
+    };
+}
 pub(in crate::services::discord) use terminal_outcome_delivery::resume_foreign_terminal_custody;
 
 #[cfg(all(test, unix))]

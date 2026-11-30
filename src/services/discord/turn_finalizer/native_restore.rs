@@ -13,7 +13,7 @@ pub(in crate::services::discord) struct BootInputs {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord::turn_finalizer) struct RestoredInput {
+pub(in crate::services::discord) struct RestoredInput {
     record: RestoredRecord,
     row: Option<InflightTurnState>,
     key: TurnKey,
@@ -21,7 +21,7 @@ pub(in crate::services::discord::turn_finalizer) struct RestoredInput {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord::turn_finalizer) enum RestoreStep {
+pub(in crate::services::discord) enum RestoreStep {
     Register,
     Settle,
     Abstain(bool),
@@ -457,6 +457,9 @@ impl BootInputs {
 /// its exact attempt; key evidence, a result or a missing proof leaves it a boot input.
 fn owner_proves_not_sent(record: &RestoredRecord) -> bool {
     let settlement = &record.settlement;
+    let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(
+        settlement.ticket.channel_id,
+    );
     let Some(token) = record.namespace.strip_prefix("claude/") else {
         return false;
     };
@@ -477,6 +480,7 @@ fn owner_proves_not_sent(record: &RestoredRecord) -> bool {
                     &path,
                     &namespace,
                     &settlement.ticket.key,
+                    pre_key_hold,
                 )
         })
 }
@@ -582,9 +586,7 @@ impl TurnFinalizer {
 #[path = "native_restore_gc_tests.rs"]
 mod gc_tests;
 
-pub(in crate::services::discord::turn_finalizer) fn validate_record(
-    record: &RestoredRecord,
-) -> Result<(), String> {
+pub(in crate::services::discord) fn validate_record(record: &RestoredRecord) -> Result<(), String> {
     let Some(outcome) = record.settlement.outcome.as_ref() else {
         record.settlement.barrier(&record.namespace)?;
         return Ok(());

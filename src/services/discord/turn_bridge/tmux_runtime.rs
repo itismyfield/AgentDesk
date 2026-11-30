@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::services::discord::InflightRestartMode;
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::provider::cancel_token_cleanup::executor::{
     CleanupOutcome, CleanupRequest, TmuxCleanupIntent,
 };
@@ -12,21 +12,29 @@ use std::time::Duration;
 // OS-level PID-exit observation moved verbatim into sibling leaf modules; the
 // async orchestration + session-teardown logic stays here and reaches the
 // moved items by their original bare names via these glob/explicit re-imports.
-mod claude_stop_delivery;
-mod claude_stop_identity;
-mod claude_stop_pane;
+pub(crate) mod claude_stop_delivery;
+pub(crate) mod claude_stop_identity;
+pub(crate) mod claude_stop_pane;
 mod native_stop;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(crate) mod native_stop_probe_test_support;
 pub(in crate::services::discord) use native_stop::NativeStop;
 #[cfg(unix)]
-mod codex_stop_delivery;
+pub(crate) mod codex_stop_delivery;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(crate) mod codex_stop_delivery_hook_test_support;
+#[cfg(all(test, unix))]
+pub(crate) mod codex_stop_delivery_test_support;
 mod interrupt_policy;
-mod judged_stop;
+pub(in crate::services::discord) mod judged_stop;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(crate) mod judged_stop_test_support;
 mod owned_input_stop;
 mod pid_exit;
 mod process_backend_cancel;
-mod process_table;
-mod session_stop;
-mod stop_host;
+pub(in crate::services::discord) mod process_table;
+pub(in crate::services::discord) mod session_stop;
+pub(in crate::services::discord) mod stop_host;
 
 use claude_stop_delivery::interrupt_claude_turn_session_preserving;
 use interrupt_policy::*;
@@ -63,7 +71,7 @@ pub(in crate::services::discord) fn tmux_generation_file_mtime_ns(_tmux_session_
     0
 }
 
-pub(crate) use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
+use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
 /// Upper bound for how long we wait for the provider CLI to exit on its own
 /// after the C-c / SIGINT-fallback interrupt was delivered. #2426: this used
@@ -538,7 +546,7 @@ pub(in crate::services::discord) async fn stop_approved_turn(
 }
 
 /// Every stage acts on `target`, never on a name the token holds by then.
-async fn stop_active_turn_on(
+pub(in crate::services::discord) async fn stop_active_turn_on(
     target: &StopTarget,
     provider: &ProviderKind,
     token: &Arc<CancelToken>,
@@ -878,4 +886,4 @@ pub(super) fn is_dcserver_restart_command(input: &str) -> bool {
 
 #[cfg(test)]
 #[path = "tmux_runtime_tests.rs"]
-mod tests;
+pub(in crate::services::discord) mod tests;

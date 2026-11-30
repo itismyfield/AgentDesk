@@ -370,7 +370,7 @@ async fn restore_then_restart(rig: &IntakeRig, pool: &sqlx::PgPool) -> InflightT
             assert_eq!(marked.turn_nonce, restored.turn_nonce);
             assert_eq!(
                 marked.restart_mode,
-                Some(discord::InflightRestartMode::DrainRestart)
+                Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
             );
             assert_eq!(marked.restart_generation, Some(5));
             // No connection from this boot can escape into a later boot's dead-reactor lookup.
@@ -658,7 +658,7 @@ async fn restart_input_case(
     let a = row(rig.channel).unwrap();
     assert_eq!(
         a.restart_mode,
-        Some(discord::InflightRestartMode::DrainRestart)
+        Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
     );
     assert!(!a.readopted_from_inflight);
     let first_restored = restore_then_restart(&rig, &pool).await;
@@ -1183,7 +1183,7 @@ async fn restore_ownership_case(channel: u64, ownership: RestoreOwnership) {
     let marked = row(rig.channel).expect("the actual old daemon left its marked A row");
     assert_eq!(
         marked.restart_mode,
-        Some(discord::InflightRestartMode::DrainRestart)
+        Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
     );
     assert_eq!(marked.restart_generation, Some(4));
     assert!(!marked.readopted_from_inflight);

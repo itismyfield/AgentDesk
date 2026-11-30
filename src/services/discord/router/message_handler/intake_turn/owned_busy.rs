@@ -471,11 +471,16 @@ async fn hold(
     front: &Front,
     probe: Option<crate::services::claude_tui::host_input::busy::BusyProbe>,
 ) {
+    let pre_key_hold =
+        crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel.get());
     let drive = drive(shared, channel);
     if matches!(kind, HoldKind::Identity) {
         held_watch::readiness::hold_identity(drive.clone(), front).await;
     } else {
         hold_start(mailbox, channel, front).await;
+        if pre_key_hold && matches!(kind, HoldKind::Readiness) {
+            held_watch::readiness::hold(drive.clone(), front).await;
+        }
     }
     super::super::super::busy_retry::note_busy_result(
         shared,
@@ -493,7 +498,7 @@ async fn hold(
         channel.get(),
         held_front(probe, mailbox.clone(), front.clone()),
     );
-    if matches!(kind, HoldKind::Readiness) {
+    if !pre_key_hold && matches!(kind, HoldKind::Readiness) {
         held_watch::readiness::hold(drive.clone(), front).await;
     }
     held_watch::watch(drive, front.1.message_id);
@@ -506,6 +511,7 @@ fn decided(channel: ChannelId, decision: &str, reason: &str, observation: &BusyO
         decision,
         reason,
         screen = ?observation.state(),
+        held_reason = observation.held_reason(),
         "herdr busy entry decision"
     );
 }

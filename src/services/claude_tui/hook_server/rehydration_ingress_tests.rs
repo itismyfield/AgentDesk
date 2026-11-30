@@ -976,7 +976,8 @@ fn a_live_pane_marked_for_another_host_is_not_adopted_by_name() {
 // endpoint, and only there.
 #[test]
 fn the_restart_pass_runs_the_herdr_reconnect_pass_after_its_tmux_panes() {
-    use crate::services::discord::recovery_engine::herdr_reader::{HerdrRig, PASSES};
+    use crate::services::discord::recovery_engine::herdr_reader::PASSES;
+    use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
     let (root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
     let _ingress = Ingress::new();
     let _reset = Reset;

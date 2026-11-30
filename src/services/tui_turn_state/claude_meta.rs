@@ -1,11 +1,13 @@
 //! Claude's standard transcript walk, read past `Unknown` session markers only to a running tool;
 //! a busy writer's walk also reaches a prompt or tool result still owed a reply.
 use super::*;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 /// A completed reply survives a non-conversation tail or finished idle compaction; old terminals
 /// across a session marker still cannot prove Idle, while a pending tool call remains Streaming.
 pub(super) fn observe(path: &Path) -> TuiTurnState {
-    let Some((window, open)) = window(path) else {
+    let Some((window, open)) = window(path, decides) else {
         return TuiTurnState::Unknown;
     };
     let state = match walk(
@@ -33,22 +35,48 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
     }
 }
 
+/// The widest tail a turn-state read loads before calling the state unknown.
+const MAX_DECIDING_TAIL_BYTES: u64 = 4 * 1024 * 1024;
+
 /// The recent records with each idle compaction its notice closed taken out, and whether one is
-/// still open; `None` when nothing but closed compactions was read.
-fn window(path: &Path) -> Option<(JsonlTailWindow, bool)> {
-    let mut window = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES).ok()?;
-    window.lines.retain(|line| !line.trim().is_empty());
-    let records: Vec<Value> = window
-        .lines
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap_or(Value::Null))
-        .collect();
-    // A torn last line cannot close a compaction it may belong to, so it is read after it.
-    let torn = records.last().is_some_and(Value::is_null);
-    let (closed, open) = closed_compactions(&records[..records.len() - usize::from(torn)]);
-    let mut closed = closed.into_iter();
-    window.lines.retain(|_| closed.next() != Some(true));
-    (window.lines.is_empty() == records.is_empty()).then_some((window, open))
+/// still open, read further back while nothing decides; `None` when nothing in reach does.
+fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTailWindow, bool)> {
+    tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |mut window| {
+        window.lines.retain(|line| !line.trim().is_empty());
+        let records: Vec<Value> = window
+            .lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap_or(Value::Null))
+            .collect();
+        // A torn last line cannot close a compaction it may belong to, so it is read after it.
+        let torn = records.last().is_some_and(Value::is_null);
+        let (closed, open) = closed_compactions(&records[..records.len() - usize::from(torn)]);
+        let mut closed = closed.into_iter();
+        window.lines.retain(|_| closed.next() != Some(true));
+        // What a torn or compacting tail answers stands; older records cannot settle it.
+        let settled = torn || open || window.window_covers_file || decides(&window);
+        (settled && window.lines.is_empty() == records.is_empty()).then_some((window, open))
+    })
+}
+
+/// Whether some record ends the walk over `window`, be it only a session marker.
+fn decides(window: &JsonlTailWindow) -> bool {
+    let state = walk(
+        window,
+        |json| claude_envelope_turn_state(json).and(Some(TuiTurnState::Streaming)),
+        |line| claude_partial_turn_state(line).and(Some(TuiTurnState::Streaming)),
+    );
+    state != TuiTurnState::Unknown
+}
+
+/// As `decides` for the busy writer, whose walk past the markers can only answer busy.
+fn decides_running(window: &JsonlTailWindow) -> bool {
+    let state = walk(
+        window,
+        |json| past_marker_running(json).and(Some(TuiTurnState::Streaming)),
+        |line| past_marker_partial(line).and(Some(TuiTurnState::Streaming)),
+    );
+    state != TuiTurnState::Unknown
 }
 
 fn completed_tail(window: &JsonlTailWindow) -> bool {
@@ -119,13 +147,43 @@ impl IdleCompaction {
             Self::Summary if idle_compaction_notice(record) => {
                 (Self::Outside, CompactionStep::Closed)
             }
-            open if record["type"] != "permission-mode" && idle_metadata(record) => {
+            open if !opens_turn(record) => {
+                note_unlisted(record);
                 (open, CompactionStep::Inside)
             }
             _ => (Self::Outside, CompactionStep::Broken),
         };
         *self = next;
         step
+    }
+}
+
+/// Whether a record inside a compaction opens or continues a turn. Claude names its bookkeeping
+/// anew in every version, so only these break the compaction; its notice alone closes it.
+fn opens_turn(record: &Value) -> bool {
+    match record["type"].as_str() {
+        Some("assistant" | "progress" | "result" | "permission-mode") | None => true,
+        Some("user") => record["isCompactSummary"] != true,
+        Some("system") => matches!(
+            record["subtype"].as_str(),
+            Some("compact_boundary" | "scheduled_task_fire")
+        ),
+        // The one hook output the metadata list refuses is a Stop that adds context.
+        Some("attachment") => {
+            record["attachment"]["type"] == "hook_success" && !idle_metadata(record)
+        }
+        Some(_) => false,
+    }
+}
+
+/// Logs each kind inside a compaction that `idle_metadata` does not list, once per process: its
+/// type, subtype and attachment kind, never its body.
+fn note_unlisted(record: &Value) {
+    static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let name = |at: &str| record.pointer(at).and_then(Value::as_str).unwrap_or("-");
+    let kind = [name("/type"), name("/subtype"), name("/attachment/type")].join("/");
+    if !idle_metadata(record) && SEEN.lock().is_ok_and(|mut seen| seen.insert(kind.clone())) {
+        tracing::info!(kind, "unlisted Claude record inside an idle compaction");
     }
 }
 
@@ -211,7 +269,7 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
 /// For a writer that adds input to a running turn: past the markers Claude writes after each
 /// prompt, a typed prompt or tool result is also still running. Never a new Idle.
 pub(super) fn observe_running(path: &Path) -> TuiTurnState {
-    let Some((window, open)) = window(path) else {
+    let Some((window, open)) = window(path, decides_running) else {
         return TuiTurnState::Unknown;
     };
     let state = match walk(

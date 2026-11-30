@@ -179,7 +179,7 @@ pub(super) fn run_bot_spawn_reachability_observation(
 async fn deferred_restart_marked(provider: &ProviderKind) -> bool {
     let report = inflight::mark_restart_mode_blocking(
         provider.clone(),
-        crate::services::discord::InflightRestartMode::DrainRestart,
+        crate::domain::lifecycle::InflightRestartMode::DrainRestart,
     )
     .await;
     if report.marked > 0 {

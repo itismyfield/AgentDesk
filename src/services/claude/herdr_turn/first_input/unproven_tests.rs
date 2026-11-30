@@ -40,6 +40,8 @@ enum Case {
     MovedFenced,
     /// The same wait and metadata row under a screen that shows a turn.
     MovedBusy,
+    /// An idle transcript never moves, but the pane still shows its own turn.
+    QuietBusy,
 }
 use Case::{Moved, MovedBusy, MovedFenced, MovedRunning};
 
@@ -83,8 +85,20 @@ fn a_moved_transcript_under_a_turn_a_fence_or_a_busy_screen_keeps_the_front_wait
     ]);
 }
 
+#[test]
+fn a_herdr_unproven_refusal_is_a_timed_hold_not_its_own_turn() {
+    owner_outcome_with_pre_key_hold(&[(Moved, 8_459_211), (Case::QuietBusy, 8_459_212)], true);
+}
+
 fn owner_outcome(cases: &[(Case, u64)]) {
+    owner_outcome_with_pre_key_hold(cases, false);
+}
+
+fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
     for &(case, channel) in cases {
+        let _switch = enabled.then(|| {
+            crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel)
+        });
         let env_guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
         // Keep shared binding resets out of this readiness observation.
         let dedupe_guard = tui_prompt_dedupe::TEST_LOCK
@@ -268,7 +282,7 @@ fn owner_outcome(cases: &[(Case, u64)]) {
                 "revision":2,"truncated":false}}),
             );
         }
-        if case == MovedBusy {
+        if matches!(case, MovedBusy | Case::QuietBusy) {
             rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,
                 "source":"recent_unwrapped","text":format!("✻ Thinking… (3s · esc to interrupt)\n\n{border}\n❯ \n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"),
                 "revision":2,"truncated":false}}));
@@ -336,7 +350,10 @@ fn owner_outcome(cases: &[(Case, u64)]) {
             .block_on(effect::run(&mailbox, Arc::new(|| 10_000), leaf))
             .unwrap();
         if let Some(moved) = moved {
-            crate::test_support::wait::join_within(moved, crate::test_support::wait::WAIT_CAP);
+            adk_test_support::test_support::wait::join_within(
+                moved,
+                adk_test_support::test_support::wait::WAIT_CAP,
+            );
         }
         let read = || {
             runtime
@@ -368,6 +385,23 @@ fn owner_outcome(cases: &[(Case, u64)]) {
             snapshot["items"].as_array().unwrap(),
             snapshot["retained_inputs"].as_array().unwrap(),
         );
+        if enabled {
+            assert_eq!(items.len(), if case == Moved { 2 } else { 1 });
+            assert!(retained.is_empty());
+            let hold_count = snapshot["readiness_holds"].as_array().map_or(0, Vec::len);
+            assert_eq!(hold_count, usize::from(case == Moved), "{case:?}");
+            if case == Moved {
+                assert_eq!(
+                    snapshot["readiness_holds"][0]["members"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    2
+                );
+            }
+            tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
+            continue;
+        }
         if matches!(case, Case::Running | MovedRunning | MovedFenced | MovedBusy)
             || matches!(case, Case::Continuing | Moved)
         {
@@ -582,6 +616,7 @@ async fn delivered(
         let (woken, wake) = tokio::sync::oneshot::channel();
         let woken = Arc::new(std::sync::Mutex::new(Some(woken)));
         let drive = Arc::new(drive::Drive {
+            notice: None,
             mailbox: mailbox.clone(),
             channel,
             handoff: Arc::new(move |_| {
@@ -806,6 +841,7 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
     let second = Arc::new(std::sync::Mutex::new(Some(attached(target))));
     let (m, a, session) = (mailbox.clone(), attempt, logical.clone());
     let drive = Arc::new(drive::Drive {
+        notice: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: Arc::new(move |front| {

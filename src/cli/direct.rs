@@ -255,8 +255,8 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
         crate::services::discord::health::slot_row_host_refusal,
     )
     .map_err(|e| format!("init policy engine: {e}"))?;
-    let broadcast_tx = crate::server::ws::new_broadcast();
-    let batch_buffer = crate::server::ws::spawn_batch_flusher(broadcast_tx.clone());
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
 
     let health_registry = if with_health_registry {
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
@@ -301,7 +301,7 @@ pub(crate) async fn cmd_send(
     run_command(true, false, |state| async move {
         let registry = state
             .health_registry
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| "Discord health registry not available".to_string())?;
         let (status, response) = crate::services::discord::health::send_message_with_backends(
             registry,

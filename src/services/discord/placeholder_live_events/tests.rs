@@ -784,7 +784,10 @@ fn status_panel_marker_survives_utf16_truncation_and_costs_four_units() {
 
 #[test]
 fn status_panel_truncates_long_body_without_processing_tail() {
-    assert_eq!(STATUS_PANEL_MAX_CHARS, super::super::DISCORD_MSG_LIMIT);
+    assert_eq!(
+        STATUS_PANEL_MAX_CHARS,
+        crate::domain::message_split::DISCORD_MSG_LIMIT
+    );
     let astral_overflow = format!("😀{}", "x".repeat(STATUS_PANEL_MAX_CHARS - 1));
     assert_eq!(
         super::super::formatting::discord_message_units(&astral_overflow),
@@ -1652,7 +1655,7 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
     }
 }
 
-use crate::test_env_panic_probe::{assert_root_restored, checkpoint};
+use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};
 
 #[cfg(unix)]
 #[test]
@@ -8689,7 +8692,8 @@ fn worktree_warning_preserves_literal_fence_path_and_suffix_5325() {
     assert!(warning.contains("파일 수:"));
     assert!(warning.contains("커밋하거나 명시적으로 폐기하세요"));
     assert!(
-        super::super::formatting::discord_message_units(&warning) < super::super::DISCORD_MSG_LIMIT
+        super::super::formatting::discord_message_units(&warning)
+            < crate::domain::message_split::DISCORD_MSG_LIMIT
     );
 
     let merged = crate::services::discord::turn_end_wip_warning::merge_bounded_turn_end_wip_warning(

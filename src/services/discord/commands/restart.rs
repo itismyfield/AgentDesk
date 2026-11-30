@@ -237,7 +237,7 @@ where
                 super::super::turn_bridge::stop_active_turn(
                     provider,
                     &token,
-                    super::super::turn_bridge::TmuxCleanupPolicy::PreserveSession,
+                    crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
                     command_name,
                 )
                 .await;

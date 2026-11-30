@@ -351,6 +351,7 @@ fn delivering(mailbox: &ChannelMailboxHandle, handed: Arc<Mutex<Vec<u64>>>) -> A
         })
     });
     Arc::new(Drive {
+        notice: None,
         mailbox: mailbox.clone(),
         channel: CHANNEL,
         handoff,
@@ -504,7 +505,7 @@ async fn the_settle_due_time_is_when_tick_first_retains_the_head() {
     let registry = ChannelMailboxRegistry::default();
     let handle = registry.handle(ChannelId::new(CHANNEL));
     handle.v2_adopt(file, "due".into()).await.unwrap();
-    let due = || super::super::recovery::settle_due(&handle);
+    let due = || super::super::recovery::settle_due(&handle, false);
     assert_eq!(due().await, Ok(None), "no head");
     admit(&handle, item(1, &[1], None), "due-1").await;
     let attempt = json!({"nonce":"due","provider":"claude",

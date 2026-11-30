@@ -139,6 +139,9 @@ mod server;
 // (with a residual count) to be retired subtree-by-subtree.
 mod services;
 
+#[cfg(feature = "test-support")]
+pub use services::routines::agent_executor::test_support as routine_agent_executor_test_support;
+
 /// Opaque capability for a resolved Claude executable.
 ///
 /// ```compile_fail
@@ -253,7 +256,7 @@ use adk_runtime::utils;
 pub(crate) use adk_runtime::auto_queue_log;
 
 #[cfg(test)]
-mod high_risk_recovery;
+pub(crate) use ke_services_test_host::high_risk_recovery;
 
 use anyhow::{Context, Result};
 
@@ -302,7 +305,19 @@ include!("config/runtime_root_guard/test_process.rs");
 #[cfg(test)]
 mod ke_assembly_test_host;
 #[cfg(test)]
+mod ke_auto_queue_test_host;
+#[cfg(all(test, unix))]
+mod ke_auto_queue_unix_test_host;
+#[cfg(test)]
+mod ke_engine_test_host;
+#[cfg(all(test, unix))]
+mod ke_engine_unix_test_host;
+#[cfg(test)]
 mod ke_routines_tests;
+#[cfg(test)]
+mod ke_services_test_host;
+#[cfg(all(test, unix))]
+mod ke_services_unix_test_host;
 #[cfg(test)]
 mod krx_claude_tests;
 #[cfg(test)]
@@ -335,15 +350,17 @@ pub mod home_runtime {
 pub mod campaign_adapter {
     pub use crate::db::server_campaigns::evidence_store;
     pub use crate::domain::campaign::lifecycle::{HoldReason, NextAction, StepKey};
-    pub use crate::domain::campaign::{pipeline, pipeline_fields};
+    pub use crate::domain::campaign::{
+        pipeline, pipeline_fields, profile, review_gate, verification_run,
+    };
     #[cfg(any(test, feature = "test-support"))]
     pub use crate::services::campaign_execution::stage_fsm;
     pub use crate::services::campaign_execution::{
         adk_adapter, adk_observe, adk_profile, adk_resources, adk_workspace, candidate_seal,
         ci_exception, deploy_observe, effect_envelope, evidence, evidence_gate, execution_pin,
         host_gate, host_worker, landing_effects, landing_merge, landing_prepare, main_integration,
-        pipeline_rules, profile, resource_admission, review_dispatch, review_gate, runtime_profile,
-        verification_driver, verification_run, verification_runner, verification_spec,
+        pipeline_rules, resource_admission, review_dispatch, runtime_profile, verification_driver,
+        verification_runner, verification_spec,
     };
 }
 

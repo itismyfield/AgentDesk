@@ -1,6 +1,4 @@
 mod bind_security_diagnostics;
-pub(crate) mod cluster;
-pub(crate) mod cluster_session_routing;
 pub(crate) mod cron_catalog;
 mod dashboard_auth;
 mod dashboard_provision;
@@ -42,6 +40,7 @@ use std::time::Duration;
 
 use crate::config::Config;
 use crate::engine::PolicyEngine;
+use crate::services::cluster::node_registry;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::engine_runtime::health_port::stale_sweep_port;
 
@@ -316,7 +315,7 @@ pub(crate) async fn run(
         };
 
     startup_preflight::run();
-    let cluster_runtime = cluster::bootstrap(
+    let cluster_runtime = node_registry::bootstrap(
         &config,
         pg_pool.clone(),
         crate::services::dispatches::cluster_hooks::HOOKS,
@@ -364,7 +363,7 @@ pub(crate) async fn run(
 
     let dashboard_dir = dashboard_provision::prepare_dashboard(modules.dashboard).await;
 
-    let broadcast_tx = ws::new_broadcast();
+    let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = worker_registry.start_after_websocket_broadcast(broadcast_tx.clone())?;
     let control_plane_auth_state = routes::AppState {
         pg_pool: pg_pool.clone(),
@@ -407,7 +406,7 @@ pub(crate) async fn run(
 async fn policy_tick_loop(
     engine: PolicyEngine,
     pg_pool: Option<Arc<PgPool>>,
-    cluster_runtime: Option<cluster::ClusterRuntime>,
+    cluster_runtime: Option<node_registry::ClusterRuntime>,
     shutdown: Option<Arc<AtomicBool>>,
     // `None` only without Discord providers; the cleanup replay then converges its
     // PostgreSQL side and skips the in-memory teardown, as there is no runtime to tear down.
@@ -2216,23 +2215,15 @@ where
     }
 
     for row in &pending {
-        // Re-check circuit authority under the claim lease: `revoke_on_fresh_vouch` misses rows
-        // superseded after their claim. Fails closed: any error skips the row this cycle.
+        // Re-check delivery authority under the claim lease. A fence error defers the send.
         use crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome;
-        match crate::services::message_outbox_circuit_authority::fence_claimed_delivery(
-            pg_pool,
-            row.id,
-            &row.claim_owner,
-            row.claimed_at,
-        )
-        .await
-        {
+        match outbox_worker::fence_delivery(pg_pool, row).await {
             Ok(DeliveryFenceOutcome::Cleared) => {}
             Ok(DeliveryFenceOutcome::Fenced) => {
                 tracing::info!(
                     outbox_id = row.id,
                     target = %row.target,
-                    "[outbox] delivery fenced: circuit authority superseded before send"
+                    "[outbox] delivery fenced before send"
                 );
                 continue;
             }

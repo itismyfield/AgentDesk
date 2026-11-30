@@ -18,8 +18,8 @@ async fn post_repair(
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
     let engine = crate::engine::PolicyEngine::new(&engine_config).unwrap();
-    let tx = crate::server::ws::new_broadcast();
-    let buf = crate::server::ws::spawn_batch_flusher(tx.clone());
+    let tx = crate::eventbus::new_broadcast();
+    let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
     let config = crate::config::Config::default();
     let app = crate::server::routes::api_router_with_pg(
         engine,

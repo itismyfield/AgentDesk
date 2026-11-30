@@ -380,6 +380,7 @@ pub use handoff::{durable_handoff_present_for_tests, held_handoff_inputs_for_tes
 pub use injected_steer::retain_injected_steer;
 use injected_steer::{Claim, InjectedSteer, claim_injected_steer};
 pub use injected_steer::{register_injected_steer, withdraw_injected_steer};
+pub use observation::clear_external_input_relay_lease_if_matches;
 use observation::clear_ssh_direct_observation_pending;
 pub use observation::*;
 #[cfg(any(test, feature = "test-support"))]
@@ -394,6 +395,7 @@ pub use runtime_binding::*;
 pub use runtime_binding::{codex_restore_observation_for_tests, codex_restore_settled_for_tests};
 #[cfg(test)]
 pub(crate) use state::assert_marker_publication_unlocked_for_tests;
+pub use state::prompt_anchor_names;
 // Only the unix-gated codex_verified tests in the discord layer call these.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use state::{expired_session_mapping_stamp_for_tests, with_tmux_entries_for_tests};

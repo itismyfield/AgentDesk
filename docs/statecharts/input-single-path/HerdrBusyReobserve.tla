@@ -108,7 +108,7 @@ VerifiedClearReevaluatesIdle == <> (r.route = "idle")
 RHScreenHold == Scenario \in {"tmux-modal-held", "tmux-draft-held"}
 \* #8280: a live pane with no active turn whose absence is unproven, still busy or idle later.
 \* Production repro after a restart: an idle pane whose Claude binding is not back yet reads Held
-\* (claude_tui/host_input/busy/herdr.rs:289,344), so retire also answers Unproven; it may resolve.
+\* (claude_tui/host_input/busy/herdr.rs Context::read), so retire also answers Unproven; it may resolve.
 RHIdleUnresolved == Scenario \in {"idle-unresolved", "idle-never-resolved"}
 RHNoHolderBusy == Scenario \in {"no-holder-busy", "no-holder-busy-idle"} \/ RHIdleUnresolved
 RHTmux == Scenario \in {"tmux-meta", "tmux-meta-reboot", "tmux-retry-due", "tmux-late-follower"}
@@ -176,8 +176,8 @@ RHIdentityHold == /\ r.phase = "queued" /\ RHNoHolderBusy /\ Mutant # "UnprovenD
                       !.armed = Mutant # "IdentityUntimed"]
 \* The screen may turn idle before the due; the held watch's next look wakes the Idle start, which
 \* ends the identity hold before its key (intake_turn/owned_busy.rs:136,338). For the restart repro
-\* a terminal-direct turn is observed, its history and binding come back (busy/herdr.rs:335,344),
-\* and the same probe proves the idle pane (host_input/busy.rs:196).
+\* a terminal-direct turn is observed, its history and binding come back (busy/herdr.rs current_source),
+\* and the same probe proves the idle pane (host_input/busy.rs BusyObservation::probe).
 RHIdleScreen == /\ Scenario \in {"no-holder-busy-idle", "idle-unresolved"}
                 /\ r.phase = "held" /\ ~r.screen
                 /\ r.age < 5
