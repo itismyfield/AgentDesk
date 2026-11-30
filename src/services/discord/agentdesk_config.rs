@@ -591,7 +591,7 @@ pub(crate) fn configured_workspaces() -> Vec<String> {
     workspaces
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use crate::config::test_env::write_bindings_for_test;
 
 #[cfg(test)]

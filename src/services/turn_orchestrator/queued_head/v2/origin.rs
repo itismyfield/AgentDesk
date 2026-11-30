@@ -74,12 +74,12 @@ impl SnapshotV2 {
 
 impl Owner {
     /// The owed receipts as committed; reading leaves them owed.
-    pub(crate) fn owed_drops(&self) -> Vec<OwedDrop> {
+    pub fn owed_drops(&self) -> Vec<OwedDrop> {
         self.snapshot.owed_drop_receipts.clone()
     }
 
     /// Removes exactly the owed receipts the database now holds.
-    pub(crate) fn ack_owed_drops(&mut self, done: &[OwedDrop]) -> Result<(), String> {
+    pub fn ack_owed_drops(&mut self, done: &[OwedDrop]) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         next.owed_drop_receipts.retain(|owed| !done.contains(owed));
         if next.owed_drop_receipts.len() == self.snapshot.owed_drop_receipts.len() {
@@ -91,14 +91,14 @@ impl Owner {
 
 /// Where a queue file still holds an origin: admitted and waiting, or removed with its receipt owed.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Waiting {
+pub enum Waiting {
     Accepted,
     Owed(OwedDrop),
 }
 
 /// Reads `channel`'s queue file under every token of `provider`, the empty one included, without
 /// its owner; an unreadable file is an error, never an absent origin.
-pub(crate) fn waiting_origin(
+pub fn waiting_origin(
     provider: &str,
     channel: u64,
     origin: &str,

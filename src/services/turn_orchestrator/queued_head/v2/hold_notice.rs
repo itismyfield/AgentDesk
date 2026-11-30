@@ -12,25 +12,25 @@ const RETRY_CAP_MS: u64 = 60_000;
 
 /// One claimed notice request; its nonce is fixed by the original, its episode and the stage.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HoldNoticeRequest {
+pub struct HoldNoticeRequest {
     pub(crate) member: RefusedMember,
     pub(crate) started_at_ms: u64,
-    pub(crate) stage: u8,
+    pub stage: u8,
     /// The message the first stage posted; a later stage edits it.
-    pub(crate) edit: Option<u64>,
+    pub edit: Option<u64>,
     /// The Discord message the notice replies to; `None` posts without a reference.
-    pub(crate) reply_to: Option<u64>,
-    pub(crate) cause: String,
+    pub reply_to: Option<u64>,
+    pub cause: String,
 }
 
 impl HoldNoticeRequest {
-    pub(crate) fn correlation_id(&self) -> String {
+    pub fn correlation_id(&self) -> String {
         let stable = serde_json::to_vec(&(&self.member.identity, &self.member.fingerprint))
             .unwrap_or_default();
         format!("prekey-hold:{:x}", Sha256::digest(stable))
     }
 
-    pub(crate) fn semantic_id(&self) -> String {
+    pub fn semantic_id(&self) -> String {
         format!("{}:{}", self.started_at_ms, self.stage)
     }
 }
@@ -99,7 +99,7 @@ impl Owner {
 
     /// When the held original's next notice falls due: its open request's retry, else its next
     /// unclaimed stage (already past once a finished stage left a later one unclaimed).
-    pub(crate) fn hold_notice_due(&self) -> Option<u64> {
+    pub fn hold_notice_due(&self) -> Option<u64> {
         let target = self.notice_target()?;
         let notice = self.snapshot.hold_notice(&target.member);
         if let Some(notice) = notice.filter(|notice| notice.pending.is_some()) {
@@ -112,10 +112,7 @@ impl Owner {
 
     /// Claims the notice request due at `now`, in one commit: a due retry of the open request, or
     /// the latest stage whose time came. `None` when nothing is due; a clock gone back skips.
-    pub(crate) fn claim_hold_notice(
-        &mut self,
-        now: u64,
-    ) -> Result<Option<HoldNoticeRequest>, String> {
+    pub fn claim_hold_notice(&mut self, now: u64) -> Result<Option<HoldNoticeRequest>, String> {
         let Some(target) = self.notice_target() else {
             return Ok(None);
         };
@@ -165,7 +162,7 @@ impl Owner {
 
     /// Ends `request`'s stage with the message it posted; `false` when the original, its episode
     /// or its open stage moved on, so a late answer changes nothing.
-    pub(crate) fn finish_hold_notice(
+    pub fn finish_hold_notice(
         &mut self,
         request: &HoldNoticeRequest,
         posted: Option<u64>,

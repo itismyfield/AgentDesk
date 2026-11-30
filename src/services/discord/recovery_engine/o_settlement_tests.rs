@@ -1,3 +1,4 @@
+use super::completion_delivery::BEFORE_CLAIM;
 use super::*;
 use crate::services::discord::outbound::{
     completed_turn_ledger, o_delivery_evidence::tests::Fixture,
@@ -5,16 +6,7 @@ use crate::services::discord::outbound::{
 use crate::services::tui_o::cutover::test_override::force_channels;
 
 thread_local! {
-    static BEFORE_CLAIM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static TAKEOVER: std::cell::RefCell<Option<crate::services::tui_o::cutover::test_override::ChannelsGuard>> = const { std::cell::RefCell::new(None) };
-}
-
-pub(in crate::services::discord) fn before_claim() {
-    BEFORE_CLAIM.with(|slot| {
-        if let Some(run) = slot.borrow_mut().take() {
-            run();
-        }
-    });
 }
 
 pub(in crate::services::discord) fn arm_takeover(

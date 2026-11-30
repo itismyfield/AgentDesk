@@ -7,7 +7,7 @@ pub(crate) const MAX_START_FAILURES: u32 = 5;
 /// Why a front is held under a journal: how it waits, and what its last hold leaves of the journal.
 #[cfg(unix)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Held {
+pub enum Held {
     /// The channel left Herdr: the retained front takes the journal with it.
     Left,
     /// A refusal no later look clears, behind a persisted deadline.
@@ -58,11 +58,11 @@ impl SnapshotV2 {
     }
 }
 impl Owner {
-    pub(crate) fn handoff(&self) -> Option<Journal> {
+    pub fn handoff(&self) -> Option<Journal> {
         self.snapshot.unfinished_handoff.clone()
     }
     /// The grant and current front are checked in the actor, never from an intake's stale probe.
-    pub(crate) fn begin_handoff(
+    pub fn begin_handoff(
         &mut self,
         front: &Front,
         logical: String,
@@ -101,7 +101,7 @@ impl Owner {
         self.commit(next)?;
         Ok(journal)
     }
-    pub(crate) fn handoff_pin(
+    pub fn handoff_pin(
         &mut self,
         id: &str,
         front: &Front,
@@ -128,7 +128,7 @@ impl Owner {
         self.commit(next)?;
         Ok(true)
     }
-    pub(crate) fn handoff_ended(&mut self, id: &str) -> Result<bool, String> {
+    pub fn handoff_ended(&mut self, id: &str) -> Result<bool, String> {
         let mut next = self.snapshot.clone();
         let Some(journal) = next.unfinished_handoff.as_mut().filter(|j| j.id == id) else {
             return Ok(false);
@@ -137,7 +137,7 @@ impl Owner {
         self.commit(next)?;
         Ok(true)
     }
-    pub(crate) fn handoff_notice_acked(&mut self, id: &str) -> Result<(), String> {
+    pub fn handoff_notice_acked(&mut self, id: &str) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         if let Some(journal) = next.unfinished_handoff.as_mut().filter(|j| j.id == id) {
             journal.notice_acked = true;
@@ -146,7 +146,7 @@ impl Owner {
         Ok(())
     }
     /// Drops the journal `id` once its original is no longer queued; whether no journal is left.
-    pub(crate) fn finish_handoff(&mut self, id: &str) -> Result<bool, String> {
+    pub fn finish_handoff(&mut self, id: &str) -> Result<bool, String> {
         let mut next = self.snapshot.clone();
         let Some(journal) = &next.unfinished_handoff else {
             return Ok(true);
@@ -161,7 +161,7 @@ impl Owner {
     }
     /// A channel that left Herdr keeps no journal whose old pane ended or whose original is gone.
     #[cfg(unix)]
-    pub(crate) fn abandon_handoff(&mut self, id: &str) -> Result<bool, String> {
+    pub fn abandon_handoff(&mut self, id: &str) -> Result<bool, String> {
         let mut next = self.snapshot.clone();
         let queued =
             |j: &Journal| (next.items.iter()).any(|item| sources::identity(item) == j.original);
@@ -193,7 +193,7 @@ impl Owner {
     /// A hold the journal's own target caused spends the front's budget; its last one retains the
     /// granted front as a start failure, `None`, instead of holding it again.
     #[cfg(unix)]
-    pub(crate) fn handoff_held(
+    pub fn handoff_held(
         &mut self,
         front: &Front,
         id: &str,
@@ -230,7 +230,7 @@ impl Owner {
     /// A front no journal covers whose host cannot be judged spends the ordinary start budget:
     /// held once, `false`, then retained.
     #[cfg(unix)]
-    pub(crate) fn unjudged_held(&mut self, front: &Front) -> Result<bool, String> {
+    pub fn unjudged_held(&mut self, front: &Front) -> Result<bool, String> {
         if self.retain_held(front, "claude_handoff_unjudged")? {
             return Ok(true);
         }
@@ -239,7 +239,7 @@ impl Owner {
     }
     /// Persist the retry budget before releasing a failed wrapper; exhaustion uses start_failed.
     #[cfg(unix)]
-    pub(crate) fn handoff_start_failed(
+    pub fn handoff_start_failed(
         &mut self,
         front: &Front,
         number: u64,

@@ -290,7 +290,7 @@ pub(in crate::services::discord) fn mark_present_on_restore(provider: &str, chan
     preclaim_active_worker(provider, channel_id);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn reset_present_for_tests() {
     PRESENT.lock().unwrap_or_else(|e| e.into_inner()).clear();
     retired().clear();
@@ -477,7 +477,7 @@ fn channel_records_are_abandoned_locked(provider: &str, channel_id: u64) -> bool
             .all(|record| record.attempt_count >= PENDING_START_MAX_CLAIM_ATTEMPTS)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn pending_synthetic_start_abandoned(
     provider: &str,
     channel_id: u64,

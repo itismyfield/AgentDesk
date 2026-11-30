@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::sync::Mutex;
 
-pub(crate) mod account;
+pub mod account;
 pub(crate) mod calendar;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_support;
+pub mod test_support;
 mod token_store;
 #[cfg(test)]
 mod transport_tests;

@@ -23,21 +23,21 @@ use legacy_bot::*;
 const CONFIG_AUDIT_KV_KEY: &str = "config_audit_report";
 
 #[derive(Debug, Clone)]
-pub(crate) struct LoadedRuntimeConfig {
+pub struct LoadedRuntimeConfig {
     pub config: Config,
     pub path: PathBuf,
     pub existed: bool,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct AuditRunOutcome {
+pub struct AuditRunOutcome {
     pub config: Config,
     pub report: ConfigAuditReport,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-pub(crate) struct ConfigAuditSources {
+pub struct ConfigAuditSources {
     pub yaml_path: String,
     pub yaml_present: bool,
     pub bot_settings_path: Option<String>,
@@ -46,7 +46,7 @@ pub(crate) struct ConfigAuditSources {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-pub(crate) struct ConfigAuditDbSummary {
+pub struct ConfigAuditDbSummary {
     pub missing_agents: Vec<String>,
     pub extra_agents: Vec<String>,
     pub mismatched_agents: Vec<String>,
@@ -55,7 +55,7 @@ pub(crate) struct ConfigAuditDbSummary {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-pub(crate) struct ConfigAuditReport {
+pub struct ConfigAuditReport {
     pub generated_at: String,
     pub status: String,
     pub dry_run: bool,
@@ -132,7 +132,7 @@ impl LegacyBotEntry {
     }
 }
 
-pub(crate) fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
+pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
     let path = crate::config::config_path::config_path_in(root);
     let loaded = crate::config::config_path::load_config_file(&path)
         .map_err(|err| format!("Failed to load config '{}': {err:#}", path.display()))?;
@@ -146,7 +146,7 @@ pub(crate) fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, St
     })
 }
 
-pub(crate) fn audit_and_reconcile_config_only(
+pub fn audit_and_reconcile_config_only(
     root: &Path,
     mut config: Config,
     yaml_path: PathBuf,

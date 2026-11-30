@@ -2,11 +2,11 @@ use sqlx::PgPool;
 use sqlx::Row;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PendingDmReplyRecord {
-    pub(crate) id: i64,
-    pub(crate) source_agent: String,
-    pub(crate) context_json: String,
-    pub(crate) channel_id: Option<String>,
+pub struct PendingDmReplyRecord {
+    pub id: i64,
+    pub source_agent: String,
+    pub context_json: String,
+    pub channel_id: Option<String>,
 }
 
 fn normalize_register_args(
@@ -30,7 +30,7 @@ fn normalize_register_args(
 // PG pending_dm_replies rows are authoritative in mixed mode. The SQLite
 // fallback was removed in #1239; production runtimes always carry a
 // Postgres pool after #1237.
-pub(crate) async fn register_pending_dm_reply_db(
+pub async fn register_pending_dm_reply_db(
     pg_pool: Option<&PgPool>,
     source_agent: &str,
     user_id: &str,
@@ -81,7 +81,7 @@ pub(crate) async fn register_pending_dm_reply_db(
     Ok(id)
 }
 
-pub(crate) async fn load_oldest_pending_dm_reply_db(
+pub async fn load_oldest_pending_dm_reply_db(
     pg_pool: Option<&PgPool>,
     user_id: &str,
 ) -> Result<Option<PendingDmReplyRecord>, String> {
@@ -109,7 +109,7 @@ pub(crate) async fn load_oldest_pending_dm_reply_db(
     }))
 }
 
-pub(crate) async fn mark_pending_dm_reply_consumed_db(
+pub async fn mark_pending_dm_reply_consumed_db(
     pg_pool: Option<&PgPool>,
     reply_id: i64,
     updated_context_json: &str,
@@ -133,7 +133,7 @@ pub(crate) async fn mark_pending_dm_reply_consumed_db(
     Ok(updated.rows_affected() > 0)
 }
 
-pub(crate) async fn load_failed_consumed_dm_replies_db(
+pub async fn load_failed_consumed_dm_replies_db(
     pg_pool: Option<&PgPool>,
 ) -> Result<Vec<PendingDmReplyRecord>, String> {
     let Some(pool) = pg_pool else {
@@ -161,7 +161,7 @@ pub(crate) async fn load_failed_consumed_dm_replies_db(
         .collect())
 }
 
-pub(crate) async fn mark_pending_dm_reply_notify_failed_db(
+pub async fn mark_pending_dm_reply_notify_failed_db(
     pg_pool: Option<&PgPool>,
     reply_id: i64,
     error_text: &str,
@@ -187,7 +187,7 @@ pub(crate) async fn mark_pending_dm_reply_notify_failed_db(
     Ok(())
 }
 
-pub(crate) async fn clear_pending_dm_reply_notify_failure_db(
+pub async fn clear_pending_dm_reply_notify_failure_db(
     pg_pool: Option<&PgPool>,
     reply_id: i64,
 ) -> Result<(), String> {

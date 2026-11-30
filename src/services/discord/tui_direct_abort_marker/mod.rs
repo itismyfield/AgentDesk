@@ -233,7 +233,7 @@ pub(in crate::services::discord) use drain::{
 use store::reload;
 #[cfg(test)]
 use store::tombstone_root;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use store::{
     COMMIT_TOMBSTONE_RETENTION_MS, load_commit_tombstones, record_commit_tombstone_at_with_offset,
     record_commit_tombstone_at_with_offsets, set_test_root_override,

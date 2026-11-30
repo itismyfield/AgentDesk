@@ -7,12 +7,12 @@ use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCo
 // #1693: Discord delivery transport / error types / delivery-guard helper
 // migrated from `crate::services::discord_delivery` (the flat path is kept
 // as a re-export in `services/mod.rs` for compatibility).
-pub(crate) mod cluster_hooks;
-pub(crate) mod command_bot_launch;
-pub(crate) mod discord_delivery;
-pub(crate) mod http_outbound;
+pub mod cluster_hooks;
+pub mod command_bot_launch;
+pub mod discord_delivery;
+pub mod http_outbound;
 pub(crate) mod notify_recovery;
-pub(crate) mod thread_reuse;
+pub mod thread_reuse;
 
 // #1730: Claim-owner capability matching and routing diagnostics semantics
 // live in the service layer; DB modules only select/mark/persist.
@@ -21,12 +21,12 @@ pub(crate) mod outbox_claiming;
 // #1694: Dispatch outbox queue worker + state-transition logic, extracted
 // from `src/server/routes/dispatches/outbox.rs`. See module doc for the
 // route ↔ service ↔ db boundary.
-pub(crate) mod outbox_queue;
-pub(crate) mod outbox_route;
+pub mod outbox_queue;
+pub mod outbox_route;
 pub(crate) mod result_header;
-pub(crate) mod routing_constraint;
-pub(crate) mod thread_archive_defer;
-pub(crate) mod wait_queue;
+pub mod routing_constraint;
+pub mod thread_archive_defer;
+pub mod wait_queue;
 
 // #3037: dispatch loopback request DTO (`UpdateDispatchBody`) relocated here
 // from `crate::server::routes::dispatches::crud` so the dependency direction is

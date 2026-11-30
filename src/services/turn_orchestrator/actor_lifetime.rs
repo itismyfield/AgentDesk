@@ -54,7 +54,7 @@ impl Drop for RetireOnDrop {
 }
 
 /// Incarnation-local latch for recovery completion and the separate retirement signal.
-pub(crate) struct RecoveryDoneSignal {
+pub struct RecoveryDoneSignal {
     notify: Notify,
     latched: std::sync::atomic::AtomicBool,
     pub(super) retirement: Retirement,
@@ -71,7 +71,7 @@ impl RecoveryDoneSignal {
 
     /// Mark recovery as finished. Wakes all current waiters and latches the
     /// signal so subsequent `wait()` calls return immediately until `reset()`.
-    pub(crate) fn mark_done(&self) {
+    pub fn mark_done(&self) {
         self.latched.store(true, Ordering::Release);
         self.notify.notify_waiters();
     }
@@ -79,7 +79,7 @@ impl RecoveryDoneSignal {
     /// Reset the latch so the next recovery cycle starts clean. Should be
     /// called at recovery kickoff so an old "done" flag does not satisfy a
     /// watcher waiting for the new run.
-    pub(crate) fn reset(&self) {
+    pub fn reset(&self) {
         self.latched.store(false, Ordering::Release);
     }
 
@@ -89,7 +89,7 @@ impl RecoveryDoneSignal {
     }
 
     /// Wait for completion, including a mark that arrived before subscription.
-    pub(crate) async fn wait(&self) {
+    pub async fn wait(&self) {
         if self.latched.load(Ordering::Acquire) {
             return;
         }

@@ -330,7 +330,7 @@ pub(in crate::services::discord) enum CommandStop {
 }
 
 /// Historical unnamed-stop behavior retained for regression tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn begin_command_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

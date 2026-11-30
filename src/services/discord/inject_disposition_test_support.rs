@@ -31,22 +31,22 @@ pub(super) fn note_hits(channel: ChannelId, observed: usize, unconfirmed: usize)
 }
 
 /// Ring reads on this thread for `provider`'s file under the current runtime root.
-pub(crate) fn reads(provider: &ProviderKind) -> usize {
+pub fn reads(provider: &ProviderKind) -> usize {
     let path = ring_path(provider).expect("runtime root");
     READS.with(|reads| reads.borrow().get(&path).copied().unwrap_or(0))
 }
 
 /// `(observed, unconfirmed)` hits logged on this thread for `channel`.
-pub(crate) fn hits(channel: ChannelId) -> (usize, usize) {
+pub fn hits(channel: ChannelId) -> (usize, usize) {
     HITS.with(|hits| hits.borrow().get(&channel).copied().unwrap_or((0, 0)))
 }
 
-pub(crate) fn ring_file(provider: &ProviderKind) -> PathBuf {
+pub fn ring_file(provider: &ProviderKind) -> PathBuf {
     ring_path(provider).expect("runtime root")
 }
 
 /// Whether any terminal was ever noted in this process.
-pub(crate) fn table_built() -> bool {
+pub fn table_built() -> bool {
     TABLE.get().is_some()
 }
 
@@ -118,14 +118,14 @@ pub(super) fn note_call(call: &'static str, message: u64) {
 }
 
 /// The gate-only table calls made for `message`, in order.
-pub(crate) fn calls(message: u64) -> Vec<&'static str> {
+pub fn calls(message: u64) -> Vec<&'static str> {
     let calls = CALLS.lock().unwrap();
     let mine = calls.iter().filter(|(_, id)| *id == message);
     mine.map(|(call, _)| *call).collect()
 }
 
 /// `message`'s raw claim entry, unpruned: `in_progress`, `dead_lease` or `thread_intake`.
-pub(crate) fn source_entry(provider: &ProviderKind, message: u64) -> Option<&'static str> {
+pub fn source_entry(provider: &ProviderKind, message: u64) -> Option<&'static str> {
     let tables = lock_table(TABLE.get()?);
     let source = tables.get(provider.as_str())?.sources.get(&message)?;
     Some(match source {

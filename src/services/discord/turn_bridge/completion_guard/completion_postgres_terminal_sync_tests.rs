@@ -1,46 +1,10 @@
 //! Runtime completion of a review-disabled run's dispatch: the entry sync, run completion and
 //! its notice commit with the dispatch, event and reconcile marker, or none of them do.
 
+use super::super::runtime_database_test_support::RuntimeDatabase;
 use super::{runtime_pg_complete_dispatch_with_result, runtime_postgres_reconcile_key};
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use sqlx::PgPool;
-
-/// Live config whose database section points the runtime pool at the test database.
-pub(in crate::services::discord) struct RuntimeDatabase {
-    _live: crate::config_live_reload::TestLiveGuard,
-}
-
-impl RuntimeDatabase {
-    #[cfg(unix)]
-    pub(in crate::services::discord) fn after_env_lock() -> Self {
-        Self {
-            _live: crate::config_live_reload::test_live_guard_after_shared_test_env_lock(),
-        }
-    }
-
-    /// Takes the shared test-env lock, so it must run before the test database is created.
-    fn lock() -> Self {
-        Self {
-            _live: crate::config_live_reload::test_live_guard(
-                crate::config::test_env_lock::acquire_shared_test_env_lock(),
-            ),
-        }
-    }
-
-    pub(in crate::services::discord) fn install(&self, database_url: &str) {
-        let url = url::Url::parse(database_url).unwrap();
-        let mut config = crate::config::Config::default();
-        config.database.enabled = true;
-        config.database.host = url.host_str().unwrap().to_string();
-        config.database.port = url.port().unwrap_or(5432);
-        config.database.user = url.username().to_string();
-        config.database.password = url.password().map(str::to_string);
-        config.database.dbname = url.path().trim_start_matches('/').to_string();
-        config.database.pool_max = 2;
-        config.database.foreground_reserve = 0;
-        crate::config_live_reload::install(config);
-    }
-}
 
 async fn state(pool: &PgPool) -> (String, String, String, Option<String>, i64, i64, i64) {
     sqlx::query_as(

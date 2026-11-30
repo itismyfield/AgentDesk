@@ -205,7 +205,7 @@ impl TurnViewReconciler {
                 }
             };
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             let result = if add {
                 reaction_lifecycle::try_add_reaction_raw_with_shared_detailed(
@@ -241,7 +241,7 @@ impl TurnViewReconciler {
                 return TurnViewDelivery::from_reaction_error_status(error.status());
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             if self.test_http_reactions.load(Ordering::Relaxed) {
                 let http = shared
@@ -260,7 +260,7 @@ impl TurnViewReconciler {
             self.record_reaction_op(target, emoji, add, identity);
             delivery
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             TurnViewDelivery::Delivered
         }

@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::super::formatting::format_tool_input;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::common::{
     EVENT_BLOCK_MAX_CHARS, EVENT_LINE_MAX_CHARS, sanitize_for_code_fence, truncate_chars,
 };
@@ -78,7 +78,7 @@ impl RecentPlaceholderEvent {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn render_line(&self) -> String {
         // #3477 item 1: the summary may span several lines. Put the prefix on the
         // first line and indent the continuation lines so the entry stays visually
@@ -251,7 +251,7 @@ fn tool_result_content(block: &Value) -> String {
         .join("\n")
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn render_events<'a>(
     events: impl DoubleEndedIterator<Item = &'a RecentPlaceholderEvent>,
 ) -> Option<String> {

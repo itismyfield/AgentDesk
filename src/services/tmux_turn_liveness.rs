@@ -6,13 +6,13 @@ use crate::services::platform::tmux::{SessionPresence, session_presence};
 use crate::services::provider::ProviderKind;
 
 #[path = "tmux_turn_liveness/cleanup_host.rs"]
-pub(crate) mod cleanup_host;
+pub mod cleanup_host;
 #[cfg(test)]
 #[path = "tmux_turn_liveness/tests_pg.rs"]
 mod tests_pg;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IndependentTmuxReadiness {
+pub enum IndependentTmuxReadiness {
     ReadyForInput,
     Missing,
     LiveOrAmbiguous,
@@ -21,7 +21,7 @@ pub(crate) enum IndependentTmuxReadiness {
 /// Destructive idle cleanup needs evidence from the provider itself. Relay
 /// offsets, missing inflight records and old heartbeat timestamps cannot prove
 /// that a provider stopped working. Missing bindings/captures fail closed.
-pub(crate) fn provider_session_is_proven_idle(tmux_session_name: &str) -> bool {
+pub fn provider_session_is_proven_idle(tmux_session_name: &str) -> bool {
     if claude_idle::applies(tmux_session_name) {
         return false;
     }
@@ -42,7 +42,7 @@ pub(crate) type IdlePreserved = crate::services::session_host::IdleCleanupPreser
 /// by runtime rebinding, so a replacement binding cannot race an idle decision.
 /// `recover_codex` runs only when neither binding nor marker names a Codex transcript.
 /// Err names why the session was preserved; Ok(false) means the kill failed.
-pub(crate) fn kill_proven_idle_provider_session(
+pub fn kill_proven_idle_provider_session(
     tmux_session_name: &str,
     reason: &str,
     recover_codex: impl FnOnce() -> Result<std::path::PathBuf, Option<serde_json::Value>>,
@@ -189,10 +189,7 @@ pub(crate) async fn cleanup_row_is_unoccupied_pg(
 
 /// Keep background work and approval waits even if the foreground provider is
 /// at a prompt. DB errors or missing rows are unknown, hence not cleanup proof.
-pub(crate) async fn idle_cleanup_session_is_unoccupied(
-    pool: &sqlx::PgPool,
-    session_key: &str,
-) -> bool {
+pub async fn idle_cleanup_session_is_unoccupied(pool: &sqlx::PgPool, session_key: &str) -> bool {
     sqlx::query_scalar::<_, bool>(
         "SELECT status IN ('idle', 'disconnected', 'aborted')
              AND active_dispatch_id IS NULL
@@ -377,7 +374,7 @@ mod idle_cleanup_tests {
 /// Probe one local tmux session without treating probe failure or ambiguous
 /// provider output as terminal evidence. Structured JSONL state is authoritative;
 /// pane scraping is used only when structured state is unavailable.
-pub(crate) fn independent_tmux_readiness(
+pub fn independent_tmux_readiness(
     tmux_session_name: &str,
     provider: &ProviderKind,
     runtime_kind: Option<RuntimeHandoffKind>,

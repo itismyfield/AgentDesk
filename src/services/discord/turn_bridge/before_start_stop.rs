@@ -320,7 +320,7 @@ pub(in crate::services::discord) async fn consume_once(
     proof: (&BeforeStartProof, impl Into<Option<MessageId>>),
     notice: impl std::future::Future<Output = Result<ReplaceLongMessageOutcome, String>>,
 ) -> bool {
-    let Some(mailbox) = shared.mailbox_peek(ChannelId::new(row.channel_id)) else {
+    let Some(mailbox) = shared.mailboxes.peek(ChannelId::new(row.channel_id)) else {
         return false;
     };
     matches!(

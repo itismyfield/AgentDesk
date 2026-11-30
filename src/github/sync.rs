@@ -190,7 +190,7 @@ pub async fn sync_github_issues_for_repo_pg(
 }
 
 /// Card sync, then campaign nodes; a card failure does not hold back the nodes.
-pub(crate) async fn sync_github_issues_for_repo_pg_with_adapter(
+pub async fn sync_github_issues_for_repo_pg_with_adapter(
     pool: &PgPool,
     repo: &str,
     issues: &[GhIssue],

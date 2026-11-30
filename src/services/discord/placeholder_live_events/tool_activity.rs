@@ -392,7 +392,7 @@ pub(super) fn source_unix(stamp: &Value) -> Option<i64> {
 
 fn observed_unix() -> i64 {
     let now = chrono::Utc::now().timestamp();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let now = now.saturating_add(super::test_clock::offset().as_secs() as i64);
     now
 }

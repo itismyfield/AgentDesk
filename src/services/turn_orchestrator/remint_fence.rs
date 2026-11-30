@@ -86,7 +86,7 @@ impl RemintFence {
 }
 
 /// A fence reading: raised, and the latest started episode.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) type FenceSnapshot = (bool, Option<(Option<MessageId>, Option<String>)>);
 
 /// The channel's fence, shared by every actor incarnation the registry spawns
@@ -157,12 +157,12 @@ impl FenceCell {
     }
 
     /// Whether the fence is raised and which episode it last saw start.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn snapshot(&self) -> FenceSnapshot {
         self.with(|fence| (fence.raised, fence.latest_started.clone()))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn ptr_eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -176,11 +176,11 @@ impl ChannelMailboxRegistry {
     }
 
     /// Distinct channels this registry has served; grows for the process life.
-    pub(crate) fn remint_fence_cells(&self) -> usize {
+    pub fn remint_fence_cells(&self) -> usize {
         self.remint_fences.len()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn fence_cell_for_test(&self, channel_id: ChannelId) -> Option<FenceCell> {
         self.remint_fences
             .get(&channel_id)

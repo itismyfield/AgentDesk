@@ -193,7 +193,12 @@ fn an_unproven_end_waits_and_continues_on_the_next_wake_pg() {
                 assert_eq!(fx.front().await, None, "the queue waits behind it");
                 assert!(fx.ends().is_empty());
 
-                std::fs::write(fx.transcript(), complete).unwrap();
+                // Drop the torn record in place; a rewrite would leave the transcript empty for a moment.
+                let kept = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(fx.transcript())
+                    .unwrap();
+                kept.set_len(complete.len() as u64).unwrap();
                 let wake = crate::services::discord::router::message_handler::owner_wake;
                 wake(&fx.shared, fx.channel);
                 let owner = fx.admitted().await;

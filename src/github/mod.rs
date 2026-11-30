@@ -21,7 +21,7 @@ const GH_PATH_OVERRIDE_ENV: &str = "AGENTDESK_GH_PATH";
 
 type GitHubFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-pub(crate) trait GitHubAdapter: Send + Sync {
+pub trait GitHubAdapter: Send + Sync {
     fn is_available(&self) -> bool;
     fn run(&self, args: &[&str]) -> Result<String, String>;
     fn run_async<'a>(
@@ -142,7 +142,7 @@ fn adapter() -> &'static dyn GitHubAdapter {
 }
 
 // Read-only callers outside this module reuse the CLI adapter's timeout and kill-on-drop.
-pub(crate) fn run_async(
+pub fn run_async(
     args: Vec<String>,
     timeout: Duration,
     timeout_context: String,

@@ -60,7 +60,7 @@ impl RetentionReport {
             .sum()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn get(&self, table: &str, action: &str) -> Option<&TableReport> {
         self.tables
             .iter()

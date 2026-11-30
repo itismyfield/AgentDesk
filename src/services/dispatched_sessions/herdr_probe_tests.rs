@@ -1,7 +1,7 @@
 //! Test probes the forced Herdr branches run before picking an execution and before releasing.
 
 /// A one-shot async probe a test installs on this thread.
-pub(crate) type SettlementWindowProbe =
+pub type SettlementWindowProbe =
     Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
 type ProbeSlot = std::cell::RefCell<Option<SettlementWindowProbe>>;
 thread_local! {
@@ -10,14 +10,14 @@ thread_local! {
 }
 /// Runs once when a forced HTTP branch is about to pick its execution, after the request's own
 /// session read.
-pub(crate) fn probe_before_selection(probe: SettlementWindowProbe) {
+pub fn probe_before_selection(probe: SettlementWindowProbe) {
     BEFORE_SELECTION.with(|slot| *slot.borrow_mut() = Some(probe));
 }
 pub(crate) async fn run_before_selection_probe() {
     run_probe(&BEFORE_SELECTION).await;
 }
 /// Runs once when a postlude's released step starts, after the exclusion was dropped.
-pub(crate) fn probe_before_released(probe: SettlementWindowProbe) {
+pub fn probe_before_released(probe: SettlementWindowProbe) {
     BEFORE_RELEASED.with(|slot| *slot.borrow_mut() = Some(probe));
 }
 pub(crate) async fn run_before_released_probe() {

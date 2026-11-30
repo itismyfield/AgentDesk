@@ -39,7 +39,7 @@ impl ReadinessHold {
 impl Owner {
     /// Records the first hold of the unattempted `front`; a later hold of the same original returns
     /// the stored one, so its due never moves.
-    pub(crate) fn hold_readiness(
+    pub fn hold_readiness(
         &mut self,
         front: &Front,
         cause: &str,
@@ -66,7 +66,7 @@ impl Owner {
     /// identity hold: it replaces an older readiness due, and a later identity hold keeps it.
     /// An uncapped original has one clock: its identity hold starts where the older hold did.
     #[cfg(unix)]
-    pub(crate) fn hold_identity(
+    pub fn hold_identity(
         &mut self,
         front: &Front,
         cause: &str,
@@ -102,7 +102,7 @@ impl Owner {
     /// Resolving identity lets any subsequent composer hold record its own deadline; an uncapped
     /// hold stays to time its original and only stops waiting on the identity.
     #[cfg(unix)]
-    pub(crate) fn finish_identity_hold(&mut self, front: &Front) -> Result<(), String> {
+    pub fn finish_identity_hold(&mut self, front: &Front) -> Result<(), String> {
         let member = refused::refused_member(&front.1);
         let Some(hold) = self.snapshot.hold_for_member(&member) else {
             return Ok(());
@@ -129,7 +129,7 @@ impl Owner {
     /// Starts the wait clock of the uncapped front a drive granted: its stored hold's start, else
     /// `now`. Kept in memory only; the first reserve or start wait records it.
     #[cfg(unix)]
-    pub(crate) fn open_episode(&mut self, front: &Front, now: u64) {
+    pub fn open_episode(&mut self, front: &Front, now: u64) {
         let member = refused::refused_member(&front.1);
         let held = self.snapshot.hold_for_member(&member);
         let started = held.map_or(now, |hold| hold.started_at_ms);
@@ -158,7 +158,7 @@ impl Owner {
     /// Keeps the front's wait clock through a start wait no live turn explains: a first wait
     /// records the hold from its grant's start, a later one returns the stored hold.
     #[cfg(unix)]
-    pub(crate) fn keep_episode(&mut self, front: &Front, now: u64) -> Result<(), String> {
+    pub fn keep_episode(&mut self, front: &Front, now: u64) -> Result<(), String> {
         let started = self.granted_start(&front.1).unwrap_or(now);
         self.hold_readiness(front, START_UNPROVEN, started)
             .map(drop)
@@ -167,7 +167,7 @@ impl Owner {
     /// Ends the front's episode behind a live turn: its hold and granted start go, so a later
     /// unproven wait starts a new clock.
     #[cfg(unix)]
-    pub(crate) fn end_episode_for_turn(&mut self, front: &Front) -> Result<(), String> {
+    pub fn end_episode_for_turn(&mut self, front: &Front) -> Result<(), String> {
         if !self.front().is_some_and(|f| is_front(&f, front)) {
             return Err("not the owner's unattempted front".into());
         }
@@ -183,7 +183,7 @@ impl Owner {
     }
 
     /// The timed hold of an unattempted front, an identity hold included.
-    pub(crate) fn front_hold(&self) -> Option<&ReadinessHold> {
+    pub fn front_hold(&self) -> Option<&ReadinessHold> {
         if self.snapshot.head_injection.is_some() {
             return None;
         }
@@ -192,7 +192,7 @@ impl Owner {
 
     /// Refuses the expired front `expected` holds in one commit: its unit leaves, origins fail,
     /// and only sources, fingerprints and one notice stay. `Ok(false)` when no longer that front.
-    pub(crate) fn refuse_readiness_front(
+    pub fn refuse_readiness_front(
         &mut self,
         expected: &ReadinessHold,
         now: u64,
@@ -256,7 +256,7 @@ impl Owner {
     }
 
     /// The readiness due of `key`'s original while `key` is the attempted head.
-    pub(crate) fn attempt_readiness_hold(&self, key: &AttemptRef) -> Option<&ReadinessHold> {
+    pub fn attempt_readiness_hold(&self, key: &AttemptRef) -> Option<&ReadinessHold> {
         let head = self
             .snapshot
             .head_injection
@@ -267,7 +267,7 @@ impl Owner {
 
     /// Approves `key`'s first key (C-s included) before its readiness and routine delivery deadlines.
     /// The clock is read only when the original has an applicable deadline.
-    pub(crate) fn approve_first_key(
+    pub fn approve_first_key(
         &mut self,
         key: &AttemptRef,
         now: &dyn Fn() -> u64,
@@ -291,7 +291,7 @@ impl Owner {
 
     /// Whether `key`'s leaf, ended with no key, outlived its original's due: refused at its first
     /// key, or past the due when it gave up without reaching one.
-    pub(crate) fn leaf_outlived_due(&mut self, key: &AttemptRef, now: &dyn Fn() -> u64) -> bool {
+    pub fn leaf_outlived_due(&mut self, key: &AttemptRef, now: &dyn Fn() -> u64) -> bool {
         let refused = self.due_refused.take_if(|refused| refused == key).is_some();
         refused
             || self

@@ -10,10 +10,10 @@ use super::{
     readopted_mailbox_ledger, shared_state, turn_completion_events, turn_finalizer,
     turn_view_reconciler,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::{
     ChannelMailboxRegistry, CoreState, PolicyRuntime, ProviderKind, placeholder_cleanup,
-    placeholder_controller, placeholder_live_events, router,
+    placeholder_controller, placeholder_live_events,
 };
 
 /// Shared state for the Discord bot — split into independently-lockable groups.
@@ -22,7 +22,7 @@ use super::{
 /// `pub(crate)` so the public worker entry point `execute_intake_turn_core`
 /// can accept `&Arc<SharedData>` from a non-`services::discord` caller
 /// (Phase 3 worker polling loop).
-pub(crate) struct SharedData {
+pub struct SharedData {
     pub(in crate::services) engine: Arc<EngineRuntime>,
     /// Bot settings — mostly reads, rare writes
     pub(in crate::services) settings: tokio::sync::RwLock<DiscordBotSettings>,
@@ -147,7 +147,7 @@ impl std::ops::Deref for SharedData {
 }
 
 // Fixtures customize immutable inputs before sharing their sole runtime owner.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl std::ops::DerefMut for SharedData {
     fn deref_mut(&mut self) -> &mut Self::Target {
         Arc::get_mut(&mut self.engine).expect("fixture runtime must have a single owner")
@@ -155,7 +155,7 @@ impl std::ops::DerefMut for SharedData {
 }
 
 /// Test accessors for callers outside `services`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl SharedData {
     pub(crate) fn set_token_hash_for_test(&mut self, hash: &str) {
         self.token_hash = hash.to_string();
@@ -334,26 +334,13 @@ impl SharedData {
     // `shared_state` sibling module alongside `QueuedPlaceholderState`.
 }
 
-#[cfg(test)]
-pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
-    make_shared_data_for_tests_with_storage(None)
-}
-
-#[cfg(test)]
-pub(crate) fn make_shared_data_for_tests_with_storage(
-    pg_pool: Option<sqlx::PgPool>,
-) -> Arc<SharedData> {
-    make_shared_data_for_tests_with_barrier(
-        pg_pool,
-        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-    )
-}
-
-/// One process's providers share `shutdown_remaining`; a test of that barrier injects it.
-#[cfg(test)]
-pub(in crate::services) fn make_shared_data_for_tests_with_barrier(
+/// The layer above owns the ports, so a fixture's caller passes them in.
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord) fn make_shared_data_for_tests_with_ports(
     pg_pool: Option<sqlx::PgPool>,
     shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
+    router_ports: shared_state::RouterPorts,
+    runtime_ports: shared_state::RuntimePorts,
 ) -> Arc<SharedData> {
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
@@ -465,7 +452,7 @@ pub(in crate::services) fn make_shared_data_for_tests_with_barrier(
         turn_completion_events: turn_completion_events::turn_completion_event_bus(),
         turn_view_reconciler: turn_view_reconciler::TurnViewReconciler::default(),
         readopted_mailbox_ledger: readopted_mailbox_ledger::ReadoptedMailboxLedger::default(),
-        router_ports: router::ROUTER_PORTS,
-        runtime_ports: super::runtime_bootstrap::RUNTIME_PORTS,
+        router_ports,
+        runtime_ports,
     })
 }

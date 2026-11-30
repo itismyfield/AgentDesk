@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 /// The inflight store's fresh-row probe for one channel, installed before any command runs.
 static FRESH_INFLIGHT_PROBE: OnceLock<fn(u64) -> bool> = OnceLock::new();
 
-pub(crate) fn install(probe: fn(u64) -> bool) {
+pub fn install(probe: fn(u64) -> bool) {
     let _ = FRESH_INFLIGHT_PROBE.set(probe);
 }
 
@@ -40,7 +40,7 @@ async fn has_active_session_for_thread_pg(
     Ok(row.is_some())
 }
 
-pub(crate) async fn should_defer_thread_archive_pg(
+pub async fn should_defer_thread_archive_pg(
     pg_pool: Option<&sqlx::PgPool>,
     thread_id: &str,
 ) -> Result<bool, String> {

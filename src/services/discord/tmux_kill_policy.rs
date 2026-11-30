@@ -318,7 +318,7 @@ async fn record_recent_turn_stop_with_offset(
 // #3034: per-channel recent-turn-stop query — sibling of the live
 // `recent_turn_stop_for_watcher_range`; no live caller yet. Kept as part of the
 // cancel-suppression query surface.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn recent_turn_stop_for_channel(
     channel_id: ChannelId,
 ) -> Option<RecentTurnStop> {

@@ -10,7 +10,7 @@ use super::tmux_runtime_paths;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
 use crate::services::tui_turn_state::TuiTurnState;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
 use std::sync::Arc;
 

@@ -11,6 +11,7 @@ use crate::app_state::AppState;
 use crate::db::dispatched_sessions::prepare_force_kill_retry_pg;
 use crate::dispatch::set_dispatch_status_on_pg_boxed;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
+use crate::services::engine_runtime::health_port::{ManagedResetPort, QueueCancelPort};
 use crate::services::queue::schedule_post_cancel_queue_drain;
 use crate::services::turn_cancel_finalizer::{
     FinalizeTurnCancelRequest, TurnCancelCorrelation, finalize_turn_cancel,
@@ -20,8 +21,8 @@ use crate::services::turn_orchestrator::{Released, RetiredExclusion};
 
 pub(super) const HERDR_TERMINATE: &str = "herdr-terminate";
 
-pub(super) struct KillInput {
-    pub(super) state: AppState,
+pub(super) struct KillInput<R> {
+    pub(super) state: AppState<R>,
     pub(super) pool: PgPool,
     pub(super) session_key: String,
     pub(super) agent_id: Option<String>,
@@ -31,29 +32,29 @@ pub(super) struct KillInput {
 
 /// What a forced Herdr session kill applied. `failed` names the first step that did not apply;
 /// nothing after it ran, the drain and the auto-queue wake included.
-pub(super) struct HerdrKillEffects {
+pub(super) struct HerdrKillEffects<R> {
     pub(super) failed: Option<String>,
     pub(super) inflight_cleared: bool,
     pub(super) retry_dispatch_id: Option<String>,
     pub(super) retry_skipped_reason: Option<&'static str>,
     pub(super) activation_requested: bool,
     pub(super) queued_remaining: Option<usize>,
-    release: Option<Release>,
+    release: Option<Release<R>>,
 }
 
 /// The released step's inputs: the channel whose kept queue drains and the agent it may wake.
-struct Release {
-    state: AppState,
+struct Release<R> {
+    state: AppState<R>,
     target: TurnLifecycleTarget,
     agent_id: Option<String>,
 }
 
 /// Disconnects the retired row, then fails the bound dispatch or creates its retry; the exclusion
 /// is held throughout and the queue is left as it is.
-pub(super) async fn herdr_force_kill_effects(
+pub(super) async fn herdr_force_kill_effects<R>(
     exclusion: &RetiredExclusion,
-    input: KillInput,
-) -> HerdrKillEffects {
+    input: KillInput<R>,
+) -> HerdrKillEffects<R> {
     let KillInput {
         state,
         pool,
@@ -147,7 +148,7 @@ async fn kill_steps(
 
 /// Once the channel is no longer excluded its kept queue drains now, not at the slow backstop,
 /// and the agent's auto-queue wakes as the legacy force-kill wakes it.
-impl Released for HerdrKillEffects {
+impl<R: QueueCancelPort + ManagedResetPort> Released for HerdrKillEffects<R> {
     fn released(mut self) -> BoxFuture<'static, Self> {
         async move {
             #[cfg(any(test, feature = "test-support"))]

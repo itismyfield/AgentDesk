@@ -113,6 +113,18 @@ impl TuiPromptDedupeState {
     }
 }
 
+/// Whether a live response-anchor slot of `provider` names this exact channel message.
+pub fn prompt_anchor_names(provider: &str, channel_id: u64, message_id: u64) -> bool {
+    let provider = normalize_provider(provider);
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state.prompt_anchor_by_tmux.iter().any(|(key, entry)| {
+        key.provider == provider
+            && entry.value.channel_id == channel_id
+            && entry.value.message_id == message_id
+            && entry.recorded_at.elapsed() <= PROMPT_ANCHOR_SUBMIT_TTL
+    })
+}
+
 #[cfg(test)]
 thread_local! {
     // Binding publications open on this thread; other test threads may hold STATE meanwhile.

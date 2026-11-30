@@ -4,7 +4,7 @@
 use futures::future::BoxFuture;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AxisBSite {
+pub enum AxisBSite {
     #[cfg(unix)]
     ProbeAutoHealReattach,
     WatchdogStaleIdle,
@@ -18,13 +18,13 @@ pub(crate) enum AxisBSite {
 }
 
 impl AxisBSite {
-    pub(crate) fn is_stale_sweep(self) -> bool {
+    pub fn is_stale_sweep(self) -> bool {
         matches!(self, Self::PolicyTickStaleSweep | Self::BootReconcileSweep)
     }
 }
 
 /// Whether an automatic sweep at `Site` may clear one stale session, judged by the registry.
-pub(crate) trait StaleSweepPort<Site>: Sync {
+pub trait StaleSweepPort<Site>: Sync {
     fn automatic_stale_sweep_warrants<'a>(
         &'a self,
         session_key: &'a str,
@@ -34,7 +34,7 @@ pub(crate) trait StaleSweepPort<Site>: Sync {
 }
 
 /// `registry` as the sweep port, for a caller holding the concrete registry.
-pub(crate) fn stale_sweep_port<Site, R: StaleSweepPort<Site>>(
+pub fn stale_sweep_port<Site, R: StaleSweepPort<Site>>(
     registry: Option<&R>,
 ) -> Option<&dyn StaleSweepPort<Site>> {
     registry.map(|registry| registry as &dyn StaleSweepPort<Site>)

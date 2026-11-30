@@ -2676,6 +2676,7 @@ def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
 QUEUE_V2_KEYS = frozenset({
     "version", "items", "head_injection", "retained_inputs", "terminal_identities", "namespace",
     "admission_receipts", "admission_sequence", "admission_binds", "owed_drop_receipts",
+    "refused_inputs", "refused_fronts",
 })
 
 
@@ -2698,6 +2699,7 @@ def _queue_v2_waiting(payload: Any) -> bool | None:
             or not isinstance(payload.get("items"), list) or not isinstance(payload.get("retained_inputs"), list)
             or not isinstance(payload.get("terminal_identities"), list)
             or not isinstance(payload.get("owed_drop_receipts", []), list)
+            or not all(isinstance(payload.get(key, []), list) for key in ("refused_inputs", "refused_fronts"))
             or "head_injection" not in payload or not isinstance(payload["head_injection"], (dict, type(None)))):
         return None
     binds = payload.get("admission_binds", [])
@@ -2706,8 +2708,51 @@ def _queue_v2_waiting(payload: Any) -> bool | None:
     return bool(payload["items"] or payload.get("owed_drop_receipts")
                 or any(_owed_to_owner(entry) for entry in payload["retained_inputs"])
                 or payload["head_injection"] is not None
+                or not all(_refusal_told(key, entry) for key in ("refused_inputs", "refused_fronts") for entry in payload.get(key, []))
                 or any(b["at"].get("kind") not in ("settled", "queued") and not _bind_closed_by_retained(b, payload["retained_inputs"])
                        for b in binds))
+
+
+def _refusal_told(key: str, entry: Any) -> bool:
+    """A refused input whose notice went out stays only as history (runtime `owes_input`); a record the
+    runtime could not decode (`RefusedInput`, `RefusedFront`) is not one."""
+    def shaped(value: Any, **fields: Any) -> bool:
+        return isinstance(value, dict) and all(check(value.get(name)) for name, check in fields.items())
+
+    def u64(value: Any) -> bool:
+        return type(value) is int and 0 <= value < 2 ** 64
+
+    def text(value: Any) -> bool:
+        return type(value) is str
+
+    def optional(value: Any) -> bool:
+        return value is None or text(value)
+
+    def many(check: Any, size: int | None = None) -> Any:
+        return lambda value: type(value) is list and (size is None or len(value) == size) and all(map(check, value))
+
+    def named(value: Any) -> bool:
+        return shaped(value, primary=u64, queued_generation=u64,
+                      sources=many(lambda source: shaped(source, message_id=u64, queued_generation=u64)))
+
+    def origin(value: Any) -> bool:
+        kind = value.get("kind") if isinstance(value, dict) else None
+        if kind == "existing":
+            return shaped(value, session_id=text, transcript=text, file=many(u64, 2), offset=u64)
+        return kind == "pre_source" and shaped(
+            value, expected_session_id=optional, expected_transcript=optional, binding_watermark=optional)
+
+    def attempted(value: Any) -> bool:
+        return shaped(value, nonce=text, provider=text, source=origin, target=lambda target: shaped(
+            target, host=text, owner=text, root=text, execution_nonce=text))
+
+    def refused(value: Any) -> bool:
+        return (isinstance(value, dict) and named(value.get("identity"))
+                and (key == "refused_fronts" or attempted(value.get("attempt"))))
+
+    return (shaped(entry, input=refused, members=many(lambda member: shaped(member, identity=named, fingerprint=text)),
+                   reason=text, refused_at_ms=u64, notice=lambda notice: shaped(notice, kind=text))
+            and entry["notice"].get("enqueued") is True)
 
 
 def _bind_closed_by_retained(bind: dict, retained: list) -> bool:

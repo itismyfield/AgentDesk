@@ -261,7 +261,7 @@ pub mod notice_work;
 #[cfg(any(test, feature = "test-support"))]
 pub use fresh_resume::{BEFORE_SCOPE_ATTEMPT, work_for_tests};
 mod automatic;
-mod automatic_age;
+pub(in crate::services::tui_o::writer) mod automatic_age;
 mod codex_age;
 pub mod codex_retention;
 mod transition;

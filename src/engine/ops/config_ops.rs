@@ -8,7 +8,7 @@ use super::read_bridge::{ReadBridge, ReadCommand};
 
 // ── Config ops ───────────────────────────────────────────────────
 
-pub(crate) const RUNTIME_CONFIG_BLOB_KEY: &str = "runtime-config";
+pub const RUNTIME_CONFIG_BLOB_KEY: &str = "runtime-config";
 
 pub(super) fn register_config_ops<'js>(
     ctx: &Ctx<'js>,
@@ -132,13 +132,13 @@ impl ConfigRead {
     }
 }
 
-pub(crate) fn should_load_runtime_config(key: &str, scalar: Option<&str>) -> bool {
+pub fn should_load_runtime_config(key: &str, scalar: Option<&str>) -> bool {
     key != RUNTIME_CONFIG_BLOB_KEY
         && scalar.is_none()
         && crate::services::settings::is_runtime_config_key(key)
 }
 
-pub(crate) fn resolve_config_get_raw(
+pub fn resolve_config_get_raw(
     key: &str,
     scalar: Option<&str>,
     runtime_config: Option<&str>,

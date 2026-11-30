@@ -4,9 +4,9 @@ pub use super::discord_log::bot_http_tests as test_support;
 use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use persistent_target::seed_started_control_session;
+pub use persistent_target::seed_started_control_session;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use persistent_target::{CONTROL_TEST_PAUSE, ControlPause};
+pub use persistent_target::{CONTROL_TEST_PAUSE, ControlPause};
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 use serde_json::Value;
@@ -35,14 +35,14 @@ impl RoutineSessionCommand {
     }
 }
 
-pub(crate) enum RuntimeResetOutcome {
+pub enum RuntimeResetOutcome {
     Applied,
     Refused,
     Unavailable,
 }
 
 #[async_trait::async_trait]
-pub(crate) trait RoutineRuntimeReset: Sync {
+pub trait RoutineRuntimeReset: Sync {
     async fn reset_runtime(
         &self,
         provider: &str,
@@ -51,7 +51,7 @@ pub(crate) trait RoutineRuntimeReset: Sync {
     ) -> RuntimeResetOutcome;
 }
 
-pub(crate) trait RoutineTurnStop: Send + Sync {
+pub trait RoutineTurnStop: Send + Sync {
     fn force_kill<'a>(
         &'a self,
         target: &'a TurnLifecycleTarget,
@@ -80,7 +80,7 @@ pub struct RoutineSessionControlResult {
     pub disconnected_sessions: u64,
     pub controlled_run_id: Option<String>,
     #[serde(skip)]
-    pub(crate) interrupted_run_id: Option<String>,
+    pub interrupted_run_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -90,10 +90,10 @@ pub struct RoutineSessionController {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct RoutineSessionTarget {
+pub struct RoutineSessionTarget {
     agent_id: String,
-    pub(crate) provider: ProviderKind,
-    pub(crate) channel_id: ChannelId,
+    pub provider: ProviderKind,
+    pub channel_id: ChannelId,
     session_id: Option<i64>,
     session_key: Option<String>,
     tmux_session: String,
@@ -107,7 +107,7 @@ struct RoutineSessionRow {
 }
 
 impl RoutineSessionController {
-    pub(crate) fn new(pool: Arc<PgPool>, stop: Arc<dyn RoutineTurnStop>) -> Self {
+    pub fn new(pool: Arc<PgPool>, stop: Arc<dyn RoutineTurnStop>) -> Self {
         Self { pool, stop }
     }
 
@@ -282,7 +282,7 @@ impl RoutineSessionController {
 
     /// Resolves a recovered run's exact owned session; its recorded provider and claimed thread
     /// route teardown without following a later definition change.
-    pub(crate) async fn resolve_fresh_target_for_name(
+    pub async fn resolve_fresh_target_for_name(
         &self,
         routine: &RoutineRecord,
         ownership_token: &str,
@@ -601,7 +601,7 @@ impl RoutineSessionController {
     }
 }
 
-pub(crate) fn ensure_fresh_routine(routine: &RoutineRecord) -> Result<()> {
+pub fn ensure_fresh_routine(routine: &RoutineRecord) -> Result<()> {
     if routine.execution_strategy == "fresh" {
         Ok(())
     } else {
@@ -627,7 +627,7 @@ fn routine_agent_id(routine: &RoutineRecord, context: &str) -> Result<String> {
         })
 }
 
-pub(crate) fn fresh_teardown_agent_id(
+pub fn fresh_teardown_agent_id(
     routine: &RoutineRecord,
     result_json: Option<&Value>,
 ) -> Result<String> {
@@ -646,7 +646,7 @@ fn string_field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-pub(crate) fn fresh_teardown_thread_channel_id(
+pub fn fresh_teardown_thread_channel_id(
     routine: &RoutineRecord,
     result_json: Option<&Value>,
 ) -> Option<u64> {
@@ -670,7 +670,7 @@ pub(crate) fn fresh_teardown_thread_channel_id(
         })
 }
 
-pub(crate) fn tmux_name_from_session_key(session_key: &str) -> Option<&str> {
+pub fn tmux_name_from_session_key(session_key: &str) -> Option<&str> {
     session_key
         .split_once(':')
         .map(|(_, tmux_name)| tmux_name)
@@ -682,7 +682,7 @@ pub(crate) fn tmux_name_from_session_key(session_key: &str) -> Option<&str> {
 /// local tmux kill: the bare `<tmux>` name is deterministic, so a same-named
 /// LIVE local session could be an unrelated process on this host (#3022 P1).
 /// A bare token (no `host:` prefix) is treated as local.
-pub(crate) fn session_key_is_remote_owned(ownership_token: &str, local_host: &str) -> bool {
+pub fn session_key_is_remote_owned(ownership_token: &str, local_host: &str) -> bool {
     ownership_token
         .split_once(':')
         .map(|(host, _)| host.trim())
@@ -694,7 +694,7 @@ fn parse_discord_channel_id(value: &str) -> Option<u64> {
     value.trim().parse::<u64>().ok()
 }
 
-pub(crate) fn fresh_teardown_fallback_tmux_session_name(
+pub fn fresh_teardown_fallback_tmux_session_name(
     routine: &RoutineRecord,
     agent_id: &str,
     provider: &ProviderKind,

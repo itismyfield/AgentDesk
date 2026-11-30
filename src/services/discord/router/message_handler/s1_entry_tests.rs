@@ -1159,7 +1159,7 @@ async fn native_session_api(pool: &sqlx::PgPool) -> (u16, tokio::task::JoinHandl
     let config = crate::config::Config::default();
     let engine = crate::engine::PolicyEngine::new(&config).unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
-    let state = crate::app_state::AppState {
+    let state = crate::server::routes::AppState {
         pg_pool: Some(pool.clone()),
         engine,
         config: Arc::new(config),

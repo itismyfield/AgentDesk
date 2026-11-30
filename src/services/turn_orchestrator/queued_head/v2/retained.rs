@@ -5,7 +5,7 @@ impl Owner {
     /// Positive no-content ends this attempt; the original keeps its queue slot and receipt.
     /// Only the distinct successor may acquire a new effect permit.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn successor_not_sent(
+    pub fn successor_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
@@ -43,13 +43,13 @@ impl Owner {
 
     /// When `tick` next settles: the head's retention, the front's readiness or retry due, or the
     /// held original's next delay notice.
-    pub(crate) fn settle_due(&self) -> Option<u64> {
+    pub fn settle_due(&self) -> Option<u64> {
         let notice = self.hold_notice_due();
         [self.deadline_due(), notice].into_iter().flatten().min()
     }
 
     /// `settle_due` without the delay notices, for a drive that has no notice sender.
-    pub(crate) fn deadline_due(&self) -> Option<u64> {
+    pub fn deadline_due(&self) -> Option<u64> {
         // An uncapped hold names no due: nothing leaves the front at it.
         let front = self.front_hold().filter(|_| !self.snapshot.uncapped());
         let front = front.map(|hold| hold.due_at_ms);
@@ -71,7 +71,7 @@ impl Owner {
         }
     }
 
-    pub(crate) fn tick(&mut self, now: u64) -> Result<(), String> {
+    pub fn tick(&mut self, now: u64) -> Result<(), String> {
         self.refuse_expired_front(now)?;
         let mut next = self.snapshot.clone();
         next.consume_retry_due(now);
@@ -103,12 +103,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(crate) fn settle(
-        &mut self,
-        key: &AttemptRef,
-        delivered: bool,
-        now: u64,
-    ) -> Result<(), String> {
+    pub fn settle(&mut self, key: &AttemptRef, delivered: bool, now: u64) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         let active = next
             .head_injection
@@ -160,7 +155,7 @@ impl Owner {
 
     /// A refusal before any key that a later look may clear: the attempt ends unretained and the
     /// original keeps its queue slot and ticket for the next wake.
-    pub(crate) fn hold_not_sent(
+    pub fn hold_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
@@ -170,7 +165,7 @@ impl Owner {
     }
 
     /// The exact leaf proved no key; leave its original and first readiness due in one commit.
-    pub(crate) fn hold_readiness_not_sent(
+    pub fn hold_readiness_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
@@ -225,7 +220,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(crate) fn retain_not_sent(
+    pub fn retain_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
@@ -293,7 +288,7 @@ impl Owner {
         }
     }
 
-    pub(crate) fn notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
+    pub fn notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
         if let Some(told) = self.refusal_told(key) {
             return told;
         }
@@ -350,7 +345,7 @@ impl RetainedInput {
 }
 
 /// Refusals that no later look can turn into a submit; their originals stay retained.
-pub(crate) fn permanent_no_key(reason: &str) -> bool {
+pub fn permanent_no_key(reason: &str) -> bool {
     matches!(reason, "vetoed: frame_mismatch" | "vetoed: InvalidInput")
         || reason.starts_with("vetoed: invalid_prompt:")
 }
@@ -481,7 +476,7 @@ impl SnapshotV2 {
 
 impl Owner {
     /// Reconciles old retained inputs and queued copies under the boot policy in one commit.
-    pub(crate) fn recover_retained_inputs(
+    pub fn recover_retained_inputs(
         &mut self,
         pre_key_hold: bool,
     ) -> Result<Vec<RetainedInput>, String> {

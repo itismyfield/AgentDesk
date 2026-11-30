@@ -7,7 +7,7 @@ use crate::domain::memory::ResolvedMemorySettings;
 use crate::services::memory::TokenUsage;
 
 #[derive(Clone, Debug)]
-pub(crate) struct ApiFrictionRecordContext<'a> {
+pub struct ApiFrictionRecordContext<'a> {
     pub channel_id: u64,
     pub session_key: Option<&'a str>,
     pub dispatch_id: Option<&'a str>,
@@ -15,14 +15,14 @@ pub(crate) struct ApiFrictionRecordContext<'a> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ApiFrictionRecordResult {
+pub struct ApiFrictionRecordResult {
     pub stored_event_count: usize,
     pub memory_stored_count: usize,
     pub memory_errors: Vec<String>,
     pub token_usage: TokenUsage,
 }
 
-pub(crate) async fn record_api_friction_reports(
+pub async fn record_api_friction_reports(
     pg_pool: Option<&PgPool>,
     memory_settings: &ResolvedMemorySettings,
     context: ApiFrictionRecordContext<'_>,

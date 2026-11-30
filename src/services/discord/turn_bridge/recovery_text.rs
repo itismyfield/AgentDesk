@@ -753,7 +753,7 @@ pub(in crate::services::discord) fn release_retry_pending(channel_id: ChannelId)
 
 /// #2452 H6: test-only helper to inspect the dedup set without exposing
 /// its internals broadly.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn retry_pending_contains(channel_id: ChannelId) -> bool {
     RETRY_PENDING.contains(&channel_id.get())
 }

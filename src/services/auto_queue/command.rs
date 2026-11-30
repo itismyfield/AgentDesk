@@ -412,7 +412,7 @@ pub(super) async fn soft_pause_with_pg(pool: &sqlx::PgPool) -> Result<serde_json
     }))
 }
 
-pub(crate) async fn force_pause_with_pg(
+pub async fn force_pause_with_pg(
     row_guard: SlotRowGuard,
     health_registry: Option<SlotRuntimeHealth>,
     pool: &sqlx::PgPool,

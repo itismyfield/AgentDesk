@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
-use crate::config::Config;
 use crate::engine::PolicyEngine;
 use crate::services::dispatches::discord_delivery::{
     DispatchNotifyDeliveryResult, DispatchTransport, ReviewFollowupKind,
@@ -11,6 +10,7 @@ use crate::services::dispatches::discord_delivery::{
 };
 use crate::services::dispatches::outbox_queue::{OutboxNotifier, process_outbox_batch_with_pg};
 use crate::services::observability;
+use crate::{config::Config, runtime_layout::REPO_ROOT};
 
 struct PgRecoveryTestDatabase {
     _lifecycle: crate::db::postgres::PostgresTestLifecycleGuard,
@@ -156,7 +156,7 @@ fn cross_channel_tmux_claim_observability_distinguishes_thread_follow_up_4984() 
 pub(crate) fn test_engine_with_pg(pg_pool: sqlx::PgPool) -> PolicyEngine {
     crate::pipeline::ensure_loaded();
     let mut config = Config::default();
-    config.policies.dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
+    config.policies.dir = PathBuf::from(REPO_ROOT).join("policies");
     config.policies.hot_reload = false;
     PolicyEngine::new_with_pg(
         &config,
@@ -976,7 +976,7 @@ async fn boot_reconcile_pg_refires_missing_review_dispatch() {
     seed_agent_pg(&pool).await;
     seed_card_pg(&pool, "card-pg-review", "review").await;
 
-    let reviewed_commit = crate::services::platform::git_head_commit(env!("CARGO_MANIFEST_DIR"))
+    let reviewed_commit = crate::services::platform::git_head_commit(REPO_ROOT)
         .unwrap_or_else(|| "0000000000000000000000000000000000000000".to_string());
     sqlx::query(
         "INSERT INTO task_dispatches (
@@ -1068,7 +1068,7 @@ async fn completed_queue_review_drift_reconcile_promotes_only_stale_done_entries
     .await
     .expect("seed auto queue run");
 
-    let reviewed_commit = crate::services::platform::git_head_commit(env!("CARGO_MANIFEST_DIR"))
+    let reviewed_commit = crate::services::platform::git_head_commit(REPO_ROOT)
         .unwrap_or_else(|| "0000000000000000000000000000000000000000".to_string());
 
     for card_id in [

@@ -1,6 +1,6 @@
 use sqlx::{Postgres, Row};
 
-pub(crate) async fn execute_pg_transition_intent(
+pub async fn execute_pg_transition_intent(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     intent: &crate::engine::transition::TransitionIntent,
 ) -> Result<(), String> {

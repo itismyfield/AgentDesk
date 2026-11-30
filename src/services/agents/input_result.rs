@@ -12,13 +12,13 @@ pub const MAX_ORIGIN_ID_LEN: usize = 256;
 const ORIGIN_POINTER: &str = "/human_input/origin_id";
 
 /// The origin a start request carried, if any.
-pub(crate) fn metadata_origin_id(metadata: Option<&Value>) -> Option<String> {
+pub fn metadata_origin_id(metadata: Option<&Value>) -> Option<String> {
     let origin = metadata?.pointer(ORIGIN_POINTER)?.as_str()?.trim();
     (!origin.is_empty() && origin.len() <= MAX_ORIGIN_ID_LEN).then(|| origin.to_string())
 }
 
 /// Places a start body's `origin_id` where the execution reads it; a blank one changes nothing.
-pub(crate) fn start_metadata_with_origin(
+pub fn start_metadata_with_origin(
     metadata: Option<Value>,
     origin_id: Option<&str>,
 ) -> Result<Option<Value>, &'static str> {

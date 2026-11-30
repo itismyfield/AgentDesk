@@ -238,9 +238,9 @@ pub(super) use self::runtime::reregister_active_turn_from_inflight;
 pub(in crate::services::discord) use self::terminal_text_idempotency::RecoveryDeliveryContext;
 use self::tmux_probe::observe_liveness_with_retry;
 // #3479: re-import the analytics + transcript helpers so root call sites stay
-// byte-identical. `recovered_transcript_turn_id` is gated on cfg(test) — the root
+// byte-identical. `recovered_transcript_turn_id` is gated on test builds — the root
 // reaches it only from its unit test (prod calls it inside analytics_transcript).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use self::analytics_transcript::recovered_transcript_turn_id;
 use self::analytics_transcript::{
     extract_turn_analytics_from_output, lookup_turn_finished_dispatch_kind,
@@ -568,11 +568,11 @@ impl std::fmt::Display for RebindError {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use rebind_runtime::codex_rebind_complete_for_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use rebind_runtime::codex_rebind_spawn_for_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use restore_persist_outcome::codex_restart_output_for_tests;
 
 #[cfg(all(test, unix))]

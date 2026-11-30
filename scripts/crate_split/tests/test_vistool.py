@@ -27,6 +27,7 @@ sys.path.insert(0, str(HERE.parent))
 import vistool  # noqa: E402
 import vistool_real  # noqa: E402
 import vistool_testcfg  # noqa: E402
+import vis_replay  # noqa: E402
 
 FX = HERE / "fixtures" / "vistool"
 MINI = FX / "mini"
@@ -136,6 +137,9 @@ class RecordedDiagnostics(unittest.TestCase):
         self.assertEqual(edits, {})
         self.assertEqual(outcome[0], "unresolved")
         self.assertIn("defined 2 times", outcome[1])
+        # VIS-KE round 8: of two same-named structs, the one that has the field widens it (SnapshotV2).
+        with mock.patch.object(w, "unique_struct", return_value=[("src/core.rs", 21), ("src/core.rs", 26)]):
+            self.assertEqual(w.resolve(d, r, UPPER)[1], "edit")
 
     def test_e0532_pointing_into_upper_is_not_edited(self):
         w, r = widener()
@@ -219,6 +223,221 @@ class RecordedDiagnostics(unittest.TestCase):
                     "children": [{"message": "the struct `Deep` is defined here",
                                   "spans": [{"file_name": str(root / "src/a/mod.rs"), "line_start": 1, "line_end": 1}]}]}
             return w.resolve(diag, r, UPPER)
+
+    def lower_reexport(self, sources, name, line, sides=None):
+        """resolve() of lower's E0364 `name is only public within the crate` at src/a/mod.rs:`line`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {}
+            for rel, text in sources.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+                files[rel] = tuple(Path(rel).with_suffix("").parts[1:])
+                if files[rel][-1] == "mod":
+                    files[rel] = files[rel][:-1]
+            by_module = {m: f for f, m in files.items()}
+            layout = SimpleNamespace(
+                crate="LOW", x_files=set(files), module_at=lambda rel, line: files[rel],
+                side_of=lambda rel, line=None: (sides or {}).get(rel, "x"),
+                locate=lambda m: (by_module[m], 1, 10 ** 9) if m in by_module else None)
+            w = vistool.Widener(layout, root, UPPER)
+            r = vistool.Resolver(root, UPPER, "src/probe_lower_lib.rs", "src/lib.rs")
+            diag = {"level": "error", "code": {"code": "E0364"},
+                    "message": f"`{name}` is only public within the crate, and cannot be re-exported outside",
+                    "children": [], "spans": [{"is_primary": True, "file_name": str(root / "src/a/mod.rs"),
+                                               "line_start": line, "line_end": line}]}
+            return w.resolve(diag, r, root, "lower", "probe_lower")
+
+    def test_lower_reexport_through_an_imported_module_name(self):
+        # VIS-KE round 2: `use crate::services::dispatches::notify_recovery;` then the widened
+        # `pub use notify_recovery::{..};` (reconcile.rs). `notify_recovery` is this module's import, not
+        # another crate: the `pub(crate) fn` behind it widens, and lower's E0364 is an edit, not a lower error.
+        got = self.lower_reexport({"src/a/mod.rs": "use crate::b::inner;\n\npub use inner::{Deep, Other};\n",
+                                   "src/b/mod.rs": "pub(crate) mod inner;\n",
+                                   "src/b/inner.rs": "pub(crate) fn Other() {}\npub(crate) async fn Deep() {}\n"},
+                                  "Deep", 3)
+        self.assertEqual(got, ({("src/b/inner.rs", 1): ("item",)}, "edit"))
+        # The imported module in an above file is still cut residue: no `pub use` of an above item.
+        above = self.lower_reexport({"src/a/mod.rs": "use crate::b::inner;\npub use inner::Deep;\n",
+                                     "src/b/inner.rs": "pub(crate) fn Deep() {}\n"}, "Deep", 2,
+                                    sides={"src/b/inner.rs": "above"})
+        self.assertEqual((above[0], above[1][0]), ({}, "cut_residue"))
+
+    def test_task_local_statics_behind_a_private_glob_of_their_module(self):
+        # VIS-KE round 9: owner_input.rs has a private `use ..::*;`, which the candidate scan takes, so the
+        # one-line `tokio::task_local! { pub(crate) static OWNER .. }` behind `use super::{OWNER, ..}` was missed.
+        src = {"src/a/mod.rs": "pub use self::b::{OWNER, REJECTION};\nmod b;\n",
+               "src/a/b.rs": "use std::cell::*;\ntokio::task_local! { pub(crate) static OWNER: u32; }\n"
+                             "tokio::task_local! { pub(crate) static REJECTION: u32; }\n"}
+        for name, line in (("OWNER", 1), ("REJECTION", 2)):
+            self.assertEqual(self.lower_reexport(src, name, 1), ({("src/a/b.rs", line): ("item",)}, "edit"))
+
+    def test_private_interface_of_an_associated_type_widens_its_trait(self):
+        # VIS-KE round 5 iter 3: `associated type TurnStopPort::Shared is more private than ..` points at
+        # `type Shared: ..;` inside the trait body. A trait item takes no visibility (E0449): the trait widens.
+        src = ("pub(crate) trait Port: Send {\n    type Shared: Send;\n    fn go(&self);\n}\n"
+               "pub(crate) struct Real;\nimpl Port for Real {\n    type Shared = u32;\n    fn go(&self) {}\n}\n"
+               "impl Real {\n    pub(crate) fn own(&self) -> u32 {\n        0\n    }\n}\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/a").mkdir(parents=True)
+            (root / "src/a/mod.rs").write_text(src)
+            layout = SimpleNamespace(crate="LOW", x_files={"src/a/mod.rs"}, module_at=lambda rel, line: ("a",),
+                                     side_of=lambda rel, line=None: "x",
+                                     locate=lambda m: ("src/a/mod.rs", 1, 10 ** 9) if m == ("a",) else None)
+            w = vistool.Widener(layout, root, UPPER)
+            r = vistool.Resolver(root, UPPER, "src/probe_lower_lib.rs", "src/lib.rs")
+
+            def lint(what, line):
+                return {"level": "warning", "code": {"code": "private_interfaces"},
+                        "message": f"{what} is more private than the item `run`",
+                        "spans": [{"is_primary": True, "file_name": str(root / "src/a/mod.rs"), "line_start": 1,
+                                   "line_end": 1, "label": "function `run` is reachable at visibility `pub`"}],
+                        "children": [{"message": f"but {what} is only usable at visibility `pub(crate)`",
+                                      "spans": [{"file_name": str(root / "src/a/mod.rs"), "line_start": line,
+                                                 "line_end": line}]}]}
+
+            got = w.resolve(lint("associated type `Port::Shared`", 2), r, root, "lower", "probe_lower")
+            self.assertEqual(got, ({("src/a/mod.rs", 0): ("item",)}, "edit"))
+            # The trait's own lint still edits the trait line, and an impl's item line is never edited.
+            self.assertEqual(w.resolve(lint("trait `Port`", 1), r, root, "lower", "probe_lower"),
+                             ({("src/a/mod.rs", 0): ("item",)}, "edit"))
+            impl = w.resolve(lint("associated type `Real::Shared`", 7), r, root, "lower", "probe_lower")
+            self.assertEqual((impl[0], impl[1][0]), ({}, "unresolved"))
+            # An inherent `impl Real` item carries its own visibility, so it is edited where it stands.
+            self.assertEqual(w.resolve(lint("method `Real::own`", 11), r, root, "lower", "probe_lower"),
+                             ({("src/a/mod.rs", 10): ("item",)}, "edit"))
+
+    def test_lower_e0446_from_an_above_impl_widens_the_above_type(self):
+        # VIS-KE round 6: X's `TurnStopPort` is `pub`; an above `impl TurnStopPort for HealthRegistry
+        # { type Shared = SharedData; }` leaks the above `pub(crate) struct SharedData` (E0446 in lower). The
+        # type its "declared as crate-private" span names widens; an X interface leaking it stays cut residue.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {"src/a/mod.rs": "pub trait Port {\n    type Shared;\n}\npub fn run() -> crate::up::Data { todo!() }\n",
+                     "src/up/mod.rs": "pub(crate) struct Data;\nimpl crate::a::Port for Data {\n    type Shared = Data;\n}\n"}
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            mods = {"src/a/mod.rs": ("a",), "src/up/mod.rs": ("up",)}
+            layout = SimpleNamespace(crate="LOW", x_files={"src/a/mod.rs"}, module_at=lambda rel, line: mods[rel],
+                                     side_of=lambda rel, line=None: "x" if rel == "src/a/mod.rs" else "above",
+                                     locate=lambda m: next(((f, 1, 10 ** 9) for f, mm in mods.items() if mm == m), None))
+            w = vistool.Widener(layout, root, UPPER)
+            r = vistool.Resolver(root, UPPER, "src/probe_lower_lib.rs", "src/lib.rs")
+
+            def leak_at(rel, line, code="E0446"):
+                return {"level": "error", "code": {"code": code}, "message": "crate-private type `Data` in public interface",
+                        "children": [], "spans": [
+                            {"is_primary": True, "file_name": str(root / rel), "line_start": line, "line_end": line,
+                             "label": "can't leak crate-private type"},
+                            {"is_primary": False, "file_name": str(root / "src/up/mod.rs"), "line_start": 1,
+                             "line_end": 1, "label": "`Data` declared as crate-private"}]}
+
+            self.assertEqual(w.resolve(leak_at("src/up/mod.rs", 3), r, root, "lower", "probe_lower"),
+                             ({("src/up/mod.rs", 0): ("item",)}, "edit"))
+            x_leak = w.resolve(leak_at("src/a/mod.rs", 4), r, root, "lower", "probe_lower")
+            self.assertEqual((x_leak[0], x_leak[1][0]), ({}, "cut_residue"))
+            # Upper reports keep the old rule: an above declaration is never widened for them.
+            up = w.resolve(leak_at("src/up/mod.rs", 3), r, root, "upper", "probe_lower")
+            self.assertEqual((up[0], up[1][0]), ({}, "cut_residue"))
+
+    def test_resume_keeps_an_above_edit_and_refuses_another_crates(self):
+        # VIS-KE round 8: round 7 widened the above `ProviderChannelStop` (an above impl's leak); preload must
+        # take that recorded edit back, while a line in a prior crate or outside the partition still stops it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ("src/a/mod.rs", "src/up/mod.rs", "src/old/mod.rs"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("pub(crate) struct T;\n")
+            sides = {"src/a/mod.rs": "x", "src/up/mod.rs": "above", "src/old/mod.rs": "prior"}
+            layout = SimpleNamespace(crate="LOW", x_files={"src/a/mod.rs"}, upper_origin={},
+                                     module_at=lambda rel, line: (), side_of=lambda rel, line=None: sides[rel],
+                                     locate=lambda m: None)
+            w = vistool.Widener(layout, root, root)
+            edit = lambda rel: {"file": rel, "line": 1, "before": "pub(crate) struct T;", "after": "pub struct T;"}
+            self.assertEqual(len(w.preload([edit("src/a/mod.rs"), edit("src/up/mod.rs")])), 2)
+            with self.assertRaises(vistool.VisFail) as err:
+                w.preload([edit("src/old/mod.rs")])
+            self.assertEqual(err.exception.reason, "resume_mismatch")
+
+    def test_through_use_of_an_inline_module(self):
+        # VIS-KE round 8: `pub(in crate::services) use super::lease;` where `lease` is an inline
+        # `pub(in crate::services) mod lease { .. }` of the parent; module_at gives that line to `lease` itself.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/a").mkdir(parents=True)
+            (root / "src/a/mod.rs").write_text("pub(crate) mod lease {\n    pub struct L;\n}\npub(crate) mod inner;\n")
+            (root / "src/a/inner.rs").write_text("pub(crate) use super::lease;\n")
+            mods = {"src/a/mod.rs": ("a",), "src/a/inner.rs": ("a", "inner")}
+            module_at = lambda rel, line: ("a", "lease") if rel == "src/a/mod.rs" and line in (1, 2, 3) else mods[rel]
+            layout = SimpleNamespace(crate="LOW", x_files=set(mods), module_at=module_at,
+                                     side_of=lambda rel, line=None: "x",
+                                     locate=lambda m: next(((f, 1, 10 ** 9) for f, mm in mods.items() if mm == m), None))
+            w = vistool.Widener(layout, root, UPPER)
+            r = vistool.Resolver(root, UPPER, "src/probe_lower_lib.rs", "src/lib.rs")
+            diag = {"code": {"code": "E0603"}, "message": "module `lease` is private", "spans": [],
+                    "children": [{"message": "the module `lease` is defined here",
+                                  "spans": [{"file_name": str(root / "src/a/inner.rs"), "line_start": 1, "line_end": 1}]}]}
+            self.assertEqual(w.resolve(diag, r, UPPER), ({("src/a/mod.rs", 0): ("item",), ("src/a/inner.rs", 0): ("item",)}, "edit"))
+
+    def test_through_use_of_a_lower_crates_item(self):
+        # VIS-DL: X's `use` of a lower crate's item widens alone when that item is plain `pub`, else stays `outside_crate`.
+        with tempfile.TemporaryDirectory() as tmp:
+            root, mods = Path(tmp), {"src/a.rs": ("a",), "src/old.rs": ("old",)}
+            (root / "src").mkdir()
+            use = lambda names: f"pub(crate) use crate::old::{names};\n"
+            for old, text, want in (
+                    ("pub struct T;\n", use("T"), "edit"), ("pub use self::m::{\n    U, T,\n};\n", use("{U, T}"), "edit"),
+                    ("pub(crate) struct T;\n", use("T"), "outside_crate"), ("pub use self::m::T as V;\n", use("T"), "outside_crate"),
+                    ("#[cfg(test)]\npub struct T;\n#[cfg(not(test))]\npub(crate) struct T;\n", use("T"), "outside_crate"),
+                    ("pub struct T;\npub(crate) struct U;\n", use("{U, T}"), "outside_crate"),
+                    ("pub use self::m::*;\n", use("T"), "outside_crate"), ("pub mod T {\n}\n", use("T"), "edit"),
+                    ("pub use super::low;\n", use("low::T"), "edit"), ("pub(crate) use super::low;\n", use("low::T"), "outside_crate"),
+                    ("// above\npub struct T;\n", use("T"), "cut_residue")):
+                (root / "src/old.rs").write_text(old + "pub mod low {\n    pub struct T;\n}\n" if "low" in old else old)
+                (root / "src/a.rs").write_text(text)
+                low_at = old.count("\n") + 1
+                at_old = lambda line: ("low",) if line >= low_at else ("old", "T") if "mod T" in old else ("old",)
+                module_at = lambda rel, line: at_old(line) if rel == "src/old.rs" else mods[rel]
+                where = {("a",): ("src/a.rs", 1, 99), ("old",): ("src/old.rs", 1, low_at), ("low",): ("src/old.rs", low_at, 99)}
+                layout = SimpleNamespace(crate="DL", x_files={"src/a.rs"}, upper_origin={}, module_at=module_at,
+                                         locate=where.get, side_of=lambda rel, line=None: "x" if rel == "src/a.rs" else
+                                         "above" if "above" in old else "prior")
+                edits, out = vistool.Widener(layout, root, UPPER)._through_use("src/a.rs", 0, "T")
+                self.assertEqual((edits, out if out == "edit" else out[0]),
+                                 ({("src/a.rs", 0): ("item",)} if want == "edit" else {}, want), (old, text))
+
+    def test_test_flag_is_an_error_only_one_of_the_two_lib_builds_reports(self):
+        # `target.test` is true for every lib and compiler-message has no profile: an error both `--lib --tests`
+        # builds report is plain (_test false) in either order; one only the cfg(test) build reports stays true.
+        def msg(test):
+            return json.dumps({"reason": "compiler-message", "target": {"src_path": "/w/src/lib.rs", "test": True},
+                               "profile": {"test": test}, "message": {"level": "error", "code": {"code": "E0425"},
+                               "message": "cannot find value `x`", "spans": [{"is_primary": True, "file_name": "src/a.rs",
+                               "line_start": 1, "column_start": 1}]}})
+        only_test = json.dumps({**json.loads(msg(True)), "message": {**json.loads(msg(True))["message"], "message": "t"}})
+        for order in ((False, True), (True, False)):
+            out = SimpleNamespace(stdout="\n".join([msg(t) for t in order] + [only_test]), stderr="", returncode=101)
+            with mock.patch.object(vistool.subprocess, "run", return_value=out):
+                got, _ = vistool.run_check("cargo", Path("/w"), [], Path("/t"), Path("/w"))
+            self.assertEqual([(d["message"], d["_test"]) for d in got], [("cannot find value `x`", False), ("t", True)])
+
+    def test_top_defs_line_ranks_definition_sites(self):
+        sites = vistool.Counter({"src/m.rs:144 E0603": 3, "src/t.rs:4 E0603": 5, "src/u.rs:1 E0616": 1})
+        self.assertEqual(vistool.top_defs_line(sites, 2), "src/t.rs:4×5(E0603) src/m.rs:144×3(E0603)")
+
+    def test_lower_reexport_of_a_task_local_static(self):
+        # VIS-KE round 2: `CONTROL_TEST_PAUSE` is declared inside `tokio::task_local! { pub(crate) static .. }`;
+        # its visibility token sits in the macro body, which is not item level.
+        got = self.lower_reexport({"src/a/mod.rs": "pub use self::inner::{PAUSE, Pause};\nmod inner;\n",
+                                   "src/a/inner.rs": "pub enum Pause {}\n\ntokio::task_local! {\n"
+                                                     "    pub(crate) static PAUSE: (Pause, u32);\n}\n"},
+                                  "PAUSE", 1)
+        self.assertEqual(got, ({("src/a/inner.rs", 3): ("item",)}, "edit"))
+        one = self.lower_reexport({"src/a/mod.rs": "pub use self::inner::PAUSE;\nmod inner;\n",
+                                   "src/a/inner.rs": "tokio::task_local! { pub(crate) static PAUSE: u32; }\n"}, "PAUSE", 1)
+        self.assertEqual(one, ({("src/a/inner.rs", 0): ("item",)}, "edit"))  # the one-line form
 
     def test_already_pub_glob_reexport_is_followed(self):
         # `pub use inner::*;` re-exports only what is visible; the note points at the glob line.
@@ -329,6 +548,52 @@ class RecordedDiagnostics(unittest.TestCase):
     def test_mutant_ignoring_defined_here_is_caught(self):
         with mock.patch.object(vistool, "definition_span", lambda diag, marks=None: None):
             self.assertNotEqual(mismatches(), [])
+
+
+class PluralFieldDiagnostics(unittest.TestCase):
+    def round_edits(self, message, source, rel="src/core.rs"):
+        w, resolver = widener()
+        w.lines(rel).extend(source.splitlines())
+        probe = SimpleNamespace(upper=UPPER, lib_name="probe_lower")
+        d = {"level": "error", "code": {"code": "E0451"}, "message": message, "spans": []}
+        result = vistool.classify_round([], [d], w, resolver, probe, {})
+        after = [(path, vistool.apply_ops(w.lines(path)[index], ops))
+                 for (path, index), (ops, _, _) in sorted(result.edits.items())]
+        return after, result.unresolved
+
+    def test_e0451_two_fields_follow_the_struct_path(self):
+        edits, unresolved = self.round_edits(
+            "fields `x` and `y` of struct `probe_lower::core::Point` are private",
+            "struct Point {\n    x: u32,\n    y: u32,\n}", "src/core/util.rs")
+        self.assertEqual(edits, [("src/core.rs", "    pub x: u32,"), ("src/core.rs", "    pub y: u32,")])
+        self.assertEqual(unresolved, [])
+
+    def test_e0451_three_fields_merge_on_one_line(self):
+        edits, unresolved = self.round_edits(
+            "fields `0`, `1` and `2` of struct `Triple` are private",
+            "pub struct Triple(u8, pub(crate) u16, u32, u64);")
+        self.assertEqual(edits, [("src/core.rs", "pub struct Triple(pub u8, pub u16, pub u32, u64);")])
+        self.assertEqual(unresolved, [])
+
+    def test_e0451_missing_field_discards_all_edits(self):
+        # The second field name also names an unrelated struct with a `lo` field.
+        for owner, source in (
+            ("Partial", "struct Partial {\n    lo: u32,\n}"),
+            ("probe_lower::absent::Partial", "struct Partial {\n    lo: u32,\n    Span: u32,\n}"),
+        ):
+            with self.subTest(owner=owner):
+                edits, unresolved = self.round_edits(f"fields `lo` and `Span` of struct `{owner}` are private", source)
+                self.assertEqual(edits, [])
+                self.assertEqual(len(unresolved), 1)
+
+    def test_e0451_abbreviated_fields_stay_unresolved(self):
+        source = "struct Many {\n    lo: u32,\n    Span: u32,\n    more: u32,\n    last: u32,\n}"
+        for other in ("1 other field", "2 other fields"):
+            with self.subTest(other=other):
+                edits, unresolved = self.round_edits(
+                    f"fields `lo`, `Span` and {other} of struct `Many` are private", source)
+                self.assertEqual(edits, [])
+                self.assertEqual(len(unresolved), 1)
 
 
 class Patch(unittest.TestCase):
@@ -479,7 +744,7 @@ class Partition(unittest.TestCase):
         p = vistool.load_partition(HERE.parent / "partition.json")
         self.assertRegex(p["base"], r"^[0-9a-f]{40}$")
         self.assertEqual(p["order"], ["KRX", "KE", "DL", "ROOT"])
-        self.assertEqual({k: len(v) for k, v in p["crates"].items()}, {"KRX": 88, "KE": 86, "DL": 97, "ROOT": 46})
+        self.assertEqual({k: len(v) for k, v in p["crates"].items()}, {"KRX": 86, "KE": 85, "DL": 97, "ROOT": 45})
 
     def test_manifests(self):
         text = '[package]\nname = "agentdesk"\n\n[workspace]\nmembers = ["crates/x"]\n\n[lib]\npath = "src/lib.rs"\n\n' \
@@ -557,6 +822,45 @@ class Probe(unittest.TestCase):
                                     capture_output=True, text=True, check=True).stdout
             self.assertEqual(status, "")
             self.assertEqual((repo / "src/lib.rs").read_text("utf-8"), (MINI / "src/lib.rs").read_text("utf-8"))
+
+    def test_group_a_member_crate_already_owns_is_skipped(self):
+        # After a real cut (M-KRX) a below group lives in a workspace member: the root tree keeps only
+        # `use side::core;`, the member's lib root (its Cargo.toml `[lib] path`) declares `pub mod core;`.
+        # Its crate boundary already enforces visibility: lower opens no `mod` chain for it and upper re-exports
+        # nothing for it, while `services::store`, still in the root tree, goes through as before.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, git = fixture_repo(Path(tmp))
+            manifest = repo / "Cargo.toml"
+            manifest.write_text(manifest.read_text().replace("[workspace]\n", '[workspace]\nmembers = ["crates/side"]\n'))
+            (repo / "crates/side").mkdir(parents=True)
+            (repo / "crates/side/Cargo.toml").write_text(
+                '[package]\nname = "side"\nversion = "0.1.0"\nedition = "2024"\n\n[lib]\npath = "../../src/side_lib.rs"\n')
+            (repo / "src/side_lib.rs").write_text("pub mod core;\n")
+            lib = repo / "src/lib.rs"
+            lib.write_text(lib.read_text().replace("mod core;", "use side::core;"))
+            subprocess.run(git[:3] + ["add", "-A"], check=True)
+            subprocess.run(git + ["commit", "-qm", "cut core"], check=True)
+            layout = vistool.Layout(repo, vistool.load_partition(repo / "partition.json"), "LOW")
+            self.assertEqual((layout.moved, layout.leaves), ({"core": "side"}, ["services::store"]))
+            probe = repo / "target" / "crate_split_probe" / "LOW"
+            vistool.extract_head(repo, probe / "lower")
+            vistool.extract_head(repo, probe / "upper")
+            lower_lib = (probe / "lower" / vistool.transform_lower(probe / "lower", layout)).read_text("utf-8")
+            self.assertEqual(vistool.transform_upper(probe / "upper", layout), ["src/services/mod.rs:store"])
+            self.assertIn("use side::core;", lower_lib)
+            self.assertIn("pub mod services;", lower_lib)
+            self.assertIn("pub mod store;", (probe / "lower/src/services/mod.rs").read_text("utf-8"))
+            upper_lib = (probe / "upper/src/lib.rs").read_text("utf-8")
+            self.assertIn("use side::core;", upper_lib)
+            self.assertNotIn("probe_lower::core", upper_lib)
+            self.assertEqual((probe / "lower/src/side_lib.rs").read_text("utf-8"), "pub mod core;\n")
+            # A below group in neither the root tree nor any member is a stale partition key: still a failure.
+            stale = vistool.Layout(repo, split(["core", "gone", "services::store"], MINI_HIGH), "LOW")
+            self.assertEqual(stale.moved, {"core": "side"})
+            vistool.extract_head(repo, probe / "stale")
+            with self.assertRaises(vistool.VisFail) as err:
+                vistool.transform_lower(probe / "stale", stale)
+            self.assertEqual((err.exception.reason, err.exception.detail), ("lower_probe_broken", "no `mod gone` in src/lib.rs"))
 
     def test_deep_key_goes_alone_and_its_ancestor_goes_whole(self):
         # The repo shape: an early crate owns one module inside a later crate's group.
@@ -669,6 +973,76 @@ class LoopGuard(unittest.TestCase):
                            "text": [{"text": "pub use probe_lower::core;"}]}]}
         ok, line, *_ = self.scripted([([], [gone])])
         self.assertEqual((ok, line.split(" crate=")[0]), (False, "VISTOOL_FAIL upper_probe_broken"))
+
+    def test_resume_filter_keeps_head_lines_drops_wider_and_stops_on_others(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, git = fixture_repo(Path(tmp))
+            e = lambda line, before, after: {"file": "src/core.rs", "line": line, "before": before, "after": after}
+            rec = Path(tmp) / "rec.json"
+            keep = e(1, "pub(crate) mod util;", "pub mod util;")
+            wider = e(1, "mod util;", "pub(crate) mod util;")
+            rec.write_text(json.dumps({"crate": "LOW", "head": "x", "final_edits": [keep, wider]}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(vis_replay.resume_filter(repo, rec, Path(tmp) / "out.json"), 0)
+            self.assertEqual(json.loads((Path(tmp) / "out.json").read_text())["final_edits"], [keep])
+            rec.write_text(json.dumps({"crate": "LOW", "final_edits": [e(1, "pub(crate) mod gone;", "pub mod gone;")]}))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(vis_replay.resume_filter(repo, rec, Path(tmp) / "out2.json"), 1)
+            self.assertIn("MISMATCH src/core.rs:1", out.getvalue())
+
+    def test_patch_and_apply_start_from_head_not_the_probe_text(self):
+        # VIS-KE: transform_lower opens `pub(crate) mod store;` in lower's services/mod.rs. An edit in that same
+        # file must not carry the probe's `pub mod store;` into the patch or trip --apply's dirty check.
+        def leaked(repo):
+            mod = repo / "src/services/mod.rs"
+            mod.write_text(mod.read_text() + "\npub(crate) struct Leaked;\n")
+            split(["core", "services", "services::store"], ["(root)", "app", "services::web"], path=repo / "partition.json")
+
+        ok, line, calls, status, patched, manifest = self.scripted(
+            [([leak("crate-private", "Leaked", "src/services/mod.rs", 8)], []), ([], [])], leaked)
+        self.assertTrue(ok, (line, manifest.get("fail")))
+        self.assertEqual((status, patched), (" M src/services/mod.rs\n", True))
+        self.assertEqual([e["after"] for e in manifest["final_edits"]], ["pub struct Leaked;"])
+
+    def test_resume_starts_from_a_previous_runs_edits(self):
+        # --resume: the edits a stopped run found go into both copies before round 1; a stale manifest stops.
+        leaked = leak("crate-private", "Leaked", "src/services/mod.rs", 8)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, git = fixture_repo(Path(tmp))
+            mod = repo / "src/services/mod.rs"
+            mod.write_text(mod.read_text() + "\npub(crate) struct Leaked;\n")
+            split(["core", "services", "services::store"], ["(root)", "app", "services::web"], path=repo / "partition.json")
+            subprocess.run(git + ["commit", "-qam", "leak"], check=True)
+            calls = []
+
+            def fake(rounds):
+                def run(cargo, cwd, args, target_dir, own_root, manifest=None):
+                    calls.append(cwd.name)
+                    got = rounds[calls.count("lower") - 1][cwd.name == "upper"]
+                    return [{"_test": False, **d, "_root": str(cwd)} for d in got], 0.1
+                return run
+
+            def run(rounds, out, **more):
+                calls.clear()
+                with mock.patch.object(vistool, "run_check", fake(rounds)):
+                    return vistool.vistool(repo, repo / "partition.json", "LOW", out_dir=Path(tmp) / out,
+                                           log=lambda *a, **k: None, **more)
+
+            # The first run stops after round 1 (max_iters=1) with its edit in the manifest only.
+            ok, line, first = run([([leaked], []), ([], [])], "one", max_iters=1)
+            self.assertEqual((ok, line.split(" crate=")[0], len(first["final_edits"])), (False, "VISTOOL_FAIL max_iters", 1))
+            saved = Path(tmp) / "one" / "vistool-LOW-manifest.json"
+            ok, line, second = run([([], [])], "two", apply=True, resume=saved)
+            self.assertTrue(ok, (line, second.get("fail")))
+            self.assertEqual((calls, second["resumed"]["edits"]), (["lower", "upper"], 1))
+            self.assertIn("pub struct Leaked;", mod.read_text())
+            self.assertIn("pub(crate) mod store;", mod.read_text())
+            subprocess.run(git[:3] + ["checkout", "-q", "--", "."], check=True)
+            stale = json.loads(saved.read_text())
+            stale["final_edits"][0]["before"] = "pub(crate) struct Other;"
+            saved.write_text(json.dumps(stale))
+            ok, line, third = run([([], [])], "three", apply=True, resume=saved)
+            self.assertEqual((ok, third["fail"]["reason"]), (False, "resume_mismatch"))
 
     def test_lower_edit_leaves_the_upper_reexport_in_place(self):
         # LOW's services/mod.rs holds a leaked type next to `mod store;`, which upper replaced by a re-export

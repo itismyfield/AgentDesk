@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """KRX test-only gates that upper tests use -> `test-support` (#7353 KRX-TS). Static, standard library only.
 
-    python3 scripts/crate_split/test_support_codemod.py [--tree DIR] [--count | --check] [--plan OUT.json]
-        [--exclude FILE] [--bundles FILE] [--list-test-modules]
+    python3 scripts/crate_split/test_support_codemod.py [--tree DIR] [--count | --dry-run | --check] [--plan OUT.json]
+        [--crate KRX|DL] [--exclude FILE] [--bundles FILE] [--list-test-modules]
 
 Once KRX is its own crate it is never built with `cfg(test)`, so a KE, DL or ROOT test that names a KRX item
 behind a test gate stops compiling. The KRX crate will export those items under its `test-support` feature,
@@ -29,6 +29,9 @@ probes_mut`, never a line number). An item whose gate chain holds an excluded ga
 tool fails closed (exit 3) when a gate it would change opens a module holding tests, or has a `cfg(not(test))`
 twin of the same name, and is not listed; and when a listed entry matches nothing (exit 2).
 
+`--crate DL` opens DL's gates for ROOT and the unowned `*_test_host` files instead, with
+test_support_exclude_dl.json and no bundles.
+
 Rerunning on its own output changes nothing: a converted gate no longer requires `test`.
 """
 
@@ -49,8 +52,9 @@ import vistool_testcfg as tc  # noqa: E402
 
 rts = vt.rts
 TS = 'any(test, feature = "test-support")'
-UPPER = ("KE", "DL", "ROOT")
+CRATES = ("KRX", "KE", "DL", "ROOT")
 EXCLUDE = HERE / "test_support_exclude.json"
+EXCLUDE_DL = HERE / "test_support_exclude_dl.json"
 BUNDLES = HERE / "test_support_bundles.json"
 FIELD = re.compile(r"^\s*(?:(?:" + vt.VIS + r")\s+)?(\w+)\s*:\s*[^:]")
 IMPL = re.compile(r"^\s*(?:unsafe\s+)?impl\b(.*)$")
@@ -173,8 +177,11 @@ def speedups():
 
 
 class Tree:
-    def __init__(self, root):
+    def __init__(self, root, crate="KRX"):
         speedups()
+        self.crate = crate
+        # Above KRX an unowned file (a `dl_*_test_host` mount) is in vistool's upper copy: its tests are readers.
+        self.upper = CRATES[CRATES.index(crate) + 1:] + (() if crate == "KRX" else (None,))
         self.root = Path(root).resolve()
         self._layout = None
         self._lines, self._ranges, self._blocks, self._module_at, self.unowned = {}, {}, {}, {}, {}
@@ -208,10 +215,10 @@ class Tree:
 
     def crate_of(self, rel):
         """Partition crate of a file; a module with no partition key takes its nearest ancestor key's crate
-        (`discord::krx_tui_o_test_host` -> `discord::(mod.rs)`)."""
+        (`discord::krx_tui_o_test_host` -> `discord::(mod.rs)`), except above KRX, where it has none."""
         lay = self.layout
         c = lay.crate_of_file.get(rel)
-        if c is not None:
+        if c is not None or self.crate != "KRX":
             return c
         m = lay.module_of.get(rel, ())
         for n in range(len(m) - 1, -1, -1):
@@ -414,7 +421,7 @@ def krx_gated(tree):
     lay = tree.layout
     by_name, mods = collections.defaultdict(list), {}
     use_holds = tree.use_holds = {}
-    for rel in sorted(r for r in lay.module_of if r.endswith(".rs") and tree.crate_of(r) == "KRX"):
+    for rel in sorted(r for r in lay.module_of if r.endswith(".rs") and tree.crate_of(r) == tree.crate):
         lines = tree.lines(rel)
         whole = rel in lay.test_only
         if whole:
@@ -448,6 +455,9 @@ def krx_gated(tree):
             vis = re.match(r"^\s*(" + vt.VIS + r")\s", line)
             if m:
                 kw = KW.search(line).group(1)
+                host = lay.file_of.get(tuple(module) + (m.group(1),)) if kw == "mod" else None
+                if host and tree.crate_of(host) in tree.upper:
+                    continue  # declared here, owned above: opening it is not this crate's work
                 kind = "method" if typ and kw in ("fn", "const", "type") and line[:1].isspace() else kw
                 by_name[m.group(1)].append({"name": m.group(1), "kind": kind, "rel": rel, "line": n,
                                             "module": tuple(module), "type": typ if kind == "method" else None,
@@ -565,7 +575,7 @@ def hits(tree, by_name, mods, ungated):
                 and g["module"] == tuple(module)]
 
     for rel in sorted(lay.module_of):
-        if not rel.endswith(".rs") or tree.crate_of(rel) not in UPPER:
+        if not rel.endswith(".rs") or tree.crate_of(rel) not in tree.upper:
             continue
         reg = region(tree, rel)
         if not reg:
@@ -637,7 +647,7 @@ def hits(tree, by_name, mods, ungated):
                     tab = resolve(segs[:k + 1], base, aliases)
                     if tab is None or len(tab) < 1:
                         break
-                    if lay.owner.get(vt.group_of(tuple(tab[:-1]), lay.owner)) != "KRX":
+                    if lay.owner.get(vt.group_of(tuple(tab[:-1]), lay.owner)) != tree.crate:
                         break
                     for g in by_name.get(b, []):
                         if g["kind"] == "method" and g["type"] == tab[-1] and (
@@ -744,7 +754,7 @@ def declarations(tree):
     ungated `use` binding), and one inside a macro invocation body whose cfg the tool cannot see."""
     out = collections.defaultdict(set)
     lay = tree.layout
-    for rel in sorted(r for r in lay.module_of if r.endswith(".rs") and tree.crate_of(r) == "KRX"):
+    for rel in sorted(r for r in lay.module_of if r.endswith(".rs") and tree.crate_of(r) == tree.crate):
         if rel in lay.test_only:
             continue
         lines, ranges, macro = tree.lines(rel), tree.ranges(rel), tree.macro_lines(rel)
@@ -1014,20 +1024,22 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--tree", default=str(HERE.parents[1]))
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--count", action="store_true", help="print the counts, write nothing")
+    mode.add_argument("--count", "--dry-run", action="store_true", help="print the counts, write nothing")
     mode.add_argument("--check", action="store_true", help="exit 1 when the tree still has edits to make")
     mode.add_argument("--list-test-modules", action="store_true")
-    parser.add_argument("--exclude", default=str(EXCLUDE))
-    parser.add_argument("--bundles", default=str(BUNDLES))
+    parser.add_argument("--crate", choices=("KRX", "DL"), default="KRX", help="whose gates open (default KRX)")
+    parser.add_argument("--exclude", help="default: the crate's test_support_exclude*.json")
+    parser.add_argument("--bundles", help="default: test_support_bundles.json (KRX only)")
     parser.add_argument("--plan", help="write the edit plan as JSON")
     args = parser.parse_args(argv)
-    tree = Tree(args.tree)
+    tree = Tree(args.tree, args.crate)
     if args.list_test_modules:
         print(json.dumps(test_module_entries(tree), indent=1, ensure_ascii=False))
         return 0
     try:
-        entries, inline = load_exclude(args.exclude)
-        result = plan(tree, entries, inline + load_bundles(args.bundles))
+        entries, inline = load_exclude(args.exclude or (EXCLUDE if args.crate == "KRX" else EXCLUDE_DL))
+        bundles = args.bundles or (BUNDLES if args.crate == "KRX" else None)
+        result = plan(tree, entries, inline + (load_bundles(bundles) if bundles else []))
     except CodemodError as err:
         print(f"TS_CODEMOD_FAIL code={err.code}")
         print("\n".join(err.lines))

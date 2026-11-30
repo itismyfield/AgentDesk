@@ -15,18 +15,18 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::sync::Arc;
 
-pub(crate) mod context_snapshot;
+pub mod context_snapshot;
 mod evidence;
 mod owner_input;
 use owner_input::AgentTurnStartDisposition;
 #[cfg(test)]
 use owner_input::start_disposition;
 mod external_delivery;
-pub(crate) mod provider_targets;
+pub mod provider_targets;
 mod push_handoff;
 use push_handoff::fire_push;
 mod timing;
-pub(crate) mod turn_completion;
+pub mod turn_completion;
 
 #[cfg(test)]
 use evidence::transcript_delivery_evidence;
@@ -47,13 +47,13 @@ use crate::services::message_outbox::{
 
 const CLAIM_BATCH: i64 = 10;
 const AGENT_POLL_BATCH: i64 = 20;
-pub(crate) const LEASE_SECS: i64 = 120;
+pub const LEASE_SECS: i64 = 120;
 /// Agent turns without terminal evidence after this window fail closed. Raw
 /// fallback is reserved for definitive NO_REPLY/empty-response outcomes so a
 /// late live turn cannot race a second user-visible delivery.
 const AGENT_COMPLETION_TIMEOUT_SECS: i64 = 1800;
 const RUNTIME_DEFER_SECS: i64 = 15;
-pub(crate) const OUTBOX_SOURCE: &str = "scheduled_message";
+pub const OUTBOX_SOURCE: &str = "scheduled_message";
 
 // ── Scheduler loop ──────────────────────────────────────────────────────────
 
@@ -898,17 +898,17 @@ async fn interrupt_delivery(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod start_target_hook_tests;
+pub mod start_target_hook_tests;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_access {
-    pub(crate) use super::evidence::test_access::{TurnEvidence, find_turn_delivery_evidence};
-    pub(crate) use super::owner_input::test_access as owner_input;
-    pub(crate) use super::push_handoff::test_access as push_handoff;
-    pub(crate) use super::timing::test_access::MAX_FIRE_RETRIES;
+pub mod test_access {
+    pub use super::evidence::test_access::{TurnEvidence, find_turn_delivery_evidence};
+    pub use super::owner_input::test_access as owner_input;
+    pub use super::push_handoff::test_access as push_handoff;
+    pub use super::timing::test_access::MAX_FIRE_RETRIES;
     use super::{ClaimedFire, HeadlessTurnPort, PgPool, RunningAgentDelivery};
 
-    pub(crate) async fn tick_once<R: HeadlessTurnPort>(
+    pub async fn tick_once<R: HeadlessTurnPort>(
         pool: &PgPool,
         health_registry: Option<&R>,
         claim_owner: &str,
@@ -916,7 +916,7 @@ pub(crate) mod test_access {
         super::tick_once(pool, health_registry, claim_owner).await
     }
 
-    pub(crate) async fn start_agent_turn<R: HeadlessTurnPort>(
+    pub async fn start_agent_turn<R: HeadlessTurnPort>(
         pool: &PgPool,
         health_registry: &R,
         fire: &ClaimedFire,
@@ -925,11 +925,11 @@ pub(crate) mod test_access {
     }
 
     #[cfg(unix)]
-    pub(crate) async fn poll_agent_delivery(pool: &PgPool, delivery: RunningAgentDelivery) -> bool {
+    pub async fn poll_agent_delivery(pool: &PgPool, delivery: RunningAgentDelivery) -> bool {
         super::poll_agent_delivery(pool, delivery).await
     }
 
-    pub(crate) async fn resolve_agent_delivery(
+    pub async fn resolve_agent_delivery(
         pool: &PgPool,
         delivery: &RunningAgentDelivery,
         allow_timeout: bool,

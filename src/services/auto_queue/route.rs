@@ -28,15 +28,15 @@ fn auto_queue_json_error(status: StatusCode, Json(body): Json<serde_json::Value>
 }
 
 #[path = "activate_command.rs"]
-pub(crate) mod activate_command;
+pub mod activate_command;
 #[path = "activate_preflight.rs"]
 mod activate_preflight;
 #[path = "activate_route.rs"]
 mod activate_route;
 #[path = "campaign_handoff.rs"]
-pub(crate) mod campaign_handoff;
+pub mod campaign_handoff;
 #[path = "command.rs"]
-pub(crate) mod command;
+pub mod command;
 #[path = "control_routes.rs"]
 mod control_routes;
 #[path = "dispatch_assignment_command.rs"]
@@ -46,7 +46,7 @@ mod dispatch_command;
 #[path = "dispatch_query.rs"]
 mod dispatch_query;
 #[path = "fsm.rs"]
-pub(crate) mod fsm;
+pub mod fsm;
 #[path = "lifecycle_routes.rs"]
 mod lifecycle_routes;
 #[path = "order_routes.rs"]
@@ -58,7 +58,7 @@ mod phase_gate_catalog;
 #[path = "phase_gate_violations.rs"]
 pub mod phase_gate_violations;
 #[path = "planning.rs"]
-pub(crate) mod planning;
+pub mod planning;
 #[path = "query.rs"]
 mod query;
 #[path = "route_generate.rs"]
@@ -69,9 +69,9 @@ mod route_types;
 #[path = "run_completion_activate_pg_tests.rs"]
 mod run_completion_activate_pg_tests;
 #[path = "slot_routes.rs"]
-pub(crate) mod slot_routes;
+pub mod slot_routes;
 #[path = "view.rs"]
-pub(crate) mod view;
+pub mod view;
 #[path = "view_admin_routes.rs"]
 mod view_admin_routes;
 
@@ -93,9 +93,9 @@ pub use route_types::{
 pub use slot_routes::{rebind_slot, skip_entry};
 pub use view_admin_routes::{add_run_entry, history, restore_run, status, update_entry};
 
-pub(crate) use activate_command::activate_with_deps_pg;
-pub(crate) use campaign_handoff::{hand_off_auto_campaigns_pg, hand_off_ready_nodes_pg};
-pub(crate) use fsm::{AutoQueueActivateDeps, activate_with_bridge_pg};
+pub use activate_command::activate_with_deps_pg;
+pub use campaign_handoff::{hand_off_auto_campaigns_pg, hand_off_ready_nodes_pg};
+pub use fsm::{AutoQueueActivateDeps, activate_with_bridge_pg};
 
 use activate_preflight::*;
 use command::*;

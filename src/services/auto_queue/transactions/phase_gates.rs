@@ -30,7 +30,7 @@ use sqlx::PgPool;
 ///
 /// `dispatch_context_json` and `dispatch_result_json` are the raw JSONB text
 /// columns — the function tolerates `None`/empty/malformed inputs.
-pub(crate) async fn reconcile_phase_gate_for_terminal_dispatch_on_pg_tx(
+pub async fn reconcile_phase_gate_for_terminal_dispatch_on_pg_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     dispatch_id: &str,
     dispatch_status: &str,
@@ -80,7 +80,7 @@ async fn reconcile_terminal_dispatch(
 /// already marked `failed`. This is an operator repair path for cases where a
 /// dispatch result was patched or persisted after the normal completion hook
 /// already marked the gate failed.
-pub(crate) async fn repair_phase_gates_for_run_on_pg(
+pub async fn repair_phase_gates_for_run_on_pg(
     pool: &PgPool,
     run_id: &str,
     options: PhaseGateRepairOptions,

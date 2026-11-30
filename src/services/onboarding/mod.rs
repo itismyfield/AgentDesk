@@ -101,7 +101,7 @@ struct OnboardingDraftChannelAssignment {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
-pub(crate) struct OnboardingDraft {
+pub struct OnboardingDraft {
     version: u8,
     updated_at_ms: i64,
     step: u8,
@@ -263,7 +263,7 @@ fn onboarding_draft_secret_policy_value() -> serde_json::Value {
 
 /// GET /api/onboarding/status
 /// Returns whether onboarding is complete + existing config values.
-pub async fn status(state: &AppState) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn status<R>(state: &AppState<R>) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     if let Some(pool) = state.pg_pool_ref() {
         return status_pg(pool)
             .await
@@ -443,7 +443,7 @@ fn status_config() -> Result<serde_json::Value, String> {
 
 /// GET /api/onboarding/draft
 /// Returns the in-progress onboarding draft, distinct from completed setup summary.
-pub async fn draft_get(state: &AppState) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn draft_get<R>(state: &AppState<R>) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let completed = if let Some(pool) = state.pg_pool_ref() {
         match onboarding_has_agents_pg(pool).await {
             Ok(completed) => completed,
@@ -2002,8 +2002,8 @@ async fn persist_onboarding_pg(
 
 /// POST /api/onboarding/complete
 /// Saves onboarding configuration and sets up agents.
-pub async fn complete(
-    state: &AppState,
+pub async fn complete<R>(
+    state: &AppState<R>,
     body: CompleteBody,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let (status, response) =
@@ -2384,8 +2384,8 @@ fn persist_complete_filesystem_artifacts(
     Ok((settings_report, pipeline_report))
 }
 
-async fn complete_with_options(
-    state: &AppState,
+async fn complete_with_options<R>(
+    state: &AppState<R>,
     body: &CompleteBody,
     options: &CompleteExecutionOptions,
 ) -> (StatusCode, serde_json::Value) {

@@ -21,7 +21,7 @@ mod registry;
 
 pub(in crate::services::discord) use registry::CompletionFooterOwner;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use registry::{
     completion_footer_edit_for_registered_target_at,
     completion_footer_edit_for_registered_target_at_for_owner,
@@ -43,7 +43,7 @@ pub(in crate::services::discord) enum FooterViewWriter<'a> {
         /// Set for a watcher whose terminal edit is the channel's Legacy body.
         body: Option<BodyClaim<'a>>,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Test {
         shared: &'a SharedData,
         sink: &'a FooterViewTestSink,
@@ -103,7 +103,7 @@ impl<'a> FooterViewWriter<'a> {
             .await
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn test(
         shared: &'a SharedData,
         sink: &'a FooterViewTestSink,
@@ -115,7 +115,7 @@ impl<'a> FooterViewWriter<'a> {
         match self {
             Self::Bridge { shared } => shared,
             Self::Watcher { shared, .. } => shared.as_ref(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Test { shared, .. } => shared,
         }
     }
@@ -154,7 +154,7 @@ impl<'a> FooterViewWriter<'a> {
             .await
             .map(|_| ())
             .map_err(|error| error.to_string()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Test { sink, .. } => {
                 sink.push(channel_id, msg_id, text);
                 Ok(())
@@ -163,7 +163,7 @@ impl<'a> FooterViewWriter<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::services::discord) struct FooterViewRecordedEdit {
     pub(in crate::services::discord) channel_id: ChannelId,
@@ -171,13 +171,13 @@ pub(in crate::services::discord) struct FooterViewRecordedEdit {
     pub(in crate::services::discord) text: String,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(in crate::services::discord) struct FooterViewTestSink {
     edits: std::sync::Mutex<Vec<FooterViewRecordedEdit>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl FooterViewTestSink {
     fn push(&self, channel_id: ChannelId, message_id: MessageId, text: &str) {
         self.edits

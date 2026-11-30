@@ -66,7 +66,7 @@ pub(in crate::services::discord) mod notice_store;
 mod notices;
 #[cfg(unix)]
 pub(crate) use notices::operator::observe_boxed as observe_operator_notice;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use notices::operator::{
     restart_for_test as restart_operator_notice_for_test,
     send_on_this_thread as send_operator_notices_on_this_thread,

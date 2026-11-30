@@ -253,10 +253,9 @@ impl RecoveryDeliveryContext {
             channel_id,
             record_channel_id,
             tmux_session_name: state.tmux_session_name.clone(),
-            lease_key: DeliveryLeaseKey::from_inflight_state_for_site(
+            lease_key: state.delivery_lease_key(
                 channel_id,
                 delivery_generation,
-                state,
                 "recovery.no_anchor",
             ),
             identity: inflight::InflightTurnIdentity::from_state(state),

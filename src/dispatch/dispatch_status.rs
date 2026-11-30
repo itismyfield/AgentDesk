@@ -9,10 +9,10 @@ use crate::{db::auto_queue::phase_gate_verdict, engine::PolicyEngine};
 mod review_skip;
 use review_skip::restore_auto_queue_mainline_after_review_skip_on_pg;
 
-pub(crate) const VALID_DISPATCH_STATUSES: &[&str] =
+pub const VALID_DISPATCH_STATUSES: &[&str] =
     &["pending", "dispatched", "completed", "cancelled", "failed"];
 
-pub(crate) fn is_valid_dispatch_status(status: &str) -> bool {
+pub fn is_valid_dispatch_status(status: &str) -> bool {
     VALID_DISPATCH_STATUSES.contains(&status)
 }
 
@@ -37,7 +37,7 @@ fn should_enqueue_status_reaction(to_status: &str, transition_source: &str) -> b
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_dispatch_quality_event(
+pub fn emit_dispatch_quality_event(
     dispatch_id: &str,
     agent_id: Option<&str>,
     card_id: Option<&str>,
@@ -80,7 +80,7 @@ pub(crate) fn emit_dispatch_quality_event(
 }
 
 #[derive(Debug)]
-pub(crate) struct DeferredDispatchObservability {
+pub struct DeferredDispatchObservability {
     dispatch_id: String,
     agent_id: Option<String>,
     card_id: Option<String>,
@@ -909,7 +909,7 @@ async fn set_dispatch_status_on_pg_with_sync(
 /// and emit immediately; only force-kill replacement passes true and supplies
 /// a buffer that it emits after its combined transaction commits.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn set_dispatch_status_on_pg_tx_async(
+pub async fn set_dispatch_status_on_pg_tx_async(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     dispatch_id: &str,
     to_status: &str,

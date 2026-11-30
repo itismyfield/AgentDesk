@@ -16,7 +16,7 @@ use crate::services::session_host::TerminationFence;
 
 /// The transition, the execution fence, the channel's actor seen under the transition with the
 /// captured turn's token, the row as read and the dispatch the run was bound to.
-pub(crate) struct RetiredExclusion {
+pub struct RetiredExclusion {
     _transition: tokio::sync::OwnedMutexGuard<()>,
     _fence: Arc<TerminationFence>,
     actor: Option<ChannelMailboxHandle>,
@@ -35,7 +35,7 @@ pub(crate) type Held = (
 );
 
 impl RetiredExclusion {
-    pub(crate) fn new(
+    pub fn new(
         (transition, fence, actor, token): Held,
         row: HostedObservation,
         dispatch: Option<String>,
@@ -76,15 +76,15 @@ impl RetiredExclusion {
         }
     }
 
-    pub(crate) fn provider(&self) -> &ProviderKind {
+    pub fn provider(&self) -> &ProviderKind {
         &self.provider
     }
 
-    pub(crate) fn channel(&self) -> ChannelId {
+    pub fn channel(&self) -> ChannelId {
         self.channel
     }
 
-    pub(crate) fn execution(
+    pub fn execution(
         &self,
     ) -> Option<&crate::db::dispatched_sessions::hosted_execution::HostedExecution> {
         match &self.row.record {
@@ -100,10 +100,7 @@ impl RetiredExclusion {
     }
 
     /// [`Self::disconnect_session`] that keeps the provider session id, as a session force-kill does.
-    pub(crate) async fn disconnect_session_keeping_provider(
-        &self,
-        pool: &PgPool,
-    ) -> Result<bool, String> {
+    pub async fn disconnect_session_keeping_provider(&self, pool: &PgPool) -> Result<bool, String> {
         self.disconnect(pool, true).await
     }
 

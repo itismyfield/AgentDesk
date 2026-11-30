@@ -39,7 +39,7 @@ const TRUNCATION_MARKER: &str = "…[truncated]";
 /// Execution intent frozen alongside the conversation context. Conversation and
 /// model intent only — never security policy (see module docs / AC-6).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SnapshotIntent {
+pub struct SnapshotIntent {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
@@ -56,7 +56,7 @@ pub(crate) struct RenderedSnapshot {
 
 /// A persisted immutable snapshot row.
 #[derive(Debug, Clone, sqlx::FromRow)]
-pub(crate) struct ContextSnapshotRow {
+pub struct ContextSnapshotRow {
     pub id: String,
     pub source_channel_id: String,
     pub source_session_key: Option<String>,
@@ -73,7 +73,7 @@ pub(crate) struct ContextSnapshotRow {
 
 /// Why a snapshot could not be captured at reservation time.
 #[derive(Debug)]
-pub(crate) enum CaptureError {
+pub enum CaptureError {
     /// The source channel has no eligible conversation pairs. Fail-closed: the
     /// reservation is refused rather than silently degraded to fresh.
     EmptyContext,
@@ -199,7 +199,7 @@ fn meta_field(value: Option<&str>) -> &str {
 /// Canonical SHA-256 over the rendered context and captured meta. Any change to
 /// a stored field changes the digest, so [`validate_snapshot_pg`] detects
 /// post-capture tampering. This is the immutability guard.
-pub(crate) fn compute_content_digest(
+pub fn compute_content_digest(
     rendered_context: &str,
     transcript_frontier: i64,
     pair_count: i32,
@@ -338,7 +338,7 @@ pub(crate) fn snapshot_matches_digest(row: &ContextSnapshotRow) -> bool {
 /// Capture a snapshot inside the reservation-create transaction. Frontier and
 /// pairs are read on the same `tx` so the boundary is atomic with the insert.
 /// Refuses (`EmptyContext`) when the source channel has no eligible pairs.
-pub(crate) async fn capture_snapshot_tx(
+pub async fn capture_snapshot_tx(
     tx: &mut Transaction<'_, Postgres>,
     source_channel_id: &str,
     source_session_key: Option<&str>,

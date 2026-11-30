@@ -14,7 +14,7 @@ use super::super::{
 
 /// One exact close's commit record: sealed once by the mailbox step that committed it, then
 /// decided once by the tail claim. The finalizer's ledger entry owns it until the close finalizes.
-pub(crate) struct PolicyCommitTicket {
+pub struct PolicyCommitTicket {
     user_message_id: MessageId,
     turn_nonce: String,
     seal: OnceLock<PolicyCommitSeal>,
@@ -55,20 +55,20 @@ impl OwnerStamp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PolicyTailDecision {
+pub enum PolicyTailDecision {
     Granted,
     Skipped(PolicyTailSkip),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PolicyTailSkip {
+pub enum PolicyTailSkip {
     SuccessorObserved,
     ActorClosed,
     ActorUnreachable,
 }
 
 impl PolicyCommitTicket {
-    pub(crate) fn new(user_message_id: MessageId, turn_nonce: &str) -> Arc<Self> {
+    pub fn new(user_message_id: MessageId, turn_nonce: &str) -> Arc<Self> {
         Arc::new(Self {
             user_message_id,
             turn_nonce: turn_nonce.to_owned(),
@@ -77,21 +77,21 @@ impl PolicyCommitTicket {
         })
     }
 
-    pub(crate) fn names(&self, user_message_id: MessageId, turn_nonce: &str) -> bool {
+    pub fn names(&self, user_message_id: MessageId, turn_nonce: &str) -> bool {
         self.user_message_id == user_message_id && self.turn_nonce == turn_nonce
     }
 
-    pub(crate) fn sealed(&self) -> bool {
+    pub fn sealed(&self) -> bool {
         self.seal.get().is_some()
     }
 
     /// The commit's finish, without its queue exits.
-    pub(crate) fn finish(&self) -> Option<FinishTurnResult> {
+    pub fn finish(&self) -> Option<FinishTurnResult> {
         self.seal.get().map(|seal| without_exits(&seal.finish))
     }
 
     /// The commit's queue exits, handed out once.
-    pub(crate) fn take_queue_exits(&self) -> Option<Vec<QueueExitEvent>> {
+    pub fn take_queue_exits(&self) -> Option<Vec<QueueExitEvent>> {
         let seal = self.seal.get()?;
         seal.exits
             .lock()
@@ -99,12 +99,12 @@ impl PolicyCommitTicket {
             .take()
     }
 
-    pub(crate) fn decision(&self) -> Option<PolicyTailDecision> {
+    pub fn decision(&self) -> Option<PolicyTailDecision> {
         self.decision.get().copied()
     }
 
     /// Installs `decision` unless one is already in; returns the one that holds.
-    pub(crate) fn decide(&self, decision: PolicyTailDecision) -> PolicyTailDecision {
+    pub fn decide(&self, decision: PolicyTailDecision) -> PolicyTailDecision {
         *self.decision.get_or_init(|| decision)
     }
 
@@ -139,7 +139,7 @@ fn without_exits(finish: &FinishTurnResult) -> FinishTurnResult {
 
 /// Runs inside the actor only when the tail is granted: takes the episode's channel state while
 /// no successor can claim; told whether soft input is queued.
-pub(crate) type TailCapture = Box<dyn FnOnce(bool) + Send>;
+pub type TailCapture = Box<dyn FnOnce(bool) + Send>;
 
 /// One tail claim on the actor that sealed `ticket`.
 pub(crate) struct TailClaim {
@@ -191,7 +191,7 @@ pub(in crate::services::turn_orchestrator) fn answer(
 
 impl ChannelMailboxHandle {
     /// Claims the tail on this captured actor. An actor that cannot be reached skips the tail.
-    pub(crate) async fn claim_policy_tail(
+    pub async fn claim_policy_tail(
         &self,
         ticket: Arc<PolicyCommitTicket>,
         capture: TailCapture,

@@ -1,6 +1,6 @@
 use crate::services::dispatches::notify_recovery;
 
-pub(crate) use notify_recovery::{
+pub use notify_recovery::{
     reconcile_auto_queue_pending_delivery_orphans_pg, reconcile_dispatch_delivery_events_pg,
 };
 #[cfg(test)]
@@ -26,7 +26,7 @@ use crate::engine::PolicyEngine;
 use crate::services::stale_turn_reconciler::SweepWarrantPort;
 
 const COMPLETED_QUEUE_REVIEW_DRIFT_GRACE: Duration = Duration::from_secs(5 * 60);
-pub(crate) const COMPLETED_QUEUE_REVIEW_DRIFT_BATCH_LIMIT: i64 = 50;
+pub const COMPLETED_QUEUE_REVIEW_DRIFT_BATCH_LIMIT: i64 = 50;
 // Shared by notification recovery and review redispatch candidate selection.
 pub(crate) const AUTO_QUEUE_PENDING_DELIVERY_ORPHAN_GRACE: Duration = Duration::from_secs(2 * 60);
 const DISPATCH_DELIVERY_EVENT_RECONCILE_BATCH_LIMIT: i64 = 500;
@@ -49,7 +49,7 @@ fn is_completed_delivery_status(status: &str) -> bool {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(crate) struct DispatchDeliveryEventReconcileStats {
+pub struct DispatchDeliveryEventReconcileStats {
     pub kv_reserving_checked: usize,
     pub kv_notified_checked: usize,
     pub typed_events_checked: usize,
@@ -72,7 +72,7 @@ pub(crate) struct DispatchDeliveryEventReconcileStats {
 }
 
 impl DispatchDeliveryEventReconcileStats {
-    pub(crate) fn touched(&self) -> bool {
+    pub fn touched(&self) -> bool {
         self.mismatch_count > 0 || self.recovered() > 0
     }
 
@@ -94,7 +94,7 @@ impl DispatchDeliveryEventReconcileStats {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct DispatchDeliveryEventMismatch {
+pub struct DispatchDeliveryEventMismatch {
     pub dispatch_id: String,
     pub kind: String,
     pub expected_status: String,
@@ -132,13 +132,13 @@ impl DispatchDeliveryEventMismatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct DispatchDeliveryEventReconcileReport {
+pub struct DispatchDeliveryEventReconcileReport {
     pub stats: DispatchDeliveryEventReconcileStats,
     pub mismatches: Vec<DispatchDeliveryEventMismatch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct DispatchDeliveryEventMismatchMetric {
+pub struct DispatchDeliveryEventMismatchMetric {
     pub name: &'static str,
     pub kind: String,
     pub value: u64,
@@ -199,7 +199,7 @@ pub(crate) fn record_dispatch_delivery_recovery_metric(kind: &str, count: u64) {
     dispatch_delivery_recovery_counter(kind).fetch_add(count, Ordering::Relaxed);
 }
 
-pub(crate) fn dispatch_delivery_event_recovery_metrics_snapshot()
+pub fn dispatch_delivery_event_recovery_metrics_snapshot()
 -> Vec<DispatchDeliveryEventMismatchMetric> {
     let Some(counters) = DISPATCH_DELIVERY_RECOVERY_COUNTERS.get() else {
         return Vec::new();
@@ -216,7 +216,7 @@ pub(crate) fn dispatch_delivery_event_recovery_metrics_snapshot()
     rows
 }
 
-pub(crate) fn dispatch_delivery_event_mismatch_metrics_snapshot()
+pub fn dispatch_delivery_event_mismatch_metrics_snapshot()
 -> Vec<DispatchDeliveryEventMismatchMetric> {
     let Some(counters) = DISPATCH_DELIVERY_MISMATCH_COUNTERS.get() else {
         return Vec::new();
@@ -234,7 +234,7 @@ pub(crate) fn dispatch_delivery_event_mismatch_metrics_snapshot()
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn reset_dispatch_delivery_event_mismatch_metrics_for_tests() {
+pub fn reset_dispatch_delivery_event_mismatch_metrics_for_tests() {
     if let Some(counters) = DISPATCH_DELIVERY_MISMATCH_COUNTERS.get() {
         counters.clear();
     }
@@ -250,7 +250,7 @@ pub(crate) fn reset_dispatch_delivery_event_mismatch_metrics_for_tests() {
 /// Acquire this guard at the very top of any such test. Returns a guard that
 /// must be held for the duration of the test.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn lock_dispatch_delivery_metric_tests() -> std::sync::MutexGuard<'static, ()> {
+pub fn lock_dispatch_delivery_metric_tests() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
         .lock()
@@ -258,20 +258,20 @@ pub(crate) fn lock_dispatch_delivery_metric_tests() -> std::sync::MutexGuard<'st
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AutoQueuePendingDeliveryOrphanStats {
+pub struct AutoQueuePendingDeliveryOrphanStats {
     pub candidates: usize,
     pub requeued_notify: usize,
     pub skipped: usize,
 }
 
 impl AutoQueuePendingDeliveryOrphanStats {
-    pub(crate) fn touched(&self) -> bool {
+    pub fn touched(&self) -> bool {
         self.requeued_notify > 0
     }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BootReconcileStats {
+pub struct BootReconcileStats {
     pub stale_processing_outbox_reset: usize,
     pub stale_dispatch_reservations_cleared: usize,
     pub missing_notify_outbox_backfilled: usize,
@@ -297,7 +297,7 @@ impl BootReconcileStats {
     }
 }
 
-pub(crate) async fn reconcile_boot_db_pg(
+pub async fn reconcile_boot_db_pg(
     pool: &PgPool,
     current_instance_id: &str,
     health_registry: Option<SweepWarrantPort<'_>>,
@@ -332,7 +332,7 @@ pub(crate) async fn reconcile_boot_db_pg(
     })
 }
 
-pub(crate) async fn reconcile_boot_runtime(
+pub async fn reconcile_boot_runtime(
     engine: &PolicyEngine,
     pg_pool: Option<&PgPool>,
     current_instance_id: &str,
@@ -376,7 +376,7 @@ pub(crate) async fn reconcile_boot_runtime(
     Ok(stats)
 }
 
-pub(crate) async fn reconcile_missing_queue_review_dispatches_pg(
+pub async fn reconcile_missing_queue_review_dispatches_pg(
     pool: &PgPool,
     engine: &PolicyEngine,
 ) -> Result<usize> {
@@ -390,7 +390,7 @@ pub(crate) async fn reconcile_missing_queue_review_dispatches_pg(
     Ok(recovered)
 }
 
-pub(crate) async fn reconcile_completed_queue_review_drift_pg(
+pub async fn reconcile_completed_queue_review_drift_pg(
     pool: &PgPool,
     engine: &PolicyEngine,
 ) -> Result<usize> {
@@ -398,7 +398,7 @@ pub(crate) async fn reconcile_completed_queue_review_drift_pg(
     recover_completed_queue_review_drift_pg(pool, engine, drift_candidates).await
 }
 
-pub(crate) async fn dispatch_delivery_event_reconcile_report_pg(
+pub async fn dispatch_delivery_event_reconcile_report_pg(
     pool: &PgPool,
 ) -> Result<DispatchDeliveryEventReconcileReport> {
     let mut stats = DispatchDeliveryEventReconcileStats::default();

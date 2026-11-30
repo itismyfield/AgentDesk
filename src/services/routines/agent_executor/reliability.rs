@@ -73,7 +73,7 @@ pub(super) fn fresh_provider_session_probe_allowed(
 
 /// Completion evidence for a headless agent turn: its transcript, or a terminal
 /// no-deliverable quality event.
-pub(crate) async fn find_headless_turn_completion(
+pub async fn find_headless_turn_completion(
     pool: &PgPool,
     turn_id: &str,
     since: DateTime<Utc>,

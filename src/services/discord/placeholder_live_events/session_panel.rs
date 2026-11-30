@@ -168,7 +168,7 @@ pub(super) fn render_session_panel_line(
 }
 
 /// Whether `banner` has the shape `render_session_panel_line` produces.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn is_session_panel_banner(banner: &str) -> bool {
     let (head, recovery) = banner
         .split_once('\n')

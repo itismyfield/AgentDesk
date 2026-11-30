@@ -967,7 +967,7 @@ pub(super) fn observe_action(
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "control_test_support.rs"]
-pub(crate) mod test_support;
+pub mod test_support;
 
 #[cfg(test)]
 #[path = "control_tests.rs"]

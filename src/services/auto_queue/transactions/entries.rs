@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 pub(crate) use crate::db::auto_queue::reconcile_failed_entry_done_on_pg;
 
 /// Pool-scoped writer: stale-retry loop and one tx per changed attempt, committed here.
-pub(crate) async fn update_entry_status_on_pg(
+pub async fn update_entry_status_on_pg(
     pool: &PgPool,
     entry_id: &str,
     new_status: &str,
@@ -36,7 +36,7 @@ pub(crate) async fn update_entry_status_on_pg(
 }
 
 /// Caller-owned tx variant of [`update_entry_status_on_pg`].
-pub(crate) async fn update_entry_status_on_pg_tx(
+pub async fn update_entry_status_on_pg_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     entry_id: &str,
     new_status: &str,
@@ -53,7 +53,7 @@ pub(crate) async fn update_entry_status_on_pg_tx(
 
 /// Route dispatch-linked terminal transitions through the canonical entry
 /// writer so PG transition bookkeeping and run finalization stay consistent.
-pub(crate) async fn sync_dispatch_terminal_entries_on_pg_tx(
+pub async fn sync_dispatch_terminal_entries_on_pg_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     dispatch_id: &str,
     new_status: &str,
@@ -120,7 +120,7 @@ async fn sync_dispatch_terminal_entries(
 /// with review disabled have no review/card-terminal hook left to close them,
 /// so this helper is also responsible for invoking the only run completion
 /// writer, `maybe_finalize_run_if_ready_pg`, after the entry reaches `done`.
-pub(crate) async fn finalize_completed_dispatch_terminal_entry_on_pg_tx(
+pub async fn finalize_completed_dispatch_terminal_entry_on_pg_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     dispatch_id: &str,
     trigger_source: &str,

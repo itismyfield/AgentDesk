@@ -1,5 +1,5 @@
 use super::*;
-pub(crate) fn client(origin: &str, account: &str) -> KakaoClient {
+pub fn client(origin: &str, account: &str) -> KakaoClient {
     KakaoClient {
         http: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -25,7 +25,7 @@ pub(crate) fn client(origin: &str, account: &str) -> KakaoClient {
         test_origin: Some(origin.into()),
     }
 }
-pub(crate) async fn server(router: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+pub async fn server(router: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {

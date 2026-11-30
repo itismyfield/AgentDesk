@@ -11,21 +11,21 @@ const CAMPAIGN_RUN_MAX_CONCURRENT: i64 = 4;
 const CAMPAIGN_AI_MODEL: &str = "campaign";
 
 #[derive(Debug, Default, Serialize)]
-pub(crate) struct HandoffReport {
+pub struct HandoffReport {
     pub queued: Vec<QueuedNode>,
     /// Nodes whose prerequisites are done but that something else holds back.
     pub waiting: Vec<WaitingNode>,
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct QueuedNode {
+pub struct QueuedNode {
     pub node_id: String,
     pub card_id: String,
     pub run_id: String,
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct WaitingNode {
+pub struct WaitingNode {
     pub node_id: String,
     pub reason: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,7 +121,7 @@ async fn card_pipelines<'a>(
 }
 
 /// Queues every pending node whose dependencies are done, by ledger or by a terminal card.
-pub(crate) async fn hand_off_ready_nodes_pg(
+pub async fn hand_off_ready_nodes_pg(
     pool: &sqlx::PgPool,
     engine: &PolicyEngine,
     campaign: &Campaign,
@@ -443,7 +443,7 @@ async fn enqueue_group(
 
 /// Every opted-in active campaign hands off what became ready; run by the card-terminal
 /// hook and each minute, which catches cards finished outside the hook (GitHub sync).
-pub(crate) async fn hand_off_auto_campaigns_pg(
+pub async fn hand_off_auto_campaigns_pg(
     pool: &sqlx::PgPool,
     engine: &PolicyEngine,
 ) -> Result<(), String> {

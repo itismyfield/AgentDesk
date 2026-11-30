@@ -9,7 +9,7 @@ pub(super) const READINESS_UNPROVEN: &str = "readiness_unproven";
 impl Owner {
     /// Ends the head for good on a proof that no key was sent: every member leaves the queue, its
     /// origin's execution fails, and only identities, fingerprints and the notice are kept.
-    pub(crate) fn refuse_not_sent(
+    pub fn refuse_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,

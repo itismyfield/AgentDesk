@@ -126,7 +126,7 @@ impl super::PlaceholderLiveEvents {
     /// #3811: test-only accessor for the stored anchor id, so the lifecycle tests
     /// can assert preserve-across-turn-reset / clear-on-reset without depending on
     /// the (config-dependent) rendered link.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn request_user_msg_id_for_test(
         &self,
         channel_id: ChannelId,

@@ -2,7 +2,7 @@
 
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
-pub(crate) trait FollowupRetryRow: Sync {
+pub trait FollowupRetryRow: Sync {
     fn user_msg_id(&self) -> u64;
     /// The id whose record carries the retry budget: the retry id once set, else the primary.
     fn effective_busy_followup_retry_user_msg_id(&self) -> u64;

@@ -234,7 +234,7 @@ impl RoutineScriptLoader {
         Ok(script_ref)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn load_dir(&self, root: &Path) -> Result<usize> {
         self.load_dirs(&[root.to_path_buf()])
     }
@@ -574,7 +574,7 @@ impl RoutineScriptLoader {
         crate::services::routines::RoutineAction::validate(action_json)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_script(&self, script_ref: &str) -> Result<bool> {
         Ok(self
             .state

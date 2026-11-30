@@ -4,7 +4,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 
 use tokio::sync::mpsc;
 
-pub(crate) use super::pending_queue_persistence::{
+pub use super::pending_queue_persistence::{
     load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
 };
 use super::{ChannelMailboxHandle, RecoveryDoneSignal};
@@ -25,21 +25,21 @@ impl SharedEnvLock {
 
 pub(crate) static TEST_ENV_LOCK: SharedEnvLock = SharedEnvLock;
 
-pub(crate) fn lock_test_env() -> MutexGuard<'static, ()> {
+pub fn lock_test_env() -> MutexGuard<'static, ()> {
     TEST_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Fails the channel's next `count` queue saves.
-pub(crate) fn fail_queue_saves(channel: super::ChannelId, count: usize) {
+pub fn fail_queue_saves(channel: super::ChannelId, count: usize) {
     for _ in 0..count {
         super::pending_queue_persistence::save_fault::fail_next(channel);
     }
 }
 
 /// Queue-save faults not yet consumed; disarms them when `clear`.
-pub(crate) fn queue_save_faults(channel: super::ChannelId, clear: bool) -> usize {
+pub fn queue_save_faults(channel: super::ChannelId, clear: bool) -> usize {
     super::pending_queue_persistence::save_fault::armed(channel, clear)
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn note_injection_abandon(channel: super::ChannelId) {
 }
 
 /// Injection reservations the channel abandoned after its handback attempts ran out.
-pub(crate) fn injection_abandons(channel: super::ChannelId) -> usize {
+pub fn injection_abandons(channel: super::ChannelId) -> usize {
     let abandons = INJECTION_ABANDONS.lock().unwrap_or_else(|e| e.into_inner());
     abandons
         .iter()

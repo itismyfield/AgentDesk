@@ -9,7 +9,7 @@ mod thread_choices;
 mod failure_escalation;
 use chrono::{DateTime, Utc};
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use failure_escalation::incident_content;
+pub use failure_escalation::incident_content;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -627,7 +627,7 @@ pub struct RunDiscordLogState {
     pub sections: Value,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct RunDiscordLogFailure {
     pub status: Option<String>,
@@ -698,7 +698,7 @@ impl RoutineStore {
         }
     }
 
-    pub(crate) fn pool(&self) -> &PgPool {
+    pub fn pool(&self) -> &PgPool {
         self.pool.as_ref()
     }
 
@@ -2941,7 +2941,7 @@ impl RoutineStore {
         Ok(result.rows_affected() == 1)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn get_run_discord_log_failure(
         &self,
         run_id: &str,

@@ -13,13 +13,13 @@ use crate::domain::campaign::{
     },
 };
 
-pub(crate) fn now() -> DateTime<Utc> {
+pub fn now() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-10-28T06:00:00Z")
         .unwrap()
         .with_timezone(&Utc)
 }
 
-pub(crate) fn input() -> DefinitionInput {
+pub fn input() -> DefinitionInput {
     serde_json::from_value(json!({
         "repository": "adk", "title": "Campaign", "goal": "Verified work",
         "workflow_options": {"start":false,"implementation":false,"review":false,"landing":false,"merge":false,"deploy":false},
@@ -42,13 +42,13 @@ pub(crate) fn envelope(command: Command) -> CommandEnvelope {
     }
 }
 
-pub(crate) fn prepared() -> CampaignState {
+pub fn prepared() -> CampaignState {
     create_definition("campaign".into(), input(), "create-key", now())
         .unwrap()
         .state
 }
 
-pub(crate) fn running() -> CampaignState {
+pub fn running() -> CampaignState {
     let mut state = prepared();
     state.control = CampaignControl::Running;
     let gate = HostGate {
@@ -117,13 +117,13 @@ pub(crate) fn running() -> CampaignState {
     state
 }
 
-pub(crate) fn binding(state: &CampaignState) -> AttemptBinding {
+pub fn binding(state: &CampaignState) -> AttemptBinding {
     state.run.as_ref().unwrap().attempts["attempt"]
         .binding
         .clone()
 }
 
-pub(crate) fn with_action(phase: ActionState, started: bool) -> CampaignState {
+pub fn with_action(phase: ActionState, started: bool) -> CampaignState {
     let mut state = running();
     let binding = binding(&state);
     let run = state.run.as_mut().unwrap();

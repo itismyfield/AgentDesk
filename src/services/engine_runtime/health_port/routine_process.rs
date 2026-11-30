@@ -6,7 +6,7 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::ProviderKind;
 
-pub(crate) trait RoutineProcessPort: Send + Sync {
+pub trait RoutineProcessPort: Send + Sync {
     /// Cancels only the process episode `turn_id` names; `true` when it was cancelled.
     fn cancel_routine_process_turn<'a>(
         &'a self,

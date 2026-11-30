@@ -4,7 +4,7 @@ use super::*;
 
 /// Where the owner holds an original, most advanced record first.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Held {
+pub enum Held {
     /// Queued and unattempted: it waits for its turn under its ticket.
     Waiting,
     /// An attempt carries it and has not settled.
@@ -20,7 +20,7 @@ pub(crate) enum Held {
 
 impl Owner {
     /// `message` is the event's stable id; an original queued under another id names `origin`.
-    pub(crate) fn decision_held(&self, message: u64, origin: &str) -> Held {
+    pub fn decision_held(&self, message: u64, origin: &str) -> Held {
         let s = &self.snapshot;
         let names = |item: &PendingQueueItem| named(item, message, origin);
         if (s.head_injection.iter()).any(|head| head.members().any(names)) {
@@ -53,7 +53,7 @@ impl Owner {
 
     /// The Decision tickets whose originals this owner still holds queued, attempted or kept:
     /// what a settlement checks against the events PG already closed.
-    pub(crate) fn decision_tickets(&self) -> Vec<String> {
+    pub fn decision_tickets(&self) -> Vec<String> {
         let tag = format!("{}-", crate::db::decisions::TICKET_TAG);
         let held = (self.snapshot.admission_binds.iter())
             .filter(|bind| !matches!(bind.at, BindAt::Settled { .. }))
@@ -67,7 +67,7 @@ impl Owner {
 
     /// Ends the event's original unrun: its queued or kept copy leaves with its body and no record
     /// of it owes a notice. An attempted head and a unit carrying another input are not touched.
-    pub(crate) fn discard_decision(&mut self, message: u64, origin: &str) -> Result<(), String> {
+    pub fn discard_decision(&mut self, message: u64, origin: &str) -> Result<(), String> {
         let queued = (self.snapshot.items.iter())
             .chain((self.snapshot.retained_inputs.iter()).flat_map(|entry| entry.input.members()))
             .find(|item| named(item, message, origin))

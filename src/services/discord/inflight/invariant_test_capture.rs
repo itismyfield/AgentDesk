@@ -3,7 +3,7 @@
 //! This deliberately observes the typed severity selected by the inflight
 //! save path rather than using formatted tracing as a correctness witness.
 //! Parallel subscriber/callsite state made that witness flaky in #4422's macOS
-//! CI runs. The module is compiled only for tests.
+//! CI runs. Only test and `test-support` builds compile this module.
 
 use std::cell::RefCell;
 

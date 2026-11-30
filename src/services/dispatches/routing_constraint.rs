@@ -45,7 +45,7 @@ impl ConstraintOutcome {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct RoutingDispatch {
+pub struct RoutingDispatch {
     // Routing-input contract built at every dispatch site (RoutingDispatch::new);
     // constraints receive the full dispatch so future capability/type-aware
     // constraints can inspect these without changing all call sites.
@@ -58,7 +58,7 @@ pub(crate) struct RoutingDispatch {
 }
 
 impl RoutingDispatch {
-    pub(crate) fn new(
+    pub fn new(
         dispatch_id: impl Into<String>,
         dispatch_type: Option<String>,
         required_capabilities: Option<Value>,
@@ -102,7 +102,7 @@ impl RoutingEngineCandidate {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct RoutingEngineDecision {
+pub struct RoutingEngineDecision {
     pub(crate) selected: Option<RoutingEngineCandidate>,
     pub(crate) candidates: Vec<RoutingEngineCandidate>,
 }
@@ -129,7 +129,7 @@ impl RoutingEngineDecision {
             .any(|candidate| !candidate.is_available())
     }
 
-    pub(crate) fn constraint_results_json(&self) -> Value {
+    pub fn constraint_results_json(&self) -> Value {
         json!(
             self.candidates
                 .iter()
@@ -145,12 +145,12 @@ impl RoutingEngineDecision {
     }
 }
 
-pub(crate) struct RoutingEngine {
+pub struct RoutingEngine {
     constraints: Vec<Box<dyn RoutingConstraint>>,
 }
 
 impl RoutingEngine {
-    pub(crate) fn from_cluster_config(config: &ClusterConfig) -> Self {
+    pub fn from_cluster_config(config: &ClusterConfig) -> Self {
         Self::new(constraints_from_cluster_config(config))
     }
 
@@ -158,7 +158,7 @@ impl RoutingEngine {
         Self { constraints }
     }
 
-    pub(crate) fn route(
+    pub fn route(
         &self,
         nodes: &[Value],
         required_capabilities: &Value,
@@ -303,7 +303,7 @@ impl BlackoutWindowConstraint {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn with_now(
         windows_by_node: BTreeMap<String, Vec<ClusterBlackoutWindowConfig>>,
         now_utc: chrono::NaiveTime,

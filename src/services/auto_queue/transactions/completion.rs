@@ -11,7 +11,7 @@ use crate::db::auto_queue::{
 use sqlx::PgPool;
 
 /// Completes the run when ready and stages its notice on `tx`; the caller owns commit.
-pub(crate) async fn finalize_run_if_ready_on_pg_tx(
+pub async fn finalize_run_if_ready_on_pg_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     run_id: &str,
 ) -> Result<RunCompletionOutcome, String> {
@@ -97,7 +97,7 @@ pub(crate) async fn maybe_finalize_run_if_ready_pg(
 
 /// Transaction-owning entry point for callers holding no row locks (policy `completeRun`,
 /// activate tail): blocking run token, same readiness predicate, commit only on `Completed`.
-pub(crate) async fn finalize_run_if_ready_pg(
+pub async fn finalize_run_if_ready_pg(
     pool: &PgPool,
     run_id: &str,
 ) -> Result<RunCompletionOutcome, String> {

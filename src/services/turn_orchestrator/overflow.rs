@@ -38,8 +38,8 @@ pub(super) fn drain_head_overflow_behind(
 /// operates on a throwaway CLONE of the queue — but an eventless drain
 /// primitive was one new caller away from becoming one, so the probe now
 /// surfaces the events and lets clone-path callers discard them explicitly.
-pub(crate) struct SoftInterventionProbe {
-    pub(crate) has_pending: bool,
+pub struct SoftInterventionProbe {
+    pub has_pending: bool,
     pub(crate) queue_exit_events: Vec<QueueExitEvent>,
 }
 

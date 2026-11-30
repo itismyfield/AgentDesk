@@ -1,4 +1,4 @@
-pub(crate) mod orphan_recovery;
+pub mod orphan_recovery;
 
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +9,7 @@ use sqlx::{PgPool, Row as SqlxRow};
 use crate::engine::{PolicyEngine, PolicyEngineHandle};
 use crate::error::{AppError, ErrorCode};
 
-pub(crate) const SUPERVISOR_ACTOR: &str = "runtime_supervisor";
+pub const SUPERVISOR_ACTOR: &str = "runtime_supervisor";
 const AUDIT_ONLY_ACK_FIELD: &str = "supervisor_audit_only";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

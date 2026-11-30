@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 /// can happen before a deferred monitor auto-turn subscribes, so late
 /// subscribers must observe the already-finished state without falling back
 /// to mailbox-state polling.
-pub(crate) struct TurnFinishedSignal {
+pub struct TurnFinishedSignal {
     notify: Notify,
     latched: std::sync::atomic::AtomicBool,
 }
@@ -23,7 +23,7 @@ impl TurnFinishedSignal {
         }
     }
 
-    pub(crate) fn mark_done(&self) {
+    pub fn mark_done(&self) {
         self.latched.store(true, Ordering::Release);
         self.notify.notify_waiters();
     }
@@ -32,7 +32,7 @@ impl TurnFinishedSignal {
         self.latched.store(false, Ordering::Release);
     }
 
-    pub(crate) async fn wait(&self) {
+    pub async fn wait(&self) {
         if self.latched.load(Ordering::Acquire) {
             return;
         }

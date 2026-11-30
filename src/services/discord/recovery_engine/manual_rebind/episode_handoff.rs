@@ -87,7 +87,7 @@ pub(super) async fn commit_episode_side_effects(
     restore_recovered_session_worktree(session, authoritative_state);
     drop(core);
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if locked_episode.is_some() {
         super::test_barriers::await_episode_authority_held_barrier().await;
     }

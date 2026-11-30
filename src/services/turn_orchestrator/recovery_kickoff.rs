@@ -9,7 +9,7 @@ use crate::services::provider::CancelToken;
 /// Outcome of a `RecoveryKickoff`. Only `Activated` installed the candidate;
 /// every other outcome left the actor state and finished signal untouched.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RecoveryKickoffResult {
+pub enum RecoveryKickoffResult {
     /// The slot was empty and now holds the candidate, which the caller must drive.
     Activated,
     /// The live occupant has the same message id and the same present nonce.
@@ -25,7 +25,7 @@ pub(crate) enum RecoveryKickoffResult {
 }
 
 impl RecoveryKickoffResult {
-    pub(crate) fn activated_turn(self) -> bool {
+    pub fn activated_turn(self) -> bool {
         self == Self::Activated
     }
 

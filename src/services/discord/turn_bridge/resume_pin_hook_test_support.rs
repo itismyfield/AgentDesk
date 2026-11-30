@@ -1,7 +1,7 @@
 use super::finalize_epilogue::resume_pinned_watcher;
 use super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn resume_incident_watcher(
     shared: &Arc<SharedData>,
     row: &crate::services::discord::inflight::InflightTurnState,

@@ -9,13 +9,13 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HostLiveness;
 
-pub(crate) type RoutineBotHttpResult = Result<Arc<Http>, (&'static str, String)>;
+pub type RoutineBotHttpResult = Result<Arc<Http>, (&'static str, String)>;
 
-pub(crate) trait RoutineBotHttpPort: Send + Sync {
+pub trait RoutineBotHttpPort: Send + Sync {
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult>;
 }
 
-pub(crate) trait RoutineFailureAdmissionPort: Send + Sync {
+pub trait RoutineFailureAdmissionPort: Send + Sync {
     fn admit<'a>(
         &'a self,
         pool: &'a PgPool,

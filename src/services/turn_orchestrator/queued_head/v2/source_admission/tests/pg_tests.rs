@@ -2,18 +2,30 @@ use crate::config::TestRuntimeRootGuard;
 use crate::services::cluster::attachment_transfer::{self as assets, uploads::Upload};
 use crate::services::discord::health::v2_effect;
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use crate::services::turn_orchestrator::queued_head::v2::{
     Fault,
-    source_admission::{
-        AdmitError, Admitted, Custody,
-        tests::{fixture_path, original as original_item},
-    },
+    source_admission::{AdmitError, Admitted, Custody},
 };
 use crate::services::turn_orchestrator::queued_head::v2_types::{AttemptIdentity, PreparedPayload};
+use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
+
+fn original_item(id: u64, text: &str) -> PendingQueueItem {
+    serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":7272,
+        "source_message_ids":[id],"queued_generation":5,"text":text}))
+    .unwrap()
+}
+
+fn fixture_path(channel: u64) -> std::path::PathBuf {
+    crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path(
+        &crate::services::provider::ProviderKind::Claude,
+        "s3b",
+        ChannelId::new(channel),
+    )
+    .unwrap()
+}
 
 #[tokio::test]
 async fn admission_failure_keeps_consumed_assets_and_ack_custody_pg() {

@@ -95,7 +95,7 @@ sys.exit(result.returncode)
             .unwrap();
         assert!(version.contains("PostgreSQL"));
         let broadcast_tx = crate::eventbus::new_broadcast();
-        let app_state = crate::app_state::AppState {
+        let app_state = crate::app_state::AppState::<health::HealthRegistry> {
             pg_pool: Some(pool.clone()),
             engine: crate::engine::PolicyEngine::new(&config).unwrap(),
             config: Arc::new(config),
@@ -108,7 +108,11 @@ sys.exit(result.returncode)
         let router = if provider == ProviderKind::Antigravity {
             router.route(
                 "/api/dispatched-sessions/claude-session-id",
-                axum::routing::get(crate::services::dispatched_sessions::get_claude_session_id),
+                axum::routing::get(
+                    crate::services::dispatched_sessions::get_claude_session_id::<
+                        health::HealthRegistry,
+                    >,
+                ),
             )
         } else {
             router
@@ -118,7 +122,9 @@ sys.exit(result.returncode)
                 .route(
                     "/api/dispatched-sessions/webhook",
                     axum::routing::post(
-                        |state: axum::extract::State<crate::app_state::AppState>,
+                        |state: axum::extract::State<
+                            crate::app_state::AppState<health::HealthRegistry>,
+                        >,
                          query: axum::extract::Query<
                             crate::services::dispatched_sessions::HookSessionQuery,
                         >,

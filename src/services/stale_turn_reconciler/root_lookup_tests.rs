@@ -5,6 +5,10 @@ use crate::services::engine_runtime::health_port::AxisBSite;
 use crate::services::engine_runtime::health_port::StaleSweepPort;
 use crate::services::provider::ProviderKind;
 use crate::services::stale_turn_reconciler::*;
+use crate::services::stale_turn_reconciler::{
+    IndependentLiveness, InflightObservation, channel_inflight_observation, channel_inflight_probe,
+    reconcile_stale_turn_by_key_with_probes_pg, reconcile_stale_turns_matching_with_warrant_pg,
+};
 use anyhow::Result;
 use sqlx::{PgPool, Row};
 

@@ -10,8 +10,8 @@ use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::session_activity::SessionActivityResolver;
 
 /// GET /api/dispatched-sessions
-pub async fn list_dispatched_sessions(
-    State(state): State<AppState>,
+pub async fn list_dispatched_sessions<R>(
+    State(state): State<AppState<R>>,
     Query(params): Query<ListDispatchedSessionsQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let include_all = params.include_merged.as_deref() == Some("1");
@@ -46,7 +46,7 @@ pub async fn list_dispatched_sessions(
     Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
 }
 
-pub(crate) async fn list_dispatched_sessions_pg(
+pub async fn list_dispatched_sessions_pg(
     pool: &sqlx::PgPool,
     include_all: bool,
 ) -> Result<Vec<serde_json::Value>, String> {

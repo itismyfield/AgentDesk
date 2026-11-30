@@ -1431,10 +1431,9 @@ async fn stale_foreign_demote_under_delivery_lease(
     // The key the production fence re-reads against, derived exactly the way
     // `DestructiveCancelProbeSnapshot::from_pinned_state` derives it — from
     // the same inflight row this fixture just wrote.
-    let matched_key = super::super::DeliveryLeaseKey::from_inflight_state_for_site(
+    let matched_key = state.delivery_lease_key(
         channel,
         shared.restart.current_generation,
-        &state,
         "s4_r2_tui_delivery_fence_test",
     );
     let (lease_key, deadline_ms) = match arm {
