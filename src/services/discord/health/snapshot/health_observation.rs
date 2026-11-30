@@ -230,6 +230,8 @@ pub(super) async fn channel_entries<'s>(
         )
     }))
     .await;
+    #[cfg(unix)]
+    let mut owner_bindings = session_enrichment::owner_binding_budget(tmux);
     for ((channel, snapshot, session, executor_witness), second) in loaded.into_iter().zip(second) {
         let SecondReads {
             relay_thread_proof,
@@ -239,6 +241,10 @@ pub(super) async fn channel_entries<'s>(
         for read in unanswered {
             read_failures.push(MailboxReadFailure::new(&entry.name, channel, read));
         }
+        #[cfg(unix)]
+        let session = session
+            .with_owned_executors_witnessed(&entry.shared, channel, &mut owner_bindings)
+            .await;
         let tmux_present = matches!(executor_witness, ExecutorWitness::Present);
         let desynced = session.desynced(tmux_present, session.watcher_attached);
         let mailbox_has_cancel_token = snapshot.cancel_token.is_some();

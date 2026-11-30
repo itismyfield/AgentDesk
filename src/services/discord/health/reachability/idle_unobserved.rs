@@ -8,13 +8,16 @@ use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapsho
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 /// Nothing to relay here. Input counts past the waiting depth: one being delivered or reserved for
-/// a claim is still owed, and an unwitnessed executor is not an absent one.
+/// a claim is still owed, and an unwitnessed executor or an unread row is not an absent one.
 pub(in crate::services::discord::health) fn quiescent(
     session: &SessionEnrichment,
     mailbox: &ChannelMailboxSnapshot,
     executor: ExecutorWitness,
     relay_health: &RelayHealthSnapshot,
 ) -> bool {
+    if !(session.inflight_absence_confirmed && session.owned_executors_absent) {
+        return false;
+    }
     let no_input = !mailbox.holds_input() && mailbox.pending_user_dispatch.is_none();
     let no_turn = mailbox.cancel_token.is_none()
         && mailbox.active_request_owner.is_none()

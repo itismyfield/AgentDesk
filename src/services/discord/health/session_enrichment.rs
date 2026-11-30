@@ -44,6 +44,16 @@ pub(super) struct TmuxObservationBudget {
     runtime: HealthProbeRuntime,
 }
 
+/// A separate, small budget for one provider's owner bindings, so witnessing them never spends what
+/// an existing probe has left.
+#[cfg(unix)]
+pub(super) fn owner_binding_budget(shared: &TmuxObservationBudget) -> TmuxObservationBudget {
+    TmuxObservationBudget {
+        remaining: shared.remaining.min(std::time::Duration::from_millis(250)),
+        runtime: shared.runtime.clone(),
+    }
+}
+
 /// What a caller could establish about the execution owner behind a channel.
 ///
 /// Three-valued on purpose (#5942), and three-valued all the way DOWN — which
@@ -271,6 +281,12 @@ pub(super) struct SessionEnrichment {
     pub watcher_output_path: Option<String>,
     pub tmux_session: Option<String>,
     pub inflight_state_present: bool,
+    /// The in-flight row was read and is not there; a failed read is no such proof.
+    #[cfg(unix)]
+    pub inflight_absence_confirmed: bool,
+    /// See [`Self::with_owned_executors_witnessed`]; `false` until it ran.
+    #[cfg(unix)]
+    pub owned_executors_absent: bool,
     pub tmux_session_mismatch: bool,
     pub last_relay_offset: u64,
     pub last_relay_ts_ms: i64,
@@ -301,8 +317,11 @@ impl SessionEnrichment {
         // look freshly advanced. The parsed value is identical either way:
         // `parse_inflight_state_content` still resolves `finalizer_turn_id`
         // in memory, only the write is dropped.
-        let inflight = provider_kind
-            .and_then(|pk| discord::inflight::load_inflight_state_read_only(pk, channel.get()));
+        let inflight_read = provider_kind
+            .map(|pk| discord::inflight::load_inflight_state_read_only_result(pk, channel.get()));
+        #[cfg(unix)]
+        let inflight_absence_confirmed = matches!(inflight_read, Some(Ok(None)));
+        let inflight = inflight_read.and_then(Result::ok).flatten();
         let inflight_tmux_session = inflight
             .as_ref()
             .and_then(|state| state.tmux_session_name.clone());
@@ -409,6 +428,10 @@ impl SessionEnrichment {
             watcher_output_path,
             tmux_session,
             inflight_state_present,
+            #[cfg(unix)]
+            inflight_absence_confirmed,
+            #[cfg(unix)]
+            owned_executors_absent: false,
             tmux_session_mismatch,
             last_relay_offset,
             last_relay_ts_ms,
@@ -495,6 +518,28 @@ impl SessionEnrichment {
         budget: &mut TmuxObservationBudget,
     ) -> ExecutorWitness {
         witness_tmux_session_within(self.tmux_session.as_deref(), budget).await
+    }
+
+    /// Witness every session the registry still routes to `channel`: an owner binding outlives its
+    /// watcher, and [`Self::tmux_session`] does not name it.
+    #[cfg(unix)]
+    pub async fn with_owned_executors_witnessed(
+        mut self,
+        shared: &SharedData,
+        channel: ChannelId,
+        budget: &mut TmuxObservationBudget,
+    ) -> Self {
+        if self.watcher_attached || self.inflight_state_present {
+            return self;
+        }
+        for binding in shared.tmux_watchers.authoritative_session_bindings(channel) {
+            let name = Some(binding.tmux_session_name.as_str());
+            if witness_tmux_session_within(name, budget).await != ExecutorWitness::Absent {
+                return self;
+            }
+        }
+        self.owned_executors_absent = true;
+        self
     }
 
     pub fn desynced(&self, live_tmux_present: bool, attached: bool) -> bool {

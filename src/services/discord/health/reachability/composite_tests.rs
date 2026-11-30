@@ -749,6 +749,8 @@ fn section_6_2_enrichment(capture_lagged: bool) -> SessionEnrichment {
         watcher_output_path: Some("/nonexistent/agentdesk/b6-registry.jsonl".to_string()),
         tmux_session: Some(SESSION.to_string()),
         inflight_state_present: true,
+        inflight_absence_confirmed: true,
+        owned_executors_absent: true,
         tmux_session_mismatch: false,
         last_relay_offset: 0,
         last_relay_ts_ms: 0,
