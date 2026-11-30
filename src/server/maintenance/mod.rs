@@ -836,6 +836,15 @@ mod registry_membership_tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn one_nodes_run_record_does_not_defer_another_nodes_run() {
+        let job = Arc::new(ProbeJob(WorkerLocal, AtomicUsize::new(0)));
+        let store = Arc::default();
+        for (node, runs) in [("node-a", 1), ("node-b", 2), ("node-a", 2)] {
+            assert_eq!(boot(&job, WorkerLocal, node, &store).await, runs, "{node}");
+        }
+    }
+
     #[test]
     fn only_node_local_file_sweeps_run_outside_the_leader() {
         let registry = MaintenanceJobRegistry::static_registry();
