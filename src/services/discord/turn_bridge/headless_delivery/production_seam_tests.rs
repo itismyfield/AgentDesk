@@ -624,7 +624,7 @@ async fn output_origin_delayed_producer_consumer_restore_and_old_format_pg() {
         &ProviderKind::Claude,
         1,
         None,
-        (Some(&artifact), None),
+        (Some(&artifact), None, false),
     )
     .await
     .unwrap()
@@ -716,7 +716,7 @@ async fn output_origin_delayed_producer_consumer_restore_and_old_format_pg() {
         &ProviderKind::Claude,
         2,
         None,
-        (true, Some(&artifact), None),
+        (true, Some(&artifact), None, false),
     )
     .await
     .unwrap();
@@ -743,7 +743,7 @@ async fn output_origin_delayed_producer_consumer_restore_and_old_format_pg() {
         &ProviderKind::Claude,
         2,
         None,
-        (true, Some(&changed_artifact), None),
+        (true, Some(&changed_artifact), None, false),
     )
     .await
     .unwrap();
@@ -769,7 +769,7 @@ async fn output_origin_delayed_producer_consumer_restore_and_old_format_pg() {
             &ProviderKind::Claude,
             2,
             None,
-            (true, Some(&wrong), None),
+            (true, Some(&wrong), None, false),
         )
         .await
         .is_err()
