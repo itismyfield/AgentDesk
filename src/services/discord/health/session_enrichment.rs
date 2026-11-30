@@ -44,14 +44,30 @@ pub(super) struct TmuxObservationBudget {
     runtime: HealthProbeRuntime,
 }
 
-/// A separate, small budget for one provider's owner bindings, so witnessing them never spends what
-/// an existing probe has left.
 #[cfg(unix)]
-pub(super) fn owner_binding_budget(shared: &TmuxObservationBudget) -> TmuxObservationBudget {
-    TmuxObservationBudget {
-        remaining: shared.remaining.min(std::time::Duration::from_millis(250)),
-        runtime: shared.runtime.clone(),
+impl TmuxObservationBudget {
+    /// The same probe runtime with its own `remaining`, charged to no other budget.
+    pub(super) fn with_remaining(&self, remaining: std::time::Duration) -> Self {
+        let runtime = self.runtime.clone();
+        Self { remaining, runtime }
     }
+}
+
+/// Whether every session the registry routes to `channel` is witnessed absent: an owner binding
+/// outlives its watcher, and [`SessionEnrichment::tmux_session`] does not name it.
+#[cfg(unix)]
+pub(super) async fn owned_executors_absent(
+    shared: &SharedData,
+    channel: ChannelId,
+    budget: &mut TmuxObservationBudget,
+) -> bool {
+    for binding in shared.tmux_watchers.authoritative_session_bindings(channel) {
+        let name = Some(binding.tmux_session_name.as_str());
+        if witness_tmux_session_within(name, budget).await != ExecutorWitness::Absent {
+            return false;
+        }
+    }
+    true
 }
 
 /// What a caller could establish about the execution owner behind a channel.
@@ -284,7 +300,7 @@ pub(super) struct SessionEnrichment {
     /// The in-flight row was read and is not there; a failed read is no such proof.
     #[cfg(unix)]
     pub inflight_absence_confirmed: bool,
-    /// See [`Self::with_owned_executors_witnessed`]; `false` until it ran.
+    /// The registry routes no session to the channel, or each one is witnessed absent.
     #[cfg(unix)]
     pub owned_executors_absent: bool,
     pub tmux_session_mismatch: bool,
@@ -518,28 +534,6 @@ impl SessionEnrichment {
         budget: &mut TmuxObservationBudget,
     ) -> ExecutorWitness {
         witness_tmux_session_within(self.tmux_session.as_deref(), budget).await
-    }
-
-    /// Witness every session the registry still routes to `channel`: an owner binding outlives its
-    /// watcher, and [`Self::tmux_session`] does not name it.
-    #[cfg(unix)]
-    pub async fn with_owned_executors_witnessed(
-        mut self,
-        shared: &SharedData,
-        channel: ChannelId,
-        budget: &mut TmuxObservationBudget,
-    ) -> Self {
-        if self.watcher_attached || self.inflight_state_present {
-            return self;
-        }
-        for binding in shared.tmux_watchers.authoritative_session_bindings(channel) {
-            let name = Some(binding.tmux_session_name.as_str());
-            if witness_tmux_session_within(name, budget).await != ExecutorWitness::Absent {
-                return self;
-            }
-        }
-        self.owned_executors_absent = true;
-        self
     }
 
     pub fn desynced(&self, live_tmux_present: bool, attached: bool) -> bool {

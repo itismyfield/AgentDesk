@@ -1400,10 +1400,17 @@ mod tests {
                 include_mailbox_details,
                 tmux: TmuxObservationBudget::answering(presence),
             };
-            let built = super::build_health_snapshot_with_options(registry, options).await;
-            let entry = format!("relay_verdict_unknown_claude_{channel}");
-            *vote = built.degraded_reasons.contains(&entry);
-            assert_eq!(built.idle_unobserved_relays.contains(&entry), !*vote);
+            let json = HealthRegistry::owner_evidence_scope(async {
+                let built = super::build_health_snapshot_with_options(registry, options).await;
+                let json = serde_json::to_value(&built).expect("snapshot json");
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                HealthRegistry::settle_owner_evidence(built.status, json, deadline).await
+            });
+            let (_, json) = json.await;
+            let entry = serde_json::json!(format!("relay_verdict_unknown_claude_{channel}"));
+            let names = |field: &str| json[field].as_array().unwrap().contains(&entry);
+            *vote = names("degraded_reasons");
+            assert_eq!(names("idle_unobserved_relays"), !*vote);
         }
         votes
     }
@@ -1497,6 +1504,40 @@ mod tests {
             let vote = format!("relay_verdict_unknown_claude_{owner}");
             assert!(built.degraded_reasons.contains(&vote));
         });
+    }
+
+    /// One absent owner does not speak for the next, nor does a check the deadline cut; a vote that
+    /// is withdrawn takes the degradation only it caused.
+    #[cfg(unix)]
+    #[test]
+    fn every_owner_binding_must_be_witnessed_absent_before_the_deadline() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        let (degraded, healthy) = (HealthStatus::Degraded, HealthStatus::Healthy);
+        for (second, millis, other, settled) in [
+            ("slowpid-present", 10_000, None, (1, degraded)),
+            ("unknown-failed", 10_000, None, (1, degraded)),
+            ("hold-unanswered", 500, None, (1, degraded)),
+            ("gone-too", 10_000, None, (0, healthy)),
+            ("gone-too", 10_000, Some("other"), (1, degraded)),
+        ] {
+            let case = HealthRegistry::owner_evidence_scope(async {
+                let probes = HealthProbeRuntime::over_fake_tmux(4, false);
+                let registry = HealthRegistry::new();
+                let owner = owner_only(&registry, &["gone-first", second]).await;
+                built_over(&probes, &registry).await;
+                let vote = format!("relay_verdict_unknown_claude_{owner}");
+                let reasons: Vec<_> = std::iter::once(vote.as_str()).chain(other).collect();
+                let json = serde_json::json!({"degraded_reasons": reasons});
+                let deadline =
+                    tokio::time::Instant::now() + std::time::Duration::from_millis(millis);
+                HealthRegistry::settle_owner_evidence(degraded, json, deadline).await
+            });
+            let (status, json) = runtime.block_on(case);
+            let left = json["degraded_reasons"].as_array().unwrap().len();
+            assert_eq!((left, status), settled, "{second} {other:?}");
+        }
     }
 
     /// An in-flight row that cannot be read is not an absent one.

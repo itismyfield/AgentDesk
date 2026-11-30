@@ -31,6 +31,9 @@ use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
+#[cfg(unix)]
+mod owner_evidence;
+
 /// One provider's first mailbox reads, keyed by channel.
 pub(super) type Observations =
     HashMap<ChannelId, Result<ChannelMailboxSnapshot, MailboxObservationFailure>>;
@@ -230,8 +233,6 @@ pub(super) async fn channel_entries<'s>(
         )
     }))
     .await;
-    #[cfg(unix)]
-    let mut owner_bindings = session_enrichment::owner_binding_budget(tmux);
     for ((channel, snapshot, session, executor_witness), second) in loaded.into_iter().zip(second) {
         let SecondReads {
             relay_thread_proof,
@@ -242,9 +243,13 @@ pub(super) async fn channel_entries<'s>(
             read_failures.push(MailboxReadFailure::new(&entry.name, channel, read));
         }
         #[cfg(unix)]
-        let session = session
-            .with_owned_executors_witnessed(&entry.shared, channel, &mut owner_bindings)
-            .await;
+        let mut session = session;
+        #[cfg(unix)]
+        let owners = (entry.shared.tmux_watchers).authoritative_session_bindings(channel);
+        #[cfg(unix)]
+        {
+            session.owned_executors_absent = owners.is_empty();
+        }
         let tmux_present = matches!(executor_witness, ExecutorWitness::Present);
         let desynced = session.desynced(tmux_present, session.watcher_attached);
         let mailbox_has_cancel_token = snapshot.cancel_token.is_some();
@@ -303,6 +308,14 @@ pub(super) async fn channel_entries<'s>(
             },
             &mut polarity,
         );
+        // The bindings are asked last; the question is only whether their absence would matter.
+        #[cfg(unix)]
+        if !owners.is_empty() {
+            session.owned_executors_absent = true;
+            if relay_verdict.withdraws(&session, snapshot, executor_witness, &relay_health) {
+                owner_evidence::defer(entry, channel, tmux);
+            }
+        }
         // #5736: this gate is the PAYLOAD boundary, not the judgement one.
         // The polarity pass above now runs on both builds; while it sat
         // inside this block the public `/api/health` reported `healthy` from
