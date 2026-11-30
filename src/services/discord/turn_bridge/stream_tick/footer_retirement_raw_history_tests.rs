@@ -5,7 +5,7 @@ use crate::services::discord::placeholder_live_events::footer_activity_tests::{
 use crate::services::discord::turn_bridge::single_message_footer::build_bridge_single_message_panel_status_block;
 use crate::services::discord::turn_bridge::stream_tick::{
     output::{refresh_streaming_response, run_rollover_loop},
-    provider_output_guard_tests::CapturingGateway,
+    provider_output_guard_test_support::CapturingGateway,
     runtime,
 };
 use crate::services::discord::{SharedData, gateway::TurnGateway, inflight::InflightTurnState};
