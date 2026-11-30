@@ -167,8 +167,6 @@ fn opens_turn(record: &Value) -> bool {
     let attachment = &record["attachment"];
     match record["type"].as_str() {
         Some("assistant" | "user" | "progress" | "result") | None => true,
-        // Claude can write a turn's request records before the user record that starts it.
-        Some(kind) if kind.starts_with("api-request") => true,
         Some("system") => matches!(
             record["subtype"].as_str(),
             Some("compact_boundary" | "scheduled_task_fire" | "api_error")
