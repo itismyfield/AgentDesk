@@ -996,13 +996,10 @@ async fn start_reserved_headless_turn_admitted(
             ));
         }
     };
-    let turn_host = crate::services::turn_host::for_turn(
-        shared.pg_pool.as_ref(),
-        &provider,
-        channel_id.get(),
-        adk_session_key.as_deref(),
-    )
-    .await;
+    let key = adk_session_key.as_deref();
+    let channel_key = headless_session_basis(metadata.as_ref(), label).is_none();
+    let host = crate::services::turn_host::for_key;
+    let turn_host = host(pool, &provider, channel_id.get(), key, channel_key).await;
     routine_result_process::pin(
         &replay_request,
         result_thread,
