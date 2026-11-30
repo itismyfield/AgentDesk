@@ -1023,8 +1023,8 @@ class Widener:
                     if j in levels and find_item_line(tl, j, j, orig, "item") == j
                     and at_module(j) and (target, j) != (rel, index)]
             is_use = lambda j: (lambda m: bool(m) and m.group("kw") == "use")(ITEM.match(tl[j]))
-            if not cand:
-                cand = local_statics(tl, levels, first, last, orig)
+            if not [j for j in cand if not is_use(j) or orig in use_leaf_names(use_text(tl, j))]:
+                cand = local_statics(tl, levels, first, last, orig) or cand  # a private glob is no declaration
             direct = [j for j in cand if not is_use(j) or orig in use_leaf_names(use_text(tl, j))]
             globs = [j for j in cand if j not in direct and ITEM.match(tl[j]).group("vis")]
             for j in direct or globs:
