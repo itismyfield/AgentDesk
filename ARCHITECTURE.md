@@ -1624,6 +1624,7 @@ src/
 │   │   │   ├── accepted_tests.rs
 │   │   │   └── js_handoff.rs
 │   │   ├── busy_followup_retry_store/
+│   │   │   ├── bound_notice_scan.rs
 │   │   │   ├── draft_release_watch.rs
 │   │   │   ├── hold_release_tests.rs
 │   │   │   ├── inflight_row.rs
@@ -3931,6 +3932,7 @@ src/
 │   │   ├── decision_forums.rs
 │   │   ├── decision_forums_tests.rs
 │   │   ├── delegation_card.rs
+│   │   ├── delete_ownership.rs
 │   │   ├── delivery_lease_cell.rs
 │   │   ├── delivery_lease_key.rs
 │   │   ├── destructive_cancel_capture.rs
@@ -4892,6 +4894,7 @@ src/
 │   │   │   └── tests.rs
 │   │   ├── cutover/
 │   │   │   ├── channel_gate/
+│   │   │   │   ├── cleanup_reach.rs
 │   │   │   │   └── tests.rs
 │   │   │   ├── intake_route/
 │   │   │   │   └── input.rs

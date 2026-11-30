@@ -2374,6 +2374,12 @@ tui-o-writer/WriterWakePark.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeSupersededMain.cfg	WriterWake	-	NewSourceGetsFirstReply
 tui-o-writer/WriterWakeSupersededPark.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeUnsafeLoss.cfg	WriterWake	-	-
+turn-mailbox/DeleteOwnershipAfterS1b.cfg	DeleteOwnership	-	-
+turn-mailbox/DeleteOwnershipBefore.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-
+turn-mailbox/DeleteOwnershipFailedAsAbsent.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-
+turn-mailbox/DeleteOwnershipKnownLegacyAsOReach.cfg	DeleteOwnership	LegacyUnchanged	-
+turn-mailbox/DeleteOwnershipLastRecheckDropped.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-
+turn-mailbox/DeleteOwnershipSequentialReadWindow.cfg	DeleteOwnership	NoOwnedDelete	-
 turn-mailbox/RecoveryKickoffIdentityAfterReal.cfg	RecoveryKickoffIdentity	-	-
 turn-mailbox/RecoveryKickoffIdentityAfterZero.cfg	RecoveryKickoffIdentity	-	-
 turn-mailbox/RecoveryKickoffIdentityBeforeReal.cfg	RecoveryKickoffIdentity	-	-
