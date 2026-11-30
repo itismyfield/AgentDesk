@@ -1,3 +1,4 @@
+#[cfg(any(unix, test))]
 use super::store::PersistedReadError;
 use super::*;
 
@@ -337,6 +338,7 @@ impl TurnViewReconciler {
 
     /// Applies a terminal mark only while the target is still the expected execution's pending
     /// state. It never takes the cold path, so a target someone else cleared stays untouched.
+    #[cfg(any(unix, test))]
     pub(super) async fn note_terminal_if_pending(
         &self,
         shared: &SharedData,
@@ -361,10 +363,12 @@ impl TurnViewReconciler {
         outcome
     }
 
+    #[cfg(any(unix, test))]
     fn message_turn_id(target: TurnViewTarget) -> String {
         TurnViewOwner::for_message(target.channel_id, target.message_id, 0).turn_id
     }
 
+    #[cfg(any(unix, test))]
     fn current_target(
         &self,
         shared: &SharedData,
@@ -377,6 +381,7 @@ impl TurnViewReconciler {
         }
     }
 
+    #[cfg(any(unix, test))]
     async fn terminal_if_pending_locked(
         &self,
         shared: &SharedData,

@@ -437,6 +437,7 @@ pub(in crate::services::discord) async fn note_intake_turn_cleared_via_shared(
 }
 
 /// The pending owner a native completion records with the reaction it owes.
+#[cfg(any(unix, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::services::discord) struct TurnViewCapturedPending {
     pub(super) owner_generation: u64,
@@ -446,12 +447,14 @@ pub(in crate::services::discord) struct TurnViewCapturedPending {
 
 /// The execution a guarded terminal call may complete. Without a capture, only the generation
 /// bounds it: the owner may be older than the episode, never newer.
+#[cfg(any(unix, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) struct TurnViewTerminalExpect {
     pub(in crate::services::discord) episode_generation: u64,
     pub(in crate::services::discord) captured: Option<TurnViewCapturedPending>,
 }
 
+#[cfg(any(unix, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::services::discord) enum TurnViewTerminalMark {
@@ -459,6 +462,7 @@ pub(in crate::services::discord) enum TurnViewTerminalMark {
     Failed,
 }
 
+#[cfg(any(unix, test))]
 impl TurnViewTerminalMark {
     pub(super) fn state(self) -> TurnViewState {
         match self {
@@ -469,6 +473,7 @@ impl TurnViewTerminalMark {
 }
 
 /// What a guarded terminal call did. Only `RetryableFailure` leaves the caller's work open.
+#[cfg(any(unix, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::services::discord) enum TurnViewTerminalOutcome {
@@ -497,7 +502,7 @@ pub(in crate::services::discord) async fn capture_intake_pending(
 }
 
 /// Marks the message done or failed only while it is the expected execution's hourglass.
-#[cfg_attr(all(not(test), not(unix)), expect(dead_code))]
+#[cfg(any(unix, test))]
 pub(in crate::services::discord) async fn note_intake_turn_terminal_if_pending(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
