@@ -1,6 +1,7 @@
 use crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_delivery_settled;
 use crate::services::discord::outbound::completed_turn_ledger;
-use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::{
+use crate::services::discord::make_shared_data_for_tests;
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{
     DRIVER_CHANNEL_ID, DRIVER_TIMEOUT, DRIVER_USER_MSG_ID, DriverGateway, ReplaceBehaviour,
     TerminalDeliveryDriver,
 };
@@ -12,7 +13,8 @@ use std::sync::{Arc, atomic::Ordering};
 #[tokio::test]
 async fn i7441_no_range_completion_uses_captured_input_when_current_row_changes() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 2);
+    let driver =
+        TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 2);
     let (ctx, state) = driver.parts();
     let mut running = Box::pin(run_terminal_outcome_delivery(ctx, state));
     let mut entered = false;
@@ -65,7 +67,8 @@ fn use_headless_gateway(driver: &mut TerminalDeliveryDriver) {
 async fn i7441_no_range_zero_and_synthetic_inputs_do_not_settle() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     for input in [0, crate::services::discord::synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR] {
-        let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+        let mut driver =
+            TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
         driver.inflight.user_msg_id = input;
         crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
         let (mut ctx, state) = driver.parts();
@@ -80,7 +83,8 @@ async fn i7441_no_range_zero_and_synthetic_inputs_do_not_settle() {
 async fn i7441_headless_cancelled_and_ambiguous_do_not_settle() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     for cancelled in [true, false] {
-        let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+        let mut driver =
+            TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
         use_headless_gateway(&mut driver);
         let (ctx, state) = driver.parts();
         state
@@ -100,7 +104,8 @@ async fn i7441_headless_cancelled_and_ambiguous_do_not_settle() {
 #[tokio::test]
 async fn i7441_o_delegated_completion_without_receipt_does_not_settle() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    let mut driver =
+        TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
     driver.inflight.runtime_kind = Some(ClaudeTui);
     crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[(
@@ -124,7 +129,7 @@ async fn i7441_no_range_actual_response_is_settled_by_next_sweep() {
         ReplaceBehaviour::FallbackAfterEditFailure,
         ReplaceBehaviour::Failed,
     ] {
-        let mut driver = TerminalDeliveryDriver::new(replace, 0);
+        let mut driver = TerminalDeliveryDriver::new_on(make_shared_data_for_tests, replace, 0);
         driver.inflight.turn_nonce = Some("no-range-captured-episode".into());
         crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
         completed_turn_ledger::record_merged_alias(
@@ -172,7 +177,8 @@ async fn i7441_no_range_actual_response_is_settled_by_next_sweep() {
 #[tokio::test]
 async fn i7441_headless_visible_outbox_is_settled_by_next_sweep_pg() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    let mut driver =
+        TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
     let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
         "i7441_headless",
         "visible headless settlement",

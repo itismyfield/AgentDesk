@@ -2,7 +2,8 @@
 
 use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
 use crate::services::discord::inflight;
-use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::{
+use crate::services::discord::make_shared_data_for_tests;
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{
     DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_USER_MSG_ID, ReplaceBehaviour,
     TerminalDeliveryDriver, prove_claude_input,
 };
@@ -126,7 +127,12 @@ async fn hook_api(
     tokio::task::JoinHandle<()>,
 ) {
     let config = crate::config::Config::default();
-    let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+    let engine = crate::engine::PolicyEngine::new_with_pg(
+        &config,
+        None,
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::server::routes::AppState {
         pg_pool: Some(pool.clone()),
@@ -347,7 +353,8 @@ fn bridge_child_completion_before_insert_commit_reconciles_both_cursors_pg() {
             Ok(case) => panic!("unknown cursor case: {case}"),
         };
         for &(initialized, retry_close, partial_record, read_fault) in cases {
-            let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+            let mut driver =
+                TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
             let db = crate::dispatch::test_support::DispatchPostgresTestDb::create("bg_insert_order", "completion before actual child INSERT").await;
             let pool = db.connect_and_migrate_with_max_connections(6).await;
             let case = if read_fault { "read-fault" } else if partial_record { "partial-first" } else if retry_close { "retry-close" } else if initialized { "initialized" } else { "first" };
@@ -535,7 +542,8 @@ fn bridge_child_close_and_terminal_http_write_converge_in_all_orders_pg() {
             Ok(case) => panic!("unknown terminal case: {case}"),
         };
         for &case in cases {
-            let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+            let mut driver =
+                TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
             let db = crate::dispatch::test_support::DispatchPostgresTestDb::create("bg_final_order", "child close versus actual terminal HTTP PG write").await;
             let pool = db.connect_and_migrate_with_max_connections(6).await;
             let (parent, tmux, path) = bind_turn(&mut driver, &pool, case).await;

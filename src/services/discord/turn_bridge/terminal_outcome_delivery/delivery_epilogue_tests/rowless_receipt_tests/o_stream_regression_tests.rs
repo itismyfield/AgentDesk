@@ -1,7 +1,8 @@
 use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::turn_bridge::BridgeCompletionSignal;
-use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::{
+use crate::services::discord::make_shared_data_for_tests;
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{
     DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TMUX_SESSION, DRIVER_USER_MSG_ID,
     ReplaceBehaviour, TerminalDeliveryDriver,
 };
@@ -196,7 +197,8 @@ async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
 }
 
 async fn live_case(mut body: String, tool: bool, control: &str) {
-    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    let mut driver =
+        TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
     let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
         "agentdesk_i7453_live",
         "O stream finalization regression",
