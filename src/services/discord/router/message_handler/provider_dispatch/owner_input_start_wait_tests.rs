@@ -14,6 +14,7 @@ use crate::services::session_host::test_support::InjectedPresenceGuard;
 use crate::services::session_host::{HerdrExecutionMatch as Read, HerdrMismatch, HerdrUnknown};
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::tui_input::human_frame::history::v2::native;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use HostPresence::{Missing, Present, ProbeFailed};
 use serde_json::json;
 
@@ -673,7 +674,7 @@ async fn a_lost_answer_of_the_unsettled_inputs_holds_the_gate() {
         let finalizer = &mut std::sync::Arc::get_mut(&mut shared).unwrap().turn_finalizer;
         std::sync::Arc::get_mut(finalizer).unwrap().tx = tx;
         tokio::spawn(async move {
-            while let Some(message) = rx.recv().await {
+            while let Some(message) = await_within(rx.recv(), WAIT_CAP).await {
                 match message {
                     FinalizeMsg::NativeBootReady { ack, .. } => {
                         let _ = ack.send(false);
