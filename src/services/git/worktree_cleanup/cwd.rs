@@ -9,7 +9,6 @@ pub(super) fn has_live_cwd(candidate: &Path) -> io::Result<bool> {
         let cwd = match read_cwd(pid) {
             Ok(Some(cwd)) => cwd,
             Ok(None) => continue,
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => continue,
             Err(error) => return Err(error),
         };
