@@ -47,7 +47,7 @@ class CrateCfgTest(unittest.TestCase):
 
     def run_gate(self, base="HEAD"):
         return subprocess.run(
-            [sys.executable, str(SCRIPT), "--base-ref", base],
+            [sys.executable, str(SCRIPT), *(["--base-ref", base] if base else [])],
             cwd=self.root, text=True, capture_output=True, check=False,
         )
 
@@ -256,3 +256,139 @@ fn helper() {}
         result = self.run_gate()
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("no library crates found", result.stderr)
+
+    def cut(self, head, base=None, *, owned=False, ref="HEAD"):
+        """Commit moved.rs in the root crate, then let the dependency crate own it with every site in the baseline."""
+        self.write("src/lib.rs", "mod moved;")
+        self.write("src/moved.rs", head if base is None else base)
+        self.write("src/dep.rs", "mod moved;" if owned else "")
+        self.snapshot()
+        self.commit_base()
+        self.write("src/dep.rs", "mod moved;")
+        self.write("src/moved.rs", head)
+        self.snapshot()
+        return self.run_gate(ref)
+
+    def assert_rejected(self, reason, line, head, base=None, **options):
+        result = self.cut(head, base, **options)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual([row for row in result.stdout.splitlines() if row.startswith("attach_rejected=")],
+                         [f"attach_rejected={reason} src/moved.rs:{line}"])
+        self.assertIn("CFG_TEST_BASELINE_FAIL added row", result.stdout)
+        self.assertIn(f"CFG_TEST_IN_CRATE src/moved.rs:{line} ", result.stdout)
+
+    def test_named_definitions_of_a_newly_owned_file_attach_once(self):
+        source = """#[cfg(test)] pub(crate) async fn probe() {}
+#[cfg(test)] #[derive(Debug)] struct Seen;
+#[cfg(test)] enum Mode { On }
+#[cfg(test)] type Alias = u8;
+#[cfg(test)] const LIMIT: &str = "}";
+#[cfg(test)] static mut COUNT: u8 = 0;
+#[cfg(test)] use crate::a::{self, b::C, D as E};
+#[cfg(not(unix))] fn probe_elsewhere() { let brace = '{'; }
+mod inner { #[cfg(test)] fn nested() {} }
+"""
+        result = self.cut("\n" + source.replace("probe() {}", "probe( ) { moved(); }"), source)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("sites=8 new=0 baseline_growth=0 baseline_stale=0\n", result.stdout)
+        self.commit_base()
+        self.write("src/moved.rs", source + "#[cfg(test)] fn later() {}\n")
+        self.snapshot()
+        later = self.run_gate()
+        self.assertEqual(later.returncode, 1, later.stdout + later.stderr)
+        self.assertIn("attach_rejected=a src/moved.rs:10\n", later.stdout)
+
+    def test_attach_needs_an_explicit_base_ref(self):
+        self.write(gate.BASELINE, "")
+        self.commit_base()
+        self.assert_rejected("base", 1, "#[cfg(test)] fn probe() {}", ref=None)
+
+    def test_attach_rejects_a_file_the_base_crate_owned(self):
+        self.assert_rejected("a", 1, "#[cfg(test)] fn probe() {}", "fn probe() {}", owned=True)
+
+    def test_attach_rejects_a_row_outside_dependency_crates(self):
+        self.write(gate.BASELINE, "")
+        self.commit_base()
+        self.write(gate.BASELINE, '["src/root_only.rs", "cfg-test-item", "# [ cfg ( test ) ] pub fn root_probe ( )", "site", 1]\n')
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("attach_rejected=a src/root_only.rs:0\n", result.stdout)
+        self.assertIn("CFG_TEST_BASELINE_FAIL stale row", result.stdout)
+
+    def test_attach_rejects_a_site_missing_from_the_base_file(self):
+        probe = "#[cfg(test)] fn probe() {}\n"
+        for base in ("fn probe() {}", probe.replace("probe", "other"), probe.replace("#[cfg(test)]", "#[cfg(all(test))]")):
+            with self.subTest(base=base):
+                self.assert_rejected("b", 1, probe, base)
+        self.assert_rejected("b", 2, probe * 2, probe)
+
+    def test_attach_rejects_a_renamed_file(self):
+        probe = "#[cfg(test)] fn probe() {}\n"
+        self.write("src/lib.rs", "mod old;")
+        self.write("src/old.rs", probe)
+        self.write(gate.BASELINE, "")
+        self.commit_base()
+        (self.root / "src/old.rs").rename(self.root / "src/moved.rs")
+        self.write("src/lib.rs", "")
+        self.write("src/dep.rs", "mod moved;")
+        self.snapshot()
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("attach_rejected=b src/moved.rs:1\n", result.stdout)
+
+    def test_attach_rejects_allowance_rows(self):
+        self.assert_rejected("b", 1, "#[cfg(test)] // cfg-test-in-crate: allow unit only\nfn probe() {}\n")
+
+    def test_attach_rejects_items_without_a_listed_kind_or_a_name(self):
+        for item in ("use crate::a::*;", "use crate::{a::b, c::*};", "use crate::Hook as _;", "const _: () = ();",
+                     "trait Hook {}", "union Bits { a: u8 }", "macro_rules! probe { () => {} }",
+                     'extern "C" fn probe() {}'):
+            with self.subTest(item=item):
+                self.assert_rejected("c", 1, f"#[cfg(test)] {item}\n")
+
+    def test_attach_rejects_a_production_definition_of_the_same_name(self):
+        for site, pair in (
+            ("fn probe() {}", "#[cfg(not(test))] fn probe() {}"),
+            ("use fake::{Clock, Other};", "#[cfg(not(test))] use real::{self, Clock};"),
+            ("use fake::self_path as real;", "#[cfg(not(test))] use a::real::{self};"),
+            ("static SLOT: u8 = 0;", "#[cfg(not(test))] thread_local! { static SLOT: u8 = 0; }"),
+            ("use fake::Clock;", "#[cfg(not(test))] use real::*;"),
+            ("fn r#probe() {}", "#[inline] #[cfg(all(not(test), unix))] pub(crate) const fn probe() {}"),
+            ("fn probe() {}", "#[cfg_attr(unix, cfg(not(test)))] fn probe() {}"),
+            ("fn probe() {}", '#[cfg(feature = "test-support")] fn probe() {}'),
+        ):
+            with self.subTest(pair=pair):
+                result = self.cut(f"#[cfg(test)] {site}\n{pair}\n")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("attach_rejected=d src/moved.rs:1\n", result.stdout)
+        apart = "#[cfg(test)] fn probe() {}\n#[cfg_attr(test, allow(dead_code))] mod a {\n#[cfg(not(test))] fn probe() {} }\n"
+        self.assertNotIn("attach_rejected=d", self.cut(apart).stdout)
+
+    def test_attach_rejects_impls_statements_and_switches(self):
+        for source in (
+            "#[cfg(test)] impl Drop for Seen {}", "#[cfg(test)] impl Seen {}",
+            "impl Seen { #[cfg(test)] fn probe(&self) {} }", "impl Hook for Seen { #[cfg(test)] fn probe() {} }",
+            "trait Hook { #[cfg(test)] fn probe() {} }", "fn f() { #[cfg(test)] probe(); }",
+            "fn f() { #[cfg(test)] use fake::Clock; }", "fn f() { mod m { #[cfg(test)] fn probe() {} } }",
+            "fn f() { let a = (#[cfg(test)] 1, 2); }", "struct Data { #[cfg(test)] field: u8 }",
+            "enum Mode { #[cfg(test)] On, Off }", "fn f() { match a { #[cfg(test)] 1 => {}, _ => {} } }",
+            "fn f() { if cfg!(test) {} }", "#[cfg(not(test))] fn probe() {}", "#[cfg(not(test))] mod a {}",
+            "#[cfg(test)] thread_local! { static SLOT: u8 = 0; }", "wrap! { mod m { #[cfg(test)] fn probe() {} } }",
+        ):
+            with self.subTest(source=source):
+                self.assert_rejected("e", 1, source)
+
+    def test_silent_probe_shapes_still_fail_in_an_owned_file(self):
+        shapes = ("fn read() { #[cfg(all(test, unix))] io_trace::record_source(file); }\n"
+                  "fn judge() { #[cfg(test)] probe(channel); }\n"
+                  "#[cfg(test)] fn probe(channel: u64) {}\n"
+                  "#[cfg(test)] pub(crate) fn forced_probes(name: &str) -> usize { 0 }\n")
+        result = self.cut(shapes, "", owned=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for line in range(1, 5):
+            self.assertIn(f"CFG_TEST_IN_CRATE src/moved.rs:{line} ", result.stdout)
+            self.assertIn(f"attach_rejected=a src/moved.rs:{line}\n", result.stdout)
+        moved = self.cut(shapes)
+        self.assertEqual(moved.returncode, 1, moved.stdout + moved.stderr)
+        self.assertIn("attach_rejected=e src/moved.rs:1\n", moved.stdout)
+        self.assertIn("attach_rejected=e src/moved.rs:2\n", moved.stdout)
