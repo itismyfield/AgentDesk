@@ -564,6 +564,35 @@ mod leader_takeover_tests {
         assert_eq!(registry.running.len(), 1);
     }
 
+    /// Without leadership only a worker-local maintenance loop reaches the record store.
+    #[tokio::test]
+    async fn local_maintenance_starts_on_a_node_without_leadership() {
+        let store = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("postgres://fixture@{}/unused", store.local_addr().unwrap());
+        let mut config = crate::config::Config::default();
+        config.policies.hot_reload = false;
+        let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+        let mut registry = SupervisedWorkerRegistry::new(
+            config,
+            engine,
+            None,
+            Some(Arc::new(
+                sqlx::Pool::<sqlx::Postgres>::connect_lazy(&url).unwrap(),
+            )),
+            ClusterRuntime::for_test_with_leader(Arc::new(AtomicBool::new(false))),
+        );
+        for spec in WORKER_SPECS
+            .into_iter()
+            .filter(|spec| spec.target == "maintenance::scheduler_loop")
+        {
+            registry.start_worker(spec, None).unwrap();
+        }
+        let cap = crate::test_support::wait::WAIT_CAP;
+        crate::test_support::wait::await_within(store.accept(), cap)
+            .await
+            .unwrap();
+    }
+
     /// A leftover retired `cluster.session_bound_relay_enabled` key loads, and the
     /// session-bound relay supervisor still starts whatever its value.
     #[cfg(unix)]

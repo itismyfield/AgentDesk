@@ -709,7 +709,11 @@ fn record_name(job: &dyn MaintenanceJob, _node: &str) -> String {
 /// so the production scheduler is checked in the normal test path.
 #[cfg(test)]
 mod registry_membership_tests {
+    use super::WorkerExecutionScope::{LeaderOnly, WorkerLocal};
     use super::*;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
 
     /// #3231 — the disk-GC / memory maintenance implementations live in
     /// `services::maintenance::jobs::*`; the wrapper structs below keep them
@@ -755,5 +759,97 @@ mod registry_membership_tests {
         let job = RelaySignalAlerterJob;
         assert_eq!(job.name(), "relay_signal_alerter");
         assert_eq!(job.schedule().every_ms(), 60 * 60 * 1_000);
+    }
+
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    struct ProbeJob(WorkerExecutionScope, AtomicUsize);
+
+    impl MaintenanceJob for ProbeJob {
+        fn name(&self) -> &'static str {
+            "probe"
+        }
+
+        fn schedule(&self) -> MaintenanceSchedule {
+            MaintenanceSchedule::every(DAY, Duration::ZERO)
+        }
+
+        fn scope(&self) -> WorkerExecutionScope {
+            self.0
+        }
+
+        fn run<'a>(&'a self, _: &'a sqlx::Pool<sqlx::Postgres>) -> MaintenanceFuture<'a> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[derive(Default)]
+    struct MemoryStore(Mutex<HashMap<String, String>>);
+
+    impl MaintenanceJobStore for MemoryStore {
+        fn read<'a>(&'a self, key: &'a str) -> StoreFuture<'a, Option<String>> {
+            let rows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let value = rows.get(key).cloned();
+            Box::pin(async { Ok(value) })
+        }
+
+        fn upsert<'a>(&'a self, key: &'a str, value: &'a str) -> StoreFuture<'a, ()> {
+            let mut rows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            rows.insert(key.into(), value.into());
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Boots one loop on `node` and returns how often the probe has run by the time nothing is due.
+    async fn boot(
+        job: &Arc<ProbeJob>,
+        scope: WorkerExecutionScope,
+        node: &str,
+        store: &Arc<MemoryStore>,
+    ) -> usize {
+        let url = "postgres://fixture@127.0.0.1:1/unused";
+        let run = run_scheduler_loop(
+            sqlx::Pool::<sqlx::Postgres>::connect_lazy(url).unwrap(),
+            MaintenanceJobRegistry::new(vec![job.clone()]),
+            scope,
+            node,
+            store.clone(),
+            DEFAULT_SCHEDULER_TICK,
+            Some(1),
+        );
+        let _ = tokio::time::timeout(Duration::from_secs(60), run).await;
+        job.1.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scheduler_loop_runs_only_the_jobs_of_its_scope() {
+        for (job_scope, loop_scope, runs) in [
+            (WorkerLocal, WorkerLocal, 1),
+            (WorkerLocal, LeaderOnly, 0),
+            (LeaderOnly, LeaderOnly, 1),
+            (LeaderOnly, WorkerLocal, 0),
+        ] {
+            let job = Arc::new(ProbeJob(job_scope, AtomicUsize::new(0)));
+            let ran = boot(&job, loop_scope, "node-a", &Arc::default()).await;
+            assert_eq!(ran, runs, "{job_scope:?} job on the {loop_scope:?} loop");
+        }
+    }
+
+    #[test]
+    fn only_node_local_file_sweeps_run_outside_the_leader() {
+        let registry = MaintenanceJobRegistry::static_registry();
+        let local = registry
+            .jobs()
+            .iter()
+            .filter(|job| job.scope() == WorkerLocal);
+        assert_eq!(
+            local.map(|job| job.name()).collect::<Vec<_>>(),
+            [
+                "storage.target_sweep",
+                "storage.tmp_pipeline_sweep",
+                "storage.hang_dump_cleanup"
+            ]
+        );
     }
 }
