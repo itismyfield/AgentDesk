@@ -198,7 +198,10 @@ async fn readiness_at_resolved_host(bound: bool) {
         &[(channel.get(), "mac-mini")],
     );
     let _admission = crate::services::herdr_admission::force_for_test(
-        crate::services::herdr_admission::Admission::new(true, None),
+        crate::services::herdr_admission::Admission::new(
+            true,
+            Some(root.path().join("no-stop-file")),
+        ),
     );
     let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
     let (store, era) =
