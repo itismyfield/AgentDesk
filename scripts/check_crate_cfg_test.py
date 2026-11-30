@@ -4,24 +4,27 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 
 if __package__:
     from .ci.rust_test_sources import walk, workspace_lib_roots
     from .generate_inventory_docs import scan_balanced
-    from .rust_cfg import cfg_requires_test
+    from .rust_cfg import attribute_conditions, cfg_requires_test
     from .rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 else:
     from ci.rust_test_sources import walk, workspace_lib_roots
     from generate_inventory_docs import scan_balanced
-    from rust_cfg import cfg_requires_test
+    from rust_cfg import attribute_conditions, cfg_requires_test
     from rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 
 
@@ -47,6 +50,14 @@ TEST_WORD = re.compile(r"\btest\b")
 HAS_CFG = re.compile(r"\bcfg\b")
 HEADER_DELIMITER = re.compile(r"[{;([]")
 KEY_TOKEN = re.compile(rf"{IDENT}|\d+|\S")
+CFG_ATTRIBUTE = re.compile(r"#\s*\[\s*cfg(?:_attr)?\s*\(")
+DELIMITER = re.compile(r"[][(){}]")
+MODULE_HEAD = re.compile(rf"\bmod\s+({IDENT})\s*$")
+NAMING_GROUP = re.compile(rf"\s*(?:{{|(?:unsafe\s+)?extern\s*{{|(?:::\s*)?(?:{IDENT}\s*::\s*)*{IDENT}\s*!\s*(?:{IDENT}\s*)?[({{\[])")
+BODY = re.compile(r"[{;]")
+NAME = re.compile(rf"\s*(?:mut\s+)?({IDENT})")
+USE_LEAF = re.compile(rf"({IDENT}|\*)\s*(?=[,}};])")
+ATTACHABLE = {"fn", "const", "static", "struct", "enum", "type", "mod", "use"}
 
 
 @dataclass(frozen=True)
@@ -56,6 +67,8 @@ class Finding:
     kind: str
     signature: str
     allowed: bool
+    offset: int
+    target: int
 
 
 def crate_sources(root: Path) -> set[Path]:
@@ -161,7 +174,7 @@ def file_findings(path: str, source: str):
         if not (negated or test_only):
             continue
         if match["macro"]:
-            kind, target = "cfg-bang-test", ""
+            start, kind, target = len(code), "cfg-bang-test", ""
         else:
             after = re.match(r"\s*\]", code[end:])
             if not after:
@@ -169,7 +182,7 @@ def file_findings(path: str, source: str):
             end += after.end()
             start = target_start(code, end)
             if match["inner"]:
-                kind, target = "cfg-not-test" if negated else "cfg-test-item", ""
+                start, kind, target = len(code), "cfg-not-test" if negated else "cfg-test-item", ""
             elif test_only and (module := MODULE.match(code, start)):
                 if module[1] == "{" and requires_test(predicate, dependency_test=False):
                     skip_until = end_group(code, module.end() - 1)
@@ -182,18 +195,22 @@ def file_findings(path: str, source: str):
         signature = normalized(comments_removed[match.start():end])
         if target:
             signature += " " + target
-        yield Finding(path, line, kind, signature, line in allowances)
+        yield Finding(path, line, kind, signature, line in allowances, match.start(), start)
+
+
+def keyed(sites) -> dict[str, Finding]:
+    counts = Counter()
+    found = {}
+    for site in sites:
+        identity = (site.path, site.kind, site.signature, "allow" if site.allowed else "site")
+        counts[identity] += 1
+        found[json.dumps((*identity, counts[identity]), ensure_ascii=False)] = site
+    return found
 
 
 def scan(root: Path) -> dict[str, Finding]:
-    counts = Counter()
-    found = {}
-    for path in sorted(crate_sources(root)):
-        for site in file_findings(path.relative_to(root).as_posix(), path.read_text("utf-8")):
-            identity = (site.path, site.kind, site.signature, "allow" if site.allowed else "site")
-            counts[identity] += 1
-            found[json.dumps((*identity, counts[identity]), ensure_ascii=False)] = site
-    return found
+    return keyed(site for path in sorted(crate_sources(root))
+                 for site in file_findings(path.relative_to(root).as_posix(), path.read_text("utf-8")))
 
 
 def git(root: Path, *args: str) -> str:
@@ -209,9 +226,113 @@ def baseline_rows(text: str) -> set[str]:
     return set(rows)
 
 
-def check(root: Path, found: dict[str, Finding], base_ref: str) -> int:
+def defined_names(code: str, start: int) -> set[str]:
+    """Names the target at start can define; `*` and `_` mark a glob and an unnamed definition."""
+    item = ITEM.match(code, start)
+    head = item["head"] if item else None
+    group = item or NAMING_GROUP.match(code, start)
+    names = []
+    if head == "use":
+        text = code[item.end():code.find(";", start) + 1]
+        names = USE_LEAF.findall(text)
+        names += re.findall(IDENT, text) * ("self" in names)
+    elif head in ATTACHABLE:
+        name = NAME.match(code, item.end())
+        names = [name[1]] if name else []
+    elif group and head != "impl":
+        # A macro call, extern block or cfg_if branch can define any name it spells.
+        opening = (BODY if head else HEADER_DELIMITER).search(code, group.end() if head else group.end() - 1)
+        end = opening.start() if opening else len(code)
+        names = re.findall(IDENT, code[start:end_group(code, end) if opening and opening[0] != ";" else end])
+    return {name.removeprefix("r#") for name in names}
+
+
+class AttachSource:
+    """Where a head file's sites sit, and which names its other test-dependent cfgs define per module."""
+
+    def __init__(self, source: str):
+        self.code, comments_removed = blank_segments(source, {COMMENT, LITERAL}, {COMMENT})
+        self.blocks = []
+        opened = []
+        for match in DELIMITER.finditer(self.code):
+            if match[0] in CLOSER:
+                opened.append(match)
+            elif opened:
+                start = opened.pop()
+                head = self.code[max(self.code.rfind(end, 0, start.start()) for end in ";{}") + 1:start.start()]
+                module = MODULE_HEAD.search(head) if start[0] == "{" else None
+                self.blocks.append((start.start(), match.start(), module and module[1].removeprefix("r#")))
+        self.blocks.sort()
+        conditions = defaultdict(list)
+        for match in CFG_ATTRIBUTE.finditer(self.code):
+            end = end_group(self.code, self.code.index("[", match.start()))
+            conditions[target_start(self.code, end)] += attribute_conditions(comments_removed[match.start():end])
+        self.production = defaultdict(list)
+        for start, cfgs in conditions.items():
+            if any(map(TEST_WORD.search, cfgs)) and not requires_test(f"all({', '.join(cfgs)})"):
+                module = MODULE.match(self.code, start)
+                opening = module.start(1) if module else None
+                self.production[self.module(start)].append((defined_names(self.code, start), opening))
+
+    def enclosing(self, offset: int) -> list[str | None]:
+        return [name for start, end, name in self.blocks if start < offset < end]
+
+    def module(self, offset: int) -> tuple[str, ...]:
+        return tuple(filter(None, self.enclosing(offset)))
+
+    def rejection(self, site: Finding) -> str | None:
+        item = ITEM.match(self.code, site.target)
+        if site.kind != "cfg-test-item" or item and item["head"] == "impl" or None in self.enclosing(site.offset):
+            return "e"
+        names = defined_names(self.code, site.target)
+        if not item or item["head"] not in ATTACHABLE or not names or names & {"*", "_"}:
+            return "c"
+        path = self.module(site.offset)
+        scopes = [(path, names | {"*"}), *((path[:depth], {name}) for depth, name in enumerate(path))]
+        around = {start for start, end, _ in self.blocks if start < site.offset < end}
+        if any(names & wanted and opening not in around
+               for scope, wanted in scopes for names, opening in self.production[scope]):
+            return "d"
+        return None
+
+
+def base_sites(root: Path, base: str, paths: set[str]) -> tuple[set[str], set[str]]:
+    """Files the base tree's crates own, and the keys of the given files there; a symlink is not the same file."""
+    with tempfile.TemporaryDirectory() as scratch:
+        archive, tree = Path(scratch, "base.tar"), Path(scratch, "base").resolve()
+        git(root, "archive", f"--output={archive}", base, "--", "*.rs", "*.toml")
+        shutil.unpack_archive(archive, tree, filter="data")
+        same = [path for path in paths if (tree / path).is_file() and (tree / path).resolve() == tree / path]
+        keys = keyed(site for path in same for site in file_findings(path, (tree / path).read_text("utf-8")))
+        return {path.relative_to(tree).as_posix() for path in crate_sources(tree)}, set(keys)
+
+
+def attach_rejections(root: Path, growth: set[str], found: dict[str, Finding], base: str) -> dict[str, str]:
+    """Why each added row may not join the baseline; a row left out names a site the cut only brought along."""
+    try:
+        owned, base_keys = base_sites(root, base, {found[row].path for row in growth & found.keys()})
+    except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as exc:
+        print(f"CFG_TEST_SCAN_FAIL base {getattr(exc, 'stderr', None) or exc}", file=sys.stderr)
+        return dict.fromkeys(growth, "base")
+    rejected, sources = {}, {}
+    for row in growth:
+        site = found.get(row)
+        if site is None or site.path in owned:
+            reason = "a"
+        elif site.allowed or row not in base_keys:
+            reason = "b"
+        else:
+            if site.path not in sources:
+                sources[site.path] = AttachSource((root / site.path).read_text("utf-8"))
+            reason = sources[site.path].rejection(site)
+        if reason:
+            rejected[row] = reason
+    return rejected
+
+
+def check(root: Path, found: dict[str, Finding], base_ref: str | None) -> int:
     baseline = baseline_rows((root / BASELINE).read_text("utf-8"))
-    base = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").strip()
+    base = git(root, "rev-parse", "--verify", f"{'HEAD^1' if base_ref is None else base_ref}^{{commit}}").strip()
     base_has_baseline = git(root, "ls-tree", base, "--", BASELINE)
     growth = set()
     if base_has_baseline:
@@ -222,8 +343,17 @@ def check(root: Path, found: dict[str, Finding], base_ref: str) -> int:
             print(f"CFG_TEST_BASELINE_FAIL initial baseline differs from approved snapshot ({digest})")
             return 1
 
+    rejected = dict.fromkeys(growth, "base")
+    if growth and base_ref is not None:
+        rejected = attach_rejections(root, growth, found, base)
+    if attached := len(growth) - len(rejected):
+        print(f"CFG_TEST_BASELINE_ATTACHED rows={attached}")
+    growth &= rejected.keys()
     for row in sorted(growth):
         print(f"CFG_TEST_BASELINE_FAIL added row {row}")
+        path = re.match(r'\["([^"]*)"', row)
+        site = f"{found[row].path}:{found[row].line}" if row in found else f"{path[1] if path else BASELINE}:0"
+        print(f"attach_rejected={rejected[row]} {site}")
     stale = baseline - found.keys()
     for row in sorted(stale):
         print(f"CFG_TEST_BASELINE_FAIL stale row {row}")
@@ -238,7 +368,7 @@ def check(root: Path, found: dict[str, Finding], base_ref: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="worktree or source archive to scan")
-    parser.add_argument("--base-ref", default="HEAD^1", help="Git base for the no-growth check")
+    parser.add_argument("--base-ref", help="Git base for the no-growth check (HEAD^1 when omitted, with no row attached)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="list all findings without a baseline")
     mode.add_argument("--snapshot", action="store_true", help="print baseline keys without editing the baseline")
