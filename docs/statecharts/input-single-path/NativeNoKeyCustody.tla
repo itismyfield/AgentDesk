@@ -15,9 +15,13 @@ Patience == 2
 \* holding input. Fixed: a refused proof counts too, and a channel owing a pin is adopted.
 \* DropAnyKey: boot settles any record lacking key evidence (the rejected shortcut).
 \* Gate*: a record left with no outcome holds the boot gate. Today (GateBefore) for good; Gate reads
-\* its execution again at each query and lets an ended one through. GateLiveAsEnded and
-\* GateUnreadAsEnded misread it; GateBootOnly keeps what boot read.
-Gates == Mode \in {"GateBefore", "Gate", "GateLiveAsEnded", "GateUnreadAsEnded", "GateBootOnly"}
+\* its execution again at each query and lets an ended one through. GateLiveAsEnded, GateUnreadAsEnded
+\* and GateGoneAsEnded (a missing pane alone) misread it; GateBootOnly keeps what boot read.
+Gates == Mode \in {"GateBefore", "Gate", "GateLiveAsEnded",
+                  "GateUnreadAsEnded", "GateGoneAsEnded", "GateBootOnly"}
+\* A missing pane alone says nothing of its provider: execution_end reads that process too.
+Gone == {"GoneAlive", "GoneUnconfirmed", "GoneEnded"}
+Over == {"Ended", "GoneEnded"}
 FixedLike == Mode = "Fixed" \/ Gates
 Reclaims == Mode \in {"Reclaim", "RetainedOnly", "DropAnyKey"} \/ FixedLike
 Defers == Mode = "RetainedOnly" \/ FixedLike
@@ -76,20 +80,21 @@ Restart == /\ pc = "Settled" /\ ~crashed /\ (keySent \/ notSent \/ retained)
               IN /\ notSent' = (notSent \/ settles)
                  /\ bootReady' = (notSent \/ settles \/ (anyKey /\ ~Gates))
            /\ crashed' = TRUE /\ custody' = FALSE /\ token' = FALSE /\ lock' = FALSE
-           /\ life' \in (IF Gates THEN {"Live", "Ended", "Unread"} ELSE {"Live"})
+           /\ life' \in (IF Gates THEN {"Live", "Ended", "Unread"} \union Gone ELSE {"Live"})
            /\ judged' = life'
            /\ UNCHANGED <<past, pc, anyKey, keySent, tries, retained, proof, next, pin, told>>
 \* Owner recovery of an adopted channel ACKs a pin whose history proves no key.
 Recover == /\ crashed /\ pin /\ notSent /\ Census /\ pin' = FALSE
            /\ UNCHANGED <<life, judged, past, pc, custody, token, notSent, anyKey, keySent, tries, lock, retained, proof, crashed, bootReady, next, told>>
 \* A clear retires the execution: the row ends, the record keeps no outcome. It may come or not.
-Clear == /\ Gates /\ crashed /\ life # "Ended" /\ life' = "Ended"
+Clear == /\ Gates /\ crashed /\ life \notin Over /\ life' = "Ended"
          /\ UNCHANGED <<judged, past, pc, custody, token, notSent, anyKey, keySent, tries, lock, retained, proof, crashed, bootReady, next, pin, told>>
 \* The gate takes an unsettled record's execution as ended; nothing is written either way.
-Passes == CASE Mode = "Gate" -> life = "Ended"
-            [] Mode = "GateLiveAsEnded" -> life \in {"Live", "Ended"}
-            [] Mode = "GateUnreadAsEnded" -> life \in {"Unread", "Ended"}
-            [] Mode = "GateBootOnly" -> judged = "Ended"
+Passes == CASE Mode = "Gate" -> life \in Over
+            [] Mode = "GateLiveAsEnded" -> life \in Over \union {"Live"}
+            [] Mode = "GateUnreadAsEnded" -> life \in Over \union {"Unread"}
+            [] Mode = "GateGoneAsEnded" -> life \in Over \union Gone
+            [] Mode = "GateBootOnly" -> judged \in Over
             [] OTHER -> FALSE
 \* Decision, HTTP and routine starts wait on boot readiness after a restart.
 StartNext == /\ pc = "Settled" /\ ~token /\ ~next /\ (crashed => bootReady \/ Passes) /\ next' = TRUE
@@ -115,8 +120,8 @@ NextInputStarts == <>next
 \* Liveness: once the lock frees or the process restarts, an unkeyed cold source pin is ACKed.
 SourcePinReleased == <>(crashed \/ ~lock) => <>(~pin)
 \* Safety: a start goes past an unsettled record only once its execution ended.
-UnendedGateHolds == past \in {"None", "Ended"}
+UnendedGateHolds == past \in {"None"} \union Over
 \* Liveness: the machine input of a channel left with an ended execution's record starts, also when a
 \* clear ended it after boot. A live or unread one promises nothing.
-EndedInputStarts == (crashed /\ life = "Ended") ~> next
+EndedInputStarts == (crashed /\ life \in Over) ~> next
 ====================================================================

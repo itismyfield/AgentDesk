@@ -1165,6 +1165,7 @@ input-single-path/NativeNoKeyCustodyGate.cfg	NativeNoKeyCustody	-	-
 input-single-path/NativeNoKeyCustodyGateBefore.cfg	NativeNoKeyCustody	-	EndedInputStarts
 input-single-path/NativeNoKeyCustodyGateBeforeKeyed.cfg	NativeNoKeyCustody	-	EndedInputStarts
 input-single-path/NativeNoKeyCustodyGateBootOnly.cfg	NativeNoKeyCustody	-	EndedInputStarts
+input-single-path/NativeNoKeyCustodyGateGoneAsEnded.cfg	NativeNoKeyCustody	UnendedGateHolds	-
 input-single-path/NativeNoKeyCustodyGateKeyed.cfg	NativeNoKeyCustody	-	-
 input-single-path/NativeNoKeyCustodyGateLiveAsEnded.cfg	NativeNoKeyCustody	UnendedGateHolds	-
 input-single-path/NativeNoKeyCustodyGateRetained.cfg	NativeNoKeyCustody	-	-
