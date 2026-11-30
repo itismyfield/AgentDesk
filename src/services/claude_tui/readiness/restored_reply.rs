@@ -80,6 +80,7 @@ fn checked(source: &Source, stamp: &Stamp) -> Option<()> {
             summaries.insert(closed_turn::quiet_summary(record)?);
         } else if !(record["type"] == "system" && record["subtype"] == "turn_duration")
             && !claude_passes(record)
+            && record["subtype"] != "init"
         {
             return None;
         }
