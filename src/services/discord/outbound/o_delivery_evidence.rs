@@ -22,8 +22,6 @@ use tokio::time::Instant;
 
 pub(in crate::services::discord) use super::o_delivery_manifest::BodyProducer;
 
-const V8_MANIFEST_VERSION: u32 = 8;
-
 #[derive(Debug)]
 pub(in crate::services::discord) struct TailCovered {
     _private: (),
@@ -142,7 +140,7 @@ async fn verify<P: DiscordPort>(
     progress: &mut Verification,
 ) -> Option<u64> {
     let current_version = plan.version == crate::services::tui_o::shadow::IDENTITY_VERSION;
-    if !(current_version || plan.version == V8_MANIFEST_VERSION)
+    if !current_version
         || !plan.body.is_char_boundary(sent)
         || sent >= plan.body.len()
     {
