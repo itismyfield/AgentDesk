@@ -233,6 +233,7 @@ def tokio_dependency(tree: Tree):
     manifests = {path for *_, path in rows if path.rpartition("/")[2] == "Cargo.toml"}
     configs = [path for *_, path in rows if re.search(r"(?:^|/)\.cargo/config(?:\.toml)?$", path)]
     sources = {path: blob for mode, _, blob, path in rows if path.endswith(".rs")}
+    readable = {path: blob for mode, _, blob, path in rows if mode in ("100644", "100755")}
     # Without a TOML reader, or with a linked source or an override of sources, nothing is proved.
     if tomllib is None or any(mode == "120000" for mode, *_, path in rows if path.endswith(".rs")) or \
             any(re.search(r"tokio|^\s*(?:paths\s*=|\[(?:patch|source)\b)", tree.text(p), re.M) for p in configs):
@@ -242,14 +243,26 @@ def tokio_dependency(tree: Tree):
             return lambda path: False
     except tomllib.TOMLDecodeError:
         return lambda path: False
-    blobs = sorted(set(sources.values()) - set(NAMES))
-    out = subprocess.run(["git", "-C", tree.repo, "cat-file", "--batch"], input="\n".join(blobs).encode(),
-                         capture_output=True).stdout
-    start = 0
-    for blob in blobs:
-        line = out.index(b"\n", start)
-        start = line + 2 + int(out[start:line].split()[2])
-        NAMES[blob] = equiv_class.file_names(out[line + 1:start - 1].decode("utf-8", "replace"))
+    todo, names = dict(sources), {}
+    while todo:
+        blobs = sorted(set(todo.values()) - set(NAMES))
+        out = subprocess.run(["git", "-C", tree.repo, "cat-file", "--batch"], input="\n".join(blobs).encode(),
+                             capture_output=True).stdout
+        start = 0
+        for blob in blobs:
+            line = out.index(b"\n", start)
+            start = line + 2 + int(out[start:line].split()[2])
+            try:
+                NAMES[blob] = equiv_class.file_names(out[line + 1:start - 1].decode("utf-8"))
+            except UnicodeDecodeError:
+                NAMES[blob] = equiv_class.FileNames(tainted=True)
+        names.update({path: NAMES[blob] for path, blob in todo.items()})
+        # What an `include!` reads is code wherever it lies and whatever it is called.
+        wanted = {os.path.normpath(os.path.join(os.path.dirname(path), file))
+                  for path in todo for file in names[path].included}
+        if not wanted <= readable.keys():
+            return lambda path: False
+        todo = {path: readable[path] for path in wanted - names.keys()}
     modules = {}
     for path in sources:
         parts = path.split("/")
@@ -262,7 +275,6 @@ def tokio_dependency(tree: Tree):
         under = path[len(root) + 1 if root else 0:]
         if root is not None and under.startswith("src/") and not under.startswith("src/bin/"):
             modules[path] = tuple(module_of(tree, path).split("::"))
-    names = {path: NAMES[blob] for path, blob in sources.items()}
 
     def proved(path):
         manifest = tomllib.loads(tree.text(nearest_manifest(tree, path) or "") or "")

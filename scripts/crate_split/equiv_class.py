@@ -471,6 +471,7 @@ class FileNames:
     modules: set = field(default_factory=lambda: {()})
     declared: set = field(default_factory=set)      # names of `mod x;`
     mounted: set = field(default_factory=set)       # file names in `#[path]` and `include!`
+    included: set = field(default_factory=set)      # paths in `include!`, as written
 
 
 def file_names(text: str) -> FileNames:
@@ -489,7 +490,7 @@ def file_names(text: str) -> FileNames:
         out.mounted.update(text.split('"')[1].split("/")[-1] for text in texts)
         out.tainted |= any("\\" in text for text in texts)
 
-    stack = []  # (close, module, whether it is a module body)
+    stack, macro_end = [], -1  # stack: (close, module, whether it is a module body)
     for i, t in enumerate(toks):
         while stack and i > stack[-1][0]:
             stack.pop()
@@ -515,8 +516,7 @@ def file_names(text: str) -> FileNames:
             k = macro_open(toks, close, i)
             if item and at(i - 1) != "macro_rules" and [at(i - 3), at(i - 2), at(i - 1)] != ["tokio", "::", "task_local"]:
                 out.unknown.add(here)
-            if at(i - 1) == "include":
-                mount(k, close[k])
+            macro_end = max(macro_end, close[k])
         elif t.text == "use" and at(i + 1) != "<":
             j = next((n for n in range(i, len(toks)) if is_p(toks[n], ";")), len(toks))
             for path, bound in use_entries(tuple(x.text for x in toks[i:j])):
@@ -526,6 +526,15 @@ def file_names(text: str) -> FileNames:
             out.declared.add(plain(at(i + 1)))
         elif t.text == "mod" and at(i + 1) == "$":
             out.tainted = True
+        elif t.kind == "id" and plain(t.text) == "include":
+            # One plain string, written outside any macro, names the file; everything else may name any file.
+            args = [x.text for x in toks[i + 3:close.get(i + 2, 0)]] if at(i + 1) == "!" and i > macro_end else []
+            path = re.fullmatch(r'(?:r(#*))?"([^"\\]*)"(?(1)\1)', args[0]) if len(args) == 1 else None
+            if path is None:
+                out.tainted = True
+            else:
+                out.included.add(path.group(2))
+                out.mounted.add(path.group(2).split("/")[-1])
         elif t.kind == "id" and plain(t.text) == "tokio":
             group = {x.text for x in toks[i + 2:close.get(i + 2, i + 3)]}
             out.tainted |= at(i + 1) != "::" or at(i - 1) == "::" or "self" in group
