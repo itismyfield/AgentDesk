@@ -525,3 +525,33 @@ async fn labelled_text_does_not_accept_an_unlabelled_thinking_receipt_for_its_ke
         .is_none()
     );
 }
+
+#[tokio::test]
+async fn thinking_label_piece_is_readable_by_older_and_newer_manifests() {
+    #[derive(serde::Deserialize)]
+    struct PieceBeforeLabel {
+        index: u32,
+        payload: String,
+        body_end: usize,
+    }
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let fixture = recorded_v8_thinking(854907, "short thought", true).await;
+    let plan = terminal(&fixture, Instant::now() + std::time::Duration::from_secs(2));
+    let piece = &plan.pieces[0];
+    assert!(piece.thinking_label);
+
+    let mut stored = serde_json::to_value(&plan).unwrap();
+    let older: PieceBeforeLabel = serde_json::from_value(stored["pieces"][0].clone()).unwrap();
+    assert_eq!(
+        (older.index, older.payload, older.body_end),
+        (piece.index, piece.payload.clone(), piece.body_end)
+    );
+
+    let fields = stored["pieces"][0].as_object_mut().unwrap();
+    assert!(fields.remove("thinking_label").is_some());
+    let newer: Manifest = serde_json::from_value(stored).unwrap();
+    assert!(!newer.pieces[0].thinking_label);
+    assert_eq!(newer.pieces[0].payload, piece.payload);
+    assert_eq!(newer.pieces[0].body_end, piece.body_end);
+}
