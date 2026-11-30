@@ -39,6 +39,7 @@ fn checked(source: &Source, stamp: &Stamp) -> Option<()> {
         // A closed idle compaction passes its boundary, summary and its quiet `SessionStart`.
         if compacted
             && (record["type"] != "attachment"
+                || attachment["type"] != "hook_success"
                 || (attachment["hookEvent"] == "SessionStart"
                     && attachment["stdout"].as_str().map(str::trim)
                         == Some(r#"{"suppressOutput":true}"#)))

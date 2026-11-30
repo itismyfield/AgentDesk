@@ -1,6 +1,8 @@
 //! Claude's standard transcript walk, read past `Unknown` session markers only to a running tool;
 //! a busy writer's walk also reaches a prompt or tool result still owed a reply.
 use super::*;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 /// A completed reply survives a non-conversation tail or finished idle compaction; old terminals
 /// across a session marker still cannot prove Idle, while a pending tool call remains Streaming.
@@ -145,13 +147,40 @@ impl IdleCompaction {
             Self::Summary if idle_compaction_notice(record) => {
                 (Self::Outside, CompactionStep::Closed)
             }
-            open if record["type"] != "permission-mode" && idle_metadata(record) => {
+            open if !opens_turn(record) => {
+                note_unlisted(record);
                 (open, CompactionStep::Inside)
             }
             _ => (Self::Outside, CompactionStep::Broken),
         };
         *self = next;
         step
+    }
+}
+
+/// Whether a record inside a compaction opens or continues a turn. Claude names its bookkeeping
+/// anew in every version, so only these break the compaction; its notice alone closes it.
+fn opens_turn(record: &Value) -> bool {
+    match record["type"].as_str() {
+        Some("assistant" | "progress" | "result" | "permission-mode") | None => true,
+        Some("user") => record["isCompactSummary"] != true,
+        Some("system") => record["subtype"] == "compact_boundary",
+        // The one hook output the metadata list refuses is a Stop that adds context.
+        Some("attachment") => {
+            record["attachment"]["type"] == "hook_success" && !idle_metadata(record)
+        }
+        Some(_) => false,
+    }
+}
+
+/// Logs each kind inside a compaction that `idle_metadata` does not list, once per process: its
+/// type, subtype and attachment kind, never its body.
+fn note_unlisted(record: &Value) {
+    static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let name = |at: &str| record.pointer(at).and_then(Value::as_str).unwrap_or("-");
+    let kind = [name("/type"), name("/subtype"), name("/attachment/type")].join("/");
+    if !idle_metadata(record) && SEEN.lock().is_ok_and(|mut seen| seen.insert(kind.clone())) {
+        tracing::info!(kind, "unlisted Claude record inside an idle compaction");
     }
 }
 
