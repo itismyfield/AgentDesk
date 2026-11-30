@@ -7,9 +7,11 @@ chars and lifetimes are single tokens; comments, doc comments included, are drop
         `any(test, feature = "test-support")` (either argument order) or back, in a file whose package does not
         declare a `test-support` feature (`cfg_equiv`): there the two predicates hold in exactly the same builds.
         Nothing else in the file changes. Combined with vis or move edits the class is that of the others.
-  vis   the visibility group (`pub`, `pub(crate|self|super|in ..)`) leading an item, a field of a braced
-        struct/union, or a top-level tuple field — outside every macro token tree and fn body — is added,
-        dropped or changed. Nothing else in the file changes.
+  vis   two units at the same place hold exactly the same Rust tokens once their visibility groups (`pub`,
+        `pub(crate|self|super|in ..)`) are removed. Attribute arguments and macro input keep theirs (a macro may
+        match on them), except `static` in `tokio::task_local!`, which only passes it on. The group leading an
+        item, a braced struct/union field or a top-level tuple field where the item scanner marks it may be
+        added, dropped or changed; anywhere else it may only get wider. Nothing else in the file changes.
   move  module-level units (items, inline `mod` heads, `use` statements) leave one module and arrive in
         another with the same tokens, or stay and differ only in paths. Units pair 1:1 by (kind, name);
         a key with more than one candidate on a side is C. Every changed path must resolve, from the crate
@@ -122,6 +124,9 @@ class Unit:
     raw: tuple = ()     # texts as written
     novis: tuple = ()   # texts, allowed visibility removed
     nocfg: tuple = ()   # texts, `test`-equivalent cfg atoms folded
+    index: int = 0      # position among the file's units
+    vistok: tuple = ()  # texts, every visibility group removed
+    visat: dict = field(default_factory=dict)  # position in vistok -> text of the group removed there
 
 
 @dataclass
@@ -141,8 +146,10 @@ def is_p(t, text):
 def vis_end(toks, i, close):
     """End (exclusive) of a visibility group starting at i, or i when there is none."""
     if i < len(toks) and toks[i].kind == "id" and toks[i].text == "pub":
-        if i + 1 < len(toks) and is_p(toks[i + 1], "(") and i + 2 < len(toks) and \
-                toks[i + 2].text in ("crate", "self", "super", "in"):
+        # `pub (crate::T)` is `pub` and a parenthesized type.
+        if i + 1 < len(toks) and is_p(toks[i + 1], "(") and (
+                toks[i + 2].text == "in" or
+                toks[i + 2].text in ("crate", "self", "super") and close[i + 1] == i + 3):
             return close[i + 1] + 1
         return i + 1
     return i
@@ -345,8 +352,63 @@ def test_equivalent_atoms(toks, close) -> set:
     return drop
 
 
-def finish(shape: FileShape):
-    for u in shape.units:
+def visibility_groups(toks, close) -> dict:
+    """{start: end} of every visibility group outside attribute arguments and macro input (`vis` in the header)."""
+    out, i = {}, 0
+    # A file that declares or imports its own `tokio` may hold another `task_local!`.
+    own_tokio = any(t.text == "tokio" and not (is_p(after, "::") and not is_p(before, "::"))
+                    for before, t, after in zip([Tok("p", "", 0), *toks], toks, [*toks[1:], Tok("p", "", 0)]))
+    while i < len(toks):
+        k = None
+        if is_p(toks[i], "#"):
+            k = i + 2 if i + 1 < len(toks) and is_p(toks[i + 1], "!") else i + 1
+        elif toks[i].kind == "id" and i + 1 < len(toks) and is_p(toks[i + 1], "!"):
+            k = i + 3 if i + 2 < len(toks) and toks[i + 2].kind == "id" else i + 2
+        if k in close:
+            if [t.text for t in toks[max(i - 2, 0):k]] == ["tokio", "::", "task_local", "!"] and not own_tokio:
+                out.update(local_statics(toks, close, k))
+            i = close[k] + 1
+            continue
+        end = vis_end(toks, i, close)
+        if end > i:
+            out[i] = end
+        i = max(end, i + 1)
+    return out
+
+
+def local_statics(toks, close, k) -> dict:
+    """{start: end} of the visibility groups leading a `static` directly inside the group opening at k."""
+    out, i = {}, k + 1
+    while i < close[k]:
+        end = vis_end(toks, i, close)
+        if end > i and toks[end].text == "static":
+            out[i] = end
+        i = max(end, close[i] + 1 if i in close else i + 1)
+    return out
+
+
+WIDTH = {"": 0, "pub(self)": 0, "pub(super)": 1, "pub(crate)": 2, "pub": 3}  # any `pub(in ..)` is 1
+
+
+def only_wider(old: dict, new: dict) -> bool:
+    """Whether every visibility that differs between two units' `visat` got strictly wider."""
+    pairs = [(old.get(at, ""), new.get(at, "")) for at in old.keys() | new.keys()]
+    return all(a == b or WIDTH.get(a, 1) < WIDTH.get(b, 1) for a, b in pairs)
+
+
+def finish(shape: FileShape, close: dict):
+    groups = visibility_groups(shape.toks, close)
+    for index, u in enumerate(shape.units):
+        u.index, kept, k = index, [], u.start
+        while k < u.end:
+            # A second group at one place is not Rust; it stays as tokens.
+            if k in groups and len(kept) not in u.visat:
+                u.visat[len(kept)] = "".join(t.text for t in shape.toks[k:groups[k]])
+                k = groups[k]
+            else:
+                kept.append(shape.toks[k].text)
+                k += 1
+        u.vistok = tuple(kept)
         span = list(enumerate(shape.toks[u.start:u.end], u.start))
         u.raw = tuple(t.text for t in shape.toks[u.start:u.end])
         u.tokens = tuple(t.text for n, t in span if n not in shape.vis and n not in shape.cfgeq)
@@ -360,7 +422,7 @@ def shape_file(path, module, text, cfg_equiv=False) -> FileShape:
     shape = shaper.run()
     if cfg_equiv:
         shape.cfgeq = test_equivalent_atoms(shape.toks, shaper.close)
-    return finish(shape)
+    return finish(shape, shaper.close)
 
 
 # ---------------------------------------------------------------------------------------------- scopes
@@ -599,6 +661,15 @@ class Classifier:
                 rest_r.remove(r)
                 rest_a.remove(a)
                 self.in_place(r, a)
+                self.v.inplace += 1
+        # A unit still at its place in its file, equal but for wider visibility anywhere in it, is vis.
+        at_place = {(a.path, a.module, a.index): a for a in rest_a}
+        for r in list(rest_r):
+            a = at_place.get((r.path, r.module, r.index))
+            if a is not None and r.vistok == a.vistok and only_wider(r.visat, a.visat):
+                rest_r.remove(r)
+                rest_a.remove(a)
+                self.v.vis += 1
                 self.v.inplace += 1
         self.macro_order()
         pairs, moves = self.pair(rest_r, rest_a)

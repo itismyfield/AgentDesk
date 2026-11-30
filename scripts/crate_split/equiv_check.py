@@ -16,8 +16,8 @@ The first output line is the verdict, `EQUIV_OK class=<move|vis|cfg|C>` or
               (`git diff --color-moved=blocks`; statements reordered inside a body are not),
               a use/mod item that binds no existing name to another path, a path-only
               rewrite whose changed paths name moved items, a comment or generated docs
-              (Cargo.lock included). vis: each changed line pair differs only in the
-              visibility of the item or field it declares. cfg: a cfg predicate's `test` atom
+              (Cargo.lock included). vis: units are the same Rust tokens once visibility
+              groups are removed, macro input and narrowing aside (equiv_class.py). cfg: a cfg predicate's `test` atom
               reads `any(test, feature = "test-support")` (or back) in a package that declares no
               `test-support` feature. C: anything else, any Cargo.toml
               edit included; string literals are compared whole. Each C line is printed as
