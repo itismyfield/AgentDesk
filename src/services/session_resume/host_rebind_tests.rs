@@ -5,7 +5,9 @@ use crate::services::discord::health::{
     HealthRegistry, rebind_channel_provider_session, resume_ports,
 };
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-use crate::services::discord::host_teardown_gate::test_support::{channel_key, session_transition_lock};
+use crate::services::discord::host_teardown_gate::test_support::{
+    channel_key, session_transition_lock,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::session_resume::*;
 use filetime::{FileTime, set_file_mtime};
@@ -1011,7 +1013,7 @@ mod resume_tests {
 
     #[tokio::test]
     async fn selected_sibling_rebinds_durable_cwd_wrong_cwd_refuses_and_auto_still_works_pg() {
-        use catalog::tests::Fixture;
+        use catalog::test_support::Fixture;
         let f = Fixture::new();
         f.transcript(
             &f.sibling,

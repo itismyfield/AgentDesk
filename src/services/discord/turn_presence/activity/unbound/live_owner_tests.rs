@@ -797,7 +797,7 @@ async fn route_starts_once(case: u8) {
             .is_none()
     );
     let config = crate::config::Config::default();
-    let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+    let engine = crate::policy_engine_for_test(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
     let app = crate::server::routes::api_router_with_pg(

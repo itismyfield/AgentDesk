@@ -1,6 +1,6 @@
 use crate::services::discord::inflight::{InflightTurnIdentity, save_inflight_state};
-use crate::services::discord::placeholder_live_events::footer_activity_tests::{
-    START, six_tool_fixture,
+use crate::services::discord::placeholder_live_events::footer_activity_test_support::{
+    START, six_tool_shared,
 };
 use crate::services::discord::turn_bridge::single_message_footer::build_bridge_single_message_panel_status_block;
 use crate::services::discord::turn_bridge::stream_tick::{
@@ -174,7 +174,11 @@ async fn retired_bridge_rollover_raw_history_uses_minimal_anchor_with_legacy_bud
     {
         for (unit_index, unit) in ["x", "한", "🙂"].into_iter().enumerate() {
             let channel = ChannelId::new(8_071_850 + index as u64 * 10 + unit_index as u64);
-            let shared = six_tool_fixture(crate::config::ToolActivityDisplay::Summary, channel);
+            let shared = six_tool_shared(
+                crate::config::ToolActivityDisplay::Summary,
+                channel,
+                crate::services::discord::make_shared_data_for_tests(),
+            );
             let body = unit.repeat(1990 / unit.encode_utf16().count());
             let old_plan = {
                 let budget = build_bridge_single_message_panel_status_block(
@@ -243,7 +247,11 @@ async fn retired_bridge_empty_and_tool_only_raw_edits_use_minimal_anchor() {
     {
         for (variant, tool) in [None, Some("⚙ Bash …")].into_iter().enumerate() {
             let channel = ChannelId::new(8_071_880 + index as u64 * 10 + variant as u64);
-            let shared = six_tool_fixture(crate::config::ToolActivityDisplay::Summary, channel);
+            let shared = six_tool_shared(
+                crate::config::ToolActivityDisplay::Summary,
+                channel,
+                crate::services::discord::make_shared_data_for_tests(),
+            );
             let history = drive(
                 shared,
                 &provider,

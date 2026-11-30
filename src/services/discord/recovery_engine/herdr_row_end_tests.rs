@@ -4,8 +4,6 @@ use super::row_end_hook_tests::{CURRENT, PRIOR};
 use super::*;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 
-pub(in crate::services::discord) use super::row_end_hook_tests::{on_while, settled_tasks};
-
 const CHANNEL: u64 = 5_340_871_001;
 const NONCE: &str = "turn-row-end";
 
