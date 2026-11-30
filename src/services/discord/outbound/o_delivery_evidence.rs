@@ -4,7 +4,6 @@ use super::{
     o_delivery_manifest::{self as manifest, Manifest},
     o_writer_io::GatewayPort,
 };
-use crate::services::tui_o::shadow::identity::THINKING_LABEL;
 use crate::services::tui_o::{
     repost::{o_piece_delivery::PieceKey, projection::delivery_candidates},
     store::{delivery_evidence, ledger::PieceOutcome},
@@ -165,11 +164,7 @@ async fn verify<P: DiscordPort>(
     let shared_reads = progress.shared.as_ref();
     let checks = pending.into_iter().map(|(position, piece)| async move {
         let recorded = local.and_then(|local| local.latest_piece(&piece.key, piece.index));
-        let unlabelled = piece.payload.strip_prefix(THINKING_LABEL);
-        let payload = recorded
-            .map(|(_, record)| record.payload.as_str())
-            .filter(|raw| piece.thinking_label && Some(*raw) == unlabelled)
-            .unwrap_or(&piece.payload);
+        let payload = piece.payload.as_str();
         let proof = async {
             if let Some(local) = &local
                 && let Some((_, record)) = recorded
