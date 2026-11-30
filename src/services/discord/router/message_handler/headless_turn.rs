@@ -955,7 +955,7 @@ async fn start_reserved_headless_turn_admitted(
             source,
             routine_metadata::routine_process_turn(metadata.as_ref()),
         );
-    if isolated_run.is_some() {
+    if isolated_run.as_ref().is_some_and(|run| run.takes_primary) {
         inflight_state.routine_presentation = inflight_state.routine_presentation.isolate_run();
     }
     inflight_state.scheduled =
