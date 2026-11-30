@@ -164,7 +164,10 @@ fn opens_turn(record: &Value) -> bool {
     match record["type"].as_str() {
         Some("assistant" | "progress" | "result" | "permission-mode") | None => true,
         Some("user") => record["isCompactSummary"] != true,
-        Some("system") => record["subtype"] == "compact_boundary",
+        Some("system") => matches!(
+            record["subtype"].as_str(),
+            Some("compact_boundary" | "scheduled_task_fire")
+        ),
         // The one hook output the metadata list refuses is a Stop that adds context.
         Some("attachment") => {
             record["attachment"]["type"] == "hook_success" && !idle_metadata(record)

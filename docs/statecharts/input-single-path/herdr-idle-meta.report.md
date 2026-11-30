@@ -41,7 +41,7 @@
 | 모델 값 | 코드 자리 | 계약 |
 |---|---|---|
 | `bracket-unlisted` | `claude_meta.rs` `IdleCompaction::step`의 `opens_turn` | 공지가 닫은 압축 괄호 안의 이름 모르는 부가 레코드는 넘어간다. 입력은 결국 전달된다. |
-| `bracket-talk` | 같은 자리 | 대화를 열거나 잇는 레코드(assistant·user·progress·result·새 boundary·permission-mode·Stop additionalContext)는 괄호를 깨서 Held다. |
+| `bracket-talk` | 같은 자리 | 대화를 열거나 잇는 레코드(assistant·user·progress·result·새 boundary·예약 작업 시작(scheduled_task_fire)·permission-mode·Stop additionalContext)는 괄호를 깨서 Held다. |
 | `bracket-unclosed` | `idle_compaction_notice` | 공지가 없으면 괄호는 닫히지 않으며 Held다. |
 
 `ListedOnly`는 고치기 전의 동작(목록에 없는 이름이 괄호를 깨는 것)으로 `IdleInputEventuallyResolves`가 깨진다. 4개 cfg 추가(GREEN 3, 예상 RED 1).
