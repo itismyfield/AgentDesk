@@ -73,6 +73,13 @@ pub async fn list_nodes(
                         state.cluster_instance_id.as_deref(),
                     );
             }
+            let forward_context =
+                crate::services::session_forwarding::ForwardCallerContext::from(&state.0);
+            crate::services::session_forwarding::probe::build_witness::attach(
+                &forward_context,
+                &mut nodes,
+            )
+            .await;
             let (session_owners, session_owner_error) =
                 match crate::services::dispatched_sessions::list_dispatched_sessions_pg(pool, false)
                     .await

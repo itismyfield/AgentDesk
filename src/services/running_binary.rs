@@ -25,10 +25,16 @@ struct SourceRecord {
 }
 
 pub(crate) fn initialize() {
-    RUNNING_BINARY.get_or_init(|| {
+    let record = RUNNING_BINARY.get_or_init(|| {
         let path = std::env::current_exe().ok()?;
         running_source(&path)
     });
+    if let Some(record) = record {
+        super::cluster::intake_worker_capabilities::publish_running_build(
+            &record.source_sha,
+            &record.target,
+        );
+    }
 }
 
 /// Preserve a verified package record when `init` copies this running executable.

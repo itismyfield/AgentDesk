@@ -223,3 +223,102 @@ async fn tokenless_probe_receiver_loopback_fixture_is_detectable() {
     assert_eq!(observed.len(), 1);
     assert_eq!(observed[0].strength, "Loopback");
 }
+
+#[cfg(unix)]
+const OLD_SHA: &str = "e592ab6f03a120b8e915eb557092b68f096d7f17";
+#[cfg(unix)]
+const NEW_SHA: &str = "c8d2f74fc5c581888b966cfe663241a7b00af823";
+
+#[cfg(unix)]
+async fn listed_builds(
+    state: &crate::app_state::AppState,
+) -> (serde_json::Value, serde_json::Value) {
+    let state = axum::extract::State(state.clone());
+    let Ok((_, axum::Json(body))) = crate::server::routes::cluster::list_nodes(state).await else {
+        panic!("cluster listing failed");
+    };
+    let build = |id: &str| {
+        let nodes = body["nodes"].as_array().unwrap();
+        nodes.iter().find(|node| node["instance_id"] == id).unwrap()["running_build"].clone()
+    };
+    (build("new-node"), build("old-peer"))
+}
+
+/// A peer still on a binary that predates the build advertisement shows its verified build in the
+/// same listing, but only while its detailed health answers for the boot its registry row names.
+#[cfg(unix)]
+#[tokio::test]
+async fn cluster_nodes_show_a_peer_build_only_for_its_registered_boot_pg() {
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _seam =
+        crate::services::session_forwarding::loopback_seam::allow_loopback_for_test(address);
+    let detail = Arc::new(Mutex::new(json!({"boot_incarnation": "old-boot",
+        "running_binary": {"source_sha": OLD_SHA, "target": "aarch64-apple-darwin", "boot_started_at_ms": 7}})));
+    let served = Arc::clone(&detail);
+    let app = Router::new().route(
+        "/api/health/detail",
+        get(move || {
+            let body = served.lock().unwrap().clone();
+            async move { axum::Json(body) }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let origin = format!("http://{address}");
+    for (id, capabilities) in [
+        (
+            "new-node",
+            json!({"running_build": {"source_sha": NEW_SHA, "target": "aarch64-apple-darwin", "boot_id": "new-boot", "boot_started_at_ms": 9}}),
+        ),
+        (
+            "old-peer",
+            json!({"agentdesk_api": {"base_url": origin, "node_probe_v1": true}, "execution_readiness": {"boot_id": "old-boot"}}),
+        ),
+    ] {
+        sqlx::query("INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at) VALUES ($1, 'online', $2, NOW())")
+            .bind(id)
+            .bind(capabilities)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut config = crate::config::Config::default();
+    let trusted = crate::config::ClusterNodeConfig {
+        trusted_forward_origin: Some(format!("{origin}/")),
+        allow_private_forwarding: true,
+        allow_insecure_http_forwarding: true,
+        ..Default::default()
+    };
+    config.cluster.nodes.insert("old-peer".into(), trusted);
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let state = crate::app_state::AppState {
+        pg_pool: Some(pool.clone()),
+        engine: crate::engine::PolicyEngine::new(&config).unwrap(),
+        config: Arc::new(config),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: None,
+        cluster_instance_id: Some("new-node".into()),
+    };
+    let (new, old) = listed_builds(&state).await;
+    assert_eq!(new["source_sha"], NEW_SHA);
+    assert_eq!(old["source_sha"], OLD_SHA);
+    // The peer restarted; its health now speaks for a boot the registry row has not named.
+    detail.lock().unwrap()["boot_incarnation"] = json!("restarted-boot");
+    let (_, old) = listed_builds(&state).await;
+    assert_eq!(
+        (&old["source_sha"], &old["verification"]),
+        (&json!(null), &json!("unverified"))
+    );
+    server.abort();
+    let _ = server.await;
+    let (_, old) = listed_builds(&state).await;
+    assert_eq!(
+        (&old["source_sha"], &old["verification"]),
+        (&json!(null), &json!("unverified"))
+    );
+    pool.close().await;
+    fixture.drop().await;
+}
