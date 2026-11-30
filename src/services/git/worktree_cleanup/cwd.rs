@@ -20,7 +20,7 @@ pub(super) fn has_live_cwd(candidate: &Path) -> io::Result<bool> {
             return Ok(true);
         }
     }
-    Ok(false)
+    Ok(true)
 }
 
 #[cfg(target_os = "linux")]
