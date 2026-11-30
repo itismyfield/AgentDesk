@@ -15,20 +15,17 @@ import sys
 
 if __package__:
     from .ci.rust_test_sources import walk, workspace_lib_roots
-    from .crate_split.extract_cfg_test_attach import item_end
     from .generate_inventory_docs import scan_balanced
     from .rust_cfg import cfg_requires_test
     from .rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 else:
     from ci.rust_test_sources import walk, workspace_lib_roots
-    from crate_split.extract_cfg_test_attach import item_end
     from generate_inventory_docs import scan_balanced
     from rust_cfg import cfg_requires_test
     from rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 
 
 BASELINE = "scripts/crate_cfg_test_baseline.txt"
-ATTACH = "scripts/crate_split/cfg_test_attach.tsv"
 INITIAL_BASELINE_SHA256 = "5dab568d5e1a05bd95f936d5d92bb00b500487daae2f2bb4cb031fde701bff0e"
 ALLOW = "// cfg-test-in-crate: allow "
 CLOSER = {"(": ")", "[": "]", "{": "}"}
@@ -59,7 +56,6 @@ class Finding:
     kind: str
     signature: str
     allowed: bool
-    digest: str | None = None
 
 
 def crate_sources(root: Path) -> set[Path]:
@@ -164,7 +160,6 @@ def file_findings(path: str, source: str):
         test_only = requires_test(predicate)
         if not (negated or test_only):
             continue
-        digest = None
         if match["macro"]:
             kind, target = "cfg-bang-test", ""
         else:
@@ -183,21 +178,18 @@ def file_findings(path: str, source: str):
                 item = ITEM.match(code, start)
                 kind = "cfg-not-test" if negated else "cfg-test-item" if item else "cfg-test-statement"
                 target = normalized(comments_removed[start:target_end(code, start, item)])
-                if kind == "cfg-test-item" and item["head"] in {"fn", "const", "static", "struct", "enum", "type", "use"}:
-                    stop = item_end(code, item, HEADER_DELIMITER, end_group)
-                    digest = sha256(source[match.start():stop].encode()).hexdigest()
         line = source.count("\n", 0, match.start()) + 1
         signature = normalized(comments_removed[match.start():end])
         if target:
             signature += " " + target
-        yield Finding(path, line, kind, signature, line in allowances, digest)
+        yield Finding(path, line, kind, signature, line in allowances)
 
 
 def scan(root: Path) -> dict[str, Finding]:
     counts = Counter()
     found = {}
     for path in sorted(crate_sources(root)):
-        for site in file_findings(path.relative_to(root).as_posix(), path.read_bytes().decode("utf-8")):
+        for site in file_findings(path.relative_to(root).as_posix(), path.read_text("utf-8")):
             identity = (site.path, site.kind, site.signature, "allow" if site.allowed else "site")
             counts[identity] += 1
             found[json.dumps((*identity, counts[identity]), ensure_ascii=False)] = site
@@ -235,26 +227,12 @@ def check(root: Path, found: dict[str, Finding], base_ref: str) -> int:
     stale = baseline - found.keys()
     for row in sorted(stale):
         print(f"CFG_TEST_BASELINE_FAIL stale row {row}")
-    attach_path = root / ATTACH
-    attach = baseline_rows(attach_path.read_text("utf-8")) if attach_path.is_file() else set()
-    previous = baseline_rows(git(root, "show", f"{base}:{ATTACH}")) if attach and git(root, "ls-tree", base, "--", ATTACH) else set()
-    attached_growth = attach - previous
-    for row in sorted(attached_growth):
-        print(f"CFG_TEST_ATTACH_FAIL added row {row}")
-    # The digest pins the kind, name and text together. A row covers one finding at its path.
-    approved = {(path, digest) for path, _, _, digest in (row.split("\t") for row in attach & previous)}
-    fresh = []
-    for key, site in found.items():
-        if key not in baseline or key in growth:
-            if (item := (site.path, site.digest)) in approved:
-                approved.remove(item)
-            else:
-                fresh.append(site)
+    fresh = [site for key, site in found.items() if key not in baseline - growth]
     for site in fresh:
         print(f"CFG_TEST_IN_CRATE {site.path}:{site.line} {site.kind}")
     print(f"CFG_TEST_IN_CRATE_SUMMARY baseline={len(baseline)} sites={len(found)} "
           f"new={len(fresh)} baseline_growth={len(growth)} baseline_stale={len(stale)}")
-    return int(bool(fresh or growth or stale or attached_growth))
+    return int(bool(fresh or growth or stale))
 
 
 def main() -> int:

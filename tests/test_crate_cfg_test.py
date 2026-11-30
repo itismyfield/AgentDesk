@@ -12,10 +12,6 @@ from scripts import check_crate_cfg_test as gate
 
 
 SCRIPT = Path(gate.__file__).resolve()
-ATTACH_LIST = "scripts/crate_split/cfg_test_attach.tsv"
-ATTACH_PATH = "crates/local/src/lib.rs"
-ATTACH_ITEM = "#[cfg(test)]\nfn probe() -> u8 { 1 }"
-ATTACH_ROW = f"{ATTACH_PATH}\tfn\tprobe\t{sha256(ATTACH_ITEM.encode()).hexdigest()}\n"
 
 
 class CrateCfgTest(unittest.TestCase):
@@ -260,66 +256,3 @@ fn helper() {}
         result = self.run_gate()
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("no library crates found", result.stderr)
-
-    def test_attach_accepts_a_listed_item_with_matching_sha256(self):
-        self.snapshot()
-        self.write(ATTACH_LIST, ATTACH_ROW)
-        self.commit_base()
-        self.write(ATTACH_PATH, ATTACH_ITEM + "\n")
-        self.commit_base()
-
-        result = self.run_gate("HEAD^1")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_attach_rejects_a_one_character_change(self):
-        self.snapshot()
-        self.write(ATTACH_LIST, ATTACH_ROW)
-        self.commit_base()
-
-        for item, expected in ((ATTACH_ITEM, 0), (ATTACH_ITEM.replace("1", "2"), 1)):
-            with self.subTest(item=item):
-                self.write(ATTACH_PATH, item + "\n")
-                result = self.run_gate()
-                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
-                if expected:
-                    self.assertIn(f"CFG_TEST_IN_CRATE {ATTACH_PATH}:1 cfg-test-item\n", result.stdout)
-
-    def test_attach_rejects_an_unlisted_item_beside_a_listed_item(self):
-        self.snapshot()
-        self.write(ATTACH_LIST, ATTACH_ROW)
-        self.commit_base()
-        self.write(ATTACH_PATH, ATTACH_ITEM + "\n#[cfg(test)] fn other() {}\n")
-
-        result = self.run_gate()
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(f"CFG_TEST_IN_CRATE {ATTACH_PATH}:3 cfg-test-item\n", result.stdout)
-        self.assertNotIn(f"CFG_TEST_IN_CRATE {ATTACH_PATH}:1 cfg-test-item\n", result.stdout)
-
-    def test_attach_list_can_shrink_but_cannot_gain_rows(self):
-        self.snapshot()
-        self.write(ATTACH_LIST, ATTACH_ROW)
-        self.commit_base()
-        other = ATTACH_ROW.replace("\tprobe\t", "\tsecond\t")
-
-        for rows, expected in (("", 0), (ATTACH_ROW + other, 1), (other, 1)):
-            with self.subTest(rows=rows):
-                self.write(ATTACH_LIST, rows)
-                result = self.run_gate()
-                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
-
-    def test_attach_rejects_the_same_item_at_an_unlisted_path(self):
-        self.snapshot()
-        self.write(ATTACH_LIST, ATTACH_ROW)
-        self.commit_base()
-
-        with self.subTest(path=ATTACH_PATH):
-            self.write(ATTACH_PATH, ATTACH_ITEM + "\n")
-            result = self.run_gate()
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        moved = "crates/local/src/moved.rs"
-        with self.subTest(path=moved):
-            self.write(ATTACH_PATH, "mod moved;\n")
-            self.write(moved, ATTACH_ITEM + "\n")
-            result = self.run_gate()
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn(f"CFG_TEST_IN_CRATE {moved}:1 cfg-test-item\n", result.stdout)
