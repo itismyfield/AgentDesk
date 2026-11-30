@@ -447,7 +447,6 @@ pub(in crate::services::discord) fn decide_unbound(
     if matches!(scope.result, Scope::LocalNameless) && candidates.current.is_some() {
         return Verdict::Hold("nameless_with_current");
     }
-    let needs_inventory = matches!(scope.result, Scope::HerdrLegacyVacant);
     let hosted = match scope.result {
         Scope::Hold(reason) => return Verdict::Hold(reason),
         Scope::HerdrFirstCreate | Scope::HerdrLegacyVacant => Some(Absence::HerdrFirstCreate),
@@ -463,7 +462,7 @@ pub(in crate::services::discord) fn decide_unbound(
                     || owners.get(&c.name).is_some_and(Option::is_some)
             });
             return match (hosted, trace) {
-                (Some(absence), false) if !needs_inventory => Verdict::Absent(absence),
+                (Some(absence), false) => Verdict::Absent(absence),
                 _ => Verdict::Hold("probe_failed"),
             };
         }
