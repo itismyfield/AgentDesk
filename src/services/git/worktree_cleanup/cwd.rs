@@ -38,36 +38,50 @@ fn process_ids() -> io::Result<Vec<u32>> {
 
 #[cfg(target_os = "linux")]
 fn read_cwd(pid: u32) -> io::Result<Option<PathBuf>> {
-    const PF_KTHREAD: u32 = 0x0020_0000;
     let proc = PathBuf::from(format!("/proc/{pid}"));
-    let error = match std::fs::read_link(proc.join("cwd")) {
-        Ok(cwd) => return Ok(Some(cwd)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => error,
-        Err(error) => return Err(error),
-    };
-    let stat = match std::fs::read(proc.join("stat")) {
-        Ok(stat) => stat,
-        Err(stat_error)
-            if stat_error.kind() == io::ErrorKind::NotFound
-                || stat_error.raw_os_error() == Some(libc::ESRCH) =>
-        {
+    let mut retry = true;
+    loop {
+        let error = match std::fs::read_link(proc.join("cwd")) {
+            Ok(cwd) => return Ok(Some(cwd)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => error,
+            Err(error) => return Err(error),
+        };
+        let stat = match std::fs::read(proc.join("stat")) {
+            Ok(stat) => stat,
+            Err(stat_error)
+                if stat_error.kind() == io::ErrorKind::NotFound
+                    || stat_error.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                return Ok(None);
+            }
+            Err(_) => return Err(error),
+        };
+        if stat_proves_no_cwd(&stat) {
             return Ok(None);
         }
-        Err(_) => return Err(error),
-    };
-    let stat = String::from_utf8_lossy(&stat);
+        if !retry {
+            return Err(error);
+        }
+        retry = false;
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn stat_proves_no_cwd(stat: &[u8]) -> bool {
+    const PF_EXITING: u32 = 0x0000_0004;
+    const PF_KTHREAD: u32 = 0x0020_0000;
+    let stat = String::from_utf8_lossy(stat);
     let Some((_, fields)) = stat.rsplit_once(") ") else {
-        return Err(error);
+        return false;
     };
     let mut fields = fields.split_ascii_whitespace();
     let dead = matches!(fields.next(), Some("Z" | "X"));
     let flags = fields.nth(5).and_then(|flags| flags.parse::<u32>().ok());
-    // A zombie thread-group leader can still have live siblings.
+    // An exiting leader can still have live siblings.
     let last_thread = fields.nth(10) == Some("1");
-    match (dead && last_thread) || flags.is_some_and(|flags| flags & PF_KTHREAD != 0) {
-        true => Ok(None),
-        false => Err(error),
-    }
+    flags.is_some_and(|flags| {
+        flags & PF_KTHREAD != 0 || last_thread && (dead || flags & PF_EXITING != 0)
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -134,18 +148,7 @@ pub(super) fn has_live_cwd(_candidate: &Path) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    fn stat_proves_no_cwd(stat: &[u8]) -> bool {
-        const PF_KTHREAD: u32 = 0x0020_0000;
-        let stat = String::from_utf8_lossy(stat);
-        let Some((_, fields)) = stat.rsplit_once(") ") else {
-            return false;
-        };
-        let mut fields = fields.split_ascii_whitespace();
-        let dead = matches!(fields.next(), Some("Z" | "X"));
-        let flags = fields.nth(5).and_then(|flags| flags.parse::<u32>().ok());
-        let last_thread = fields.nth(10) == Some("1");
-        (dead && last_thread) || flags.is_some_and(|flags| flags & PF_KTHREAD != 0)
-    }
+    use super::stat_proves_no_cwd;
 
     fn stat(state: &str, flags: u32, threads: u32) -> String {
         format!("99 (worker ) task) {state} 1 99 99 0 -1 {flags} 0 0 0 0 0 0 0 0 20 0 {threads}")
