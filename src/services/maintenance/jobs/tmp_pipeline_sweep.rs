@@ -6,6 +6,7 @@
 //! content, including orchestration scratchpads, never reaches age, owner, or
 //! removal logic.
 
+use crate::services::git::worktree_cleanup::{PreservedCounts, record_preserved};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -65,6 +66,7 @@ pub struct SweepReport {
     pub keep_non_matching: u64,
     pub removed: u64,
     pub errors: u64,
+    pub preserved: PreservedCounts,
 }
 
 /// True only for an approved configured prefix. The fixed approved-prefix check
@@ -127,6 +129,7 @@ pub async fn run(config: Config) -> Result<()> {
         keep_non_matching = report.keep_non_matching,
         removed = report.removed,
         errors = report.errors,
+        preserved = ?report.preserved,
         dry_run = config.dry_run,
         "tmp_pipeline_sweep completed"
     );
@@ -258,57 +261,46 @@ async fn run_inner(config: &Config) -> Result<SweepReport> {
 
         let activity = match bounded_recursive_last_activity(&dir) {
             Ok(activity) => activity,
-            Err(error) => {
-                tracing::warn!(
-                    target: "maintenance",
-                    job = "storage.tmp_pipeline_sweep",
-                    path = %dir.display(),
-                    error = %error,
-                    "failed to determine tmp pipeline candidate activity; keeping"
-                );
-                report.errors = report.errors.saturating_add(1);
+            Err(_) => {
+                record_preserved(&mut report.preserved, &dir, "activity_query_failed");
+                report.errors += 1;
                 continue;
             }
         };
         if activity.traversal_errors > 0 {
-            tracing::warn!(
-                target: "maintenance",
-                job = "storage.tmp_pipeline_sweep",
-                path = %dir.display(),
-                traversal_errors = activity.traversal_errors,
-                "failed to inspect part of tmp pipeline candidate activity; keeping"
-            );
-            report.errors = report.errors.saturating_add(activity.traversal_errors);
+            record_preserved(&mut report.preserved, &dir, "activity_query_failed");
+            report.errors += activity.traversal_errors;
+            report.keep_fresh += 1;
+            continue;
         }
         let stale = is_stale(activity.last_activity, now, min_age);
         if !stale {
             report.keep_fresh = report.keep_fresh.saturating_add(1);
+            record_preserved(&mut report.preserved, &dir, "fresh");
             continue;
         }
 
         let has_owner = has_live_tmux_owner(&dir, &live_tmux_paths);
         if !should_remove(true, stale, has_owner) {
             report.keep_active = report.keep_active.saturating_add(1);
+            record_preserved(&mut report.preserved, &dir, "tmux_owner");
             continue;
         }
 
         if config.dry_run {
+            record_preserved(&mut report.preserved, &dir, "dry_run");
             continue;
         }
 
         match remove_orphan_worktree(&dir).await {
-            Ok(()) => {
-                report.removed = report.removed.saturating_add(1);
+            Ok(Ok(())) => report.removed += 1,
+            Ok(Err(reason)) => {
+                *report.preserved.entry(reason).or_default() += 1;
+                report.errors += u64::from(reason.ends_with("_remove_failed"));
             }
-            Err(error) => {
-                tracing::warn!(
-                    target: "maintenance",
-                    job = "storage.tmp_pipeline_sweep",
-                    path = %dir.display(),
-                    error = %error,
-                    "failed to remove stale tmp pipeline directory"
-                );
-                report.errors = report.errors.saturating_add(1);
+            Err(_) => {
+                record_preserved(&mut report.preserved, &dir, "worker_failed");
+                report.errors += 1;
             }
         }
     }

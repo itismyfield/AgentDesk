@@ -40,7 +40,10 @@ fn guarded_cleanup_preserves_untracked_worktree() {
     with_worktree(|path| {
         let file = path.join("untracked");
         std::fs::write(&file, b"user work").unwrap();
-        remove_orphan_worktree_blocking(&path).unwrap();
+        assert_eq!(
+            remove_orphan_worktree_blocking(&path),
+            Err("git_remove_failed")
+        );
         assert_eq!(std::fs::read(file).unwrap(), b"user work");
     });
 }
@@ -56,12 +59,12 @@ fn guarded_cleanup_preserves_live_process_cwd() {
             .stdout(Stdio::null())
             .spawn_reaping()
             .unwrap();
-        let _ = remove_orphan_worktree_blocking(&path);
+        assert_eq!(remove_orphan_worktree_blocking(&path), Err("live_cwd"));
         assert!(nested.is_dir());
 
         let alias = path.with_file_name("claude-alias");
         symlink(&path, &alias).unwrap();
-        let _ = remove_orphan_worktree_blocking(&alias);
+        assert_eq!(remove_orphan_worktree_blocking(&alias), Err("live_cwd"));
         assert!(alias.is_symlink());
         assert!(nested.is_dir());
         drop(child);
@@ -81,7 +84,10 @@ fn guarded_cleanup_preserves_unreachable_head() {
     with_worktree(|path| {
         git(&path, &["commit", "--allow-empty", "-qm", "unreferenced"]);
         assert!(git(&path, &["for-each-ref", "--contains=HEAD"]).is_empty());
-        remove_orphan_worktree_blocking(&path).unwrap();
+        assert_eq!(
+            remove_orphan_worktree_blocking(&path),
+            Err("unreachable_head")
+        );
         assert!(path.is_dir());
     });
 }

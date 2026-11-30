@@ -1044,10 +1044,10 @@ pub fn handle_dcserver(token: Option<String>) {
                             .repo(ws)
                             .args(["pull", "--ff-only"])
                             .run_output();
-                        let _ = crate::services::git::GitCommand::new()
-                            .repo(ws)
-                            .args(["worktree", "prune"])
-                            .run_output();
+                        let _ = crate::services::git::worktree_cleanup::cleanup(
+                            Path::new(ws),
+                            crate::services::git::worktree_cleanup::Removal::Prune,
+                        );
                         eprintln!(
                             "  ✓ [branch-guard] Recovered {} to main (was: {})",
                             ws, branch
