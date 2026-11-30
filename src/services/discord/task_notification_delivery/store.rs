@@ -2,7 +2,7 @@
 
 mod card_claim;
 mod memory_claim;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use memory_claim::claim_card_memory;
 mod inline_claim;
 pub(super) mod monitor;
@@ -63,7 +63,7 @@ const LEASE_SECONDS: i64 = 30;
 const RETENTION_DAYS: i64 = 7;
 const RETENTION_DELETE_LIMIT: i64 = 64;
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn memory_fallback_unavailable() -> String {
     "task card PostgreSQL authority is unavailable without a database pool".to_string()
 }
@@ -116,9 +116,9 @@ pub(super) async fn record_footer_only(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => record_footer_only_pg(pool, scope, content, content_hash).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => record_footer_only_memory(scope, content, content_hash),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -143,9 +143,9 @@ pub(super) async fn claim_card(
             )
             .await
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => claim_card_memory(scope, preferred_bot_key, seed_content, seed_hash, intent),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -159,9 +159,9 @@ pub(super) async fn mark_posted(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => mark_posted_pg(pool, claimed, message_id, content, content_hash).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => mark_posted_memory(claimed, message_id, content, content_hash),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -172,9 +172,9 @@ pub(super) async fn begin_card_post(
 ) -> Result<CardPostAttempt, String> {
     match pool {
         Some(pool) => begin_card_post_pg(pool, claimed).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => begin_card_post_memory(claimed),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -186,9 +186,9 @@ pub(super) async fn mark_card_post_ambiguous(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => mark_failure_pg(pool, claimed, None, "posting", error).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => mark_failure_memory(claimed, None, MemoryState::Posting, error),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -202,9 +202,9 @@ pub(super) async fn mark_edited(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => mark_edited_pg(pool, claimed, message_id, content, content_hash).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => mark_edited_memory(claimed, message_id, content, content_hash),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -216,9 +216,9 @@ pub(super) async fn mark_post_failure(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => mark_failure_pg(pool, claimed, None, "posting", error).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => mark_failure_memory(claimed, None, MemoryState::Posting, error),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -231,9 +231,9 @@ pub(super) async fn mark_edit_failure(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => mark_failure_pg(pool, claimed, Some(message_id), "card_posted", error).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => mark_failure_memory(claimed, Some(message_id), MemoryState::CardPosted, error),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -249,9 +249,9 @@ pub(super) async fn prepare_replacement(
         Some(pool) => {
             prepare_replacement_pg(pool, claimed, missing_message_id, content, content_hash).await
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => prepare_replacement_memory(claimed, missing_message_id, content, content_hash),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }?;
     replacement.monitor = claimed.monitor.clone();
@@ -587,7 +587,7 @@ struct MemoryRow {
 static MEMORY_STORE: LazyLock<Mutex<HashMap<TaskCardScope, MemoryRow>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug)]
 struct MemoryTerminalDelivery {
     channel_id: u64,
@@ -600,11 +600,11 @@ struct MemoryTerminalDelivery {
     content_hash: String,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static MEMORY_TERMINAL_DELIVERIES: LazyLock<Mutex<Vec<MemoryTerminalDelivery>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn find_terminal_delivery_memory(
     scope: &TaskCardScope,
     content_hash: &str,
@@ -653,7 +653,7 @@ fn find_terminal_delivery_memory(
     Ok(Some((message_id, bot_key)))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record_terminal_delivery_memory(
     claimed: &ClaimedCard,
     message_id: u64,
@@ -696,7 +696,7 @@ fn record_terminal_delivery_memory(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record_footer_only_memory(
     scope: &TaskCardScope,
     content: &str,
@@ -741,7 +741,7 @@ fn record_footer_only_memory(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn begin_card_post_memory(claimed: &ClaimedCard) -> Result<CardPostAttempt, String> {
     let mut rows = MEMORY_STORE
         .lock()
@@ -768,7 +768,7 @@ fn begin_card_post_memory(claimed: &ClaimedCard) -> Result<CardPostAttempt, Stri
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn memory_claim(
     scope: &TaskCardScope,
     lease_owner: &str,
@@ -792,7 +792,7 @@ fn memory_claim(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn mark_posted_memory(
     claimed: &ClaimedCard,
     message_id: u64,
@@ -842,7 +842,7 @@ fn mark_edited_memory(
     monitor::record_memory(claimed, message_id)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn mark_failure_memory(
     claimed: &ClaimedCard,
     message_id: Option<u64>,
@@ -860,7 +860,7 @@ fn mark_failure_memory(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn prepare_replacement_memory(
     claimed: &ClaimedCard,
     missing_message_id: u64,
@@ -895,7 +895,7 @@ fn prepare_replacement_memory(
     ))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn update_owned_memory(
     claimed: &ClaimedCard,
     update: impl FnOnce(&mut MemoryRow) -> Result<(), String>,

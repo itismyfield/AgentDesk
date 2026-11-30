@@ -162,14 +162,14 @@ pub(in crate::services::discord) async fn channel_session_seed(
 #[cfg(test)]
 pub(in crate::services::discord) static SKIP_FALLBACK_SETTLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
     pub(in crate::services::discord) static SKIP_FALLBACK_SETTLE_IN_TASK: ();
 }
 
 /// Whether a late fallback settle runs; always true outside tests.
 pub(in crate::services::discord) fn fallback_settle_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if SKIP_FALLBACK_SETTLE.load(std::sync::atomic::Ordering::SeqCst)
         || SKIP_FALLBACK_SETTLE_IN_TASK.try_with(|_| ()).is_ok()
     {

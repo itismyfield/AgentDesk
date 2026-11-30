@@ -24,9 +24,9 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_reti
 ) -> Result<Option<(ClaimedCard, String)>, String> {
     match pool {
         Some(pool) => claim_pg(pool, scope, payload, bot_key, message_id).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => claim_memory(scope, payload, bot_key, message_id),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -108,7 +108,7 @@ async fn claim_pg(
     .transpose()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn claim_memory(
     scope: &TaskCardScope,
     payload: &TaskCardPayload,

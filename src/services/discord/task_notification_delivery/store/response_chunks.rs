@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 
 use super::super::ResponseDeliveryClaim;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 use super::memory_fallback_unavailable;
 use super::{db_id, message_id};
 
@@ -86,7 +86,7 @@ pub(in super::super) async fn prepare_response_chunk(
             )
             .await
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => prepare_response_chunk_memory(
             claim,
             chunk_index,
@@ -96,7 +96,7 @@ pub(in super::super) async fn prepare_response_chunk(
             bot_user_id,
             referenced_message_id,
         ),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(ResponseChunkPrepareError::Store(
             memory_fallback_unavailable(),
         )),
@@ -111,9 +111,9 @@ pub(in super::super) async fn confirm_response_chunk(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => confirm_response_chunk_pg(pool, claim, prepared, discord_message_id).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => confirm_response_chunk_memory(claim, prepared, discord_message_id),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -125,9 +125,9 @@ pub(in super::super) async fn mark_response_chunk_posting(
 ) -> Result<PreparedResponseChunk, String> {
     match pool {
         Some(pool) => mark_response_chunk_posting_pg(pool, claim, prepared).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => mark_response_chunk_posting_memory(claim, prepared),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -140,9 +140,9 @@ pub(in super::super) async fn mark_response_chunk_ambiguous(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => mark_response_chunk_ambiguous_pg(pool, claim, prepared, reason).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => mark_response_chunk_ambiguous_memory(claim, prepared, reason),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -437,7 +437,7 @@ async fn mark_response_chunk_ambiguous_pg(
 #[cfg(test)]
 type MemoryChunkKey = (u64, String, String, String, i32, usize);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
 struct MemoryChunkRow {
     owner_token: String,
@@ -460,7 +460,7 @@ fn memory_key(claim: &ResponseDeliveryClaim, chunk_index: usize) -> MemoryChunkK
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 fn prepare_response_chunk_memory(
     claim: &ResponseDeliveryClaim,
@@ -512,7 +512,7 @@ fn prepare_response_chunk_memory(
     Ok(row.journal.clone())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn mark_response_chunk_posting_memory(
     claim: &ResponseDeliveryClaim,
     prepared: &PreparedResponseChunk,
@@ -534,7 +534,7 @@ fn mark_response_chunk_posting_memory(
     Ok(posting)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn confirm_response_chunk_memory(
     claim: &ResponseDeliveryClaim,
     prepared: &PreparedResponseChunk,
@@ -558,7 +558,7 @@ fn confirm_response_chunk_memory(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn mark_response_chunk_ambiguous_memory(
     claim: &ResponseDeliveryClaim,
     prepared: &PreparedResponseChunk,

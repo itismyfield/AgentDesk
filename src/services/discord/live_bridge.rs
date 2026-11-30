@@ -61,12 +61,12 @@ tokio::task_local! {
 }
 
 fn enabled() -> bool {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ENABLED.get_or_init(configured_enabled)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     configured_enabled()
 }
 
@@ -75,12 +75,12 @@ fn configured_enabled() -> bool {
 }
 
 fn claude_enabled() -> bool {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ENABLED.get_or_init(configured_claude_enabled)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     configured_claude_enabled()
 }
 
@@ -304,10 +304,10 @@ pub(super) async fn defer_unstarted_turn(
         );
         return false;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     handback_gap::pause(channel).await;
     let queued = requeue_inflight_for_followup_retry(shared, provider, channel, state).await;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let queued = {
         let mut queued = queued;
         handback_gap::memory_ack_on_persistence_failure(channel, &mut queued);

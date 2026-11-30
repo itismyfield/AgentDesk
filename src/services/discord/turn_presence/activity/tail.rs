@@ -134,7 +134,7 @@ impl TailReader {
         result
     }
     pub(super) fn resume(&mut self) -> Result<(), String> {
-        #[cfg(all(test, unix))]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         tests::before_resume(self.facts.binding().channel_id);
         let resume = self
             .facts
@@ -147,7 +147,7 @@ impl TailReader {
         Ok(())
     }
     pub(super) fn bootstrap(&mut self) -> Result<(), String> {
-        #[cfg(all(test, unix))]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         tests::before_bootstrap(self.facts.binding().channel_id);
         loop {
             let before = self.facts.observation_progress();

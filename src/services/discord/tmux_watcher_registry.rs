@@ -24,12 +24,12 @@ pub(in crate::services::discord) use fences::{
     TerminalDeliveryFence, WatcherIdentityFence, capture_watcher_identity_fence,
     execution_identity_mode,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use fences::{
     set_delivery_fence_permitted_hook_for_tests, set_execution_identity_mode_for_tests,
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::ReservationRecord;
 use crate::services::engine_runtime::relay_state::registry::{RegistryObservers, RegistryState};
 pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::{
@@ -153,7 +153,7 @@ impl std::ops::Deref for TmuxWatcherRegistry {
     }
 }
 impl TmuxWatcherRegistry {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn new_with_coords(
         tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
     ) -> Self {
@@ -185,14 +185,14 @@ impl TmuxWatcherRegistry {
         };
         Arc::clone(&coord.delivery_lease)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn relay_coords_share_identity_for_test(
         &self,
         coords: &Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
     ) -> bool {
         Arc::ptr_eq(&self.tmux_relay_coords, coords)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn insert(
         &self,
         channel_id: ChannelId,
@@ -362,7 +362,7 @@ impl TmuxWatcherRegistry {
         self.storage.replace_paired_cancel_for_test(session, cancel);
         drop(guard);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn remove_pair_without_payload_for_test(
         &self,
         session: &str,
@@ -371,7 +371,7 @@ impl TmuxWatcherRegistry {
         self.storage
             .remove_pair_without_payload_for_test(Self::observers(), &guard, session)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn clear_reservation_for_test(
         &self,
         record: ReservationRecord,
@@ -436,7 +436,7 @@ impl WatcherClaimIncarnation {
         adopt: impl FnOnce(&Self) -> T,
     ) -> Option<T> {
         let _guard = lock_tmux_watcher_registry();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if EVICT_CLAIM_BEFORE_ADOPTION.compare_exchange(
             self.owner_channel_id.get(), 0,
             std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst,
@@ -454,14 +454,14 @@ impl WatcherClaimIncarnation {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[rustfmt::skip]
 static EVICT_CLAIM_BEFORE_ADOPTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) struct ClaimAdoptionEvictionGuard(u64);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[rustfmt::skip]
 impl Drop for ClaimAdoptionEvictionGuard {
     fn drop(&mut self) {
@@ -471,7 +471,7 @@ impl Drop for ClaimAdoptionEvictionGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[rustfmt::skip]
 pub(in crate::services::discord) fn evict_claim_before_adoption_for_test(owner: ChannelId) -> ClaimAdoptionEvictionGuard {
     EVICT_CLAIM_BEFORE_ADOPTION.store(owner.get(), std::sync::atomic::Ordering::SeqCst);

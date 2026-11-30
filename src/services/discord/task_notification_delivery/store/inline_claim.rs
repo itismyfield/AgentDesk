@@ -14,9 +14,9 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_even
     if event.payload.is_monitor() && intent == StoreIntent::Observation {
         return match pool {
             Some(pool) => monitor::claim(pool, event, bot).await,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             None => monitor::claim_memory(event, bot),
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             None => Err(memory_fallback_unavailable()),
         };
     }
@@ -49,7 +49,7 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_even
             return Ok(claim);
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if pool.is_none() {
         if event.scope.terminal_delivery_fingerprint.is_some() {
             let legacy_hash = content_hash(&event.payload.legacy_render(1));
@@ -140,7 +140,7 @@ async fn repin(
     Ok(Some(CardClaim::Owned(Box::new(claim))))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn repin_memory(event: &TaskCardEvent, bot: &str, content: &str, hash: &str, intent: StoreIntent) {
     let Ok(mut rows) = MEMORY_STORE.lock() else {
         return;
@@ -191,13 +191,13 @@ pub(in crate::services::discord::task_notification_delivery) async fn restore_co
             .bind(event.scope.channel_id as i64).bind(&event.scope.provider).bind(&event.scope.session_key)
             .bind(&event.scope.event_key).fetch_optional(pool).await.map_err(|e|e.to_string())?
     } else {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let content = MEMORY_STORE
             .lock()
             .map_err(|e| e.to_string())?
             .get(&event.scope)
             .map(|row| row.rendered_content.clone());
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let content = None;
         content
     };

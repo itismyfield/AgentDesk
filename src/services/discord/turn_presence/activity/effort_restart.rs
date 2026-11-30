@@ -42,7 +42,7 @@ pub(super) fn refresh(
 }
 
 pub(super) fn read(_ports: &LivePorts, channel: u64) -> Result<Vec<RestartEnd>, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(root) = &_ports.root {
         return restart_end::read_durable(root, channel);
     }

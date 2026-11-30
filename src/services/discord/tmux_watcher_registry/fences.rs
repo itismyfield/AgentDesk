@@ -28,7 +28,7 @@ fn destruction_permitted_under_identity(
     !mode.denies_on_incarnation_mismatch()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static EXECUTION_IDENTITY_MODE_OVERRIDE: std::sync::Mutex<Option<ExecutionIdentityMode>> =
     std::sync::Mutex::new(None);
 
@@ -48,7 +48,7 @@ static EXECUTION_IDENTITY_MODE_OVERRIDE: std::sync::Mutex<Option<ExecutionIdenti
 /// conjuncts below are ignored, counted, or enforced. Restoring the fenced
 /// baseline means reverting the T3-A1 PR.
 pub(in crate::services::discord) fn execution_identity_mode() -> ExecutionIdentityMode {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(mode) = ExecutionIdentityModeGuard::current(&EXECUTION_IDENTITY_MODE_OVERRIDE) {
         return mode;
     }
@@ -57,21 +57,21 @@ pub(in crate::services::discord) fn execution_identity_mode() -> ExecutionIdenti
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) type ExecutionIdentityModeGuard =
     crate::services::discord::test_fixtures::TestOverrideGuard<ExecutionIdentityMode>;
 
 /// Override [`execution_identity_mode`] for the lifetime of the returned guard.
 /// Process-global, so callers must already hold whichever test lock serializes
 /// their suite.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn set_execution_identity_mode_for_tests(
     mode: ExecutionIdentityMode,
 ) -> ExecutionIdentityModeGuard {
     ExecutionIdentityModeGuard::replace(&EXECUTION_IDENTITY_MODE_OVERRIDE, mode)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::set_delivery_fence_permitted_hook_for_tests;
 pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::{
     TerminalDeliveryFence, WatcherIdentityFence,

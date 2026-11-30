@@ -441,5 +441,5 @@ pub(super) mod operator;
 #[path = "unknown_notice_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use tests::pause_store_for_tests;

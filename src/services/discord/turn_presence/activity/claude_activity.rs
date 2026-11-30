@@ -2,11 +2,11 @@
 use super::*;
 use crate::services::claude_tui::activity::{self, Foreground, Snapshot};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub(super) static BUSY_SOURCE_ACQUIRED: std::cell::RefCell<Option<Box<dyn FnOnce() -> bool>>> = const { std::cell::RefCell::new(None) };
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn busy_source_permitted() -> bool {
     BUSY_SOURCE_ACQUIRED
         .with_borrow_mut(Option::take)
@@ -22,7 +22,7 @@ impl Busy {
         self.active && current(&self.token)
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl From<bool> for Busy {
     fn from(active: bool) -> Self {
         Self {

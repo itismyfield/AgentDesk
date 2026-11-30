@@ -23,7 +23,7 @@ pub(in crate::services::discord::task_notification_delivery) fn install_new_term
     ));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn pause_new_terminal_claim_for_race(scope: &TaskCardScope) {
     let barrier = NEW_TERMINAL_CLAIM_RACE_HOOK
         .lock()
@@ -180,7 +180,7 @@ pub(super) async fn claim_card_pg(
         let current_revision = current.get::<i32, _>("revision");
         let next_revision = current_revision.saturating_add(1);
         let next_nonce = stable_nonce(&current_scope, next_revision);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         pause_new_terminal_claim_for_race(scope).await;
         sqlx::query(
             "UPDATE task_notification_card_state

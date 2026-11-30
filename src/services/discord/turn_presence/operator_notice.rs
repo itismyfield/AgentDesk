@@ -46,7 +46,7 @@ fn text(cause: &str) -> String {
 /// supervising the channel posts it; with none the notice stays pending and counts as unsent.
 pub(crate) async fn observe(notice: &OperatorNotice, cause: Option<&'static str>) -> &'static str {
     let channel = notice.channel;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(send) = tests::sender() {
         return observe_with(notice, cause, move |text| {
             std::future::ready(send(channel, text))
@@ -123,5 +123,5 @@ where
 #[cfg(test)]
 #[path = "operator_notice_tests.rs"]
 mod tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use tests::{restart_for_test, send_on_this_thread};
