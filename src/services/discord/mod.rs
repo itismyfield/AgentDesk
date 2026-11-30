@@ -279,7 +279,7 @@ pub(in crate::services::discord) use tmux_watcher_registry::{
     TmuxWatcherRegistryGuard, lock_tmux_watcher_registry, tmux_watcher_now_ms,
 };
 pub(in crate::services::discord) use {
-    delivery_lease_key::DeliveryLeaseKey,
+    crate::services::engine_runtime::relay_state::lease::DeliveryLeaseKey,
     relay_health::{RelayFrontierMutationGuard, RelayFrontierToken},
 };
 // Bootstrap uses this entry point for the startup sweep.

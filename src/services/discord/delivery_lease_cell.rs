@@ -8,6 +8,41 @@ pub(in crate::services::discord) use crate::services::engine_runtime::relay_stat
 use super::{ChannelId, DeliveryLeaseKey};
 use std::sync::Arc;
 
+// KE owns `DeliveryLeaseKey`, so these constructors hang off the Discord types they read.
+impl super::inflight::InflightTurnState {
+    #[track_caller]
+    pub(in crate::services::discord) fn delivery_lease_key(
+        &self,
+        channel_id: ChannelId,
+        generation: u64,
+        site: &'static str,
+    ) -> DeliveryLeaseKey {
+        DeliveryLeaseKey::new_for_site(
+            channel_id,
+            generation,
+            self.user_msg_id,
+            Some(&self.started_at),
+            self.turn_start_offset,
+            site,
+        )
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl From<super::turn_finalizer::TurnKey> for DeliveryLeaseKey {
+    #[track_caller]
+    fn from(turn: super::turn_finalizer::TurnKey) -> Self {
+        Self::new_for_site(
+            turn.channel_id,
+            turn.generation,
+            turn.user_msg_id,
+            None,
+            None,
+            "delivery_lease_key.turn",
+        )
+    }
+}
+
 impl super::SharedData {
     /// #3041 P1-1: the LIVE per-channel delivery-lease cell, created on first
     /// access alongside the relay coord. The watcher acquires/commits through
