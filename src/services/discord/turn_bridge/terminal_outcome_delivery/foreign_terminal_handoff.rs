@@ -586,7 +586,7 @@ pub(super) async fn resume_with_gateway(
                 Ok::<(), String>(())
             };
             #[cfg(all(any(test, feature = "test-support"), unix))]
-            crate::services::discord::recovery_engine::o_settlement_tests::before_claim();
+            crate::services::discord::recovery_engine::completion_delivery::before_claim();
             match census
                 .observe(
                     crate::services::tui_o::cutover::BodySite::BridgeForeignTerminal,
