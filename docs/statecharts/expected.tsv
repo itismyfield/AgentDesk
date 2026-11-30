@@ -666,6 +666,14 @@ input-single-path/HerdrIdleMetaQuietStop.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaStopBefore.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteDuringStopContinuation,NoProofBeforeStopContinuationOpener	-
 input-single-path/HerdrIdleMetaStopFixed.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaStreaming.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaTailLateOpener.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaTailLateOpenerPassAll.cfg	HerdrIdleMeta	NoIdlePasteAfterTailOpener	-
+input-single-path/HerdrIdleMetaTailListedOnly.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
+input-single-path/HerdrIdleMetaTailOpener.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaTailPassAll.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteOnRunningTurn,NoRunningIdleDelegation	-
+input-single-path/HerdrIdleMetaTailTorn.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaTailTornPass.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteOnRunningTurn,NoRunningIdleDelegation	-
+input-single-path/HerdrIdleMetaTailUnlisted.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaTool.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaToolResult.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaTorn.cfg	HerdrIdleMeta	-	-

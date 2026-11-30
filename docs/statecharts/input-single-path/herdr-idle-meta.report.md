@@ -46,6 +46,29 @@
 
 `ListedOnly`는 고치기 전의 동작(목록에 없는 이름이 괄호를 깨는 것)으로 `IdleInputEventuallyResolves`가 깨진다. 4개 cfg 추가(GREEN 3, 예상 RED 1).
 
+## 끝난 답 뒤 괄호 밖 꼬리 (H2, 2026-11-30)
+
+끝난 답 뒤의 꼬리가 그 답을 마지막 말로 두는지를 이름 목록이 아니라 '턴을 여는 레코드인가'로 판정한다. 괄호 안과 밖이 같은 `opens_turn`을 쓴다.
+
+| 모델 값·행동 | 코드 자리 | 계약 |
+|---|---|---|
+| `tail-unlisted` | `claude_meta.rs` `completed_tail`의 `passes`; `readiness/evidence.rs` `read`의 마지막 arm | 끝난 답 뒤, 어느 판독기도 이름을 모르는 부가 레코드는 그 답을 지우지 않는다. 입력은 결국 전달된다. |
+| `tail-opener` | `claude_meta.rs` `opens_turn` | 여는 레코드(대화 레코드, `api-request*`, `compact_boundary`·`scheduled_task_fire`·`api_error`, Stop 추가 context·Stop `hook_additional_context`·`hook_blocking_error`, `poll_events`, type 없는 줄)는 Held다. |
+| `tail-torn` | `claude_meta.rs` `window`·`completed_tail`; `evidence.rs` `read` | 끝난 답 + 미지 레코드 + 찢긴 마지막 줄은 Held다. |
+| `tail-late-opener`, `TailOpener` | `readiness/mod.rs` `reserve`의 재증명과 `Reservation::current`의 stamp 대조 | 미지 꼬리로 Idle이 증명된 뒤 여는 레코드가 오면 첫 키 전 재검증이 거절한다(`RevalidateIdle`). |
+| `NoIdlePasteAfterTailOpener` | 같은 자리 | 여는 레코드가 보인 뒤 그 턴이 끝나기 전에는 Idle 붙여넣기가 없다. |
+
+뮤턴트 셋: `TailListedOnly`는 고치기 전 동작(목록에 없는 이름이 답을 가림)으로 `IdleInputEventuallyResolves`가 깨진다. `TailPassAll`은 여는 레코드까지 통과시키는 잘못된 수리로 safety 셋이 깨지고, 늦은 여는 레코드에서는 `NoIdlePasteAfterTailOpener`가 깨진다. `TailTornPass`는 찢긴 줄을 통과시켜 safety 셋이 깨진다. 8개 cfg 추가(GREEN 4, 예상 RED 4), 기존 18개 기대집합은 그대로다. 공식 checker 26/26 일치, 독립 statechart 실행도 새 8개에서 exit0 4개/예상 exit1 4개다.
+
+이 모델이 보장하는 범위는 **완료 답 기반 증명에서 마지막 재검증까지 관측된 여는 레코드는 Idle 제출을 거절한다**까지다. 다음은 범위 밖이다.
+
+- `tail-unlisted`는 그 레코드가 턴을 열지 않는다는 전제를 값에 담는다. 미래에 새 이름으로 턴을 여는 레코드가 생기는 경우는 검사하지 않는다.
+- Resume origin: `Tail::quiet_from`은 `activity`·`barrier`만 보므로 대화가 아닌 여는 레코드가 온 뒤에도 resume 시작을 첫 입력의 근거로 쓴다. 고치기 전후가 같은 기존 경로다.
+- 마지막 검사 뒤의 경합: `IdlePaste`는 재검증과 붙여넣기를 한 행동으로 묶는다. 실제 코드는 `Reservation::current` 뒤에 별도로 키를 보내므로 그 사이 도착한 여는 레코드는 이 모델이 다루지 않는다.
+- `TailOpener`에는 공정성이 없다. 오지 않는 실행과 임의 시점에 오는 실행을 모두 검사하며, 온 뒤의 liveness는 그 턴이 끝난다는 `WF(ContinuationFinishes)`에 기댄다.
+
+[미지 꼬리 Fixed](herdr-idle-meta.tail-unlisted.chart.mmd)(7 states/6 arrows), [고치기 전](herdr-idle-meta.tail-listed-only.chart.mmd)(5/4), [늦은 여는 레코드 Fixed](herdr-idle-meta.tail-late-opener.chart.mmd)(TLC 40 states/59 steps, 차트 11/20), [늦은 여는 레코드 통과 뮤턴트](herdr-idle-meta.tail-pass-all.chart.mmd)(21/34, 차트 10/18). view는 `herdr-idle-meta-tail.view.mjs`이며 숨긴 action은 없다.
+
 ## 반례와 차트
 
 [Before 차트](herdr-idle-meta.before.chart.mmd), [Fixed 차트](herdr-idle-meta.fixed.chart.mmd), [과잉 Idle mutant](herdr-idle-meta.unsafe-idle.chart.mmd).
