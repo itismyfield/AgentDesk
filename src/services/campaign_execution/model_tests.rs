@@ -1,5 +1,5 @@
-use super::*;
 use crate::domain::campaign::definition::{DefinitionError, WORKFLOW_VERSION, validate_definition};
+use crate::domain::campaign::model::*;
 use crate::domain::campaign::workspace::WorkspaceObservation;
 use chrono::Utc;
 use serde_json::json;

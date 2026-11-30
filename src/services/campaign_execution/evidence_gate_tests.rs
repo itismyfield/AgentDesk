@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::test_support::{REPO, a1_finish, claim, workspace};
-use super::*;
+use crate::domain::campaign::evidence_gate::*;
 use crate::domain::campaign::{
     candidate_seal::CandidateSeal,
     definition::{AcceptanceCondition, VerificationKind},
