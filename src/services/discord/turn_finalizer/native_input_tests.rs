@@ -16,7 +16,9 @@ use crate::services::tui_input::human_frame::history::v2::{
     native::Disposition, native_support::Fixture,
 };
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
-use crate::services::tui_o::writer::input_facts::native::Observation;
+use crate::services::tui_o::writer::input_facts::native::{
+    Observation, Projection, registrations_fingerprint,
+};
 
 #[test]
 fn native_8148_b2_typed_admission_refuses_stale_stamp_source_and_actor() {
@@ -276,15 +278,17 @@ fn b2b_observation(f: &Fixture, opener: u64) -> Observation {
             ino: source.file[1],
         },
     };
-    let mut facts =
-        crate::services::tui_o::writer::input_facts::InputFacts::open(binding.clone()).unwrap();
-    facts.observe_native().unwrap();
-    let end = std::fs::metadata(&source.transcript).unwrap().len();
-    while facts.observation_progress().0 < end {
-        let before = facts.observation_progress().0;
-        facts.poll(16 * 1024 * 1024).unwrap();
-        assert!(facts.observation_progress().0 > before, "capture stalled");
-    }
+    let bytes = std::fs::read(&source.transcript).unwrap();
+    let hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+    let through = bytes.len() as u64;
+    let registrations = f.history.native_evidence_registrations_for_test().unwrap();
+    // The test-support fold reads a strict interrupt as a foreign prompt; production does not.
+    let (_, projection) = Projection::reopen(binding.clone(), through, &hash).unwrap();
+    let evidence = projection
+        .unwrap()
+        .analyze(&registrations)
+        .unwrap()
+        .evidence;
     Observation {
         devices: Vec::new(),
         receipts: Vec::new(),
@@ -293,15 +297,9 @@ fn b2b_observation(f: &Fixture, opener: u64) -> Observation {
         generation: 3,
         binding_seq: 4,
         revision: 5,
-        through: facts.observation_progress().0,
-        registrations_fingerprint:
-            crate::services::tui_o::writer::input_facts::native::registrations_fingerprint(
-                &f.history.native_evidence_registrations_for_test().unwrap(),
-            )
-            .unwrap(),
-        evidence: facts
-            .native_evidence(&f.history.native_evidence_registrations_for_test().unwrap())
-            .unwrap(),
+        through,
+        registrations_fingerprint: registrations_fingerprint(&registrations).unwrap(),
+        evidence,
     }
 }
 
@@ -6013,10 +6011,8 @@ mod native_reaction_b2b_tests {
     use crate::services::discord::{
         inflight,
         outbound::{
-            completed_turn_ledger::o_pending,
-            native_reaction::store,
-            o_delivery_evidence::tests::{Alarms, Lease},
-            o_writer_io::GatewayPort,
+            completed_turn_ledger::o_pending, native_reaction::store,
+            o_delivery_evidence::tests::Lease, o_writer_io::GatewayPort,
         },
         placeholder_sweeper::run_first_tick_for_test,
         restart_report::{self, RestartAttempt, RestartFailure, RestartReportState},
@@ -6032,7 +6028,9 @@ mod native_reaction_b2b_tests {
         },
         store::{InitSource, Initialized, OStore, StoreConfig},
         writer::{
+            WriterAlarm,
             deliver::{ChannelWriter, Step},
+            host::test_io::Alarms,
             pieces::{Derived, UnitDeriver},
         },
     };
@@ -6152,6 +6150,24 @@ mod native_reaction_b2b_tests {
                 writeln!(file, "{row}").unwrap();
             }
             opener
+        }
+
+        /// A joined prompt is its own queued input, confirmed by its native row.
+        fn follower(&self, row: &Value, message: u64) {
+            let (history, mut ticket) = (&self.input.history, self.input.ticket.clone());
+            let mut input = self.input.input.clone();
+            input["identity"]["primary"] = message.into();
+            input["identity"]["sources"][0]["message_id"] = message.into();
+            input["attempt"]["nonce"] = format!("attempt-{message}").into();
+            input["payload"]["frame"] = row["message"]["content"].clone();
+            ticket.key = json!({"identity":input["identity"],"attempt":input["attempt"]});
+            ticket.owning_episode = None;
+            history.prepare(NS, &input).unwrap();
+            history.prepare_native(NS, &ticket).unwrap();
+            let path = &ticket.source.as_ref().unwrap().transcript;
+            let text = row["message"]["content"].as_str().unwrap();
+            let native = (path.as_path(), 0, "user", row["uuid"].as_str(), text);
+            assert_eq!(history.receipt(NS, &ticket.key, native), Some(true));
         }
 
         async fn admit(&self, opener: u64) -> NativeCleanup {
@@ -6277,7 +6293,8 @@ mod native_reaction_b2b_tests {
             let gate = Arc::new(OwnershipGate::default());
             gate.acquired();
             let port = Arc::new(GatewayPort::new(self.http.clone(), BOT_ID));
-            let mut writer = ChannelWriter::new(output, gate, port, Lease, Alarms);
+            let alarms = Alarms::default();
+            let mut writer = ChannelWriter::new(output, gate, port, Lease, alarms.clone());
             let mut posted = Vec::new();
             for (index, derived) in pieces.iter().enumerate() {
                 let Derived::Piece(piece) = derived else {
@@ -6295,6 +6312,9 @@ mod native_reaction_b2b_tests {
                 }
             }
             self.discord.refuse_message_writes(false);
+            // The refusal injected above is the only alarm a writer may raise here.
+            let refusal = [(channel, WriterAlarm::Blocked { status: 403 })];
+            assert_eq!(*alarms.0.lock().unwrap(), refusal[..usize::from(fail_last)]);
             posted
         }
 
@@ -6336,6 +6356,11 @@ mod native_reaction_b2b_tests {
     async fn settles(large: bool, before: &[Value], rows: &[Value], body: &[&str], mark: char) {
         let lane = Lane::new().await;
         let opener = lane.transcript(large, before, rows);
+        for (row, message) in rows.iter().zip(lane.input.ticket.channel_id + 2..) {
+            if row["message"]["content"].is_string() {
+                lane.follower(row, message);
+            }
+        }
         let work = lane.admit(opener).await;
         assert_eq!(work.evidence_for_test().disposition, Disposition::Executed);
         assert_eq!(work.evidence_for_test().run.as_ref().unwrap().start, opener);
@@ -6373,7 +6398,7 @@ mod native_reaction_b2b_tests {
     async fn native_reaction_b2b_tool_only() {
         Box::pin(settles(false, &[], &[
             json!({"type":"assistant","uuid":"tool","sessionId":"native",
-                "message":{"id":"tool","role":"assistant","content":[{"type":"tool_use","id":"tool1","name":"Read","input":{}}]}}),
+                "apiBlockIndex":0,"message":{"id":"tool","role":"assistant","content":[{"type":"tool_use","id":"tool1","name":"Read","input":{}}]}}),
             json!({"type":"user","uuid":"tool-result","sessionId":"native",
                 "message":{"content":[{"type":"tool_result","tool_use_id":"tool1","content":"read"}]}}),
             result(false),
