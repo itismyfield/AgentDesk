@@ -257,14 +257,14 @@ fn helper() {}
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("no library crates found", result.stderr)
 
-    def cut(self, head, base=None, *, owned=False, ref="HEAD"):
+    def cut(self, head, base=None, *, owned=False, ref="HEAD", dep="mod moved;", base_dep=""):
         """Commit moved.rs in the root crate, then let the dependency crate own it with every site in the baseline."""
         self.write("src/lib.rs", "mod moved;")
         self.write("src/moved.rs", head if base is None else base)
-        self.write("src/dep.rs", "mod moved;" if owned else "")
+        self.write("src/dep.rs", dep if owned else base_dep)
         self.snapshot()
         self.commit_base()
-        self.write("src/dep.rs", "mod moved;")
+        self.write("src/dep.rs", dep)
         self.write("src/moved.rs", head)
         self.snapshot()
         return self.run_gate(ref)
@@ -305,7 +305,12 @@ fn helper() {}
     def test_attach_needs_an_explicit_base_ref(self):
         self.write(gate.BASELINE, "")
         self.commit_base()
-        self.assert_rejected("base", [1], "#[cfg(test)] fn probe() {}", ref=None)
+        result = self.cut("#[cfg(test)] fn probe() {}", ref=None)
+        row = next(iter(gate.scan(self.root)))
+        self.assertEqual((result.returncode, result.stderr), (1, ""))
+        self.assertEqual(result.stdout, f"CFG_TEST_BASELINE_FAIL added row {row}\n"
+                         "CFG_TEST_IN_CRATE src/moved.rs:1 cfg-test-item\n"
+                         "CFG_TEST_IN_CRATE_SUMMARY baseline=1 sites=1 new=1 baseline_growth=1 baseline_stale=0\n")
 
     def test_attach_rejects_a_file_the_base_crate_owned(self):
         self.assert_rejected("a", [1], "#[cfg(test)] fn probe() {}", "fn probe() {}", owned=True)
@@ -367,14 +372,19 @@ fn helper() {}
             ("fn r#probe() {}", "#[inline] #[cfg(all(not(test), unix))] pub(crate) const fn probe() {}"),
             ("fn probe() {}", "#[cfg_attr(unix, cfg(not(test)))] fn probe() {}"),
             ("fn probe() {}", '#[cfg(feature = "test-support")] fn probe() {}'),
-            ("fn probe() {}", "} #[cfg(not(test))] mod m10 { fn probe() {}"),
+            ("use fake::Clock;", '} #[cfg(all(not(test), feature = "mock"))] mod m10 { pub use real::*;'),
+            ("fn probe() {}", "#[cfg(not(test))] unsafe extern { safe fn other(a: u8); pub static mut probe: u8; }"),
         )
-        result = self.cut("\n".join(f"mod m{n} {{ #[cfg(test)] {site} {pair} }}" for n, (site, pair) in enumerate(pairs)))
+        twin = '#[cfg(any(test, not(feature = "mock")))] '
+        result = self.cut("\n".join(f"{twin}mod m{n} {{ #[cfg(test)] {site} {pair} }}" for n, (site, pair) in enumerate(pairs)))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         for line, (_, pair) in enumerate(pairs, 1):
             self.assertIn(f"attach_rejected=d src/moved.rs:{line}\n", result.stdout, pair)
         apart = "#[cfg(test)] fn probe() {}\n#[cfg_attr(test, allow(dead_code))] mod a {\n#[cfg(not(test))] fn probe() {} }\n"
-        self.assertNotIn("attach_rejected=d", self.cut(apart).stdout)
+        result = self.cut(apart)
+        self.assertEqual((result.returncode, result.stdout.count("attach_rejected=")), (1, 1), result.stderr)
+        self.assertIn("CFG_TEST_BASELINE_ATTACHED rows=1\n", result.stdout)
+        self.assertIn("attach_rejected=e src/moved.rs:3\n", result.stdout)
 
     def test_attach_rejects_impls_statements_and_switches(self):
         self.assert_each_rejected("e", (
@@ -444,3 +454,52 @@ fn helper() {}
         self.assert_each_rejected("extern", [f"mod m{n} {{ #[cfg(test)] use {tree}; }}" for n, tree in enumerate((
             "async_hook::A", "plain::A", "renamed::A", "std::fmt::Write", "::unlisted::A", "r#plain::{A, B}"))])
         self.assertEqual(self.cut("#[cfg(test)] use crate::plain::{std, Seen};").returncode, 0)
+
+    def test_attach_rejects_while_the_base_crates_are_not_fully_read(self):
+        probe = "#[cfg(test)] fn probe() {}"
+        self.write("src/other.rs", "")
+        for base_dep in ('include!(concat!("moved", ".rs"));', 'include! { "moved.rs" }',
+                         'use std::include as inc; inc!("moved.rs");', '#[cfg_attr(unix, path = "moved.rs")] mod other;'):
+            with self.subTest(base_dep=base_dep):
+                self.assert_rejected("a", [1], probe, base_dep=base_dep)
+        self.assertEqual(self.cut(probe, dep='// include\ninclude!("moved.rs");').returncode, 0)
+
+    def test_attach_rejects_any_name_a_production_build_can_define(self):
+        probe = "#[cfg(test)] fn probe() {}"
+        pair = '#[cfg(all(test, feature = "mock"))] fn probe() {} #[cfg(not(feature = "mock"))] fn NAME() {}'
+        branch = ('cfg_if::cfg_if! { if #[cfg(any(test, feature = "test-support"))] {} else { fn NAME() {} } } ' + probe)
+        macro = 'extern "C" fn f() {} thread_local! { static NAME: u8 = 0; } tokio::task_local!(static B: u8;); ' + probe
+        sources = [f"mod m{n} {{ {text} }}" for n, text in enumerate((pair, branch, macro))]
+        self.assert_each_rejected("d", [text.replace("NAME", "probe") for text in sources])
+        self.assertEqual(self.cut("\n".join(sources).replace("NAME", "other")).returncode, 0)
+
+    def test_attach_rejects_a_module_whose_macro_names_are_unknown(self):
+        probe, rules = "#[cfg(test)] fn probe() {}", "macro_rules! make { () => { fn probe() {} }; }"
+        self.assert_each_rejected("macro", [f"mod m{n} {{ {text} {probe} }}" for n, text in enumerate((
+            "#[cfg_attr(test, cfg(any()))] make!();", "crate::make! { probe }", "cfg_if! { if #[cfg(unix)] {} else { make!(); } }",
+            "extern { make!(); }", "fn f() -> A<{ 1 }> {}"))])
+        self.assert_rejected("macro", [1], f"{probe}\nuse fake::thread_local; thread_local! {{ static A: u8 = 0; }}")
+        self.assert_rejected("macro", [1], f"{probe}\nmod tokio {{}}")
+        apart = f"{rules} #[cfg(test)] make!(); mod a {{ make!(); }} fn f() {{ make!(); }} const A: u8 = make!(); {probe}"
+        self.assertEqual(self.cut(apart).returncode, 0)
+
+    def test_attach_compares_every_file_of_the_effective_module(self):
+        probe, real = "#[cfg(test)] fn probe() {}", "#[cfg(not(test))] fn probe() {}\n"
+        moved = 'include!("moved.rs");'
+        self.write("src/real.rs", real)
+        for base_dep in (real, 'include!("real.rs");\n'):
+            self.assert_rejected("d", [1], probe, dep=base_dep + moved, base_dep=base_dep)
+        self.assert_rejected("d", [1], probe, dep="mod moved;\n#[cfg(unix)] mod moved { fn probe() {} }")
+        base_dep = "mod real {\n" + real + "}\n"
+        self.assertEqual(self.cut(probe, dep=base_dep + moved, base_dep=base_dep).returncode, 0)
+        self.write("src/real.rs", "")
+        for dep in ("fn f() { " + moved + " }", "const A: u8 = " + moved, "wrap! { " + moved + " }",
+                    'mod moved;\ninclude!(concat!("re", "al.rs"));', 'include! { "real.rs" } mod moved;',
+                    '#[cfg_attr(unix, path = "real.rs")] mod moved;'):
+            with self.subTest(dep=dep):
+                self.assertIn("\nattach_rejected=include src/moved.rs:1\n", self.cut(probe, dep=dep).stdout)
+
+    def test_foreign_parameters_are_not_definitions(self):
+        foreign = '#[cfg_attr(test, cfg(any()))] unsafe extern "C" { fn other(probe: u8); }\n#[cfg(test)] fn probe() {}'
+        self.assertEqual(self.cut(foreign).returncode, 0)
+        self.assert_rejected("d", [2], foreign.replace("other(probe", "probe(other"))
