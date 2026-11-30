@@ -472,14 +472,16 @@ def run_check(cargo, cwd, args, target_dir, own_root, manifest=None):
         if manifest is not None and Path(msg.get("manifest_path", "")).resolve() != Path(manifest).resolve():
             continue
         diag = msg["message"]
-        diag["_test"] = bool(msg.get("profile", {}).get("test", False))  # target.test is true on every lib
+        # compiler-message carries no profile and target.test is true on every lib: `--lib --tests` builds
+        # the lib twice, so an error only one build reports is the cfg(test) one's.
+        diag["_test"] = True
         primary = next((s for s in diag.get("spans", []) if s.get("is_primary")), None)
         key = (diag.get("level"), (diag.get("code") or {}).get("code"), diag.get("message"),
                primary and (primary["file_name"], primary["line_start"], primary["column_start"]))
         if key in seen:
-            if diag["_test"]:
-                continue
-            out = [d for d in out if d["_key"] != key]
+            for d in out:
+                d["_test"] = d["_test"] and d["_key"] != key
+            continue
         seen.add(key)
         diag["_key"], diag["_root"] = key, str(cwd)
         out.append(diag)
@@ -664,6 +666,8 @@ def local_statics(lines, levels, first, last, name):
     for j in range(max(first - 1, 0), min(last, len(lines))):
         if j in levels:
             opener = j if LOCAL_MACRO.match(lines[j]) else None
+            if re.match(r"^\s*(?:[\w:]+::)?\w+_local!\s*\{.*\bstatic\s+" + re.escape(name) + r"\b", lines[j]):
+                out.append(j)  # `tokio::task_local! { pub(crate) static NAME: T; }` on one line
             continue
         if opener is not None and re.match(r"^\s*(?:(?:" + VIS + r")\s+)?static\s+" + re.escape(name) + r"\b", lines[j]):
             out.append(j)
@@ -674,6 +678,9 @@ def widen_line(line, to="pub"):
     """`to` (`pub`, or the `pub(crate)` notch) for the item on this line; None if it is already that wide or
     not an item."""
     m = ITEM.match(line)
+    lm = not m and re.match(r"^(\s*(?:[\w:]+::)?\w+_local!\s*\{\s*)(?:(" + VIS + r")\s+)?(static\b.*)$", line)
+    if lm:  # one-line `tokio::task_local! { pub(crate) static X: T; }`
+        return None if re.sub(r"\s", "", lm.group(2) or "") in ("pub", to) else lm.group(1) + to + " " + lm.group(3)
     if not m or m.group("kw") == "macro_rules!":
         return None
     if re.sub(r"\s", "", m.group("vis") or "") in ("pub", to):
@@ -1008,7 +1015,7 @@ class Widener:
             cand = [j for j in range(max(first - 1, 0), min(last, len(tl)))
                     if j in levels and find_item_line(tl, j, j, orig, "item") == j
                     and at_module(j) and (target, j) != (rel, index)]
-            is_use = lambda j: ITEM.match(tl[j]).group("kw") == "use"
+            is_use = lambda j: (lambda m: bool(m) and m.group("kw") == "use")(ITEM.match(tl[j]))
             if not cand:
                 cand = local_statics(tl, levels, first, last, orig)
             direct = [j for j in cand if not is_use(j) or orig in use_leaf_names(use_text(tl, j))]

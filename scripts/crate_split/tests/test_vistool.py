@@ -372,9 +372,9 @@ class RecordedDiagnostics(unittest.TestCase):
                                   "spans": [{"file_name": str(root / "src/a/inner.rs"), "line_start": 1, "line_end": 1}]}]}
             self.assertEqual(w.resolve(diag, r, UPPER), ({("src/a/mod.rs", 0): ("item",), ("src/a/inner.rs", 0): ("item",)}, "edit"))
 
-    def test_test_flag_comes_from_the_profile_and_the_plain_build_wins(self):
-        # `target.test` is true for every lib target; only `profile.test` marks the cfg(test) build. The same
-        # error from both builds keeps the plain one (_test false) in either order; a test-only one stays true.
+    def test_test_flag_is_an_error_only_one_of_the_two_lib_builds_reports(self):
+        # `target.test` is true for every lib and compiler-message has no profile: an error both `--lib --tests`
+        # builds report is plain (_test false) in either order; one only the cfg(test) build reports stays true.
         def msg(test):
             return json.dumps({"reason": "compiler-message", "target": {"src_path": "/w/src/lib.rs", "test": True},
                                "profile": {"test": test}, "message": {"level": "error", "code": {"code": "E0425"},
@@ -399,6 +399,9 @@ class RecordedDiagnostics(unittest.TestCase):
                                                      "    pub(crate) static PAUSE: (Pause, u32);\n}\n"},
                                   "PAUSE", 1)
         self.assertEqual(got, ({("src/a/inner.rs", 3): ("item",)}, "edit"))
+        one = self.lower_reexport({"src/a/mod.rs": "pub use self::inner::PAUSE;\nmod inner;\n",
+                                   "src/a/inner.rs": "tokio::task_local! { pub(crate) static PAUSE: u32; }\n"}, "PAUSE", 1)
+        self.assertEqual(one, ({("src/a/inner.rs", 0): ("item",)}, "edit"))  # the one-line form
 
     def test_already_pub_glob_reexport_is_followed(self):
         # `pub use inner::*;` re-exports only what is visible; the note points at the glob line.
