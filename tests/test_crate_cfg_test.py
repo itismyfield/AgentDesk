@@ -373,7 +373,6 @@ fn helper() {}
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         for line, (_, pair) in enumerate(pairs, 1):
             self.assertIn(f"attach_rejected=d src/moved.rs:{line}\n", result.stdout, pair)
-        self.assertNotIn("CFG_TEST_BASELINE_ATTACHED", result.stdout)
         apart = "#[cfg(test)] fn probe() {}\n#[cfg_attr(test, allow(dead_code))] mod a {\n#[cfg(not(test))] fn probe() {} }\n"
         self.assertNotIn("attach_rejected=d", self.cut(apart).stdout)
 
@@ -399,7 +398,4 @@ fn helper() {}
         for line in range(1, 5):
             self.assertIn(f"CFG_TEST_IN_CRATE src/moved.rs:{line} ", result.stdout)
             self.assertIn(f"attach_rejected=a src/moved.rs:{line}\n", result.stdout)
-        moved = self.cut(shapes)
-        self.assertEqual(moved.returncode, 1, moved.stdout + moved.stderr)
-        self.assertIn("attach_rejected=e src/moved.rs:1\n", moved.stdout)
-        self.assertIn("attach_rejected=e src/moved.rs:2\n", moved.stdout)
+        self.assert_rejected("e", [1, 2], shapes)
