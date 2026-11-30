@@ -155,6 +155,8 @@ pub(in crate::services::discord) enum Scope {
     LocalInventory,
     LocalNameless,
     HerdrFirstCreate,
+    /// A vacant Legacy row: it proves no end, so absence also needs a read tmux inventory.
+    HerdrLegacyVacant,
     HerdrRetired,
     Hold(&'static str),
 }
@@ -320,7 +322,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
             HostedLookup::Found(found)
                 if clean && reads.herdr_legacy_vacant && found.record == HostedRecord::Legacy =>
             {
-                Scope::HerdrFirstCreate
+                Scope::HerdrLegacyVacant
             }
             HostedLookup::Found(found)
                 if quiet
@@ -445,9 +447,10 @@ pub(in crate::services::discord) fn decide_unbound(
     if matches!(scope.result, Scope::LocalNameless) && candidates.current.is_some() {
         return Verdict::Hold("nameless_with_current");
     }
+    let needs_inventory = matches!(scope.result, Scope::HerdrLegacyVacant);
     let hosted = match scope.result {
         Scope::Hold(reason) => return Verdict::Hold(reason),
-        Scope::HerdrFirstCreate => Some(Absence::HerdrFirstCreate),
+        Scope::HerdrFirstCreate | Scope::HerdrLegacyVacant => Some(Absence::HerdrFirstCreate),
         Scope::HerdrRetired => Some(Absence::HerdrRetired),
         Scope::LocalInventory | Scope::LocalNameless => None,
     };
@@ -460,7 +463,7 @@ pub(in crate::services::discord) fn decide_unbound(
                     || owners.get(&c.name).is_some_and(Option::is_some)
             });
             return match (hosted, trace) {
-                (Some(absence), false) => Verdict::Absent(absence),
+                (Some(absence), false) if !needs_inventory => Verdict::Absent(absence),
                 _ => Verdict::Hold("probe_failed"),
             };
         }
