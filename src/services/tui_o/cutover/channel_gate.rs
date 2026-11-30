@@ -577,7 +577,7 @@ fn decide_with_snapshot(
     let snapshot = snapshot.ok_or(IdentityError::MissingSnapshot)?;
     if let Some(scope) = evidence.process_thread {
         let (parent, kind) = scope?;
-        return judge_process_thread(snapshot, channel_id, parent, kind, usage, origin);
+        let _ = (parent, kind);
     }
     // A verified empty list is O off: decided before any destination or kind is resolved.
     if snapshot.channels().is_empty() {
