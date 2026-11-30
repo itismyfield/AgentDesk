@@ -137,6 +137,9 @@ class RecordedDiagnostics(unittest.TestCase):
         self.assertEqual(edits, {})
         self.assertEqual(outcome[0], "unresolved")
         self.assertIn("defined 2 times", outcome[1])
+        # VIS-KE round 8: of two same-named structs, the one that has the field widens it (SnapshotV2).
+        with mock.patch.object(w, "unique_struct", return_value=[("src/core.rs", 21), ("src/core.rs", 26)]):
+            self.assertEqual(w.resolve(d, r, UPPER)[1], "edit")
 
     def test_e0532_pointing_into_upper_is_not_edited(self):
         w, r = widener()

@@ -55,7 +55,7 @@ TEST_CFG_CODES = {"E0425", "E0412", "E0433", "E0599", "E0432", "E0422"}
 IMPL_CODES = {"E0116", "E0117", "E0390"}
 # Two copies of an above type (one compiled inside lower, one in upper) surface as these.
 CUT_CODES = {"E0308", "E0277", "E0271", "E0631", "E0053", "E0369", "E0614", "E0605", "E0606", "E0282", "E0283"}
-RESIDUES = ("cut_residue", "test_cfg", "impl_residue", "macro_path", "glob_hidden", "unclassified")
+RESIDUES = ("cut_residue", "test_cfg", "impl_residue", "macro_path", "glob_hidden", "masked", "unclassified")
 # Names a newly visible glob member would shadow from the std prelude (or the macro prelude).
 PRELUDE = {"Result", "Option", "Error", "Box", "Vec", "String", "Ok", "Err", "Some", "None", "Clone", "Copy",
            "Send", "Sync", "Sized", "Unpin", "Drop", "Fn", "FnMut", "FnOnce", "Default", "Debug", "Eq",
@@ -73,7 +73,7 @@ MOD_DECL = r"^(?P<indent>\s*)(?:(?P<vis>" + VIS + r")\s+)?mod\s+{name}\s*(?P<end
 ALREADY_PUB = "is already pub"
 NAME_IN_MSG = re.compile(r"`([^`]+)`")
 SCOPE = {"cut_residue": "cut", "test_cfg": "T/M test-support", "impl_residue": "I", "macro_path": "macro",
-         "glob_hidden": "glob", "unclassified": "?"}
+         "glob_hidden": "glob", "masked": "behind E0603", "unclassified": "?"}
 
 TOOL_REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOL_REPO / "scripts" / "ci"))
@@ -841,12 +841,21 @@ class Widener:
             hits = self.unique_struct(owner)
             if len(hits) > 1:
                 hits = self._struct_at_path(diag, hits, side, lib) or hits
-            if len(hits) != 1:
-                return {}, ("unresolved", f"struct `{owner}` defined {len(hits)} times in {self.layout.crate}")
+            if len(hits) > 1:  # same-named structs: each one that has the field widens it
+                many = f"struct `{owner}` defined {len(hits)} times in {self.layout.crate}"
+                hits = [h for h in hits if name.isdigit() or struct_body_field(self.lines(h[0]), h[1], name) is not None]
+                got = [self._field(*h, name, owner) for h in hits]
+                edits = {k: v for e, o in got if o == "edit" for k, v in e.items()}
+                return (edits, "edit") if edits else (got[0] if got else ({}, ("unresolved", many)))
+            if not hits:
+                return {}, ("unresolved", f"struct `{owner}` defined 0 times in {self.layout.crate}")
             return self._field(*hits[0], name, owner)
         if span is None:
             return {}, ("unresolved", "no definition span")
         side, rel = resolver.rel(span["file_name"], run_root)
+        while side is None and span.get("expansion"):  # `tokio::task_local!`: the call site holds the item
+            span = span["expansion"]["span"]
+            side, rel = resolver.rel(span["file_name"], run_root)
         if side == "upper":
             # Declared in the upper copy itself: a method of an upper `impl` on a lower type, or an above type.
             return {}, ("impl_residue" if code_of(diag) == "E0624" else "cut_residue", f"upper {rel}")
@@ -969,7 +978,7 @@ class Widener:
                 module = module_path(segs, base)
                 found = self.layout.locate(module)
             if found is None:
-                if named and segs and segs[0] not in ("crate", "self", "super") and \
+                if segs and segs[0] not in ("crate", "self", "super") and \
                         self.layout.locate(base + (segs[0],)) is None:
                     reached = True  # another crate's (public) item: only this line may need `pub`
                     continue
@@ -1064,6 +1073,10 @@ class Widener:
                 for p, o, _ in use_entries(use_text(tl, j))
                 if o == "*" and self.layout.locate(module_path(list(p), module[:cut]) + (module[cut],))]
             for j, hit in picks[:1]:
+                segs = list(hit[0][0]) + [hit[0][1]]
+                if segs[0] not in ("crate", "self", "super") and self.layout.locate(module[:cut] + (segs[0],)) is None \
+                        and self._place(rel, j + 1):
+                    return None, {}, "edit"  # another crate's module bound on a line X does not own: no widening
                 sub, out = self._through_use(rel, j, module[cut], hops - 1)
                 if out != "edit" and ALREADY_PUB not in out[1]:
                     return None, {}, out
@@ -1523,8 +1536,47 @@ def classify_round(low, up, widener, resolver, probe, restricted):
             outside.append(f"{code_of(d)} {why} <- {where(d, resolver)}")
         else:
             unresolved.append(f"{code_of(d)} {d.get('message')} :: {why} <- {where(d, resolver)}")
+    mask_residue(residue, up, widener, resolver)
+    for d in list(residue.get("glob_hidden", [])):
+        names = [n.split("::")[-1] for n in NAME_IN_MSG.findall(d.get("message", ""))]
+        defs = [(rel, i) for rel in sorted(widener.layout.x_files) for i in widener._levels(rel)
+                if names and re.match(r"^\s*pub\s*\([^)]*\)\s+" + QUALS + r"(?:fn|struct|enum|union|trait|type|const|static)\s+"
+                                      + re.escape(names[0]) + r"\b", widener.lines(rel)[i])] if names else []
+        if len(defs) == 1 and restricted.get(names[0]) == [False]:  # one ungated definition: the glob hid it
+            edits.setdefault(defs[0], [set(), set(), set()])[0].add(("item",))
+            residue["glob_hidden"].remove(d)
     return SimpleNamespace(vis=vis, residue=residue, low_err=low_err, edits=edits, unresolved=unresolved,
                            outside=outside, sites=sites)
+
+
+def mask_residue(residue, up, widener, resolver):
+    """Residue an import error explains -> `masked` (tcfg §3 rule 1): a name whose file or `use super::*` parent
+    has an E0603/E0432 import; a type-inference error while any name error stands."""
+    file_of = lambda d: resolver.rel((primary_span(d) or {}).get("file_name", ""), Path(d.get("_root", ".")))[1]
+    errs = [(code_of(d), file_of(d)) for d in up if d.get("level") == "error"]
+    blocked = {rel for code, rel in errs if code in ("E0603", "E0432")}
+    named = {rel for code, rel in errs if code in TEST_CFG_CODES | {"E0603", "E0432"}}
+    impl_files = {file_of(d) for d in residue.get("impl_residue", [])}
+
+    def chain(rel):
+        while rel:
+            yield rel
+            module = widener.layout.module_of.get(rel)
+            text = "\n".join(widener.lines(rel)) if module else ""
+            rel = widener.layout.file_of.get(module[:-1]) if module and "use super::*" in text else None
+
+    for kind in ("test_cfg", "glob_hidden", "cut_residue"):
+        keep = []
+        for d in residue.get(kind, []):
+            rel = file_of(d)
+            hit = (not is_vis(d) and code_of(d) in CUT_CODES and bool(named)) if kind == "cut_residue" else \
+                any(r in blocked for r in chain(rel))
+            span = is_vis(d) and code_of(d) == "E0624" and definition_span(d)
+            if kind == "cut_residue" and span and resolver.rel(span["file_name"], Path("."))[1] in impl_files:
+                residue["impl_residue"].append(d)  # a method of an upper inherent impl that is itself E0116
+                continue
+            (residue["masked"] if hit else keep).append(d)
+        residue[kind] = keep
 
 
 def def_site(diag, new, resolver, run_root):
