@@ -165,7 +165,7 @@ pub(in crate::services::discord) async fn relay_captured_recovery_terminal_notic
         }
         Err(_) => return RecoveryRelayOutcome::TransientFailure.into(),
     }
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     super::o_settlement_tests::before_claim();
     let claim = carries_body(state, text).then(|| recovery_body_claim(state, state.channel_id));
     if !state.requires_pinned_terminal_recovery() {

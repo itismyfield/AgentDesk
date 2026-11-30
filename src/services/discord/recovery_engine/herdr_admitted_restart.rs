@@ -152,10 +152,10 @@ impl AdmittedRestartTerminal {
                 return kept(state, "the delivery ack was not committed");
             };
             row = committed.state;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_hooks::stop_after_ack(&row);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         test_hooks::before_cleanup().await;
         if super::mailbox_snapshot(shared, channel_id)
             .await

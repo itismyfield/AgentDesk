@@ -62,7 +62,7 @@ pub(super) async fn adopt_coordinates(
         let adoption = tokio::task::spawn_blocking(move || {
             // A cancelled caller must not reopen the slot before this adoption commits.
             let _recovery = recovery;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::coordinate_adoption_tests::adoption_gap::pause(adoption_state.channel_id);
             super::inflight::adopt_and_lock_inflight_episode(
                 &adoption_state,

@@ -222,7 +222,7 @@ pub(super) fn watcher_external_input_turn_abandoned(
     expected_identity: Option<&crate::services::discord::inflight::InflightTurnIdentity>,
     host: &HostSnapshot,
 ) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pause_before_abandon_check();
     match crate::services::discord::inflight::load_inflight_state(provider, channel_id.get()) {
         // #3107: absence alone isn't abandonment — a live turn can momentarily
@@ -298,7 +298,7 @@ pub(super) static ABANDON_PAUSE: std::sync::Mutex<Option<AbandonPause>> =
     std::sync::Mutex::new(None);
 
 /// Parks the first abandonment check reached from the armed call site, before it reads the row.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn pause_before_abandon_check() {
     let mut armed = ABANDON_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
     let at_site = |(site, ..): &AbandonPause| {

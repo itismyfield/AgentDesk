@@ -144,7 +144,7 @@ pub(super) fn process_stream_chunk(
         Some(chunk_buffer_start_offset),
         Some(turn_terminal_start_offset),
     );
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     o_test::response_inner(watcher_provider.clone(), channel_id, full_response.clone());
     // #3041 P1-3 (Part a, B1): deferred forward of THIS streaming
     // chunk. `outcome.found_result` now tells us whether this is
@@ -224,7 +224,7 @@ pub(super) fn process_stream_chunk(
     }
     *assistant_text_seen |= outcome.assistant_text_seen;
     *fresh_assistant_text_seen |= outcome.assistant_text_seen;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     o_test::inner(
         watcher_provider.clone(),
         channel_id,

@@ -66,7 +66,7 @@ pub(super) async fn process_idle_read(phase: IdleReadState<'_>, off: u64) -> Idl
         fresh_assistant_text_seen,
         last_output_at,
     } = phase;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     o_test::eof(watcher_provider.clone(), channel_id);
     *current_offset = off;
     if should_probe_tmux_liveness(
@@ -164,13 +164,13 @@ pub(super) async fn process_idle_read(phase: IdleReadState<'_>, off: u64) -> Idl
                     target: "agentdesk::services::discord::tmux::tmux_watcher::turn_stream_collector",
                     "  [{ts}] 👁 watcher observed fresh ready-for-input idle for {tmux_session_name} at offset {current_offset}; leaving session untouched"
                 );
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 o_test::fresh_idle(watcher_provider.clone(), channel_id);
                 *fresh_ready_for_input_idle = true;
                 return IdleReadOutcome::Break;
             }
             crate::services::provider::ReadyForInputIdleState::PostWorkIdleTimeout => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 o_test::post_work_idle(watcher_provider.clone(), channel_id);
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 let stall_inflight_snapshot =

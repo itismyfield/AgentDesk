@@ -112,7 +112,7 @@ pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -
             if read == 0 {
                 return None;
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             SOURCE_BYTES.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
             digest.update(&chunk[..read]);
             if index == 1 {
@@ -141,7 +141,7 @@ pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -
             .take(SOURCE_CAP as u64 + 1)
             .read_until(b'\n', &mut line)
             .ok()?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         SOURCE_BYTES.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
         if read == 0 || read > SOURCE_CAP || line.last() != Some(&b'\n') {
             return Some(None);
@@ -171,7 +171,7 @@ pub(in crate::services::discord) enum BodyProducer {
     Bridge,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Runs after each record `body_written` reads, so a test can change the file mid-read.
     pub(super) static AFTER_BODY_RECORD: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
@@ -319,7 +319,7 @@ pub(super) fn body_written(
             written = written.max(Some(at.timestamp_millis()));
             records_end = start + consumed;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         AFTER_BODY_RECORD.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
     }
     drop(reader);
@@ -368,7 +368,7 @@ fn build_with_prefix_limit(
         if read == 0 {
             return None;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         SOURCE_BYTES.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
         digest.update(&chunk[..read]);
         let from = selection_start.max(position);
@@ -394,7 +394,7 @@ fn build_with_prefix_limit(
         if read == 0 {
             return None;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         SOURCE_BYTES.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
         bytes.extend_from_slice(&chunk[..read]);
         position += read as u64;

@@ -2087,7 +2087,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use test_support::codex_rebind_complete_for_tests;
 #[cfg(test)]
 pub(crate) use test_support::{REBIND_WRITER_SPAWNS, codex_rebind_spawn_for_tests};

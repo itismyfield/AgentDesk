@@ -286,7 +286,7 @@ mod scan_fault {
         Guard(ARMED.with(|armed| armed.replace(Some((dir.to_owned(), point, kind)))))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     impl Drop for Guard {
         fn drop(&mut self) {
             ARMED.with(|armed| armed.replace(self.0.take()));

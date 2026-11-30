@@ -90,7 +90,7 @@ impl<'a> DiscordTurnSessionBanner<'a> {
 }
 
 /// Whether `text` is `body` as relayed, with or without the session banner prefixed below.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn relays_body(text: &str, body: &str) -> bool {
     text == body
         || text.split_once("\n\n").is_some_and(|(banner, rest)| {

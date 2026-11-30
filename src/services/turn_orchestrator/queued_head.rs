@@ -112,7 +112,7 @@ pub(crate) use v2_types::cold_source::PreKeyPin;
 #[cfg(unix)]
 pub(crate) use v2_types::retry_wait::RetryCause as RetryWaitCause;
 pub(crate) mod v2_types;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use super::pending_queue_persistence::queued_recovery::read_catalog;
 pub(super) use snapshot::parse_snapshot;
 pub(crate) use snapshot::snapshot_json;

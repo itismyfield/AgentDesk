@@ -5,7 +5,7 @@
 #[path = "../session_host/herdr_gate_tests.rs"]
 mod herdr_gate;
 // The termination service's Herdr fixture, for the relay tests that drive it end to end.
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use herdr_gate::p11 as herdr_termination_rig;
 #[cfg(unix)]
 #[cfg(all(test, unix))]

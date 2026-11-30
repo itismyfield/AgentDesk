@@ -16,7 +16,7 @@ use poise::serenity_prelude::ChannelId;
 
 /// Boot recovery runs every channel's queue before any inflight, marker or placeholder step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) enum Phase {
     Queue,
     Inflight,
@@ -39,7 +39,7 @@ pub(crate) enum Step {
     Placeholder(ChannelId, Vec<QueueIdentity>),
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Step {
     pub(crate) fn phase(&self) -> Phase {
         match self {

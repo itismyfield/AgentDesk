@@ -32,7 +32,7 @@ pub(crate) struct GatewayPort {
     agy_correlation: Option<agy::Correlation>,
     /// The message a POST replies to; set only on a per-unit copy of the port.
     reply_to: Option<u64>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     repost_base: Option<String>,
 }
 
@@ -44,7 +44,7 @@ impl GatewayPort {
             owner: None,
             agy_correlation: None,
             reply_to: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             repost_base: None,
         }
     }
@@ -57,7 +57,7 @@ impl GatewayPort {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_repost_base(mut self, base: String) -> Self {
         self.repost_base = Some(base);
         self
@@ -65,7 +65,7 @@ impl GatewayPort {
 
     /// The re-post transport over this port's client, so both share its route buckets.
     pub(crate) fn repost_http(&self) -> Result<RepostHttp, Unsupported> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(base) = &self.repost_base {
             return RepostHttp::at(Arc::clone(&self.http), base.clone())
                 .map(|port| port.with_owner_scope(self.owner.clone()));

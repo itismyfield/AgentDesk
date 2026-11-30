@@ -65,7 +65,7 @@ pub(in crate::services::discord::recovery_engine) fn spawn_codex_tui_rebind_rela
     let rollout_path = std::path::PathBuf::from(rollout_path);
     let relay_path = std::path::PathBuf::from(&relay_output_path);
     let watcher_cancel_for_writer = watcher_cancel.clone();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     REBIND_WRITER_SPAWNS.with(|count| count.set(count.get() + 1));
     std::thread::Builder::new()
         .name("codex_tui_rebind_relay_writer".to_string())

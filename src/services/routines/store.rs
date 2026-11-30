@@ -627,7 +627,7 @@ pub struct RunDiscordLogState {
     pub sections: Value,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct RunDiscordLogFailure {
     pub status: Option<String>,
@@ -2941,7 +2941,7 @@ impl RoutineStore {
         Ok(result.rows_affected() == 1)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn get_run_discord_log_failure(
         &self,
         run_id: &str,

@@ -15,7 +15,7 @@ use crate::services::tmux_common::spawn_markers::{
 /// the key is simply unavailable — never a colliding key that would suppress a
 /// real reset (#3087 Edge 3).
 pub(in crate::services::discord) fn read_spawn_nonce(tmux_session_name: &str) -> Option<String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     tally_spawn_nonce_read(tmux_session_name);
     let path = crate::services::tmux_common::resolve_session_temp_path(
         tmux_session_name,
@@ -37,12 +37,12 @@ pub(in crate::services::discord) fn read_spawn_nonce(tmux_session_name: &str) ->
 /// test env lock, so a global tally would drift under an unrelated test. Every
 /// entry is counted, including one whose path does not resolve — the assertion
 /// is about the attempt, not about finding a marker.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static SPAWN_NONCE_READS_BY_SESSION: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, u64>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn tally_spawn_nonce_read(tmux_session_name: &str) {
     *SPAWN_NONCE_READS_BY_SESSION
         .lock()
@@ -53,7 +53,7 @@ fn tally_spawn_nonce_read(tmux_session_name: &str) {
 
 /// How many times `read_spawn_nonce` has been entered for `tmux_session_name`
 /// in this process.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn spawn_nonce_reads_for(tmux_session_name: &str) -> u64 {
     SPAWN_NONCE_READS_BY_SESSION
         .lock()
@@ -102,7 +102,7 @@ static PRESERVE_MTIME_BEFORE_REWRITE_HOOK: std::sync::LazyLock<
     std::sync::Mutex<Option<PreserveMtimeAfterMetadataHook>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn run_preserve_mtime_after_metadata_hook_for_tests() {
     let hook = PRESERVE_MTIME_AFTER_METADATA_HOOK
         .lock()
@@ -113,7 +113,7 @@ fn run_preserve_mtime_after_metadata_hook_for_tests() {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn run_preserve_mtime_before_rewrite_hook_for_tests() {
     let hook = PRESERVE_MTIME_BEFORE_REWRITE_HOOK
         .lock()
@@ -200,7 +200,7 @@ fn preserve_mtime_after_write_with_invalidation(
         }
     };
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     run_preserve_mtime_after_metadata_hook_for_tests();
 
     let mut existing = Vec::new();
@@ -212,7 +212,7 @@ fn preserve_mtime_after_write_with_invalidation(
         return;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     run_preserve_mtime_before_rewrite_hook_for_tests();
 
     invalidate();

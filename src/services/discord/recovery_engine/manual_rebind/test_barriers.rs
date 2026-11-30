@@ -49,7 +49,7 @@ pub(crate) struct PostAdoptionClaimBarrierGuard(Option<PostAdoptionClaimBarrier>
 #[cfg(test)]
 pub(crate) struct EpisodeAuthorityHeldBarrierGuard(Option<EpisodeAuthorityHeldBarrier>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for PostAdoptionClaimBarrierGuard {
     fn drop(&mut self) {
         *post_adoption_claim_barrier_slot()
@@ -58,7 +58,7 @@ impl Drop for PostAdoptionClaimBarrierGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for EpisodeAuthorityHeldBarrierGuard {
     fn drop(&mut self) {
         *episode_authority_held_barrier_slot()
@@ -89,7 +89,7 @@ pub(crate) fn install_episode_authority_held_barrier(
     EpisodeAuthorityHeldBarrierGuard(previous)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn await_post_adoption_claim_barrier() {
     let barrier = post_adoption_claim_barrier_slot()
         .lock()
@@ -101,7 +101,7 @@ pub(super) async fn await_post_adoption_claim_barrier() {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn await_episode_authority_held_barrier() {
     let barrier = episode_authority_held_barrier_slot()
         .lock()

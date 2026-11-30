@@ -318,7 +318,7 @@ async fn reregister_active_turn_from_inflight_inner(
         "inflight reregister active turn",
     );
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     mint_window::pause(state.channel_id).await;
     // After an exact release in this process, only the episode the mailbox
     // started since then may be re-minted; before any, every row stays open.

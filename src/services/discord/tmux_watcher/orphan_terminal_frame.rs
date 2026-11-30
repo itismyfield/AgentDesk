@@ -237,7 +237,7 @@ pub(super) fn observe_orphan_terminal_frame(
             }
         },
     );
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::o_evidence_tests::retain_dlq_task(_record_task);
     held.load(std::sync::atomic::Ordering::Acquire)
 }

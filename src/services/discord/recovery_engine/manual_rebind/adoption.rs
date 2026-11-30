@@ -268,7 +268,7 @@ fn snapshot_unread_range(old_path: Option<&str>, range_start: u64) -> Result<Unr
             "row has no saved transcript path",
         ));
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(tail) = (ADOPT_FENCE_FORWARD_TEST_GROWTH.lock())
         .unwrap_or_else(|error| error.into_inner())
         .remove(path)
@@ -312,7 +312,7 @@ async fn insert_custody(
     pool: Option<&sqlx::PgPool>,
     record: &crate::db::relay_dead_letter::RelayDeadLetterRecord,
 ) -> Result<(), String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if ADOPT_FENCE_FORWARD_TEST_CUSTODY
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -427,7 +427,7 @@ pub(crate) fn announce_adopt_fence_forward(
             details: serde_json::json!({ "cause": cause.as_str(), "reason": record.reason }),
         },
     );
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     ADOPT_FENCE_FORWARD_DISPATCHES
         .lock()
         .unwrap_or_else(|error| error.into_inner())

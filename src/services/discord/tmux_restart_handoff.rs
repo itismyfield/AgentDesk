@@ -16,7 +16,7 @@ async fn load_dispatch_type_for_restart_handoff(
     shared: &SharedData,
     dispatch_id: &str,
 ) -> Option<String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     retirement_await_tests::checkpoint("dispatch_lookup").await;
     let pool = shared.pg_pool.as_ref()?;
     sqlx::query("SELECT dispatch_type FROM task_dispatches WHERE id = $1")
@@ -392,9 +392,9 @@ pub(super) async fn start_restart_handoff_from_state(
                 "tmux session died mid-turn (watcher death recovery) — session={}",
                 state.tmux_session_name.as_deref().unwrap_or("<unknown>")
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             let record_only = retirement_await_tests::record_dispatch_failure();
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             let record_only = false;
             if !record_only {
                 super::turn_bridge::fail_dispatch_with_retry(
@@ -407,7 +407,7 @@ pub(super) async fn start_restart_handoff_from_state(
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     retirement_await_tests::checkpoint("core_lock").await;
     let seeded_channel_name = {
         let mut data = shared.core.lock().await;
@@ -521,7 +521,7 @@ pub(super) async fn resume_aborted_restart_turn(
         // (no live pane ⇒ not "busy", no active turn ⇒ kickable), and the
         // dispatch path spawns a fresh session for the queued item.
         let snapshot = super::mailbox_snapshot(shared.as_ref(), channel_id).await;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         retirement_await_tests::checkpoint("rowless_snapshot").await;
         let has_queued_backlog = snapshot.queue_depth() > 0;
         // codex review P2: only auto-drain when the mailbox is IDLE. The

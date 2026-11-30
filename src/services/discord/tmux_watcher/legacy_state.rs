@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn record_watcher_initialized(watcher_provider: &ProviderKind, channel_id: ChannelId) {
     crate::services::discord::inflight::o_seed_observation::watcher_initialized(
         watcher_provider,
@@ -26,7 +26,7 @@ pub(super) fn checkpoint_row(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn record_checkpoint(
     context: &PollWatcherContext<'_>,
     checkpoint_turn: Option<&CollectedTurnStream>,
