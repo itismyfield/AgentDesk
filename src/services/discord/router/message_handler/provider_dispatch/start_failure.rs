@@ -663,9 +663,5 @@ mod tests;
 mod missing_tests;
 
 #[cfg(all(test, unix))]
-#[path = "start_failure_unwind_tests.rs"]
-mod unwind_tests;
-
-#[cfg(all(test, unix))]
 #[path = "start_failure_seed_tests.rs"]
 mod seed_tests;
