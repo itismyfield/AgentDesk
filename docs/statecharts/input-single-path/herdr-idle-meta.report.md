@@ -46,28 +46,50 @@
 
 `ListedOnly`는 고치기 전의 동작(목록에 없는 이름이 괄호를 깨는 것)으로 `IdleInputEventuallyResolves`가 깨진다. 4개 cfg 추가(GREEN 3, 예상 RED 1).
 
-## 끝난 답 뒤 괄호 밖 꼬리 (H2, 2026-11-30)
+## 괄호 밖 꼬리와 'Idle 미증명' (H2, 2026-11-30)
 
-끝난 답 뒤의 꼬리가 그 답을 마지막 말로 두는지를 이름 목록이 아니라 '턴을 여는 레코드인가'로 판정한다. 괄호 안과 밖이 같은 `opens_turn`을 쓴다.
+`tail-*`는 끝난 답 뒤 괄호 밖의 꼬리다. `hard-*`는 단단한 끝(`turn_duration`·interrupt) 뒤의 꼬리이며, 여는 레코드만 보이고 대화가 아직 없으면 `IdleUnproven`(상태는 Idle, 증명 없음)이다.
 
-| 모델 값·행동 | 코드 자리 | 계약 |
+| 모델 | 코드 자리 | 뜻 |
 |---|---|---|
-| `tail-unlisted` | `claude_meta.rs` `completed_tail`의 `passes`; `readiness/evidence.rs` `read`의 마지막 arm | 끝난 답 뒤, 어느 판독기도 이름을 모르는 부가 레코드는 그 답을 지우지 않는다. 입력은 결국 전달된다. |
-| `tail-opener` | `claude_meta.rs` `opens_turn` | 여는 레코드(대화 레코드, `api-request*`, `compact_boundary`·`scheduled_task_fire`·`api_error`, Stop 추가 context·Stop `hook_additional_context`·`hook_blocking_error`, `poll_events`, type 없는 줄)는 Held다. |
-| `tail-torn` | `claude_meta.rs` `window`·`completed_tail`; `evidence.rs` `read` | 끝난 답 + 미지 레코드 + 찢긴 마지막 줄은 Held다. |
-| `tail-late-opener`, `TailOpener` | `readiness/mod.rs` `reserve`의 재증명과 `Reservation::current`의 stamp 대조 | 미지 꼬리로 Idle이 증명된 뒤 여는 레코드가 오면 첫 키 전 재검증이 거절한다(`RevalidateIdle`). |
-| `NoIdlePasteAfterTailOpener` | 같은 자리 | 여는 레코드가 보인 뒤 그 턴이 끝나기 전에는 Idle 붙여넣기가 없다. |
+| `IdleUnproven` | `claude_meta.rs` `observe_running`은 Idle, `evidence.rs` `read`는 `End::None`; `busy/herdr.rs` `Context::read`가 Idle·`idle_verified=false` | 완료 답으로 증명된 `Idle`과 다른 값 |
+| `UnprovenEntry` | `owned_busy.rs` `early`·`late` → idle driver, `running` → 보류 | 진입 |
+| `DriverProves`·`DriverRefuses`·`DriverRetains`·`DriverWatch` | `composer.rs` `when_idle`, `watched.rs` `expired`, `first_input.rs` `write`의 준비 watch | idle driver는 증명이 있어야 예약한다 |
+| `Admitted`·`BusyFrame`·`RevalidateBusy` | `busy.rs` `admits`, `busy/herdr.rs` `submit`의 두 호출 | 먼저 잡은 Busy 조작의 재검사는 참 |
+| `HeldWatch` | `busy.rs` `probe`, `held_watch.rs` `verdict` | Unknown → Keep |
+| `StartEntry`·`StartWatch` | `owner_input_start_wait.rs` `observe`·`wait` | 실행 중 턴에 합류하지 않는 시작은 두 Idle을 모두 Ready로 읽는다. 막는 것은 idle driver다 |
+| `BoundaryWake` | `drive.rs` `wake` | 턴 경계·새 입력이 보류를 다시 진입시킨다 |
 
-뮤턴트 셋: `TailListedOnly`는 고치기 전 동작(목록에 없는 이름이 답을 가림)으로 `IdleInputEventuallyResolves`가 깨진다. `TailPassAll`은 여는 레코드까지 통과시키는 잘못된 수리로 safety 셋이 깨지고, 늦은 여는 레코드에서는 `NoIdlePasteAfterTailOpener`가 깨진다. `TailTornPass`는 찢긴 줄을 통과시켜 safety 셋이 깨진다. 8개 cfg 추가(GREEN 4, 예상 RED 4), 기존 18개 기대집합은 그대로다. 공식 checker 26/26 일치, 독립 statechart 실행도 새 8개에서 exit0 4개/예상 exit1 4개다.
+규칙 추가: `NoIdlePasteAfterTailOpener`, `NoWakeOnUnprovenIdle`(busy probe는 Keep), `CapturedBusyAdmitsUnprovenIdle`(재검사는 참). liveness는 열린 턴이 결국 말하고 끝난다는 공정성을 가정한다.
 
-이 모델이 보장하는 범위는 **완료 답 기반 증명에서 마지막 재검증까지 관측된 여는 레코드는 Idle 제출을 거절한다**까지다. 다음은 범위 밖이다.
+범위: 완료 답 기반 증명에서 마지막 재검증까지 관측된 여는 레코드는 Idle 제출을 거절한다. Resume 증명(`quiet_from`), 마지막 검사와 실제 쓰기 사이의 경합, ledger가 막는 at-rest Idle은 범위 밖이다.
 
-- `tail-unlisted`는 그 레코드가 턴을 열지 않는다는 전제를 값에 담는다. 미래에 새 이름으로 턴을 여는 레코드가 생기는 경우는 검사하지 않는다.
-- Resume origin: `Tail::quiet_from`은 `activity`·`barrier`만 보므로 대화가 아닌 여는 레코드가 온 뒤에도 resume 시작을 첫 입력의 근거로 쓴다. 고치기 전후가 같은 기존 경로다.
-- 마지막 검사 뒤의 경합: `IdlePaste`는 재검증과 붙여넣기를 한 행동으로 묶는다. 실제 코드는 `Reservation::current` 뒤에 별도로 키를 보내므로 그 사이 도착한 여는 레코드는 이 모델이 다루지 않는다.
-- `TailOpener`에는 공정성이 없다. 오지 않는 실행과 임의 시점에 오는 실행을 모두 검사하며, 온 뒤의 liveness는 그 턴이 끝난다는 `WF(ContinuationFinishes)`에 기댄다.
-
-[미지 꼬리 Fixed](herdr-idle-meta.tail-unlisted.chart.mmd)(7 states/6 arrows), [고치기 전](herdr-idle-meta.tail-listed-only.chart.mmd)(5/4), [늦은 여는 레코드 Fixed](herdr-idle-meta.tail-late-opener.chart.mmd)(TLC 40 states/59 steps, 차트 11/20), [늦은 여는 레코드 통과 뮤턴트](herdr-idle-meta.tail-pass-all.chart.mmd)(21/34, 차트 10/18). view는 `herdr-idle-meta-tail.view.mjs`이며 숨긴 action은 없다.
+| cfg | 깨지는 규칙(기대) |
+|---|---|
+| `TailLateOpener` | 없음 |
+| `TailLateOpenerPassAll` | `NoIdlePasteAfterTailOpener` |
+| `TailListedOnly` | `IdleInputEventuallyResolves` |
+| `TailOpener` | 없음 |
+| `TailPassAll` | `IdleNeedsClosedReply`, `NoIdlePasteOnRunningTurn`, `NoRunningIdleDelegation` |
+| `TailTorn` | 없음 |
+| `TailTornPass` | `IdleNeedsClosedReply`, `NoIdlePasteOnRunningTurn`, `NoRunningIdleDelegation` |
+| `TailUnlisted` | 없음 |
+| `HardOpener` | 없음 |
+| `HardOpenerAsIdle` | `IdleNeedsClosedReply`, `NoIdlePasteOnRunningTurn`, `NoRunningIdleDelegation`, `NoWakeOnUnprovenIdle` |
+| `HardOpenerSkipsProof` | `NoIdlePasteOnRunningTurn` |
+| `HardLateOpener` | 없음 |
+| `HardLateOpenerAsIdle` | `NoIdlePasteAfterTailOpener`, `NoWakeOnUnprovenIdle` |
+| `HardLateOpenerSkipsFirstKeyCheck` | `NoIdlePasteAfterTailOpener` |
+| `HardLateOpenerNoDriverWatch` | `IdleInputEventuallyResolves` |
+| `HardLateOpenerWakes` | `NoWakeOnUnprovenIdle` |
+| `HardBusyOpener` | 없음 |
+| `HardBusyOpenerAsIdle` | `CapturedBusyAdmitsUnprovenIdle`, `NoIdlePasteAfterTailOpener`, `NoWakeOnUnprovenIdle` |
+| `HardBusyOpenerAsHeld` | `CapturedBusyAdmitsUnprovenIdle` |
+| `HardBusyOpenerRefuses` | `CapturedBusyAdmitsUnprovenIdle` |
+| `HardStartOpener` | 없음 |
+| `HardStartOpenerSkipsProof` | `NoIdlePasteAfterTailOpener` |
+| `HardUnlisted` | 없음 |
+| `HardUnlistedListedOnly` | `IdleInputEventuallyResolves` |
 
 ## 반례와 차트
 
@@ -83,7 +105,7 @@ Before의 `IdleInputEventuallyResolves` 반례: 0 마지막 대화 보존 → 1 
 | tool/streaming/compact 장벽 뒤 메타 | `tui_turn_state::idle_compaction_tests::idle_compaction_metadata_does_not_finish_running_or_compacting_turns` |
 | 같은 정본을 사용한 readiness 증명 | `readiness::tests::idle_compaction_tests::idle_compaction_proves_readiness_without_a_later_stop_hook` |
 | 끝답변 뒤 새 activity를 readiness로 승격 금지 | `readiness::tests::idle_compaction_tests::idle_compaction_readiness_refuses_activity_after_the_completed_reply` |
-| 옛 terminal·torn 장벽 보존 | `tui_turn_state::idle_compaction_tests::idle_compaction_tail_does_not_cross_an_old_terminal_or_torn_record` |
+| 옛 terminal·unknown·torn 장벽 보존 | `tui_turn_state::idle_compaction_tests::idle_compaction_tail_does_not_cross_an_old_terminal_or_torn_record` |
 | 기존 source snapshot의 실제 admits 재독 | `observation_tests::idle_compaction_tests::a_captured_busy_source_admits_after_idle_compaction_metadata` |
 | 실제 held front → probe Ready → held_watch Wake → 전달 | `idle_compaction_tests::an_idle_compaction_tail_wakes_and_delivers_the_actual_held_front_pg` |
 
