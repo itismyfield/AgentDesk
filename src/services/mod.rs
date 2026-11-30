@@ -68,12 +68,10 @@ pub(crate) mod message_outbox_recovery_support;
 #[cfg(test)]
 mod message_outbox_recovery_tests;
 pub use adk_runtime::services::monitoring_store;
-#[cfg(not(test))]
-pub use adk_runtime::services::observability;
-#[cfg(test)]
 pub mod observability {
     pub use adk_runtime::services::observability::*;
 
+    #[cfg(test)]
     #[path = "env_runtime_lock_tests.rs"]
     mod test_support;
 }
