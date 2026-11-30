@@ -587,6 +587,27 @@ pub(in crate::services::discord) struct NativeCleanup {
     source_fence: Option<native_supply::SourceFence>,
 }
 
+#[cfg(all(test, unix))]
+impl NativeCleanup {
+    pub(in crate::services::discord) fn evidence_for_test(
+        &self,
+    ) -> &crate::services::tui_o::writer::input_facts::native::Evidence {
+        &self.admission.evidence
+    }
+
+    pub(in crate::services::discord) fn row_for_test(
+        &self,
+    ) -> &super::super::inflight::InflightTurnState {
+        self.row.as_ref().expect("native primary row")
+    }
+
+    pub(in crate::services::discord) fn row_mut_for_test(
+        &mut self,
+    ) -> &mut super::super::inflight::InflightTurnState {
+        self.row.as_mut().expect("native primary row")
+    }
+}
+
 #[cfg(unix)]
 impl NativeCleanup {
     pub(super) fn primary_key(&self) -> Option<TurnKey> {
@@ -820,6 +841,9 @@ impl NativeCleanup {
         let first =
             history.try_ack_native_cleanup(&evidence.namespace, &evidence.ticket, &outcome)?;
         if first && let Some((key, _)) = &self.admission.cleanup {
+            crate::services::discord::outbound::native_reaction::activation::wake(
+                key.channel_id.get(),
+            );
             super::super::turn_completion_events::publish_queue_eligible_completion_event(
                 shared,
                 key.channel_id,

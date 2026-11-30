@@ -125,15 +125,24 @@ impl RawWitness {
             true => Disposition::Cancelled,
             false => Disposition::Executed,
         };
+        evidence.disposition == kind
+            && evidence.ticket.source.as_ref().is_some_and(|source| {
+                source.target["execution_nonce"]
+                    .as_str()
+                    .is_some_and(|nonce| {
+                        self.seals_source(evidence.closer_range, source.file[1], nonce)
+                    })
+            })
+    }
+
+    /// The persisted closer must name the same source and execution.
+    pub fn seals_source(&self, range: Option<(u64, u64)>, ino: u64, nonce: &str) -> bool {
         self.version == 1
             && self.tail.through < self.tail.fingerprint.len
             && self.tail.digest.len() == 64
-            && evidence.closer_range == Some(self.range())
-            && evidence.disposition == kind
-            && evidence.ticket.source.as_ref().is_some_and(|source| {
-                source.file[1] == self.tail.fingerprint.ino
-                    && source.target["execution_nonce"] == self.execution_nonce
-            })
+            && range == Some(self.range())
+            && ino == self.tail.fingerprint.ino
+            && self.execution_nonce == nonce
     }
 }
 

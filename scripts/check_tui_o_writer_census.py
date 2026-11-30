@@ -852,8 +852,12 @@ def _transport_guard_problems(root: Path, texts: dict[str, str], ack_sites: dict
     if "O_GATEWAY_CREATED_ACK" in active:
         path = "src/services/discord/outbound/o_writer_io.rs"
         post, origin = compact(body(path, "post")), compact(body(path, "post_origin"))
-        ok = True
-        ok = ok and re.search(r"Ok\(message\)=>\{crate::services::legacy_body_census::transport::record_o_created\(channel,message.id.get\(\),None,?\);PostOutcome::Created\(seen\(message\)\)\}", post)
+        ok = re.search(
+            r"Ok\(message\)=>\{crate::services::legacy_body_census::transport::record_o_created"
+            r"\(channel,message\.id\.get\(\),None,?\);"
+            r"super::native_reaction::wake_on_post\(channel,PostOutcome::Created\(seen\(message\)\),?\)\}",
+            post,
+        )
         ok = ok and post.count("record_o_created(") == 1 and "self.post(channel,content.clone())" in origin and "record_o_created(" not in origin
         ok = ok and "request_context::census_scope(None,ChannelId::new(channel).send_message" in post
         if not (ok and ack_ok):

@@ -436,6 +436,83 @@ pub(in crate::services::discord) async fn note_intake_turn_cleared_via_shared(
     .await
 }
 
+/// The pending owner a native completion records with the reaction it owes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::services::discord) struct TurnViewCapturedPending {
+    pub(super) owner_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) start_attempt: Option<TurnStartAttempt>,
+}
+
+/// The execution a guarded terminal call may complete. Without a capture, only the generation
+/// bounds it: the owner may be older than the episode, never newer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::services::discord) struct TurnViewTerminalExpect {
+    pub(in crate::services::discord) episode_generation: u64,
+    pub(in crate::services::discord) captured: Option<TurnViewCapturedPending>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::services::discord) enum TurnViewTerminalMark {
+    Completed,
+    Failed,
+}
+
+impl TurnViewTerminalMark {
+    pub(super) fn state(self) -> TurnViewState {
+        match self {
+            Self::Completed => TurnViewState::Completed,
+            Self::Failed => TurnViewState::Failed,
+        }
+    }
+}
+
+/// What a guarded terminal call did. Only `RetryableFailure` leaves the caller's work open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::services::discord) enum TurnViewTerminalOutcome {
+    Applied,
+    /// No target is tracked: it was never started here, or someone else cleared it.
+    Absent,
+    AlreadyTerminal,
+    /// The target is queued, or pending for another execution of the message.
+    ForeignAttempt,
+    RetryableFailure,
+}
+
+/// Reads the intake message's pending owner for a native completion to record.
+#[cfg(any(unix, test))]
+pub(in crate::services::discord) async fn capture_intake_pending(
+    shared: &Arc<SharedData>,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    source: &'static str,
+) -> Option<TurnViewCapturedPending> {
+    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
+    shared
+        .turn_view_reconciler
+        .capture_pending(shared, target, source)
+        .await
+}
+
+/// Marks the message done or failed only while it is the expected execution's hourglass.
+#[cfg_attr(all(not(test), not(unix)), expect(dead_code))]
+pub(in crate::services::discord) async fn note_intake_turn_terminal_if_pending(
+    shared: &Arc<SharedData>,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    expect: TurnViewTerminalExpect,
+    mark: TurnViewTerminalMark,
+    source: &'static str,
+) -> TurnViewTerminalOutcome {
+    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
+    shared
+        .turn_view_reconciler
+        .note_terminal_if_pending(shared, target, expect, mark, source)
+        .await
+}
+
 pub(in crate::services::discord) async fn note_tui_anchor_started(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

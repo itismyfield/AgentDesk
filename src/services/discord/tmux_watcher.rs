@@ -143,6 +143,8 @@ mod terminal_readiness;
 #[path = "tmux_watcher/path_b_record.rs"]
 mod path_b_record;
 #[cfg(test)]
+pub(in crate::services::discord) use path_b_record::complete as path_b_complete_for_test;
+#[cfg(test)]
 pub(in crate::services::discord) use path_b_record::{WatcherDispatch, finalize_dispatch};
 
 #[path = "tmux_watcher/utf8_chunk_decoder.rs"]
@@ -2267,16 +2269,7 @@ pub(in crate::services::discord) async fn tmux_output_watcher_with_restore(
             )
         {
             let state = record.state;
-            let user_msg_id = serenity::MessageId::new(state.user_msg_id);
-            crate::services::discord::turn_view_reconciler::note_intake_turn_completed(
-                &shared,
-                &http,
-                channel_id,
-                user_msg_id,
-                state.born_generation,
-                "tmux_watcher_terminal_commit",
-            )
-            .await;
+            path_b_record::complete(&shared, &http, channel_id, state).await;
 
             if has_assistant_response && shared.pg_pool.is_some() {
                 let role_binding = resolve_role_binding(channel_id, state.channel_name.as_deref());
@@ -2315,7 +2308,7 @@ pub(in crate::services::discord) async fn tmux_output_watcher_with_restore(
                     shared.pg_pool.as_ref(),
                     &provider_kind,
                     channel_id,
-                    user_msg_id,
+                    serenity::MessageId::new(state.user_msg_id),
                     role_binding.as_ref(),
                     dispatch_id.as_deref(),
                     state.session_key.as_deref(),

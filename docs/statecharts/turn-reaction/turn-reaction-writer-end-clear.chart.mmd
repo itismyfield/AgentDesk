@@ -1,0 +1,66 @@
+---
+title: "Claude O channel: who turns an input's hourglass into done"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Watcher attached
+    lg1: Path to the SuccessfulInputEventuallyDone bug
+    lg2: Repeats forever, so SuccessfulInputEventuallyDone breaks
+  }
+  class lg0 blue
+  class lg1 bugPath
+  class lg2 repeats
+  s0: watcher | turn1 waiting none | turn2 non-native waiting none
+  s1: watcher | turn1 running pending | turn2 non-native waiting none
+  s2: watcher | turn1 TUI ended pending | turn2 non-native waiting none
+  s3: watcher | turn1 TUI ended none | turn2 non-native waiting none
+  s4: watcher | turn1 TUI ended none posted-part | turn2 non-native waiting none
+  s5: watcher | turn1 row cleared none posted-part | turn2 non-native waiting none
+  s6: watcher | turn1 row cleared none posted-all owed | turn2 non-native waiting none
+  s7: watcher | turn1 row cleared none posted-all | turn2 non-native waiting none
+  s8: watcher | turn1 row cleared none posted-all | turn2 non-native running pending
+  s9: watcher | turn1 row cleared none posted-all | turn2 non-native TUI ended pending
+  s10: watcher | turn1 row cleared none pathB-ran posted-all | turn2 non-native TUI ended pending
+  s11: watcher | turn1 row cleared none pathB-ran posted-all | turn2 non-native row cleared pending
+  s12: watcher | turn1 row cleared none pathB-ran posted-all | turn2 non-native row cleared done pathB-ran
+  [*] --> s0
+  s0 --> s1: mailbox starts the next input (hourglass on a user input)
+  s1 --> s2: the Claude turn ends
+  s2 --> s3: the bridge's early neutral clear (only if the bridge runs delivery)
+  s3 --> s4: O posts part of the run
+  s4 --> s5: the row is cleared (native cleanup or the bridge's end)
+  s5 --> s6: O posts the rest of the run
+  s6 --> s7: the owner completes the input
+  s7 --> s8: mailbox starts the next input (hourglass on a user input)
+  s8 --> s9: the Claude turn ends
+  s9 --> s10: watcher Path B runs from the row or its pre-relay copy
+  s10 --> s11: the row is cleared (native cleanup or the bridge's end)
+  s11 --> s12: watcher Path B runs from the row or its pre-relay copy
+  s12 --> s12: the reconciler evicts the finished target
+  class s0 blue
+  class s0 bugPath
+  class s1 blue
+  class s1 bugPath
+  class s2 blue
+  class s2 bugPath
+  class s3 blue
+  class s3 bugPath
+  class s4 blue
+  class s4 bugPath
+  class s5 blue
+  class s5 bugPath
+  class s6 blue
+  class s6 bugPath
+  class s7 blue
+  class s7 bugPath
+  class s8 blue
+  class s8 bugPath
+  class s9 blue
+  class s9 bugPath
+  class s10 blue
+  class s10 bugPath
+  class s11 blue
+  class s11 bugPath
+  class s12 blue
+  class s12 bugPath
+  class s12 repeats

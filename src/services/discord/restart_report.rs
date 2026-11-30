@@ -1,9 +1,12 @@
+use super::gateway::ClassifiedOutboundPostError;
+use super::outbound::delivery_record::DeliveryRecordLock;
 pub(crate) use super::outbound::restart_report_types::{RestartAttempt, RestartReportContext};
 use super::runtime_store::{atomic_write, discord_restart_reports_root, fsync_parent_dir};
 use super::settings::{BotChannelRoutingGuardFailure, validate_bot_channel_routing};
 use super::{SharedData, mailbox_snapshot};
 use crate::cli::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
 use crate::services::provider::ProviderKind;
+use chrono::NaiveDateTime;
 use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -18,6 +21,8 @@ mod capacity;
 mod model;
 const RESTART_REPORT_VERSION: u32 = 2;
 const AWAITING_REPORT_MAX_AGE: chrono::Duration = chrono::Duration::minutes(5);
+const DELIVERY_RETRY_WINDOW: chrono::Duration = chrono::Duration::minutes(30);
+const MAX_DELIVERY_BACKOFF_SECS: i64 = 60;
 use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
@@ -55,6 +60,12 @@ pub(crate) struct RestartCompletionReport {
     pub generation: u64,
     #[serde(default)]
     pub doctor_summary: Option<serde_json::Value>,
+    #[serde(default)]
+    delivery_failure_count: u32,
+    #[serde(default)]
+    first_delivery_failure_at: Option<NaiveDateTime>,
+    #[serde(default)]
+    next_delivery_at: Option<NaiveDateTime>,
 }
 impl RestartCompletionReport {
     fn provider_kind(&self) -> Option<ProviderKind> {
@@ -106,9 +117,7 @@ pub(super) fn restart_attempt_report_path(
         attempt.as_str()
     ))
 }
-fn lock_restart_report_path(
-    path: &Path,
-) -> Result<super::outbound::delivery_record::DeliveryRecordLock, String> {
+fn lock_restart_report_path(path: &Path) -> Result<DeliveryRecordLock, String> {
     super::outbound::delivery_record::lock_record_path(path)
 }
 fn save_report(path: &Path, report: &RestartCompletionReport) -> Result<(), String> {
@@ -129,7 +138,7 @@ fn load_report(path: &Path) -> Result<Option<RestartCompletionReport>, String> {
     if let Ok(old) = serde_json::from_str::<LegacyRestartReport>(&raw) && old.version == 1 {
         if old.status == "skipped" { fs::remove_file(path).map_err(|e| e.to_string())?; return Ok(None); }
         let state = match old.status.as_str() { "ok" => RestartReportState::Succeeded, "pending" | "sigterm" => RestartReportState::Awaiting, "rolled_back" => RestartReportState::Failed(RestartFailure::RolledBack), _ => RestartReportState::Failed(RestartFailure::Unverified) };
-        let report = RestartCompletionReport { version: RESTART_REPORT_VERSION, provider: old.provider, channel_id: old.channel_id, attempt: RestartAttempt::new(), predecessor: None, state, created_at: old.completed_at, current_msg_id: old.current_msg_id, channel_name: old.channel_name, user_msg_id: old.user_msg_id, generation: old.generation, doctor_summary: old.doctor_summary };
+        let report = RestartCompletionReport { version: RESTART_REPORT_VERSION, provider: old.provider, channel_id: old.channel_id, attempt: RestartAttempt::new(), predecessor: None, state, created_at: old.completed_at, current_msg_id: old.current_msg_id, channel_name: old.channel_name, user_msg_id: old.user_msg_id, generation: old.generation, doctor_summary: old.doctor_summary, delivery_failure_count: 0, first_delivery_failure_at: None, next_delivery_at: None };
         save_report(path, &report)?; return Ok(Some(report));
     }
     let quarantine = path.with_extension("json.invalid"); let _ = fs::remove_file(&quarantine);
@@ -235,6 +244,9 @@ fn write_restart_report(
         user_msg_id: prior.and_then(|report| report.user_msg_id),
         generation: super::runtime_store::process_generation(),
         doctor_summary: Some(crate::cli::doctor::startup::latest_startup_doctor_health_json(true)),
+        delivery_failure_count: 0,
+        first_delivery_failure_at: None,
+        next_delivery_at: None,
     };
     save_report(path, &report)?;
     Ok(attempt.clone())
@@ -359,9 +371,14 @@ pub(super) fn compare_delete(
     if report.attempt != *attempt {
         return Ok(SettleOutcome::Stale);
     }
-    fs::remove_file(path).map_err(|error| error.to_string())?;
+    remove_report_file(path)?;
     Ok(SettleOutcome::Settled)
 }
+
+fn remove_report_file(path: &Path) -> Result<(), RestartReportError> {
+    fs::remove_file(path).map_err(|error| error.to_string())
+}
+
 pub(super) fn load_restart_reports_in_root(
     root: &Path,
     provider: &ProviderKind,
@@ -418,16 +435,103 @@ fn settle_awaiting_for_flush(path: &Path, report: &mut RestartCompletionReport, 
 fn restart_delivery_nonce(attempt: &RestartAttempt) -> String {
     format!("adkrr{}", super::outbound::outbound_fingerprint(&["restart-report-delivery-v1", attempt.as_str()]))
 }
-#[rustfmt::skip]
-fn current_report_delivery_nonce(path: &Path, expected: &RestartCompletionReport) -> Option<String> {
-    let _lock = lock_restart_report_path(path).ok()?; let current = load_report(path).ok().flatten()?;
-    (current.attempt == expected.attempt && current.state == expected.state).then(|| restart_delivery_nonce(&expected.attempt))
+fn lock_current_report(
+    path: &Path,
+    expected: &RestartCompletionReport,
+) -> Result<Option<(DeliveryRecordLock, RestartCompletionReport)>, RestartReportError> {
+    let lock = lock_restart_report_path(path)?;
+    Ok(load_report(path)?
+        .filter(|report| report.attempt == expected.attempt && report.state == expected.state)
+        .map(|report| (lock, report)))
 }
-#[rustfmt::skip]
-async fn send_report(http: &Arc<serenity::Http>, shared: &Arc<SharedData>, path: &Path, channel_id: serenity::ChannelId, text: &str, report: &RestartCompletionReport) -> bool {
-    let Some(nonce) = current_report_delivery_nonce(path, report) else { return false; };
-    // Lock is released before HTTP. A replacement in this residual interval can still make this send stale; the per-attempt nonce prevents only same-attempt duplicates.
-    super::gateway::send_outbound_message_with_nonce_classified(Arc::clone(http), Arc::clone(shared), channel_id, text, &nonce).await.is_ok()
+
+#[cfg(test)]
+fn current_report_delivery_nonce(
+    path: &Path,
+    expected: &RestartCompletionReport,
+) -> Option<String> {
+    let (_, report) = lock_current_report(path, expected).ok().flatten()?;
+    Some(restart_delivery_nonce(&report.attempt))
+}
+
+fn delivery_retry_expired_at(report: &RestartCompletionReport, now: NaiveDateTime) -> bool {
+    report
+        .first_delivery_failure_at
+        .is_some_and(|first| now.signed_duration_since(first) >= DELIVERY_RETRY_WINDOW)
+}
+
+fn expire_report_delivery(path: &Path, report: &RestartCompletionReport) -> Result<(), String> {
+    remove_report_file(path)?;
+    tracing::warn!(
+        provider = %report.provider,
+        channel_id = report.channel_id,
+        attempt = %report.attempt.as_str(),
+        failures = report.delivery_failure_count,
+        "restart report delivery retry window expired"
+    );
+    Ok(())
+}
+
+fn settle_transient_send<C>(
+    path: &Path,
+    expected: &RestartCompletionReport,
+    now: &C,
+) -> Result<(), RestartReportError>
+where
+    C: Fn() -> NaiveDateTime + Send + Sync,
+{
+    let Some((_lock, mut report)) = lock_current_report(path, expected)? else {
+        return Ok(());
+    };
+    let settled_at = now();
+    if delivery_retry_expired_at(&report, settled_at) {
+        return expire_report_delivery(path, &report);
+    }
+    report.first_delivery_failure_at.get_or_insert(settled_at);
+    report.delivery_failure_count = report.delivery_failure_count.saturating_add(1);
+    let backoff_secs =
+        (1_i64 << report.delivery_failure_count.min(6)).min(MAX_DELIVERY_BACKOFF_SECS);
+    report.next_delivery_at =
+        settled_at.checked_add_signed(chrono::Duration::seconds(backoff_secs));
+    save_report(path, &report)
+}
+
+async fn send_report<C>(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    path: &Path,
+    channel_id: serenity::ChannelId,
+    text: &str,
+    report: &RestartCompletionReport,
+    now: &C,
+) -> Option<Result<(), ClassifiedOutboundPostError>>
+where
+    C: Fn() -> NaiveDateTime + Send + Sync,
+{
+    let nonce = {
+        let (_lock, current) = lock_current_report(path, report).ok().flatten()?;
+        let gate_at = now();
+        if delivery_retry_expired_at(&current, gate_at) {
+            let _ = expire_report_delivery(path, &current);
+            return None;
+        }
+        if current.next_delivery_at.is_some_and(|next| gate_at < next) {
+            return None;
+        }
+        restart_delivery_nonce(&current.attempt)
+    };
+    // The lock is released before HTTP. The nonce fences duplicates for this attempt.
+    Some(
+        super::gateway::send_outbound_message_with_nonce_classified(
+            Arc::clone(http),
+            Arc::clone(shared),
+            channel_id,
+            text,
+            &nonce,
+        )
+        .await
+        .map(|_| ()),
+    )
 }
 
 fn consume_after_send_acceptance(path: &Path, attempt: &RestartAttempt, accepted: bool) {
@@ -435,15 +539,44 @@ fn consume_after_send_acceptance(path: &Path, attempt: &RestartAttempt, accepted
         let _ = compare_delete(path, attempt);
     }
 }
-#[rustfmt::skip]
-fn consume_report_for_routing_failure(path: &Path, attempt: &RestartAttempt, reason: BotChannelRoutingGuardFailure) {
-    if !reason.is_expected_cross_bot_skip() { let _ = compare_delete(path, attempt); }
+fn consume_report_for_routing_failure(
+    path: &Path,
+    report: &RestartCompletionReport,
+    reason: BotChannelRoutingGuardFailure,
+) {
+    if !reason.is_expected_cross_bot_skip()
+        && matches!(
+            compare_delete(path, &report.attempt),
+            Ok(SettleOutcome::Settled)
+        )
+    {
+        tracing::warn!(
+            provider = %report.provider,
+            channel_id = report.channel_id,
+            attempt = %report.attempt.as_str(),
+            "restart report provider mismatch"
+        );
+    }
 }
 pub(super) async fn flush_restart_reports(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
+    flush_restart_reports_with_clock(http, shared, provider, || {
+        chrono::Local::now().naive_local()
+    })
+    .await;
+}
+
+async fn flush_restart_reports_with_clock<C>(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    now: C,
+) where
+    C: Fn() -> NaiveDateTime + Send + Sync,
+{
     let runtime_root = super::runtime_store::agentdesk_root();
     let mut reports = load_restart_reports(provider);
     let predecessors: HashSet<_> = reports
@@ -459,12 +592,7 @@ pub(super) async fn flush_restart_reports(
         }
     });
     for (path, mut report) in reports {
-        if !settle_awaiting_for_flush(
-            &path,
-            &mut report,
-            runtime_root.as_deref(),
-            chrono::Local::now().naive_local(),
-        ) {
+        if !settle_awaiting_for_flush(&path, &mut report, runtime_root.as_deref(), now()) {
             continue;
         }
         if let Some(predecessor) = report.predecessor.as_ref() {
@@ -482,6 +610,20 @@ pub(super) async fn flush_restart_reports(
             let _ = compare_delete(&path, &report.attempt);
             continue;
         }
+        let gate_at = now();
+        let expired = delivery_retry_expired_at(&report, gate_at);
+        if expired {
+            let Some((_lock, current)) = lock_current_report(&path, &report).ok().flatten() else {
+                continue;
+            };
+            if delivery_retry_expired_at(&current, now()) {
+                let _ = expire_report_delivery(&path, &current);
+                continue;
+            }
+        }
+        if !expired && report.next_delivery_at.is_some_and(|next| gate_at < next) {
+            continue;
+        }
         let channel_id = serenity::ChannelId::new(report.channel_id);
         let settings_snapshot = shared.settings.read().await.clone();
         let is_dm = matches!(
@@ -495,7 +637,7 @@ pub(super) async fn flush_restart_reports(
             report.channel_name.as_deref(),
             is_dm,
         ) {
-            consume_report_for_routing_failure(&path, &report.attempt, reason);
+            consume_report_for_routing_failure(&path, &report, reason);
             continue;
         }
         let text = match report.state {
@@ -519,20 +661,32 @@ pub(super) async fn flush_restart_reports(
             RestartReportState::Failed(RestartFailure::Cancelled) => continue,
             RestartReportState::Awaiting => continue,
         };
-        let accepted = send_report(http, shared, &path, channel_id, &text, &report).await;
-        if accepted {
-            if let Some(user_msg_id) = report.user_msg_id {
-                super::turn_view_reconciler::note_intake_turn_completed(
-                    shared,
-                    http,
-                    channel_id,
-                    serenity::MessageId::new(user_msg_id),
-                    report.generation,
-                    "restart_report_complete",
-                )
-                .await;
+        match send_report(http, shared, &path, channel_id, &text, &report, &now).await {
+            Some(Ok(())) => {
+                if let Some(user_msg_id) = report.user_msg_id
+                    && !super::outbound::native_reaction::owner::has_work_for_message(
+                        provider,
+                        channel_id.get(),
+                        user_msg_id,
+                    )
+                    .await
+                {
+                    super::turn_view_reconciler::note_intake_turn_completed(
+                        shared,
+                        http,
+                        channel_id,
+                        serenity::MessageId::new(user_msg_id),
+                        report.generation,
+                        "restart_report_complete",
+                    )
+                    .await;
+                }
+                consume_after_send_acceptance(&path, &report.attempt, true);
             }
-            consume_after_send_acceptance(&path, &report.attempt, true);
+            Some(Err(ClassifiedOutboundPostError::Transient(_))) => {
+                let _ = settle_transient_send(&path, &report, &now);
+            }
+            Some(Err(ClassifiedOutboundPostError::Permanent(_))) | None => {}
         }
     }
 }
@@ -601,6 +755,6 @@ mod tests {
         fs::write(&path, r#"{"version":1,"provider":"claude","channel_id":42,"status":"pending","completed_at":"2026-08-01 00:00:00"}"#).unwrap(); let mut migrated = load_report(&path).unwrap().unwrap(); assert!(matches!(migrated.state, RestartReportState::Awaiting));
         let now = chrono::NaiveDateTime::parse_from_str("2026-08-01 00:06:00", "%Y-%m-%d %H:%M:%S").unwrap(); assert!(settle_awaiting_for_flush(&path, &mut migrated, Some(root.path()), now)); assert!(matches!(report(root.path(), &migrated.attempt).state, RestartReportState::Failed(RestartFailure::Unverified)));
         fs::write(&path, "{").unwrap(); assert!(load_restart_reports_in_root(root.path(), &ctx.provider).is_empty()); assert!(path.with_extension("json.invalid").exists());
-        let fresh = announce_restart_in_root(root.path(), &ctx).unwrap(); consume_report_for_routing_failure(&path, &fresh, BotChannelRoutingGuardFailure::ChannelNotAllowed); assert_eq!(report(root.path(), &fresh).attempt, fresh); settle_restart_in_root(root.path(), &ctx, &fresh, RestartReportState::Succeeded).unwrap(); consume_report_for_routing_failure(&path, &fresh, BotChannelRoutingGuardFailure::ProviderMismatch); assert!(!path.exists());
+        let fresh = announce_restart_in_root(root.path(), &ctx).unwrap(); consume_report_for_routing_failure(&path, &report(root.path(), &fresh), BotChannelRoutingGuardFailure::ChannelNotAllowed); assert_eq!(report(root.path(), &fresh).attempt, fresh); settle_restart_in_root(root.path(), &ctx, &fresh, RestartReportState::Succeeded).unwrap(); consume_report_for_routing_failure(&path, &report(root.path(), &fresh), BotChannelRoutingGuardFailure::ProviderMismatch); assert!(!path.exists());
     }
 }

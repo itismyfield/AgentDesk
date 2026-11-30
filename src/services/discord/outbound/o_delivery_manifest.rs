@@ -45,6 +45,10 @@ pub(super) struct Manifest {
     pub pieces: Vec<Piece>,
     pub completed: bool,
     pub input: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input_by_ticket: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 pub(super) struct Query<'a> {
@@ -72,21 +76,73 @@ pub(super) fn build(root: &Path, query: Query<'_>, deadline: Instant) -> Option<
     build_with_prefix_limit(root, query, deadline, PREFIX_CAP as u64)
 }
 
+pub(super) enum Proof<'a> {
+    Tail,
+    Native(Option<RawCloser<'a>>),
+}
+
+pub(super) struct RawCloser<'a> {
+    pub range: Option<(u64, u64)>,
+    pub witness: &'a crate::services::tui_o::writer::input_facts::native::terminal::RawWitness,
+    pub execution_nonce: &'a str,
+}
+
 /// Frame and fixed guards are read afresh; receipt readback proves the delivered body.
-pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -> Option<Manifest> {
+pub(super) fn build_terminal(
+    root: &Path,
+    query: Query<'_>,
+    deadline: Instant,
+    proof: Proof<'_>,
+) -> Option<Manifest> {
     const GUARD: u64 = 4096;
     let (start, end) = query.range;
     if start >= end || Instant::now() >= deadline {
         return None;
     }
-    let source = delivery_evidence::source(root, query.channel, query.path, query.file)?.source;
+    let cursor = delivery_evidence::source(root, query.channel, query.path, query.file)?;
+    let raw = match &proof {
+        Proof::Native(raw) => {
+            let through = match raw {
+                Some(raw)
+                    if !raw.witness.aborted
+                        && raw
+                            .range
+                            .is_some_and(|(from, to)| from >= start && to == end)
+                        && raw.witness.seals_source(
+                            raw.range,
+                            query.file.1,
+                            raw.execution_nonce,
+                        ) =>
+                {
+                    raw.witness.tail.through
+                }
+                Some(_) => return None,
+                None => end,
+            };
+            if cursor.captured_through < through {
+                return None;
+            }
+            raw.as_ref()
+        }
+        Proof::Tail => None,
+    };
+    let native = matches!(proof, Proof::Native(_));
     let path = query.path;
-    let file_identity = query.file;
     let mut file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    let file_identity = if native {
+        let observed = shadow::capture::file_identity(&opened);
+        if shadow::capture::file_match(&cursor.source, observed) == FileMatch::Other {
+            return None;
+        }
+        observed
+    } else {
+        query.file
+    };
     let matches = |meta: std::fs::Metadata| {
         shadow::capture::file_identity(&meta) == file_identity && meta.len() >= end
     };
-    if !matches(file.metadata().ok()?) {
+    if !matches(opened) {
         return None;
     }
     let window_start = start.saturating_sub(GUARD);
@@ -143,14 +199,35 @@ pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -
             .ok()?;
         #[cfg(test)]
         SOURCE_BYTES.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
-        if read == 0 || read > SOURCE_CAP || line.last() != Some(&b'\n') {
+        if read == 0 || read > SOURCE_CAP {
             return Some(None);
         }
+        let from = start + consumed;
         consumed += read as u64;
+        let newline = line.last() == Some(&b'\n');
+        if let Some(raw) = raw.filter(|raw| from >= raw.witness.tail.through) {
+            if newline
+                || from != raw.witness.tail.through
+                || start + consumed != end
+                || blake3::hash(&line).to_hex().as_str() != raw.witness.tail.digest
+            {
+                return Some(None);
+            }
+        } else if !newline || raw.is_some_and(|raw| start + consumed > raw.witness.tail.through) {
+            return Some(None);
+        }
         digest.update(&line);
         Some(Some(line))
     });
-    let mut plan = derive_lines(query, source, String::new(), lines, deadline, true)?;
+    let mut plan = derive_lines(
+        query,
+        cursor.source,
+        String::new(),
+        lines,
+        deadline,
+        true,
+        native,
+    )?;
     if consumed != end - start
         || !matches(file.metadata().ok()?)
         || !matches(std::fs::metadata(path).ok()?)
@@ -442,6 +519,7 @@ fn derive(
             .map(|line| Some(line.to_vec())),
         deadline,
         through_frame_end,
+        false,
     )
 }
 
@@ -452,6 +530,7 @@ fn derive_lines(
     lines: impl IntoIterator<Item = Option<Vec<u8>>>,
     deadline: Instant,
     through_frame_end: bool,
+    native: bool,
 ) -> Option<Manifest> {
     let interrupted = |value: &serde_json::Value| {
         value["type"] == "user"
@@ -470,6 +549,8 @@ fn derive_lines(
         pieces: Vec::new(),
         completed: false,
         input: None,
+        input_by_ticket: native,
+        failed: false,
     };
     let mut offset = query.range.0;
     let mut saw_body = false;
@@ -485,7 +566,7 @@ fn derive_lines(
             return None;
         }
         let facts = identity::classify(provider(query.provider)?, &value);
-        if manifest.completed {
+        if manifest.completed && !native {
             // A terminal frame may run past the turn end (turn_duration, attachments, session
             // metadata); it stays provable only while those records carry nothing to deliver.
             if interrupted(&value) || !facts.iter().all(|f| matches!(f, RecordFact::Idle(_))) {
@@ -496,12 +577,16 @@ fn derive_lines(
         }
         for fact in &facts {
             match fact {
-                RecordFact::TurnStart(_) if saw_body || manifest.input.is_some() => return None,
+                RecordFact::TurnStart(_) if !native && (saw_body || manifest.input.is_some()) => {
+                    return None;
+                }
                 RecordFact::Prompt(_, text) => {
-                    if saw_body || manifest.input.is_some() {
+                    if !native && (saw_body || manifest.input.is_some()) {
                         return None;
                     }
-                    manifest.input = Some(text.clone());
+                    if manifest.input.is_none() {
+                        manifest.input = Some(text.clone());
+                    }
                 }
                 RecordFact::Blocked(_) => return None,
                 RecordFact::Unit(native, UnitKind::Body, UnitContent::Payload(text)) => {
@@ -529,10 +614,11 @@ fn derive_lines(
                 _ => {}
             }
         }
+        let content = line.strip_suffix(b"\n").unwrap_or(&line);
         let record = CapturedRecord {
             start: offset,
             end: offset + line.len() as u64,
-            line: line[..line.len() - 1].to_vec(),
+            line: content.to_vec(),
         };
         for work in deriver.derive(&record) {
             match work {
@@ -563,13 +649,19 @@ fn derive_lines(
                 value["subtype"].as_str(),
                 Some("stop_hook_summary" | "turn_duration")
             );
-        let completed = native_complete
-            || (!soft_stop
-                && crate::services::tui_turn_state::envelope_is_turn_end_terminator(
-                    query.provider,
-                    &value,
-                ));
-        if completed {
+        let terminator = crate::services::tui_turn_state::envelope_is_turn_end_terminator(
+            query.provider,
+            &value,
+        );
+        let completed = native_complete || (!soft_stop && terminator);
+        if native {
+            // The settled range carries completion authority, including a soft Claude closer.
+            if content.len() == line.len() && !terminator {
+                return None;
+            }
+            manifest.completed = record.end == query.range.1;
+            manifest.failed |= (native_complete || terminator) && interrupted(&value);
+        } else if completed {
             manifest.completed = !interrupted(&value) && saw_body;
             if !manifest.completed {
                 return None;
@@ -584,7 +676,8 @@ fn derive_lines(
             break;
         }
     }
-    (!manifest.body.trim().is_empty() && !manifest.pieces.is_empty()).then_some(manifest)
+    (native || (!manifest.body.trim().is_empty() && !manifest.pieces.is_empty()))
+        .then_some(manifest)
 }
 
 /// Recover raw coverage only when the canonical piece consists of that raw prefix and fence
