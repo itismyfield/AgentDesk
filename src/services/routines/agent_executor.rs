@@ -47,11 +47,11 @@ pub struct RoutineAgentExecutor {
 
 #[derive(Clone)]
 pub struct RoutineAgentPorts {
-    pub(crate) bot_http: Option<Arc<dyn RoutineBotHttpPort>>,
-    pub(crate) failure_admission: Arc<dyn RoutineFailureAdmissionPort>,
-    pub(crate) owner_input: Option<Arc<dyn OwnerInputRuntimePort>>,
-    pub(crate) process: Option<Arc<dyn RoutineProcessPort>>,
-    pub(crate) session_controller: RoutineSessionController,
+    pub bot_http: Option<Arc<dyn RoutineBotHttpPort>>,
+    pub failure_admission: Arc<dyn RoutineFailureAdmissionPort>,
+    pub owner_input: Option<Arc<dyn OwnerInputRuntimePort>>,
+    pub process: Option<Arc<dyn RoutineProcessPort>>,
+    pub session_controller: RoutineSessionController,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

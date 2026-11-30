@@ -30,10 +30,10 @@ pub type InflightEpisodeProbe = fn(&ProviderKind, &str) -> InflightEpisodeLookup
 /// no `turn_nonce` to break the tie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InflightEpisodeIdentity {
-    pub(crate) started_at: String,
-    pub(crate) user_msg_id: u64,
-    pub(crate) turn_nonce: Option<String>,
-    pub(crate) turn_start_offset: Option<u64>,
+    pub started_at: String,
+    pub user_msg_id: u64,
+    pub turn_nonce: Option<String>,
+    pub turn_start_offset: Option<u64>,
 }
 
 /// What the persisted inflight records say about one tmux session.

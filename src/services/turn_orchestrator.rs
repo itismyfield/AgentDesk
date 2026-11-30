@@ -963,7 +963,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn clear(&self, persistence: QueuePersistenceContext) -> ClearChannelResult {
+    pub async fn clear(&self, persistence: QueuePersistenceContext) -> ClearChannelResult {
         self.clear_or_refused(persistence)
             .await
             .unwrap_or(ClearChannelResult {
@@ -984,7 +984,7 @@ impl ChannelMailboxHandle {
     /// so a force cancel does not leave a stale anchor that blocks the next
     /// dispatch. Pass `false` for a pure queue drain.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn purge_queue(
+    pub async fn purge_queue(
         &self,
         persistence: QueuePersistenceContext,
         clear_cancelled_active_anchor: bool,
@@ -1022,7 +1022,7 @@ impl ChannelMailboxHandle {
 
     /// #3864: actor-serialized dedup/merge/persist of restored queue items.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn merge_restored_queue_items(
+    pub async fn merge_restored_queue_items(
         &self,
         items: Vec<Intervention>,
         persistence: QueuePersistenceContext,

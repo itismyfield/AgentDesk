@@ -173,7 +173,7 @@ fn ungroup(snapshot: &mut SnapshotV2, head: &InputAttempt) -> Result<(), String>
 
 /// Parked without positive evidence of no attempt is retained, never rejected or retried.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn migrate_parked(
+pub fn migrate_parked(
     owner: &mut Owner,
     item: &PendingQueueItem,
     proven_unattempted: bool,

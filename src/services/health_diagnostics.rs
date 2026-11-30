@@ -232,8 +232,8 @@ pub async fn load_mailbox_session_states(
 
 /// One health request's session lookups; `not_started` when the deadline passed before they began.
 pub struct MailboxSessions {
-    pub(crate) lookups: SessionLookups,
-    pub(crate) not_started: bool,
+    pub lookups: SessionLookups,
+    pub not_started: bool,
 }
 
 /// Writes each mailbox row's session fields, or its `session_lookup_error`, from `sessions`.

@@ -143,8 +143,8 @@ pub struct PolicyCloseRequest {
     pub interrupt_generation: u64,
     pub observed_before: Instant,
     pub receipt: Box<dyn PolicyReceipt>,
-    pub(crate) active: Arc<AtomicUsize>,
-    pub(crate) persistence: QueuePersistenceContext,
+    pub active: Arc<AtomicUsize>,
+    pub persistence: QueuePersistenceContext,
     /// Set only by the finalizer, when its ledger already holds this exact episode as finalized.
     pub release_reconcile_allowed: bool,
     /// The finalizer's ledger-owned ticket; a commit seals it before the step answers.

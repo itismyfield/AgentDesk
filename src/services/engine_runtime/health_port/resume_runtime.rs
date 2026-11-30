@@ -61,8 +61,8 @@ pub trait ResumeRuntimePort: Send + Sync {
 
 /// The host check applies even without a registry or a channel.
 pub struct ResumePorts<'a, R> {
-    pub(crate) registry: Option<&'a R>,
-    pub(crate) host_refusal: for<'b> fn(
+    pub registry: Option<&'a R>,
+    pub host_refusal: for<'b> fn(
         &'b PgPool,
         Option<&'b ProviderKind>,
         Option<ChannelId>,

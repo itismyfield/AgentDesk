@@ -67,7 +67,7 @@ impl ChannelMailboxRegistry {
     /// production follow-up marks [`ChannelMailboxHandle::recovery_done`] of
     /// the handle that sent the request, never the signal re-resolved by channel.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn recovery_done(&self, channel_id: ChannelId) -> Arc<RecoveryDoneSignal> {
+    pub fn recovery_done(&self, channel_id: ChannelId) -> Arc<RecoveryDoneSignal> {
         let signal = self.handle(channel_id).recovery_done.clone();
         GLOBAL_RECOVERY_DONE_SIGNALS.insert(channel_id, signal.clone());
         signal

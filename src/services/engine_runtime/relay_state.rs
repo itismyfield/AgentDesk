@@ -18,8 +18,8 @@ pub mod registry {
         fn(crate::config::ExecutionIdentityMode, &'static str, &str, Option<&str>) -> bool;
     #[derive(Clone, Copy)]
     pub struct RegistryObservers {
-        pub(in crate::services) identity: IdentityProbe,
-        pub(in crate::services) bump_owner: fn(&TmuxWatcherRegistryGuard),
+        pub identity: IdentityProbe,
+        pub bump_owner: fn(&TmuxWatcherRegistryGuard),
     }
     pub(in crate::services) type TmuxWatcherRegistryGuard = std::sync::MutexGuard<'static, ()>;
     pub struct TmuxWatcherHandle {

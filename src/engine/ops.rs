@@ -20,7 +20,7 @@ mod http_ops;
 pub mod kanban_ops;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use kanban_ops::reopen_done_auto_queue_entries_on_pg_tx;
+pub use kanban_ops::reopen_done_auto_queue_entries_on_pg_tx;
 mod kv_ops;
 mod log_ops;
 pub(crate) mod message_ops;

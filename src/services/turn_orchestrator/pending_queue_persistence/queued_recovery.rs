@@ -12,8 +12,8 @@ use std::io;
 mod tests;
 
 #[derive(Default)]
-pub(crate) struct SnapshotCatalog {
-    pub(crate) snapshots: HashMap<ChannelId, SnapshotRead>,
+pub struct SnapshotCatalog {
+    pub snapshots: HashMap<ChannelId, SnapshotRead>,
     pub(crate) quarantined: Vec<(ChannelId, String)>,
     pub(crate) scan_errors: Vec<String>,
 }

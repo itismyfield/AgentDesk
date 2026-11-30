@@ -5,7 +5,7 @@ use super::*;
 use crate::services::queue::CancelRegistry;
 
 /// What a force-kill drives: the queue cancel's registry and the auto-queue slot reset.
-pub(crate) trait ForceKillRegistry: CancelRegistry + ManagedResetPort {}
+pub trait ForceKillRegistry: CancelRegistry + ManagedResetPort {}
 impl<T: CancelRegistry + ManagedResetPort> ForceKillRegistry for T {}
 
 pub(super) const FORCE_KILL_RETRY_LIMIT: i64 = 5;

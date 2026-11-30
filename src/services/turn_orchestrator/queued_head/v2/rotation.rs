@@ -28,9 +28,9 @@ pub enum HandoffError {
 }
 
 pub struct Target {
-    pub(crate) session_row_id: i64,
-    pub(crate) channel: ChannelId,
-    pub(crate) persistence: QueuePersistenceContext,
+    pub session_row_id: i64,
+    pub channel: ChannelId,
+    pub persistence: QueuePersistenceContext,
 }
 
 #[derive(Serialize)]
@@ -174,7 +174,7 @@ impl Owner {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn reserve_rotation<'a>(
+    pub async fn reserve_rotation<'a>(
         &mut self,
         soft_bytes: Option<u64>,
         eligible: impl FnOnce(u64) -> bool,

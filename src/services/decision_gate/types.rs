@@ -82,10 +82,10 @@ pub enum Question {
 }
 
 pub struct DecisionRequest {
-    pub(crate) scope: Scope,
-    pub(crate) template_version: String,
-    pub(crate) input_text: String,
-    pub(crate) question: Question,
+    pub scope: Scope,
+    pub template_version: String,
+    pub input_text: String,
+    pub question: Question,
 }
 
 #[derive(Debug, PartialEq)]

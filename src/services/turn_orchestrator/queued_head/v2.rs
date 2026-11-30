@@ -249,7 +249,7 @@ impl Owner {
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub(crate) fn commit_for_tests(&mut self, next: SnapshotV2) -> Result<(), String> {
+    pub fn commit_for_tests(&mut self, next: SnapshotV2) -> Result<(), String> {
         self.commit(next)
     }
 
