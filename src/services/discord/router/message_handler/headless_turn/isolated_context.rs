@@ -66,7 +66,7 @@ impl IsolatedRoutineProcess {
             }
         }
         let takes_primary = marked?;
-        if !takes_primary && !visible {
+        if !takes_primary {
             return Ok(None);
         }
         if !routine_metadata::routine_process_turn(metadata) {
