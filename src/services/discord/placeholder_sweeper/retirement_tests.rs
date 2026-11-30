@@ -103,8 +103,14 @@ async fn tick_retries_5xx_and_then_edits_the_legacy_placeholder() {
     let lpath = seed(&row(legacy, false), 600);
     let before_l = fingerprint(&lpath);
     let mut tracker = StalledEditTracker::default();
-    tick::run_placeholder_sweeper_tick(&discord.http, &shared, &ProviderKind::Claude, &mut tracker)
-        .await;
+    tick::run_placeholder_sweeper_tick(
+        &discord.http,
+        &shared,
+        &ProviderKind::Claude,
+        &mut tracker,
+        false,
+    )
+    .await;
     assert_eq!(
         fingerprint(&lpath),
         before_l,
@@ -117,8 +123,14 @@ async fn tick_retries_5xx_and_then_edits_the_legacy_placeholder() {
             .all(|c| c.starts_with("GET"))
     );
     unavailable.store(false, Ordering::Relaxed);
-    tick::run_placeholder_sweeper_tick(&discord.http, &shared, &ProviderKind::Claude, &mut tracker)
-        .await;
+    tick::run_placeholder_sweeper_tick(
+        &discord.http,
+        &shared,
+        &ProviderKind::Claude,
+        &mut tracker,
+        false,
+    )
+    .await;
     assert!(
         discord
             .calls_for(legacy)
@@ -166,8 +178,14 @@ async fn tick_dead_pane_reclaims_only_legacy_turn_and_requests_tmux_kill_pg() {
     take_requested_intents_for_test();
     let kills_before =
         crate::services::provider::cancel_token_cleanup::executor::tmux_kill_dispatches_for_test();
-    tick::run_placeholder_sweeper_tick(&discord.http, &shared, &ProviderKind::Claude, &mut tracker)
-        .await;
+    tick::run_placeholder_sweeper_tick(
+        &discord.http,
+        &shared,
+        &ProviderKind::Claude,
+        &mut tracker,
+        false,
+    )
+    .await;
     let intents = take_requested_intents_for_test();
     assert!(token.cancelled.load(Ordering::Relaxed));
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
@@ -609,7 +627,8 @@ mod placeholder_sweeper_tick_tests {
 
         let mut tracker = StalledEditTracker::default();
         for _ in 0..2 {
-            run_placeholder_sweeper_tick(&discord.http, &shared, &PROVIDER, &mut tracker).await;
+            run_placeholder_sweeper_tick(&discord.http, &shared, &PROVIDER, &mut tracker, false)
+                .await;
         }
 
         let calls = discord.calls_for(row);
@@ -674,7 +693,7 @@ mod placeholder_sweeper_tick_tests {
         }
 
         let mut tracker = StalledEditTracker::default();
-        run_placeholder_sweeper_tick(&discord.http, &shared, &PROVIDER, &mut tracker).await;
+        run_placeholder_sweeper_tick(&discord.http, &shared, &PROVIDER, &mut tracker, false).await;
 
         assert_eq!(
             discord.calls_for(channel),

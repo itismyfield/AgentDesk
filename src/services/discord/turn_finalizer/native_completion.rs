@@ -59,7 +59,13 @@ pub(in crate::services::discord) async fn record(
         return;
     }
     match read_run(evidence, source) {
-        Ok((body, events)) => write(shared, &row, &source.session_id, &body, &events, actor).await,
+        Ok((body, events)) => {
+            crate::services::discord::outbound::native_reaction::activation::capture(
+                shared, evidence,
+            )
+            .await;
+            write(shared, &row, &source.session_id, &body, &events, actor).await;
+        }
         Err(error) => tracing::warn!(
             channel_id = row.channel_id,
             user_msg_id = row.user_msg_id,

@@ -404,6 +404,8 @@ impl Failure {
         watch: Result<Option<row_removed::Watch>, String>,
         result: Result<(), String>,
     ) -> Result<(), String> {
+        let pre_key_hold =
+            crate::services::claude_tui::owner_input::pre_key_hold_enabled(turn.channel_id);
         let read = crate::services::claude::herdr_turn::take_retry_probe();
         let Err(error) = result else { return Ok(()) };
         let bound = crate::services::claude::herdr_turn::take_owner_bound_failure();
@@ -414,6 +416,18 @@ impl Failure {
             || turn.cancel.native_stop.receipt_sink().stopped_before_key();
         let unsent = !self.recovery.repaired() && !bound && error.starts_with("NotSent(");
         if self.herdr_seed_stopped(&turn.cancel) {
+            return Err(error);
+        }
+        if pre_key_hold && unsent && !stopped && error.starts_with("NotSent(\"invalid_prompt:") {
+            let channel = poise::serenity_prelude::ChannelId::new(turn.channel_id);
+            let result = tokio::runtime::Handle::current().block_on(self.fail(
+                turn.shared.cloned(),
+                channel,
+                error.clone(),
+            ));
+            if let Err(cause) = result {
+                tracing::warn!(channel_id = turn.channel_id, %cause, "invalid input settlement deferred");
+            }
             return Err(error);
         }
         // A refusal typed by a cause a later look may clear waits; it counts no failed start.

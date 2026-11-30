@@ -131,7 +131,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
                 assert_eq!(request.user_msg_id, expected.user_msg_id);
                 assert_eq!(request.user_text, expected.user_text);
                 effects.fetch_add(1, Ordering::SeqCst);
-                Ok(crate::services::discord::IntakeExecution::Executed)
+                Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
             });
             let history = HistoryHttp::start(f).await;
             history.state.release.add_permits(1);

@@ -135,7 +135,7 @@ fn late_claude_source_posts_with_body_disabled_while_legacy_still_relays() {
             let ctx = discord_mock::serenity_context(proxy, gateway).await;
             registry
                 .set_utility_bot_http_for_tests(
-                    crate::services::discord::bot_role::UtilityBotRole::Notify,
+                    crate::domain::bot_role::UtilityBotRole::Notify,
                     ctx.http.clone(),
                 )
                 .await;

@@ -262,7 +262,7 @@ pub(super) async fn episode<P: DiscordPort>(
     plan: &Manifest,
     deadline: Instant,
 ) -> Option<EpisodeCovered> {
-    if !plan.completed || plan.input.is_none() {
+    if !plan.completed || (plan.input.is_none() && !plan.input_by_ticket) {
         return None;
     }
     let local = tokio::time::timeout_at(
@@ -353,6 +353,7 @@ async fn terminal_manifest(root: &Path, frame: &Frame<'_>, deadline: Instant) ->
                     range,
                 },
                 deadline,
+                manifest::Proof::Tail,
             )
         }),
     )

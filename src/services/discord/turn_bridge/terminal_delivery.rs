@@ -1294,7 +1294,7 @@ mod tests {
             "E15-LINE-150\n".repeat(90)
         );
 
-        assert!(body.len() > crate::services::discord::DISCORD_MSG_LIMIT);
+        assert!(body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT);
         assert!(terminal_delivery_should_send_new_chunks(true, &body));
         assert!(!terminal_delivery_should_send_new_chunks(
             true,
@@ -1314,7 +1314,7 @@ mod tests {
     fn korean_answer_under_the_character_limit_stays_one_message() {
         let body = "한".repeat(900);
         assert!(
-            body.len() > crate::services::discord::DISCORD_MSG_LIMIT,
+            body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT,
             "2700 bytes, over the byte limit"
         );
         assert!(!terminal_delivery_should_send_new_chunks(true, &body));
@@ -1363,7 +1363,7 @@ mod tests {
         assert!(
             chunks
                 .iter()
-                .all(|chunk| chunk.len() <= crate::services::discord::DISCORD_MSG_LIMIT)
+                .all(|chunk| chunk.len() <= crate::domain::message_split::DISCORD_MSG_LIMIT)
         );
         assert_eq!(chunks.concat(), body);
         assert_eq!(
@@ -2123,7 +2123,7 @@ mod tests {
     // this `#[cfg(test)] mod tests` block => ZERO production LoC.
     mod a0_characterization_tests {
         use super::super::terminal_delivery_should_send_new_chunks as should_send;
-        use crate::services::discord::DISCORD_MSG_LIMIT;
+        use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
         #[test]
         fn a0_terminal_delivery_predicate_gates_on_can_chain_and_over_limit() {

@@ -3,8 +3,9 @@ pub(crate) use measurement::degraded_reasons;
 
 use serde_json::{Value, json};
 
-use super::contract::{FixSafety, SecurityExposure, Severity};
+use super::contract::{SecurityExposure, Severity};
 use super::startup::LATEST_STARTUP_DOCTOR_ENDPOINT;
+use crate::domain::fix_safety::FixSafety;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ClassifiedReason {
@@ -119,6 +120,17 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             security_exposure: SecurityExposure::OperationalMetadata,
             summary: format!("provider {provider} runs as standby without a gateway session"),
             next_step: format!("confirm which node holds the {provider} gateway singleton lease"),
+        },
+        // Same standby family and severity as `gateway_standby`: the writer channels wait for
+        // the gateway node rather than failing.
+        ["provider", provider, "tui_output_requires_gateway"] => ClassifiedReason {
+            raw: raw.to_string(),
+            subsystem: "provider_runtime",
+            severity: Severity::Warning,
+            fix_safety: FixSafety::ReadOnly,
+            security_exposure: SecurityExposure::OperationalMetadata,
+            summary: format!("provider {provider} leaves its TUI writer channels to the gateway"),
+            next_step: format!("confirm the {provider} gateway node is up to serve those channels"),
         },
         ["provider", provider, "deferred_hooks_backlog", count] => ClassifiedReason {
             raw: raw.to_string(),
@@ -315,8 +327,9 @@ pub(crate) fn is_loopback_base_url(base: &str) -> bool {
 mod health_classification_tests {
     use serde_json::json;
 
-    use super::super::contract::{FixSafety, Severity};
+    use super::super::contract::Severity;
     use super::{LATEST_STARTUP_DOCTOR_ENDPOINT, classify_degraded_reason, reasons_evidence};
+    use crate::domain::fix_safety::FixSafety;
 
     #[test]
     fn startup_doctor_reasons_point_to_latest_report_endpoint() {
@@ -363,6 +376,17 @@ mod health_classification_tests {
         assert_eq!(standby.fix_safety, FixSafety::ReadOnly);
         assert!(standby.summary.contains("standby"));
         assert_ne!(standby.summary, standby.raw);
+    }
+
+    /// The writer-channel restriction is classified with standby, not left to the catch-all.
+    #[test]
+    fn tui_gateway_reason_is_classified_with_standby() {
+        let reason = classify_degraded_reason("provider:codex:tui_output_requires_gateway");
+
+        assert_eq!(reason.subsystem, "provider_runtime");
+        assert_eq!(reason.severity, Severity::Warning);
+        assert!(reason.summary.contains("codex"));
+        assert_ne!(reason.summary, reason.raw);
     }
 
     #[test]

@@ -924,7 +924,7 @@ impl TurnGateway for DiscordGateway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::DISCORD_MSG_LIMIT;
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use std::sync::Mutex;
 
     #[test]

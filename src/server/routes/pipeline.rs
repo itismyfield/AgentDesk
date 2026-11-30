@@ -9,7 +9,7 @@ use serde_json::json;
 use super::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::pipeline_override::{PipelineOverrideError, PipelineOverrideService};
-pub use crate::services::pipeline_routes::PipelineStageInput as PutStageItem;
+use crate::services::pipeline_routes::PipelineStageInput as PutStageItem;
 use crate::services::pipeline_routes::{PipelineRouteError, PipelineRouteService};
 
 fn pg_unavailable() -> AppError {

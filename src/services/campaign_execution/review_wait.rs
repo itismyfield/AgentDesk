@@ -4,17 +4,16 @@ use sqlx::{PgPool, Postgres, Transaction};
 use crate::db::server_campaigns::{
     self as store, CommandOutcome, ReceiptResponse, StoreError, command_transaction::StoreRequest,
 };
-use crate::domain::campaign::model::ReviewedCandidate;
+use crate::domain::campaign::evidence::{EvidenceEnvelope, EvidencePayload, EvidenceStatus, admit};
+use crate::domain::campaign::evidence_gate::{GateReason, StageAssessment, Verdict};
+use crate::domain::campaign::model::*;
 
 use super::commands;
-use super::control::{command_fingerprint, observe_action, validate_new_start};
-use super::evidence::{EvidenceEnvelope, EvidencePayload, EvidenceStatus, admit};
-use super::evidence_gate::{GateReason, StageAssessment, Verdict};
-use super::model::*;
-use super::profile::{ReviewExtent, ReviewRange};
+use super::control::{observe_action, validate_new_start};
 use super::review_dispatch::{ReviewError, WebGptReply};
-use super::review_gate::*;
 use super::stage_fsm::{Transition, accept_stage_result};
+use crate::domain::campaign::profile::{ReviewExtent, ReviewRange};
+use crate::domain::campaign::review_gate::*;
 
 pub(super) async fn record(
     pool: &PgPool,

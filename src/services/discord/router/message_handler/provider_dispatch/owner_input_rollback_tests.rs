@@ -1312,7 +1312,7 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
         0,
     );
     row.born_generation = shared.restart.current_generation.saturating_sub(1);
-    row.restart_mode = Some(discord::InflightRestartMode::DrainRestart);
+    row.restart_mode = Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     row.restart_generation = Some(shared.restart.current_generation);
     inflight::save_inflight_state(&row).unwrap();
 

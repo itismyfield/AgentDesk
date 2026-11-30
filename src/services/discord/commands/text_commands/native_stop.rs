@@ -38,7 +38,7 @@ pub(super) async fn handle(
                 stop.interrupt("!stop").await;
             }
             CommandStop::Stop(stop) => {
-                let policy = super::super::super::turn_bridge::TmuxCleanupPolicy::PreserveSession;
+                let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession;
                 let termination_recorded = stop.stop(policy, "!stop").await.termination_recorded;
                 crate::services::turn_cancel_finalizer::finalize_turn_cancel(
                         crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_text_stop(

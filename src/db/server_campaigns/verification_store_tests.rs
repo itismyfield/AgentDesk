@@ -1,16 +1,19 @@
 use crate::campaign_adapter::stage_fsm::test_support as fsm;
 use crate::db::server_campaigns::*;
+use crate::domain::campaign::evidence::{
+    EvidenceEnvelope, EvidenceStatus, TuiPayload, TuiSubmission,
+};
 use crate::domain::campaign::model::*;
+use crate::domain::campaign::profile::{ExecutedTest, ExecutionEnvironment, TestOutcome};
+use crate::domain::campaign::verification_run::{
+    ArtifactRef, ListedTest, NotSentReason, PhaseInitiation, PhaseInput, PhaseKind, PhaseOutput,
+    ProcessIdentity, TerminationObservation, TreeState, VerificationCollection, digest_of,
+    plan_scope,
+};
 use crate::services::campaign_execution::{
     control::test_support as domain,
-    evidence::{EvidenceEnvelope, EvidenceStatus, TuiPayload, TuiSubmission},
     evidence_gate::test_support::{REPO, workspace},
-    profile::{ExecutedTest, ExecutionEnvironment, TestOutcome},
-    verification_run::{
-        ArtifactRef, ListedTest, NotSentReason, PhaseInitiation, PhaseInput, PhaseKind,
-        PhaseOutput, ProcessIdentity, TerminationObservation, TreeState, VerificationCollection,
-        digest_of, plan_scope, test_support as a1,
-    },
+    verification_run::test_support as a1,
 };
 use crate::services::krx_db_tests::server_campaigns_storage::{
     Harness, applied, envelope, execute, send, stop,

@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use super::TmuxCleanupPolicy;
 use super::interrupt_policy::ProviderTurnInterruptOutcome;
+use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::claude_tui::host_input::MutationGate;
 use crate::services::provider::cancel_token_cleanup::executor::ExpectedBinding;

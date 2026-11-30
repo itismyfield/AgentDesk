@@ -44,7 +44,9 @@ fn imessage_notice_unknown_boundaries_keep_the_whole_prompt() {
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
             shown(text),
-            crate::services::discord::input_notice_line(&format!("iMessage: {flat}"))
+            crate::services::discord::session_notice::input_notice::input_notice_line(&format!(
+                "iMessage: {flat}"
+            ))
         );
     }
 }

@@ -295,6 +295,38 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
 }
 
 #[test]
+fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let barred = Fixture::at(path.clone(), 85360003, true);
+    bar(&barred);
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    let history = &barred.history;
+    assert_eq!(
+        history.record_native_outcome(NS, &barred.ticket, &outcome),
+        Ok(true)
+    );
+    assert_eq!(
+        history.ack_native_cleanup(NS, &barred.ticket, &outcome),
+        Ok(true)
+    );
+    let other = Fixture::at(path.clone(), 85360004, true);
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let [dev, ino] = barred.ticket.source.as_ref().unwrap().file;
+    for (stored, seen) in [([dev + 1, ino], Some(1)), ([dev, ino + 1], None)] {
+        let file = [json!([dev, ino]), json!(stored)].map(|file| file.to_string());
+        std::fs::write(&path, raw.replace(&file[0], &file[1])).unwrap();
+        let view =
+            Registry::at(path.clone()).native_classification_for_channel(other.ticket.channel_id);
+        assert_eq!(
+            view.ok().map(|view| view.registrations.len()),
+            seen,
+            "{stored:?}"
+        );
+    }
+}
+
+#[test]
 fn kept_views_equal_fresh_results_in_both_modes_and_orders() {
     let (_runtime, dir) = scratch();
     let path = dir.path().join("frames.json");

@@ -153,7 +153,7 @@ mod tests {
         done_result_requires_full_terminal_replay, prompt_too_long_detail_from_guidance,
         prompt_too_long_guidance, terminal_delivery_response_after_offset,
     };
-    use crate::services::discord::DISCORD_MSG_LIMIT;
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
     #[test]
     fn terminal_delivery_after_rollover_includes_authoritative_tail() {

@@ -738,7 +738,7 @@ mod sentinel_overwrite_clamp_tests {
     #[test]
     fn replay_gate_does_not_reset_offset_for_short_sentinel() {
         let sentinel = "⚠ tool-only turn, no assistant text"; // ~40 bytes, < 8000
-        assert!(sentinel.len() <= super::super::super::DISCORD_MSG_LIMIT);
+        assert!(sentinel.len() <= crate::domain::message_split::DISCORD_MSG_LIMIT);
         // streamed text this turn, prior offset > 0, sentinel == full_response:
         // the replay gate STILL returns false because of the length floor.
         assert!(!done_result_requires_full_terminal_replay(

@@ -5,7 +5,6 @@ pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
 pub(crate) mod agentdesk_config;
 mod answer_flush_barrier;
-pub(crate) mod bot_role;
 pub(crate) mod busy_followup_retry_store;
 #[cfg(unix)]
 pub(crate) mod herdr_terminate;
@@ -250,10 +249,7 @@ mod tui_prompt_relay;
 pub(crate) use adk_runtime::services::discord::replay_policy;
 use adk_runtime::services::discord::tui_task_card;
 #[cfg(test)]
-pub(crate) use session_notice::input_notice::INPUT_NOTICE_RUNS;
-#[cfg(test)]
 pub(crate) use session_notice::input_notice::input_notice_content;
-pub(crate) use session_notice::input_notice::input_notice_line;
 #[cfg(all(test, unix))]
 pub(crate) use tmux::commit_codex_watcher_restore_for_tests;
 #[cfg(all(test, unix))]
@@ -308,8 +304,6 @@ pub(in crate::services::discord) use recovery_engine as recovery;
 // #3038 S1: re-export the extracted cluster type so the `SharedData` field
 // declaration and constructor literals reference it without a module-qualified
 // path (surface freeze, #3294/#3295 pattern).
-pub(crate) use crate::domain::lifecycle::InflightRestartMode;
-pub(crate) use crate::services::cluster::intake_turn::{IntakeExecution, IntakeRequest};
 pub(crate) use crate::services::turn_orchestrator::HeadlessTurnStartError;
 pub(crate) use queue_io::decision_drain;
 pub(crate) use queue_io::input_ingress::takes_start as owner_takes_start;
@@ -352,7 +346,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-pub(crate) use turn_bridge::TmuxCleanupPolicy;
 
 use tokio::sync::Mutex;
 
@@ -447,7 +440,6 @@ pub use settings::{
 pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
 
 /// Discord message length limit
-pub(super) use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
 #[cfg(test)]
 pub(in crate::services::discord) use synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;

@@ -18,8 +18,6 @@ use super::{
 use crate::server::dto::analytics::AnalyticsErrorResponse;
 use crate::services::analytics as analytics_service;
 
-pub(crate) use crate::services::analytics::build_rate_limit_provider_payloads_pg;
-
 const ANALYTICS_CACHE_TTL: StdDuration = StdDuration::from_secs(60);
 const ANALYTICS_CACHE_MAX_ENTRIES: usize = 4096;
 /// #2049 Finding 10: prefix appended to every analytics cache key. Bumping

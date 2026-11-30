@@ -1,8 +1,10 @@
 //! Local control work is independent of provider execution and the gateway role.
 use super::*;
+use crate::logging::pg_census;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup;
 use std::collections::HashSet;
 use std::sync::Mutex;
+use tracing::Instrument as _;
 
 pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let Some(pool) = shared.pg_pool.clone() else {
@@ -17,7 +19,10 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 publish_routing_owner(&shared, &provider).await;
-                if let Err(error) = cleanup::advance_pending(&pool, provider.as_str()).await {
+                if let Err(error) = cleanup::advance_pending(&pool, provider.as_str())
+                    .instrument(pg_census::path("owner_cleanup.advance_pending"))
+                    .await
+                {
                     tracing::warn!(%error,"stored owner transition remains pending");
                 }
                 let config = crate::config_live_reload::current();
@@ -35,7 +40,8 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 };
                 let rows = match tokio::time::timeout(
                     Duration::from_secs(3),
-                    cleanup::due(&pool, provider.as_str(), &local),
+                    cleanup::due(&pool, provider.as_str(), &local)
+                        .instrument(pg_census::path("owner_cleanup.due")),
                 )
                 .await
                 {
@@ -83,7 +89,9 @@ pub(super) async fn refresh_writers(
     provider: &ProviderKind,
     config: Option<&crate::services::tui_o::shadow::tap::TuiOConfig>,
 ) {
-    super::owner_execution::refresh(provider, shared.pg_pool.as_ref()).await;
+    super::owner_execution::refresh(provider, shared.pg_pool.as_ref())
+        .instrument(pg_census::path("owner_cleanup.execution_refresh"))
+        .await;
     super::o_writer_host::resume_gateway(shared, provider, config).await;
     if config.is_some() {
         super::o_writer_host::spawn_execution(shared, provider, config);

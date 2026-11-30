@@ -641,7 +641,8 @@ src/
 │   ├── auto_queue_tests.rs
 │   ├── intake_stage.rs
 │   ├── intake_timing.rs
-│   └── intake_timing_tests.rs
+│   ├── intake_timing_tests.rs
+│   └── pg_census.rs
 ├── reconcile/
 │   └── boot_lease_tests.rs
 ├── runtime_layout/
@@ -663,8 +664,7 @@ src/
 │   │   ├── analytics.rs
 │   │   ├── dispatches.rs
 │   │   ├── kanban.rs
-│   │   ├── mod.rs
-│   │   └── settings.rs
+│   │   └── mod.rs
 │   ├── maintenance/
 │   │   ├── mod.rs
 │   │   └── storage_jobs.rs
@@ -908,8 +908,6 @@ src/
 │   │   ├── registry.rs
 │   │   └── status.rs
 │   ├── bind_security_diagnostics.rs
-│   ├── cluster.rs
-│   ├── cluster_session_routing.rs
 │   ├── cron_catalog.rs
 │   ├── dashboard_auth.rs
 │   ├── dashboard_provision.rs
@@ -927,7 +925,6 @@ src/
 │   ├── routine_script_audit.rs
 │   ├── routine_services.rs
 │   ├── startup_preflight.rs
-│   ├── state.rs
 │   ├── task_dispatch_claims.rs
 │   ├── task_dispatch_claims_replay_tests.rs
 │   ├── test_phase_runs.rs
@@ -1267,6 +1264,8 @@ src/
 │   │   │   └── same_session_source_tests.rs
 │   │   ├── host_input/
 │   │   │   ├── busy/
+│   │   │   │   ├── herdr/
+│   │   │   │   │   └── observation.rs
 │   │   │   │   ├── herdr.rs
 │   │   │   │   ├── herdr_tests.rs
 │   │   │   │   ├── idle_compaction_tests.rs
@@ -2000,6 +1999,7 @@ src/
 │   │   │   ├── relay_auto_heal.rs
 │   │   │   ├── relay_dead_reattach.rs
 │   │   │   ├── relay_progress.rs
+│   │   │   ├── role_expected.rs
 │   │   │   ├── routine_ports.rs
 │   │   │   ├── routine_process.rs
 │   │   │   ├── routine_reset.rs
@@ -2238,6 +2238,14 @@ src/
 │   │   │   │   ├── production_nonce_tests.rs
 │   │   │   │   ├── resolved.rs
 │   │   │   │   └── routine_incident_nonce.rs
+│   │   │   ├── native_reaction/
+│   │   │   │   ├── activation.rs
+│   │   │   │   ├── mod.rs
+│   │   │   │   ├── native_reaction_tests.rs
+│   │   │   │   ├── owner.rs
+│   │   │   │   ├── recover.rs
+│   │   │   │   ├── settle.rs
+│   │   │   │   └── store.rs
 │   │   │   ├── o_writer_io/
 │   │   │   │   ├── agy.rs
 │   │   │   │   └── attachment.rs
@@ -2372,6 +2380,8 @@ src/
 │   │   │   │   │       ├── actual_close_tests.rs
 │   │   │   │   │       ├── custody_tests.rs
 │   │   │   │   │       └── left_herdr_tests.rs
+│   │   │   │   ├── drive/
+│   │   │   │   │   └── hold_episode_tests.rs
 │   │   │   │   ├── drive_tests/
 │   │   │   │   │   ├── claimed_followers_tests.rs
 │   │   │   │   │   └── retry_wait_tests.rs
@@ -2391,6 +2401,7 @@ src/
 │   │   │   │   ├── closed.rs
 │   │   │   │   ├── closed_tests.rs
 │   │   │   │   ├── cold.rs
+│   │   │   │   ├── delay_notice.rs
 │   │   │   │   ├── drive.rs
 │   │   │   │   ├── drive_tests.rs
 │   │   │   │   ├── effect.rs
@@ -3919,7 +3930,6 @@ src/
 │   │   ├── agentdesk_config_snapshot_tests.rs
 │   │   ├── agentdesk_memory_tests.rs
 │   │   ├── answer_flush_barrier.rs
-│   │   ├── bot_role.rs
 │   │   ├── bot_runtime.rs
 │   │   ├── bot_settings_state.rs
 │   │   ├── busy_followup_retry_store.rs
@@ -5509,6 +5519,7 @@ src/
 │   │   │   │   ├── control_tests.rs
 │   │   │   │   ├── decision.rs
 │   │   │   │   ├── effort_continue.rs
+│   │   │   │   ├── hold_notice.rs
 │   │   │   │   ├── migration.rs
 │   │   │   │   ├── migration_tests.rs
 │   │   │   │   ├── origin.rs
@@ -5530,7 +5541,8 @@ src/
 │   │   │   │   ├── sources.rs
 │   │   │   │   ├── start_failure.rs
 │   │   │   │   ├── start_failure_tests.rs
-│   │   │   │   └── unit_tests.rs
+│   │   │   │   ├── unit_tests.rs
+│   │   │   │   └── unkeyed.rs
 │   │   │   ├── v2_types/
 │   │   │   │   ├── cold_source.rs
 │   │   │   │   ├── effort_restart.rs
@@ -5547,8 +5559,10 @@ src/
 │   │   │   └── v2_types.rs
 │   │   ├── registry_purge/
 │   │   │   ├── closed_gate_tests.rs
-│   │   │   └── current_entry_tests.rs
+│   │   │   ├── current_entry_tests.rs
+│   │   │   └── idle_verdict.rs
 │   │   ├── active_source_dedup.rs
+│   │   ├── actor_lifetime.rs
 │   │   ├── captured_ready_delivery.rs
 │   │   ├── checked_purge.rs
 │   │   ├── claim_observation.rs
@@ -5758,6 +5772,7 @@ src/
 │   ├── observed_task.rs
 │   ├── parsed_bytes.rs
 │   ├── redact.rs
+│   ├── retention_days.rs
 │   ├── secret_file.rs
 │   └── wip_detect.rs
 ├── adk_base_lib.rs

@@ -9,6 +9,8 @@ use super::{
     INITIAL_DELAY_SECS, SWEEP_HEARTBEAT_INTERVAL_SWEEPS, SWEEP_INTERVAL_SECS, SharedData,
     StalledEditTracker, SweepPassReport, run_placeholder_sweep_pass,
 };
+#[cfg(unix)]
+use crate::services::discord::outbound::native_reaction::activation as native_reaction;
 use crate::services::provider::ProviderKind;
 
 fn should_log_sweep_report(report: SweepPassReport, sweeps_since_heartbeat: u64) -> bool {
@@ -29,10 +31,18 @@ pub(in crate::services::discord) fn spawn_placeholder_sweeper(
     tokio::spawn(async move {
         let mut stalled_tracker = StalledEditTracker::default();
         let mut sweeps_since_heartbeat = 0u64;
-        tokio::time::sleep(tokio::time::Duration::from_secs(INITIAL_DELAY_SECS)).await;
+        let mut native_tick = 0u8;
+        wait_for_tick(&http, &shared, &provider, INITIAL_DELAY_SECS).await;
         loop {
-            let tick =
-                run_placeholder_sweeper_tick(&http, &shared, &provider, &mut stalled_tracker).await;
+            let tick = run_placeholder_sweeper_tick(
+                &http,
+                &shared,
+                &provider,
+                &mut stalled_tracker,
+                native_tick == 0,
+            )
+            .await;
+            native_tick = (native_tick + 1) % 10;
             sweeps_since_heartbeat = sweeps_since_heartbeat.saturating_add(1);
             if should_log_sweep_report(tick.pass, sweeps_since_heartbeat) || tick.drained_any() {
                 let ts = chrono::Local::now().format("%H:%M:%S");
@@ -50,9 +60,25 @@ pub(in crate::services::discord) fn spawn_placeholder_sweeper(
                 );
                 sweeps_since_heartbeat = 0;
             }
-            tokio::time::sleep(tokio::time::Duration::from_secs(SWEEP_INTERVAL_SECS)).await;
+            wait_for_tick(&http, &shared, &provider, SWEEP_INTERVAL_SECS).await;
         }
     });
+}
+
+async fn wait_for_tick(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    secs: u64,
+) {
+    let interval = tokio::time::Duration::from_secs(secs);
+    #[cfg(unix)]
+    native_reaction::wait_for_tick(http, shared, provider, interval).await;
+    #[cfg(not(unix))]
+    {
+        let _ = (http, shared, provider);
+        tokio::time::sleep(interval).await;
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -79,7 +105,10 @@ pub(in crate::services::discord) async fn run_placeholder_sweeper_tick(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     stalled_tracker: &mut StalledEditTracker,
+    recover_native: bool,
 ) -> TickReport {
+    #[cfg(not(unix))]
+    let _ = recover_native;
     let pass = run_placeholder_sweep_pass(http, shared, provider, stalled_tracker).await;
     // #3296: reconcile durable aborted-anchor markers — retry the ✅ for
     // markers a terminal commit already covered, and apply the TTL'd
@@ -103,6 +132,8 @@ pub(in crate::services::discord) async fn run_placeholder_sweeper_tick(
     // A busy-notice binding left without a turn ages out here; spent retry budgets and
     // unreadable records are kept, so age never re-arms a retry.
     let swept_busy_retry_bindings = super::super::busy_followup_retry_store::sweep_expired();
+    #[cfg(unix)]
+    native_reaction::tick(http, shared, provider, recover_native).await;
     TickReport {
         pass,
         drained_abort_markers,
@@ -110,4 +141,19 @@ pub(in crate::services::discord) async fn run_placeholder_sweeper_tick(
         drained_abandon_requests,
         swept_busy_retry_bindings,
     }
+}
+
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) async fn run_first_tick_for_test(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+) {
+    run_placeholder_sweeper_tick(
+        http,
+        shared,
+        &ProviderKind::Claude,
+        &mut StalledEditTracker::default(),
+        true,
+    )
+    .await;
 }

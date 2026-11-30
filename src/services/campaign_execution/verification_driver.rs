@@ -9,18 +9,17 @@ use crate::db::server_campaigns::{
     self as store, CommandOutcome, ReceiptResponse, StoreError, StoreResult,
     command_transaction::StoreRequest,
 };
+use crate::domain::campaign::execution_pin::{ExecutionPin, PinError, RequirementsSnapshot};
+use crate::domain::campaign::model::*;
 
 use super::adk_adapter::{AdapterError, AdkAdapter};
 use super::commands;
-use super::control::command_fingerprint;
-use super::execution_pin::{ExecutionPin, PinError, RequirementsSnapshot};
 use super::host_worker::{HostWorker, WorkerError, WorkerTurn};
-use super::model::*;
 use super::runtime_profile::{RuntimeError, RuntimeProfile};
 use super::stage_fsm::validate_verification_start;
-use super::verification_run::{PhaseInitiation, PhaseKind, VerificationError};
 use super::verification_runner::{LaunchContext, RunningPhase, Settled};
 use super::verification_spec::adk_verification_spec;
+use crate::domain::campaign::verification_run::{PhaseInitiation, PhaseKind, VerificationError};
 
 pub struct VerificationRequest<'a> {
     pub execution: &'a str,

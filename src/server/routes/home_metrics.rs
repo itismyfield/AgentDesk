@@ -15,7 +15,7 @@ use serde_json::json;
 use sqlx::Row;
 use std::collections::BTreeMap;
 
-use super::{AppState, analytics};
+use super::AppState;
 
 /// Default lookback window for the home KPI sparklines.
 const DEFAULT_DAYS: i64 = 14;
@@ -91,7 +91,8 @@ pub async fn home_kpi_trends(
 
     // ── Rate-limit current value + flat sparkline ─────────────────────────
     let rate_limit_providers =
-        analytics::build_rate_limit_provider_payloads_pg(pool, now.timestamp()).await;
+        crate::services::analytics::build_rate_limit_provider_payloads_pg(pool, now.timestamp())
+            .await;
     let rate_limit_payload = build_rate_limit_kpi(&rate_limit_providers, date_keys.len());
 
     let body = json!({

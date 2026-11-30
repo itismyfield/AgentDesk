@@ -69,6 +69,31 @@ fn history_v2_same_body_retained_never_blocks_registration_or_claims_an_ambiguou
 }
 
 #[test]
+fn a_source_is_its_inode_at_its_path_and_keeps_every_other_check() {
+    let _root = TestRuntimeRootGuard::new();
+    let (_dir, path, _history) = setup();
+    let [dev, ino] = file_id(&std::fs::metadata(&path).unwrap());
+    let valid = |file: [u64; 2], expected: [u64; 2], offset: u64| {
+        let mut key = key(8536, &path, false);
+        key["attempt"]["source"]["file"] = json!(expected);
+        key["attempt"]["source"]["offset"] = json!(offset);
+        let mut pin = source(&key, &path);
+        (pin.file, pin.offset) = (file, offset);
+        pin.validate(&key).is_ok()
+    };
+    let renumbered = [dev + 1, ino];
+    assert!(valid(renumbered, renumbered, 0));
+    for file in [[dev, ino + 1], [dev + 1, ino + 1], [0, 0]] {
+        assert!(!valid(file, file, 0), "{file:?}");
+    }
+    assert!(
+        !valid(renumbered, [dev, ino], 0),
+        "stored values must agree"
+    );
+    assert!(!valid(renumbered, renumbered, 1), "the file is shorter");
+}
+
+#[test]
 fn history_v2_planned_binds_once_without_changing_the_full_attempt_key() {
     let _root = TestRuntimeRootGuard::new();
     let (_dir, path, history) = setup();

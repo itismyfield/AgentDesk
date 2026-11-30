@@ -362,7 +362,7 @@ async fn a_refused_dispatch_reset_stops_before_the_turn_pg() {
     let alive = process(&name, 67_000);
     api.take();
 
-    let request = crate::services::discord::IntakeRequest {
+    let request = crate::services::cluster::intake_turn::IntakeRequest {
         intake_outbox_id: None,
         channel_id: thread,
         user_msg_id: poise::serenity_prelude::MessageId::new(thread.get() + 7),
@@ -597,9 +597,12 @@ fn stub_provider_clis() {
     }
 }
 
-fn intake_request(channel: ChannelId, text: &str) -> crate::services::discord::IntakeRequest {
+fn intake_request(
+    channel: ChannelId,
+    text: &str,
+) -> crate::services::cluster::intake_turn::IntakeRequest {
     let message = poise::serenity_prelude::MessageId::new(channel.get() + 7);
-    crate::services::discord::IntakeRequest {
+    crate::services::cluster::intake_turn::IntakeRequest {
         intake_outbox_id: None,
         channel_id: channel,
         user_msg_id: message,

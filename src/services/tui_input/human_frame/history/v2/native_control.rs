@@ -66,6 +66,44 @@ impl Intent {
 }
 
 impl Registry {
+    /// Enumerate selected settlements from one published history snapshot, including passive
+    /// entries whose cleanup is complete. This path never creates a history or a lock file.
+    pub fn native_settlements(
+        &self,
+        select: impl Fn(&Settlement) -> bool,
+    ) -> Result<Vec<(String, Settlement)>, String> {
+        let raw = match std::fs::read_to_string(&self.path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.to_string()),
+        };
+        let migration::Decoded::V2(snapshot) = migration::decode(&raw)? else {
+            return Ok(Vec::new());
+        };
+        snapshot
+            .live
+            .into_iter()
+            .map(|bound| bound.registration)
+            .chain(snapshot.planned)
+            .chain(
+                snapshot
+                    .passive
+                    .into_iter()
+                    .filter_map(|entry| entry.registration),
+            )
+            .filter_map(|mut registration| {
+                let settlement = registration.native_settlement.take()?;
+                if snapshot.version < 3 {
+                    return Some(Err("native frame history requires a v3 envelope".into()));
+                }
+                select(&settlement).then(|| {
+                    settlement.validate(&registration)?;
+                    Ok((registration.namespace, settlement))
+                })
+            })
+            .collect()
+    }
+
     pub fn same_control_registry(&self, other: &Self) -> bool {
         self.path == other.path
     }

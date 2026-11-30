@@ -240,7 +240,7 @@ pub(super) fn headless_delivery_bot_alias<'a>(
     if provider.is_supported() {
         return provider.as_str();
     }
-    super::super::bot_role::UtilityBotRole::Notify.alias()
+    crate::domain::bot_role::UtilityBotRole::Notify.alias()
 }
 
 /// Whether the direct (non-outbox) fallback at the end of
@@ -467,7 +467,7 @@ pub(in crate::services::discord) async fn enqueue_headless_delivery(
         {
             Some(registry) => match super::health::resolve_utility_bot_http(
                 registry.as_ref(),
-                super::bot_role::UtilityBotRole::Notify,
+                crate::domain::bot_role::UtilityBotRole::Notify,
             )
             .await
             {

@@ -92,7 +92,7 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
     assert!(!b2b_submit(&live, cleanup, &f.history).await.unwrap());
     inflight::mark_restart_mode_blocking(
         ProviderKind::Claude,
-        crate::services::discord::InflightRestartMode::DrainRestart,
+        crate::domain::lifecycle::InflightRestartMode::DrainRestart,
     )
     .await;
     let on_disk = || inflight::load_inflight_state_read_only(&ProviderKind::Claude, row.channel_id);
@@ -178,7 +178,7 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
             .unwrap();
         inflight::mark_restart_mode_blocking(
             ProviderKind::Claude,
-            crate::services::discord::InflightRestartMode::DrainRestart,
+            crate::domain::lifecycle::InflightRestartMode::DrainRestart,
         )
         .await;
         let on_disk =
@@ -252,7 +252,7 @@ fn restart_marked_row_without_committed_receipt_keeps_its_marker() {
         true,
     );
     let mut row = b2b_row(&f);
-    row.set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+    row.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     inflight::save_inflight_state(&row).unwrap();
     set_process_generation_for_tests(Some(2));
     let row =

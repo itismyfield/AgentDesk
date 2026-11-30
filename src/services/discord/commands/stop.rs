@@ -67,8 +67,11 @@ impl StopReply {
                     stop.interrupt("/stop").await;
                 }
                 CommandStop::Stop(stop) => {
-                    stop.stop(turn_bridge::TmuxCleanupPolicy::PreserveSession, "/stop")
-                        .await;
+                    stop.stop(
+                        crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
+                        "/stop",
+                    )
+                    .await;
                     after_native_publish(shared, provider, channel, None).await;
                 }
                 #[cfg(unix)]

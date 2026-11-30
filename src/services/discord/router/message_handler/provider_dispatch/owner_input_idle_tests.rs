@@ -1424,6 +1424,7 @@ impl AttachedOwner {
         let (finished, passes) = std::sync::mpsc::channel();
         let settled = Arc::new(std::sync::Mutex::new(finished));
         let drive = Arc::new(Drive {
+            notice: None,
             mailbox: drive.mailbox.clone(),
             channel,
             handoff: drive.handoff.clone(),
