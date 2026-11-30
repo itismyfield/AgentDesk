@@ -129,7 +129,7 @@ impl Owner {
     /// Starts the wait clock of the uncapped front a drive granted: its stored hold's start, else
     /// `now`. Kept in memory only; the first reserve or start wait records it.
     #[cfg(unix)]
-    pub(crate) fn open_episode(&mut self, front: &Front, now: u64) {
+    pub fn open_episode(&mut self, front: &Front, now: u64) {
         let member = refused::refused_member(&front.1);
         let held = self.snapshot.hold_for_member(&member);
         let started = held.map_or(now, |hold| hold.started_at_ms);
@@ -158,7 +158,7 @@ impl Owner {
     /// Keeps the front's wait clock through a start wait no live turn explains: a first wait
     /// records the hold from its grant's start, a later one returns the stored hold.
     #[cfg(unix)]
-    pub(crate) fn keep_episode(&mut self, front: &Front, now: u64) -> Result<(), String> {
+    pub fn keep_episode(&mut self, front: &Front, now: u64) -> Result<(), String> {
         let started = self.granted_start(&front.1).unwrap_or(now);
         self.hold_readiness(front, START_UNPROVEN, started)
             .map(drop)
@@ -167,7 +167,7 @@ impl Owner {
     /// Ends the front's episode behind a live turn: its hold and granted start go, so a later
     /// unproven wait starts a new clock.
     #[cfg(unix)]
-    pub(crate) fn end_episode_for_turn(&mut self, front: &Front) -> Result<(), String> {
+    pub fn end_episode_for_turn(&mut self, front: &Front) -> Result<(), String> {
         if !self.front().is_some_and(|f| is_front(&f, front)) {
             return Err("not the owner's unattempted front".into());
         }

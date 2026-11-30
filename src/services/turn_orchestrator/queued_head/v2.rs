@@ -15,7 +15,7 @@ mod commit;
 pub(crate) mod control;
 pub(crate) mod decision;
 mod effort_continue;
-pub(crate) mod hold_notice;
+pub mod hold_notice;
 mod migration;
 pub mod origin;
 pub(crate) mod projection;
@@ -24,7 +24,7 @@ mod refused;
 mod retained;
 mod unkeyed;
 #[cfg(unix)]
-pub(crate) use retained::permanent_no_key;
+pub use retained::permanent_no_key;
 pub(crate) mod retry_wait;
 pub mod rotation;
 pub(crate) mod routine_settlement;

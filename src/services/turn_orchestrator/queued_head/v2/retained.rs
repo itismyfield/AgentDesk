@@ -49,7 +49,7 @@ impl Owner {
     }
 
     /// `settle_due` without the delay notices, for a drive that has no notice sender.
-    pub(crate) fn deadline_due(&self) -> Option<u64> {
+    pub fn deadline_due(&self) -> Option<u64> {
         // An uncapped hold names no due: nothing leaves the front at it.
         let front = self.front_hold().filter(|_| !self.snapshot.uncapped());
         let front = front.map(|hold| hold.due_at_ms);
@@ -345,7 +345,7 @@ impl RetainedInput {
 }
 
 /// Refusals that no later look can turn into a submit; their originals stay retained.
-pub(crate) fn permanent_no_key(reason: &str) -> bool {
+pub fn permanent_no_key(reason: &str) -> bool {
     matches!(reason, "vetoed: frame_mismatch" | "vetoed: InvalidInput")
         || reason.starts_with("vetoed: invalid_prompt:")
 }
