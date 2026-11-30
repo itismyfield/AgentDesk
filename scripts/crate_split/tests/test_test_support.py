@@ -1105,10 +1105,10 @@ class VisibilityOnlyInARepository(unittest.TestCase):
             for files in ({"Cargo.toml": TOKIO_TOML, **base}, head):
                 for path, text in files.items():
                     (Path(repo) / path).parent.mkdir(parents=True, exist_ok=True)
-                    if text.startswith("-> "):
+                    if isinstance(text, str) and text.startswith("-> "):
                         (Path(repo) / path).symlink_to(text[3:])
                     else:
-                        (Path(repo) / path).write_text(text)
+                        (Path(repo) / path).write_bytes(text if isinstance(text, bytes) else text.encode())
                 git("add", "-A")
                 git("commit", "-q", "-m", "c")
                 shas.append(git("rev-parse", "HEAD").stdout.strip())
@@ -1148,7 +1148,7 @@ class VisibilityOnlyInARepository(unittest.TestCase):
                       {".cargo/config.toml": '[build]\nrustc-wrapper = ""\n'},
                       {"src/lib.rs": "mod a;\n#[derive(Debug)]\nstruct S;\nfn f() { info!(); }\nmod t { use x::*; }\n"},
                       {"src/lib.rs": "mod a;\nmod b;\n", "src/b.rs": "use x::*;\nuse tokio::{sync, task};\n"},
-                      {"src/b.rs": '#[path = "z.rs"]\nmod z;\nfn f(path: u8) { let path = "x"; include!("y.rs") }\n'},
+                      {"src/b.rs": '#[path = "z.rs"]\nmod z;\nfn f(path: u8) { let path = "x"; include!("y.rs") }\n', "src/y.rs": ""},
                       {"src/b/c.rs": "mod a;\n"}, {"tests/t.rs": "mod a;\n"},
                       {"src/main.rs": "mod a;\nfn main() {}\n"}):
             with self.subTest(files):
@@ -1172,7 +1172,7 @@ class VisibilityOnlyInARepository(unittest.TestCase):
                    "use super::m::*;", "use super::super::*;", "use x::{a, b::*};", "choose! {}", 'include!("c.rs");',
                    "#[ext]\nfn f() {}", "#[derive(Ext)]\nstruct S;", "#[cfg_attr(x, ext)]\nfn f() {}", "#![ext]",
                    "fn 선() {}", "mod i {\n    use x::*;\n}"]
-        files = [{"src/a.rs": f"{text}\n{LOCAL}"} for text in in_file]
+        files = [{"src/a.rs": f"{text}\n{LOCAL}", "src/c.rs": ""} for text in in_file]
         files += [{"src/lib.rs": f"mod a;\n{text}\n"} for text in
                   ("use x::*;", "choose! {}", "fn f() {}\nchoose! {}", "#[ext]\nfn f() {}", "use tokio::*;", "fn 선() {}")]
         files += [{"src/main.rs": "mod a;\nuse x::*;\n"}]
@@ -1184,7 +1184,7 @@ class VisibilityOnlyInARepository(unittest.TestCase):
             '#[cfg_attr(x, path = "a.rs")]\nmod z;', '#[path = concat!("a", ".rs")]\nmod z;', '#[path = "d"]\nmod z;',
             '#[path = "\\x61.rs"]\nmod z;', 'fn f() { include!(concat!("x", "/a.rs")) }', "mod a;", "mod r#a;",
             '#![path = "d"]', "macro_rules! d { ($x:ident) => { mod $x; } }")]
-        files += [{"src/b.rs": "-> a.rs"}]
+        files += [{"src/b.rs": "-> a.rs"}, {"src/b.rs": 'fn f() { include!("a.rs") }\n'}]
         files += [{"Cargo.toml": text} for text in (
             TOKIO_TOML.split("[dep")[0], TOKIO_TOML.replace("[dep", "[dev-dep"),
             *(TOKIO_TOML.replace("features", key) for key in ("git", "path", "package", "registry", "rev")),
@@ -1204,6 +1204,40 @@ class VisibilityOnlyInARepository(unittest.TestCase):
         for path in ("src/bin/a.rs", "tests/a.rs", "a.rs", "src/bin/b/mod.rs"):
             with self.subTest(path):
                 self.assert_c({"src/lib.rs": "mod bin;\n", path: LOCAL}, {path: WIDE})
+
+    def test_task_local_in_a_tree_whose_included_code_is_not_all_read_is_c(self):
+        own = "mod tokio {\n    macro_rules! task_local { ($($t:tt)*) => {} }\n    pub(crate) use task_local;\n}\n"
+        computed = 'include!(concat!("a", ".rs"));\n'
+        for extra in (
+                {"src/shadow.rs": 'include!("shadow.inc");\n' + computed, "src/shadow.inc": own},
+                {"src/shadow.rs": 'include!("shadow.inc");\n', "src/shadow.inc": own},
+                {"src/shadow.rs": 'include!("shadow.inc");\n', "src/shadow.inc": 'include!("a.rs");\n'},
+                {"src/shadow.rs": 'include!("d/one.inc");\n', "src/d/one.inc": 'include!("two.inc");\n', "src/d/two.inc": own},
+                {"src/shadow.rs": 'include!("shadow.inc");\n'}, {"src/shadow.rs": 'include!("/shadow.inc");\n'},
+                {"src/shadow.rs": 'include!("shadow.inc");\n', "src/shadow.inc": "-> other.inc", "src/other.inc": "fn f() {}\n"},
+                {"src/shadow.rs": computed}, {"examples/e.rs": computed}, {"src/shadow.inc": computed, "src/b.rs": 'include!("shadow.inc");'},
+                {"src/shadow.rs": '#[path = "m.rs"]\nmod m;\n', "src/m.rs": computed},
+                {"src/shadow.rs": '#[path = concat!("a", ".rs")]\nmod m;\n'},
+                {"src/shadow.rs": 'include!((concat!("a", ".rs")));\n'}, {"src/shadow.rs": 'include!(env!("CODE"));\n'},
+                {"src/shadow.rs": "include!(code!());\n"}, {"src/shadow.rs": 'std::include!{concat!("a", ".rs")}\n'},
+                {"src/shadow.rs": 'include!(r#"b.rs"# "a.rs");\n', "src/b.rs": "fn f() {}\n"},
+                {"src/shadow.rs": 'include!(("b.rs"));\n', "src/b.rs": "fn f() {}\n"},
+                {"src/shadow.rs": 'include!("b\\x2ers");\n', "src/b.rs": "fn f() {}\n"},
+                {"src/shadow.rs": 'include!(b"b.rs");\n', "src/b.rs": "fn f() {}\n"},
+                {"src/shadow.rs": "r#include!(code!());\n"}, {"src/shadow.rs": 'use std::include as put;\nput!(concat!("a", ".rs"));\n'},
+                {"src/shadow.rs": 'macro_rules! m { () => { include!("b.rs"); } }\n', "src/b.rs": "fn f() {}\n"},
+                {"src/shadow.rs": 'include!("b.rs");\n', "src/b.rs": b"// \xff\n"}):
+            with self.subTest(extra):
+                self.assert_c({"src/lib.rs": "mod a;\n", "src/a.rs": LOCAL, **extra}, {"src/a.rs": WIDE})
+        data = 'fn f() { include_str!(concat!("a", ".rs")); include_bytes!(env!("X")); }\n'
+        for extra in ({"src/b.rs": data}, {"src/lib.rs": "mod a;\n" + data}, {"src/a.rs": data + LOCAL},
+                      {"src/b.rs": 'fn f() { include!("d/y.inc") }\n', "src/d/y.inc": 'include!("../z.rs");\n', "src/z.rs": ""},
+                      {"src/b.rs": 'include!(r#"z.rs"#);\n', "src/z.rs": "fn f() {}\n"},
+                      {"src/unread.inc": own}):
+            with self.subTest(extra):
+                base = {"src/lib.rs": "mod a;\n", "src/a.rs": LOCAL, **extra}
+                v = self.verdict(base, {"src/a.rs": base["src/a.rs"].replace("pub(crate)", "pub")})
+                self.assertEqual((v.klass, v.reasons), ("vis", []))
 
     def test_a_widened_unit_that_changes_side_of_a_macro_definition_is_c(self):
         rules = "macro_rules! choose { () => { 2 }; }\n"
