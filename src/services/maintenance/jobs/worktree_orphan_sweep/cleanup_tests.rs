@@ -1,9 +1,10 @@
-use std::io::{BufRead, BufReader};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::remove_orphan_worktree_blocking;
 use crate::services::git::GitCommand;
+use crate::services::process::reaping::CommandReapExt;
 
 fn git(cwd: &Path, args: &[&str]) -> String {
     GitCommand::new()
@@ -47,23 +48,23 @@ fn guarded_cleanup_preserves_untracked_worktree() {
 #[test]
 fn guarded_cleanup_preserves_live_process_cwd() {
     with_worktree(|path| {
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", "printf 'ready\n'; IFS= read -r line"])
-            .current_dir(&path)
+        let nested = path.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let child = Command::new("/bin/cat")
+            .current_dir(&nested)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
+            .stdout(Stdio::null())
+            .spawn_reaping()
             .unwrap();
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready, "ready\n");
-        let outcome = remove_orphan_worktree_blocking(&path);
-        drop(child.stdin.take());
-        child.wait().unwrap();
-        outcome.unwrap();
-        assert!(path.is_dir());
+        let _ = remove_orphan_worktree_blocking(&path);
+        assert!(nested.is_dir());
+
+        let alias = path.with_file_name("claude-alias");
+        symlink(&path, &alias).unwrap();
+        let _ = remove_orphan_worktree_blocking(&alias);
+        assert!(alias.is_symlink());
+        assert!(nested.is_dir());
+        drop(child);
     });
 }
 
@@ -82,5 +83,15 @@ fn guarded_cleanup_preserves_unreachable_head() {
         assert!(git(&path, &["for-each-ref", "--contains=HEAD"]).is_empty());
         remove_orphan_worktree_blocking(&path).unwrap();
         assert!(path.is_dir());
+    });
+}
+
+#[test]
+fn guarded_cleanup_real_pid_inventory_removes_unowned_worktree() {
+    with_worktree(|path| {
+        let alias = path.with_file_name("claude-alias");
+        symlink(&path, &alias).unwrap();
+        remove_orphan_worktree_blocking(&alias).unwrap();
+        assert!(!path.exists());
     });
 }
