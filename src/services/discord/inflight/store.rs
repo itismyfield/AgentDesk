@@ -144,7 +144,7 @@ pub(in crate::services::discord) fn second_handle_try_lock(
 /// network-filesystem behavior and non-cooperating writers are outside the
 /// contract.
 pub(crate) fn lock_inflight_state_path(path: &Path) -> Result<InflightStateFileLock, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     boot_observation::attempt(path, boot_observation::Attempt::Lock);
     let file = open_inflight_lock_file(path)?;
     file.lock().map_err(|e| e.to_string())?;
@@ -685,7 +685,7 @@ fn persist_under_lock_inner(
     }
     bump_save_generation_for_write(path, &mut updated)?;
     let json = serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::managed_submission::fault::check(path, updated.channel_id, caller, &json)?;
     publish_row(path, &json)?;
     Ok(Some(updated))
@@ -866,5 +866,5 @@ mod relay_state_contract_refs {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use population_tests as boot_observation;

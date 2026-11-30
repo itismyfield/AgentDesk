@@ -32,7 +32,7 @@ pub(crate) fn log_inflight_remove(
     reason: &'static str,
     path: &Path,
 ) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     receipt_test_events::record(provider, channel_id, user_msg_id, reason);
     tracing::warn!(
         target: "agentdesk::inflight_remove",
@@ -502,7 +502,7 @@ fn stale_removal_reason_for_path(
 #[cfg(test)]
 type PreLockHook = Box<dyn FnMut(&Path)>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static BEFORE_ROW_LOCK: std::cell::RefCell<Option<PreLockHook>> = std::cell::RefCell::new(None);
 }
@@ -541,7 +541,7 @@ fn relock(
     path: &Path,
     content: &str,
 ) -> Result<(InflightTurnState, InflightStateFileLock), Box<RowVerdict>> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     BEFORE_ROW_LOCK.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook(path);
@@ -669,7 +669,7 @@ pub(in crate::services::discord) struct InflightProbeLoad {
     pub(in crate::services::discord) complete: bool,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn load_inflight_probe_scoped(
     provider: &ProviderKind,
     channel: u64,
@@ -690,7 +690,7 @@ pub(in crate::services::discord) fn load_inflight_probe_scoped(
 }
 
 mod scoped_restore;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use scoped_restore::invalidate_stale_generation_scoped;
 
 pub(super) fn load_inflight_states_from_root(

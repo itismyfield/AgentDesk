@@ -242,7 +242,7 @@ pub(in crate::services::discord) fn bind_native_stop_pin(
         .native_stop
         .receipt_sink()
         .on_pin(Arc::new(move |input| {
-            #[cfg(all(test, unix))]
+            #[cfg(all(any(test, feature = "test-support"), unix))]
             let _observation = NativePinObservation(channel);
             if input.spawn_nonce.is_none() {
                 return PinSaveOutcome::Never;
@@ -370,14 +370,14 @@ pub(in crate::services::discord) fn restore_native_stop_pin(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 static NATIVE_PIN_OBSERVATIONS: (std::sync::Mutex<Vec<(u64, usize)>>, std::sync::Condvar) =
     (std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new());
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 struct NativePinObservation(u64);
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 impl Drop for NativePinObservation {
     fn drop(&mut self) {
         let (counts, changed) = &NATIVE_PIN_OBSERVATIONS;
@@ -391,7 +391,7 @@ impl Drop for NativePinObservation {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) fn native_pin_observation_count(channel: u64) -> usize {
     NATIVE_PIN_OBSERVATIONS
         .0
@@ -402,7 +402,7 @@ pub(in crate::services::discord) fn native_pin_observation_count(channel: u64) -
         .map_or(0, |(_, count)| *count)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) fn wait_native_pin_observations(
     channel: u64,
     expected: usize,

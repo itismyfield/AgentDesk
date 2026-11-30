@@ -40,7 +40,7 @@ fn read_witness(path: &Path, start: u64) -> Option<CoordinateWitness> {
     if start < WINDOW_LEN {
         return None;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_seams::before_io();
     let path = fs::canonicalize(path).ok()?;
     let mut file = fs::File::open(&path).ok()?;
@@ -133,13 +133,13 @@ pub(in crate::services::discord) mod test_seams {
     #[cfg(test)]
     use std::cell::RefCell;
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     thread_local! {
         static SYNC_ERROR: RefCell<Option<std::io::ErrorKind>> = const { RefCell::new(None) };
         static IO_HOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord::inflight) fn sync_result(
         file: &fs::File,
     ) -> std::io::Result<()> {
@@ -154,7 +154,7 @@ pub(in crate::services::discord) mod test_seams {
         SYNC_ERROR.with(|slot| *slot.borrow_mut() = Some(kind));
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord::inflight) fn before_io() {
         IO_HOOK.with(|slot| {
             let pending = { slot.borrow_mut().take() };

@@ -114,7 +114,7 @@ fn live_episode(provider: &ProviderKind, episode: &Value) -> bool {
     let anchor = episode["anchor_id"].as_u64();
     // The worker saves inflight before removing pending-start.
     let pending = tui_direct_pending_start::holds_for_retention(provider, channel, anchor);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::super::custody_notice_tests::between_owner_probes();
     if !matches!(pending, Ok(false)) {
         return true;

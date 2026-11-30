@@ -23,7 +23,7 @@ pub(super) async fn already_finished(
     idle && super::retire_completed(record.key(), &record.tmux_session_name)
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn provider_session_proven_idle(tmux_session_name: &str) -> bool {
     crate::services::tmux_turn_liveness::provider_session_is_proven_idle(tmux_session_name)
 }
@@ -34,7 +34,7 @@ pub(in crate::services::discord) static PROVIDER_IDLE_PROBE_FOR_TESTS: std::sync
     u32,
 )> = std::sync::Mutex::new((false, 0));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn provider_session_proven_idle(_tmux_session_name: &str) -> bool {
     let mut probe = PROVIDER_IDLE_PROBE_FOR_TESTS
         .lock()

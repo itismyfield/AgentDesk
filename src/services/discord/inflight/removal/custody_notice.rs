@@ -93,7 +93,7 @@ pub(super) fn spawn_boot_custody_notice(
                     tracing::warn!(provider = provider.as_str(), %error, "custody notices could not acquire custody lock");
                     return;
                 }
-                #[cfg(all(test, unix))]
+                #[cfg(all(any(test, feature = "test-support"), unix))]
                 super::custody_notice_tests::pause_before_boot_custody_retry().await;
             }
         },

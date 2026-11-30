@@ -21,7 +21,7 @@ pub(super) trait WatcherLiveness {
 /// The production probe uses the same signals the
 /// stall-watchdog (#3169/#3629) trusts: tmux pane liveness + runtime activity.
 pub(super) fn runtime_watcher_is_proven_dead(state: &InflightTurnState) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     use tests::watcher_runtime_activity_recent;
 
     // No session name to probe => cannot prove death => never reap.
@@ -33,9 +33,9 @@ pub(super) fn runtime_watcher_is_proven_dead(state: &InflightTurnState) -> bool 
         return false;
     }
     // A transient probe failure or another host is "unknown", not "dead" — preserve.
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let pane = local_pane_liveness(session, state);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let pane = tests::tmux_session_pane_liveness(session, state);
     if pane == PaneLiveness::ProbeError {
         return false;

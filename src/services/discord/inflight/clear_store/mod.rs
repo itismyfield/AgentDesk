@@ -45,18 +45,18 @@ pub(in crate::services::discord) use self::reconcile_gate::{
 use super::*;
 use crate::services::discord::runtime_store::durable_publish::sync_moved;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static ARCHIVE_READ_ERROR: std::sync::Mutex<Option<std::path::PathBuf>> =
     std::sync::Mutex::new(None);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct ArchiveReadError;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for ArchiveReadError {
     fn drop(&mut self) {
         *ARCHIVE_READ_ERROR.lock().unwrap() = None;
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn inject_archive_read_error(path: &std::path::Path) -> ArchiveReadError {
     *ARCHIVE_READ_ERROR.lock().unwrap() = Some(path.to_owned());
     ArchiveReadError
@@ -257,7 +257,7 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
         return GuardedClearOutcome::IoError;
     };
     let read = fs::read_to_string(&path);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let read = if ARCHIVE_READ_ERROR.lock().unwrap().as_ref() == Some(&path) {
         Err(std::io::Error::from_raw_os_error(5))
     } else {

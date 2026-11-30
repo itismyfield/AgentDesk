@@ -96,7 +96,7 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
         );
         return ForeignRecovery::default();
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     retirement_recheck_tests::pause("leaked_row_cancel_after_mailbox", channel_id.get()).await;
 
     // Bind the execution identity to the watcher incarnation before cancellation.
@@ -151,7 +151,7 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
         );
         return ForeignRecovery::default();
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     run_destructive_cancel_post_gate_hook_for_tests(DestructiveCancelHookPoint::PreRegistryCas);
     // The flock is released before registry CAS; the two lock domains never overlap.
     if let Some((pinned, identity_fence)) = pinned {
@@ -279,7 +279,7 @@ async fn submit_committed_foreign_inflight_complete(
         return ForeignRecovery::default();
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     retirement_recheck_tests::pause("leaked_row_complete_after_mailbox", channel_id.get()).await;
 
     let committed_identity = super::super::inflight::InflightTurnIdentity::from_state(&current);
@@ -493,7 +493,7 @@ async fn demote_stale_foreign_inflight(
         return ForeignRecovery::default();
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     run_destructive_cancel_post_gate_hook_for_tests(DestructiveCancelHookPoint::PostGate);
     let recovery =
         submit_stale_foreign_inflight_cancel(shared, &provider, channel, &probe, source).await;

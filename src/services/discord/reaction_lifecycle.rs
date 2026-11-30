@@ -71,7 +71,7 @@ pub(in crate::services::discord) struct ReactionLifecycleError {
 }
 
 impl ReactionLifecycleError {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     pub(in crate::services::discord) fn status(&self) -> Option<u16> {
         self.status
     }
@@ -104,7 +104,7 @@ impl ReactionLifecycleError {
         )
     }
 
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     fn with_dispatch_parent_retry_error(self, target_channel_id: ChannelId, second: Self) -> Self {
         let status = parent_retry_failure_status(self.status, second.status);
         Self::new(
@@ -230,7 +230,7 @@ async fn try_reaction_raw_on_channel_detailed(
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 async fn try_reaction_raw_with_shared_detailed(
     http: &serenity::Http,
     shared: &SharedData,
@@ -285,7 +285,7 @@ pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
     try_reaction_raw_on_channel_detailed(http, channel_id, message_id, emoji, action).await
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 pub(in crate::services::discord) async fn try_add_reaction_raw_with_shared_detailed(
     http: &serenity::Http,
     shared: &SharedData,
@@ -304,7 +304,7 @@ pub(in crate::services::discord) async fn try_add_reaction_raw_with_shared_detai
     .await
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 pub(in crate::services::discord) async fn try_remove_reaction_raw_with_shared_detailed(
     http: &serenity::Http,
     shared: &SharedData,

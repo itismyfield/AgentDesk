@@ -161,7 +161,7 @@ impl PromptProfiles {
 
 // #3034: system-prompt assembly exercised by the dispatch-contract tests;
 // the prod path builds the prompt through other entry points. Test contract.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_system_prompt(
     discord_context: &str,

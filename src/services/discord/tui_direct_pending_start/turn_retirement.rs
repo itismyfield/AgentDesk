@@ -101,7 +101,7 @@ pub(in crate::services::discord) fn retire_channel(
     {
         return Err("retirement population does not match its channel".into());
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pause_before_removal(channel);
     let mut result = Retirement::default();
     if let Some((bytes, state)) = row
@@ -256,7 +256,7 @@ type PauseSlot = (
 #[cfg(test)]
 static PAUSE: Mutex<Option<PauseSlot>> = Mutex::new(None);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn pause_before_removal(channel: u64) {
     let pause = {
         let mut guard = PAUSE.lock().unwrap_or_else(|e| e.into_inner());

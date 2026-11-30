@@ -45,12 +45,12 @@ impl CodexEpisodeOwnerSnapshot {
         &self.episode
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn token(&self) -> &Arc<CancelToken> {
         &self.token
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn recheck(&self) -> Result<(), &'static str> {
         (self.observe().await? == self.episode)
             .then_some(())
@@ -279,7 +279,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn save_actual_episode_for_tests(
     channel: u64,
     tmux: &str,

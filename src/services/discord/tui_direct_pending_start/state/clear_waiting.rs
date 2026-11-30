@@ -7,7 +7,7 @@ static CLEARED: LazyLock<Mutex<HashSet<AnchorKey>>> = LazyLock::new(Default::def
 
 #[cfg(test)]
 type BeforeUnlinkHook = Box<dyn FnOnce(&std::path::Path)>;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static BEFORE_UNLINK: std::cell::RefCell<Option<BeforeUnlinkHook>> = const { std::cell::RefCell::new(None) };
 }
@@ -101,7 +101,7 @@ pub(in crate::services::discord) fn discard_legacy_waiting(
             .insert(record.key());
         mark_absent(&record.key());
         super::super::release_prompt_anchor_slot(&record);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         BEFORE_UNLINK.with(|slot| {
             if let Some(hook) = slot.borrow_mut().take() {
                 hook(&entry.path());

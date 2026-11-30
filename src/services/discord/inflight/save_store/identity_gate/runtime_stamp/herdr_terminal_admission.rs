@@ -100,7 +100,7 @@ impl HerdrFrame {
             }
             let source = canonical_source(channel, &self.logical, &self.provider, &start)
                 .ok_or_else(|| self.refuse("source", None, refused))?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_hooks::after_source_check(channel);
             let mut file = std::fs::File::open(&source.path)
                 .map_err(|_| self.refuse("source", None, refused))?;
@@ -156,7 +156,7 @@ impl HerdrFrame {
             )
             .map_err(|_| self.refuse("authority", Some(&replayed), GuardedSaveOutcome::IoError))?
             .ok_or_else(|| self.refuse("authority", Some(&replayed), refused))?;
-            #[cfg(all(test, unix))]
+            #[cfg(all(any(test, feature = "test-support"), unix))]
             {
                 use crate::services::discord::recovery_engine::herdr_admitted_restart::test_hooks;
                 test_hooks::after_admitted_persist(channel, persisted.tui_terminal_kind);

@@ -306,7 +306,7 @@ pub(in crate::services::discord) fn reclaim_watcherless_session_bound_relay_owne
     let Some(root) = inflight_runtime_root() else {
         return OrphanRelayReclaimOutcome::IoError;
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     tests::after_watcher_absence_check(channel_id);
     let identity = InflightTurnIdentity::from_state(&state);
     let pinned = Some((pin, &shared.tmux_watchers));

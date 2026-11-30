@@ -17,7 +17,11 @@ use std::path::PathBuf;
 const SEGMENT_COPY_CAP: u64 = 64 << 20;
 const HEAD_HASH_BYTES: u64 = 64 << 10;
 /// Transcript bytes one provider's boot pass may copy (tiny under test so tests reach it).
-const BOOT_COPY_BUDGET: u64 = if cfg!(test) { 32 } else { 512 << 20 };
+const BOOT_COPY_BUDGET: u64 = if cfg!(any(test, feature = "test-support")) {
+    32
+} else {
+    512 << 20
+};
 thread_local!(static BUDGET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
 
 /// Kind, source path, bytes or read error of one file seen this boot, the turn it names, and
@@ -215,7 +219,7 @@ pub(super) fn sha(bytes: &[u8]) -> String {
 
 /// `None` when the file vanished after listing; any other read failure is kept for the manifest.
 fn read_source(path: &Path) -> Option<Result<Vec<u8>, String>> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::super::store::boot_observation::attempt(
         path,
         super::super::store::boot_observation::Attempt::Read,
@@ -429,7 +433,7 @@ fn copy_segment(
     let left = BUDGET.get().checked_sub(len);
     let left = left.ok_or("boot copy budget exhausted");
     BUDGET.set(left.map_err(std::io::Error::other)?);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::boot_custody_tests::before_segment_copy(source);
     file.seek(SeekFrom::Start(from))?;
     fs::create_dir_all(dir)?;

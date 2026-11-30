@@ -85,12 +85,12 @@ async fn off_scheduler<T: Send + 'static>(
     transition: impl FnOnce() -> Option<T> + Send + 'static,
 ) -> Option<T> {
     // Tests carry this thread's settlement switch to the worker and restore the worker's own.
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     let settlement =
         crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE
             .with(std::cell::Cell::get);
     let work = move || {
-        #[cfg(all(test, unix))]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         let _settlement =
             crate::services::turn_orchestrator::policy_close::test_hooks::Settlement::set(
                 settlement,
@@ -106,7 +106,7 @@ fn commit(
     updated: &InflightTurnState,
     caller: &'static str,
 ) -> Option<InflightTurnState> {
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     fault::check(guard.state(), caller).ok()?;
     let _permission = ReceiptWrite(RECEIPT_WRITE.replace(Some(caller)));
     match guard.persist_verified_under_guard(updated, caller) {

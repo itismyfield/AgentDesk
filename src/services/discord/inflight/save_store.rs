@@ -1244,7 +1244,7 @@ fn create_new_under_lock(
 }
 
 fn create_new_atomic_write(path: &Path, data: &str) -> Result<(), String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         // Preserve the existing observer-order failure witness without replacing
         // the production writer: the one-shot seam aborts this production call
