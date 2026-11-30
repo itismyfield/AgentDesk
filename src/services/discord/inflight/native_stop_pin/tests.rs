@@ -53,7 +53,7 @@ fn spawn_bridge(
         is_external_input_tui_direct: false,
         inflight_state: state,
     };
-    bridge.spawn_for_native_pin_test(shared, token, rx);
+    crate::services::discord::turn_bridge::spawn_turn_bridge(shared, token, rx, bridge);
     tx
 }
 

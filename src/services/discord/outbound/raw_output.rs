@@ -165,6 +165,9 @@ pub fn request<T, E: RequestError>(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
 #[cfg(test)]
 #[path = "transport_observation_tests.rs"]
 pub(in crate::services::discord) mod tests;

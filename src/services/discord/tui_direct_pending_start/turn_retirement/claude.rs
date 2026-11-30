@@ -289,8 +289,8 @@ fn spawn_confirm_with(channel: u64, config: TurnConfig, pool: Option<PgPool>) {
 }
 
 /// Whether a selected takeover channel confirms now with no Herdr row read as retired.
-#[cfg(test)]
-pub(crate) fn confirmed_now(channel: u64) -> bool {
+#[cfg(any(test, feature = "test-support"))]
+pub fn confirmed_now(channel: u64) -> bool {
     let config = TurnConfig {
         channels: [channel].into(),
         all_owned: Some(false),
@@ -301,6 +301,9 @@ pub(crate) fn confirmed_now(channel: u64) -> bool {
     confirm_takeover(channel, &config, &takeover, |_| false) == Confirmation::Confirmed
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
 #[cfg(test)]
 #[path = "claude_tests.rs"]
-pub(crate) mod tests;
+mod tests;

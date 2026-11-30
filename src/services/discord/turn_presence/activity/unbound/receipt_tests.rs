@@ -155,7 +155,7 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
         .with_max_level(tracing::Level::WARN)
         .without_time()
         .try_init();
-    let mut rig = Rig::new(69_183_106, false, false).await;
+    let mut rig = Rig::new_on(make, 69_183_106, false, false).await;
     Arc::get_mut(&mut rig.shared).unwrap().token_hash = "discord_0123456789abcdef".into();
     let _turn_mode = TestConfirmation::new(rig.channel.get());
     let host = HostSessions::new(&rig).await;

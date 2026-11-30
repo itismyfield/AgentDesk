@@ -234,9 +234,10 @@ pub(crate) use tui_direct_pending_start::turn_retirement::claude::note_ended as 
 mod herdr_owner_port;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
-#[cfg(test)]
-pub(crate) use tui_direct_pending_start::turn_retirement::claude::{
-    confirmed_now as claude_takeover_confirmed_now, tests::seed_takeover as seed_claude_takeover,
+#[cfg(any(test, feature = "test-support"))]
+pub use tui_direct_pending_start::turn_retirement::claude::{
+    confirmed_now as claude_takeover_confirmed_now,
+    test_support::seed_takeover as seed_claude_takeover,
 };
 mod tui_prompt_relay;
 pub(crate) use adk_runtime::services::discord::replay_policy;

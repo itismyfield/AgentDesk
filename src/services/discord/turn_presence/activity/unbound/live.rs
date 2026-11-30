@@ -1074,9 +1074,9 @@ pub(in crate::services::discord::turn_presence::activity) mod tests;
 #[path = "live_snapshot_hook_test_support.rs"]
 pub mod live_snapshot_hook_test_support;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "live_fixture_test_support.rs"]
-pub(in crate::services::discord) mod fixture_tests;
+pub mod fixture_tests;
 
 impl super::super::Reading {
     /// Only a revalidated local Legacy absence releases queue admission, never teardown.

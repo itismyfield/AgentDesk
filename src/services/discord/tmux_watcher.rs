@@ -26,7 +26,6 @@ use self::liveness::*;
 
 #[path = "tmux_watcher/panel_decisions.rs"]
 mod panel_decisions;
-
 use self::panel_decisions::*;
 
 // #3805 P2 (PR-C): two-message status-panel WATCHER creation-order parity — the
@@ -40,7 +39,6 @@ use self::two_message_panel::*;
 
 #[path = "tmux_watcher/prompt_observe.rs"]
 mod prompt_observe;
-
 use self::prompt_observe::*;
 
 #[path = "tmux_watcher/turn_identity.rs"]
@@ -2521,12 +2519,14 @@ pub async fn tmux_output_watcher_with_restore(
     .await;
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[path = "tmux_watcher/fixture_test_support.rs"]
+pub mod fixture_test_support;
 #[cfg(test)]
 #[path = "tmux_watcher/tests.rs"]
 pub(in crate::services::discord) mod tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use crate::services::discord::task_supervisor::watcher_spawn_observation::cancel_for_test;
-
 #[cfg(test)]
 #[path = "tmux_watcher/o_evidence_tests.rs"]
 pub(in crate::services::discord) mod o_evidence_tests;

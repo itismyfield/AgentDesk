@@ -260,6 +260,6 @@ pub(super) fn not_sent() -> ProviderTurnInterruptOutcome {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "stop_host_fixture_test_support.rs"]
-pub(in crate::services::discord) mod tests;
+pub mod tests;

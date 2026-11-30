@@ -13,10 +13,7 @@ use poise::serenity_prelude::MessageId;
 #[cfg(unix)]
 use std::sync::{Arc, Mutex};
 
-pub(in crate::services::discord) fn seed_context(
-    seed: &str,
-    row: InflightTurnState,
-) -> TurnBridgeContext {
+pub fn seed_context(seed: &str, row: InflightTurnState) -> TurnBridgeContext {
     let gateway: std::sync::Arc<dyn TurnGateway> =
         std::sync::Arc::new(crate::services::discord::gateway::HeadlessGateway);
     TurnBridgeContext {
@@ -52,11 +49,11 @@ pub(in crate::services::discord) fn seed_context(
 #[cfg(unix)]
 /// Every body the bridge showed on Discord, in order; a send never awaited shows nothing.
 #[derive(Default)]
-pub(in crate::services::discord) struct Shown(pub(in crate::services::discord) Mutex<Vec<String>>);
+pub struct Shown(pub Mutex<Vec<String>>);
 
 #[cfg(unix)]
 impl Shown {
-    pub(in crate::services::discord) fn bodies(&self) -> Vec<String> {
+    pub fn bodies(&self) -> Vec<String> {
         self.0.lock().unwrap().clone()
     }
 }

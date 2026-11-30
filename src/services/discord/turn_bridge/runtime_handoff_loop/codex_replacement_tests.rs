@@ -12,7 +12,7 @@ use crate::services::discord::task_supervisor::{
 use crate::services::discord::turn_bridge::WatcherHandoffClaimOutcome;
 use crate::services::discord::turn_bridge::runtime_handoff_loop::{
     RuntimeHandoffLoopMessage,
-    tests::{dispatch_process_handoff, runtime_seed},
+    handoff_fixture_test_support::{dispatch_process_handoff, runtime_seed},
 };
 use crate::services::discord::turn_presence::activity;
 use crate::services::provider::ProviderKind;

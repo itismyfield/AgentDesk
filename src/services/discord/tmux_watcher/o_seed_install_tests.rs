@@ -8,7 +8,7 @@ use crate::services::discord::inflight::o_seed_observation::{Guard, Snapshot};
 use crate::services::discord::outbound::delivery_record as dr;
 use crate::services::discord::task_supervisor::watcher_spawn_observation::Scope;
 use crate::services::discord::task_supervisor::{spawn_observed_tmux_watcher, watcher_completion};
-use crate::services::discord::tmux::tmux_watcher::tests::streaming_harness_tests::{
+use crate::services::discord::tmux::tmux_watcher::fixture_test_support::streaming_harness_tests::{
     CLAUDE, cancel_for_test, isolated_in_module, said,
 };
 use crate::services::discord::tmux::tmux_watcher::{

@@ -23,8 +23,8 @@ pub use native_stop::NativeStop;
 pub mod codex_stop_delivery;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod codex_stop_delivery_hook_test_support;
-#[cfg(all(test, unix))]
-pub(crate) mod codex_stop_delivery_test_support;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod codex_stop_delivery_test_support;
 mod interrupt_policy;
 pub mod judged_stop;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -883,6 +883,10 @@ pub(super) fn is_dcserver_restart_command(input: &str) -> bool {
         && lower.contains("com.agentdesk.dcserver")
         && (lower.contains("kickstart") || lower.contains("bootstrap") || lower.contains("bootout"))
 }
+
+/// Serializes tests that read the process-wide SIGINT record.
+#[cfg(any(test, feature = "test-support"))]
+pub static SIGINT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 #[path = "tmux_runtime_tests.rs"]

@@ -435,7 +435,9 @@ fn an_isolated_scheduled_commit_adds_nothing_to_the_channel_history() {
 /// until its own end is proven against the current Bound execution; that end releases them once.
 #[test]
 fn herdr_row_path_b_clear_waits_for_its_own_proven_end_pg() {
-    use crate::services::discord::inflight::herdr_turn_evidence_tests::{HELD, OWN, mark_herdr};
+    use crate::services::discord::inflight::herdr_turn_evidence_test_support::{
+        HELD, OWN, mark_herdr,
+    };
     use crate::services::discord::inflight::{InflightTurnIdentity, herdr_turn_held};
     let _env = crate::services::observability::lock_env_then_runtime();
     let temp = tempfile::tempdir().unwrap();
@@ -602,7 +604,7 @@ mod task_response_authority {
 
 mod continuation_marker {
     use poise::serenity_prelude as serenity;
-    use crate::services::discord::tmux::tmux_watcher::terminal_commit_epilogue::continuation_marker_tests::{guard_with_stale, handle};
+    use crate::services::discord::tmux::tmux_watcher::terminal_commit_epilogue::continuation_marker_test_support::{guard_with_stale, handle};
     use crate::services::discord::tmux::tmux_watcher::pre_emit_guard::PreEmitGuardOutcome;
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::provider::ProviderKind;

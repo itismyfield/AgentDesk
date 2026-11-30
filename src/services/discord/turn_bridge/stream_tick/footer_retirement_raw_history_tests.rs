@@ -5,7 +5,7 @@ use crate::services::discord::placeholder_live_events::footer_activity_tests::{
 use crate::services::discord::turn_bridge::single_message_footer::build_bridge_single_message_panel_status_block;
 use crate::services::discord::turn_bridge::stream_tick::{
     output::{refresh_streaming_response, run_rollover_loop},
-    provider_output_guard_tests::CapturingGateway,
+    provider_output_guard_test_support::CapturingGateway,
     runtime,
 };
 use crate::services::discord::{SharedData, gateway::TurnGateway, inflight::InflightTurnState};
@@ -268,8 +268,8 @@ async fn retired_bridge_empty_and_tool_only_raw_edits_use_minimal_anchor() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn failed_rollover_records_the_freeze_and_restored_body_but_not_the_anchor() {
-    use crate::services::discord::krx_tui_o_test_host::repost_io::{CHANNEL, Mock, reply};
-    use crate::services::discord::outbound::raw_output::tests as observation;
+    use crate::services::discord::krx_tui_o_test_host::repost_io_support::{CHANNEL, Mock, reply};
+    use crate::services::discord::outbound::raw_output::test_support as observation;
     if observation::isolated(
         concat!(
             module_path!(),

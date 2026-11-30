@@ -15,7 +15,7 @@ use crate::services::session_host::{
 
 /// How the PATH-first tmux answers after logging a call.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord) enum Server {
+pub enum Server {
     /// Every session exists with a live pane showing a busy Claude turn.
     Live,
     /// The binary cannot run: exit 127.
@@ -24,12 +24,11 @@ pub(in crate::services::discord) enum Server {
     NoSocket,
 }
 
-pub(in crate::services::discord) const SERVERS: [Server; 3] =
-    [Server::Live, Server::Missing, Server::NoSocket];
+pub const SERVERS: [Server; 3] = [Server::Live, Server::Missing, Server::NoSocket];
 
 /// What the `.host_kind` marker holds; `Unreadable` is a directory in its place.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord) enum Mark {
+pub enum Mark {
     Absent,
     Herdr,
     Process,
@@ -37,10 +36,9 @@ pub(in crate::services::discord) enum Mark {
     Unreadable,
 }
 
-pub(in crate::services::discord) const NOT_TMUX: [Mark; 4] =
-    [Mark::Herdr, Mark::Process, Mark::Zellij, Mark::Unreadable];
+pub const NOT_TMUX: [Mark; 4] = [Mark::Herdr, Mark::Process, Mark::Zellij, Mark::Unreadable];
 
-pub(in crate::services::discord) fn mark(name: &str, mark: Mark) {
+pub fn mark(name: &str, mark: Mark) {
     let path = crate::services::tmux_common::session_temp_path(name, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
     let _ = std::fs::remove_file(&path);
@@ -56,7 +54,7 @@ pub(in crate::services::discord) fn mark(name: &str, mark: Mark) {
 
 /// A runtime root, a logging PATH-first tmux and a live `codex` it reports as every pane's
 /// process. Fields drop in order: PATH is restored before the env and SIGINT locks are released.
-pub(in crate::services::discord) struct Fixture {
+pub struct Fixture {
     _env: crate::config::TestEnvVarGuard,
     dir: tempfile::TempDir,
     codex: std::process::Child,
@@ -65,10 +63,9 @@ pub(in crate::services::discord) struct Fixture {
 }
 
 impl Fixture {
-    pub(in crate::services::discord) fn new() -> Self {
+    pub fn new() -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
-        let lock =
-            crate::services::discord::turn_bridge::tmux_runtime::tests::SIGINT_TEST_LOCK.lock();
+        let lock = super::super::SIGINT_TEST_LOCK.lock();
         let sigint = lock.unwrap_or_else(|error| error.into_inner());
         let _ = process_table::take_sigint_test_events();
         let dir = tempfile::TempDir::new().expect("tmux dir");
@@ -135,7 +132,7 @@ impl Fixture {
         fixture
     }
 
-    pub(in crate::services::discord) fn serve(&self, server: Server) {
+    pub fn serve(&self, server: Server) {
         let mode = match server {
             Server::Live => "live",
             Server::Missing => "missing",
@@ -145,16 +142,16 @@ impl Fixture {
     }
 
     /// Makes the pane of `session` read as a Claude prompt ready for input; every other stays busy.
-    pub(in crate::services::discord) fn ready(&self, session: &str) {
+    pub fn ready(&self, session: &str) {
         std::fs::write(self.dir.path().join("ready"), session).unwrap();
     }
 
     /// Makes every other pane print `text` in place of the default busy frame.
-    pub(in crate::services::discord) fn pane(&self, text: &str) {
+    pub fn pane(&self, text: &str) {
         std::fs::write(self.dir.path().join("pane"), text).unwrap();
     }
 
-    pub(in crate::services::discord) fn reject_capture(&self, reject: bool) {
+    pub fn reject_capture(&self, reject: bool) {
         let path = self.dir.path().join("reject_capture");
         if reject {
             std::fs::write(path, "reject").unwrap();
@@ -163,7 +160,7 @@ impl Fixture {
         }
     }
 
-    pub(in crate::services::discord) fn reject_escape(&self, reject: bool) {
+    pub fn reject_escape(&self, reject: bool) {
         let path = self.dir.path().join("reject_escape");
         if reject {
             std::fs::write(path, "reject").unwrap();
@@ -172,11 +169,11 @@ impl Fixture {
         }
     }
 
-    pub(in crate::services::discord) fn pid(&self) -> u32 {
+    pub fn pid(&self) -> u32 {
         self.codex.id()
     }
 
-    pub(in crate::services::discord) fn calls(&self) -> Vec<String> {
+    pub fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.path().join("calls"))
             .unwrap_or_default()
             .lines()
@@ -185,14 +182,14 @@ impl Fixture {
     }
 
     /// The logged tmux calls, oldest first, and clears the log after writers finish.
-    pub(in crate::services::discord) fn take_calls(&self) -> Vec<String> {
+    pub fn take_calls(&self) -> Vec<String> {
         let calls = self.calls();
         let _ = std::fs::remove_file(self.dir.path().join("calls"));
         calls
     }
 
     /// The SIGINTs delivered to the stand-in since the last call.
-    pub(in crate::services::discord) fn take_sigints(&self) -> usize {
+    pub fn take_sigints(&self) -> usize {
         let events = process_table::take_sigint_test_events();
         events.into_iter().filter(|pid| *pid == self.pid()).count()
     }
@@ -205,7 +202,7 @@ impl Drop for Fixture {
     }
 }
 
-pub(in crate::services::discord) fn run<F: std::future::Future>(future: F) -> F::Output {
+pub fn run<F: std::future::Future>(future: F) -> F::Output {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -213,10 +210,7 @@ pub(in crate::services::discord) fn run<F: std::future::Future>(future: F) -> F:
     runtime.block_on(future)
 }
 
-pub(in crate::services::discord) fn bound_token(
-    provider: &ProviderKind,
-    name: &str,
-) -> Arc<CancelToken> {
+pub fn bound_token(provider: &ProviderKind, name: &str) -> Arc<CancelToken> {
     let token = Arc::new(CancelToken::new());
     if matches!(provider, ProviderKind::Claude) {
         token.bind_claude_tmux_session(name);
@@ -226,14 +220,14 @@ pub(in crate::services::discord) fn bound_token(
     token
 }
 
-pub(in crate::services::discord) struct FakeHerdr {
-    pub(in crate::services::discord) ops: Mutex<Vec<String>>,
-    pub(in crate::services::discord) capture: Result<String, HostError>,
-    pub(in crate::services::discord) keys: Result<HostMutation, HostError>,
+pub struct FakeHerdr {
+    pub ops: Mutex<Vec<String>>,
+    pub capture: Result<String, HostError>,
+    pub keys: Result<HostMutation, HostError>,
 }
 
 impl FakeHerdr {
-    pub(in crate::services::discord) fn new(keys: Result<HostMutation, HostError>) -> Arc<Self> {
+    pub fn new(keys: Result<HostMutation, HostError>) -> Arc<Self> {
         Arc::new(Self {
             ops: Mutex::default(),
             capture: Ok("· Actioning… (4m 7s · esc to interrupt)".to_string()),
@@ -245,7 +239,7 @@ impl FakeHerdr {
         self.ops.lock().unwrap().push(op);
     }
 
-    pub(in crate::services::discord) fn escapes(&self) -> usize {
+    pub fn escapes(&self) -> usize {
         let ops = self.ops.lock().unwrap();
         ops.iter()
             .filter(|op| *op == "send_keys pane-7 Escape")
@@ -305,7 +299,7 @@ impl MutationGate for Gate {
     }
 }
 
-pub(in crate::services::discord) fn herdr_target(
+pub fn herdr_target(
     provider: &ProviderKind,
     session: &str,
     host: Arc<FakeHerdr>,
@@ -324,10 +318,7 @@ pub(in crate::services::discord) fn herdr_target(
 }
 
 /// A Claude turn bound to `session` whose transcript shows it generating its token's own input.
-pub(in crate::services::discord) fn generating_turn(
-    fx: &Fixture,
-    session: &str,
-) -> (Arc<CancelToken>, std::path::PathBuf) {
+pub fn generating_turn(fx: &Fixture, session: &str) -> (Arc<CancelToken>, std::path::PathBuf) {
     let (token, transcript) = unpinned_generating_turn(fx, session);
     let user = std::fs::read_to_string(&transcript).unwrap();
     let end = user.find('\n').unwrap() as u64 + 1;
@@ -344,7 +335,7 @@ pub(in crate::services::discord) fn generating_turn(
 }
 
 /// The same generating turn whose token has no verified native input of its own.
-pub(in crate::services::discord) fn unpinned_generating_turn(
+pub fn unpinned_generating_turn(
     fx: &Fixture,
     session: &str,
 ) -> (Arc<CancelToken>, std::path::PathBuf) {
