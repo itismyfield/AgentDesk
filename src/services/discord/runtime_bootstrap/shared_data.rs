@@ -7,6 +7,9 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     clear_restart_report: crate::services::discord::restart_report::clear_restart_report,
     clear_restart_report_for_orphan:
         crate::services::discord::restart_report::clear_restart_report_for_orphan,
+    load_restart_report: crate::services::discord::restart_report::load_restart_report,
+    clear_loaded_restart_report:
+        crate::services::discord::restart_report::clear_loaded_restart_report,
 };
 
 /// #3479 Item 3: runtime services/handles/backends consumed by the SharedData
