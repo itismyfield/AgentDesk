@@ -608,7 +608,7 @@ fn preserved_completely(dir: &Path) -> bool {
 }
 
 /// The notice text for one episode directory.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn custody_notice_text(dir: &Path, provider: &str) -> String {
     ProviderKind::from_str(provider)
         .and_then(|provider| {

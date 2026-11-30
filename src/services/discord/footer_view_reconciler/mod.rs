@@ -103,7 +103,7 @@ impl<'a> FooterViewWriter<'a> {
             .await
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn test(
         shared: &'a SharedData,
         sink: &'a FooterViewTestSink,

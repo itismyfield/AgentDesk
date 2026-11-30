@@ -365,7 +365,7 @@ impl PlaceholderController {
             .await
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) async fn ensure_active_incarnation<G: TurnGateway + ?Sized>(
         &self,
         gateway: &G,

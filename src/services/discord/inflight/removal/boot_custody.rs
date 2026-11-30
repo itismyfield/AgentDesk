@@ -516,7 +516,7 @@ fn before_segment_copy(source: &Path) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use native_input_custody::persist_native_boot_record;
 #[cfg(unix)]
 pub(in crate::services::discord) use native_input_custody::{

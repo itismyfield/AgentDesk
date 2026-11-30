@@ -131,7 +131,7 @@ impl InputOrigin {
             .or_else(|| Self::decision_identity(channel, source, metadata))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) const ALL: [Self; 8] = [
         Self::Discord,
         Self::Imessage,
@@ -145,7 +145,7 @@ impl InputOrigin {
 }
 
 impl Execution {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) const ALL: [Self; 4] = [
         Self::LocalTui,
         Self::RemoteTui,

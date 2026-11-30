@@ -23,14 +23,14 @@ pub(in crate::services::discord) use identity::clear_inflight_state_for_captured
 
 pub(in crate::services::discord) use self::abandon::request_inflight_abandon_for_captured_episode;
 pub(crate) use self::abandon::request_inflight_abandon_if_matches;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use self::abandon::request_inflight_abandon_if_matches_zero_owned;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use self::abandon::{
     request_inflight_abandon_if_matches_in_root,
     request_inflight_abandon_if_matches_zero_owned_in_root, row_has_finalizable_placeholder,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use self::identity::clear_inflight_state_if_matches_identity_in_root;
 pub(super) use self::identity::{
     clear_inflight_state_if_matches_identity_returning_row_in_root,

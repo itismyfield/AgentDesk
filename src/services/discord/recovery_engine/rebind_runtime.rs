@@ -2089,7 +2089,7 @@ mod tests {
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use test_support::codex_rebind_complete_for_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use test_support::codex_rebind_spawn_for_tests;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2114,7 +2114,7 @@ mod test_support {
         pub(crate) static REBIND_WRITER_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn codex_rebind_spawn_for_tests(
         tmux: &str,
         path: &str,

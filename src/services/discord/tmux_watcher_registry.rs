@@ -353,7 +353,7 @@ impl TmuxWatcherRegistry {
         self.storage
             .retain_owner_during_session_rebind(Self::observers(), &guard, session, channel)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn replace_paired_cancel_for_test(
         &self,
         session: &str,
