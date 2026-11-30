@@ -33,22 +33,38 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
     }
 }
 
+/// The widest tail a turn-state read loads before calling the state unknown.
+const MAX_DECIDING_TAIL_BYTES: u64 = 4 * 1024 * 1024;
+
 /// The recent records with each idle compaction its notice closed taken out, and whether one is
-/// still open; `None` when nothing but closed compactions was read.
+/// still open, read further back while nothing decides; `None` when nothing in reach does.
 fn window(path: &Path) -> Option<(JsonlTailWindow, bool)> {
-    let mut window = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES).ok()?;
-    window.lines.retain(|line| !line.trim().is_empty());
-    let records: Vec<Value> = window
-        .lines
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap_or(Value::Null))
-        .collect();
-    // A torn last line cannot close a compaction it may belong to, so it is read after it.
-    let torn = records.last().is_some_and(Value::is_null);
-    let (closed, open) = closed_compactions(&records[..records.len() - usize::from(torn)]);
-    let mut closed = closed.into_iter();
-    window.lines.retain(|_| closed.next() != Some(true));
-    (window.lines.is_empty() == records.is_empty()).then_some((window, open))
+    tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |mut window| {
+        window.lines.retain(|line| !line.trim().is_empty());
+        let records: Vec<Value> = window
+            .lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap_or(Value::Null))
+            .collect();
+        // A torn last line cannot close a compaction it may belong to, so it is read after it.
+        let torn = records.last().is_some_and(Value::is_null);
+        let (closed, open) = closed_compactions(&records[..records.len() - usize::from(torn)]);
+        let mut closed = closed.into_iter();
+        window.lines.retain(|_| closed.next() != Some(true));
+        // What a torn or compacting tail answers stands; older records cannot settle it.
+        let settled = torn || open || window.window_covers_file || decides(&window);
+        (settled && window.lines.is_empty() == records.is_empty()).then_some((window, open))
+    })
+}
+
+/// Whether some record ends the walk over `window`, be it only a session marker.
+fn decides(window: &JsonlTailWindow) -> bool {
+    let state = walk(
+        window,
+        |json| claude_envelope_turn_state(json).and(Some(TuiTurnState::Streaming)),
+        |line| claude_partial_turn_state(line).and(Some(TuiTurnState::Streaming)),
+    );
+    state != TuiTurnState::Unknown
 }
 
 fn completed_tail(window: &JsonlTailWindow) -> bool {
