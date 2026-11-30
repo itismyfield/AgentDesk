@@ -34,7 +34,7 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
 }
 
 /// The widest tail a turn-state read loads before calling the state unknown.
-const MAX_DECIDING_TAIL_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DECIDING_TAIL_BYTES: u64 = TURN_STATE_TAIL_BYTES;
 
 /// The recent records with each idle compaction its notice closed taken out, and whether one is
 /// still open, read further back while nothing decides; `None` when nothing in reach does.
