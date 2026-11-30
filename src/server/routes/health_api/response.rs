@@ -128,6 +128,7 @@ async fn assemble(
         let cluster_standby_without_gateway = late.standby_without_gateway && server_up;
         let all_registered_providers_standby = registry.all_providers_are_standby().await;
         let cluster_standby = cluster_standby_without_gateway || all_registered_providers_standby;
+        let configured_runner = health::role_expected::configured_runner();
         if cluster_standby {
             degraded_reasons.retain(|reason| reason.as_str() != Some("no_providers_registered"));
             json["cluster_standby"] = serde_json::json!(true);
@@ -194,12 +195,21 @@ async fn assemble(
         json["startup_degraded_reasons"] =
             startup_doctor_count_reasons(doctor_failed, doctor_warned);
 
-        // A standby without a gateway is relay-dead even while HTTP and the worker
-        // heartbeat are live, so it must never read as healthy.
-        if cluster_standby_without_gateway {
+        // A standby without a gateway is relay-dead even while HTTP and the worker heartbeat are
+        // live, so it never reads as healthy unless the node is configured as a runner.
+        let mut node_role_expected_reasons = Vec::new();
+        if cluster_standby_without_gateway && configured_runner {
+            node_role_expected_reasons.push(serde_json::json!("gateway_standby"));
+        } else if cluster_standby_without_gateway {
             status = status.worsen(health::HealthStatus::Degraded);
             degraded_reasons.push(serde_json::json!("gateway_standby"));
         }
+        health::role_expected::attach(
+            &mut json,
+            cluster_standby,
+            configured_runner,
+            node_role_expected_reasons,
+        );
 
         let snapshot_fully_recovered = json["fully_recovered"].as_bool().unwrap_or(false);
         let fully_recovered =
@@ -261,6 +271,9 @@ async fn assemble(
         json["rate_limit_dispatch_gate"] = gate;
         json["delivery_record_rollout"] = delivery_record_rollout_health_json();
         json["resident_loops"] = crate::services::resident_loops::health_json();
+        if detailed {
+            json["pg_census"] = crate::logging::pg_census::health_json(state.pg_pool_ref());
+        }
         json["release_source"] = release_source;
         crate::services::running_binary::attach(&mut json, detailed);
         json["boot_incarnation"] = serde_json::json!(boot_incarnation());
@@ -373,6 +386,9 @@ async fn assemble(
         }
         json["delivery_record_rollout"] = delivery_record_rollout_health_json();
         json["resident_loops"] = crate::services::resident_loops::health_json();
+        if detailed {
+            json["pg_census"] = crate::logging::pg_census::health_json(state.pg_pool_ref());
+        }
         json["release_source"] = release_source;
         crate::services::running_binary::attach(&mut json, detailed);
         attach_runtime_profile(&mut json, &state.config);

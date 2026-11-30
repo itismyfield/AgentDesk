@@ -23,7 +23,7 @@ pub fn latest_provider_record_unix_nanos_widening(
     provider: &ProviderKind,
     path: &Path,
 ) -> Option<i64> {
-    widen(path, |window| {
+    widen(path, MAX_PROGRESS_TAIL_BYTES, |window| {
         let found = latest_record_in(provider, &window.lines);
         (found.is_some() || window.window_covers_file).then_some(found)
     })
@@ -37,7 +37,7 @@ pub fn provider_tool_calls(provider: &ProviderKind, path: &Path) -> ToolCalls {
         ProviderKind::Codex => codex_step,
         _ => return ToolCalls::Inconclusive,
     };
-    widen(path, |window| {
+    widen(path, MAX_PROGRESS_TAIL_BYTES, |window| {
         // A last record still being written (or cut off) cannot show whether a call is open.
         let last = window
             .lines
@@ -65,18 +65,22 @@ pub fn provider_tool_calls(provider: &ProviderKind, path: &Path) -> ToolCalls {
     .unwrap_or(ToolCalls::Inconclusive)
 }
 
-/// Re-reads a growing tail until `judge` can answer; `None` past the widest tail or on a read error.
-fn widen<T>(path: &Path, mut judge: impl FnMut(&JsonlTailWindow) -> Option<T>) -> Option<T> {
+/// Re-reads a growing tail until `judge` can answer; `None` past `max` bytes or on a read error.
+pub(super) fn widen<T>(
+    path: &Path,
+    max: u64,
+    mut judge: impl FnMut(JsonlTailWindow) -> Option<T>,
+) -> Option<T> {
     let mut bytes = TURN_STATE_TAIL_BYTES;
     loop {
         let window = read_recent_jsonl_window(path, bytes).ok()?;
-        if let Some(found) = judge(&window) {
+        if let Some(found) = judge(window) {
             return Some(found);
         }
-        if bytes >= MAX_PROGRESS_TAIL_BYTES {
+        if bytes >= max {
             return None;
         }
-        bytes = (bytes * 4).min(MAX_PROGRESS_TAIL_BYTES);
+        bytes = (bytes * 4).min(max);
     }
 }
 

@@ -1220,28 +1220,9 @@ pub fn handle_dcserver(token: Option<String>) {
         // copied into shared UI state at boot; no path reads it yet.
         let two_message_panel_enabled = ad_config.placeholder.two_message_panel_enabled;
 
-        // Self-watchdog: probes the axum server's /api/health endpoint.
-        // #5147: this call also arms `services::hang_forensics`' runtime-
-        // liveness beacon — the machine-readable proof that the runtime is
-        // scheduling tasks, and the only thing that tells a wedged runtime from
-        // a database-blocked handler. It is armed inside `spawn_watchdog` so it
-        // cannot be dropped from here while the watchdog keeps running; must
-        // therefore stay on a thread that is inside the tokio runtime. The
-        // stderr heartbeat below is for humans watching a terminal and ticks
-        // far too slowly (60s) to say anything about a 5s probe.
+        // The watchdog probes /api/health and arms the runtime liveness beacon.
+        // Start it inside Tokio so the beacon can distinguish a runtime stall from a blocked handler.
         services::discord::health::spawn_watchdog(api_port);
-
-        // Async heartbeat: proves the tokio runtime is scheduling tasks.
-        // If this stops printing, the runtime is hung (watchdog will catch it).
-        tokio::spawn(async {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
-            interval.tick().await; // skip first immediate tick
-            loop {
-                interval.tick().await;
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                eprintln!("  [{ts}] 💓 runtime heartbeat");
-            }
-        });
 
         // #1203: 30 s disk-space probe. Fans a "💾 디스크 부족" banner out to
         // every channel that already has a monitoring row whenever free space
