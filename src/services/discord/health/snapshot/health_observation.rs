@@ -248,7 +248,10 @@ pub(super) async fn channel_entries<'s>(
         let owners = (entry.shared.tmux_watchers).authoritative_session_bindings(channel);
         #[cfg(unix)]
         {
-            session.owned_executors_absent = owners.is_empty();
+            let mut aside = tmux.with_remaining(Duration::from_secs(2));
+            session.owned_executors_absent =
+                session_enrichment::owned_executors_absent(&entry.shared, channel, &mut aside)
+                    .await;
         }
         let tmux_present = matches!(executor_witness, ExecutorWitness::Present);
         let desynced = session.desynced(tmux_present, session.watcher_attached);
