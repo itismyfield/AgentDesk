@@ -444,6 +444,7 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
         .enable_all()
         .build()
         .unwrap();
+    let _entered = runtime.enter();
     let channel = 8_459_231;
     let _switch = owner_input::force_pre_key_hold_for_test(channel);
     let registry = ChannelMailboxRegistry::default();
