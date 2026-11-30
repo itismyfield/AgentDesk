@@ -3,7 +3,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, ErrorKind},
     path::Path,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 pub(super) fn sweep(root: &Path, now: SystemTime) {
@@ -25,6 +25,7 @@ pub(super) fn sweep(root: &Path, now: SystemTime) {
     let doctor = runtime.join("doctor");
     let startup = if fs::symlink_metadata(&doctor).is_ok_and(|meta| meta.is_dir())
         && let Ok(current) = crate::runtime_layout::boot_id::current_boot_id_at(root)
+        && let Some(cutoff) = startup_cutoff(root, cutoff)
     {
         prune(&doctor.join("startup"), cutoff, |name| {
             let Some((stem, suffix)) = name.split_once('.') else {
@@ -41,6 +42,19 @@ pub(super) fn sweep(root: &Path, now: SystemTime) {
         startup,
         "runtime result retention completed"
     );
+}
+
+/// Boot records the body census still observes stay past the 7-day rule until its window moves on.
+fn startup_cutoff(root: &Path, cutoff: SystemTime) -> Option<SystemTime> {
+    match crate::services::legacy_body_census::coverage_start(root) {
+        Ok(None) => Some(cutoff),
+        // The cutoff is inclusive and the window start is millisecond-precise.
+        Ok(Some(start)) => Some(cutoff.min(start.checked_sub(Duration::from_millis(1))?)),
+        Err(error) => {
+            tracing::warn!(%error, "census window unknown; keeping every boot record");
+            None
+        }
+    }
 }
 
 fn is_boot_id(stem: &str) -> bool {
