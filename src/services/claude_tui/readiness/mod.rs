@@ -397,19 +397,6 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
     .then_some(proof)
 }
 pub fn reserve(proof: Proof) -> Option<Reservation> {
-    let current = evidence(
-        &proof.source.session,
-        Some(&proof.source.path),
-        Some(proof.origin),
-    )?;
-    if current.source != proof.source
-        || current.origin != proof.origin
-        || current.stamp != proof.stamp
-        || current.revision != proof.revision
-        || current.clear != proof.clear
-    {
-        return None;
-    }
     if !clear::claim(&proof.source, proof.clear.as_ref()) {
         return None;
     }
