@@ -17,7 +17,7 @@ impl RecoveryDeliveryContext {
             .map(RecoveryAnchorReuse::InflightAnchor)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn recorded_anchor(&self) -> Option<MessageId> {
         match self.anchor_reuse_decision() {
             Some(RecoveryAnchorReuse::DurableAlreadyDelivered(anchor))

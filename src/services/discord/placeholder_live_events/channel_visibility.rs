@@ -2,7 +2,7 @@
 //! the per-turn panel state so turn clears and session resets keep a known DM.
 
 use dashmap::DashMap;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use poise::serenity_prelude::Http;
 use poise::serenity_prelude::{Channel, ChannelId};
 
@@ -33,7 +33,7 @@ impl PanelChannelKind {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn suppression(self) -> Option<PanelSuppression> {
         match self {
             Self::Guild => None,
@@ -43,7 +43,7 @@ impl PanelChannelKind {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum PanelSuppression {
     Dm,
@@ -51,7 +51,7 @@ pub(in crate::services::discord) enum PanelSuppression {
 }
 
 /// Panel content, or why it is withheld; a withheld panel is never an empty string.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum PanelRender<T> {
     Visible(T),
@@ -71,7 +71,7 @@ impl PanelChannelKinds {
         *kind = (*kind).max(observed);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn get(&self, channel_id: ChannelId) -> PanelChannelKind {
         self.0
             .get(&channel_id)
@@ -92,7 +92,7 @@ impl super::PlaceholderLiveEvents {
         self.panel_channel_kinds.record(channel_id, observed);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn panel_channel_kind(
         &self,
         channel_id: ChannelId,
@@ -101,7 +101,7 @@ impl super::PlaceholderLiveEvents {
     }
 
     /// Renders optional panel content only for a known guild channel.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn gate_panel_render<T>(
         &self,
         channel_id: ChannelId,
@@ -114,7 +114,7 @@ impl super::PlaceholderLiveEvents {
     }
 
     /// Fills an unknown kind with one lookup under the request-anchor time cap.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) async fn resolve_panel_channel_kind(
         &self,
         http: &Http,
@@ -129,7 +129,7 @@ impl super::PlaceholderLiveEvents {
     }
 
     /// No map guard is held across the await, and the kind is re-read after it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn resolve_panel_channel_kind_within(
         &self,
         http: &Http,

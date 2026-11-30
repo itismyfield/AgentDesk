@@ -35,7 +35,7 @@
 #[cfg(unix)]
 pub(in crate::services::discord) mod o_pending;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -71,7 +71,7 @@ const ROWLESS_ALIAS_CAP: usize = 64;
 /// suppresses NOTHING, so a real message is never wrongly treated as settled).
 /// Production scans read through `catch_up::settled_ledger_consult`, which
 /// needs the same read for the restart arm; this is the plain set for tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn settled_user_msg_ids(
     provider: &ProviderKind,
     channel_id: u64,
@@ -221,7 +221,7 @@ fn mutate_at_with_sync(
     prune_ledger(&mut ledger, now_ms);
     let data = serde_json::to_string_pretty(&ledger)
         .map_err(|e| PublishError::WriteFailed(e.to_string()))?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     BEFORE_PUBLISH.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() {
             hook();
@@ -379,7 +379,7 @@ pub(in crate::services::discord) fn record_merged_alias(
     );
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static BEFORE_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }

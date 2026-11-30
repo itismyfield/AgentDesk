@@ -22,7 +22,7 @@ pub(crate) fn validate_schedule(schedule: &str) -> Result<()> {
     parse_schedule(schedule).map(|_| ())
 }
 
-pub(crate) fn next_due_after(
+pub fn next_due_after(
     schedule: &str,
     default_timezone: &str,
     now: DateTime<Utc>,
@@ -33,7 +33,7 @@ pub(crate) fn next_due_after(
     }
 }
 
-pub(crate) fn next_due_after_anchor(
+pub fn next_due_after_anchor(
     schedule: &str,
     default_timezone: &str,
     anchor: DateTime<Utc>,

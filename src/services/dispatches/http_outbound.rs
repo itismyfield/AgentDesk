@@ -9,10 +9,10 @@ use crate::domain::outbound::{DeliveryResult, OutboundDelivery, OutboundIntent};
 
 /// One bot token's connection to the Discord API.
 #[derive(Clone)]
-pub(crate) struct HttpOutbound {
-    pub(crate) client: reqwest::Client,
-    pub(crate) token: String,
-    pub(crate) discord_api_base: String,
+pub struct HttpOutbound {
+    pub client: reqwest::Client,
+    pub token: String,
+    pub discord_api_base: String,
 }
 
 /// The Discord layer's delivery over the process-wide deduper; `Option<String>` is the compact summary.
@@ -22,7 +22,7 @@ pub(crate) type Deliver = fn(
     Option<String>,
 ) -> Pin<Box<dyn Future<Output = DeliveryResult> + Send>>;
 
-pub(crate) type Edit = for<'a> fn(
+pub type Edit = for<'a> fn(
     HttpOutbound,
     &'a str,
     &'a str,
@@ -39,12 +39,12 @@ struct HttpOutboundPort {
 static PORT: OnceLock<HttpOutboundPort> = OnceLock::new();
 
 /// Installs the Discord adapter before any command runs; the first install wins.
-pub(crate) fn install(deliver: Deliver, edit: Edit) {
+pub fn install(deliver: Deliver, edit: Edit) {
     let _ = PORT.set(HttpOutboundPort { deliver, edit });
 }
 
 impl HttpOutbound {
-    pub(crate) fn new(
+    pub fn new(
         client: reqwest::Client,
         token: impl Into<String>,
         discord_api_base: impl Into<String>,
@@ -70,7 +70,7 @@ impl HttpOutbound {
         }
     }
 
-    pub(crate) async fn edit_message(
+    pub async fn edit_message(
         self,
         channel_id: &str,
         message_id: &str,

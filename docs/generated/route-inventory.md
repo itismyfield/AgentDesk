@@ -20,10 +20,10 @@
 | `GET` | `/api/agents/{id}/cron` | `cron_api::agent_cron_jobs` | `src/server/routes/cron_api.rs:164` | `src/server/routes/domains/agents.rs:44` |
 | `GET` | `/api/agents/{id}/dispatched-sessions` | `agents::agent_dispatched_sessions` | `src/server/routes/agents.rs:625` | `src/server/routes/domains/runtime.rs:133` |
 | `POST` | `/api/agents/{id}/duplicate` | `agents_crud::duplicate_agent` | `src/server/routes/agents_crud.rs:765` | `src/server/routes/domains/agents.rs:40` |
-| `GET` | `/api/agents/{id}/execution-node` | `execution_requirements::get_node` | `src/server/routes/execution_requirements.rs:12` | `src/server/routes/domains/agents.rs:36` |
-| `PUT` | `/api/agents/{id}/execution-node` | `execution_requirements::put_node` | `src/server/routes/execution_requirements.rs:29` | `src/server/routes/domains/agents.rs:36` |
-| `GET` | `/api/agents/{id}/execution-requirements` | `execution_requirements::get` | `src/server/routes/execution_requirements.rs:62` | `src/server/routes/domains/agents.rs:32` |
-| `PUT` | `/api/agents/{id}/execution-requirements` | `execution_requirements::put` | `src/server/routes/execution_requirements.rs:77` | `src/server/routes/domains/agents.rs:32` |
+| `GET` | `/api/agents/{id}/execution-node` | `execution_requirements::get_node` | `src/server/routes/execution_requirements.rs:10` | `src/server/routes/domains/agents.rs:36` |
+| `PUT` | `/api/agents/{id}/execution-node` | `execution_requirements::put_node` | `src/server/routes/execution_requirements.rs:27` | `src/server/routes/domains/agents.rs:36` |
+| `GET` | `/api/agents/{id}/execution-requirements` | `execution_requirements::get` | `src/server/routes/execution_requirements.rs:60` | `src/server/routes/domains/agents.rs:32` |
+| `PUT` | `/api/agents/{id}/execution-requirements` | `execution_requirements::put` | `src/server/routes/execution_requirements.rs:75` | `src/server/routes/domains/agents.rs:32` |
 | `POST` | `/api/agents/{id}/handoff` | `agents::agent_handoff` | `src/server/routes/agents.rs:1081` | `src/server/routes/domains/agents.rs:43` |
 | `GET` | `/api/agents/{id}/input-result` | `agents_input_result::input_result` | `src/server/routes/agents_input_result.rs:35` | `src/server/routes/domains/runtime.rs:145` |
 | `POST` | `/api/agents/{id}/message` | `agents::agent_message` | `src/server/routes/agents.rs:1033` | `src/server/routes/domains/agents.rs:42` |

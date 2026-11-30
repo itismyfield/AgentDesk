@@ -13,7 +13,7 @@ use crate::services::session_host::ChannelTeardown;
 use crate::services::tmux_diagnostics::record_tmux_exit_reason;
 
 const DIRECT_FALLBACK_PATH: &str = "direct-fallback";
-pub(crate) const HOST_GUARD_KEPT_PATH: &str = "host-guard-kept";
+pub const HOST_GUARD_KEPT_PATH: &str = "host-guard-kept";
 
 #[cfg(any(test, feature = "test-support"))]
 static FORCE_KILL_PRESERVE_TMUX_FOR_TESTS: std::sync::LazyLock<
@@ -21,7 +21,7 @@ static FORCE_KILL_PRESERVE_TMUX_FOR_TESTS: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn set_force_kill_preserve_tmux_for_test(tmux_session_name: &str, preserve: bool) {
+pub fn set_force_kill_preserve_tmux_for_test(tmux_session_name: &str, preserve: bool) {
     let mut sessions = FORCE_KILL_PRESERVE_TMUX_FOR_TESTS
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -41,14 +41,14 @@ fn force_kill_preserves_tmux_for_test(tmux_session_name: &str) -> bool {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct TurnLifecycleTarget {
+pub struct TurnLifecycleTarget {
     pub provider: Option<ProviderKind>,
     pub channel_id: Option<ChannelId>,
     pub tmux_name: String,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct TurnLifecycleStopResult {
+pub struct TurnLifecycleStopResult {
     pub lifecycle_path: &'static str,
     pub tmux_killed: bool,
     pub inflight_cleared: bool,
@@ -91,7 +91,7 @@ pub(crate) struct TurnLifecycleStopResult {
 
 mod stop_result;
 
-pub(crate) async fn stop_turn_preserving_queue<R: TurnStopPort>(
+pub async fn stop_turn_preserving_queue<R: TurnStopPort>(
     health_registry: Option<&R>,
     target: &TurnLifecycleTarget,
     reason: &str,
@@ -126,7 +126,7 @@ async fn stop_turn_preserving_queue_with_cancel_event<R: TurnStopPort>(
     .await
 }
 
-pub(crate) async fn force_kill_turn<R: TurnStopPort>(
+pub async fn force_kill_turn<R: TurnStopPort>(
     health_registry: Option<&R>,
     target: &TurnLifecycleTarget,
     reason: &str,
@@ -145,7 +145,7 @@ pub(crate) async fn force_kill_turn<R: TurnStopPort>(
 
 /// The sessions row a force-kill caller read its target from, with its raw provider.
 #[derive(Clone, Copy)]
-pub(crate) struct ForceKillRow<'a> {
+pub struct ForceKillRow<'a> {
     pub pool: &'a sqlx::PgPool,
     pub session_key: &'a str,
     pub stored_provider: Option<&'a str>,
@@ -153,7 +153,7 @@ pub(crate) struct ForceKillRow<'a> {
 
 /// [`force_kill_turn`] for a caller holding its target's row: with no runtime to key the
 /// session, that row alone decides whether the host guard admits the kill.
-pub(crate) async fn force_kill_turn_for_row<R: TurnStopPort>(
+pub async fn force_kill_turn_for_row<R: TurnStopPort>(
     health_registry: Option<&R>,
     target: &TurnLifecycleTarget,
     row: ForceKillRow<'_>,
@@ -199,7 +199,7 @@ async fn force_kill_turn_with_cancel_event<R: TurnStopPort>(
 /// A force-kill's host verdict with the target and tmux name it judged, taken before the
 /// caller changes anything; the kill it admits runs on these values without judging again.
 #[must_use]
-pub(crate) struct ForceKillVerdict<S> {
+pub struct ForceKillVerdict<S> {
     target: TurnLifecycleTarget,
     observed: Option<String>,
     backfill: bool,
@@ -208,13 +208,13 @@ pub(crate) struct ForceKillVerdict<S> {
 
 impl<S> ForceKillVerdict<S> {
     /// The host guard keeps the session: the caller must change nothing for this kill.
-    pub(crate) fn kept(&self) -> bool {
+    pub fn kept(&self) -> bool {
         matches!(self.host, ForceKillHost::Gate(ChannelTeardown::Kept, _))
     }
 }
 
 /// The host verdict a force-kill of `target` gets, read without writing anything.
-pub(crate) async fn force_kill_verdict<R: TurnStopPort>(
+pub async fn force_kill_verdict<R: TurnStopPort>(
     health_registry: Option<&R>,
     target: &TurnLifecycleTarget,
     row: Option<ForceKillRow<'_>>,
@@ -249,7 +249,7 @@ pub(crate) async fn force_kill_verdict<R: TurnStopPort>(
 }
 
 /// [`force_kill_verdict`] for a sessions row read as stored: its raw provider and thread.
-pub(crate) async fn force_kill_row_verdict<R: TurnStopPort>(
+pub async fn force_kill_row_verdict<R: TurnStopPort>(
     registry: Option<&R>,
     pool: &sqlx::PgPool,
     stored_provider: Option<&str>,
@@ -272,7 +272,7 @@ pub(crate) async fn force_kill_row_verdict<R: TurnStopPort>(
 }
 
 /// [`force_kill_turn`] of the target `verdict` judged, run on that verdict.
-pub(crate) async fn force_kill_turn_with_verdict<R: TurnStopPort>(
+pub async fn force_kill_turn_with_verdict<R: TurnStopPort>(
     health_registry: Option<&R>,
     verdict: ForceKillVerdict<<R as TurnStopPort>::Shared>,
     reason: &str,
@@ -620,9 +620,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     result
 }
 
-pub(crate) fn cleanup_policy_observability_surface(
-    cleanup_policy: TmuxCleanupPolicy,
-) -> &'static str {
+pub fn cleanup_policy_observability_surface(cleanup_policy: TmuxCleanupPolicy) -> &'static str {
     match cleanup_policy {
         TmuxCleanupPolicy::PreserveSession => "preserve_session_cancel",
         TmuxCleanupPolicy::PreserveSessionAndInflight { .. } => "queue_cancel_preserve",
@@ -777,7 +775,7 @@ async fn resolve_tmux_session_observed<R: TurnStopPort>(
     resolved.await
 }
 
-pub(crate) async fn pending_queue_pre_snapshot<R: TurnStopPort>(
+pub async fn pending_queue_pre_snapshot<R: TurnStopPort>(
     health_registry: Option<&R>,
     target: &TurnLifecycleTarget,
 ) -> Option<<R as TurnStopPort>::Snapshot> {
@@ -788,7 +786,7 @@ pub(crate) async fn pending_queue_pre_snapshot<R: TurnStopPort>(
     snapshot.await
 }
 
-pub(crate) async fn pending_queue_post_snapshot<R: TurnStopPort>(
+pub async fn pending_queue_post_snapshot<R: TurnStopPort>(
     health_registry: Option<&R>,
     target: &TurnLifecycleTarget,
 ) -> Option<<R as TurnStopPort>::Snapshot> {
@@ -808,7 +806,7 @@ pub(crate) async fn pending_queue_post_snapshot<R: TurnStopPort>(
 ///
 /// Returns empty when either side is unobservable — an unknown queue is not
 /// evidence of a drop.
-pub(crate) fn dropped_queue_message_ids<Q: PendingQueueView>(
+pub fn dropped_queue_message_ids<Q: PendingQueueView>(
     pre: Option<&Q>,
     post: Option<&Q>,
 ) -> Vec<u64> {
@@ -823,7 +821,7 @@ pub(crate) fn dropped_queue_message_ids<Q: PendingQueueView>(
 }
 
 /// Preservation requires measured memory and disk state on both sides of the cancel.
-pub(crate) fn compute_queue_preserved<Q: PendingQueueView>(
+pub fn compute_queue_preserved<Q: PendingQueueView>(
     cleanup_policy: TmuxCleanupPolicy,
     pre: Option<&Q>,
     post: Option<&Q>,

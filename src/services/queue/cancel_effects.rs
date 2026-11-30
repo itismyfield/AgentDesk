@@ -29,11 +29,7 @@ type PrePurgeHooks = HashMap<ChannelId, (Vec<Intervention>, String)>;
 static PRE_PURGE_HOOK_FOR_TESTS: LazyLock<Mutex<PrePurgeHooks>> = LazyLock::new(Default::default);
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn set_pre_purge_hook_for_test(
-    channel: ChannelId,
-    items: Vec<Intervention>,
-    token: &str,
-) {
+pub fn set_pre_purge_hook_for_test(channel: ChannelId, items: Vec<Intervention>, token: &str) {
     PRE_PURGE_HOOK_FOR_TESTS
         .lock()
         .unwrap()
@@ -49,7 +45,7 @@ static PRE_PURGE_PROBE_FOR_TESTS: LazyLock<Mutex<HashMap<ChannelId, PrePurgeProb
 
 /// Runs `probe` once when a purge of `channel` is about to reach its actor.
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) fn set_pre_purge_probe_for_test(channel: ChannelId, probe: PrePurgeProbe) {
+pub fn set_pre_purge_probe_for_test(channel: ChannelId, probe: PrePurgeProbe) {
     PRE_PURGE_PROBE_FOR_TESTS
         .lock()
         .unwrap()
@@ -91,7 +87,7 @@ pub(crate) async fn schedule_post_cancel_queue_drain<R: QueueCancelPort>(
 
 /// Purge through the actor and retain its measured removal counts and post-rollback depth.
 /// Without a global mirror, sweep files only; another registry's actor may still hold a queue.
-pub(crate) async fn force_purge_channel_mailbox<R: QueueCancelPort>(
+pub async fn force_purge_channel_mailbox<R: QueueCancelPort>(
     health_registry: Option<&Arc<R>>,
     target: &TurnLifecycleTarget,
     session_key: Option<&str>,
@@ -157,7 +153,7 @@ pub(crate) async fn force_purge_channel_mailbox<R: QueueCancelPort>(
 }
 
 /// The forced purge, then the receipts its owner owes for each removed origin.
-pub(crate) async fn force_purge_and_settle<R: QueueCancelPort>(
+pub async fn force_purge_and_settle<R: QueueCancelPort>(
     health_registry: Option<&Arc<R>>,
     target: &TurnLifecycleTarget,
     session_key: Option<&str>,
@@ -229,7 +225,7 @@ async fn purge_on<R: QueueCancelPort>(
 /// `None` without a V2 owner; a kept queue answers the owner's depth and reason, nothing drained,
 /// an unanswered, unknown or unmeasured one no purge. `captured` runs between capture and purge.
 #[cfg(unix)]
-pub(crate) async fn purge_v2<F: std::future::Future<Output = ()>>(
+pub async fn purge_v2<F: std::future::Future<Output = ()>>(
     handle: &ChannelMailboxHandle,
     persistence: QueuePersistenceContext,
     captured: impl FnOnce() -> F,
@@ -453,7 +449,7 @@ const RECORD_RETRY_DELAYS: [std::time::Duration; 3] = [
 
 /// Commits each receipt `channel`'s V2 owner owes for an input it removed unrun, at its removal
 /// instant, then acks exactly the committed ones; the rest stay owed for the next settle or boot.
-pub(crate) async fn settle_v2_drops(
+pub async fn settle_v2_drops(
     pool: Option<&sqlx::PgPool>,
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     provider: &str,

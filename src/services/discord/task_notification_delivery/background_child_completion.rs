@@ -241,7 +241,7 @@ fn completion_cursors()
 }
 
 /// Process restart: every read position is forgotten.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn forget_completion_cursors_for_tests() {
     completion_cursors().clear();
 }

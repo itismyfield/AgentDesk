@@ -105,24 +105,6 @@ fn db_query_raw_with_json_mode(
     )
 }
 
-#[cfg(test)]
-fn db_query_raw_pg(
-    pg_pool: &PgPool,
-    sql: &str,
-    params: &[serde_json::Value],
-    started: std::time::Instant,
-) -> String {
-    db_query_raw_pg_with_json_mode(
-        pg_pool,
-        sql,
-        params,
-        started,
-        JsonColumnMode::LegacyString,
-        "agentdesk.db.query",
-        Duration::ZERO,
-    )
-}
-
 fn db_query_raw_pg_with_json_mode(
     pg_pool: &PgPool,
     sql: &str,
@@ -1355,6 +1337,23 @@ mod tests {
 
     mod policy_sql_schema_tests;
 
+    fn db_query_raw_pg(
+        pg_pool: &PgPool,
+        sql: &str,
+        params: &[serde_json::Value],
+        started: std::time::Instant,
+    ) -> String {
+        db_query_raw_pg_with_json_mode(
+            pg_pool,
+            sql,
+            params,
+            started,
+            JsonColumnMode::LegacyString,
+            "agentdesk.db.query",
+            Duration::ZERO,
+        )
+    }
+
     struct TestDatabase {
         admin_url: String,
         database_name: String,
@@ -1835,8 +1834,8 @@ mod tests {
     async fn policy_sql_prepares_against_migrated_schema_pg() {
         use self::policy_sql_schema_tests::{DYN_MARKER, extract_policy_sql};
 
-        let calls =
-            extract_policy_sql(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("policies"));
+        let policies = std::path::Path::new(crate::runtime_layout::REPO_ROOT).join("policies");
+        let calls = extract_policy_sql(&policies);
         let test_db = TestDatabase::create().await;
         let pool = test_db.migrate().await;
         let mut conn = pool.acquire().await.expect("acquire probe connection");

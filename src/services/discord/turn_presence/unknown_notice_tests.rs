@@ -1,3 +1,4 @@
+use super::store_pause::{STORE_PAUSES, StorePause};
 use super::*;
 
 fn observation(
@@ -573,28 +574,6 @@ async fn late_http_cannot_suppress_a_changed_cause_or_a_recovered_same_cause() {
         update(&owner, Some(next.clone()), &sends).await;
         assert_eq!(lock(&sends).len(), 2);
         assert_eq!(owner.scope.load().unwrap().unwrap().key.reason, next.reason);
-    }
-}
-
-struct StorePause {
-    entered: std::sync::atomic::AtomicBool,
-    resume: Mutex<std::sync::mpsc::Receiver<()>>,
-}
-
-static STORE_PAUSES: LazyLock<Mutex<HashMap<Scope, Arc<StorePause>>>> =
-    LazyLock::new(Default::default);
-
-pub(in crate::services::discord::turn_presence::supervisor) fn pause_store_for_tests(
-    scope: &Scope,
-) {
-    let pause = lock(&STORE_PAUSES).remove(scope);
-    if let Some(pause) = pause {
-        pause
-            .entered
-            .store(true, std::sync::atomic::Ordering::Release);
-        lock(&pause.resume)
-            .recv_timeout(Duration::from_secs(10))
-            .expect("notice store pause was not released");
     }
 }
 

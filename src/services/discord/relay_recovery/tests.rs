@@ -939,10 +939,9 @@ fn live_turn_delivery_lease_key(
 ) -> super::super::DeliveryLeaseKey {
     let state = super::super::inflight::load_inflight_state(provider, channel.get())
         .expect("post-gate inflight row");
-    super::super::DeliveryLeaseKey::from_inflight_state_for_site(
+    state.delivery_lease_key(
         channel,
         shared.restart.current_generation,
-        &state,
         "s4_delivery_fence_test",
     )
 }

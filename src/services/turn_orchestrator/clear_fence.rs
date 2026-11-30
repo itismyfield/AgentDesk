@@ -5,7 +5,7 @@ use super::{ChannelMailboxState, Intervention, remint_fence::FenceCell};
 use poise::serenity_prelude::MessageId;
 
 #[derive(Debug, Default)]
-pub(crate) struct DispatchLease {
+pub struct DispatchLease {
     fence: Option<FenceCell>,
     sources: Vec<MessageId>,
 }
@@ -18,7 +18,7 @@ impl DispatchLease {
         })
     }
 
-    pub(crate) fn superseded_by_clear(&self) -> bool {
+    pub fn superseded_by_clear(&self) -> bool {
         self.fence
             .as_ref()
             .is_some_and(|fence| fence.refuses_discarded(&self.sources))

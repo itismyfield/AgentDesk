@@ -37,7 +37,7 @@ pub(super) fn turn_nonce_guard_matches(
 impl ChannelMailboxHandle {
     /// One policy close on this actor incarnation only; a lost send and a lost reply stay
     /// apart, and neither is retried on another actor.
-    pub(crate) async fn commit_policy_close(
+    pub async fn commit_policy_close(
         &self,
         request: policy_close::PolicyCloseRequest,
     ) -> Result<policy_close::PolicyMailboxOutcome, policy_close::PolicyStage> {
@@ -54,7 +54,7 @@ impl ChannelMailboxHandle {
     /// Recovery re-mint: the actor refuses an episode that did not start after
     /// its last exact release in the same step as the claim, so no release can
     /// land between check and mint.
-    pub(crate) async fn try_start_turn_unless_released(
+    pub async fn try_start_turn_unless_released(
         &self,
         cancel_token: Arc<CancelToken>,
         request_owner: UserId,
@@ -75,7 +75,7 @@ impl ChannelMailboxHandle {
 
     /// Re-adoption of a persisted episode under a possibly different token:
     /// the fence judges `episode_nonce`, the installed token is what starts.
-    pub(crate) async fn try_start_turn_adopting(
+    pub async fn try_start_turn_adopting(
         &self,
         cancel_token: Arc<CancelToken>,
         request_owner: UserId,
@@ -100,7 +100,7 @@ impl ChannelMailboxHandle {
     }
 
     /// Operator recovery preserves queue payloads, ordering and pending claims.
-    pub(crate) async fn release_turn_lease_if_matches(
+    pub async fn release_turn_lease_if_matches(
         &self,
         expected_user_message_id: MessageId,
         expected_turn_nonce: String,
@@ -128,7 +128,7 @@ impl ChannelMailboxHandle {
     /// Episode-identity + monotonic-start guarded finish for durable repair.
     /// The actor compares both axes before taking the active token, so a stale
     /// row cannot release a same-message-id successor admitted before the sweep.
-    pub(crate) async fn finish_turn_if_matches_episode_started_before(
+    pub async fn finish_turn_if_matches_episode_started_before(
         &self,
         expected_user_message_id: MessageId,
         expected_turn_nonce: Option<String>,
@@ -145,7 +145,7 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    pub(crate) async fn finish_turn_if_matches_episode_and_actor_started_before(
+    pub async fn finish_turn_if_matches_episode_and_actor_started_before(
         &self,
         expected_user_message_id: MessageId,
         expected_turn_nonce: Option<String>,
@@ -177,7 +177,7 @@ impl ChannelMailboxHandle {
     /// `expected_user_message_id`; otherwise it is a no-op that returns
     /// `removed_token = None` (so the caller's counter decrement is skipped)
     /// and leaves the possibly-newer live turn untouched.
-    pub(crate) async fn finish_turn_if_matches(
+    pub async fn finish_turn_if_matches(
         &self,
         expected_user_message_id: MessageId,
         persistence: QueuePersistenceContext,
@@ -207,7 +207,7 @@ impl ChannelMailboxHandle {
     /// `finish_turn_if_matches_episode_started_before` (#4595); this nonce-agnostic
     /// entry is retained only to exercise the shared `FinishTurnIfMatches` handler's
     /// start-cutoff branch in tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn finish_turn_if_matches_started_before(
         &self,
         expected_user_message_id: MessageId,
@@ -375,7 +375,7 @@ pub(super) fn matching_cancel_token(
 }
 
 /// A finish keyed to a judged turn: its token, or `None` for a judged empty slot.
-pub(crate) enum TokenFinish {
+pub enum TokenFinish {
     /// The judged turn was the channel's and is finished.
     Finished(FinishTurnResult),
     /// No turn held the channel; the channel finish ran as it does with none.
@@ -389,7 +389,7 @@ pub(crate) enum TokenFinish {
 }
 
 impl ChannelMailboxHandle {
-    pub(crate) async fn finish_turn_if_token(
+    pub async fn finish_turn_if_token(
         &self,
         expected: Option<Arc<CancelToken>>,
         persistence: QueuePersistenceContext,

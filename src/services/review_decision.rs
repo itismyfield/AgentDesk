@@ -63,8 +63,8 @@ struct DecisionInput {
 /// handler passes the decoded `ReviewDecisionBody` and shared app state here;
 /// control flow, side-effect ordering, transaction boundaries, and response
 /// bodies are preserved from the former route orchestrator.
-pub(crate) async fn submit_review_decision(
-    state: &AppState,
+pub async fn submit_review_decision<R>(
+    state: &AppState<R>,
     body: ReviewDecisionBody,
 ) -> DecisionResponse {
     let submitted_commit = match decision_route_validate_input(state, &body).await {

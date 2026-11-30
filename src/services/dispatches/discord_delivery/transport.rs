@@ -7,26 +7,26 @@ use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePos
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReviewFollowupKind {
+pub enum ReviewFollowupKind {
     Pass,
     Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-pub(crate) struct DispatchNotifyDeliveryResult {
-    pub(crate) status: String,
-    pub(crate) dispatch_id: String,
-    pub(crate) action: String,
-    pub(crate) correlation_id: Option<String>,
-    pub(crate) semantic_event_id: Option<String>,
-    pub(crate) target_channel_id: Option<String>,
-    pub(crate) message_id: Option<String>,
-    pub(crate) fallback_kind: Option<String>,
-    pub(crate) detail: Option<String>,
+pub struct DispatchNotifyDeliveryResult {
+    pub status: String,
+    pub dispatch_id: String,
+    pub action: String,
+    pub correlation_id: Option<String>,
+    pub semantic_event_id: Option<String>,
+    pub target_channel_id: Option<String>,
+    pub message_id: Option<String>,
+    pub fallback_kind: Option<String>,
+    pub detail: Option<String>,
 }
 
 impl DispatchNotifyDeliveryResult {
-    pub(crate) fn success(
+    pub fn success(
         dispatch_id: impl Into<String>,
         action: impl Into<String>,
         detail: impl Into<String>,
@@ -44,7 +44,7 @@ impl DispatchNotifyDeliveryResult {
         }
     }
 
-    pub(crate) fn duplicate(dispatch_id: impl Into<String>, detail: impl Into<String>) -> Self {
+    pub fn duplicate(dispatch_id: impl Into<String>, detail: impl Into<String>) -> Self {
         let dispatch_id = dispatch_id.into();
         Self {
             status: "duplicate".to_string(),
@@ -59,7 +59,7 @@ impl DispatchNotifyDeliveryResult {
         }
     }
 
-    pub(crate) fn permanent_failure(
+    pub fn permanent_failure(
         dispatch_id: impl Into<String>,
         action: impl Into<String>,
         detail: impl Into<String>,
@@ -77,7 +77,7 @@ impl DispatchNotifyDeliveryResult {
         }
     }
 
-    pub(crate) fn with_thread_creation_fallback(mut self, detail: impl Into<String>) -> Self {
+    pub fn with_thread_creation_fallback(mut self, detail: impl Into<String>) -> Self {
         let detail = detail.into();
         self.status = "fallback".to_string();
         self.fallback_kind = Some(match self.fallback_kind.take() {
@@ -93,9 +93,9 @@ impl DispatchNotifyDeliveryResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-pub(crate) struct DispatchMessagePostOutcome {
-    pub(crate) message_id: String,
-    pub(crate) delivery: DispatchNotifyDeliveryResult,
+pub struct DispatchMessagePostOutcome {
+    pub message_id: String,
+    pub delivery: DispatchNotifyDeliveryResult,
 }
 
 fn dispatch_delivery_correlation_id(dispatch_id: &str) -> String {
@@ -106,7 +106,7 @@ fn dispatch_delivery_semantic_event_id(dispatch_id: &str) -> String {
     format!("dispatch:{dispatch_id}:notify")
 }
 
-pub(crate) fn discord_api_base_url() -> String {
+pub fn discord_api_base_url() -> String {
     std::env::var("AGENTDESK_DISCORD_API_BASE_URL")
         .ok()
         .map(|value| value.trim().trim_end_matches('/').to_string())
@@ -114,7 +114,7 @@ pub(crate) fn discord_api_base_url() -> String {
         .unwrap_or_else(|| DISCORD_API_BASE.to_string())
 }
 
-pub(crate) fn discord_api_url(base_url: &str, path: &str) -> String {
+pub fn discord_api_url(base_url: &str, path: &str) -> String {
     format!(
         "{}/{}",
         base_url.trim_end_matches('/'),
@@ -128,16 +128,13 @@ pub(crate) fn discord_api_url(base_url: &str, path: &str) -> String {
 /// terminal PermanentFailure with no backoff. The budget is capped so a long
 /// (or hostile) Retry-After cannot stall a dispatch worker indefinitely.
 const DISCORD_RATE_LIMIT_MAX_RETRIES: u32 = 3;
-pub(crate) const DISCORD_RATE_LIMIT_MAX_BACKOFF: std::time::Duration =
-    std::time::Duration::from_secs(10);
+pub const DISCORD_RATE_LIMIT_MAX_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
 const DISCORD_RATE_LIMIT_DEFAULT_BACKOFF: std::time::Duration =
     std::time::Duration::from_millis(500);
 
 /// Parse Discord's `Retry-After` header (seconds, possibly fractional) into a
 /// backoff duration. Returns `None` when the header is absent or unparseable.
-pub(crate) fn parse_retry_after(
-    headers: &reqwest::header::HeaderMap,
-) -> Option<std::time::Duration> {
+pub fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {
     headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
@@ -187,7 +184,7 @@ where
     }
 }
 
-pub(crate) fn is_discord_length_error(status: reqwest::StatusCode, body: &str) -> bool {
+pub fn is_discord_length_error(status: reqwest::StatusCode, body: &str) -> bool {
     if status != reqwest::StatusCode::BAD_REQUEST {
         return false;
     }
@@ -199,7 +196,7 @@ pub(crate) fn is_discord_length_error(status: reqwest::StatusCode, body: &str) -
         || (body.contains("50035") && lowered.contains("length"))
 }
 
-pub(crate) fn discord_error_code_from_body(body: &str) -> Option<i64> {
+pub fn discord_error_code_from_body(body: &str) -> Option<i64> {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|value| value.get("code").and_then(|code| code.as_i64()))
@@ -207,7 +204,7 @@ pub(crate) fn discord_error_code_from_body(body: &str) -> Option<i64> {
 
 /// Pure POST helper with no pre-truncation. The shared outbound layer owns
 /// length policy and fallback decisions.
-pub(crate) async fn post_raw_message_once(
+pub async fn post_raw_message_once(
     client: &reqwest::Client,
     token: &str,
     base_url: &str,
@@ -267,7 +264,7 @@ pub(crate) async fn post_raw_message_once(
 }
 
 /// Pure PATCH helper used by the unified outbound API for edit operations.
-pub(crate) async fn edit_raw_message_once(
+pub async fn edit_raw_message_once(
     client: &reqwest::Client,
     token: &str,
     base_url: &str,
@@ -331,7 +328,7 @@ pub(crate) async fn edit_raw_message_once(
         })
 }
 
-pub(crate) async fn post_dispatch_message_to_channel_with_delivery(
+pub async fn post_dispatch_message_to_channel_with_delivery(
     client: &reqwest::Client,
     token: &str,
     base_url: &str,
@@ -537,7 +534,7 @@ pub(crate) async fn add_thread_member_to_dispatch_thread(
     }
 }
 
-pub(crate) async fn maybe_add_owner_to_dispatch_thread(
+pub async fn maybe_add_owner_to_dispatch_thread(
     client: &reqwest::Client,
     token: &str,
     base_url: &str,
@@ -585,7 +582,7 @@ fn discord_thread_created_at(
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(timestamp_ms as i64)
 }
 
-pub(crate) async fn reset_stale_slot_thread_if_needed(
+pub async fn reset_stale_slot_thread_if_needed(
     transport: &HttpDispatchTransport,
     client: &reqwest::Client,
     token: &str,
@@ -660,7 +657,7 @@ pub(crate) async fn reset_stale_slot_thread_if_needed(
     Ok(true)
 }
 
-pub(crate) async fn archive_duplicate_slot_threads(
+pub async fn archive_duplicate_slot_threads(
     client: &reqwest::Client,
     token: &str,
     discord_api_base: &str,
@@ -769,7 +766,7 @@ pub(crate) async fn archive_duplicate_slot_threads(
 
 /// Discord delivery side-effects boundary.
 /// Keep business rules local and swap transport behavior in tests.
-pub(crate) trait DispatchTransport: Send + Sync {
+pub trait DispatchTransport: Send + Sync {
     fn pg_pool(&self) -> Option<&PgPool> {
         None
     }

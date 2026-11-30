@@ -13,7 +13,8 @@ pub(in crate::services::discord) mod cancel_backstop_test_support;
 mod owner_race_hook_test_support;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use owner_race_hook_test_support::{
-    install_owner_race_pause, owner_race_kick_attempts, owner_race_pause,
+    before_take, install_owner_race_pause, owner_race_kick_attempts, owner_race_pause,
+    pause_before_take,
 };
 
 /// The authority one kickoff runs with: the idle start, or only the busy-TUI paste of the first

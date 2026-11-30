@@ -2,7 +2,7 @@
 use super::*;
 
 impl RoutineStore {
-    pub(crate) async fn interrupt_controlled_turn(
+    pub async fn interrupt_controlled_turn(
         tx: &mut Transaction<'_, Postgres>,
         routine_id: &str,
         run_id: &str,

@@ -6,7 +6,7 @@ mod clear_execute_tests;
 
 use super::*;
 use crate::services::discord::recovery_engine::herdr_reader::{
-    ATTACHES, ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_panes,
+    ATTACHES, ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
 };
 
 /// A ready screen whose boxed composer holds the `body` lines, its status row below.
@@ -53,7 +53,10 @@ fn reconnect(fx: &Fixture, provider: &ProviderKind) -> ReconnectCounts {
     let _registry = fx.rig.registry_on_this_thread();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
     fx.rig.show_panes(&[PANE]);
-    reconnect_restarted_herdr_panes(Some(&fx.pool), provider);
+    reconnect_restarted_herdr_with_shared(
+        &crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone())),
+        provider,
+    );
     reconnect_counts()
 }
 

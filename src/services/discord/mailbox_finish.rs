@@ -112,7 +112,7 @@ async fn finish_judged(
     finish
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn mailbox_finish_cancelled_turn(
     shared: &SharedData,
     channel_id: ChannelId,

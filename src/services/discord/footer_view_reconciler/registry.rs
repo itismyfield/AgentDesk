@@ -38,7 +38,7 @@ impl CompletionFooterOwner {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn unknown() -> Self {
         Self {
             user_msg_id: 0,
@@ -80,7 +80,7 @@ fn completion_footer_registry() -> &'static Mutex<HashMap<u64, RegisteredComplet
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn register_completion_footer_target(
     channel_id: ChannelId,
     message_id: MessageId,
@@ -289,7 +289,7 @@ pub(in crate::services::discord) fn completion_footer_supersede_registered_targe
     Some(supersede_edit_from_registered_target(target))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn completion_footer_registered_failure_count(
     channel_id: ChannelId,
 ) -> Option<u8> {
@@ -309,7 +309,7 @@ pub(in crate::services::discord) fn completion_footer_has_registered_target(
         .contains_key(&channel_id.get())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn completion_footer_edit_for_registered_target_at(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -453,7 +453,7 @@ fn completion_footer_idle_animation_expired(registered_at_unix: i64, now_unix: i
     now_unix.saturating_sub(registered_at_unix) >= smp::COMPLETION_FOOTER_MAX_IDLE_ANIMATION_SECS
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn completion_footer_record_edit_result(
     channel_id: ChannelId,
     remove_after_edit: bool,
@@ -625,7 +625,7 @@ fn freeze_completion_footer_block(block: &str) -> String {
         })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn completion_footer_forget_registered_target(
     channel_id: ChannelId,
 ) {

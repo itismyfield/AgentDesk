@@ -17,13 +17,13 @@ pub(super) fn dispatch_uses_alt_channel(dispatch_type: &str) -> bool {
 /// `consultation` (#256) was the first such type; `scope-assessment` (#3605) is
 /// the second. Centralizing the set here means every side-path guard mirrors the
 /// two consistently and future side-path types are added in exactly one place.
-pub(crate) const SIDE_PATH_DISPATCH_TYPES: &[&str] = &["consultation", "scope-assessment"];
+pub const SIDE_PATH_DISPATCH_TYPES: &[&str] = &["consultation", "scope-assessment"];
 
 /// Whether `dispatch_type` is an inert side-path (see
 /// [`SIDE_PATH_DISPATCH_TYPES`]). Side-paths are owned by the policy layer
 /// (kanban-rules onDispatchCompleted) and must be treated as non-implementation,
 /// non-card-advancing work everywhere a guard distinguishes them.
-pub(crate) fn dispatch_is_side_path(dispatch_type: Option<&str>) -> bool {
+pub fn dispatch_is_side_path(dispatch_type: Option<&str>) -> bool {
     dispatch_type.is_some_and(|t| SIDE_PATH_DISPATCH_TYPES.contains(&t))
 }
 
@@ -33,7 +33,7 @@ pub(crate) fn dispatch_is_side_path(dispatch_type: Option<&str>) -> bool {
 /// ([`dispatch_is_side_path`]) stay pinned in `requested`. Used by both
 /// `transition::decide_dispatch_attached` (skip_kickoff) and
 /// `dispatch_create` (kickoff_state gate) so the two layers cannot drift.
-pub(crate) fn dispatch_type_skips_kickoff(dispatch_type: &str) -> bool {
+pub fn dispatch_type_skips_kickoff(dispatch_type: &str) -> bool {
     matches!(dispatch_type, "review" | "review-decision" | "rework")
         || dispatch_is_side_path(Some(dispatch_type))
 }

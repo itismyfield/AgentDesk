@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OffReason {
+pub enum OffReason {
     NotInstalled,
     MissingKey,
     GlobalDisabled,
@@ -11,7 +11,7 @@ pub(crate) enum OffReason {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum DecisionResult {
+pub enum DecisionResult {
     Off(OffReason),
     NoAnswer(NoAnswerReason),
     Answer {
@@ -22,7 +22,7 @@ pub(crate) enum DecisionResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NoAnswerReason {
+pub enum NoAnswerReason {
     InvalidRequest,
     Timeout,
     Transport,
@@ -36,35 +36,35 @@ pub(crate) enum NoAnswerReason {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum DecisionValue {
-    #[cfg(test)]
+pub enum DecisionValue {
+    #[cfg(any(test, feature = "test-support"))]
     Noul {
         answer: bool,
         p_yes: f64,
     },
     Choice(String),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Score(f64),
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Feature {
+pub enum Feature {
     IssueDuplicate,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     HostAssignment,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     RoutinePrecheck,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Scope {
-    pub(crate) feature: Feature,
-    pub(crate) repository: Option<String>,
+pub struct Scope {
+    pub feature: Feature,
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum Question {
-    #[cfg(test)]
+pub enum Question {
+    #[cfg(any(test, feature = "test-support"))]
     Noul {
         instructions: String,
         true_description: Option<String>,
@@ -74,18 +74,18 @@ pub(crate) enum Question {
         instructions: String,
         options: Vec<(String, String)>,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Score {
         instructions: String,
         levels: Vec<String>,
     },
 }
 
-pub(crate) struct DecisionRequest {
-    pub(crate) scope: Scope,
-    pub(crate) template_version: String,
-    pub(crate) input_text: String,
-    pub(crate) question: Question,
+pub struct DecisionRequest {
+    pub scope: Scope,
+    pub template_version: String,
+    pub input_text: String,
+    pub question: Question,
 }
 
 #[derive(Debug, PartialEq)]
@@ -96,7 +96,7 @@ pub(crate) struct DecisionObservation {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct DecisionAttempt {
-    pub(crate) result: DecisionResult,
+pub struct DecisionAttempt {
+    pub result: DecisionResult,
     pub(crate) observation: DecisionObservation,
 }

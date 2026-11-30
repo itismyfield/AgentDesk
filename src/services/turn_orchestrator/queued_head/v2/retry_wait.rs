@@ -25,7 +25,7 @@ impl Owner {
 
     /// The grant `grant` of `front`, refused before any claim, waits as `cause`; it is spent.
     #[cfg(unix)]
-    pub(crate) fn enter_retry_wait_granted(
+    pub fn enter_retry_wait_granted(
         &mut self,
         (front, grant): (&Front, u64),
         cause: RetryCause,
@@ -46,7 +46,7 @@ impl Owner {
     /// The current claim `number` of `front`, refused before any reserve, waits as `cause`; the
     /// claim is withdrawn.
     #[cfg(unix)]
-    pub(crate) fn enter_retry_wait_claimed(
+    pub fn enter_retry_wait_claimed(
         &mut self,
         (front, number): (&Front, u64),
         cause: RetryCause,
@@ -91,11 +91,7 @@ impl Owner {
     /// A read that cleared the cause front `message` waits on ends that armed wait `wait_seq`
     /// early; a read left by another wait, or of a held root recovery, changes nothing.
     #[cfg(unix)]
-    pub(crate) fn release_retry_wait(
-        &mut self,
-        message: u64,
-        wait_seq: u64,
-    ) -> Result<bool, String> {
+    pub fn release_retry_wait(&mut self, message: u64, wait_seq: u64) -> Result<bool, String> {
         self.disarm(|wait| {
             wait.wait_seq == wait_seq
                 && wait.front.identity.primary == message
@@ -105,7 +101,7 @@ impl Owner {
 
     /// The restart reader retired the held root recovery: only a wait held on it ends.
     #[cfg(unix)]
-    pub(crate) fn release_root_recovery_wait(&mut self) -> Result<bool, String> {
+    pub fn release_root_recovery_wait(&mut self) -> Result<bool, String> {
         self.disarm(|wait| wait.cause == RetryCause::RootRecoveryHeld)
     }
 
@@ -138,10 +134,7 @@ impl Owner {
     /// The execution the current claim `number` of `front` may close as never started: the one
     /// its wait consumed a due on. A claim a later one replaced names none.
     #[cfg(unix)]
-    pub(crate) fn never_started_close_claimed(
-        &self,
-        (front, number): (&Front, u64),
-    ) -> Option<String> {
+    pub fn never_started_close_claimed(&self, (front, number): (&Front, u64)) -> Option<String> {
         let nonce = self.snapshot.retry.wait.as_ref()?.cause.nonce()?.to_owned();
         let current = number == self.claim_number && self.claimed(front.1.message_id, front);
         (current && self.never_started_close_qualified(front, &nonce)).then_some(nonce)
@@ -149,11 +142,7 @@ impl Owner {
 
     /// Drops the wait of `front` on execution `nonce` once that execution was closed and retired.
     #[cfg(unix)]
-    pub(crate) fn end_never_started_wait(
-        &mut self,
-        front: &Front,
-        nonce: &str,
-    ) -> Result<bool, String> {
+    pub fn end_never_started_wait(&mut self, front: &Front, nonce: &str) -> Result<bool, String> {
         if !self.never_started_close_qualified(front, nonce) {
             return Ok(false);
         }

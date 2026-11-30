@@ -72,7 +72,7 @@ fn lookup_thread_for_channel_from_map_pg(
     }
 }
 
-pub(crate) async fn get_thread_for_channel_pg(
+pub async fn get_thread_for_channel_pg(
     pool: &PgPool,
     card_id: &str,
     channel_id: u64,
@@ -114,7 +114,7 @@ pub(crate) async fn get_thread_for_channel_pg(
     Ok(None)
 }
 
-pub(crate) async fn get_mapped_thread_for_channel_pg(
+pub async fn get_mapped_thread_for_channel_pg(
     pool: &PgPool,
     card_id: &str,
     channel_id: u64,
@@ -144,7 +144,7 @@ pub(crate) async fn get_mapped_thread_for_channel_pg(
     ))
 }
 
-pub(crate) async fn set_thread_for_channel_pg(
+pub async fn set_thread_for_channel_pg(
     pool: &PgPool,
     card_id: &str,
     channel_id: u64,
@@ -153,7 +153,7 @@ pub(crate) async fn set_thread_for_channel_pg(
     set_thread_for_channel_pg_with_active(pool, card_id, channel_id, thread_id, true).await
 }
 
-pub(crate) async fn set_thread_for_channel_map_only_pg(
+pub async fn set_thread_for_channel_map_only_pg(
     pool: &PgPool,
     card_id: &str,
     channel_id: u64,
@@ -270,7 +270,7 @@ struct ThreadMapValidationOutcome {
     new_active_thread_id: Option<String>,
 }
 
-pub(crate) async fn validate_channel_thread_maps_on_startup_with_backends(
+pub async fn validate_channel_thread_maps_on_startup_with_backends(
     pg_pool: Option<&PgPool>,
     token: &str,
 ) -> (usize, usize) {

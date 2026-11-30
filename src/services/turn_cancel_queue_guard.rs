@@ -17,7 +17,7 @@ pub(crate) const KIND_CANCEL_QUEUE_DISCARD: &str = "cancel_queue_discard";
 /// The channel queue as it stood immediately before a cancel ran, when it could
 /// be read at all.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct CancelQueueCapture {
+pub struct CancelQueueCapture {
     items: Vec<Intervention>,
     /// False when the channel or its mailbox could not be read. Unobservable is
     /// the unmeasured case, never a measured-empty queue.
@@ -31,13 +31,13 @@ impl CancelQueueCapture {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct PurgeCounts {
-    pub(crate) drained: usize,
+pub struct PurgeCounts {
+    pub drained: usize,
     pub(crate) disk_files_removed: usize,
     pub(crate) own_files_removed: Option<usize>,
-    pub(crate) queue_len_after: Option<usize>,
+    pub queue_len_after: Option<usize>,
     /// Why the actor kept its queue instead of purging it; `None` when it gave no such reason.
-    pub(crate) refused_reason: Option<String>,
+    pub refused_reason: Option<String>,
 }
 
 impl From<crate::services::turn_orchestrator::PurgeQueueResult> for PurgeCounts {
@@ -52,7 +52,7 @@ impl From<crate::services::turn_orchestrator::PurgeQueueResult> for PurgeCounts 
     }
 }
 
-pub(crate) enum CancelRemovalWitness {
+pub enum CancelRemovalWitness {
     Preserve { disk_lost: Option<bool> },
     Purge(Option<PurgeCounts>),
 }
@@ -63,20 +63,20 @@ pub(crate) fn disk_queue_lost(before: Option<bool>, after: Option<bool>) -> Opti
 
 /// What the guard managed to record about the items the cancel removed.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct CancelQueueLoss {
-    pub(crate) dead_lettered_message_ids: Vec<u64>,
+pub struct CancelQueueLoss {
+    pub dead_lettered_message_ids: Vec<u64>,
     /// Removed with no durable record anywhere. Non-empty is the contract
     /// violation itself.
     pub(crate) unpreserved_message_ids: Vec<u64>,
     /// Depth of the channel queue after the cancel; `None` when the mailbox never answered.
-    pub(crate) queue_depth_after: Option<usize>,
+    pub queue_depth_after: Option<usize>,
     /// True only when observed queues and the removal witness prove that nothing was removed.
     pub(crate) proved_nothing_removed: bool,
 }
 
 impl CancelQueueLoss {
     /// Unrecorded loss is false; only proved non-removal is true, and all other cases are unknown.
-    pub(crate) fn loss_recorded(&self) -> Option<bool> {
+    pub fn loss_recorded(&self) -> Option<bool> {
         if !self.unpreserved_message_ids.is_empty() {
             return Some(false);
         }
@@ -89,9 +89,7 @@ impl CancelQueueLoss {
 /// An unresolvable channel or mailbox yields an *unobserved* capture, which the
 /// record below refuses to call complete: absence of a reading is not a reading
 /// of absence.
-pub(crate) async fn capture_queue_before_cancel(
-    target: &TurnLifecycleTarget,
-) -> CancelQueueCapture {
+pub async fn capture_queue_before_cancel(target: &TurnLifecycleTarget) -> CancelQueueCapture {
     let Some(channel_id) = target.channel_id else {
         return CancelQueueCapture::default();
     };
@@ -102,9 +100,7 @@ pub(crate) async fn capture_queue_before_cancel(
 }
 
 /// [`capture_queue_before_cancel`] on `handle`, the actor a caller already holds.
-pub(crate) async fn capture_queue_before_cancel_on(
-    handle: &ChannelMailboxHandle,
-) -> CancelQueueCapture {
+pub async fn capture_queue_before_cancel_on(handle: &ChannelMailboxHandle) -> CancelQueueCapture {
     match handle.try_snapshot().await {
         Ok(snapshot) => CancelQueueCapture {
             items: snapshot.intervention_queue,
@@ -115,7 +111,7 @@ pub(crate) async fn capture_queue_before_cancel_on(
 }
 
 /// Record captured losses after the last mutation; the witness bounds positive verdicts to no removal.
-pub(crate) async fn record_queue_loss_after_cancel(
+pub async fn record_queue_loss_after_cancel(
     target: &TurnLifecycleTarget,
     capture: &CancelQueueCapture,
     pool: Option<&PgPool>,
@@ -236,7 +232,7 @@ static PRE_RECORD_PROBE_FOR_TESTS: std::sync::LazyLock<
 
 /// Runs `probe` once when a purge receipt of `channel` is about to be recorded.
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) fn set_pre_record_probe_for_test(channel: ChannelId, probe: PreRecordProbe) {
+pub fn set_pre_record_probe_for_test(channel: ChannelId, probe: PreRecordProbe) {
     PRE_RECORD_PROBE_FOR_TESTS
         .lock()
         .unwrap()

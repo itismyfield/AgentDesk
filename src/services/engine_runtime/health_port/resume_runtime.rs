@@ -9,7 +9,7 @@ use sqlx::PgPool;
 
 use crate::services::provider::ProviderKind;
 
-pub(crate) trait ResumeRuntimePort: Send + Sync {
+pub trait ResumeRuntimePort: Send + Sync {
     /// The provider runtime a rebind works on.
     type Runtime: Send + Sync;
 
@@ -60,9 +60,9 @@ pub(crate) trait ResumeRuntimePort: Send + Sync {
 }
 
 /// The host check applies even without a registry or a channel.
-pub(crate) struct ResumePorts<'a, R> {
-    pub(crate) registry: Option<&'a R>,
-    pub(crate) host_refusal: for<'b> fn(
+pub struct ResumePorts<'a, R> {
+    pub registry: Option<&'a R>,
+    pub host_refusal: for<'b> fn(
         &'b PgPool,
         Option<&'b ProviderKind>,
         Option<ChannelId>,

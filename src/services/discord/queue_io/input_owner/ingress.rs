@@ -88,20 +88,20 @@ impl Intake {
 /// Why an arrival waits in the queue instead of joining the running input; only these notify.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Hold {
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     SessionSwitch,
     RestartRecovery,
     Uploads,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     ScreenMissing,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     Modal,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     ScreenContention,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     OwnerChange,
     /// A dialog, such as a permission prompt, covers the composer until someone answers it.
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     Dialog,
 }
 
@@ -109,7 +109,7 @@ const QUEUE_NOTICE: &str = "큐에 들어갔습니다";
 const DIALOG_NOTICE: &str = "큐에 들어갔습니다 · 승인 창 응답 대기";
 
 impl Hold {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) const ALL: [Self; 8] = [
         Self::SessionSwitch,
         Self::RestartRecovery,
@@ -123,7 +123,7 @@ impl Hold {
 
     pub(crate) fn notice(self) -> String {
         match self {
-            #[cfg(any(unix, test))]
+            #[cfg(any(unix, test, feature = "test-support"))]
             Self::Dialog => DIALOG_NOTICE.into(),
             _ => QUEUE_NOTICE.into(),
         }
@@ -239,7 +239,7 @@ pub(crate) async fn handoff_held(
 }
 
 /// Exercises the production notice claim for direct hold checks.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn held(
     shared: &SharedData,
     handle: &ChannelMailboxHandle,

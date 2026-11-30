@@ -88,7 +88,7 @@ pub(super) async fn settle(
         snapshot,
     } = intent;
     let trace = request.trace.clone();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     trace.note_ticket(&commit.ticket);
     let reply = match commit.ticket.sealed() {
         // A sealed ticket resumes its tail: this request commits nothing in the mailbox.
@@ -101,10 +101,10 @@ pub(super) async fn settle(
             Some(actor.commit_policy_close(request).await)
         }
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     use crate::services::turn_orchestrator::policy_close::test_hooks::{Branch, Stage};
     if !commit.ticket.sealed() {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         trace.not_run(Branch::NotCommitted);
         trace.note(Point::QueueExit, 0);
         let outcome = match reply {
@@ -125,7 +125,7 @@ pub(super) async fn settle(
     // The tail has not run its queue exit yet; a zero here is a reading, not a missing point.
     trace.note(Point::QueueExit, 0);
     // Test seam between the commit and its tail, which has consumed nothing yet.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         trace.not_run(Branch::BeforeFinalize);
         trace.fire(Stage::BeforeFinalize);
@@ -163,7 +163,7 @@ async fn run_tail(
         super::super::super::apply_queue_exit_feedback(shared, channel, exits).await;
     }
     trace.note(Point::QueueExit, u64::from(exits.is_some()));
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         trace.note_tail(decision);
         super::super::test_panic_hook::maybe_panic_in_finalize();

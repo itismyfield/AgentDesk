@@ -102,7 +102,7 @@ pub(super) fn retire_drifted_row(
         warn_declined(provider, key, row, finish, "proof", reason, None);
         return false;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     before_cas(key.channel_id.get());
     let (outcome, detail) = GuardedClearOutcome::for_snapshot_with_detail(provider, row);
     match (outcome, detail.reason) {
@@ -204,9 +204,9 @@ fn nonce_fingerprint(nonce: Option<&str>) -> String {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type CasHook = Box<dyn FnOnce() + Send>;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static BEFORE_CAS: std::sync::Mutex<Vec<(u64, CasHook)>> = std::sync::Mutex::new(Vec::new());
 
 /// Runs `hook` once, between the proven release and the snapshot CAS on `channel`.
@@ -215,7 +215,7 @@ pub(super) fn set_before_cas(channel: u64, hook: CasHook) {
     BEFORE_CAS.lock().unwrap().push((channel, hook));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn before_cas(channel: u64) {
     let hook = {
         let mut hooks = BEFORE_CAS.lock().unwrap();

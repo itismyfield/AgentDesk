@@ -49,9 +49,9 @@ struct Retry {
     startup_done: bool,
     discovered: bool,
     consumed: bool,
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     attempts: usize,
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     before_retry: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -72,9 +72,9 @@ fn register(shared: &Arc<SharedData>, http: &Arc<serenity::Http>) {
         startup_done: false,
         discovered: false,
         consumed: false,
-        #[cfg(all(test, unix))]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         attempts: 0,
-        #[cfg(all(test, unix))]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         before_retry: None,
     });
 }
@@ -99,7 +99,7 @@ pub(in crate::services::discord) async fn restore_tmux_watchers(
 struct Work {
     http: Arc<serenity::Http>,
     names: HashSet<String>,
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     before_retry: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -135,14 +135,14 @@ fn take_work(shared: &Arc<SharedData>, discovered: bool) -> Option<Work> {
         .into_iter()
         .filter(|name| missing_watcher(shared, name))
         .collect();
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     {
         retry.attempts += names.len();
     }
     Some(Work {
         http: retry.http.clone(),
         names,
-        #[cfg(all(test, unix))]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         before_retry: retry.before_retry.take(),
     })
 }
@@ -154,7 +154,7 @@ async fn finish(shared: &Arc<SharedData>, discovered: bool) {
     if work.names.is_empty() {
         return;
     }
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     if let Some(before) = work.before_retry {
         before();
     }
@@ -170,7 +170,7 @@ pub(in crate::services::discord) async fn after_rehydration(shared: &Arc<SharedD
     finish(shared, true).await;
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) fn attempts(shared: &Arc<SharedData>) -> usize {
     RETRIES
         .lock()
@@ -180,7 +180,7 @@ pub(in crate::services::discord) fn attempts(shared: &Arc<SharedData>) -> usize 
         .map_or(0, |retry| retry.attempts)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) fn before_retry(
     shared: &Arc<SharedData>,
     action: impl FnOnce() + Send + 'static,
@@ -193,7 +193,7 @@ pub(in crate::services::discord) fn before_retry(
         .before_retry = Some(Box::new(action));
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) fn begin_for_test(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::Http>,

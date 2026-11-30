@@ -28,7 +28,7 @@ fn destruction_permitted_under_identity(
     !mode.denies_on_incarnation_mismatch()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static EXECUTION_IDENTITY_MODE_OVERRIDE: std::sync::Mutex<Option<ExecutionIdentityMode>> =
     std::sync::Mutex::new(None);
 
@@ -48,7 +48,7 @@ static EXECUTION_IDENTITY_MODE_OVERRIDE: std::sync::Mutex<Option<ExecutionIdenti
 /// conjuncts below are ignored, counted, or enforced. Restoring the fenced
 /// baseline means reverting the T3-A1 PR.
 pub(in crate::services::discord) fn execution_identity_mode() -> ExecutionIdentityMode {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(mode) = ExecutionIdentityModeGuard::current(&EXECUTION_IDENTITY_MODE_OVERRIDE) {
         return mode;
     }
@@ -57,38 +57,36 @@ pub(in crate::services::discord) fn execution_identity_mode() -> ExecutionIdenti
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) type ExecutionIdentityModeGuard =
-    crate::services::discord::test_fixtures::TestOverrideGuard<ExecutionIdentityMode>;
+    test_override::TestOverrideGuard<ExecutionIdentityMode>;
 
 /// Override [`execution_identity_mode`] for the lifetime of the returned guard.
 /// Process-global, so callers must already hold whichever test lock serializes
 /// their suite.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn set_execution_identity_mode_for_tests(
     mode: ExecutionIdentityMode,
 ) -> ExecutionIdentityModeGuard {
     ExecutionIdentityModeGuard::replace(&EXECUTION_IDENTITY_MODE_OVERRIDE, mode)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::set_delivery_fence_permitted_hook_for_tests;
 pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::{
     TerminalDeliveryFence, WatcherIdentityFence,
 };
 
-impl WatcherIdentityFence {
-    pub(in crate::services::discord) fn capture(
-        mode: ExecutionIdentityMode,
-        site: &'static str,
-        tmux_session_name: &str,
-    ) -> Self {
-        let captured_spawn_nonce = mode
-            .consults_spawn_nonce()
-            .then(|| capture_session_spawn_nonce(tmux_session_name))
-            .flatten();
-        Self::from_capture(mode, site, tmux_session_name, captured_spawn_nonce)
-    }
+pub(in crate::services::discord) fn capture_watcher_identity_fence(
+    mode: ExecutionIdentityMode,
+    site: &'static str,
+    tmux_session_name: &str,
+) -> WatcherIdentityFence {
+    let captured_spawn_nonce = mode
+        .consults_spawn_nonce()
+        .then(|| capture_session_spawn_nonce(tmux_session_name))
+        .flatten();
+    WatcherIdentityFence::from_capture(mode, site, tmux_session_name, captured_spawn_nonce)
 }
 
 pub(super) fn observe_identity(
@@ -98,4 +96,40 @@ pub(super) fn observe_identity(
     captured: Option<&str>,
 ) -> bool {
     destruction_permitted_under_identity(mode, site, session, captured)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_override {
+    pub(in crate::services::discord) struct TestOverrideGuard<T: Copy + 'static> {
+        cell: &'static std::sync::Mutex<Option<T>>,
+        previous: Option<T>,
+    }
+
+    impl<T: Copy + 'static> TestOverrideGuard<T> {
+        pub(in crate::services::discord) fn current(
+            cell: &std::sync::Mutex<Option<T>>,
+        ) -> Option<T> {
+            *cell.lock().unwrap_or_else(|poison| poison.into_inner())
+        }
+
+        pub(in crate::services::discord) fn replace(
+            cell: &'static std::sync::Mutex<Option<T>>,
+            value: T,
+        ) -> Self {
+            let previous = cell
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .replace(value);
+            Self { cell, previous }
+        }
+    }
+
+    impl<T: Copy + 'static> Drop for TestOverrideGuard<T> {
+        fn drop(&mut self) {
+            *self
+                .cell
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = self.previous.take();
+        }
+    }
 }

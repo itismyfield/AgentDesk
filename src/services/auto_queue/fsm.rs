@@ -1,10 +1,10 @@
 use super::*;
 use crate::services::auto_queue::transactions;
 use crate::services::engine_runtime::health_port::{
-    SlotRowGuard, SlotRuntimeHealth, slot_runtime_health,
+    ManagedResetPort, SlotRowGuard, SlotRuntimeHealth, slot_runtime_health,
 };
 
-pub(crate) fn attempt_restore_dispatch(
+pub fn attempt_restore_dispatch(
     deps: &AutoQueueActivateDeps,
     run_id: &str,
     candidate: &RestoreDispatchCandidate,
@@ -440,7 +440,7 @@ pub(super) async fn finalize_restore_run_pg(
 }
 
 #[derive(Clone)]
-pub(crate) struct AutoQueueActivateDeps {
+pub struct AutoQueueActivateDeps {
     pub(crate) pg_pool: Option<sqlx::PgPool>,
     pub(crate) engine: crate::engine::PolicyEngine,
     pub(crate) config: Arc<crate::config::Config>,
@@ -450,7 +450,7 @@ pub(crate) struct AutoQueueActivateDeps {
 }
 
 impl AutoQueueActivateDeps {
-    pub(super) fn from_state(state: &AppState) -> Self {
+    pub(super) fn from_state<R: ManagedResetPort>(state: &AppState<R>) -> Self {
         Self {
             pg_pool: state.pg_pool.clone(),
             engine: state.engine.clone(),
@@ -647,7 +647,7 @@ pub(super) fn create_activate_dispatch_for_entry_prefer_pg(
     Err("postgres backend required for auto-queue dispatch creation".to_string())
 }
 
-pub(crate) async fn activate_with_bridge_pg(
+pub async fn activate_with_bridge_pg(
     engine: crate::engine::PolicyEngine,
     slot_row_guard: SlotRowGuard,
     body: ActivateBody,

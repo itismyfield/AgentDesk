@@ -30,7 +30,7 @@ mod raw_cursor_keep;
 mod raw_cursor_keep_tests;
 mod test_barriers;
 mod watcher_claim;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use test_barriers::await_post_adoption_claim_barrier;
 #[cfg(unix)]
 use watcher_claim::claim_rebind_watcher;
@@ -51,7 +51,7 @@ pub(crate) use self::codex_tui_replay::{
     codex_tui_rebind_should_load_existing_normalized_replay_events,
     codex_tui_rebind_start_after_crossed_provider_turn,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use self::test_barriers::{
     EpisodeAuthorityHeldBarrier, PostAdoptionClaimBarrier, install_episode_authority_held_barrier,
     install_post_adoption_claim_barrier,
@@ -653,7 +653,7 @@ async fn rebind_inflight_for_channel_inner(
     .await;
     let mut inflight_rollback_on_relay_setup_failure: Option<PendingRebindInflightRollback>;
     let mut locked_episode_from_adoption: Option<super::inflight::LockedInflightEpisode> = None;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if expected_episode.is_some() {
         await_post_adoption_claim_barrier().await;
     }

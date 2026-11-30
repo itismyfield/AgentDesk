@@ -5,7 +5,7 @@ use sqlx::PgPool;
 
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
-pub(crate) trait AgentHandoffPort {
+pub trait AgentHandoffPort {
     fn start_js_handoff_turn<'a>(
         &'a self,
         pg_pool: &'a PgPool,

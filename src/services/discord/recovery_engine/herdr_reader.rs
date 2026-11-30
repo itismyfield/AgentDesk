@@ -126,10 +126,10 @@ const NO_PASS: Pass = Pass {
     holds: None,
 };
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 static RECONNECTS: std::sync::Mutex<Pass> = std::sync::Mutex::new(NO_PASS);
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn with_pass<R>(use_it: impl FnOnce(&mut Pass) -> R) -> R {
     use_it(
         &mut RECONNECTS
@@ -138,7 +138,7 @@ fn with_pass<R>(use_it: impl FnOnce(&mut Pass) -> R) -> R {
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Tests see only the passes run on their own thread.
     static RECONNECTS: std::cell::RefCell<Pass> = const { std::cell::RefCell::new(NO_PASS) };
@@ -148,7 +148,7 @@ thread_local! {
     pub(crate) static ATTACHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn with_pass<R>(use_it: impl FnOnce(&mut Pass) -> R) -> R {
     RECONNECTS.with_borrow_mut(use_it)
 }
@@ -161,15 +161,6 @@ fn codex_row(row: &HostedRecord) -> bool {
 
 /// After a restart, reconnects this node's Bound Herdr rows of `provider`'s pass; a settled one is
 /// not read again. Without a local endpoint, or in the Codex pass off Herdr, it reads nothing.
-#[cfg(test)]
-pub(in crate::services::discord) fn reconnect_restarted_herdr_panes(
-    pool: Option<&PgPool>,
-    provider: &ProviderKind,
-) {
-    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool.cloned());
-    reconnect_restarted_herdr_with_shared(&shared, provider);
-}
-
 pub(in crate::services::discord) fn reconnect_restarted_herdr_with_shared(
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
@@ -188,7 +179,7 @@ fn reconnect_pass(
     if herdr_endpoints().is_empty() {
         return;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     PASSES.with(|passes| passes.set(passes.get() + 1));
     // Counted here, off the async runtime, so a health request reads no hold files.
     let holds = crate::services::claude::herdr_turn::input_holds().map(|holds| holds.len());
@@ -440,7 +431,7 @@ fn reconnect_unless_pending(
         if root_replaced::current(pool, row).await.is_err() {
             return (Reconnect::Withheld, None);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ATTACHES.with(|attaches| attaches.set(attaches.get() + 1));
         let attached = reconnect(shared, pool, record).await;
         if matches!(attached, HerdrSourceAttach::Refused(HostReconcile::Missing)) {

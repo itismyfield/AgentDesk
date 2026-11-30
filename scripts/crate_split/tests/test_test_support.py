@@ -400,6 +400,32 @@ class Fixture:
         return (self.repo / "src/core.rs").read_text()
 
 
+class DlCrate(unittest.TestCase):
+    def test_unowned_test_hosts_read_dl_gates_and_stay_closed(self):
+        # `host` (mounted by DL's discord/mod.rs) has no partition key: it reads DL's gates, its own `mod` gate stays.
+        files = {"src/lib.rs": "mod cli;\nmod low;\nmod services;\n", "src/low.rs": "", "src/services/mod.rs": "pub mod discord;\n",
+                 "src/cli.rs": "#[cfg(test)]\nmod t {\n    use crate::services::discord::host::helper;\n}\n",
+                 "src/services/discord/mod.rs": "pub mod lease;\n#[cfg(test)]\nmod host;\n",
+                 "src/services/discord/lease.rs": "#[cfg(test)]\npub(crate) fn seed() {}\n#[cfg(test)]\npub(crate) fn unused() {}\n",
+                 "src/services/discord/host.rs": "use crate::services::discord::lease::seed;\npub(crate) fn helper() {\n    seed();\n}\n",
+                 "scripts/crate_split/partition.json": json.dumps({"base": "fixture", "order": ["KRX", "DL", "ROOT"], "crates": {
+                     "KRX": ["low"], "DL": ["discord::(mod.rs)", "discord::lease"], "ROOT": ["(root)", "cli", "services"]}}),
+                 "ex.json": '{"entries": []}'}
+        with tempfile.TemporaryDirectory() as tmp:
+            for rel, text in files.items():
+                (Path(tmp) / rel).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / rel).write_text(text)
+            for crate, want in (("DL", ["src/services/discord/lease.rs :: fn seed"]), ("KRX", [])):
+                out = Path(tmp) / f"{crate}.json"
+                with redirect_stdout(io.StringIO()):
+                    codemod.main(["--tree", tmp, "--crate", crate, "--dry-run", "--exclude", tmp + "/ex.json", "--plan",
+                                  str(out), *(["--bundles", tmp + "/none"] if crate == "KRX" else [])])
+                got = [f"{e['file']} :: {e['item']}" for e in json.loads(out.read_text())["edits"]]
+                self.assertEqual(got, want, crate)
+            self.assertEqual((Path(tmp) / "src/services/discord/lease.rs").read_text(), files["src/services/discord/lease.rs"])
+            self.assertEqual(codemod.Tree(tmp).crate_of("src/services/discord/host.rs"), "DL")
+
+
 class Rewrite(unittest.TestCase):
     def test_line_rules(self):
         cases = [("#[cfg(test)]", f"#[cfg({TS})]"),

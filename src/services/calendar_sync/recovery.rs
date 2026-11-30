@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Recovery {
+pub struct Recovery {
     resolution: RecoveryResolution,
     remote_event_id: Option<String>,
     note: String,
@@ -45,7 +45,7 @@ impl Recovery {
     }
 }
 
-pub(crate) async fn recover(
+pub async fn recover(
     pool: &PgPool,
     event: Uuid,
     operation: Uuid,

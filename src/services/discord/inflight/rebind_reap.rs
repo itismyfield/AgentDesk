@@ -9,7 +9,7 @@ use crate::services::provider::session_probe::SessionLiveness;
 /// shape-identical to a live-but-idle row (#3154/#3540 require live Watcher
 /// rebinds to survive restarts). Only a *runtime* probe can tell them apart,
 /// tests inject the runtime verdict through this trait.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) trait WatcherLiveness {
     /// True only when the watcher owning `state` is *provably* dead **or
     /// idle-stuck**: no runtime activity has advanced within
@@ -21,8 +21,8 @@ pub(super) trait WatcherLiveness {
 /// The production probe uses the same signals the
 /// stall-watchdog (#3169/#3629) trusts: tmux pane liveness + runtime activity.
 pub(super) fn runtime_watcher_is_proven_dead(state: &InflightTurnState) -> bool {
-    #[cfg(test)]
-    use tests::watcher_runtime_activity_recent;
+    #[cfg(any(test, feature = "test-support"))]
+    use probe_hooks::watcher_runtime_activity_recent;
 
     // No session name to probe => cannot prove death => never reap.
     let Some(session) = state.tmux_session_name.as_deref() else {
@@ -33,10 +33,10 @@ pub(super) fn runtime_watcher_is_proven_dead(state: &InflightTurnState) -> bool 
         return false;
     }
     // A transient probe failure or another host is "unknown", not "dead" — preserve.
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let pane = local_pane_liveness(session, state);
-    #[cfg(test)]
-    let pane = tests::tmux_session_pane_liveness(session, state);
+    #[cfg(any(test, feature = "test-support"))]
+    let pane = probe_hooks::tmux_session_pane_liveness(session, state);
     if pane == PaneLiveness::ProbeError {
         return false;
     }
@@ -78,7 +78,7 @@ pub(super) fn watcher_runtime_activity_recent(session: &str) -> bool {
 /// with an injected [`WatcherLiveness`], so tests can pin every
 /// `(structural, liveness)` combination. Same gate the production sweeper
 /// uses (see [`sweep_reap_dead_watcher_rebind_origin`]).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn should_reap_dead_watcher_rebind_origin(
     state: &InflightTurnState,
     age_secs: u64,
@@ -609,6 +609,45 @@ pub(in crate::services::discord) fn ownerless_external_input_inflight_is_stale(
     state: &InflightTurnState,
 ) -> bool {
     ownerless_external_input_inflight_is_stale_at(state, now_unix())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+mod probe_hooks {
+    use super::*;
+    use std::cell::RefCell;
+
+    pub(super) struct ProbeOverride {
+        pub(super) pane: PaneLiveness,
+        pub(super) activity_recent: bool,
+        pub(super) calls: Vec<(&'static str, String)>,
+    }
+
+    thread_local! {
+        pub(super) static PROBES: RefCell<Option<ProbeOverride>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn tmux_session_pane_liveness(
+        session: &str,
+        state: &InflightTurnState,
+    ) -> PaneLiveness {
+        PROBES.with(|slot| {
+            if let Some(probes) = slot.borrow_mut().as_mut() {
+                probes.calls.push(("pane", session.to_owned()));
+                return probes.pane;
+            }
+            super::local_pane_liveness(session, state)
+        })
+    }
+
+    pub(super) fn watcher_runtime_activity_recent(session: &str) -> bool {
+        PROBES.with(|slot| {
+            if let Some(probes) = slot.borrow_mut().as_mut() {
+                probes.calls.push(("activity", session.to_owned()));
+                return probes.activity_recent;
+            }
+            super::watcher_runtime_activity_recent(session)
+        })
+    }
 }
 
 #[cfg(test)]

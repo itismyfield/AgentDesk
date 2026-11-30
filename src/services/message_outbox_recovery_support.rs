@@ -24,7 +24,7 @@ pub(super) struct OutboxRow {
 }
 
 #[derive(Clone, Debug, FromRow, Serialize)]
-pub(crate) struct SiblingState {
+pub struct SiblingState {
     pub id: i64,
     pub status: String,
     pub retry_count: i64,
@@ -33,7 +33,7 @@ pub(crate) struct SiblingState {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct FailedOutboxInspection {
+pub struct FailedOutboxInspection {
     pub id: i64,
     pub status: String,
     pub target: String,
@@ -54,7 +54,7 @@ pub(crate) struct FailedOutboxInspection {
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-pub(crate) struct RedriveOutcome {
+pub struct RedriveOutcome {
     pub id: i64,
     pub outcome: String,
     #[serde(skip_serializing_if = "Option::is_none")]

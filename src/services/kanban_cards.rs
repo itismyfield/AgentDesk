@@ -1,4 +1,4 @@
-pub(crate) mod entry_transactions;
+pub mod entry_transactions;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -236,7 +236,7 @@ async fn resolve_agent_id_from_channel_id_with_pg(
 /// This is not authentication: API clients self-assert `x-agent-id` /
 /// `x-channel-id`, and the returned value is spoofable unless a future auth
 /// layer binds the request to a verified principal.
-pub(crate) async fn resolve_requesting_agent_id_with_pg(
+pub async fn resolve_requesting_agent_id_with_pg(
     pool: &PgPool,
     headers: &HeaderMap,
 ) -> Option<String> {

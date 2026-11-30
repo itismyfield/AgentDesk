@@ -1,16 +1,16 @@
 //! Durable per-turn card-before-response claims (#4055).
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{LazyLock, Mutex};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::time::{Duration, Instant};
 
 use sqlx::{PgPool, Row};
 
 use super::super::TaskCardScope;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 use super::memory_fallback_unavailable;
 use super::response_identity::{ResponseTurnCoordinates, TurnRelation, parse_turn_started_at};
 use super::{db_id, message_id};
@@ -99,7 +99,7 @@ pub(in super::super) async fn claim_response_delivery(
             )
             .await
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => claim_response_delivery_memory(
             scope,
             response_turn_key,
@@ -108,7 +108,7 @@ pub(in super::super) async fn claim_response_delivery(
             card_message_id,
             owner,
         ),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -127,9 +127,9 @@ pub(in super::super) async fn claim_existing_response_delivery(
         Some(pool) => {
             claim_existing_response_delivery_pg(pool, lookup_scope, response_turn_key, owner).await
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => claim_existing_response_delivery_memory(lookup_scope, response_turn_key, owner),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -140,9 +140,9 @@ pub(in super::super) async fn renew_response_delivery(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => renew_response_delivery_pg(pool, claim).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => renew_response_delivery_memory(claim),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -157,9 +157,9 @@ pub(in super::super) async fn mark_response_delivered(
             super::cleanup_old_rows_pg(pool).await;
             Ok(())
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => mark_response_delivered_memory(claim),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -170,9 +170,9 @@ pub(in super::super) async fn mark_response_sent(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => mark_response_sent_pg(pool, claim).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => mark_response_sent_memory(claim),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -184,9 +184,9 @@ pub(in super::super) async fn rebind_response_card(
 ) -> Result<ResponseDeliveryClaim, String> {
     match pool {
         Some(pool) => rebind_response_card_pg(pool, claim, replacement_card_message_id).await,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None => rebind_response_card_memory(claim, replacement_card_message_id),
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None => Err(memory_fallback_unavailable()),
     }
 }
@@ -621,14 +621,14 @@ async fn rebind_response_card_pg(
     Ok(rebound)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MemoryResponseState {
     Claimed,
     Sent,
     Delivered,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug)]
 struct MemoryResponseRow {
     event_key: String,
@@ -642,14 +642,14 @@ struct MemoryResponseRow {
     delivered_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type MemoryResponseKey = (u64, String, String, String);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static MEMORY_RESPONSES: LazyLock<Mutex<HashMap<MemoryResponseKey, MemoryResponseRow>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FORCED_DELIVER_FAILURES: LazyLock<Mutex<HashMap<MemoryResponseKey, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -664,7 +664,7 @@ pub(in super::super) fn force_response_deliver_failures(
         .insert(memory_key(&claim.scope, &claim.response_turn_key), attempts);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn memory_key(scope: &TaskCardScope, response_turn_key: &str) -> MemoryResponseKey {
     (
         scope.channel_id,
@@ -674,7 +674,7 @@ fn memory_key(scope: &TaskCardScope, response_turn_key: &str) -> MemoryResponseK
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn claim_response_delivery_memory(
     scope: &TaskCardScope,
     response_turn_key: &str,
@@ -849,7 +849,7 @@ fn claim_response_delivery_memory(
     }))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn claim_existing_response_delivery_memory(
     lookup_scope: &TaskCardScope,
     response_turn_key: &str,
@@ -910,7 +910,7 @@ fn claim_existing_response_delivery_memory(
     }))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn renew_response_delivery_memory(claim: &ResponseDeliveryClaim) -> Result<(), String> {
     let mut rows = MEMORY_RESPONSES
         .lock()
@@ -930,7 +930,7 @@ fn renew_response_delivery_memory(claim: &ResponseDeliveryClaim) -> Result<(), S
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn mark_response_sent_memory(claim: &ResponseDeliveryClaim) -> Result<(), String> {
     let mut rows = MEMORY_RESPONSES
         .lock()
@@ -948,7 +948,7 @@ fn mark_response_sent_memory(claim: &ResponseDeliveryClaim) -> Result<(), String
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn rebind_response_card_memory(
     claim: &ResponseDeliveryClaim,
     replacement_card_message_id: u64,
@@ -973,7 +973,7 @@ fn rebind_response_card_memory(
     Ok(rebound)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn mark_response_delivered_memory(claim: &ResponseDeliveryClaim) -> Result<(), String> {
     {
         let key = memory_key(&claim.scope, &claim.response_turn_key);

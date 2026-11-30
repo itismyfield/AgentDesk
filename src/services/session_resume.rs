@@ -22,15 +22,15 @@ use crate::services::turn_lifecycle::{
 use poise::serenity_prelude::ChannelId;
 
 mod background;
-pub(crate) mod catalog;
+pub mod catalog;
 mod errors;
 
 use catalog::discover_previous_claude_session_off_runtime;
 
-pub(crate) const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration =
+pub const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration =
     std::time::Duration::from_secs(5);
 
-pub(crate) struct ResumeCriticalSectionWatchdog(tokio::task::JoinHandle<()>);
+pub struct ResumeCriticalSectionWatchdog(tokio::task::JoinHandle<()>);
 
 impl Drop for ResumeCriticalSectionWatchdog {
     fn drop(&mut self) {
@@ -38,7 +38,7 @@ impl Drop for ResumeCriticalSectionWatchdog {
     }
 }
 
-pub(crate) fn start_resume_critical_section_watchdog(
+pub fn start_resume_critical_section_watchdog(
     channel_id: ChannelId,
     provider: &ProviderKind,
     warn_after: std::time::Duration,
@@ -79,7 +79,7 @@ pub struct ResumePreviousOptions {
 /// Successful rebind result — returned to the HTTP caller and rendered into the
 /// slash-command reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ResumeRuntimeBindingClearOutcome {
+pub enum ResumeRuntimeBindingClearOutcome {
     Cleared { tmux_session: String },
     AlreadyAbsent { tmux_session: String },
     RetainedLive { tmux_session: String },
@@ -104,22 +104,22 @@ impl ResumeRuntimeBindingClearOutcome {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ResumeRebindOutcome {
-    pub(crate) target_session_id: String,
-    pub(crate) target_cwd: String,
+pub struct ResumeRebindOutcome {
+    pub target_session_id: String,
+    pub target_cwd: String,
     pub(crate) previous_session_id: Option<String>,
     pub(crate) previous_cwd: Option<String>,
     pub(crate) tmux_killed: bool,
-    pub(crate) lifecycle_path: &'static str,
-    pub(crate) runtime_binding_clear: ResumeRuntimeBindingClearOutcome,
-    pub(crate) in_memory_rebound: bool,
+    pub lifecycle_path: &'static str,
+    pub runtime_binding_clear: ResumeRuntimeBindingClearOutcome,
+    pub in_memory_rebound: bool,
     /// `true` when the target was auto-selected (no explicit `session_id`).
-    pub(crate) auto_selected: bool,
+    pub auto_selected: bool,
 }
 
 /// Failure modes, each mapping to a distinct HTTP status.
 #[derive(Debug)]
-pub(crate) enum ResumeRebindError {
+pub enum ResumeRebindError {
     /// No `sessions` row exists for the given `session_key`.
     SessionNotFound,
     /// The channel has an in-flight dispatch or active turn; rebinding now would
@@ -177,7 +177,7 @@ impl ResumeRebindOutcome {
 /// run the local rebind. HTTP callers pass the incoming headers so forwarded
 /// requests are fenced against both the expected and current database owner;
 /// in-process callers pass `None` and can originate (but never receive) forwarding.
-pub(crate) async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
+pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
     pool: &PgPool,
     ports: ResumePorts<'_, R>,
     forward_context: &crate::services::session_forwarding::ForwardCallerContext,
@@ -288,7 +288,7 @@ pub(crate) async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort
 /// off here. `provider` is `None` only for unparseable session keys — in that
 /// case tmux teardown and the in-memory mirror are skipped but the DB rebind
 /// still runs.
-pub(crate) async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
+pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
     pool: &PgPool,
     ports: ResumePorts<'_, R>,
     session_key: &str,
@@ -592,7 +592,7 @@ pub(crate) async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
     })
 }
 
-pub(crate) fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingClearOutcome {
+pub fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingClearOutcome {
     let tmux_session = tmux_session.trim().to_string();
     if crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_session) {
         ResumeRuntimeBindingClearOutcome::Cleared { tmux_session }
@@ -604,7 +604,7 @@ pub(crate) fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeB
 /// An auto-selected previous-session candidate: the worktree and provider
 /// session id to resume.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PreviousSessionCandidate {
-    pub(crate) cwd: String,
-    pub(crate) session_id: String,
+pub struct PreviousSessionCandidate {
+    pub cwd: String,
+    pub session_id: String,
 }

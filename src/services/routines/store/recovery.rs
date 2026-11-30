@@ -96,7 +96,7 @@ impl RoutineStore {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn record_late_owner_completions_for_test(&self) -> Result<()> {
+    pub async fn record_late_owner_completions_for_test(&self) -> Result<()> {
         self.record_late_owner_completions().await
     }
 

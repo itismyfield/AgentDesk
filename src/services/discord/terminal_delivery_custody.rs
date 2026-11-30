@@ -183,7 +183,7 @@ pub(crate) fn install_runtime_reads() {
 }
 
 /// Test entry points install the Codex row reader and these custody reads themselves.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn install_dl_ports_for_tests() {
     crate::services::discord::install_codex_absence_reader();
     install_runtime_reads();
@@ -443,7 +443,7 @@ fn observes_retained_at(
     Ok(false)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn drain_for_test<F, Fut>(resume: F) -> Result<usize, String>
 where
     F: FnMut(Value, Arc<CustodyCheckpoint>) -> Fut,

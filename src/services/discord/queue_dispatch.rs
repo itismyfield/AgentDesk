@@ -112,7 +112,7 @@ pub(super) fn log_kickoff_rejected_restore(provider: &ProviderKind, channel_id: 
 /// queue entry, so callers can pick a different reaction emoji for merged
 /// vs standalone queue entries (#1190 follow-up).
 #[derive(Clone, Debug, Default)]
-pub(in crate::services::discord) struct MailboxEnqueueOutcome {
+pub struct MailboxEnqueueOutcome {
     pub(super) enqueued: bool,
     pub(super) merged: bool,
     /// #2728: present iff `enqueued == false`. Identifies which guard
@@ -215,7 +215,7 @@ impl MailboxTakeNextSoftOutcome {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn mailbox_take_next_soft_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -300,8 +300,8 @@ pub(super) async fn mailbox_take_next_automatic_intervention(
         let (selected_message_id, result) =
             match automatic_progression(shared, provider, channel_id, &snapshot) {
                 AutomaticQueueProgression::Eligible(message_id) => {
-                    #[cfg(test)]
-                    input_effect_tests::before_take(channel_id).await;
+                    #[cfg(any(test, feature = "test-support"))]
+                    kickoff::before_take(channel_id).await;
                     (
                         Some(message_id),
                         mailbox_take_soft_intervention(

@@ -9,12 +9,14 @@ use completion_context::*;
 use completion_postgres::*;
 
 pub(crate) use completion_context::build_work_dispatch_completion_result;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use completion_postgres::RuntimeDatabase;
+#[cfg(any(test, feature = "test-support"))]
+mod runtime_database_test_support;
 pub(in crate::services::discord) use completion_postgres::{
     queue_dispatch_followup_with_handles, runtime_db_fallback_complete_with_result,
     streaming_final_complete_dispatch_with_result,
 };
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(in crate::services::discord) use runtime_database_test_support::RuntimeDatabase;
 
 #[derive(Debug)]
 pub(super) struct DispatchSnapshot {

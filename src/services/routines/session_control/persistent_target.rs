@@ -6,14 +6,14 @@ use crate::services::routines::store::RoutineStore;
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ControlPause {
+pub enum ControlPause {
     BeforeEffect,
     AfterCommit,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    pub(crate) static CONTROL_TEST_PAUSE: (ControlPause, Arc<tokio::sync::Barrier>);
+    pub static CONTROL_TEST_PAUSE: (ControlPause, Arc<tokio::sync::Barrier>);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -58,7 +58,7 @@ fn control_lock_error(error: sqlx::Error) -> anyhow::Error {
 }
 
 impl RoutineSessionController {
-    pub(crate) async fn control_persistent_session(
+    pub async fn control_persistent_session(
         &self,
         routine: &RoutineRecord,
         command: RoutineSessionCommand,
@@ -371,7 +371,7 @@ impl RoutineSessionController {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn seed_started_control_session(
+pub async fn seed_started_control_session(
     pool: &PgPool,
     routine: &RoutineRecord,
     provider: &str,

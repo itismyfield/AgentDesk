@@ -41,7 +41,7 @@ pub(crate) mod herdr_report_order;
 
 /// #5399: re-exported here because `tmux_session_files` is private to `tmux`,
 /// while the fence whose reads it tallies lives in `tmux_watcher_registry`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use super::tmux_session_files::spawn_nonce_reads_for;
 
 /// One tmux session's execution identity as the on-disk markers describe it.

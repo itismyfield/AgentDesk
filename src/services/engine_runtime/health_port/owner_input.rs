@@ -11,21 +11,21 @@ use crate::services::turn_orchestrator::{
 };
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct OwnerInput {
-    pub(crate) ticket: String,
+pub struct OwnerInput {
+    pub ticket: String,
     pub(crate) provider: String,
-    pub(crate) namespace: String,
-    pub(crate) channel: u64,
-    pub(crate) original: Value,
-    pub(crate) context: Value,
+    pub namespace: String,
+    pub channel: u64,
+    pub original: Value,
+    pub context: Value,
     #[serde(default)]
-    pub(crate) bind: Option<Value>,
+    pub bind: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) admission_committed: Option<bool>,
+    pub admission_committed: Option<bool>,
 }
 
 impl OwnerInput {
-    pub(crate) fn new(
+    pub fn new(
         original: &PendingQueueItem,
         namespace: &str,
         provider: &str,
@@ -43,16 +43,16 @@ impl OwnerInput {
         }
     }
 
-    pub(crate) fn restore(value: Value) -> Result<Self, serde_json::Error> {
+    pub fn restore(value: Value) -> Result<Self, serde_json::Error> {
         serde_json::from_value(value)
     }
 }
 
-pub(crate) fn new_owner_input_ticket() -> String {
+pub fn new_owner_input_ticket() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-pub(crate) trait OwnerInputRuntimePort: Send + Sync {
+pub trait OwnerInputRuntimePort: Send + Sync {
     fn owner_mailbox<'a>(
         &'a self,
         provider: &'a str,
@@ -68,7 +68,7 @@ pub(crate) trait OwnerInputRuntimePort: Send + Sync {
     fn wake_owner<'a>(&'a self, provider: &'a str, channel: u64) -> BoxFuture<'a, ()>;
 }
 
-pub(crate) trait OwnerInputActor: Sync {
+pub trait OwnerInputActor: Sync {
     fn owned_start<'a>(
         &self,
         handle: &'a ChannelMailboxHandle,
@@ -126,10 +126,10 @@ pub(crate) trait OwnerInputActor: Sync {
 
 static ACTOR: OnceLock<&'static dyn OwnerInputActor> = OnceLock::new();
 
-pub(crate) fn install_owner_input_actor(actor: &'static dyn OwnerInputActor) {
+pub fn install_owner_input_actor(actor: &'static dyn OwnerInputActor) {
     ACTOR.get_or_init(|| actor);
 }
 
-pub(crate) fn owner_input_actor() -> &'static dyn OwnerInputActor {
+pub fn owner_input_actor() -> &'static dyn OwnerInputActor {
     *ACTOR.get().expect("owner input actor installed by Discord")
 }

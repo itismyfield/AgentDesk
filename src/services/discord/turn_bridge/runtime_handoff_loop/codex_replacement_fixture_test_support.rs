@@ -1,4 +1,4 @@
-use super::tests::dispatch_process_handoff;
+use super::handoff_fixture_test_support::dispatch_process_handoff;
 use super::*;
 use crate::services::discord::inflight::{GuardedSaveOutcome, load_inflight_state};
 use crate::services::discord::shared_state::test_rest;

@@ -485,7 +485,7 @@ async fn sync_issue_announcement(
     }
 }
 
-pub(crate) async fn resolve_known_agent_id_pg(
+pub async fn resolve_known_agent_id_pg(
     pool: &PgPool,
     agent_id: Option<&str>,
 ) -> Result<Option<String>, String> {

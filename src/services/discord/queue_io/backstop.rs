@@ -93,7 +93,7 @@ pub(in crate::services::discord) const DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY: std::
     std::time::Duration::from_secs(60);
 const IDLE_QUEUE_BACKSTOP_WARN_TARGET: &str = "agentdesk::discord::idle_queue_backstop";
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static IDLE_QUEUE_BACKSTOP_FIRES_FOR_TESTS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -119,7 +119,7 @@ impl DeferredIdleQueueKickoffProfile {
 /// #3005/#4048: pre-sleep before the one non-event deferred-drain attempt.
 /// Completion events bypass this helper and kick their channel immediately.
 /// Every other caller keeps the 2s delay to avoid restart-window spin.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std::time::Duration {
     if immediate_once {
         DeferredIdleQueueKickoffProfile::ImmediateOnce.initial_presleep()
@@ -395,7 +395,7 @@ pub(super) fn emit_idle_queue_backstop_warn(
     backlog_units: usize,
     cause: &'static str,
 ) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     IDLE_QUEUE_BACKSTOP_FIRES_FOR_TESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
     tracing::warn!(
@@ -754,12 +754,12 @@ pub(in crate::services::discord) fn spawn_turn_completion_idle_queue_listener(
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn idle_queue_backstop_fires_for_tests() -> usize {
     IDLE_QUEUE_BACKSTOP_FIRES_FOR_TESTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn idle_queue_backstop_delay_for_tests() -> std::time::Duration {
     DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY
 }

@@ -1,8 +1,8 @@
 use super::*;
 use crate::db::dispatched_session_canonical_identity::HookSessionUpsertError;
 
-async fn hook_session_pg(
-    state: &AppState,
+async fn hook_session_pg<R: ManagedResetPort>(
+    state: &AppState<R>,
     pool: &sqlx::PgPool,
     body: HookSessionBody,
     expected_terminal_nonce: Option<&str>,
@@ -233,8 +233,8 @@ pub struct HookSessionQuery {
     pub expected_turn_nonce: Option<String>,
 }
 
-pub async fn hook_session_with_query(
-    State(state): State<AppState>,
+pub async fn hook_session_with_query<R: ManagedResetPort>(
+    State(state): State<AppState<R>>,
     Query(query): Query<HookSessionQuery>,
     Json(body): Json<HookSessionBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {

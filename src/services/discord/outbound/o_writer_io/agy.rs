@@ -134,7 +134,7 @@ mod projection {
                 }
                 Effect::ReleaseLease => {
                     let cutoff = Instant::now();
-                    let Some(mailbox) = shared.mailbox_peek(channel) else {
+                    let Some(mailbox) = shared.mailboxes.peek(channel) else {
                         return Ok(());
                     };
                     let snapshot = mailbox.snapshot().await;

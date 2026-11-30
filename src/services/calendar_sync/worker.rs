@@ -8,7 +8,7 @@ const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 // Retry only identity checks before dispatch; ambiguous writes require reconciliation.
 const MAX_IDENTITY_ATTEMPTS: i32 = 5;
 
-pub(crate) async fn calendar_loop(pool: Arc<PgPool>) {
+pub async fn calendar_loop(pool: Arc<PgPool>) {
     loop {
         if let Err(_error) = tick(&pool).await {
             // SQL errors can include row content. Keep calendar diagnostics content-free.
@@ -71,7 +71,7 @@ pub(crate) async fn tick(pool: &PgPool) -> Result<(), sqlx::Error> {
     execute(pool, &claim, &client).await
 }
 
-pub(crate) async fn execute(
+pub async fn execute(
     pool: &PgPool,
     claim: &db::Claim,
     client: &crate::services::kakao::KakaoClient,

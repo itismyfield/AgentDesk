@@ -1,5 +1,5 @@
-//! The registry's side of the KE health ports and its binding as the application's registry:
-//! each call runs the health function KE called before, with the same arguments.
+//! The registry's side of the KE health ports: each call runs the health function KE called
+//! before, with the same arguments.
 
 use std::sync::Arc;
 
@@ -22,8 +22,8 @@ use crate::services::discord::shared_state::health_ports::{
 };
 use crate::services::discord::zombie_foreground_release;
 use crate::services::engine_runtime::health_port::{
-    AppHealth, AppHealthBinding, AxisBSite, FinishCancelledMailboxResult, HeadlessDmTurnStart,
-    HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart, QueueCancelPort, ResumePorts,
+    AxisBSite, FinishCancelledMailboxResult, HeadlessDmTurnStart, HeadlessTurnPort,
+    HeadlessTurnReservationView, HeadlessTurnStart, QueueCancelPort, ResumePorts,
     ResumeRuntimePort, RoutineProcessPort, StaleSweepPort,
 };
 use crate::services::provider::ProviderKind;
@@ -193,10 +193,6 @@ impl HeadlessTurnPort for HealthRegistry {
             reservation,
         ))
     }
-}
-
-impl AppHealthBinding for AppHealth {
-    type Registry = HealthRegistry;
 }
 
 impl RoutineProcessPort for HealthRegistry {

@@ -6,7 +6,7 @@ use sqlx::PgPool;
 use crate::config::ClusterConfig;
 use crate::services::cluster::dispatch_hooks::DispatchQueueHooks;
 
-pub(crate) const HOOKS: DispatchQueueHooks = DispatchQueueHooks {
+pub const HOOKS: DispatchQueueHooks = DispatchQueueHooks {
     wake_wait_queue: super::wait_queue::spawn_wait_queue_wake_pg,
     reassign_stale_claim_owners,
 };

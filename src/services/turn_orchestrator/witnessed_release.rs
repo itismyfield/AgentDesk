@@ -4,13 +4,13 @@
 use super::*;
 
 /// Runs inside the actor between the episode match and the token release: it must not block.
-pub(crate) trait ReleaseWithdrawal: Send + 'static {
+pub trait ReleaseWithdrawal: Send + 'static {
     /// What it withdrew.
     fn withdraw(self: Box<Self>) -> Vec<ChannelId>;
 }
 
 /// The episode a THREAD-GUARD witnessed: its anchor, its nonce and a start cutoff.
-pub(crate) struct WitnessedEpisodeRelease {
+pub struct WitnessedEpisodeRelease {
     anchor: MessageId,
     nonce: String,
     started_before: Instant,
@@ -20,7 +20,7 @@ pub(crate) struct WitnessedEpisodeRelease {
 
 impl WitnessedEpisodeRelease {
     /// `None` for an empty nonce, which would match an episode that carries none.
-    pub(crate) fn new(
+    pub fn new(
         anchor: MessageId,
         nonce: String,
         started_before: Instant,
@@ -37,10 +37,10 @@ impl WitnessedEpisodeRelease {
     }
 }
 
-pub(crate) struct WitnessedReleaseResult {
-    pub(crate) finish: FinishTurnResult,
+pub struct WitnessedReleaseResult {
+    pub finish: FinishTurnResult,
     /// What the withdrawal returned; empty when it did not run.
-    pub(crate) withdrawn: Vec<ChannelId>,
+    pub withdrawn: Vec<ChannelId>,
 }
 
 pub(super) struct Request {
@@ -50,7 +50,7 @@ pub(super) struct Request {
 
 impl ChannelMailboxHandle {
     /// An actor that does not answer released nothing and ran no withdrawal.
-    pub(crate) async fn release_witnessed_episode(
+    pub async fn release_witnessed_episode(
         &self,
         release: WitnessedEpisodeRelease,
     ) -> WitnessedReleaseResult {

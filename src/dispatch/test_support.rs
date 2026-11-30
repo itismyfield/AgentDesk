@@ -1,6 +1,6 @@
 //! Re-exports the KRX PostgreSQL test fixture under its historical path for upper tests.
 
-pub(crate) use crate::db::dispatch_test_db::{
+pub use crate::db::dispatch_test_db::{
     DispatchPostgresTestDb, postgres_admin_database_url, postgres_base_database_url,
     seed_pg_dispatch,
 };

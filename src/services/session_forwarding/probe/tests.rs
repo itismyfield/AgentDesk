@@ -116,7 +116,7 @@ async fn probe_receiver(
 ) {
     let config = crate::config::Config::default();
     let broadcast_tx = crate::eventbus::new_broadcast();
-    let state = crate::app_state::AppState {
+    let state = crate::server::routes::AppState {
         pg_pool: None,
         engine: crate::engine::PolicyEngine::new(&config).unwrap(),
         config: Arc::new(config),
@@ -231,7 +231,7 @@ const NEW_SHA: &str = "c8d2f74fc5c581888b966cfe663241a7b00af823";
 
 #[cfg(unix)]
 async fn listed_builds(
-    state: &crate::app_state::AppState,
+    state: &crate::server::routes::AppState,
 ) -> (serde_json::Value, serde_json::Value) {
     let state = axum::extract::State(state.clone());
     let Ok((_, axum::Json(body))) = crate::server::routes::cluster::list_nodes(state).await else {
@@ -293,7 +293,7 @@ async fn cluster_nodes_show_a_peer_build_only_for_its_registered_boot_pg() {
     };
     config.cluster.nodes.insert("old-peer".into(), trusted);
     let broadcast_tx = crate::eventbus::new_broadcast();
-    let state = crate::app_state::AppState {
+    let state = crate::server::routes::AppState {
         pg_pool: Some(pool.clone()),
         engine: crate::engine::PolicyEngine::new(&config).unwrap(),
         config: Arc::new(config),

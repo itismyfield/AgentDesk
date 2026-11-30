@@ -32,13 +32,13 @@ mod outcome {
     use thiserror::Error;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum PushHandoffOutcome {
+    pub enum PushHandoffOutcome {
         Committed,
         Canceled,
     }
 
     #[derive(Debug, Error)]
-    pub(crate) enum PushHandoffError {
+    pub enum PushHandoffError {
         #[error("scheduled push target is invalid: {0}")]
         Invalid(&'static str),
         #[error("scheduled push handoff failed: {0}")]
@@ -202,11 +202,11 @@ fn map_external_error(error: ExternalHandoffError) -> PushHandoffError {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_access {
-    pub(crate) use super::outcome::{PushHandoffError, PushHandoffOutcome};
+pub mod test_access {
+    pub use super::outcome::{PushHandoffError, PushHandoffOutcome};
     use super::{ClaimedFire, DateTime, Utc};
 
-    pub(crate) async fn commit(
+    pub async fn commit(
         pool: &sqlx::PgPool,
         fire: &ClaimedFire,
         now: DateTime<Utc>,

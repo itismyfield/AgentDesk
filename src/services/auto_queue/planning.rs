@@ -23,7 +23,7 @@ pub(super) fn effective_max_entry_retries(deps: &AutoQueueActivateDeps) -> i64 {
 /// transition. #5993: no operator card rides along; callers WARN-log the cause
 /// and the resulting `retry N/M -> status`, and the transition row is the
 /// durable record.
-pub(crate) fn record_entry_dispatch_failure(
+pub fn record_entry_dispatch_failure(
     deps: &AutoQueueActivateDeps,
     entry_id: &str,
     trigger_source: &str,

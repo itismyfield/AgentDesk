@@ -14,7 +14,7 @@
 
 use anyhow::Result;
 
-pub(crate) async fn resolve_pipeline_with_pg(
+pub async fn resolve_pipeline_with_pg(
     pg_pool: &sqlx::PgPool,
     repo_id: Option<&str>,
     agent_id: Option<&str>,

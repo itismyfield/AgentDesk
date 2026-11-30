@@ -436,8 +436,8 @@ fn write_review_tuning_guidance_file(guidance: &str) {
 ///
 /// Aggregates review tuning outcomes (FP/FN rates per finding category)
 /// and writes tuning guidance to kv_meta + a file for prompt injection.
-pub async fn aggregate_review_tuning(
-    State(state): State<AppState>,
+pub async fn aggregate_review_tuning<R>(
+    State(state): State<AppState<R>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pg_pool) = state.pg_pool_ref() else {
         return (

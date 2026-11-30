@@ -3,20 +3,20 @@
 use super::*;
 #[cfg(unix)]
 use crate::services::turn_orchestrator::checked_purge::V2PurgeStop as PurgeStop;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::pending_queue_persistence::{
     load_channel_pending_dispatch_marker_checked, pending_queue_file_path,
     queued_recovery::read_catalog,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, ChannelMailboxState};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use poise::serenity_prelude::ChannelId;
 
 /// Boot recovery runs every channel's queue before any inflight, marker or placeholder step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) enum Phase {
     Queue,
     Inflight,
@@ -25,7 +25,7 @@ pub(crate) enum Phase {
 }
 
 #[derive(Debug, PartialEq)]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) enum Step {
     /// Adopt the channel's file, metadata-only included.
     Adopt(ChannelId),
@@ -39,7 +39,7 @@ pub(crate) enum Step {
     Placeholder(ChannelId, Vec<QueueIdentity>),
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Step {
     pub(crate) fn phase(&self) -> Phase {
         match self {
@@ -138,7 +138,7 @@ pub(crate) async fn readopt(
 
 impl Owner {
     /// The committed snapshot a checked purge compares, namespace included.
-    pub(crate) fn fingerprint(&self) -> Result<String, String> {
+    pub fn fingerprint(&self) -> Result<String, String> {
         serde_json::to_string(&self.snapshot).map_err(|e| e.to_string())
     }
 
@@ -218,7 +218,7 @@ impl ChannelMailboxState {
 impl ChannelMailboxSnapshot {
     /// Whether a repair must leave the channel alone: input waits in either queue, or the V2 owner
     /// holds an attempted, owed or unclosed input that the waiting depth does not count.
-    pub(crate) fn holds_input(&self) -> bool {
+    pub fn holds_input(&self) -> bool {
         self.queue_depth() > 0 || self.v2_queue.is_some_and(|(_, held)| held)
     }
 }

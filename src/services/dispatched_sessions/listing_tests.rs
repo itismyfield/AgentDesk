@@ -656,13 +656,13 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
     drop(runtime_root);
 }
 
-fn app_state(pool: &PgPool, runtime_root: &std::path::Path) -> crate::app_state::AppState {
+fn app_state(pool: &PgPool, runtime_root: &std::path::Path) -> crate::server::routes::AppState {
     let mut config = crate::config::Config::default();
     config.policies.hot_reload = false;
     config.policies.dir = runtime_root.join("empty-policies");
     std::fs::create_dir_all(&config.policies.dir).unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
-    crate::app_state::AppState {
+    crate::server::routes::AppState {
         pg_pool: Some(pool.clone()),
         engine: crate::engine::PolicyEngine::new(&config).unwrap(),
         config: Arc::new(config),

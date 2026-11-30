@@ -13,11 +13,11 @@
 
 use super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static SIGINT_TEST_EVENTS: std::sync::LazyLock<std::sync::Mutex<Vec<u32>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<u32, u32>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -70,7 +70,7 @@ pub(super) fn provider_cli_pid_for_process_backend(
     wrapper_pid: u32,
     provider: &ProviderKind,
 ) -> Option<u32> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(pid) = PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -350,16 +350,16 @@ mod signal {
     }
 }
 
-#[cfg(all(unix, not(test)))]
+#[cfg(all(unix, not(any(test, feature = "test-support"))))]
 pub(super) use signal::{send_sigint, send_sigint_to_process_group_or_pid};
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 thread_local! {
     static REAL_SIGINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `test` with this thread's SIGINTs sent for real as well as recorded.
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub(in crate::services::discord) fn with_real_sigint<T>(test: impl FnOnce() -> T) -> T {
     struct Restore;
     impl Drop for Restore {
@@ -372,7 +372,7 @@ pub(in crate::services::discord) fn with_real_sigint<T>(test: impl FnOnce() -> T
     test()
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub(super) fn send_sigint(pid: u32) -> Result<(), String> {
     SIGINT_TEST_EVENTS
         .lock()
@@ -384,7 +384,7 @@ pub(super) fn send_sigint(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub(super) fn send_sigint_to_process_group_or_pid(pid: u32) -> Result<(), String> {
     if !REAL_SIGINT.with(std::cell::Cell::get) {
         return send_sigint(pid);

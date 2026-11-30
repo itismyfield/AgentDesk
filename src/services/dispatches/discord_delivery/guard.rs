@@ -94,7 +94,7 @@ const DISPATCH_DELIVERY_RESERVATION_TTL_SECS: i64 = 300;
 /// sends never trip it while pathological hangs are contained.
 const DISPATCH_SEND_DEADLINE_SECS: u64 = 120;
 
-pub(crate) async fn send_dispatch_with_delivery_guard<T: DispatchTransport>(
+pub async fn send_dispatch_with_delivery_guard<T: DispatchTransport>(
     pg_pool: Option<&PgPool>,
     agent_id: &str,
     title: &str,

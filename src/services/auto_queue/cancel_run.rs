@@ -14,7 +14,7 @@ use terminalize_tx::{TerminalizeTxOutcome, terminalize_selected_runs_on_pg_tx};
 /// Runs the real terminalize body on the caller's transaction and leaves it uncommitted,
 /// so run-owner contention tests can hold a cancellation at its commit point.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn terminalize_selected_runs_on_pg_tx_for_test(
+pub async fn terminalize_selected_runs_on_pg_tx_for_test(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     target_run_ids: &[String],
     reason: &str,
@@ -93,10 +93,10 @@ impl AutoQueueService {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct SlotCleanupResult {
-    pub(crate) released_slots: usize,
-    pub(crate) cleared_slot_sessions: usize,
-    pub(crate) warnings: Vec<String>,
+pub struct SlotCleanupResult {
+    pub released_slots: usize,
+    pub cleared_slot_sessions: usize,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -155,7 +155,7 @@ pub(crate) async fn delete_phase_gate_rows_for_runs_pg(
         .map_err(|error| format!("delete postgres auto_queue_phase_gates: {error}"))
 }
 
-pub(crate) async fn cancel_live_dispatches_for_runs_pg(
+pub async fn cancel_live_dispatches_for_runs_pg(
     pool: &PgPool,
     run_ids: &[String],
     reason: &str,
@@ -208,12 +208,12 @@ pub(crate) async fn cancel_live_dispatches_for_runs_pg(
 /// Dispatches cancelled by a committed transaction plus the durable cleanup row
 /// that still owes the post-commit steps for them (#5142).
 #[derive(Debug)]
-pub(crate) struct CancelledDispatchesWithCleanup {
-    pub(crate) dispatch_ids: Vec<String>,
-    pub(crate) cleanup_task_id: i64,
+pub struct CancelledDispatchesWithCleanup {
+    pub dispatch_ids: Vec<String>,
+    pub cleanup_task_id: i64,
 }
 
-pub(crate) async fn clear_sessions_for_dispatches_pg(
+pub async fn clear_sessions_for_dispatches_pg(
     pool: &PgPool,
     dispatch_ids: &[String],
 ) -> Result<usize, String> {
@@ -563,7 +563,7 @@ async fn terminalize_selected_runs_with_pg(
     Ok((response, rollback_candidate_card_ids))
 }
 
-pub(crate) async fn cancel_selected_runs_with_pg(
+pub async fn cancel_selected_runs_with_pg(
     row_guard: SlotRowGuard,
     health_registry: Option<SlotRuntimeHealth>,
     pool: &PgPool,
@@ -587,7 +587,7 @@ pub(crate) async fn cancel_selected_runs_with_pg(
     Ok(response)
 }
 
-pub(crate) async fn end_run_with_pg(
+pub async fn end_run_with_pg(
     row_guard: SlotRowGuard,
     health_registry: Option<SlotRuntimeHealth>,
     pool: &PgPool,
@@ -608,7 +608,7 @@ pub(crate) async fn end_run_with_pg(
         .is_some_and(|count| count > 0))
 }
 
-pub(crate) async fn skip_dispatched_entries_for_runs_pg(
+pub async fn skip_dispatched_entries_for_runs_pg(
     pool: &PgPool,
     run_ids: &[String],
     trigger_source: &str,

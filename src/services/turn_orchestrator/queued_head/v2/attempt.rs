@@ -11,7 +11,7 @@ impl AttemptRef {
     }
 }
 
-pub(crate) struct WriterLease(Vec<Arc<AtomicBool>>);
+pub struct WriterLease(Vec<Arc<AtomicBool>>);
 impl Drop for WriterLease {
     fn drop(&mut self) {
         for slot in &self.0 {
@@ -21,13 +21,13 @@ impl Drop for WriterLease {
 }
 
 /// Neither permit nor writer lease is clonable. Moving the logical head never drops this lease.
-pub(crate) struct EffectPermit {
+pub struct EffectPermit {
     key: AttemptRef,
     lease: WriterLease,
 }
 
 impl EffectPermit {
-    pub(crate) fn consume(self, key: &AttemptRef) -> Result<WriterLease, String> {
+    pub fn consume(self, key: &AttemptRef) -> Result<WriterLease, String> {
         if self.key != *key {
             return Err("stale effect permit".into());
         }
@@ -61,7 +61,7 @@ fn writer_named(name: String) -> Result<WriterLease, String> {
 }
 
 impl Owner {
-    pub(crate) fn active_attempt(&self) -> Result<AttemptRef, String> {
+    pub fn active_attempt(&self) -> Result<AttemptRef, String> {
         let head = self
             .snapshot
             .head_injection
@@ -73,14 +73,10 @@ impl Owner {
         })
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn arm(&mut self, key: &AttemptRef, now: u64) -> Result<EffectPermit, String> {
+    pub fn arm(&mut self, key: &AttemptRef, now: u64) -> Result<EffectPermit, String> {
         self.arm_phase(key, now, false)
     }
-    pub(crate) fn arm_bootstrap(
-        &mut self,
-        key: &AttemptRef,
-        now: u64,
-    ) -> Result<EffectPermit, String> {
+    pub fn arm_bootstrap(&mut self, key: &AttemptRef, now: u64) -> Result<EffectPermit, String> {
         self.arm_phase(key, now, true)
     }
     fn arm_phase(
@@ -122,14 +118,14 @@ impl Owner {
 impl Owner {
     /// Whether the head attempt `nonce` is still in its bootstrap window, which a modal may yet
     /// end unsent; no observer binds such an attempt.
-    pub(crate) fn bootstrapping(&self, nonce: &str) -> bool {
+    pub fn bootstrapping(&self, nonce: &str) -> bool {
         self.snapshot.head_injection.as_ref().is_some_and(|head| {
             head.attempt.as_ref().is_some_and(|a| a.nonce == nonce)
                 && matches!(head.payload_window, Some(PayloadWindow::Bootstrap))
         })
     }
 
-    pub(crate) fn payload_started(&mut self, key: &AttemptRef, now: u64) -> Result<(), String> {
+    pub fn payload_started(&mut self, key: &AttemptRef, now: u64) -> Result<(), String> {
         let head = self
             .snapshot
             .head_injection
@@ -161,7 +157,7 @@ impl Owner {
         head.confirmation_deadline_ms = Some(now.saturating_add(30_000));
         self.commit(next)
     }
-    pub(crate) fn bind_target(
+    pub fn bind_target(
         &mut self,
         key: &AttemptRef,
         epoch: crate::services::tui_input::target_epoch::PaneEpoch,
@@ -188,7 +184,7 @@ impl Owner {
         input.resolved_target = Some(epoch);
         self.commit(next)
     }
-    pub(crate) fn record_preparation_hold(
+    pub fn record_preparation_hold(
         &mut self,
         key: &AttemptRef,
         hold: serde_json::Value,
@@ -206,7 +202,7 @@ impl Owner {
 }
 
 impl WriterLease {
-    pub(crate) fn add_physical(&mut self, physical: String) -> Result<(), String> {
+    pub fn add_physical(&mut self, physical: String) -> Result<(), String> {
         let mut physical = writer_named(format!("physical:{physical}"))?;
         self.0.append(&mut physical.0);
         Ok(())

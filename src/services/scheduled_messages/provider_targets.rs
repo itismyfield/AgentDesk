@@ -15,7 +15,7 @@ use crate::services::kakao_message::{KakaoMessage, validate_message};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ScheduledProviderTargetsBody {
+pub struct ScheduledProviderTargetsBody {
     pub kakao: ScheduledKakaoTargetBody,
 }
 
@@ -34,7 +34,7 @@ impl fmt::Debug for ScheduledProviderTargetsBody {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ScheduledKakaoTargetBody {
+pub struct ScheduledKakaoTargetBody {
     #[serde(default)]
     pub account_id: Option<String>,
     #[serde(default)]
@@ -48,7 +48,7 @@ pub(crate) struct ScheduledKakaoTargetBody {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum ProviderTargetError {
+pub enum ProviderTargetError {
     #[error("provider target delivery is not confirmed")]
     NotConfirmed,
     #[error("at least one Kakao friend or sendToSelf target is required")]
@@ -62,26 +62,26 @@ pub(crate) enum ProviderTargetError {
 }
 
 impl ProviderTargetError {
-    pub(crate) fn is_unavailable(&self) -> bool {
+    pub fn is_unavailable(&self) -> bool {
         matches!(self, Self::KakaoUnavailable(_))
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct ValidatedProviderTargets {
+pub struct ValidatedProviderTargets {
     pub stored: JsonValue,
     pub summary: JsonValue,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct StoredProviderTargets {
+pub struct StoredProviderTargets {
     pub kakao: StoredKakaoTarget,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct StoredKakaoTarget {
+pub struct StoredKakaoTarget {
     pub account_id: String,
     pub friend_uuids: Vec<String>,
     pub send_to_self: bool,
@@ -89,7 +89,7 @@ pub(crate) struct StoredKakaoTarget {
     pub image_url: Option<String>,
 }
 
-pub(crate) async fn validate_for_process(
+pub async fn validate_for_process(
     body: &ScheduledProviderTargetsBody,
     content: &str,
 ) -> Result<ValidatedProviderTargets, ProviderTargetError> {
@@ -155,7 +155,7 @@ fn validate_resolved(
     Ok(ValidatedProviderTargets { stored, summary })
 }
 
-pub(crate) fn decode_stored(
+pub fn decode_stored(
     value: &JsonValue,
     content: &str,
 ) -> Result<(StoredProviderTargets, KakaoMessage), ProviderTargetError> {

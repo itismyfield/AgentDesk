@@ -397,7 +397,7 @@ mod inflight_sink_marker_gate {
     const NOW: u64 = 50_000;
 
     fn turn() -> DeliveryLeaseKey {
-        DeliveryLeaseKey::from_turn_key(TurnKey::new(ChannelId::new(7201), 9, 0))
+        DeliveryLeaseKey::from(TurnKey::new(ChannelId::new(7201), 9, 0))
     }
 
     /// Unleased → behaves EXACTLY as the ungated reconciliation (SendFull when
@@ -563,7 +563,7 @@ mod inflight_sink_marker_gate {
     fn dead_sink_marker_reclaimed_then_resent_no_blackhole() {
         let ch = ChannelId::new(7202);
         let cell = DeliveryLeaseCell::new(ch);
-        let sink_turn = DeliveryLeaseKey::from_turn_key(TurnKey::new(ch, 9, 0));
+        let sink_turn = DeliveryLeaseKey::from(TurnKey::new(ch, 9, 0));
         let now = lease_now_ms();
         let deadline = now.saturating_add(10);
         // Sink set the marker then "died" (no heartbeat renews it).
@@ -581,7 +581,7 @@ mod inflight_sink_marker_gate {
         // replacement watcher re-acquires and re-delivers (no black-hole).
         assert!(cell.reclaim_if_expired(past));
         assert!(matches!(cell.read(), LeaseSnapshot::Unleased));
-        let watcher_turn = DeliveryLeaseKey::from_turn_key(TurnKey::new(ch, 9, 0));
+        let watcher_turn = DeliveryLeaseKey::from(TurnKey::new(ch, 9, 0));
         assert!(
             cell.try_acquire(
                 watcher_turn,
@@ -602,7 +602,7 @@ mod inflight_sink_marker_gate {
     fn reclaim_then_late_sink_commit_cannot_corrupt_lease() {
         let ch = ChannelId::new(7203);
         let cell = DeliveryLeaseCell::new(ch);
-        let sink_turn = DeliveryLeaseKey::from_turn_key(TurnKey::new(ch, 9, 0));
+        let sink_turn = DeliveryLeaseKey::from(TurnKey::new(ch, 9, 0));
         let now = lease_now_ms();
         let deadline = now.saturating_add(10);
         assert!(cell.try_acquire(sink_turn.clone(), LeaseHolder::Sink, START, END, deadline));

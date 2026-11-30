@@ -130,8 +130,8 @@ use crate::services::engine_runtime::health_port::{SlotRowGuard, SlotRuntimeHeal
 /// A slot this task released (or found already released) and therefore still
 /// owes a slot-thread clear for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ReleasedSlot {
-    pub(crate) agent_id: String,
+pub struct ReleasedSlot {
+    pub agent_id: String,
     pub(crate) slot_index: i64,
 }
 
@@ -149,21 +149,21 @@ pub(crate) struct RunCleanupTask {
 
 /// Outcome of draining one task.
 #[derive(Debug, Default)]
-pub(crate) struct RunCleanupDrainOutcome {
-    pub(crate) slot_cleanup: SlotCleanupResult,
+pub struct RunCleanupDrainOutcome {
+    pub slot_cleanup: SlotCleanupResult,
     /// `false` when the row was deliberately left behind for a later retry.
-    pub(crate) completed: bool,
+    pub completed: bool,
     /// `true` when *this* drain burned the row's last attempt and parked it for
     /// good. Propagated so the attempt-cap dead-letter reaches a counter instead
     /// of just vanishing from the drain query (#5142 r3).
-    pub(crate) dead_lettered: bool,
+    pub dead_lettered: bool,
     /// `true` when the drain failed *and* could not durably record that failure,
     /// i.e. `record_task_failure_pg`'s own UPDATE failed. The row keeps its old
     /// `attempts`, so it is neither closer to the cap nor backing off; the next
     /// drainer picks it straight back up once the claim lease expires. Reported
     /// rather than folded into "just another failed attempt", because those two
     /// have opposite convergence properties.
-    pub(crate) attempt_unrecorded: bool,
+    pub attempt_unrecorded: bool,
 }
 
 /// Test-only footprint of the observability emit, re-exported from the emit
@@ -222,7 +222,7 @@ const REPLAY_BATCH_LIMIT: i64 = 50;
 ///
 /// See [`MAX_BACKOFF_SECONDS`] for what this cap costs in wall clock: a cleanup
 /// step that keeps failing for roughly a quarter of an hour is parked for good.
-pub(crate) const MAX_CLEANUP_ATTEMPTS: i32 = 10;
+pub const MAX_CLEANUP_ATTEMPTS: i32 = 10;
 
 /// Upper bound on the exponential retry delay, in seconds.
 ///
@@ -239,11 +239,11 @@ pub(crate) const MAX_CLEANUP_ATTEMPTS: i32 = 10;
 /// Read that as the operational contract — *a cleanup step that keeps failing
 /// for ~15 minutes is parked permanently* — and note that the only thing which
 /// will say so afterwards is the `/api/health` `auto_queue_cleanup` backlog.
-pub(crate) const MAX_BACKOFF_SECONDS: i64 = 256;
+pub const MAX_BACKOFF_SECONDS: i64 = 256;
 
 /// How long a claim is honoured before another drainer may steal the row.
 /// A process that dies mid-drain must not strand its claim permanently.
-pub(crate) const CLAIM_LEASE_SECONDS: i64 = 300;
+pub const CLAIM_LEASE_SECONDS: i64 = 300;
 
 /// Identifies the claim holder in `claim_owner`. Only used for diagnostics —
 /// correctness comes from the `FOR UPDATE SKIP LOCKED` claim itself.
@@ -261,7 +261,7 @@ fn claim_owner_tag() -> String {
 /// defect this module exists to remove. `enqueue_is_atomic_with_the_state_change_pg`
 /// pins that by failing the INSERT and asserting the state change rolls back
 /// with it.
-pub(crate) async fn enqueue_run_cleanup_task_on_tx(
+pub async fn enqueue_run_cleanup_task_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     run_ids: &[String],
     dispatch_ids: &[String],
@@ -363,7 +363,7 @@ fn task_from_row(row: &sqlx::postgres::PgRow) -> Result<RunCleanupTask, String> 
 
 /// Number of cleanup rows still owed. Tests use it to prove convergence.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn pending_run_cleanup_task_count_pg(pool: &PgPool) -> Result<i64, String> {
+pub async fn pending_run_cleanup_task_count_pg(pool: &PgPool) -> Result<i64, String> {
     sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM auto_queue_run_cleanup_tasks")
         .fetch_one(pool)
         .await
@@ -705,7 +705,7 @@ async fn release_and_persist_slots_for_task_pg(
 
 /// Skip known foreign owners early; the session UPDATE also checks ownership
 /// so reassignment after this probe cannot clear the successor's sessions.
-pub(crate) async fn slot_taken_by_foreign_run_pg(
+pub async fn slot_taken_by_foreign_run_pg(
     pool: &PgPool,
     run_ids: &[String],
     slot: &ReleasedSlot,
@@ -1063,7 +1063,7 @@ pub(crate) async fn drain_run_cleanup_task_pg(
 /// step, or when the row is already gone (another drainer finished it). A row
 /// that exists but could not be claimed — someone else owns it, it is backing
 /// off, or it is dead-lettered — is reported as *not* completed.
-pub(crate) async fn drain_run_cleanup_task_by_id_pg(
+pub async fn drain_run_cleanup_task_by_id_pg(
     row_guard: SlotRowGuard,
     health_registry: Option<SlotRuntimeHealth>,
     pool: &PgPool,
@@ -1123,9 +1123,9 @@ pub(crate) async fn drain_run_cleanup_task_by_id_pg(
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct RunCleanupReplayStats {
-    pub(crate) drained: usize,
-    pub(crate) completed: usize,
+pub struct RunCleanupReplayStats {
+    pub drained: usize,
+    pub completed: usize,
     /// Rows this sweep parked and removed from the drain order for good — the
     /// undecodable payloads (poison) and rows that burned through
     /// `MAX_CLEANUP_ATTEMPTS`. Counted
@@ -1138,7 +1138,7 @@ pub(crate) struct RunCleanupReplayStats {
     /// incremented for every undecodable row, including rows whose `id` could not
     /// be read (so nothing was addressed at all) and rows whose dead-letter
     /// UPDATE failed — i.e. it reported a transition that had not happened.
-    pub(crate) dead_lettered: usize,
+    pub dead_lettered: usize,
     /// Outcomes this sweep decided on but could not durably write: a dead-letter
     /// UPDATE that failed, a failed attempt whose bookkeeping UPDATE failed, or a
     /// row whose `id` could not be decoded so nothing could be addressed at all.
@@ -1146,11 +1146,11 @@ pub(crate) struct RunCleanupReplayStats {
     /// These rows are not lost — they stay claimable and the next sweep
     /// re-derives the same decision — but nothing this sweep decided reached
     /// disk, so it is counted here instead of being reported as if it had landed.
-    pub(crate) unrecorded_failures: usize,
+    pub unrecorded_failures: usize,
 }
 
 impl RunCleanupReplayStats {
-    pub(crate) fn touched(&self) -> bool {
+    pub fn touched(&self) -> bool {
         self.drained > 0 || self.dead_lettered > 0 || self.unrecorded_failures > 0
     }
 }
@@ -1161,7 +1161,7 @@ impl RunCleanupReplayStats {
 /// `auto_queue_run_cleanup_tasks` and continues from whichever step still owes
 /// work, because each step re-derives its own remaining work from the durable
 /// row rather than from anything the dead process held in memory.
-pub(crate) async fn replay_pending_run_cleanup_tasks_pg(
+pub async fn replay_pending_run_cleanup_tasks_pg(
     row_guard: SlotRowGuard,
     health_registry: Option<SlotRuntimeHealth>,
     pool: &PgPool,

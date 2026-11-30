@@ -5,7 +5,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) struct SecretString(String);
+pub struct SecretString(String);
 
 impl SecretString {
     pub(super) fn new(value: String) -> Option<Self> {
@@ -29,7 +29,7 @@ impl fmt::Debug for SecretString {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KeyLookupOutcome {
+pub enum KeyLookupOutcome {
     On,
     NoKey,
     LookupTimeout,
@@ -97,7 +97,7 @@ pub(in crate::services::decision_gate) async fn load(
 
 /// # Safety
 /// Call only on the initial single-threaded binary path, before starting children.
-pub(crate) unsafe fn capture_initial_key() -> Option<SecretString> {
+pub unsafe fn capture_initial_key() -> Option<SecretString> {
     unsafe { initial_env::take() }.and_then(SecretString::new)
 }
 

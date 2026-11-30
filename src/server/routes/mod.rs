@@ -105,16 +105,15 @@ use std::sync::Arc;
 #[cfg(test)]
 use crate::engine::PolicyEngine;
 use crate::error::{AppError, ErrorCode};
-#[cfg(test)]
 use crate::services::discord::health::HealthRegistry;
 
 /// Shared application state passed to all route handlers.
 ///
 /// Defined in `crate::app_state` (a crate-root module below both `server` and
-/// `services`) and re-exported here so existing `crate::server::routes::AppState`
-/// call sites resolve unchanged while service-layer handlers reference it without
+/// `services`) and bound here to the server's runtime registry, so every route
+/// shares one concrete state while service-layer handlers reference it without
 /// a service→server backflow (#3037).
-pub use crate::app_state::AppState;
+pub type AppState = crate::app_state::AppState<HealthRegistry>;
 
 pub(crate) type ApiRouter = Router<AppState>;
 
