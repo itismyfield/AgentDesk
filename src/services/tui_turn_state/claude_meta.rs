@@ -187,8 +187,7 @@ fn opens_turn(record: &Value) -> bool {
 /// A record a completed reply survives: it opens no turn and ends none. A kind `idle_metadata`
 /// does not list is logged the first time it passes.
 pub(crate) fn passes(record: &Value) -> bool {
-    let quiet =
-        !opens_turn(record) && claude_envelope_turn_state(record) != Some(TuiTurnState::Idle);
+    let quiet = !opens_turn(record);
     if quiet {
         note_unlisted(record);
     }
