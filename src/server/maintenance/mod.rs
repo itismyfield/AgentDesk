@@ -703,8 +703,12 @@ fn kv_key(record: &str, field: &str) -> String {
     format!("maintenance_job:{record}:{field}")
 }
 
-fn record_name(job: &dyn MaintenanceJob, _node: &str) -> String {
-    job.name().to_string()
+/// Leader jobs keep one shared record; a worker-local job has one per node, so nodes never defer each other.
+fn record_name(job: &dyn MaintenanceJob, node: &str) -> String {
+    match job.scope() {
+        WorkerExecutionScope::LeaderOnly => job.name().to_string(),
+        WorkerExecutionScope::WorkerLocal => format!("{}:{node}", job.name()),
+    }
 }
 
 /// Registry-membership assertions. Lives outside the removed SQLite-only gate
