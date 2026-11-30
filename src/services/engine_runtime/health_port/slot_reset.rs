@@ -44,7 +44,7 @@ pub(crate) type SlotRowGuard = for<'a> fn(
 ) -> BoxFuture<'a, Option<String>>;
 
 /// Tests that carry no runtime registry take `()` for it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ManagedResetPort for () {
     fn managed_reset_verdict<'a>(
         &'a self,
