@@ -3,8 +3,8 @@ use super::{HeadPhase, PendingQueueItem, QueueIdentity};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct SnapshotV2 {
-    pub(crate) version: u32,
+pub struct SnapshotV2 {
+    pub version: u32,
     pub items: Vec<PendingQueueItem>,
     pub head_injection: Option<InputAttempt>,
     pub retained_inputs: Vec<RetainedInput>,
@@ -14,8 +14,8 @@ pub(crate) struct SnapshotV2 {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct InputAttempt {
-    pub(crate) identity: QueueIdentity,
+pub struct InputAttempt {
+    pub identity: QueueIdentity,
     pub original: PendingQueueItem,
     pub phase: HeadPhase,
     pub attempt: Option<AttemptIdentity>,
@@ -26,24 +26,24 @@ pub(crate) struct InputAttempt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct AttemptIdentity {
-    pub(crate) nonce: String,
-    pub(crate) provider: String,
-    pub(crate) target: TargetIdentity,
-    pub(crate) source: AttemptSource,
+pub struct AttemptIdentity {
+    pub nonce: String,
+    pub provider: String,
+    pub target: TargetIdentity,
+    pub source: AttemptSource,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TargetIdentity {
-    pub(crate) host: String,
-    pub(crate) owner: String,
-    pub(crate) root: String,
-    pub(crate) execution_nonce: String,
+pub struct TargetIdentity {
+    pub host: String,
+    pub owner: String,
+    pub root: String,
+    pub execution_nonce: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum AttemptSource {
+pub enum AttemptSource {
     Existing {
         session_id: String,
         transcript: String,
@@ -58,34 +58,34 @@ pub(crate) enum AttemptSource {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct PreparedPayload {
-    pub(crate) frame: String,
-    pub(crate) digest: String,
-    pub(crate) attribution: serde_json::Value,
+pub struct PreparedPayload {
+    pub frame: String,
+    pub digest: String,
+    pub attribution: serde_json::Value,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct RetainedInput {
+pub struct RetainedInput {
     pub input: InputAttempt,
-    pub(crate) reason: RetainedReason,
-    pub(crate) notice: NoticeIntent,
+    pub reason: RetainedReason,
+    pub notice: NoticeIntent,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum RetainedReason {
+pub enum RetainedReason {
     Unconfirmed,
     Rejected { reason: String },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct NoticeIntent {
-    pub(crate) kind: String,
-    pub(crate) enqueued: bool,
+pub struct NoticeIntent {
+    pub kind: String,
+    pub enqueued: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct TerminalIdentity {
-    pub(crate) identity: QueueIdentity,
-    pub(crate) settled_at_ms: u64,
+pub struct TerminalIdentity {
+    pub identity: QueueIdentity,
+    pub settled_at_ms: u64,
 }
