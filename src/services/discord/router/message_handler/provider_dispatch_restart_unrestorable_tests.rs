@@ -409,6 +409,7 @@ fn an_unrestored_identity_warns_once_when_the_owner_refuses_its_front_pg() {
     let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
     let intake = Intake::new(&fx, &started);
     restored(&fx, &started, true);
+    fx.rig.show_panes(&[PANE]);
     assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(fx.logical()));
 
     crate::logging::test_capture::pin_callsite_interest();

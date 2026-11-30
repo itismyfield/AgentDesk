@@ -73,9 +73,9 @@ fn pinned(path: &Path) -> Source {
 #[test]
 fn replay_keeps_source_identity_and_uses_the_existing_jsonl_reader() {
     let file = tempfile::NamedTempFile::new().unwrap();
-    let quiet = b"{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}\n";
+    let quiet = b"{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}\n{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n";
     let busy = b"{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"working\"}}\n";
-    let torn = b"{\"type\":\"user\"";
+    let torn = b"{\"type\":\"us";
     for (bytes, expected) in [
         (quiet.as_slice(), (BusyState::Idle, None)),
         (busy.as_slice(), (BusyState::Busy, None)),
