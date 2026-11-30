@@ -1004,6 +1004,13 @@ class Widener:
             else:
                 via = {}
             target, first, last = found
+            if self._prior_pub(found, module, orig):
+                stuck = own and self._prior_sibling(entries, base, hops)
+                if stuck:
+                    return {}, ("outside_crate", f"{stuck} (prior), bound beside `{name}` at {rel}:{index + 1}")
+                reached = True  # a lower crate's item that is already `pub`: only the lines in front may widen
+                edits.update(via)
+                continue
             if self._place(target, first):
                 return {}, self._place(target, first)
             tl, levels = self.lines(target), self._levels(target)
@@ -1045,6 +1052,40 @@ class Widener:
             return {}, ("unresolved", f"`{name}` behind {rel}:{index + 1} {ALREADY_PUB}")
         return edits, "edit"
 
+    def _prior_pub(self, found, module, name):
+        """Whether every explicit declaration or re-export of `name` in `module` of a lower (prior) crate is
+        plain `pub`: nothing there to widen. A restricted or glob-only one stays `outside_crate`."""
+        rel, first, last = found
+        if self.layout.side_of(rel, first) != "prior":
+            return False
+        tl, levels = self.lines(rel), self._levels(rel)
+        inline = re.compile(MOD_DECL.format(name=re.escape(name)))
+        vis = []
+        for j in range(max(first - 1, 0), min(last, len(tl))):
+            m = ITEM.match(tl[j]) if j in levels else None
+            if not m or find_item_line(tl, j, j, name, "item") != j:
+                continue
+            owner, is_inline = self.layout.module_at(rel, j + 1), bool(inline.match(tl[j]))
+            if owner != module and not (is_inline and owner == module + (name,)):
+                continue
+            if m.group("kw") != "use" or name in use_leaf_names(use_text(tl, j)):
+                vis.append(m.group("vis"))
+        return bool(vis) and all(v == "pub" for v in vis)
+
+    def _prior_sibling(self, entries, base, hops):
+        """`name in file` of the first name of one `use` tree a lower (prior) crate does not declare plain `pub`:
+        widening the line would re-export it too and lower would fail with E0364. None when there is none."""
+        for segs, orig, _ in entries:
+            module = module_path(list(segs), base)
+            found = self.layout.locate(module)
+            if found is None and hops:
+                module = self._resolve_module(module, hops)[0]
+                found = self.layout.locate(module) if module is not None else None
+            if orig != "*" and found and self.layout.side_of(found[0], found[1]) == "prior" \
+                    and not self._prior_pub(found, module, orig):
+                return f"`{orig}` in {found[0]}"
+        return None
+
     def _binding(self, rel, module, name, skip):
         """Path segments a module-level `use` of `module` in `rel` binds to `name` (not a glob), else None."""
         if name in ("crate", "self", "super"):
@@ -1084,7 +1125,8 @@ class Widener:
                 if segs[0] not in ("crate", "self", "super") and self.layout.locate(module[:cut] + (segs[0],)) is None \
                         and self._place(rel, j + 1):
                     return None, {}, "edit"  # another crate's module bound on a line X does not own: no widening
-                sub, out = self._through_use(rel, j, module[cut], hops - 1)
+                sub, out = ({}, "edit") if self._prior_pub(found, module[:cut], module[cut]) else \
+                    self._through_use(rel, j, module[cut], hops - 1)
                 if out != "edit" and ALREADY_PUB not in out[1]:
                     return None, {}, out
                 segs = list(hit[0][0]) + [hit[0][1]]

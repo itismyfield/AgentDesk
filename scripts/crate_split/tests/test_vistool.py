@@ -372,6 +372,33 @@ class RecordedDiagnostics(unittest.TestCase):
                                   "spans": [{"file_name": str(root / "src/a/inner.rs"), "line_start": 1, "line_end": 1}]}]}
             self.assertEqual(w.resolve(diag, r, UPPER), ({("src/a/mod.rs", 0): ("item",), ("src/a/inner.rs", 0): ("item",)}, "edit"))
 
+    def test_through_use_of_a_lower_crates_item(self):
+        # VIS-DL: X's `use` of a lower crate's item widens alone when that item is plain `pub`, else stays `outside_crate`.
+        with tempfile.TemporaryDirectory() as tmp:
+            root, mods = Path(tmp), {"src/a.rs": ("a",), "src/old.rs": ("old",)}
+            (root / "src").mkdir()
+            use = lambda names: f"pub(crate) use crate::old::{names};\n"
+            for old, text, want in (
+                    ("pub struct T;\n", use("T"), "edit"), ("pub use self::m::{\n    U, T,\n};\n", use("{U, T}"), "edit"),
+                    ("pub(crate) struct T;\n", use("T"), "outside_crate"), ("pub use self::m::T as V;\n", use("T"), "outside_crate"),
+                    ("#[cfg(test)]\npub struct T;\n#[cfg(not(test))]\npub(crate) struct T;\n", use("T"), "outside_crate"),
+                    ("pub struct T;\npub(crate) struct U;\n", use("{U, T}"), "outside_crate"),
+                    ("pub use self::m::*;\n", use("T"), "outside_crate"), ("pub mod T {\n}\n", use("T"), "edit"),
+                    ("pub use super::low;\n", use("low::T"), "edit"), ("pub(crate) use super::low;\n", use("low::T"), "outside_crate"),
+                    ("// above\npub struct T;\n", use("T"), "cut_residue")):
+                (root / "src/old.rs").write_text(old + "pub mod low {\n    pub struct T;\n}\n" if "low" in old else old)
+                (root / "src/a.rs").write_text(text)
+                low_at = old.count("\n") + 1
+                at_old = lambda line: ("low",) if line >= low_at else ("old", "T") if "mod T" in old else ("old",)
+                module_at = lambda rel, line: at_old(line) if rel == "src/old.rs" else mods[rel]
+                where = {("a",): ("src/a.rs", 1, 99), ("old",): ("src/old.rs", 1, low_at), ("low",): ("src/old.rs", low_at, 99)}
+                layout = SimpleNamespace(crate="DL", x_files={"src/a.rs"}, upper_origin={}, module_at=module_at,
+                                         locate=where.get, side_of=lambda rel, line=None: "x" if rel == "src/a.rs" else
+                                         "above" if "above" in old else "prior")
+                edits, out = vistool.Widener(layout, root, UPPER)._through_use("src/a.rs", 0, "T")
+                self.assertEqual((edits, out if out == "edit" else out[0]),
+                                 ({("src/a.rs", 0): ("item",)} if want == "edit" else {}, want), (old, text))
+
     def test_test_flag_is_an_error_only_one_of_the_two_lib_builds_reports(self):
         # `target.test` is true for every lib and compiler-message has no profile: an error both `--lib --tests`
         # builds report is plain (_test false) in either order; one only the cfg(test) build reports stays true.
