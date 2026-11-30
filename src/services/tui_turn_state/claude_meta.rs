@@ -4,8 +4,8 @@ use super::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-/// A completed reply survives a non-conversation tail or finished idle compaction; old terminals
-/// across a session marker still cannot prove Idle, while a pending tool call remains Streaming.
+/// A completed reply survives a tail that opens no turn, or a finished idle compaction; old
+/// terminals across a session marker still cannot prove Idle, and a pending tool call streams.
 pub(super) fn observe(path: &Path) -> TuiTurnState {
     let Some((window, open)) = window(path, decides) else {
         return TuiTurnState::Unknown;
@@ -88,7 +88,7 @@ fn completed_tail(window: &JsonlTailWindow) -> bool {
         if completed_reply(&record) {
             return metadata;
         }
-        if !idle_metadata(&record) {
+        if !passes(&record) {
             return false;
         }
         metadata = true;
@@ -112,8 +112,8 @@ pub(crate) fn closed_compactions(records: &[Value]) -> (Vec<bool>, bool) {
     (closed, open.is_some())
 }
 
-/// A record's place in an idle compaction read forward: its boundary opens it, and only its
-/// summary and idle metadata may follow until the idle-compaction notice closes it.
+/// A record's place in an idle compaction read forward: its boundary opens it, and its summary
+/// and any record that opens no turn may follow until the idle-compaction notice closes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompactionStep {
     Outside,
@@ -147,7 +147,10 @@ impl IdleCompaction {
             Self::Summary if idle_compaction_notice(record) => {
                 (Self::Outside, CompactionStep::Closed)
             }
-            open if !opens_turn(record) => {
+            // Its own summary stays inside; a session marker breaks it as an opener does.
+            open if (record["type"] == "user" && record["isCompactSummary"] == true)
+                || !(record["type"] == "permission-mode" || opens_turn(record)) =>
+            {
                 note_unlisted(record);
                 (open, CompactionStep::Inside)
             }
@@ -158,32 +161,55 @@ impl IdleCompaction {
     }
 }
 
-/// Whether a record inside a compaction opens or continues a turn. Claude names its bookkeeping
-/// anew in every version, so only these break the compaction; its notice alone closes it.
+/// Whether a record opens or continues a turn. Claude names its bookkeeping anew in every version,
+/// so only these end what a completed reply or a compaction proved; any other kind is bookkeeping.
 fn opens_turn(record: &Value) -> bool {
+    let attachment = &record["attachment"];
     match record["type"].as_str() {
-        Some("assistant" | "progress" | "result" | "permission-mode") | None => true,
-        Some("user") => record["isCompactSummary"] != true,
+        Some("assistant" | "user" | "progress" | "result") | None => true,
+        // Claude can write a turn's request records before the user record that starts it.
+        Some(kind) if kind.starts_with("api-request") => true,
         Some("system") => matches!(
             record["subtype"].as_str(),
-            Some("compact_boundary" | "scheduled_task_fire")
+            Some("compact_boundary" | "scheduled_task_fire" | "api_error")
         ),
-        // The one hook output the metadata list refuses is a Stop that adds context.
-        Some("attachment") => {
-            record["attachment"]["type"] == "hook_success" && !idle_metadata(record)
-        }
+        Some("attachment") => match attachment["type"].as_str() {
+            Some("poll_events") => true,
+            Some("hook_additional_context" | "hook_blocking_error") => {
+                attachment["hookEvent"] == "Stop"
+            }
+            _ => stop_continues(attachment),
+        },
         Some(_) => false,
     }
 }
 
-/// Logs each kind inside a compaction that `idle_metadata` does not list, once per process: its
-/// type, subtype and attachment kind, never its body.
+/// A record a completed reply survives: it opens no turn and ends none. A kind `idle_metadata`
+/// does not list is logged the first time it passes.
+pub(crate) fn passes(record: &Value) -> bool {
+    let quiet =
+        !opens_turn(record) && claude_envelope_turn_state(record) != Some(TuiTurnState::Idle);
+    if quiet {
+        note_unlisted(record);
+    }
+    quiet
+}
+
+/// Logs each kind `idle_metadata` does not list, once per process: its type, subtype and
+/// attachment kind, never its body.
 fn note_unlisted(record: &Value) {
     static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if idle_metadata(record) {
+        return;
+    }
     let name = |at: &str| record.pointer(at).and_then(Value::as_str).unwrap_or("-");
     let kind = [name("/type"), name("/subtype"), name("/attachment/type")].join("/");
-    if !idle_metadata(record) && SEEN.lock().is_ok_and(|mut seen| seen.insert(kind.clone())) {
-        tracing::info!(kind, "unlisted Claude record inside an idle compaction");
+    // Bounded: the names come from the transcript.
+    if SEEN
+        .lock()
+        .is_ok_and(|mut seen| seen.len() < 256 && seen.insert(kind.clone()))
+    {
+        tracing::info!(kind, "unlisted Claude record passed as bookkeeping");
     }
 }
 
@@ -202,8 +228,8 @@ pub(crate) fn completed_reply(record: &Value) -> bool {
         && !requests_tool(record)
 }
 
-/// Only known non-conversation records may preserve a reply; user meta can itself start work.
-/// Compact completion reads past the same records, so a new metadata type is added only here.
+/// The bookkeeping kinds named so far. A completed reply survives unnamed kinds as well; a name
+/// only keeps a kind out of the log and lets a file still awaiting its first input stay empty.
 pub(crate) fn idle_metadata(record: &Value) -> bool {
     match record["type"].as_str() {
         Some(
@@ -230,20 +256,8 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
         ),
         Some("attachment") => {
             let attachment = &record["attachment"];
-            // Stop can persist added context before its next user record reaches the log.
-            let continues = attachment["type"] == "hook_success"
-                && attachment["hookEvent"] == "Stop"
-                && attachment["stdout"]
-                    .as_str()
-                    .and_then(|stdout| serde_json::from_str::<Value>(stdout).ok())
-                    .is_some_and(|output| {
-                        output["hookSpecificOutput"]["hookEventName"] == "Stop"
-                            && output["hookSpecificOutput"]["additionalContext"]
-                                .as_str()
-                                .is_some_and(|context| !context.is_empty())
-                    });
             // Files and skills a compaction or resume re-attaches carry no turn of their own.
-            !continues
+            !stop_continues(attachment)
                 && matches!(
                     attachment["type"].as_str(),
                     Some(
@@ -264,6 +278,21 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// Stop can persist added context before its next user record reaches the log.
+fn stop_continues(attachment: &Value) -> bool {
+    attachment["type"] == "hook_success"
+        && attachment["hookEvent"] == "Stop"
+        && attachment["stdout"]
+            .as_str()
+            .and_then(|stdout| serde_json::from_str::<Value>(stdout).ok())
+            .is_some_and(|output| {
+                output["hookSpecificOutput"]["hookEventName"] == "Stop"
+                    && output["hookSpecificOutput"]["additionalContext"]
+                        .as_str()
+                        .is_some_and(|context| !context.is_empty())
+            })
 }
 
 /// For a writer that adds input to a running turn: past the markers Claude writes after each

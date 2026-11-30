@@ -1,6 +1,6 @@
 //! Complete, bounded transcript evidence; shared turn-state classification stays unchanged.
 use crate::services::tui_turn_state::{
-    CompactionStep, IdleCompaction, claude_completed_reply, claude_idle_metadata,
+    CompactionStep, IdleCompaction, claude_completed_reply, claude_idle_metadata, claude_passes,
 };
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -67,6 +67,14 @@ impl Tail {
             && self.activity <= floor
             && self.barrier <= floor
             && self.activity_at.is_none_or(|seen| seen < launched)
+    }
+    /// A record with no arm of its own: one that opens a turn clears the end and bookkeeping
+    /// keeps it, but only a named kind leaves a file still awaiting its first input empty.
+    fn other(&mut self, record: &Value) {
+        if !claude_passes(record) {
+            self.end = End::None;
+        }
+        self.empty &= claude_idle_metadata(record);
     }
 }
 pub(super) fn read(path: &Path) -> Option<Tail> {
@@ -146,13 +154,8 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
                 Some("init") => {
                     tail.end = End::None;
                 }
-                _ if claude_idle_metadata(&record) => {}
-                _ => {
-                    tail.end = End::None;
-                    tail.empty = false;
-                }
+                _ => tail.other(&record),
             },
-            kind if kind != "permission-mode" && claude_idle_metadata(&record) => {}
             "user" | "assistant" => {
                 tail.empty = false;
                 tail.activity = offset;
@@ -208,10 +211,7 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
                 tail.activity_at = timestamp(&record);
                 tail.end = End::None;
             }
-            _ => {
-                tail.end = End::None;
-                tail.empty = false;
-            }
+            _ => tail.other(&record),
         }
         if ended && tail.end == End::None {
             let kind = |key: &str| record[key].as_str().unwrap_or("-").to_owned();
