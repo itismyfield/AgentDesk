@@ -281,7 +281,7 @@ pub mod overrides {
     pub(super) fn limits_for(channel: u64) -> Option<Limits> {
         lock(&LIMITS).get(&channel).copied()
     }
-    pub(in crate::services::discord) struct Guard(u64);
+    pub struct Guard(u64);
     impl Guard {
         pub fn new(
             channel: u64,

@@ -27,7 +27,7 @@ pub(in crate::services::discord) fn reconcile_committed_placeholder_cleanup(
 /// the shared transport/session identity of the edit-failed range plus the
 /// watcher send-arm locals the guarded reconciliation may clear. Grouped so the
 /// helper stays under the structural argument-count ratchet without an allow.
-pub(in crate::services::discord) struct CommittedEditFailureReconcileCtx<'a> {
+pub struct CommittedEditFailureReconcileCtx<'a> {
     pub(in crate::services::discord) http: &'a Arc<serenity::Http>,
     pub(in crate::services::discord) shared: &'a Arc<SharedData>,
     pub(in crate::services::discord) provider: &'a ProviderKind,
@@ -48,7 +48,7 @@ pub(in crate::services::discord) struct CommittedEditFailureReconcileCtx<'a> {
     pub(in crate::services::discord) record_source: &'static str,
 }
 
-pub(in crate::services::discord) async fn reconcile_already_committed_after_edit_failure(
+pub async fn reconcile_already_committed_after_edit_failure(
     ctx: CommittedEditFailureReconcileCtx<'_>,
 ) {
     let CommittedEditFailureReconcileCtx {
@@ -107,7 +107,7 @@ pub(in crate::services::discord) async fn reconcile_already_committed_after_edit
 }
 
 /// Reconcile streamed copies only after the existing terminal plan confirms delivery.
-pub(in crate::services::discord) struct ConfirmedPreviewCleanup<'a> {
+pub struct ConfirmedPreviewCleanup<'a> {
     pub http: &'a Arc<serenity::Http>,
     pub shared: &'a Arc<SharedData>,
     pub provider: &'a ProviderKind,
@@ -122,7 +122,7 @@ pub(in crate::services::discord) struct ConfirmedPreviewCleanup<'a> {
     pub frozen: &'a mut Vec<MessageId>,
 }
 
-pub(in crate::services::discord) async fn reconcile_confirmed_preview(
+pub async fn reconcile_confirmed_preview(
     ctx: ConfirmedPreviewCleanup<'_>,
 ) {
     let load_current = || {

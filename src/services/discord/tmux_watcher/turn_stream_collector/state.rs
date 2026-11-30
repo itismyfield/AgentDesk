@@ -36,7 +36,7 @@ pub(in crate::services::discord) struct TurnStreamCollectorIo {
     pub(in crate::services::discord) source_authority: WatcherSourceAuthority,
 }
 
-pub(in crate::services::discord) struct TurnParseState<'a> {
+pub struct TurnParseState<'a> {
     pub(in crate::services::discord) retained_source: &'a Option<Arc<std::fs::File>>,
     pub(in crate::services::discord) continuation: &'a mut Option<CollectedTurnStream>,
     pub(in crate::services::discord) current_offset: &'a mut u64,
@@ -56,7 +56,7 @@ pub(in crate::services::discord) struct TurnParseState<'a> {
     pub(in crate::services::discord) active_stream_inflight_reacquire_logged: &'a mut bool,
 }
 
-pub(in crate::services::discord) struct SupervisorRelayState<'a> {
+pub struct SupervisorRelayState<'a> {
     pub(in crate::services::discord) producer_registry: &'a Arc<RelayProducerRegistry>,
     pub(in crate::services::discord) cached_relay_producer: &'a mut Option<RelayProducer>,
     pub(in crate::services::discord) all_data_fully_mirrored_to_session_relay: &'a mut bool,
@@ -89,8 +89,8 @@ pub(in crate::services::discord) struct RenderSeedState {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct ActiveReadState {
-    pub(in crate::services::discord) last_output_at: tokio::time::Instant,
+pub struct ActiveReadState {
+    pub last_output_at: tokio::time::Instant,
     pub(in crate::services::discord::tmux::tmux_watcher) tmux_death_observed: bool,
     pub(in crate::services::discord::tmux::tmux_watcher) ready_for_input_failure_notice:
         Option<String>,
@@ -111,7 +111,7 @@ pub(in crate::services::discord) struct RestoredResponseSeed {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct CollectedTurnStream {
+pub struct CollectedTurnStream {
     pub(in crate::services::discord) turn_data_start_offset: u64,
     pub(in crate::services::discord::tmux::tmux_watcher) source_authority: WatcherSourceAuthority,
     pub(in crate::services::discord::tmux::tmux_watcher) mixed_read_provenance: bool,
@@ -167,7 +167,7 @@ pub(in crate::services::discord) struct CollectedTurnStream {
     pub(in crate::services::discord) assistant_text_seen: bool,
     pub(in crate::services::discord) fresh_assistant_text_seen: bool,
     pub(in crate::services::discord::tmux::tmux_watcher) was_paused: bool,
-    pub(in crate::services::discord) active_read_state: Option<ActiveReadState>,
+    pub active_read_state: Option<ActiveReadState>,
     pub(in crate::services::discord::tmux::tmux_watcher) soft_terminal_seen_at:
         Option<tokio::time::Instant>,
     pub(in crate::services::discord::tmux::tmux_watcher) auto_compaction_lifecycle_attempted: bool,

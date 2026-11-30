@@ -8,16 +8,16 @@ type Key = (String, u64);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
-    pub(in crate::services::discord) writable_inflight_load_calls: usize,
-    pub(in crate::services::discord) readonly_inflight_load_calls: usize,
-    pub(in crate::services::discord) compatibility_backfill_attempts: usize,
-    pub(in crate::services::discord) legacy_prefix_restore_calls: usize,
+    pub writable_inflight_load_calls: usize,
+    pub readonly_inflight_load_calls: usize,
+    pub compatibility_backfill_attempts: usize,
+    pub legacy_prefix_restore_calls: usize,
     pub(in crate::services::discord) decoded_source_chunks: usize,
     pub watcher_initialization_observed: bool,
-    pub(in crate::services::discord) stream_decoder_initialization_observed: bool,
+    pub stream_decoder_initialization_observed: bool,
     pub decoded_chunks: Vec<String>,
-    pub(in crate::services::discord) source_reads: Vec<(u64, u64)>,
-    pub(in crate::services::discord) parser_responses: Vec<String>,
+    pub source_reads: Vec<(u64, u64)>,
+    pub parser_responses: Vec<String>,
     pub(in crate::services::discord) events: BTreeMap<&'static str, usize>,
 }
 

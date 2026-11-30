@@ -15,7 +15,7 @@ const ACK_CALLER: &str = "inflight::before_start_stop_admission::ack";
 /// Raw receipt values survive unsupported fields, types and present-null unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(in crate::services::discord) struct BeforeStartReceipt(serde_json::Value);
+pub struct BeforeStartReceipt(serde_json::Value);
 
 pub(in crate::services::discord) fn deserialize_receipt<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -25,7 +25,7 @@ pub(in crate::services::discord) fn deserialize_receipt<'de, D: serde::Deseriali
 }
 
 impl BeforeStartReceipt {
-    pub(in crate::services::discord) fn supported(&self) -> bool {
+    pub fn supported(&self) -> bool {
         self.0.as_object().is_some_and(|object| object.len() == 6)
             && self.0["protocol"].as_u64() == Some(u64::from(PROTOCOL))
             && self.0["kind"].as_str() == Some(KIND)
@@ -37,14 +37,14 @@ impl BeforeStartReceipt {
     pub(in crate::services::discord) fn turn_nonce(&self) -> &str {
         self.0["turn_nonce"].as_str().unwrap_or("")
     }
-    pub(in crate::services::discord) fn admitted_generation(&self) -> u64 {
+    pub fn admitted_generation(&self) -> u64 {
         self.0["admitted_generation"].as_u64().unwrap_or(0)
     }
     #[cfg(unix)]
-    pub(in crate::services::discord) fn notice_pending(&self) -> bool {
+    pub fn notice_pending(&self) -> bool {
         self.supported() && self.0["notice"].as_str() == Some(PENDING)
     }
-    pub(in crate::services::discord) fn notice_delivered(&self) -> bool {
+    pub fn notice_delivered(&self) -> bool {
         self.supported() && self.0["notice"].as_str() == Some(DELIVERED)
     }
     fn same_admission(&self, other: &Self) -> bool {
@@ -249,7 +249,7 @@ impl InflightTurnState {
 
     /// Marks this row's receipt `delivered` only for a notice that was really shown, on the locked
     /// fresh row that still holds the same admission; returns that row as stored.
-    pub(in crate::services::discord) async fn ack_before_start_notice(
+    pub async fn ack_before_start_notice(
         &self,
         sent: &Result<ReplaceLongMessageOutcome, String>,
     ) -> Option<InflightTurnState> {

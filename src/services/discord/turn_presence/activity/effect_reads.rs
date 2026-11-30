@@ -14,7 +14,7 @@ static IN_FLIGHT: LazyLock<Mutex<HashMap<u64, HashMap<u64, Instant>>>> =
 
 /// Registered while the effect read runs; dropping it, also on cancel or unwind, unregisters it.
 #[must_use]
-pub(in crate::services::discord) struct EffectRead {
+pub struct EffectRead {
     channel: u64,
     id: u64,
 }

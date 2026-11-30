@@ -201,7 +201,7 @@ pub struct Presence {
     late_ok_total: u64,
     last_ok_at: Option<DateTime<Utc>>,
     last_error: Option<String>,
-    pub(in crate::services::discord) last_notice_at: Option<Instant>,
+    pub last_notice_at: Option<Instant>,
     notice: Option<Arc<notices::Owner>>,
     kickoffs_total: u64,
     last_kick_at: Option<Instant>,

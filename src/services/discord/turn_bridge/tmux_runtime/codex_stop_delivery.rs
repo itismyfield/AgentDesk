@@ -304,11 +304,11 @@ pub enum HerdrStop {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct StopObservation {
-    pub(in crate::services::discord) intent: &'static str,
-    pub(in crate::services::discord) delivery: &'static str,
-    pub(in crate::services::discord) reason: Option<&'static str>,
-    pub(in crate::services::discord) settlement: Option<&'static str>,
+pub struct StopObservation {
+    pub intent: &'static str,
+    pub delivery: &'static str,
+    pub reason: Option<&'static str>,
+    pub settlement: Option<&'static str>,
 }
 
 impl HerdrNotSent {

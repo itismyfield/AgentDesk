@@ -47,7 +47,7 @@ impl ResponseDeliveryClaim {
     pub(in crate::services::discord) fn response_generation(&self) -> i32 {
         self.response_generation
     }
-    pub(in crate::services::discord) fn card_message_id(&self) -> u64 {
+    pub fn card_message_id(&self) -> u64 {
         self.card_message_id
     }
 }

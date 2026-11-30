@@ -23,7 +23,7 @@ pub(in crate::services::discord) struct HandoffStore {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct RecordedEpisode {
+pub struct RecordedEpisode {
     pub original: InflightTurnState,
     authority: WatcherSourceAuthority,
     source: Arc<std::fs::File>,
@@ -92,18 +92,18 @@ pub fn recorded_episode(
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct Pending {
+pub struct Pending {
     provider: ProviderKind,
     session: String,
     path: String,
     cancel: Arc<AtomicBool>,
-    pub(in crate::services::discord) source: Arc<std::fs::File>,
-    pub(in crate::services::discord) authority: WatcherSourceAuthority,
-    pub(in crate::services::discord) offset: u64,
-    pub(in crate::services::discord) buffer: String,
-    pub(in crate::services::discord) buffer_start: u64,
-    pub(in crate::services::discord) utf8: Utf8ChunkDecoder,
-    pub(in crate::services::discord) turn: Option<CollectedTurnStream>,
+    pub source: Arc<std::fs::File>,
+    pub authority: WatcherSourceAuthority,
+    pub offset: u64,
+    pub buffer: String,
+    pub buffer_start: u64,
+    pub utf8: Utf8ChunkDecoder,
+    pub turn: Option<CollectedTurnStream>,
     pub(super) identity: Option<InflightTurnIdentity>,
     pub(super) nonce: Option<String>,
     pub(super) restored: Option<RestoredWatcherTurn>,

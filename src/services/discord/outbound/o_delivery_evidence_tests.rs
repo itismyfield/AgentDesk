@@ -19,7 +19,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-pub(in crate::services::discord) struct Port {
+pub struct Port {
     pub messages: Mutex<Vec<SeenMessage>>,
     pub reads: AtomicUsize,
     first: u64,
@@ -75,14 +75,14 @@ impl DiscordPort for Port {
             .cloned())
     }
 }
-pub(in crate::services::discord) struct Lease;
+pub struct Lease;
 impl DeliveryLease for Lease {
     type Held = ();
     fn try_acquire(&self, _: u64, _: u64) -> Option<()> {
         Some(())
     }
 }
-pub(in crate::services::discord) struct Alarms;
+pub struct Alarms;
 impl AlarmSink for Alarms {
     fn raise(&self, _: u64, alarm: WriterAlarm) {
         if !matches!(

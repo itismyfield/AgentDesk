@@ -2,9 +2,9 @@
 use crate::services::tui_input::human_frame::history::v2 as history;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
-pub(crate) struct ColdOutcome<O> {
-    pub(crate) result: Result<O, String>,
-    pub(crate) not_sent: Option<crate::services::claude_tui::owner_input::NotSentProof>,
+pub struct ColdOutcome<O> {
+    pub result: Result<O, String>,
+    pub not_sent: Option<crate::services::claude_tui::owner_input::NotSentProof>,
 }
 
 pub async fn v2_cold_observed<O: Send + 'static>(

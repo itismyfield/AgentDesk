@@ -72,7 +72,7 @@ pub struct Gate {
 }
 
 impl Gate {
-    pub(crate) fn begin(shared: &Arc<SharedData>, channel: ChannelId) -> Result<Self, String> {
+    pub fn begin(shared: &Arc<SharedData>, channel: ChannelId) -> Result<Self, String> {
         let key = (
             format!("{}/{}", shared.provider.as_str(), shared.token_hash),
             channel.get(),

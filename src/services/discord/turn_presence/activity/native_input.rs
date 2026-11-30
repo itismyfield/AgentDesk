@@ -19,7 +19,7 @@ pub struct Reader {
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 impl Reader {
-    pub(in crate::services::discord) fn new(binding: SourceBinding, history: Registry) -> Self {
+    pub fn new(binding: SourceBinding, history: Registry) -> Self {
         Self {
             binding,
             history,
@@ -28,7 +28,7 @@ impl Reader {
         }
     }
 
-    pub(in crate::services::discord) fn poll(
+    pub fn poll(
         &mut self,
         budget: u64,
     ) -> Result<Option<Observation>, String> {

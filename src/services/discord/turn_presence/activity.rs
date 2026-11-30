@@ -64,7 +64,7 @@ pub enum Target {
 
 /// A rebuild is valid only for the provider, session and binding seq it read.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct Key {
+pub struct Key {
     channel: u64,
     provider: ShadowProvider,
     session: String,

@@ -88,7 +88,7 @@ impl SoftTerminalAuthorityDenial {
 /// row against it is therefore NOT self-authenticating: a `/compact` rewrite
 /// or a newer turn that replaced the row mid-frame carries a different nonce
 /// and is still refused.
-pub(crate) struct WatcherSoftTerminalAuthority {
+pub struct WatcherSoftTerminalAuthority {
     tmux_session_name: String,
     data_start_offset: u64,
     watcher_turn_nonce: Option<String>,

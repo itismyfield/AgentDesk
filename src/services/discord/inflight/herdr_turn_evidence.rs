@@ -9,10 +9,10 @@ use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
 
 /// A recorded start and the turn it was recorded for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct PersistedHerdrTurnStart {
+pub struct PersistedHerdrTurnStart {
     pub(in crate::services::discord) turn_nonce: String,
     #[serde(flatten)]
-    pub(in crate::services::discord) start: HerdrTurnStart,
+    pub start: HerdrTurnStart,
 }
 
 /// What a row shows of its Herdr turn's end.

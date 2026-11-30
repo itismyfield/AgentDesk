@@ -7,7 +7,7 @@ thread_local! {
     static AFTER_READ: RefCell<Option<AfterRead>> = const { RefCell::new(None) };
 }
 
-pub(in crate::services::discord) fn after_next_read(
+pub fn after_next_read(
     inspect: impl FnOnce(&[u8]) -> io::Result<()> + 'static,
 ) {
     AFTER_READ.with(|hook| assert!(hook.replace(Some(Box::new(inspect))).is_none()));

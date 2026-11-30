@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 pub static ACTOR: RoutineInputActor = RoutineInputActor;
 
-pub(crate) struct RoutineInputActor;
+pub struct RoutineInputActor;
 
 impl OwnerInputActor for RoutineInputActor {
     fn owned_start<'a>(

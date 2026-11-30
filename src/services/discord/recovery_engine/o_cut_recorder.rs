@@ -17,12 +17,12 @@ use axum::{
 
 #[derive(Clone, Debug)]
 pub struct Call {
-    pub(in crate::services::discord) content: Option<String>,
+    pub content: Option<String>,
     /// The request's method and path, so a test can tell which channel a call wrote.
     #[cfg(unix)]
     pub route: String,
     /// The message a send replied to, from its `message_reference`.
-    pub(in crate::services::discord) reply_to: Option<String>,
+    pub reply_to: Option<String>,
 }
 
 pub struct DiscordRecorder {

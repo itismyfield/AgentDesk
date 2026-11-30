@@ -20,7 +20,7 @@ pub enum CardPostReconcile {
 #[derive(Clone)]
 pub struct CardBot {
     pub(in crate::services::discord) key: String,
-    pub(in crate::services::discord) http: Arc<serenity::Http>,
+    pub http: Arc<serenity::Http>,
 }
 
 impl CardBot {

@@ -55,10 +55,10 @@ pub type Handoff =
 pub type Settled = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 pub struct Drive {
-    pub(crate) mailbox: ChannelMailboxHandle,
+    pub mailbox: ChannelMailboxHandle,
     pub(crate) channel: u64,
-    pub(crate) handoff: Handoff,
-    pub(crate) settled: Option<Settled>,
+    pub handoff: Handoff,
+    pub settled: Option<Settled>,
 }
 
 #[derive(Default)]

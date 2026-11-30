@@ -8,13 +8,13 @@ use poise::serenity_prelude::{self as serenity, ChannelId};
 use std::sync::Arc;
 
 pub struct Fixture {
-    pub(in crate::services::discord) state: inflight::InflightTurnState,
-    pub(in crate::services::discord) shared: Arc<SharedData>,
+    pub state: inflight::InflightTurnState,
+    pub shared: Arc<SharedData>,
     _owned_root: Option<(crate::config::TestEnvVarGuard, tempfile::TempDir)>,
 }
 
 impl Fixture {
-    pub(in crate::services::discord) fn new(
+    pub fn new(
         channel: u64,
         root: tempfile::TempDir,
         env: crate::config::TestEnvVarGuard,
@@ -59,7 +59,7 @@ impl Fixture {
         );
     }
 
-    pub(in crate::services::discord) async fn claim(&self) {
+    pub async fn claim(&self) {
         self.persist();
         assert!(
             super::super::reregister_active_turn_from_inflight(&self.shared, &self.state).await
@@ -67,7 +67,7 @@ impl Fixture {
     }
 
     /// A next input claims the released mailbox as a new turn, not a recovery.
-    pub(in crate::services::discord) async fn next_input_claims(
+    pub async fn next_input_claims(
         &self,
         next: &inflight::InflightTurnState,
     ) -> bool {
@@ -85,7 +85,7 @@ impl Fixture {
             .await
     }
 
-    pub(in crate::services::discord) async fn settle<F, Fut>(
+    pub async fn settle<F, Fut>(
         &self,
         state: &inflight::InflightTurnState,
         relay: F,
@@ -110,7 +110,7 @@ impl Fixture {
         .await
     }
 
-    pub(in crate::services::discord) fn load(&self) -> Option<inflight::InflightTurnState> {
+    pub fn load(&self) -> Option<inflight::InflightTurnState> {
         inflight::load_inflight_state(
             &self.state.provider_kind().expect("fixture provider"),
             self.state.channel_id,

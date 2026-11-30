@@ -9,7 +9,7 @@ use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 pub(super) type GuardedFinishResidues = dashmap::DashMap<ChannelId, GuardedFinishResidue>;
 
 impl super::TurnFinalizer {
-    pub(in crate::services::discord) const fn guarded_finish_residues(
+    pub const fn guarded_finish_residues(
         &self,
     ) -> &GuardedFinishResidues {
         &self.guarded_finish_residues
@@ -95,8 +95,8 @@ pub async fn handle_idle_queue_guard_skip(
 /// work, not smuggled into this fix.
 #[derive(Clone, Debug)]
 pub struct GuardedFinishResidue {
-    pub(in crate::services::discord) expected_user_msg_id: u64,
-    pub(in crate::services::discord) active_user_msg_id: u64,
+    pub expected_user_msg_id: u64,
+    pub active_user_msg_id: u64,
     pub(in crate::services::discord) generation: u64,
     pub(in crate::services::discord) provider: ProviderKind,
     pub(in crate::services::discord) terminal_turn_nonce: Option<String>,
@@ -107,7 +107,7 @@ pub struct GuardedFinishResidue {
 }
 
 impl GuardedFinishResidue {
-    pub(in crate::services::discord) const fn reason(&self) -> &'static str {
+    pub const fn reason(&self) -> &'static str {
         "active_owner_identity_mismatch"
     }
 
@@ -139,7 +139,7 @@ impl GuardedFinishResidue {
     /// The reconciler ACTS on it and health REPORTS it; a second spelling is the
     /// #5052 failure mode (health once read `None`/`None` nonces as "same
     /// episode", fail-open, where this is fail-closed).
-    pub(in crate::services::discord) fn release_authorized(
+    pub fn release_authorized(
         &self,
         snapshot: &ChannelMailboxSnapshot,
     ) -> bool {

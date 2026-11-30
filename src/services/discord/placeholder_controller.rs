@@ -248,14 +248,14 @@ pub struct PlaceholderEntrySlot {
 /// The inner `Arc` is intentionally opaque: capability operations use it
 /// directly and never recover authority by looking up (or creating) a key.
 #[derive(Debug, Clone)]
-pub(super) struct PlaceholderIncarnation {
+pub struct PlaceholderIncarnation {
     key: PlaceholderKey,
     slot: Arc<PlaceholderEntrySlot>,
 }
 
 #[derive(Debug, Default)]
 pub struct PlaceholderController {
-    pub(in crate::services::discord) entries:
+    pub entries:
         dashmap::DashMap<PlaceholderKey, Arc<PlaceholderEntrySlot>>,
 }
 
@@ -289,7 +289,7 @@ impl PlaceholderController {
             .clone()
     }
 
-    pub(super) fn incarnation(&self, key: &PlaceholderKey) -> PlaceholderIncarnation {
+    pub fn incarnation(&self, key: &PlaceholderKey) -> PlaceholderIncarnation {
         PlaceholderIncarnation {
             key: key.clone(),
             slot: self.entry(key),
@@ -473,7 +473,7 @@ impl PlaceholderController {
     /// dispatch. Visually distinct from `Active` so the user knows the turn
     /// has not started yet. Allowed only from `NotCreated` / `Queued`; rejected
     /// once the card has reached `Active` or any terminal state.
-    pub(super) async fn ensure_queued<G: TurnGateway + ?Sized>(
+    pub async fn ensure_queued<G: TurnGateway + ?Sized>(
         &self,
         gateway: &G,
         key: PlaceholderKey,

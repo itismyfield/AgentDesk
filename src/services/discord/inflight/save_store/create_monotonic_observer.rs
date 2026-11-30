@@ -177,14 +177,14 @@ pub mod test_seams {
         IO_HOOK.with(|slot| slot.borrow_mut().take());
     }
 
-    pub(in crate::services::discord) fn clear(provider: ProviderKind, channel: u64) {
+    pub fn clear(provider: ProviderKind, channel: u64) {
         WITNESSES
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&(provider, channel));
     }
 
-    pub(in crate::services::discord) fn offset(
+    pub fn offset(
         provider: ProviderKind,
         channel: u64,
     ) -> Option<u64> {

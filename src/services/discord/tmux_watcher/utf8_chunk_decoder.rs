@@ -241,9 +241,9 @@ pub struct Utf8ChunkDecoder {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct DecodedUtf8Chunk {
-    pub(in crate::services::discord) start_offset: Option<u64>,
-    pub(in crate::services::discord) text: String,
+pub struct DecodedUtf8Chunk {
+    pub start_offset: Option<u64>,
+    pub text: String,
     pub(super) mixed_read_provenance: bool,
 }
 
@@ -281,7 +281,7 @@ impl Utf8ChunkDecoder {
     /// forwarded `source_span` off the file. A read that does not continue the
     /// tail drops it; a continuing read (#5833 cancelled-turn resume), an empty
     /// read, and any read into a non-empty buffer keep the ordinary carry.
-    pub(in crate::services::discord) fn decode_source_for_buffer(
+    pub fn decode_source_for_buffer(
         &mut self,
         chunk: &[u8],
         offset: u64,

@@ -8,7 +8,7 @@ static READY_PANES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::de
 pub struct ReadyPane(String);
 
 impl ReadyPane {
-    pub(crate) fn mark(session: &str) -> Self {
+    pub fn mark(session: &str) -> Self {
         lock(&READY_PANES).insert(session.into());
         Self(session.into())
     }
@@ -33,12 +33,12 @@ static READ_TRACES: LazyLock<Mutex<HashMap<u64, ReadStages>>> = LazyLock::new(De
 pub struct ReadTrace(u64, ReadStages);
 
 impl ReadTrace {
-    pub(in crate::services::discord) fn new(channel: u64) -> Self {
+    pub fn new(channel: u64) -> Self {
         let stages: ReadStages = Arc::default();
         assert!(lock(&READ_TRACES).insert(channel, stages.clone()).is_none());
         Self(channel, stages)
     }
-    pub(in crate::services::discord) fn take(&self) -> Vec<(&'static str, Reads)> {
+    pub fn take(&self) -> Vec<(&'static str, Reads)> {
         std::mem::take(&mut *lock(&self.1))
     }
 }

@@ -33,8 +33,8 @@ pub(in crate::services::discord) enum TerminalSlotId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct CompletionFooterRender {
-    pub(in crate::services::discord) block: Option<String>,
+pub struct CompletionFooterRender {
+    pub block: Option<String>,
     pub(in crate::services::discord) has_unfinished_entries: bool,
     /// #3391: terminal identities selected after the section clamp are eviction
     /// candidates. Identity addressing is narrower than rendered-line matching,

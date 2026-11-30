@@ -461,7 +461,7 @@ impl NativeStop {
             "effect_started": self.sent, "notice": self.notify})
     }
 
-    pub(in crate::services::discord) async fn notice(&self, shared: &SharedData) {
+    pub async fn notice(&self, shared: &SharedData) {
         if !self.notify {
             return;
         }

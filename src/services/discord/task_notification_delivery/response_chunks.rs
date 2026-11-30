@@ -248,7 +248,7 @@ impl<T> ClaimAtPost<'_, T> {
 
     /// The send's own result, unless O owned the channel or the identity was held at a post.
     /// The whole response's transport is back by now, so the claimed send reports it.
-    pub(in crate::services::discord) fn settle<R>(
+    pub fn settle<R>(
         &self,
         sent: R,
     ) -> Result<BodySend<R>, IdentityError> {
@@ -266,7 +266,7 @@ impl<T> ClaimAtPost<'_, T> {
 
     /// Runs the sent response's follow-up settlement under the claimed send, which reports it
     /// done whatever it returned; the send still finishes only when this transport drops.
-    pub(in crate::services::discord) async fn settling<R>(
+    pub async fn settling<R>(
         &self,
         settlement: impl std::future::Future<Output = R>,
     ) -> R {

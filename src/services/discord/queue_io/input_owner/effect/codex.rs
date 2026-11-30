@@ -105,7 +105,7 @@ pub struct BusyCodex {
 }
 
 impl BusyCodex {
-    pub(crate) fn leaf(self) -> Leaf {
+    pub fn leaf(self) -> Leaf {
         Box::new(move |frame| {
             if let Some(refused) = self.input.frame_refused(&frame) {
                 return Ok(refused);
@@ -130,7 +130,7 @@ pub struct BusyCodexHerdr {
 }
 
 impl BusyCodexHerdr {
-    pub(crate) fn leaf(self) -> Leaf {
+    pub fn leaf(self) -> Leaf {
         Box::new(move |frame| {
             if let Some(refused) = self.input.frame_refused(&frame) {
                 return Ok(refused);

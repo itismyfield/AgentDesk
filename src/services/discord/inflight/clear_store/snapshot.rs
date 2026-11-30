@@ -4,7 +4,7 @@ use super::*;
 
 /// Why a snapshot clear removed or kept the row, with the row version it read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) struct SnapshotClearDetail {
+pub struct SnapshotClearDetail {
     pub reason: &'static str,
     pub(in crate::services::discord) observed_save_generation: Option<u64>,
 }

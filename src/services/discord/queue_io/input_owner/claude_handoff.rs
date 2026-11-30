@@ -628,5 +628,5 @@ pub mod hook_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests {
-    pub(crate) use super::hook_tests::{force_host, herdr_host};
+    pub use super::hook_tests::{force_host, herdr_host};
 }

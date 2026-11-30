@@ -23,7 +23,7 @@ pub enum CircuitCoordinateBinding {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(in crate::services::discord) struct CircuitSourceDescriptor {
+pub struct CircuitSourceDescriptor {
     pub session_id: Option<String>,
     pub tmux_session_name: Option<String>,
     pub output_path: Option<String>,

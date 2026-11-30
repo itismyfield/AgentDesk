@@ -6,7 +6,7 @@ use crate::services::session_host::GrantedServer;
 
 /// Why a durable row keeps new idle starts off its channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum RowHold {
+pub enum RowHold {
     RestartedHerdrRow,
     /// The row did not read; an unread row is never taken for none.
     Unread,

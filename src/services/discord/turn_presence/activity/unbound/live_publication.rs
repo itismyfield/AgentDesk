@@ -2,7 +2,7 @@
 use super::*;
 
 impl Stamp {
-    pub(in crate::services::discord) async fn publish<R>(
+    pub async fn publish<R>(
         &self,
         watch: &Mutex<Watch>,
         publish: impl FnOnce() -> R,

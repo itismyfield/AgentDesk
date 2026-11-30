@@ -264,7 +264,7 @@ impl PlaceholderLiveEvents {
         guard.apply(event);
     }
 
-    pub(in crate::services::discord) fn push_status_events<I>(
+    pub fn push_status_events<I>(
         &self,
         channel_id: ChannelId,
         events: I,
@@ -278,7 +278,7 @@ impl PlaceholderLiveEvents {
 
     /// #3393: bridge an observed `<task-notification>` XML user-record into the
     /// live-panel terminal StatusEvents for `channel_id`.
-    pub(in crate::services::discord) fn bridge_task_notification_xml(
+    pub fn bridge_task_notification_xml(
         &self,
         channel_id: ChannelId,
         raw: &str,
@@ -298,7 +298,7 @@ impl PlaceholderLiveEvents {
         self.push_status_events(channel_id, events);
     }
 
-    pub(in crate::services::discord) fn task_notification_display_policy_for_mode(
+    pub fn task_notification_display_policy_for_mode(
         &self,
         channel_id: ChannelId,
         raw: &str,
@@ -656,7 +656,7 @@ impl PlaceholderLiveEvents {
         )
     }
 
-    pub(in crate::services::discord) fn render_completion_footer(
+    pub fn render_completion_footer(
         &self,
         channel_id: ChannelId,
         provider: &ProviderKind,

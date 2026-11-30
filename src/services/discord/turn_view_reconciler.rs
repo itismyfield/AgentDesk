@@ -176,8 +176,8 @@ impl TurnViewTargetKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TurnViewTarget {
     pub(in crate::services::discord) kind: TurnViewTargetKind,
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) message_id: MessageId,
+    pub channel_id: ChannelId,
+    pub message_id: MessageId,
 }
 
 impl TurnViewTarget {
@@ -372,7 +372,7 @@ pub struct TurnViewReconciler {
 }
 
 impl TurnViewReconciler {
-    pub(in crate::services::discord) async fn note_turn_started(
+    pub async fn note_turn_started(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -385,7 +385,7 @@ impl TurnViewReconciler {
             .delivered()
     }
 
-    pub(in crate::services::discord) async fn note_turn_started_with_attempt(
+    pub async fn note_turn_started_with_attempt(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -457,7 +457,7 @@ impl TurnViewReconciler {
         Some(start_attempt)
     }
 
-    pub(in crate::services::discord) async fn note_queue_marker_added(
+    pub async fn note_queue_marker_added(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -494,7 +494,7 @@ impl TurnViewReconciler {
             .delivered()
     }
 
-    pub(in crate::services::discord) async fn note_queue_marker_removed(
+    pub async fn note_queue_marker_removed(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -508,7 +508,7 @@ impl TurnViewReconciler {
             .delivered()
     }
 
-    pub(in crate::services::discord) async fn note_untracked_reaction_added(
+    pub async fn note_untracked_reaction_added(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -915,7 +915,7 @@ pub(in crate::services::discord) use reaction_hook_test_support::TestReactionOp;
 #[cfg(any(test, feature = "test-support"))]
 impl TurnViewReconciler {
     /// Opt only this reconciler into real REST requests against a test HTTP client.
-    pub(in crate::services::discord) fn enable_test_http_reactions(&self) {
+    pub fn enable_test_http_reactions(&self) {
         self.test_http_reactions.store(true, Ordering::Relaxed);
     }
 

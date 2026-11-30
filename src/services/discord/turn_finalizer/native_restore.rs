@@ -565,7 +565,7 @@ pub async fn boot_ready(
 }
 
 impl TurnFinalizer {
-    pub(in crate::services::discord) async fn native_boot_ready(&self, channel: ChannelId) -> bool {
+    pub async fn native_boot_ready(&self, channel: ChannelId) -> bool {
         let (ack, rx) = oneshot::channel();
         if self
             .tx

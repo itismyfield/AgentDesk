@@ -52,20 +52,20 @@ pub struct PlaceholderState {
     /// Last known placeholder cleanup outcome keyed by provider/channel/message.
     /// This local tombstone lets watcher finalization reason about cleanup
     /// even after the inflight file has already been cleared.
-    pub(in crate::services::discord) placeholder_cleanup:
+    pub placeholder_cleanup:
         Arc<placeholder_cleanup::PlaceholderCleanupRegistry>,
     /// Lifecycle FSM + edit coalescer for live-turn placeholder cards (#1255).
     /// Serializes concurrent edits to the same placeholder message_id across
     /// both the async-dispatch and live-turn call paths.
-    pub(in crate::services::discord) placeholder_controller:
+    pub placeholder_controller:
         Arc<placeholder_controller::PlaceholderController>,
     /// Per-channel recent tool/system events rendered in Active placeholder cards.
-    pub(in crate::services::discord) placeholder_live_events:
+    pub placeholder_live_events:
         Arc<placeholder_live_events::PlaceholderLiveEvents>,
     /// Two-message panel rollout gate (default OFF, #3805). When ON, the
     /// status panel renders as a separate message below the answer instead
     /// of the single-message layout.
-    pub(in crate::services::discord) two_message_panel_enabled: bool,
+    pub two_message_panel_enabled: bool,
 }
 
 /// #3038 cluster G — runtime Discord HTTP cache: gateway serenity context and
@@ -129,7 +129,7 @@ pub struct QueuedPlaceholderState {
     /// Discord placeholder message id showing the `📬 메시지 대기 중` card.
     /// Populated on start-turn race loss; consumed on dequeue so the card
     /// transitions to `Active` instead of leaking a duplicate.
-    pub(in crate::services::discord) queued_placeholders:
+    pub queued_placeholders:
         dashmap::DashMap<(ChannelId, MessageId), MessageId>,
     /// Queue-exit placeholder cards removed from `queued_placeholders` while
     /// `cached_serenity_ctx` was not ready. Mirrored to a sidecar so ready-time

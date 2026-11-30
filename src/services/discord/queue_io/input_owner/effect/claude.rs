@@ -28,7 +28,7 @@ pub struct BusyClaude {
 }
 
 impl BusyClaude {
-    pub(crate) fn leaf(self) -> Leaf {
+    pub fn leaf(self) -> Leaf {
         Box::new(move |frame| {
             let Self {
                 operation,

@@ -124,7 +124,7 @@ pub struct PlaceholderCleanupRegistry {
 }
 
 impl PlaceholderCleanupRegistry {
-    pub(super) fn record(&self, record: PlaceholderCleanupRecord) {
+    pub fn record(&self, record: PlaceholderCleanupRecord) {
         self.prune_expired();
         let key = PlaceholderCleanupKey {
             provider: record.provider.as_str().to_string(),

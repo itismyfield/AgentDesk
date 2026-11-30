@@ -2,13 +2,13 @@
 use super::inflight_diagnostics::{self as diagnostics, Rejection};
 use super::*;
 
-pub(in crate::services::discord) struct Admission {
+pub struct Admission {
     pub(in crate::services::discord::turn_presence::activity) name: String,
     snapshot: Snapshot,
     namespace: Observation,
 }
 impl Admission {
-    pub(in crate::services::discord) async fn current(
+    pub async fn current(
         &self,
     ) -> Result<(inflight_identity::Kind, Vec<&'static str>), Rejection> {
         Box::pin(self.snapshot.revalidate_inflight(&self.namespace)).await
@@ -124,7 +124,7 @@ async fn collect(
 
 impl Snapshot {
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn inflight_session(
+    pub fn inflight_session(
         &self,
         shared: &SharedData,
         inventory: &Inventory,

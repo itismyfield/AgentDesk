@@ -30,18 +30,18 @@ pub enum Origin {
     Inflight,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct Candidate {
-    pub(in crate::services::discord) name: String,
-    pub(in crate::services::discord) origin: Origin,
+pub struct Candidate {
+    pub name: String,
+    pub origin: Origin,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct Candidates {
+pub struct Candidates {
     channel: u64,
     provider: ProviderKind,
-    pub(in crate::services::discord) current: Option<String>,
-    pub(in crate::services::discord) names: Vec<Candidate>,
-    pub(in crate::services::discord) conflict: bool,
-    pub(in crate::services::discord) inflight: bool,
+    pub current: Option<String>,
+    pub names: Vec<Candidate>,
+    pub conflict: bool,
+    pub inflight: bool,
 }
 
 pub fn observe_candidates(
@@ -158,11 +158,11 @@ pub enum Scope {
     HerdrRetired,
     Hold(&'static str),
 }
-pub(in crate::services::discord) struct HostScope {
+pub struct HostScope {
     channel: u64,
     provider: ProviderKind,
     name: String,
-    pub(in crate::services::discord) result: Scope,
+    pub result: Scope,
 }
 struct HostReads<'a> {
     channel: u64,
@@ -389,7 +389,7 @@ fn herdr_record_at(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum Absence {
+pub enum Absence {
     LocalInventory,
     HerdrFirstCreate,
     HerdrRetired,

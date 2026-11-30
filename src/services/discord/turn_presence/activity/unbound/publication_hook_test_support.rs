@@ -31,7 +31,7 @@ pub(in crate::services::discord) fn before_publication(channel: u64) {
     }
 }
 
-pub(in crate::services::discord) fn install_publication_hook(
+pub fn install_publication_hook(
     channel: u64,
     nth: usize,
     callback: PublicationCallback,
@@ -46,7 +46,7 @@ pub(in crate::services::discord) fn install_publication_hook(
     });
 }
 
-pub(in crate::services::discord) fn is_installed(channel: u64) -> bool {
+pub fn is_installed(channel: u64) -> bool {
     PUBLICATION_HOOKS
         .lock()
         .unwrap()

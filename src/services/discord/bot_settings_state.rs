@@ -69,10 +69,10 @@ impl Default for DiscordBotSettings {
 
 #[derive(Clone)]
 pub struct ModelPickerPendingState {
-    pub(in crate::services) owner_user_id: UserId,
-    pub(in crate::services) target_channel_id: ChannelId,
-    pub(in crate::services) pending_model: Option<String>,
-    pub(in crate::services) updated_at: Instant,
+    pub owner_user_id: UserId,
+    pub target_channel_id: ChannelId,
+    pub pending_model: Option<String>,
+    pub updated_at: Instant,
 }
 
 pub const CHANNEL_ROSTER_MAX_USERS: usize = 64;

@@ -66,7 +66,7 @@ impl super::PlaceholderLiveEvents {
     /// the status panel and completion footer. Called at interactive intake with
     /// the real id, and with `None` on the TUI-direct path so a prior interactive
     /// link never leaks onto a later id-0 turn. Idempotent.
-    pub(in crate::services::discord) fn set_turn_request_anchor(
+    pub fn set_turn_request_anchor(
         &self,
         channel_id: ChannelId,
         user_msg_id: Option<u64>,
@@ -85,7 +85,7 @@ impl super::PlaceholderLiveEvents {
 
     /// Capture the channel's actual guild once per admitted turn. A process can
     /// serve several guilds; its default guild is not this request's identity.
-    pub(in crate::services::discord) async fn resolve_turn_request_anchor(
+    pub async fn resolve_turn_request_anchor(
         &self,
         http: &Http,
         channel_id: ChannelId,
@@ -127,7 +127,7 @@ impl super::PlaceholderLiveEvents {
     /// can assert preserve-across-turn-reset / clear-on-reset without depending on
     /// the (config-dependent) rendered link.
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn request_user_msg_id_for_test(
+    pub fn request_user_msg_id_for_test(
         &self,
         channel_id: ChannelId,
     ) -> Option<u64> {

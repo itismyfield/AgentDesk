@@ -33,7 +33,7 @@ pub async fn before_late_stop() {
 
 pub struct TestBindingRoot(Option<PathBuf>);
 impl TestBindingRoot {
-    pub(crate) fn enter(root: Option<&Path>) -> Self {
+    pub fn enter(root: Option<&Path>) -> Self {
         use crate::services::tui_prompt_dedupe::binding_events as events;
         let old = events::test_root();
         events::set_test_root(root);

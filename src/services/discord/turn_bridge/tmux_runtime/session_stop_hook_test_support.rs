@@ -1,7 +1,7 @@
 pub struct TestBindingRoot(Option<std::path::PathBuf>);
 
 impl TestBindingRoot {
-    pub(in crate::services::discord) fn enter(root: Option<&std::path::Path>) -> Self {
+    pub fn enter(root: Option<&std::path::Path>) -> Self {
         let p5 = crate::services::tui_prompt_dedupe::binding_events::test_root();
         crate::services::tui_prompt_dedupe::binding_events::set_test_root(root);
         Self(p5)

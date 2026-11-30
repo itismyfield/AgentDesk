@@ -240,7 +240,7 @@ impl Drop for Handle {
 }
 
 impl TurnFinalizer {
-    pub(in crate::services::discord) async fn native_settled(
+    pub async fn native_settled(
         &self,
         key: TurnKey,
         actor: &CancelToken,
@@ -257,7 +257,7 @@ impl TurnFinalizer {
             .map_err(|_| "native settlement acknowledgement lost".into())
     }
 
-    pub(in crate::services::discord) async fn native_scope(
+    pub async fn native_scope(
         &self,
         key: TurnKey,
         actor: &CancelToken,

@@ -39,7 +39,7 @@ pub enum Verdict {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) struct Observation {
+pub struct Observation {
     pub generation: u64,
     pub verdict: Verdict,
 }

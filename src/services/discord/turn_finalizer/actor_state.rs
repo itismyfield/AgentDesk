@@ -23,7 +23,7 @@ impl TurnFinalizer {
         );
     }
 
-    pub(in crate::services::discord) fn register_start_with_completion_admission(
+    pub fn register_start_with_completion_admission(
         &self,
         key: TurnKey,
         provider: ProviderKind,
@@ -59,7 +59,7 @@ pub struct LedgerEntry {
     #[cfg(unix)]
     pub(super) native_boot_inputs: HashMap<String, super::native_prepare::RestoredInput>,
     pub(super) recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
-    pub(in crate::services::discord) phase: Phase,
+    pub phase: Phase,
     pub(super) relay_owner: RelayOwnerKind,
     pub(super) provider: ProviderKind,
     pub(super) turn_key: TurnKey,
@@ -339,7 +339,7 @@ pub fn handle_start(
 
 #[cfg(unix)]
 impl TurnFinalizer {
-    pub(in crate::services::discord) async fn submit_native(
+    pub async fn submit_native(
         &self,
         work: super::terminal_handler::NativeCleanup,
         history: crate::services::tui_input::human_frame::history::v2::Registry,

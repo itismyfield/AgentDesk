@@ -38,7 +38,7 @@ pub fn on_while(
     Hooked(point)
 }
 
-pub(in crate::services::discord) struct Hooked(&'static str);
+pub struct Hooked(&'static str);
 
 impl Drop for Hooked {
     fn drop(&mut self) {

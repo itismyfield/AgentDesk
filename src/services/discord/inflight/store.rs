@@ -211,10 +211,10 @@ pub(super) mod boot_observation {
     use tokio::sync::oneshot;
 
     #[derive(Clone, Debug, Default)]
-    pub(crate) struct Counts {
+    pub struct Counts {
         pub(crate) preparations: usize,
         pub(crate) reservations: usize,
-        pub(crate) sources: BTreeMap<PathBuf, [usize; 3]>,
+        pub sources: BTreeMap<PathBuf, [usize; 3]>,
     }
 
     pub(crate) enum Attempt {

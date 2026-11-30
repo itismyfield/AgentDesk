@@ -39,7 +39,7 @@ pub struct Target<'a> {
 
 impl Seed {
     /// The operation alone fixes the ticket and the original; a retry reuses the stored original.
-    pub(crate) async fn of(
+    pub async fn of(
         mailbox: &ChannelMailboxHandle,
         operation: &Operation,
     ) -> Result<Self, String> {
@@ -66,7 +66,7 @@ impl Seed {
         })
     }
 
-    pub(crate) async fn status(
+    pub async fn status(
         &self,
         mailbox: &ChannelMailboxHandle,
     ) -> Result<SeedStatus, String> {
@@ -75,14 +75,14 @@ impl Seed {
 
     /// Read before anything is derived from the current row: an operation the owner already
     /// holds a ticket for is answered from that ticket and ends nothing again.
-    pub(crate) async fn prior(
+    pub async fn prior(
         mailbox: &ChannelMailboxHandle,
         operation: &Operation,
     ) -> Result<SeedStatus, String> {
         mailbox.v2_seed_status(operation.seed_identity().1).await
     }
 
-    pub(crate) async fn admit(
+    pub async fn admit(
         &mut self,
         mailbox: &ChannelMailboxHandle,
         (command, requester): (&str, &str),
@@ -125,14 +125,14 @@ impl Seed {
     }
 
     /// Takes this request's still queued greeting out with a cancelled receipt.
-    pub(crate) async fn withdraw(&self, mailbox: &ChannelMailboxHandle) {
+    pub async fn withdraw(&self, mailbox: &ChannelMailboxHandle) {
         if let Err(error) = mailbox.v2_withdraw_seed(self.ticket.as_str().into()).await {
             tracing::warn!(%error, "restart greeting stays queued for its permit to refuse");
         }
     }
 
     /// Confirms removal before a clear releases delivery onto a possibly vacant session row.
-    pub(crate) async fn withdraw_confirmed(
+    pub async fn withdraw_confirmed(
         &self,
         mailbox: &ChannelMailboxHandle,
     ) -> Result<(), String> {

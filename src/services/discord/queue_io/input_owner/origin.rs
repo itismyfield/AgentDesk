@@ -27,18 +27,18 @@ pub enum Execution {
 }
 
 impl InputOrigin {
-    pub(crate) fn is_person(self) -> bool {
+    pub fn is_person(self) -> bool {
         matches!(self, Self::Discord | Self::Imessage | Self::Decision)
     }
 
     /// Whether the input may enter a turn that already runs. A Decision is a person's instruction
     /// and still waits, as its one original, for the turn boundary and a ready input.
-    pub(crate) fn joins_running_turn(self) -> bool {
+    pub fn joins_running_turn(self) -> bool {
         self.is_person() && self != Self::Decision
     }
 
     /// Old headless iMessage contexts and new ones follow the same person policy as the queue.
-    pub(crate) fn from_context(context: Option<&serde_json::Value>) -> Self {
+    pub fn from_context(context: Option<&serde_json::Value>) -> Self {
         if super::effort_continue::is_continuation(context) {
             return Self::EffortContinue;
         }
@@ -122,7 +122,7 @@ impl InputOrigin {
     }
 
     /// The identity an input's own origin fixes, whichever domain names it.
-    pub(crate) fn stable_identity(
+    pub fn stable_identity(
         channel: u64,
         source: Option<&str>,
         metadata: Option<&serde_json::Value>,

@@ -4,12 +4,12 @@ use super::inflight_diagnostics::Rejection;
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum Kind {
+pub enum Kind {
     Projection,
     LegacyStrict,
 }
 
-pub(in crate::services::discord) fn compare(
+pub fn compare(
     before: &Files,
     after: &Files,
     phase: &'static str,

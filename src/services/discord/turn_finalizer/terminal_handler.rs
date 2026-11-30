@@ -583,7 +583,7 @@ pub(in crate::services::discord::turn_finalizer) async fn record_native_terminal
 pub struct NativeCleanup {
     admission: NativeAdmission,
     row: Option<super::super::inflight::InflightTurnState>,
-    pub(in crate::services::discord) started_before: std::time::Instant,
+    pub started_before: std::time::Instant,
     source_fence: Option<native_supply::SourceFence>,
 }
 

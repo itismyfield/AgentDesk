@@ -37,7 +37,7 @@ pub(super) fn native_initial_offset(
 }
 
 #[derive(Debug)]
-pub(in crate::services::discord) struct DirectResumeFallback {
+pub struct DirectResumeFallback {
     output_path: String,
     #[cfg(unix)]
     binding: TuiRuntimeBinding,

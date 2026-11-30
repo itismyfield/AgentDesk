@@ -65,7 +65,7 @@ pub fn lock_tmux_watcher_registry() -> TmuxWatcherRegistryGuard {
 /// binder added in a file the compiler is happy with but reviewers should see).
 ///
 /// [ratchet]: ../../../scripts/check_destructive_call_site_ratchet.py
-pub(in crate::services::discord) struct IdentityFencePendingDelivery<'a> {
+pub struct IdentityFencePendingDelivery<'a> {
     registry: &'a TmuxWatcherRegistry,
     fence: WatcherIdentityFence,
 }
@@ -77,7 +77,7 @@ impl<'a> IdentityFencePendingDelivery<'a> {
     /// ratchet counts, and REQUIRED because a caller that has no lease
     /// coordinate to pin must be a compile error rather than a silently `None`
     /// argument.
-    pub(in crate::services::discord) fn with_terminal_delivery_fence(
+    pub fn with_terminal_delivery_fence(
         self,
         delivery: TerminalDeliveryFence,
     ) -> IdentityFencedRegistry<'a> {
@@ -98,7 +98,7 @@ impl<'a> IdentityFencePendingDelivery<'a> {
 /// purpose: the #5071 T3-A4 destructive-call-site ratchet counts those names
 /// lexically, so routing a destructive removal through this view must not make
 /// the call site disappear from the inventory.
-pub(in crate::services::discord) struct IdentityFencedRegistry<'a> {
+pub struct IdentityFencedRegistry<'a> {
     registry: &'a TmuxWatcherRegistry,
     fence: WatcherIdentityFence,
     delivery: TerminalDeliveryFence,
@@ -107,7 +107,7 @@ pub(in crate::services::discord) struct IdentityFencedRegistry<'a> {
 impl IdentityFencedRegistry<'_> {
     /// Only REMOVES — like the unfenced original it never writes `cancel`, so
     /// the caller stores it after a `Some` return.
-    pub(in crate::services::discord) fn remove_tmux_session_if_current(
+    pub fn remove_tmux_session_if_current(
         &self,
         tmux_session_name: &str,
         expected_cancel: &Arc<std::sync::atomic::AtomicBool>,
@@ -124,7 +124,7 @@ impl IdentityFencedRegistry<'_> {
 
     /// Cancels internally, so a `true` return already means the removed
     /// handle's `cancel` was stored — and a `false` return means nothing was.
-    pub(in crate::services::discord) fn cancel_and_remove_channel_if_current(
+    pub fn cancel_and_remove_channel_if_current(
         &self,
         channel_id: &ChannelId,
         expected_tmux_session_name: &str,

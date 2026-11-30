@@ -7,9 +7,9 @@ use super::*;
 
 /// One task owns this slot until all arm requests have been evaluated.
 #[derive(Default)]
-pub(in crate::services) struct BackstopSlot {
-    pub(in crate::services) wake: tokio::sync::Notify,
-    pub(in crate::services::discord) pending_request: std::sync::atomic::AtomicBool,
+pub struct BackstopSlot {
+    pub wake: tokio::sync::Notify,
+    pub pending_request: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     request_acks: std::sync::Mutex<cancel_backstop_test_support::DeferredRequestAcks>,
 }

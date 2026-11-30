@@ -21,7 +21,7 @@ use super::controller_heartbeat::WatcherPostHeartbeat;
 /// message id is used only for post-persist completed-turn settlement.
 #[derive(Clone, Copy)]
 pub struct WatcherDeliveryIdentity {
-    pub(in crate::services::discord) generation_mtime_ns: i64,
+    pub generation_mtime_ns: i64,
     pub(in crate::services::discord) lease_reset_incarnation: u64,
     pub(in crate::services::discord) ledger_user_msg_id: Option<u64>,
 }
@@ -90,7 +90,7 @@ pub fn begin_watcher_delivery_mutation(
 }
 
 impl WatcherDeliveryMutation {
-    pub(in crate::services::discord) fn advance(
+    pub fn advance(
         &self,
         target: WatcherDeliveryTarget<'_>,
         end: u64,
@@ -104,7 +104,7 @@ impl WatcherDeliveryMutation {
         )
     }
 
-    pub(in crate::services::discord) fn persist(
+    pub fn persist(
         self,
         target: WatcherDeliveryTarget<'_>,
         range: (u64, u64),

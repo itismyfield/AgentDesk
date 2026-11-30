@@ -13,7 +13,7 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, SeedStopAuthority
 pub struct PreparedPayload {
     pub(crate) frame: String,
     pub(crate) sources: Vec<String>,
-    pub(crate) attempt: serde_json::Value,
+    pub attempt: serde_json::Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -340,7 +340,7 @@ pub enum PolicyCloseOutcome {
 /// owning task drains the `mpsc`; all public methods are cheap
 /// submit-or-await wrappers.
 pub struct TurnFinalizer {
-    pub(in crate::services::discord) tx: mpsc::UnboundedSender<FinalizeMsg>,
+    pub tx: mpsc::UnboundedSender<FinalizeMsg>,
     guarded_finish_residues: guarded_finish_residue::GuardedFinishResidues,
 }
 
@@ -377,7 +377,7 @@ impl TurnFinalizer {
         let _ = self.tx.send(FinalizeMsg::MailboxReleased { key, shared });
     }
 
-    pub(in crate::services::discord) fn note_terminal_projection_settled(
+    pub fn note_terminal_projection_settled(
         &self,
         key: TurnKey,
         allow_queue: bool,
@@ -390,7 +390,7 @@ impl TurnFinalizer {
         });
     }
 
-    pub(in crate::services::discord) fn note_terminal_disposition_settled(
+    pub fn note_terminal_disposition_settled(
         &self,
         key: TurnKey,
         allow_queue: bool,
@@ -424,7 +424,7 @@ impl TurnFinalizer {
     /// evidence. The idempotent, reaction-free ensure runs HERE, before the
     /// exactly-once gate: an `AlreadyFinalized` loser's snapshot still ensures
     /// (the winner may have finalized row/snapshot-less; gates: cleanup.rs).
-    pub(in crate::services::discord) async fn submit_terminal_with_claim_snapshot(
+    pub async fn submit_terminal_with_claim_snapshot(
         &self,
         key: TurnKey,
         provider: ProviderKind,
@@ -547,7 +547,7 @@ impl TurnFinalizer {
     /// could only be silently ignored. Wired into
     /// `watcher_fresh_idle_finalize_decision` — Done → finalize, PausedLive →
     /// defer, Unknown → legacy flag-gated.
-    pub(in crate::services::discord) fn completion_signal_state(
+    pub fn completion_signal_state(
         &self,
         provider: &ProviderKind,
         runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
