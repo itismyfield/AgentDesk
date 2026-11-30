@@ -290,7 +290,7 @@ fn helper() {}
 #[cfg(test)] static mut COUNT: u8 = 0;
 #[cfg(test)] use crate::a::{self, b::C, D as E};
 #[cfg(not(unix))] fn probe_elsewhere() { let brace = '{'; }
-mod inner { #[cfg(test)] fn nested() {} }
+#[cfg(any(test, feature = "test-support"))] mod inner { #[cfg(test)] fn nested() {} }
 """
         result = self.cut("\n" + source.replace("probe() {}", "probe( ) { moved(); }"), source)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -367,6 +367,7 @@ mod inner { #[cfg(test)] fn nested() {} }
             ("fn r#probe() {}", "#[inline] #[cfg(all(not(test), unix))] pub(crate) const fn probe() {}"),
             ("fn probe() {}", "#[cfg_attr(unix, cfg(not(test)))] fn probe() {}"),
             ("fn probe() {}", '#[cfg(feature = "test-support")] fn probe() {}'),
+            ("fn probe() {}", "} #[cfg(not(test))] mod m10 { fn probe() {}"),
         )
         result = self.cut("\n".join(f"mod m{n} {{ #[cfg(test)] {site} {pair} }}" for n, (site, pair) in enumerate(pairs)))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)

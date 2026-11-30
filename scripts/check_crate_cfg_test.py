@@ -267,10 +267,12 @@ class AttachSource:
         for match in CFG_ATTRIBUTE.finditer(self.code):
             end = end_group(self.code, self.code.index("[", match.start()))
             conditions[target_start(self.code, end)] += attribute_conditions(comments_removed[match.start():end])
-        self.production = defaultdict(set)
+        self.production = defaultdict(list)
         for start, cfgs in conditions.items():
             if any(map(TEST_WORD.search, cfgs)) and not requires_test(f"all({', '.join(cfgs)})"):
-                self.production[self.module(start)] |= defined_names(self.code, start)
+                module = MODULE.match(self.code, start)
+                opening = module.start(1) if module else None
+                self.production[self.module(start)].append((defined_names(self.code, start), opening))
 
     def enclosing(self, offset: int) -> list[str | None]:
         return [name for start, end, name in self.blocks if start < offset < end]
@@ -287,7 +289,9 @@ class AttachSource:
             return "c"
         path = self.module(site.offset)
         scopes = [(path, names | {"*"}), *((path[:depth], {name}) for depth, name in enumerate(path))]
-        if any(self.production[scope] & wanted for scope, wanted in scopes):
+        around = {start for start, end, _ in self.blocks if start < site.offset < end}
+        if any(names & wanted and opening not in around
+               for scope, wanted in scopes for names, opening in self.production[scope]):
             return "d"
         return None
 
