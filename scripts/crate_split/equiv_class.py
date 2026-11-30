@@ -372,7 +372,7 @@ def visibility_groups(toks, close) -> dict:
         end = vis_end(toks, i, close)
         if end > i:
             out[i] = end
-        i = max(end, i + 1)
+        i += 1
     return out
 
 
@@ -391,9 +391,9 @@ WIDTH = {"": 0, "pub(self)": 0, "pub(super)": 1, "pub(crate)": 2, "pub": 3}  # a
 
 
 def only_wider(old: dict, new: dict) -> bool:
-    """Whether every visibility that differs between two units' `visat` got strictly wider."""
-    pairs = [(old.get(at, ""), new.get(at, "")) for at in old.keys() | new.keys()]
-    return all(a == b or WIDTH.get(a, 1) < WIDTH.get(b, 1) for a, b in pairs)
+    """Whether every visibility group of `old` is the same or strictly wider in `new`; an added one is."""
+    return all(new.get(at, "") == text or WIDTH.get(text, 1) < WIDTH.get(new.get(at, ""), 1)
+               for at, text in old.items())
 
 
 def finish(shape: FileShape, close: dict):

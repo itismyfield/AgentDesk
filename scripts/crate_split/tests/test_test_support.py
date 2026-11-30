@@ -1004,30 +1004,38 @@ class VisibilityOnly(unittest.TestCase):
             with self.subTest(after):
                 v = self.classify(before, after)
                 self.assertEqual((v.klass, v.reasons), ("vis", []))
+                self.assertEqual(v.vis, v.inplace)
 
     def test_everything_else_stays_c(self):
-        in_tail = [  # (token text before, after) inside a widened `other` unit
+        in_tail = [  # (token text before, after) inside a widened `other` unit, judged in both directions
             ('"pub x"', '"x"'), ("'p'", "'q'"), ("public", "lic"), ("r#pub", "r#in"), ("<'pub>", "<'b>"),
-            ("a + b", "b + a"), ("#[inline]", ""), ("#[cfg(unix)]", ""), ("#[deny(pub x)]", "#[deny(x)]"),
+            ("a + b", "b + a"), ("#[inline]", ""), ("#[cfg(unix)]", ""), ("#[deny(pub x)]", "#[deny(x)]"), ("#![warn(pub x)]", "#![warn(x)]"),
             ("fn f", "#[inline]\nfn f"), ("fn f", "#[cfg(unix)]\nfn f"), ("pick!(pub A)", "pick!(A)"),
             ("pick!(pub A)", "pick![pub A]"), ("default!(pub A)", "default!(A)"),
             ("r#try!{ pub A }", "r#try!{ A }"), ("macro_rules! m { () => { pub", "macro_rules! m { () => { "),
             ("task_local!{ pub static L", "task_local!{ static L"), ("fn f", "pub pub fn f")]
-        body = TAIL + ("#[inline]\n#[cfg(unix)]\n#[deny(pub x)]\nfn f<'pub>(public: u8, r#pub: u8) {\n"
+        # The unit ends at the last `;`: every edit is in the unit that `W` widens.
+        body = TAIL + ("#[inline]\n#[cfg(unix)]\n#[deny(pub x)]\nfn f<'pub>(public: u8, r#pub: u8) {\n    #![warn(pub x)]\n"
                        "    macro_rules! m { () => { pub struct Z; } }\n    task_local!{ pub static L: u8; }\n"
                        "    let _ = (\"pub x\", 'p', a + b);\n    pick!(pub A); default!(pub A); r#try!{ pub A }\n}\n"
                        "pub(crate) struct W;\n")
-        cases = [(body, body.replace("pub(crate) struct W", "pub struct W").replace(old, new, 1), old)
-                 for old, new in in_tail]
+        widen = lambda text: text.replace("pub(crate) struct W", "pub struct W")
+        cases = [(a, widen(b), old) for old, new in in_tail
+                 for a, b in ((body, body.replace(old, new, 1)), (body.replace(old, new, 1), body)) if a != b]
+        self.assertEqual(len(cases), 2 * len(in_tail))
+        self.assertEqual(self.classify(body, widen(body)).klass, "vis")
         # Narrower, or not comparable: what is C today stays C at the positions this definition opens.
         for old, new in (("pub ", "pub(crate) "), ("pub ", ""), ("pub(crate) ", ""), ("pub(crate) ", "pub(super) "),
-                         ("pub(super) ", "pub(in crate::x) "), ("pub(in crate::x) ", "pub(in crate::y) "),
+                         ("pub(super) ", "pub(in crate::x) "), ("pub(in crate::x) ", "pub(super) "),
+                         ("pub(in crate::x) ", "pub(in crate::y) "),
                          ("pub(super) ", "pub(self) "), ("pub(self) ", ""), ("pub(crate) ", "pub(in crate) ")):
             for item in ("tokio::task_local! { @static A: u8; }\n", TAIL + "@struct S;\n",
                          TAIL + "struct S { @a: u8 }\n"):
                 cases.append((item.replace("@", old), item.replace("@", new), "narrow"))
         cases += [
-            (TAIL + "pub struct S;\nstruct T { a: u8 }\n", TAIL + "struct S;\nstruct T { pub a: u8 }\n", "mixed"),
+            (TAIL + "struct T { a: u8 }\npub struct S;\n", TAIL + "struct T { pub a: u8 }\nstruct S;\n", "mixed"),
+            (f"mod x {{\n{LOCAL}}}\nmod y {{}}\n",
+             f"mod y {{\n{LOCAL}}}\nmod x {{}}\n".replace("pub(crate)", "pub"), "other module"),
             (LOCAL, "tokio::task_local!(pub static A: u8;);\n", "delimiter"),
             (LOCAL, "std::thread_local! { pub static A: u8; }\n", "macro name"),
             (LOCAL, "", "no counterpart"),
@@ -1045,6 +1053,12 @@ class VisibilityOnly(unittest.TestCase):
             with self.subTest(why, after=after):
                 self.assertNotEqual(before, after)
                 self.assertEqual(self.classify(before, after).klass, "C")
+
+    def test_a_unit_in_another_file_of_the_module_is_not_at_its_place(self):
+        modules = {("-", "src/a.rs"): ("fx", "a"), ("+", "src/a/mod.rs"): ("fx", "a")}
+        v = equiv_class.classify({"src/a.rs": LOCAL, "src/a/mod.rs": None},
+                                 {"src/a.rs": None, "src/a/mod.rs": LOCAL.replace("pub(crate)", "pub")}, modules, {"fx"})
+        self.assertEqual(v.klass, "C")
 
     def test_positions_the_item_scanner_marks_keep_accepting_a_narrower_group(self):
         v = self.classify("pub fn f() {}\npub struct S { pub a: u8 }\n", "fn f() {}\npub(crate) struct S { a: u8 }\n")
