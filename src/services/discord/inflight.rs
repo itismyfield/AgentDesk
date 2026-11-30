@@ -20,10 +20,6 @@ pub(in crate::services::discord) use herdr_turn_evidence::{
 mod host_locator;
 pub(in crate::services::discord) use host_locator::PersistedHostLocator;
 mod host_recovery_guard;
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use host_recovery_guard::keyed_tests::{
-    seed_session_row, seed_session_row_hashed, seed_session_row_keyed,
-};
 pub(in crate::services::discord) use host_recovery_guard::{
     KeyedTeardown, clear_channel_session, keyed_is_legacy_tmux, keyed_teardown, teardown_for_lookup,
 };
@@ -31,7 +27,11 @@ pub(in crate::services::discord) use host_recovery_guard::{
 pub(in crate::services::discord) use host_recovery_guard::{
     marker_witness, mirror_host_for_lookup, with_inflight_row,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord) use stale_read_test_support::{
+    seed_session_row, seed_session_row_hashed, seed_session_row_keyed,
+};
+#[cfg(any(test, feature = "test-support"))]
 mod invariant_test_capture;
 mod model;
 mod native_stop_pin;
@@ -445,7 +445,7 @@ pub(super) fn delete_inflight_state_file<'a>(
 
 fn now_string() -> String {
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    if let Some(now) = receipt_boundary_tests::fixed_now() {
+    if let Some(now) = stale_read_test_support::fixed_now() {
         return now.into();
     }
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
@@ -457,7 +457,7 @@ mod receipt_boundary_tests;
 
 pub(in crate::services::discord) fn raw_before_start_receipt(content: &str) -> bool {
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    receipt_boundary_tests::note_guard_read();
+    stale_read_test_support::note_guard_read();
     match serde_json::from_str::<serde_json::Value>(content) {
         Ok(value) => value
             .as_object()
@@ -588,7 +588,7 @@ pub(crate) fn remove_inflight_row_for_policy_op(path: &Path) -> PolicyOpRemoveOu
         Err(error) => Outcome::Io(error.to_string()),
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod policy_op_unlink_hook {
     use std::cell::RefCell;
     use std::path::Path;
@@ -951,7 +951,7 @@ pub(in crate::services::discord) fn load_inflight_state_read_only_result(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/o_seed_observation.rs"]
 pub(in crate::services::discord) mod o_seed_observation;
 

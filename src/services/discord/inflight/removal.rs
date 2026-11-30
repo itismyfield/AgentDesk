@@ -499,7 +499,7 @@ fn stale_removal_reason_for_path(
     stale_removal_reason(state, inflight_age_secs_for_path(path)?, current_generation)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type PreLockHook = Box<dyn FnMut(&Path)>;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -852,7 +852,7 @@ pub(in crate::services::discord) use boot_custody::{
 mod boot_reaper;
 mod custody_notice;
 pub(in crate::services::discord) use boot_reaper::reap_inflight_rows_at_boot_blocking;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use boot_reaper::*;
 pub(crate) use custody_notice::fence_custody_notice;
 #[cfg(all(test, unix))]
@@ -864,7 +864,7 @@ pub(super) fn receipt_boundary_reap_total(root: &Path, provider: &ProviderKind) 
     let report = reap_inflight_rows_at_boot_in_root(root, provider);
     report.reaped_stale + report.reaped_provider_mismatch + report.reaped_malformed
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) mod receipt_test_events {
     use std::cell::RefCell;
     thread_local! { static EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; }

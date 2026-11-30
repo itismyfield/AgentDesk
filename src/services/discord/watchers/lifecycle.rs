@@ -103,7 +103,7 @@ pub(in crate::services::discord) use self::claims::{
 #[cfg(test)]
 #[path = "lifecycle/n4d2_boundary_tests.rs"]
 mod n4d2_boundary_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "lifecycle/watcher_install_process_test_support.rs"]
 pub(in crate::services::discord) mod watcher_install_fixture;
 

@@ -97,7 +97,7 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
         return ForeignRecovery::default();
     }
     #[cfg(any(test, feature = "test-support"))]
-    retirement_recheck_tests::pause("leaked_row_cancel_after_mailbox", channel_id.get()).await;
+    barriers::pause("leaked_row_cancel_after_mailbox", channel_id.get()).await;
 
     // Bind the execution identity to the watcher incarnation before cancellation.
     let pinned = probe
@@ -280,7 +280,7 @@ async fn submit_committed_foreign_inflight_complete(
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    retirement_recheck_tests::pause("leaked_row_complete_after_mailbox", channel_id.get()).await;
+    barriers::pause("leaked_row_complete_after_mailbox", channel_id.get()).await;
 
     let committed_identity = super::super::inflight::InflightTurnIdentity::from_state(&current);
     let mut last_clear = None;
@@ -514,4 +514,28 @@ async fn demote_stale_foreign_inflight(
         );
     }
     recovery
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod barriers {
+    use super::*;
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    pub(in super::super) struct Barrier {
+        pub(in super::super) entered: Notify,
+        pub(in super::super) resume: Notify,
+    }
+
+    pub(in super::super) type BarrierKey = (&'static str, u64);
+    pub(in super::super) static BARRIERS: LazyLock<Mutex<HashMap<BarrierKey, Arc<Barrier>>>> =
+        LazyLock::new(Mutex::default);
+
+    pub(in crate::services::discord) async fn pause(site: &'static str, channel: u64) {
+        let barrier = BARRIERS.lock().unwrap().get(&(site, channel)).cloned();
+        if let Some(barrier) = barrier {
+            barrier.entered.notify_one();
+            barrier.resume.notified().await;
+        }
+    }
 }

@@ -362,7 +362,7 @@ impl InflightTurnState {
 mod tests;
 
 /// Fault injection for receipt writes, keyed by channel so parallel tests stay apart.
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 mod fault {
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::discord::runtime_store::rename_fault;

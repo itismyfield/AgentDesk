@@ -434,7 +434,7 @@ fn copy_segment(
     let left = left.ok_or("boot copy budget exhausted");
     BUDGET.set(left.map_err(std::io::Error::other)?);
     #[cfg(any(test, feature = "test-support"))]
-    super::boot_custody_tests::before_segment_copy(source);
+    before_segment_copy(source);
     file.seek(SeekFrom::Start(from))?;
     fs::create_dir_all(dir)?;
     let mut copy = fs::File::create(dir.join(name))?;
@@ -502,6 +502,20 @@ pub(super) fn inflight_age_secs_for_path(path: &Path) -> Option<u64> {
 #[cfg(unix)]
 #[path = "native_input_custody.rs"]
 mod native_input_custody;
+/// Truncates the named transcript to a length between the copier's stat and its read.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) static CUT_BEFORE_COPY: std::sync::Mutex<Option<(PathBuf, u64)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_segment_copy(source: &Path) {
+    let cut = CUT_BEFORE_COPY.lock().unwrap().clone();
+    if let Some((path, len)) = cut.filter(|(path, _)| path == source) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_len(len).unwrap();
+    }
+}
+
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use native_input_custody::persist_native_boot_record;
 #[cfg(unix)]

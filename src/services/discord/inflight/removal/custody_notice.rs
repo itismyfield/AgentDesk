@@ -94,11 +94,31 @@ pub(super) fn spawn_boot_custody_notice(
                     return;
                 }
                 #[cfg(all(any(test, feature = "test-support"), unix))]
-                super::custody_notice_tests::pause_before_boot_custody_retry().await;
+                pause_before_boot_custody_retry().await;
             }
         },
     );
     Some(task)
+}
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+thread_local! {
+    pub(super) static BEFORE_BOOT_CUSTODY_RETRY: std::cell::Cell<Option<BootCustodyRetryPause>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(super) struct BootCustodyRetryPause {
+    pub(super) reached: tokio::sync::oneshot::Sender<()>,
+    pub(super) resume: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+async fn pause_before_boot_custody_retry() {
+    if let Some(pause) = BEFORE_BOOT_CUSTODY_RETRY.take() {
+        let _ = pause.reached.send(());
+        let _ = pause.resume.await;
+    }
 }
 
 /// Recovers undelivered notices and retires expired delivered custody when its lock is free.

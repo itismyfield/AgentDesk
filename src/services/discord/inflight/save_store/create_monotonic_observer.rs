@@ -130,7 +130,7 @@ pub(super) fn observe_successful_real_create(state: &InflightTurnState) {
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod test_seams {
     use super::*;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     use std::cell::RefCell;
 
     #[cfg(any(test, feature = "test-support"))]

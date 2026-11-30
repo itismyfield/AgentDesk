@@ -307,7 +307,7 @@ pub(in crate::services::discord) fn reclaim_watcherless_session_bound_relay_owne
         return OrphanRelayReclaimOutcome::IoError;
     };
     #[cfg(any(test, feature = "test-support"))]
-    tests::after_watcher_absence_check(channel_id);
+    super::stale_read_test_support::after_watcher_absence_check(channel_id);
     let identity = InflightTurnIdentity::from_state(&state);
     let pinned = Some((pin, &shared.tmux_watchers));
     downgrade_orphan_owner_in_root(&root, provider, channel_id, &identity, tmux, pinned)
@@ -401,22 +401,9 @@ pub(super) fn mark_session_bound_relay_delivered_locked_in_root(
 
 #[cfg(test)]
 mod tests {
+    use super::super::stale_read_test_support::AFTER_WATCHER_ABSENCE_CHECK;
     use super::*;
     use serde_json::json;
-
-    /// Barrier between the pinned reclaim's unlocked watcher-absence check and its locked downgrade.
-    static AFTER_WATCHER_ABSENCE_CHECK: std::sync::Mutex<Option<(u64, Box<dyn FnOnce() + Send>)>> =
-        std::sync::Mutex::new(None);
-
-    pub(super) fn after_watcher_absence_check(channel_id: u64) {
-        let mut slot = AFTER_WATCHER_ABSENCE_CHECK.lock().unwrap();
-        if slot.as_ref().is_some_and(|(id, _)| *id == channel_id)
-            && let Some((_, hook)) = slot.take()
-        {
-            drop(slot);
-            hook();
-        }
-    }
 
     fn live_watcher(session: &str) -> crate::services::discord::TmuxWatcherHandle {
         crate::services::discord::TmuxWatcherHandle {

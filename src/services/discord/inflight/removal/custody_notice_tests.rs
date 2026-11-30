@@ -1,6 +1,9 @@
 //! Custody notice contracts: episodes come from the real boot custody pass, and each notice is a
 //! row in a real PostgreSQL message_outbox.
 
+use super::custody_notice::retention::OWNER_HANDOFF;
+#[cfg(unix)]
+use super::custody_notice::{BEFORE_BOOT_CUSTODY_RETRY, BootCustodyRetryPause};
 use super::custody_notice::{enqueue_custody_notices, notices};
 use super::nondestructive_loader_tests::{CLAUDE, Env, G, row};
 use super::*;
@@ -365,26 +368,6 @@ async fn legacy_custody_notice_remote_leader_cannot_bypass_validation_pg() {
     );
     assert_eq!(states, ["cancelled", "sent"]);
     assert_eq!(snapshot(&custody), before);
-}
-
-#[cfg(unix)]
-thread_local! {
-    static BEFORE_BOOT_CUSTODY_RETRY: std::cell::Cell<Option<BootCustodyRetryPause>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(unix)]
-struct BootCustodyRetryPause {
-    reached: tokio::sync::oneshot::Sender<()>,
-    resume: tokio::sync::oneshot::Receiver<()>,
-}
-
-#[cfg(unix)]
-pub(super) async fn pause_before_boot_custody_retry() {
-    if let Some(pause) = BEFORE_BOOT_CUSTODY_RETRY.take() {
-        let _ = pause.reached.send(());
-        let _ = pause.resume.await;
-    }
 }
 
 #[cfg(unix)]
@@ -1544,17 +1527,6 @@ async fn runtime_hygiene_custody_expires_inactive_non_direct_episodes() {
     assert!(root.join("recent/episode.json").is_file());
     assert!(!root.join("retired").exists());
     assert!(!root.join("older-marker").exists());
-}
-
-thread_local! {
-    static OWNER_HANDOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-pub(super) fn between_owner_probes() {
-    if let Some(handoff) = OWNER_HANDOFF.with(|slot| slot.take()) {
-        handoff();
-    }
 }
 
 fn old_retention_episode(root: &Path, channel: u64) -> PathBuf {

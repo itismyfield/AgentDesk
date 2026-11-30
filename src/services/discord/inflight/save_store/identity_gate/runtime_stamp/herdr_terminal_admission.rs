@@ -285,7 +285,7 @@ mod tests;
 #[path = "herdr_terminal_restart_tests.rs"]
 mod restart_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod test_hooks {
     type Hook = Box<dyn FnMut() + Send>;
     static AFTER_SOURCE_CHECK: std::sync::Mutex<Vec<(u64, Hook)>> =

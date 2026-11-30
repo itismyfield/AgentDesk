@@ -163,7 +163,7 @@ impl<'a> FooterViewWriter<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::services::discord) struct FooterViewRecordedEdit {
     pub(in crate::services::discord) channel_id: ChannelId,
@@ -171,7 +171,7 @@ pub(in crate::services::discord) struct FooterViewRecordedEdit {
     pub(in crate::services::discord) text: String,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(in crate::services::discord) struct FooterViewTestSink {
     edits: std::sync::Mutex<Vec<FooterViewRecordedEdit>>,

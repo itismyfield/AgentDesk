@@ -28,7 +28,7 @@ fn provider_session_proven_idle(tmux_session_name: &str) -> bool {
     crate::services::tmux_turn_liveness::provider_session_is_proven_idle(tmux_session_name)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static PROVIDER_IDLE_PROBE_FOR_TESTS: std::sync::Mutex<(
     bool,
     u32,

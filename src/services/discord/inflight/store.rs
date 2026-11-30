@@ -203,9 +203,8 @@ fn open_inflight_lock_file(path: &Path) -> Result<fs::File, String> {
         .map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
-pub(super) mod population_tests {
-    use super::*;
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod boot_observation {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
@@ -306,6 +305,11 @@ pub(super) mod population_tests {
             observation.counts.lock().unwrap().reservations += 1;
         }
     }
+}
+
+#[cfg(test)]
+mod population_tests {
+    use super::*;
 
     #[test]
     fn b2_off_lock_error_detail_and_representative_writer_results_are_unchanged() {
@@ -865,6 +869,3 @@ mod relay_state_contract_refs {
         let _ = super::validate_inflight_state_for_save;
     }
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub(super) use population_tests as boot_observation;

@@ -12,6 +12,19 @@ use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub(in super::super) static OWNER_HANDOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn between_owner_probes() {
+    if let Some(handoff) = OWNER_HANDOFF.with(|slot| slot.take()) {
+        handoff();
+    }
+}
+
 /// A stable sidecar serializes boot preservation and retirement without moving the lock inode.
 pub(in super::super) fn lock(custody: &Path, blocking: bool) -> io::Result<File> {
     let parent = custody.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -115,7 +128,7 @@ fn live_episode(provider: &ProviderKind, episode: &Value) -> bool {
     // The worker saves inflight before removing pending-start.
     let pending = tui_direct_pending_start::holds_for_retention(provider, channel, anchor);
     #[cfg(any(test, feature = "test-support"))]
-    super::super::custody_notice_tests::between_owner_probes();
+    between_owner_probes();
     if !matches!(pending, Ok(false)) {
         return true;
     }

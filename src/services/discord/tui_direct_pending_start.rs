@@ -648,7 +648,7 @@ fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDi
 /// the ABORT-path regression test can assert it ran EXACTLY ONCE while the claim
 /// (inflight write) NEVER ran — proving the queue is promoted without evicting or
 /// clearing any inflight row.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static POST_ABORT_PROMOTE_CALLS: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
 

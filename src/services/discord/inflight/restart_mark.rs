@@ -146,7 +146,7 @@ pub(in crate::services::discord) fn short_passes() -> Vec<ShortPass> {
 static WRITE_FAULTS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Fails one row's marker write after its lock is held, until dropped.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) struct WriteFaultForTest(std::path::PathBuf);
 
 #[cfg(any(test, feature = "test-support"))]

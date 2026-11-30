@@ -246,14 +246,14 @@ pub(in crate::services::discord) fn confirm_at_boot(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type PauseSlot = (
     u64,
     std::sync::mpsc::Sender<()>,
     std::sync::mpsc::Receiver<()>,
 );
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static PAUSE: Mutex<Option<PauseSlot>> = Mutex::new(None);
 
 #[cfg(any(test, feature = "test-support"))]

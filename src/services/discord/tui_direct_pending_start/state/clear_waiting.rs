@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 static CLEARED: LazyLock<Mutex<HashSet<AnchorKey>>> = LazyLock::new(Default::default);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type BeforeUnlinkHook = Box<dyn FnOnce(&std::path::Path)>;
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
