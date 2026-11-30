@@ -3,6 +3,7 @@ use crate::services::provider::ProviderKind;
 pub(super) mod herdr_settings;
 
 use super::super::{Context, Error, SharedData, check_auth};
+use super::config::provider_settings::ProviderSettingsExt;
 use super::config::{effective_provider_for_channel, fallback_channel_name_for_feature_toggle};
 
 #[derive(Debug, Clone, Copy)]

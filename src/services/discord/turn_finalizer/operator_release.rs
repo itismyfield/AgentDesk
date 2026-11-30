@@ -29,25 +29,25 @@ use crate::services::{
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct LeaseIdentity {
-    pub(crate) provider: String,
-    pub(crate) channel_id: u64,
-    pub(in crate::services::discord) generation: u64,
-    pub(in crate::services::discord) runtime: String,
-    pub(in crate::services::discord) user_message_id: u64,
-    pub(in crate::services::discord) turn_nonce: String,
+pub struct LeaseIdentity {
+    pub provider: String,
+    pub channel_id: u64,
+    pub generation: u64,
+    pub runtime: String,
+    pub user_message_id: u64,
+    pub turn_nonce: String,
     started_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ReleaseRequest {
-    pub(crate) expected: LeaseIdentity,
-    pub(crate) reason: String,
+pub struct ReleaseRequest {
+    pub expected: LeaseIdentity,
+    pub reason: String,
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum LeaseError {
+pub enum LeaseError {
     #[error("{0}")]
     Conflict(String),
     #[error("unobservable: {0}")]
@@ -67,10 +67,10 @@ impl From<&str> for LeaseError {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct OperatorRelease {
-    pub(in crate::services::discord) request: ReleaseRequest,
-    pub(in crate::services::discord) observed_before: Instant,
-    pub(in crate::services::discord) clear_outcome: Arc<OnceLock<inflight::GuardedClearOutcome>>,
+pub struct OperatorRelease {
+    pub request: ReleaseRequest,
+    pub observed_before: Instant,
+    pub clear_outcome: Arc<OnceLock<inflight::GuardedClearOutcome>>,
 }
 
 impl std::fmt::Debug for OperatorRelease {
@@ -137,7 +137,7 @@ async fn active_lease(
     }))
 }
 
-pub(in crate::services::discord) async fn identity(
+pub async fn identity(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -154,7 +154,7 @@ pub(in crate::services::discord) async fn identity(
 /// `restart_mode` copy) keeps pinning authority — those stay refusals, reported
 /// apart from a plain identity mismatch so an operator can tell the two states
 /// apart.
-pub(in crate::services::discord) fn matching_inflight(
+pub fn matching_inflight(
     provider: &ProviderKind,
     expected: &LeaseIdentity,
 ) -> Result<Option<inflight::InflightTurnState>, String> {
@@ -182,7 +182,7 @@ pub(in crate::services::discord) fn matching_inflight(
     Ok(Some(row))
 }
 
-pub(in crate::services::discord) async fn release_on(
+pub async fn release_on(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -291,7 +291,7 @@ pub(in crate::services::discord) async fn release_on(
 impl OperatorRelease {
     /// Clear a projection that appeared after the rowless check ONLY while its
     /// nonce still names this episode; anything else belongs to a successor.
-    pub(in crate::services::discord) fn clear_late_projection(
+    pub fn clear_late_projection(
         provider: &ProviderKind,
         channel_id: ChannelId,
         turn_nonce: &str,
@@ -310,7 +310,7 @@ impl OperatorRelease {
     }
 
     /// Exact mailbox CAS precedes inflight cleanup, notification and audit.
-    pub(in crate::services::discord) async fn claim(
+    pub async fn claim(
         &self,
         shared: &SharedData,
         provider: &ProviderKind,
@@ -366,7 +366,7 @@ impl OperatorRelease {
             ),
         };
         let _ = self.clear_outcome.set(cleared);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         pause_operator_claim().await;
         tracing::warn!(channel_id = key.channel_id.get(), turn_id = key.user_msg_id,
             turn_nonce = %self.request.expected.turn_nonce, generation = key.generation,
@@ -377,15 +377,15 @@ impl OperatorRelease {
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) type ClaimPause = Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
+#[cfg(any(test, feature = "test-support"))]
+pub type ClaimPause = Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub(in crate::services::discord) static OPERATOR_CLAIM_PAUSE: std::cell::RefCell<Option<ClaimPause>> = const { std::cell::RefCell::new(None) };
+    pub static OPERATOR_CLAIM_PAUSE: std::cell::RefCell<Option<ClaimPause>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn pause_operator_claim() {
     let pause = OPERATOR_CLAIM_PAUSE.with(|slot| slot.borrow().clone());
     if let Some(pause) = pause {

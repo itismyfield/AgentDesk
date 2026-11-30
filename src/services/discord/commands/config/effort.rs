@@ -1,3 +1,4 @@
+use super::provider_settings::ProviderSettingsExt;
 use super::*;
 use std::io;
 

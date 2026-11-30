@@ -1,12 +1,12 @@
 //! Derived relay-health model and side-effect-free stall classification.
 //!
-//! The runtime remains the source of truth. This module only describes a
+//! The runtime remains the source of truth. The classifiers describe a
 //! point-in-time, read-only view that health endpoints and future recovery
 //! paths can share.
 
 use serde::Serialize;
-
 mod frontier;
+pub mod redrive;
 pub mod retry_delay;
 pub use frontier::{RelayFrontierMutationGuard, RelayFrontierToken};
 

@@ -190,7 +190,7 @@ pub(in crate::services::discord) async fn channel_fast_mode_setting(
         .channel_fast_modes
         .get(&channel_id.get().to_string())
         .or_else(|| {
-            SharedData::feature_settings_parent(channel_id)
+            provider_settings::feature_settings_parent(channel_id)
                 .and_then(|parent| settings.channel_fast_modes.get(&parent.get().to_string()))
         })
         .copied()
@@ -205,7 +205,7 @@ pub(in crate::services::discord) async fn channel_codex_goals_setting(
         .channel_codex_goals
         .get(&channel_id.get().to_string())
         .or_else(|| {
-            SharedData::feature_settings_parent(channel_id)
+            provider_settings::feature_settings_parent(channel_id)
                 .and_then(|parent| settings.channel_codex_goals.get(&parent.get().to_string()))
         })
         .copied()
@@ -306,7 +306,7 @@ fn runtime_model_for_turn(
 }
 
 mod effort;
-mod provider_settings;
+pub(super) mod provider_settings;
 pub(in crate::services::discord) use effort::{
     channel_effort_level, effort_entry_choices, herdr_codex, herdr_codex_thread_refusal, herdr_now,
     update_channel_effort, validate_effort_entry,

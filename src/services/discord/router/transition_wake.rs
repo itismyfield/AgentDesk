@@ -38,12 +38,3 @@ pub(in crate::services::discord) async fn wake_installed_owner(
         super::message_handler::owner_wake(shared, channel);
     }
 }
-
-impl SharedData {
-    pub(crate) fn session_transition_completion(
-        self: &Arc<Self>,
-        channel: ChannelId,
-    ) -> SessionTransitionCompletion<'_> {
-        SessionTransitionCompletion::new(self, channel)
-    }
-}

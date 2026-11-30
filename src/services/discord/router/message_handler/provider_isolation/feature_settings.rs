@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::commands::ProviderSettingsExt;
 
 pub(in crate::services::discord::router::message_handler) fn native_fast_mode_override_for_turn(
     provider: &ProviderKind,

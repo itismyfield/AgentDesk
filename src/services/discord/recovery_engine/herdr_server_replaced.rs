@@ -292,6 +292,10 @@ async fn rebooted_pending(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[path = "herdr_server_replaced/test_support.rs"]
+pub mod test_support;
+
 #[cfg(test)]
 #[path = "herdr_server_replaced_tests.rs"]
 pub(in crate::services::discord) mod tests;
