@@ -708,6 +708,6 @@ fn task_notification_success_completion_visible_in_snapshot(
     })
 }
 
-#[cfg(test)]
-#[path = "clock_tests.rs"]
+#[cfg(any(test, feature = "test-support"))]
+#[path = "clock_hook_test_support.rs"]
 mod test_clock;

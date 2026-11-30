@@ -18,7 +18,7 @@ pub(in crate::services::discord) use terminal_release::rearm_queue_backstop_afte
 struct ReactionCleanupRequest {
     channel_id: serenity::model::id::ChannelId,
     message_id: serenity::model::id::MessageId,
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
     generation: u64,
     add_checkmark: bool,
     source: &'static str,
@@ -481,7 +481,7 @@ where
 #[derive(Clone, Debug, PartialEq, Eq)]
 // #4370 R3-3: widened from `pub(super)` so the tui_prompt_relay stale-reclaim
 // F3(b) test (in a sibling discord submodule) can observe that a stale-owner
-// reclaim schedules NO reaction change. Test-only (`#[cfg(test)]`); no production
+// reclaim schedules NO reaction change. Test-support builds only; no production
 // surface. Both that test and the recorder-driving finalizer tests serialize on
 // `crate::config::shared_test_env_lock`, so the global recorder never races.
 pub(in crate::services::discord) struct ReactionCleanupRecord {

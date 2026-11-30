@@ -414,6 +414,9 @@ fn bound_source(
 #[path = "native_binding_tests.rs"]
 mod tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use tests::BindingRoot;
+#[path = "native_binding_hook_test_support.rs"]
+mod hook_test_support;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord::turn_finalizer) use tests::key_witness::bind_before_key_witness;
+pub(in crate::services::discord) use hook_test_support::BindingRoot;
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord::turn_finalizer) use hook_test_support::bind_before_key_witness;

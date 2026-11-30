@@ -10,7 +10,7 @@ use super::super::{streaming_edit_text::TuiErrorClassification, *};
 use super::exit_reconcile::StreamLoopOutcome;
 use crate::services::discord::inflight::CodexRange;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod terminal_prepare_test {
     use super::*;
     #[derive(Default)]

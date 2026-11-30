@@ -727,7 +727,7 @@ impl TurnViewReconciler {
         delivery.delivered()
     }
 
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
     pub(in crate::services::discord) fn evict_finalized(
         &self,
         target: TurnViewTarget,

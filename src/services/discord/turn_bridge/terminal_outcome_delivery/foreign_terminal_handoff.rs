@@ -319,7 +319,7 @@ pub(super) async fn preserve_or_publish(ctx: Handoff<'_>) -> Outcome {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod custody_test_adapter {
     use super::*;
 

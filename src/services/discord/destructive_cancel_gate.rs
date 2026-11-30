@@ -297,7 +297,7 @@ pub(in crate::services::discord) async fn evaluate(
     // reprobe loop sleeps `DESTRUCTIVE_CANCEL_REPROBE_DELAY` between attempts —
     // so the worst case for a turn that ends up Allowed anyway is
     // `DESTRUCTIVE_CANCEL_REPROBE_ATTEMPTS * DESTRUCTIVE_CANCEL_REPROBE_DELAY`
-    // (3 x 1s = 3s in production; 2 x 10ms under `cfg(test)`) plus the metadata
+    // (3 x 1s = 3s in production; 2 x 10ms in test builds) plus the metadata
     // and frontier reads each attempt makes. Both callers pay it: the
     // relay-recovery dead-frontier path and the TUI-direct claim path
     // (`tui_direct_pending_start`), where it lands inside the interactive

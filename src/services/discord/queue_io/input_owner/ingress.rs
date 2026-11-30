@@ -88,20 +88,20 @@ impl Intake {
 /// Why an arrival waits in the queue instead of joining the running input; only these notify.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Hold {
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     SessionSwitch,
     RestartRecovery,
     Uploads,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     ScreenMissing,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     Modal,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     ScreenContention,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     OwnerChange,
     /// A dialog, such as a permission prompt, covers the composer until someone answers it.
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     Dialog,
 }
 
@@ -123,7 +123,7 @@ impl Hold {
 
     pub(crate) fn notice(self) -> String {
         match self {
-            #[cfg(any(unix, test))]
+            #[cfg(any(unix, test, feature = "test-support"))]
             Self::Dialog => DIALOG_NOTICE.into(),
             _ => QUEUE_NOTICE.into(),
         }

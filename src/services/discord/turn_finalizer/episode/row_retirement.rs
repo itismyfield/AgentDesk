@@ -204,9 +204,9 @@ fn nonce_fingerprint(nonce: Option<&str>) -> String {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type CasHook = Box<dyn FnOnce() + Send>;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static BEFORE_CAS: std::sync::Mutex<Vec<(u64, CasHook)>> = std::sync::Mutex::new(Vec::new());
 
 /// Runs `hook` once, between the proven release and the snapshot CAS on `channel`.

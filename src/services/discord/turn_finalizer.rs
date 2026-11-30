@@ -808,7 +808,7 @@ mod test_panic_hook {
     use std::cell::Cell;
 
     thread_local! {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         static ARMED: Cell<bool> = const { Cell::new(false) };
         // #3866: a SEPARATE one-shot fired from INSIDE `do_finalize` (after the
         // caller flipped the entry Pending->Finalizing), so a test can prove the

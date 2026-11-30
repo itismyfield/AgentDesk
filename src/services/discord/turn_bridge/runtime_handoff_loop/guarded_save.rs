@@ -11,7 +11,7 @@ std::thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) struct AtomicStampFailureGuard;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

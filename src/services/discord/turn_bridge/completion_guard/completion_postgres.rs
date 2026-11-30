@@ -1418,8 +1418,6 @@ mod replay_hold_tests;
 #[cfg(test)]
 #[path = "completion_postgres_terminal_sync_tests.rs"]
 mod terminal_sync_tests;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use terminal_sync_tests::RuntimeDatabase;
 
 #[cfg(test)]
 #[path = "completion_postgres_snapshot_tests.rs"]

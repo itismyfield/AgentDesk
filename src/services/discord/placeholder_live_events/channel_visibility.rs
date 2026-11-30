@@ -43,7 +43,7 @@ impl PanelChannelKind {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum PanelSuppression {
     Dm,

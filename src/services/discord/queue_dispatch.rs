@@ -299,7 +299,7 @@ pub(super) async fn mailbox_take_next_automatic_intervention(
             match automatic_progression(shared, provider, channel_id, &snapshot) {
                 AutomaticQueueProgression::Eligible(message_id) => {
                     #[cfg(any(test, feature = "test-support"))]
-                    input_effect_tests::before_take(channel_id).await;
+                    kickoff::before_take(channel_id).await;
                     (
                         Some(message_id),
                         mailbox_take_soft_intervention(

@@ -350,7 +350,7 @@ mod signal {
     }
 }
 
-#[cfg(all(unix, not(test)))]
+#[cfg(all(unix, not(any(test, feature = "test-support"))))]
 pub(super) use signal::{send_sigint, send_sigint_to_process_group_or_pid};
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
