@@ -23,9 +23,8 @@ pub(in crate::services::discord::health) fn quiescent(
         && mailbox.active_request_owner.is_none()
         && mailbox.recovery_started_at.is_none()
         && matches!(relay_health.active_turn, RelayActiveTurn::None);
-    let no_row = !session.inflight_state_present;
     let no_executor = !session.watcher_attached && matches!(executor, ExecutorWitness::Absent);
-    no_input && no_turn && no_row && no_executor
+    no_input && no_turn && no_executor
 }
 
 /// Only a never-observed verdict Tier A decided; a worse external claim still degrades.
