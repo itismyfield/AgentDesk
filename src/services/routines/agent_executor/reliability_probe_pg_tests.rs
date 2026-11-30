@@ -39,7 +39,7 @@ async fn fresh_probe_failure_stands_only_for_a_found_legacy_row_pg() {
         TOKEN, owner, pending, wire,
     };
     use crate::services::discord::health::HealthRegistry;
-    use crate::services::discord::host_key_derivation::tests::seed_row;
+    use crate::services::discord::host_key_derivation::test_support::seed_row;
     use crate::services::platform::tmux::PaneLiveness;
     use crate::services::tmux_diagnostics::PaneLivenessOverrideGuard;
     use std::os::unix::fs::PermissionsExt;
