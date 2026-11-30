@@ -1123,9 +1123,9 @@ impl Ports for LivePorts {
 #[path = "activity_observation_hook_test_support.rs"]
 pub mod observation_hook_test_support;
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "activity_fixture_test_support.rs"]
-pub(in crate::services::discord) mod tests;
+pub mod tests;
 
 #[cfg(all(test, unix))]
 #[path = "activity_notice_tests.rs"]

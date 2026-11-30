@@ -131,6 +131,15 @@ pub fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
     });
 }
 
+/// The binding root a test installed; a plain build always reads the real one.
+#[cfg(unix)]
+pub fn binding_read_root() -> Option<std::path::PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    return crate::services::tui_prompt_dedupe::binding_events::test_root();
+    #[cfg(not(any(test, feature = "test-support")))]
+    None
+}
+
 /// An attachment's Busy read joins the existing stamped presence publication and effects.
 #[cfg(unix)]
 pub async fn observe_source_busy(
@@ -139,7 +148,7 @@ pub async fn observe_source_busy(
     channel: u64,
     tmux: &str,
     binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    #[cfg(any(test, feature = "test-support"))] root: Option<std::path::PathBuf>,
+    _root: Option<std::path::PathBuf>,
 ) -> Option<bool> {
     if !observes(provider, channel) {
         return None;
@@ -157,7 +166,7 @@ pub async fn observe_source_busy(
         tmux,
         binding,
         #[cfg(any(test, feature = "test-support"))]
-        root,
+        _root,
         |reading| {
             actions = apply(
                 &mut lock(&presence),
@@ -934,6 +943,6 @@ impl Effects for LiveEffects {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "supervisor_fixture_test_support.rs"]
-pub(in crate::services::discord) mod tests;
+pub mod tests;

@@ -4,22 +4,22 @@ use super::*;
 
 use crate::services::discord::turn_presence::activity::Observed;
 
-pub(in crate::services::discord) const BUSY: Observed = Observed {
+pub const BUSY: Observed = Observed {
     activity: Activity::Busy,
     reason: "open",
 };
 
-pub(in crate::services::discord) const IDLE: Observed = Observed {
+pub const IDLE: Observed = Observed {
     activity: Activity::Idle,
     reason: "closed",
 };
 
-pub(in crate::services::discord) const UNKNOWN: Observed = Observed {
+pub const UNKNOWN: Observed = Observed {
     activity: Activity::Unknown,
     reason: "facts_halted",
 };
 
-pub(in crate::services::discord) struct LiveSupervisor {
+pub struct LiveSupervisor {
     inner: Supervisor<LiveEffects>,
     provider: ProviderKind,
     channel: u64,
@@ -27,14 +27,10 @@ pub(in crate::services::discord) struct LiveSupervisor {
 }
 
 impl LiveSupervisor {
-    pub(in crate::services::discord) const SUPERVISOR_TICK: Duration = super::TICK;
-    pub(in crate::services::discord) const SUPERVISOR_WAKE_EVERY: Duration = super::WAKE_EVERY;
+    pub const SUPERVISOR_TICK: Duration = super::TICK;
+    pub const SUPERVISOR_WAKE_EVERY: Duration = super::WAKE_EVERY;
 
-    pub(in crate::services::discord) fn new(
-        shared: Arc<SharedData>,
-        provider: ProviderKind,
-        channel: u64,
-    ) -> Self {
+    pub fn new(shared: Arc<SharedData>, provider: ProviderKind, channel: u64) -> Self {
         register(&provider, &[channel]);
         let started = Started::new(&provider);
         let mut inner = Supervisor::new(Arc::new(LiveEffects {
@@ -50,24 +46,24 @@ impl LiveSupervisor {
         }
     }
 
-    pub(in crate::services::discord) async fn tick(&self) {
+    pub async fn tick(&self) {
         self.inner.tick(Instant::now()).await;
     }
 
     /// Ticks as of `at`, so an Unknown first seen then is already past the notice grace now.
-    pub(in crate::services::discord) async fn tick_at(&self, at: Instant) {
+    pub async fn tick_at(&self, at: Instant) {
         self.inner.tick(at).await;
     }
 
-    pub(in crate::services::discord) fn state(&self) -> serde_json::Value {
+    pub fn state(&self) -> serde_json::Value {
         lock(&self.inner.channels[&self.channel]).json()
     }
 
-    pub(in crate::services::discord) fn last_kick_at(&self) -> Option<Instant> {
+    pub fn last_kick_at(&self) -> Option<Instant> {
         lock(&self.inner.channels[&self.channel]).last_kick_at
     }
 
-    pub(in crate::services::discord) fn woken_head(&self) -> Option<u64> {
+    pub fn woken_head(&self) -> Option<u64> {
         lock(&self.inner.channels[&self.channel])
             .woken_head
             .map(|(head, _)| head)
@@ -97,34 +93,34 @@ impl Drop for LiveSupervisor {
 /// Scripted reads and recorded sends, timed from the test's start on tokio's paused clock.
 type Reader = Arc<dyn Fn(u64) -> Reading + Send + Sync>;
 
-pub(in crate::services::discord) struct Fake {
+pub struct Fake {
     root: tempfile::TempDir,
     reader: Mutex<Option<Reader>>,
     start: Instant,
     channels: Mutex<Vec<u64>>,
     readings: Mutex<HashMap<u64, Observed>>,
-    pub(in crate::services::discord) overtaken: AtomicBool,
-    pub(in crate::services::discord) token: AtomicBool,
-    pub(in crate::services::discord) head: Mutex<Option<u64>>,
+    pub overtaken: AtomicBool,
+    pub token: AtomicBool,
+    pub head: Mutex<Option<u64>>,
     read_delay: Mutex<HashMap<u64, Duration>>,
     mailbox_delay: Mutex<HashMap<u64, Duration>>,
-    pub(in crate::services::discord) typing_delay: Mutex<HashMap<u64, Duration>>,
+    pub typing_delay: Mutex<HashMap<u64, Duration>>,
     typing_errors: Mutex<HashMap<u64, String>>,
     typed: Mutex<Vec<(u64, Duration)>>,
     succeeded: Mutex<Vec<(u64, Duration)>>,
     kicks: Mutex<Vec<(u64, Duration)>>,
-    pub(in crate::services::discord) owner_wakes: Mutex<Vec<(u64, Duration)>>,
-    pub(in crate::services::discord) notices: Mutex<Vec<(u64, Duration, String)>>,
-    pub(in crate::services::discord) notice_delay: Mutex<Option<Duration>>,
+    pub owner_wakes: Mutex<Vec<(u64, Duration)>>,
+    pub notices: Mutex<Vec<(u64, Duration, String)>>,
+    pub notice_delay: Mutex<Option<Duration>>,
     notice_error: AtomicBool,
     notice_ok: Mutex<Vec<u64>>,
-    pub(in crate::services::discord) gate_blocked: AtomicBool,
+    pub gate_blocked: AtomicBool,
     /// When set, the mailbox answer comes from this runtime's real mailbox and disk markers.
-    pub(in crate::services::discord) live_mailbox: Mutex<Option<Arc<SharedData>>>,
+    pub live_mailbox: Mutex<Option<Arc<SharedData>>>,
 }
 
 impl Fake {
-    pub(in crate::services::discord) fn new(channels: &[u64], observed: Observed) -> Arc<Self> {
+    pub fn new(channels: &[u64], observed: Observed) -> Arc<Self> {
         Arc::new(Self {
             root: tempfile::tempdir().unwrap(),
             reader: Mutex::new(None),
@@ -151,7 +147,7 @@ impl Fake {
         })
     }
 
-    pub(in crate::services::discord) fn set(&self, channel: u64, observed: Observed) {
+    pub fn set(&self, channel: u64, observed: Observed) {
         lock(&self.readings).insert(channel, observed);
     }
 
@@ -159,11 +155,11 @@ impl Fake {
         Instant::now().duration_since(self.start)
     }
 
-    pub(in crate::services::discord) fn notice_secs(&self) -> Vec<u64> {
+    pub fn notice_secs(&self) -> Vec<u64> {
         lock(&self.notices).iter().map(|n| n.1.as_secs()).collect()
     }
 
-    pub(in crate::services::discord) fn typed_secs(&self, channel: u64) -> Vec<u64> {
+    pub fn typed_secs(&self, channel: u64) -> Vec<u64> {
         let typed = lock(&self.typed);
         typed
             .iter()
@@ -172,11 +168,11 @@ impl Fake {
             .collect()
     }
 
-    pub(in crate::services::discord) fn kick_secs(&self) -> Vec<u64> {
+    pub fn kick_secs(&self) -> Vec<u64> {
         lock(&self.kicks).iter().map(|k| k.1.as_secs()).collect()
     }
 
-    pub(in crate::services::discord) fn notices(&self) -> Vec<(u64, String)> {
+    pub fn notices(&self) -> Vec<(u64, String)> {
         let notices = lock(&self.notices);
         notices
             .iter()
@@ -281,14 +277,16 @@ impl Effects for Fake {
     }
 }
 
+#[cfg(test)]
 #[path = "supervisor_deadline_tests.rs"]
 mod deadline_tests;
 
+#[cfg(test)]
 #[path = "supervisor_injected_tests.rs"]
 mod injected_tests;
 
 /// Publishes a presence for `channel` as a running supervisor would.
-pub(crate) fn seed_presence_for_tests(channel: u64, busy: bool) {
+pub fn seed_presence_for_tests(channel: u64, busy: bool) {
     let mut presence = Presence::new();
     presence.activity = if busy {
         Activity::Busy
@@ -298,7 +296,7 @@ pub(crate) fn seed_presence_for_tests(channel: u64, busy: bool) {
     lock(&PRESENCE).insert(channel, Arc::new(Mutex::new(presence)));
 }
 
-pub(crate) fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, age_secs: u64) {
+pub fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, age_secs: u64) {
     lock(&PRESENCE).remove(&channel);
     let mut presence = Presence::new();
     presence.reason = reason;
@@ -328,27 +326,29 @@ pub(crate) fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, ag
     lock(&PRESENCE).insert(channel, Arc::new(Mutex::new(presence)));
 }
 
+#[cfg(test)]
 #[path = "supervisor_worker_tests.rs"]
 mod worker_tests;
 
+#[cfg(test)]
 #[path = "supervisor_notice_tests.rs"]
 mod notice_tests;
 
 // Uses the unix-only activity test probe (`activity::tests`).
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 #[path = "supervisor_reader_notice_tests.rs"]
 mod reader_notice_tests;
 
 /// Runs the supervisor over `fake` for the life of the returned handle.
-pub(in crate::services::discord) fn supervise(fake: &Arc<Fake>) -> tokio::task::JoinHandle<()> {
+pub fn supervise(fake: &Arc<Fake>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(Supervisor::new(fake.clone()).run())
 }
 
-pub(in crate::services::discord) async fn wait(secs: u64) {
+pub async fn wait(secs: u64) {
     tokio::time::sleep(Duration::from_secs(secs)).await;
 }
 
-pub(in crate::services::discord) fn typing_counts(channel: u64) -> (u64, u64) {
+pub fn typing_counts(channel: u64) -> (u64, u64) {
     let json = status(channel).expect("turn-mode channel");
     let typing = &json["typing"];
     let count = |name: &str| typing[name].as_u64().unwrap();
@@ -356,16 +356,13 @@ pub(in crate::services::discord) fn typing_counts(channel: u64) -> (u64, u64) {
 }
 
 /// Ticks once and waits for the channel's notice drive, which loads and posts off the tick.
-pub(in crate::services::discord) async fn tick_settled(
-    supervisor: &Supervisor<Fake>,
-    channel: u64,
-) {
+pub async fn tick_settled(supervisor: &Supervisor<Fake>, channel: u64) {
     supervisor.tick(Instant::now()).await;
     let owner = lock(&supervisor.channels[&channel]).notice.clone().unwrap();
     owner.settled_for_tests().await;
 }
 
-pub(in crate::services::discord) struct NoticeProbe {
+pub struct NoticeProbe {
     fake: Arc<Fake>,
     inner: Supervisor<Fake>,
     reading: Arc<Mutex<Option<Reading>>>,
@@ -373,7 +370,7 @@ pub(in crate::services::discord) struct NoticeProbe {
 }
 
 impl NoticeProbe {
-    pub(in crate::services::discord) fn new(channel: u64) -> Self {
+    pub fn new(channel: u64) -> Self {
         let fake = Fake::new(&[channel], BUSY);
         *lock(&fake.head) = Some(7);
         let reading = Arc::new(Mutex::new(None));
@@ -388,7 +385,7 @@ impl NoticeProbe {
             channel,
         }
     }
-    pub(in crate::services::discord) async fn tick(&self, reading: Reading, now: Instant) {
+    pub async fn tick(&self, reading: Reading, now: Instant) {
         *lock(&self.reading) = Some(reading);
         self.inner.tick(now).await;
         let owner = lock(&self.inner.channels[&self.channel])
@@ -397,7 +394,7 @@ impl NoticeProbe {
             .unwrap();
         owner.settled_for_tests().await;
     }
-    pub(in crate::services::discord) fn notice_count(&self) -> usize {
+    pub fn notice_count(&self) -> usize {
         self.fake.notices().len()
     }
 }
