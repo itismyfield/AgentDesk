@@ -411,6 +411,7 @@ class Driver(Fixture):
                 out = self.root / "direct"
                 argv = ["run_tui_relay.py", "--cell", cell, "--filter", "E-51", "--channel-id", str(target),
                         "--base-url", "http://127.0.0.1:9", "--herdr-endpoint", "ep",
+                        "--scenarios", str(smoke_driver.SCENARIOS),
                         "--herdr-status-bin", self.config["release_host"]["binary"],
                         "--herdr-foreign-degraded-only", "--output", str(out)]
                 client = mock.Mock()
