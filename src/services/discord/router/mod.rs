@@ -1,5 +1,6 @@
 mod authorization;
 mod dispatch_trigger;
+mod enqueue_loss;
 #[cfg(unix)]
 pub(in crate::services::discord) mod herdr_consent;
 mod intake_dispatch;
