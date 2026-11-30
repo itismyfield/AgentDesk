@@ -9,18 +9,18 @@ use super::retry_prompt_codec::{Preludes, RetryPromptContext};
 use super::{QueuedRoute, SourceMessageQueuedGeneration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InterventionMode {
+pub enum InterventionMode {
     Soft,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct SourceMessageTextSegment {
-    pub(crate) message_id: MessageId,
-    pub(crate) text: String,
+pub struct SourceMessageTextSegment {
+    pub message_id: MessageId,
+    pub text: String,
 }
 
 impl SourceMessageTextSegment {
-    pub(crate) fn new(message_id: MessageId, text: impl Into<String>) -> Self {
+    pub fn new(message_id: MessageId, text: impl Into<String>) -> Self {
         Self {
             message_id,
             text: text.into(),
@@ -29,21 +29,21 @@ impl SourceMessageTextSegment {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Intervention {
-    pub(crate) author_id: UserId,
-    pub(crate) author_is_bot: bool,
-    pub(crate) message_id: MessageId,
-    pub(crate) queued_generation: u64,
-    pub(crate) source_message_ids: Vec<MessageId>,
-    pub(crate) source_message_queued_generations: Vec<SourceMessageQueuedGeneration>,
-    pub(crate) source_text_segments: Vec<SourceMessageTextSegment>,
-    pub(crate) text: String,
-    pub(crate) mode: InterventionMode,
-    pub(crate) created_at: Instant,
-    pub(crate) reply_context: Option<String>,
-    pub(crate) has_reply_boundary: bool,
-    pub(crate) merge_consecutive: bool,
-    pub(crate) pending_uploads: PendingUploads,
+pub struct Intervention {
+    pub author_id: UserId,
+    pub author_is_bot: bool,
+    pub message_id: MessageId,
+    pub queued_generation: u64,
+    pub source_message_ids: Vec<MessageId>,
+    pub source_message_queued_generations: Vec<SourceMessageQueuedGeneration>,
+    pub source_text_segments: Vec<SourceMessageTextSegment>,
+    pub text: String,
+    pub mode: InterventionMode,
+    pub created_at: Instant,
+    pub reply_context: Option<String>,
+    pub has_reply_boundary: bool,
+    pub merge_consecutive: bool,
+    pub pending_uploads: PendingUploads,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -52,26 +52,26 @@ thread_local! {
 }
 
 impl Intervention {
-    pub(crate) fn retry_prompt_context_is_empty(&self) -> bool {
+    pub fn retry_prompt_context_is_empty(&self) -> bool {
         self.reply_context.is_none()
             || RetryPromptContext::decode(self.reply_context.as_deref())
                 .is_some_and(|ctx| ctx.raw.is_none() && ctx.selected == Preludes::default())
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn source_clock_sample_hook_for_tests(hook: impl FnOnce() + 'static) {
+    pub fn source_clock_sample_hook_for_tests(hook: impl FnOnce() + 'static) {
         SOURCE_CLOCK_SAMPLE_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
 
     /// The first route any source resolved before queueing; `None` resolves again on replay.
-    pub(crate) fn queued_route(&self) -> Option<QueuedRoute> {
+    pub fn queued_route(&self) -> Option<QueuedRoute> {
         self.source_message_queued_generations
             .iter()
             .find_map(|source| source.route)
     }
 
     /// Stamps every source with the route, so merges and per-source exits keep it.
-    pub(crate) fn with_route(mut self, route: QueuedRoute) -> Self {
+    pub fn with_route(mut self, route: QueuedRoute) -> Self {
         if self.source_message_queued_generations.is_empty() {
             self.source_message_queued_generations = self.source_message_queued_generations();
         }
@@ -97,13 +97,13 @@ impl Intervention {
             }
     }
 
-    pub(crate) fn preserve_on_cancel(&self) -> bool {
+    pub fn preserve_on_cancel(&self) -> bool {
         self.source_message_queued_generations
             .iter()
             .any(|source| source.preserve_on_cancel)
     }
 
-    pub(crate) fn source_message_queued_generations(&self) -> Vec<SourceMessageQueuedGeneration> {
+    pub fn source_message_queued_generations(&self) -> Vec<SourceMessageQueuedGeneration> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = SOURCE_CLOCK_SAMPLE_HOOK.with(|slot| slot.borrow_mut().take()) {
             hook();
@@ -135,7 +135,7 @@ impl Intervention {
         owners
     }
 
-    pub(crate) fn source_text_segments(&self) -> Vec<SourceMessageTextSegment> {
+    pub fn source_text_segments(&self) -> Vec<SourceMessageTextSegment> {
         let source_message_ids = if self.source_message_ids.is_empty() {
             vec![self.message_id]
         } else {

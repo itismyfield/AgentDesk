@@ -17,8 +17,8 @@ use crate::services::provider::ProviderKind;
 pub(super) mod queued_recovery;
 mod snapshot_io;
 #[cfg(unix)]
-pub(crate) use queued_recovery::v2_channels;
-pub(crate) use queued_recovery::{
+pub use queued_recovery::v2_channels;
+pub use queued_recovery::{
     load_pending_queues_checked, queue_holds_source, v2_held_sources,
 };
 
@@ -26,11 +26,11 @@ const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
 
 /// Serializable form of a queued intervention for disk persistence.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PendingQueueItem {
-    pub(crate) author_id: u64,
+pub struct PendingQueueItem {
+    pub author_id: u64,
     #[serde(default)]
-    pub(crate) author_is_bot: bool,
-    pub(crate) message_id: u64,
+    pub author_is_bot: bool,
+    pub message_id: u64,
     /// Only true is persisted; absent metadata suppresses recovery notices.
     /// Fresh false stays in memory until the notice is claimed.
     #[serde(default, skip_serializing_if = "queue_notice_unclaimed")]
@@ -40,37 +40,37 @@ pub(crate) struct PendingQueueItem {
     /// monotonic age instead of stamping the item as newly queued.
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) created_at_wall_time_ms: Option<u64>,
+    pub created_at_wall_time_ms: Option<u64>,
     #[serde(default)]
-    pub(crate) queued_generation: u64,
+    pub queued_generation: u64,
     #[serde(default)]
-    pub(crate) source_message_ids: Vec<u64>,
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) source_message_queued_generations: Vec<PendingQueueSourceGeneration>,
+    pub source_message_ids: Vec<u64>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) source_text_segments: Vec<PendingQueueSourceTextSegment>,
-    pub(crate) text: String,
-    #[serde(default)]
-    pub(crate) reply_context: Option<String>,
-    #[serde(default)]
-    pub(crate) has_reply_boundary: bool,
-    #[serde(default)]
-    pub(crate) merge_consecutive: bool,
+    pub source_message_queued_generations: Vec<PendingQueueSourceGeneration>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) pending_uploads:
+    pub source_text_segments: Vec<PendingQueueSourceTextSegment>,
+    pub text: String,
+    #[serde(default)]
+    pub reply_context: Option<String>,
+    #[serde(default)]
+    pub has_reply_boundary: bool,
+    #[serde(default)]
+    pub merge_consecutive: bool,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_uploads:
         crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     /// Channel this item belongs to (routing snapshot - used by the kickoff guard).
     #[serde(default)]
-    pub(crate) channel_id: Option<u64>,
+    pub channel_id: Option<u64>,
     /// Human-readable channel name at save time (best-effort, may be None).
     #[serde(default)]
     pub(crate) channel_name: Option<String>,
     /// Active dispatch role override at save time (lost on restart; stored for diagnostics).
     #[serde(default)]
-    pub(crate) override_channel_id: Option<u64>,
+    pub override_channel_id: Option<u64>,
 }
 
 fn queue_notice_unclaimed(claimed: &Option<bool>) -> bool {
@@ -78,23 +78,23 @@ fn queue_notice_unclaimed(claimed: &Option<bool>) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PendingQueueSourceTextSegment {
+pub struct PendingQueueSourceTextSegment {
     pub(crate) message_id: u64,
     pub(crate) text: String,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct PendingDispatchMarker {
-    pub(crate) channel_id: ChannelId,
-    pub(crate) intervention: Intervention,
-    pub(crate) restored_override: Option<ChannelId>,
+pub struct PendingDispatchMarker {
+    pub channel_id: ChannelId,
+    pub intervention: Intervention,
+    pub restored_override: Option<ChannelId>,
 }
 
 fn pending_queue_root() -> Option<PathBuf> {
     crate::services::discord::runtime_store::discord_pending_queue_root()
 }
 
-pub(crate) fn pending_queue_file_path(
+pub fn pending_queue_file_path(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: ChannelId,
@@ -150,11 +150,11 @@ fn pending_dispatch_marker_channel_id(path: &Path) -> Option<u64> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PendingQueueTmpCleanupAudit {
+pub struct PendingQueueTmpCleanupAudit {
     pub(crate) channel_id: Option<u64>,
     pub(crate) path: PathBuf,
     pub(crate) age_secs: Option<u64>,
-    pub(crate) action: &'static str,
+    pub action: &'static str,
     pub(crate) error: Option<String>,
 }
 
@@ -291,7 +291,7 @@ pub(super) fn cleanup_stale_pending_queue_tmp_files_under_root(
     audits
 }
 
-pub(crate) fn cleanup_stale_pending_queue_tmp_files_all_tokens() -> Vec<PendingQueueTmpCleanupAudit>
+pub fn cleanup_stale_pending_queue_tmp_files_all_tokens() -> Vec<PendingQueueTmpCleanupAudit>
 {
     let Some(root) = pending_queue_root() else {
         return Vec::new();
@@ -436,7 +436,7 @@ fn refuse_metadata_loss(path: &Path) -> Result<(), String> {
 /// Write-through: save a single channel's queue to disk.
 /// If the queue is empty the file is removed.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn save_channel_queue(
+pub fn save_channel_queue(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: ChannelId,
@@ -530,7 +530,7 @@ pub(super) fn log_queue_persistence_rollback(
     );
 }
 
-pub(crate) fn save_channel_pending_dispatch_marker(
+pub fn save_channel_pending_dispatch_marker(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: ChannelId,
@@ -584,7 +584,7 @@ pub(super) fn remove_channel_pending_dispatch_marker(
 /// Remove persisted pending-queue files for one channel across all token
 /// namespaces for the provider. Used by force-cancel recovery when the live
 /// session key is unavailable or stale but the channel still owns queued work.
-pub(crate) fn remove_channel_pending_queue_files_all_tokens(
+pub fn remove_channel_pending_queue_files_all_tokens(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> usize {
@@ -623,7 +623,7 @@ pub(crate) fn remove_channel_pending_queue_files_all_tokens(
     }
     removed
 }
-pub(crate) fn pending_queue_item_to_intervention(
+pub fn pending_queue_item_to_intervention(
     item: PendingQueueItem,
     reference_wall_time: SystemTime,
     reference_instant: Instant,
@@ -710,7 +710,7 @@ pub(crate) fn pending_queue_item_to_intervention(
     }
 }
 
-pub(crate) fn load_channel_pending_dispatch_marker(
+pub fn load_channel_pending_dispatch_marker(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: ChannelId,
@@ -722,7 +722,7 @@ pub(crate) fn load_channel_pending_dispatch_marker(
 
 /// Like `load_channel_pending_dispatch_marker`, but only a missing marker reads as none; a root,
 /// read or parse failure is an error.
-pub(crate) fn load_channel_pending_dispatch_marker_checked(
+pub fn load_channel_pending_dispatch_marker_checked(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: ChannelId,
@@ -760,7 +760,7 @@ fn pending_queue_items_to_interventions(
 
 /// Only reads files in this bot's token-namespaced subdirectory.
 /// Returns `(queues, dispatch_role_overrides)` so the caller can restore both.
-pub(crate) fn load_pending_queues(
+pub fn load_pending_queues(
     provider: &ProviderKind,
     token_hash: &str,
 ) -> (
@@ -789,7 +789,7 @@ pub(crate) fn load_pending_queues(
 }
 
 #[derive(Default)]
-pub(crate) struct PendingQueueRecovery {
+pub struct PendingQueueRecovery {
     pub(crate) queues: HashMap<ChannelId, Vec<Intervention>>,
     pub(crate) overrides: HashMap<ChannelId, ChannelId>,
     pub(crate) quarantined: Vec<(ChannelId, String)>,
@@ -798,7 +798,7 @@ pub(crate) struct PendingQueueRecovery {
     pub(crate) scan_errors: Vec<String>,
 }
 
-pub(crate) fn load_pending_dispatch_markers(
+pub fn load_pending_dispatch_markers(
     provider: &ProviderKind,
     token_hash: &str,
 ) -> Vec<PendingDispatchMarker> {
@@ -834,7 +834,7 @@ pub(super) fn load_channel_pending_queue(
 
 /// Like `load_channel_pending_queue`, but only a missing file reads as empty; a root, read or
 /// parse failure is an error, so a caller never rewrites a queue it could not read.
-pub(crate) fn load_channel_pending_queue_checked(
+pub fn load_channel_pending_queue_checked(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: ChannelId,
@@ -843,7 +843,7 @@ pub(crate) fn load_channel_pending_queue_checked(
 }
 
 /// Log a structured warning for legacy pending queue files at the old flat path.
-pub(crate) fn warn_legacy_pending_queue_files(provider: &ProviderKind) {
+pub fn warn_legacy_pending_queue_files(provider: &ProviderKind) {
     let Some(root) = pending_queue_root() else {
         return;
     };

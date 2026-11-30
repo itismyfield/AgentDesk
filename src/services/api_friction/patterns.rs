@@ -29,7 +29,7 @@ type LatestPatternEventRow = (
 );
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct ApiFrictionPattern {
+pub struct ApiFrictionPattern {
     pub fingerprint: String,
     pub endpoint: String,
     pub friction_type: String,

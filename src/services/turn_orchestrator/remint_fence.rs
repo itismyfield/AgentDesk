@@ -176,7 +176,7 @@ impl ChannelMailboxRegistry {
     }
 
     /// Distinct channels this registry has served; grows for the process life.
-    pub(crate) fn remint_fence_cells(&self) -> usize {
+    pub fn remint_fence_cells(&self) -> usize {
         self.remint_fences.len()
     }
 

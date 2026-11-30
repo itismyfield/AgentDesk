@@ -25,17 +25,17 @@ impl ChannelMailboxState {
 }
 
 impl ChannelMailboxHandle {
-    pub(crate) fn recovery_done(&self) -> &Arc<RecoveryDoneSignal> {
+    pub fn recovery_done(&self) -> &Arc<RecoveryDoneSignal> {
         &self.recovery_done
     }
 
-    pub(crate) fn same_actor(&self, other: &Self) -> bool {
+    pub fn same_actor(&self, other: &Self) -> bool {
         self.sender.same_channel(&other.sender)
     }
 }
 
 impl ChannelMailboxRegistry {
-    pub(crate) fn handle(&self, channel_id: ChannelId) -> ChannelMailboxHandle {
+    pub fn handle(&self, channel_id: ChannelId) -> ChannelMailboxHandle {
         if let Some(existing) = self.handles.get(&channel_id) {
             return existing.clone();
         }

@@ -48,7 +48,7 @@ fn fresh(entry: &Entry, now: i64) -> bool {
     (0..super::DISK_TTL_MS).contains(&now.saturating_sub(entry.at_epoch_ms))
 }
 
-pub(in crate::services::discord) fn record(
+pub fn record(
     provider: &ProviderKind,
     channel: ChannelId,
     primary: MessageId,
@@ -99,7 +99,7 @@ pub(in crate::services::discord) fn record(
     runtime_store::fsync_parent_dir(&path).map_err(|e| e.to_string())
 }
 
-pub(in crate::services::discord) fn read(
+pub fn read(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> HashSet<u64> {
@@ -119,7 +119,7 @@ pub(in crate::services::discord) fn read(
 #[cfg(any(test, feature = "test-support"))]
 static FAIL_WRITES: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) struct FailureGuard(PathBuf, u64);
+pub struct FailureGuard(PathBuf, u64);
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for FailureGuard {
     fn drop(&mut self) {
@@ -130,7 +130,7 @@ impl Drop for FailureGuard {
     }
 }
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn fail_writes_for_tests(provider: &ProviderKind, channel: ChannelId) -> FailureGuard {
+pub fn fail_writes_for_tests(provider: &ProviderKind, channel: ChannelId) -> FailureGuard {
     let path = path(provider).expect("test runtime root");
     FAIL_WRITES
         .lock()

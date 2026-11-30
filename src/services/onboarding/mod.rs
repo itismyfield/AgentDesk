@@ -101,7 +101,7 @@ struct OnboardingDraftChannelAssignment {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
-pub(crate) struct OnboardingDraft {
+pub struct OnboardingDraft {
     version: u8,
     updated_at_ms: i64,
     step: u8,

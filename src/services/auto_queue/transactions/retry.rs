@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::{
 use serde_json::json;
 use sqlx::PgPool;
 
-pub(crate) async fn create_retry_dispatch_pg(
+pub async fn create_retry_dispatch_pg(
     pool: &PgPool,
     meta: &RetryDispatchMeta,
 ) -> Result<String, String> {

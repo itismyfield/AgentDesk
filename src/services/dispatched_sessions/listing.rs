@@ -46,7 +46,7 @@ pub async fn list_dispatched_sessions(
     Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
 }
 
-pub(crate) async fn list_dispatched_sessions_pg(
+pub async fn list_dispatched_sessions_pg(
     pool: &sqlx::PgPool,
     include_all: bool,
 ) -> Result<Vec<serde_json::Value>, String> {

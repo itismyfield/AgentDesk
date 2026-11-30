@@ -5,7 +5,7 @@ impl Owner {
     /// Positive no-content ends this attempt; the original keeps its queue slot and receipt.
     /// Only the distinct successor may acquire a new effect permit.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn successor_not_sent(
+    pub fn successor_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
@@ -42,7 +42,7 @@ impl Owner {
     }
 
     /// When `tick` next settles: the head's retention, or the front's readiness or retry due.
-    pub(crate) fn settle_due(&self) -> Option<u64> {
+    pub fn settle_due(&self) -> Option<u64> {
         let front = self.front_hold().map(|hold| hold.due_at_ms);
         let front = [front, self.retry_due()].into_iter().flatten().min();
         self.head_due().or(front)
@@ -62,7 +62,7 @@ impl Owner {
         }
     }
 
-    pub(crate) fn tick(&mut self, now: u64) -> Result<(), String> {
+    pub fn tick(&mut self, now: u64) -> Result<(), String> {
         self.refuse_expired_front(now)?;
         let mut next = self.snapshot.clone();
         next.consume_retry_due(now);
@@ -93,7 +93,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(crate) fn settle(
+    pub fn settle(
         &mut self,
         key: &AttemptRef,
         delivered: bool,
@@ -150,7 +150,7 @@ impl Owner {
 
     /// A refusal before any key that a later look may clear: the attempt ends unretained and the
     /// original keeps its queue slot and ticket for the next wake.
-    pub(crate) fn hold_not_sent(
+    pub fn hold_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
@@ -159,7 +159,7 @@ impl Owner {
     }
 
     /// The exact leaf proved no key; leave its original and first readiness due in one commit.
-    pub(crate) fn hold_readiness_not_sent(
+    pub fn hold_readiness_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
@@ -203,7 +203,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(crate) fn retain_not_sent(
+    pub fn retain_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
@@ -271,7 +271,7 @@ impl Owner {
         }
     }
 
-    pub(crate) fn notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
+    pub fn notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
         if let Some(told) = self.refusal_told(key) {
             return told;
         }
@@ -441,7 +441,7 @@ impl SnapshotV2 {
 impl Owner {
     /// Requeues every proven-unsent retained input, and takes a told input's queued copies out, in
     /// one commit; returns the entries it moved, and nothing moves when the commit fails.
-    pub(crate) fn requeue_known_not_sent(&mut self) -> Result<Vec<RetainedInput>, String> {
+    pub fn requeue_known_not_sent(&mut self) -> Result<Vec<RetainedInput>, String> {
         let mut next = self.snapshot.clone();
         let from = (next.head_injection.as_ref()).map_or(0, |head| head.members().count());
         let isolated = next.isolate_told_copies(from);

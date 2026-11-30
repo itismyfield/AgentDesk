@@ -3,12 +3,12 @@
 use crate::services::provider::ProviderKind;
 
 /// A turn the server started or dequeued, named by the message id it claimed the mailbox with.
-pub(crate) fn turn(provider: &ProviderKind, channel_id: u64, user_msg_id: u64) -> String {
+pub fn turn(provider: &ProviderKind, channel_id: u64, user_msg_id: u64) -> String {
     format!("turn:{}:{channel_id}:{user_msg_id}", provider.as_str())
 }
 
 /// The durable row of the turn a busy pane is running, as the injection target verified it.
-pub(crate) struct Holder<'a> {
+pub struct Holder<'a> {
     pub session: &'a str,
     pub user_msg_id: u64,
     pub started_at: &'a str,
@@ -18,7 +18,7 @@ pub(crate) struct Holder<'a> {
 }
 
 /// None when the holder names no single turn: a TUI-direct row (id 0) without its start offset.
-pub(crate) fn busy(
+pub fn busy(
     provider: &ProviderKind,
     channel_id: u64,
     holder: &Holder<'_>,

@@ -2,7 +2,7 @@ use super::*;
 use crate::services::discord::runtime_store;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fault {
+pub enum Fault {
     None,
     Before,
     #[cfg(test)]
@@ -73,7 +73,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(crate) fn recover(&mut self) -> Result<(), String> {
+    pub fn recover(&mut self) -> Result<(), String> {
         let Some((candidate, _)) = self.pending.as_ref() else {
             return Ok(());
         };

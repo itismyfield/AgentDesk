@@ -4,7 +4,7 @@ use sqlx::PgPool;
 
 /// A key the row kept as an alias resolves to its primary; a key naming no row is returned as
 /// asked so the caller's own not-found answer stands. Diverging evidence is an error.
-pub(crate) async fn current_session_key_pg(
+pub async fn current_session_key_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Result<String, String> {

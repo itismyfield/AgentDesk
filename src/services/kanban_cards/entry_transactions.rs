@@ -9,7 +9,7 @@ use sqlx::PgPool;
 
 /// Refuses while a dispatch is live; otherwise skips the card's pending auto-queue
 /// entries and stamps the card in one transaction.
-pub(crate) async fn soft_delete_card_pg(
+pub async fn soft_delete_card_pg(
     pool: &PgPool,
     card_id: &str,
 ) -> Result<CardDeleteOutcome, String> {

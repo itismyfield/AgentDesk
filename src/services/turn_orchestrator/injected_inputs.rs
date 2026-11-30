@@ -4,7 +4,7 @@ use super::*;
 use crate::services::discord::inject_disposition::{self as disposition, InjectionOutcome};
 
 /// iMessage refusal reasons for a handback that was never written, or whose result never came back.
-pub(crate) const HANDBACK_NOT_WRITTEN: &str = "handback_persistence";
+pub const HANDBACK_NOT_WRITTEN: &str = "handback_persistence";
 pub(crate) const HANDBACK_UNKNOWN: &str = "handback_unknown";
 /// Front-handback attempts, each after its delay; the reservation holds between them.
 const HANDBACK_DELAYS: [Duration; 4] = [
@@ -20,16 +20,16 @@ pub(crate) struct InjectionLease(std::sync::atomic::AtomicBool);
 
 /// A live reservation. Not `Clone`: settling or abandoning consumes it.
 #[derive(Debug)]
-pub(crate) struct InjectionTicket {
+pub struct InjectionTicket {
     lease: Arc<InjectionLease>,
     message: Option<MessageId>,
 }
 
 /// The mailbox claim the owner judged: token, kind and message.
-pub(crate) type ExpectedClaim = Option<(Arc<CancelToken>, ActiveTurnKind, Option<MessageId>)>;
+pub type ExpectedClaim = Option<(Arc<CancelToken>, ActiveTurnKind, Option<MessageId>)>;
 
 #[derive(Debug)]
-pub(crate) enum ReserveOutcome {
+pub enum ReserveOutcome {
     Reserved(InjectionTicket),
     /// The message is already queued, reserved for dispatch, or held by the active turn.
     Owned,
@@ -41,14 +41,14 @@ pub(crate) enum ReserveOutcome {
     Unavailable,
 }
 
-pub(crate) enum InjectionSettlement {
+pub enum InjectionSettlement {
     /// The pane took the input or may have; nothing is queued.
     Delivered(InjectionOutcome),
     /// Nothing reached the pane: the input takes the queue front, the place it reserved.
     HandBack(Box<Intervention>),
 }
 
-pub(crate) enum SettleOutcome {
+pub enum SettleOutcome {
     Committed {
         queue_exit_events: Vec<QueueExitEvent>,
     },
@@ -433,7 +433,7 @@ pub(super) fn abandon(
 impl ChannelMailboxHandle {
     /// Reserves the mailbox order for one injection when the claim is still `expected_claim` and
     /// nothing waits ahead in memory or on disk; later input queues behind it until it settles.
-    pub(crate) async fn reserve_injection(
+    pub async fn reserve_injection(
         &self,
         message_id: Option<MessageId>,
         expected_claim: ExpectedClaim,
@@ -452,7 +452,7 @@ impl ChannelMailboxHandle {
     }
 
     /// One settle attempt. A message the actor never received returns its ticket uncommitted.
-    pub(crate) async fn settle_injected_input(
+    pub async fn settle_injected_input(
         &self,
         ticket: InjectionTicket,
         settlement: InjectionSettlement,
@@ -479,7 +479,7 @@ impl ChannelMailboxHandle {
 
     /// Writes `intervention` to the queue front with the same reservation, retrying only writes
     /// known not to have landed; when every attempt fails the reservation is abandoned.
-    pub(crate) async fn hand_back_injected_input(
+    pub async fn hand_back_injected_input(
         &self,
         mut ticket: InjectionTicket,
         intervention: Intervention,

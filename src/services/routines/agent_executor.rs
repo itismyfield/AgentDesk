@@ -3,12 +3,12 @@ use chrono::{DateTime, Duration, Utc};
 
 mod execution;
 mod launch;
-pub(crate) use launch::RoutineLaunchRuntime;
+pub use launch::RoutineLaunchRuntime;
 use launch::RoutineTurnLaunch;
 mod owner_input;
 use owner_input::AgentStartDisposition;
 mod owned_session;
-pub(crate) mod reliability;
+pub mod reliability;
 mod run_policy;
 mod settlement;
 pub(crate) mod start_deferral;
@@ -46,7 +46,7 @@ pub struct RoutineAgentExecutor {
 }
 
 #[derive(Clone)]
-pub(crate) struct RoutineAgentPorts {
+pub struct RoutineAgentPorts {
     pub(crate) bot_http: Option<Arc<dyn RoutineBotHttpPort>>,
     pub(crate) failure_admission: Arc<dyn RoutineFailureAdmissionPort>,
     pub(crate) owner_input: Option<Arc<dyn OwnerInputRuntimePort>>,
@@ -95,8 +95,8 @@ impl AgentTurnCompletionEvidence {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct AgentTurnCompletion {
-    pub(crate) assistant_message: Option<String>,
+pub struct AgentTurnCompletion {
+    pub assistant_message: Option<String>,
     duration_ms: Option<i64>,
     created_at: DateTime<Utc>,
     pub(crate) evidence: AgentTurnCompletionEvidence,
@@ -104,7 +104,7 @@ pub(crate) struct AgentTurnCompletion {
 }
 
 impl RoutineAgentExecutor {
-    pub(crate) fn new<R: RoutineLaunchRuntime + 'static>(
+    pub fn new<R: RoutineLaunchRuntime + 'static>(
         pool: Arc<PgPool>,
         launch: Option<Arc<R>>,
         ports: RoutineAgentPorts,
@@ -869,7 +869,7 @@ impl RoutineAgentExecutor {
         fail_running_agent_run(store, run, closing, pause_on_terminal_failure).await
     }
 
-    pub(crate) async fn teardown_fresh_agent_session(
+    pub async fn teardown_fresh_agent_session(
         &self,
         store: &RoutineStore,
         routine_id: &str,
@@ -960,7 +960,7 @@ impl RoutineAgentExecutor {
     /// stranded orphan still carries its turn-start `turn_active`/`working`
     /// status (recovery never updates `sessions`), so a status check would skip
     /// the very orphan this reap must collect.
-    pub(crate) async fn teardown_recovered_fresh_session(
+    pub async fn teardown_recovered_fresh_session(
         &self,
         store: &RoutineStore,
         recovered: &RecoveredRoutineRun,
@@ -1232,7 +1232,7 @@ fn routine_thread_title(routine_name: &str, agent_id: &str) -> String {
     base.chars().take(90).collect()
 }
 
-pub(crate) fn routine_agent_session_name(routine_name: &str, agent_id: &str) -> String {
+pub fn routine_agent_session_name(routine_name: &str, agent_id: &str) -> String {
     // Put the distinguishing routine name FIRST: `build_tmux_session_name`
     // truncates to 44 chars, so leading with `agent_id` made two routines on the
     // same agent collide to one tmux session (reusing provider/transcript state)
@@ -1614,10 +1614,10 @@ fn attempts_include_fallback(attempts: &Value) -> bool {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_access {
-    pub(crate) use super::owner_input::test_access::bind_observer;
+pub mod test_access {
+    pub use super::owner_input::test_access::bind_observer;
 
-    pub(crate) fn attempts_include_fallback(attempts: &serde_json::Value) -> bool {
+    pub fn attempts_include_fallback(attempts: &serde_json::Value) -> bool {
         super::attempts_include_fallback(attempts)
     }
 }
@@ -2379,4 +2379,4 @@ pub(crate) mod tests {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod owner_hook_tests;
+pub mod owner_hook_tests;

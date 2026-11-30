@@ -3,7 +3,7 @@
 use crate::services::provider::ProviderKind;
 
 /// Reads which persisted inflight record claims `tmux_name`; the owner runtime supplies it.
-pub(crate) type InflightEpisodeProbe = fn(&ProviderKind, &str) -> InflightEpisodeLookup;
+pub type InflightEpisodeProbe = fn(&ProviderKind, &str) -> InflightEpisodeLookup;
 
 /// Stable identity of one persisted inflight episode.
 ///
@@ -29,7 +29,7 @@ pub(crate) type InflightEpisodeProbe = fn(&ProviderKind, &str) -> InflightEpisod
 /// collide on `started_at`'s one-second resolution, and a legacy row may have
 /// no `turn_nonce` to break the tie.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct InflightEpisodeIdentity {
+pub struct InflightEpisodeIdentity {
     pub(crate) started_at: String,
     pub(crate) user_msg_id: u64,
     pub(crate) turn_nonce: Option<String>,
@@ -42,7 +42,7 @@ pub(crate) struct InflightEpisodeIdentity {
 /// that could not happen, and a claim that is not attributable to one episode,
 /// are both "we do not know", and neither is evidence that no turn is running.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum InflightEpisodeLookup {
+pub enum InflightEpisodeLookup {
     /// Exactly one non-`rebind_origin` row claims this tmux session.
     Claimed(InflightEpisodeIdentity),
     /// The store was readable and no row claims this tmux session.

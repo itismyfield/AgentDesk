@@ -5,14 +5,14 @@ use tokio::sync::Mutex;
 
 use super::{KakaoClient, KakaoEnvironment, KakaoError, configured_accounts};
 
-pub(crate) fn calendar_enabled() -> Result<bool, KakaoError> {
+pub fn calendar_enabled() -> Result<bool, KakaoError> {
     Ok(crate::utils::env_flag(
         "AGENTDESK_KAKAO_CALENDAR_ENABLED",
         false,
     ))
 }
 
-pub(crate) fn calendar_accounts() -> Result<Vec<String>, KakaoError> {
+pub fn calendar_accounts() -> Result<Vec<String>, KakaoError> {
     if !calendar_enabled()? {
         return Err(KakaoError::Disabled);
     }

@@ -9,13 +9,13 @@ mod gemini;
 pub(super) mod key;
 mod parser;
 mod request;
-pub(crate) use key::{KeyLookupOutcome, SecretString};
+pub use key::{KeyLookupOutcome, SecretString};
 pub(super) use parser::parse_response;
 
 pub(super) type PolicySource = Arc<dyn Fn() -> Option<DecisionGateConfig> + Send + Sync>;
 static INSTALLED: OnceLock<Arc<DecisionGate>> = OnceLock::new();
 
-pub(crate) struct DecisionGate {
+pub struct DecisionGate {
     source: PolicySource,
     key: Option<SecretString>,
     client: Option<reqwest::Client>,
@@ -44,12 +44,12 @@ impl DecisionGate {
         }
     }
 
-    pub(crate) fn availability(&self, scope: &Scope) -> Result<Duration, OffReason> {
+    pub fn availability(&self, scope: &Scope) -> Result<Duration, OffReason> {
         self.policy_for(scope)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn for_test(
+    pub fn for_test(
         config: DecisionGateConfig,
         key: Option<&str>,
         endpoint: String,
@@ -70,7 +70,7 @@ impl DecisionGate {
         policy::resolve(&config, scope)
     }
 
-    pub(crate) async fn decide(&self, request: &DecisionRequest) -> DecisionAttempt {
+    pub async fn decide(&self, request: &DecisionRequest) -> DecisionAttempt {
         let start = Instant::now();
         let result = self.attempt(request, start).await;
         let (result, input_tokens) = match result {
@@ -119,7 +119,7 @@ pub(super) fn install(gate: Arc<DecisionGate>, outcome: KeyLookupOutcome) -> boo
     true
 }
 
-pub(crate) fn installed() -> Option<&'static Arc<DecisionGate>> {
+pub fn installed() -> Option<&'static Arc<DecisionGate>> {
     INSTALLED.get()
 }
 

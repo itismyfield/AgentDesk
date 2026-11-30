@@ -22,7 +22,7 @@ use super::{
 /// `pub(crate)` so the public worker entry point `execute_intake_turn_core`
 /// can accept `&Arc<SharedData>` from a non-`services::discord` caller
 /// (Phase 3 worker polling loop).
-pub(crate) struct SharedData {
+pub struct SharedData {
     pub(in crate::services) engine: Arc<EngineRuntime>,
     /// Bot settings — mostly reads, rare writes
     pub(in crate::services) settings: tokio::sync::RwLock<DiscordBotSettings>,

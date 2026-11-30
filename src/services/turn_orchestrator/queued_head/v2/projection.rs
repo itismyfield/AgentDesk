@@ -138,7 +138,7 @@ pub(crate) async fn readopt(
 
 impl Owner {
     /// The committed snapshot a checked purge compares, namespace included.
-    pub(crate) fn fingerprint(&self) -> Result<String, String> {
+    pub fn fingerprint(&self) -> Result<String, String> {
         serde_json::to_string(&self.snapshot).map_err(|e| e.to_string())
     }
 
@@ -218,7 +218,7 @@ impl ChannelMailboxState {
 impl ChannelMailboxSnapshot {
     /// Whether a repair must leave the channel alone: input waits in either queue, or the V2 owner
     /// holds an attempted, owed or unclosed input that the waiting depth does not count.
-    pub(crate) fn holds_input(&self) -> bool {
+    pub fn holds_input(&self) -> bool {
         self.queue_depth() > 0 || self.v2_queue.is_some_and(|(_, held)| held)
     }
 }

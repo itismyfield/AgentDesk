@@ -1,9 +1,9 @@
 //! Engine-owned runtime state shared by messenger adapters.
 
-pub(crate) mod health_port;
+pub mod health_port;
 pub(crate) mod legacy_state;
-pub(crate) mod relay_state;
-pub(crate) mod session;
+pub mod relay_state;
+pub mod session;
 
 use std::{ops::Deref, sync::Arc};
 
@@ -11,24 +11,24 @@ use self::legacy_state::LegacyState;
 use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
-pub(crate) struct PolicyRuntime {
-    pub(in crate::services) engine: Option<crate::engine::PolicyEngine>,
+pub struct PolicyRuntime {
+    pub engine: Option<crate::engine::PolicyEngine>,
 }
 
-pub(crate) struct EngineRuntime {
+pub struct EngineRuntime {
     legacy: LegacyState,
-    pub(in crate::services) mailboxes: ChannelMailboxRegistry,
-    pub(in crate::services) watcher_registry: Arc<relay_state::RegistryState>,
-    pub(in crate::services) skills_cache: tokio::sync::RwLock<Vec<(String, String)>>,
-    pub(in crate::services) last_turn_at: std::sync::Mutex<Option<String>>,
-    pub(in crate::services) provider: ProviderKind,
-    pub(in crate::services) api_port: u16,
-    pub(in crate::services) pg_pool: Option<sqlx::PgPool>,
-    pub(in crate::services) policy: PolicyRuntime,
+    pub mailboxes: ChannelMailboxRegistry,
+    pub watcher_registry: Arc<relay_state::RegistryState>,
+    pub skills_cache: tokio::sync::RwLock<Vec<(String, String)>>,
+    pub last_turn_at: std::sync::Mutex<Option<String>>,
+    pub provider: ProviderKind,
+    pub api_port: u16,
+    pub pg_pool: Option<sqlx::PgPool>,
+    pub policy: PolicyRuntime,
 }
 
 impl EngineRuntime {
-    pub(in crate::services) fn new(
+    pub fn new(
         provider: ProviderKind,
         api_port: u16,
         pg_pool: Option<sqlx::PgPool>,
@@ -70,7 +70,7 @@ impl EngineRuntime {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services) fn record_allocations_for_tests() -> AllocationRecorder {
+    pub fn record_allocations_for_tests() -> AllocationRecorder {
         let records: AllocationLog = Default::default();
         ALLOCATIONS.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -98,13 +98,13 @@ std::thread_local! {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services) struct AllocationRecorder {
+pub struct AllocationRecorder {
     records: AllocationLog,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl AllocationRecorder {
-    pub(in crate::services) fn finish(self) -> Vec<std::sync::Weak<EngineRuntime>> {
+    pub fn finish(self) -> Vec<std::sync::Weak<EngineRuntime>> {
         self.records.take()
     }
 }
@@ -116,24 +116,24 @@ impl Drop for AllocationRecorder {
     }
 }
 
-pub(in crate::services) mod lease {
+pub mod lease {
     //! Private lease state and its existing atomic transitions.
 
     use poise::serenity_prelude::ChannelId;
     use std::sync::{Arc, atomic::AtomicBool};
 
     #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-    pub(in crate::services) struct DeliveryLeaseKey {
+    pub struct DeliveryLeaseKey {
         pub(in crate::services) channel_id: ChannelId,
-        pub(in crate::services) generation: u64,
-        pub(in crate::services) user_msg_id: u64,
+        pub generation: u64,
+        pub user_msg_id: u64,
         turn_started_at: Option<String>,
         turn_start_offset: Option<u64>,
     }
 
     impl DeliveryLeaseKey {
         #[track_caller]
-        pub(in crate::services) fn new(
+        pub fn new(
             channel_id: ChannelId,
             generation: u64,
             user_msg_id: u64,
@@ -151,7 +151,7 @@ pub(in crate::services) mod lease {
         }
 
         #[track_caller]
-        pub(in crate::services) fn new_for_site(
+        pub fn new_for_site(
             channel_id: ChannelId,
             generation: u64,
             user_msg_id: u64,
@@ -171,7 +171,7 @@ pub(in crate::services) mod lease {
         }
 
         #[track_caller]
-        pub(in crate::services) fn new_for_site_with_fallback_offset(
+        pub fn new_for_site_with_fallback_offset(
             channel_id: ChannelId,
             generation: u64,
             user_msg_id: u64,
@@ -234,12 +234,12 @@ pub(in crate::services) mod lease {
             }
         }
 
-        pub(in crate::services) fn channel_id(&self) -> ChannelId {
+        pub fn channel_id(&self) -> ChannelId {
             self.channel_id
         }
 
         #[cfg(any(test, feature = "test-support"))]
-        pub(in crate::services) fn is_degenerate_legacy(&self) -> bool {
+        pub fn is_degenerate_legacy(&self) -> bool {
             self.user_msg_id == 0
                 && self.turn_started_at.is_none()
                 && self.turn_start_offset.is_none()
@@ -251,7 +251,7 @@ pub(in crate::services) mod lease {
     const TAG_COMMITTED: u8 = 2;
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub(in crate::services) enum LeaseHolder {
+    pub enum LeaseHolder {
         Watcher { instance_id: u64 },
 
         Sink,
@@ -262,7 +262,7 @@ pub(in crate::services) mod lease {
     }
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub(in crate::services) enum LeaseOutcome {
+    pub enum LeaseOutcome {
         Delivered,
 
         NotDelivered,
@@ -295,7 +295,7 @@ pub(in crate::services) mod lease {
         },
     }
 
-    pub(in crate::services) struct DeliveryLeaseCell {
+    pub struct DeliveryLeaseCell {
         channel_id: ChannelId,
 
         state_tag: std::sync::atomic::AtomicU8,
@@ -317,7 +317,7 @@ pub(in crate::services) mod lease {
     struct PayloadLockMarker;
 
     #[derive(Debug)]
-    pub(in crate::services) enum LeaseSnapshot {
+    pub enum LeaseSnapshot {
         Unleased,
         Leased {
             holder: LeaseHolder,
@@ -370,8 +370,8 @@ pub(in crate::services) mod lease {
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(in crate::services) struct IdentityMatchedLease {
-        pub(in crate::services) end: u64,
+    pub struct IdentityMatchedLease {
+        pub end: u64,
 
         pub(in crate::services) deadline_ms: Option<u64>,
     }
@@ -392,7 +392,7 @@ pub(in crate::services) mod lease {
     }
 
     impl LeaseSnapshot {
-        pub(in crate::services) fn identity_matched(
+        pub fn identity_matched(
             &self,
             expected_key: &DeliveryLeaseKey,
         ) -> Option<IdentityMatchedLease> {
@@ -418,7 +418,7 @@ pub(in crate::services) mod lease {
     }
 
     impl DeliveryLeaseCell {
-        pub(in crate::services) fn new(channel_id: ChannelId) -> Self {
+        pub fn new(channel_id: ChannelId) -> Self {
             Self {
                 channel_id,
                 state_tag: std::sync::atomic::AtomicU8::new(TAG_UNLEASED),
@@ -429,15 +429,15 @@ pub(in crate::services) mod lease {
             }
         }
 
-        pub(in crate::services) fn channel_id(&self) -> ChannelId {
+        pub fn channel_id(&self) -> ChannelId {
             self.channel_id
         }
 
-        pub(in crate::services) fn read(&self) -> LeaseSnapshot {
+        pub fn read(&self) -> LeaseSnapshot {
             self.with_state_locked(|snapshot| snapshot)
         }
 
-        pub(in crate::services) fn with_state_locked<T>(
+        pub fn with_state_locked<T>(
             &self,
             act: impl FnOnce(LeaseSnapshot) -> T,
         ) -> T {
@@ -517,7 +517,7 @@ pub(in crate::services) mod lease {
             matches
         }
 
-        pub(in crate::services) fn watcher_reservation_matches(
+        pub fn watcher_reservation_matches(
             &self,
             expected_cancel: &Arc<AtomicBool>,
         ) -> bool {
@@ -533,7 +533,7 @@ pub(in crate::services) mod lease {
                 .is_some_and(|reservation| Arc::ptr_eq(&reservation.cancel, expected_cancel))
         }
 
-        pub(in crate::services) fn try_acquire(
+        pub fn try_acquire(
             &self,
             key: DeliveryLeaseKey,
             holder: LeaseHolder,
@@ -572,7 +572,7 @@ pub(in crate::services) mod lease {
             true
         }
 
-        pub(in crate::services) fn commit(
+        pub fn commit(
             &self,
             holder: LeaseHolder,
             key: DeliveryLeaseKey,
@@ -617,7 +617,7 @@ pub(in crate::services) mod lease {
             }
         }
 
-        pub(in crate::services) fn release(
+        pub fn release(
             &self,
             holder: LeaseHolder,
             key: DeliveryLeaseKey,
@@ -668,7 +668,7 @@ pub(in crate::services) mod lease {
             true
         }
 
-        pub(in crate::services) fn renew(
+        pub fn renew(
             &self,
             holder: LeaseHolder,
             key: DeliveryLeaseKey,
@@ -696,7 +696,7 @@ pub(in crate::services) mod lease {
             false
         }
 
-        pub(in crate::services) fn reclaim_if_expired(&self, now_ms: u64) -> bool {
+        pub fn reclaim_if_expired(&self, now_ms: u64) -> bool {
             use std::sync::atomic::Ordering;
             let mut guard = self
                 .payload
@@ -736,7 +736,7 @@ pub(in crate::services) mod lease {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services) fn payload_lock_entries_for_test() -> usize {
+    pub fn payload_lock_entries_for_test() -> usize {
         PAYLOAD_LOCK_ENTRIES.with(std::cell::Cell::get)
     }
 
@@ -751,11 +751,11 @@ pub(in crate::services) mod lease {
 
     #[cfg(any(test, feature = "test-support"))]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(in crate::services) struct LeaseToken(NonZeroU64);
+    pub struct LeaseToken(NonZeroU64);
 
     #[cfg(any(test, feature = "test-support"))]
     impl LeaseToken {
-        pub(in crate::services) fn next() -> Self {
+        pub fn next() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let value = NEXT
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
@@ -773,11 +773,11 @@ pub(in crate::services) mod lease {
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services) struct ConsumedCoordinate(NonZeroU64);
+    pub struct ConsumedCoordinate(NonZeroU64);
 
     #[cfg(any(test, feature = "test-support"))]
     impl ConsumedCoordinate {
-        pub(in crate::services) fn new(value: u64) -> Option<Self> {
+        pub fn new(value: u64) -> Option<Self> {
             NonZeroU64::new(value).map(Self)
         }
 
@@ -787,14 +787,14 @@ pub(in crate::services) mod lease {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services) struct Acquired;
+    pub struct Acquired;
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services) struct Committed;
+    pub struct Committed;
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services) struct Released;
+    pub struct Released;
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services) trait GuardState {
+    pub trait GuardState {
         const RELEASE_ON_DROP: bool;
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -811,7 +811,7 @@ pub(in crate::services) mod lease {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services) struct PinnedLeaseCell<S: GuardState> {
+    pub struct PinnedLeaseCell<S: GuardState> {
         cell: Arc<DeliveryLeaseCell>,
         key: DeliveryLeaseKey,
         coordinate: ConsumedCoordinate,
@@ -822,7 +822,7 @@ pub(in crate::services) mod lease {
 
     #[cfg(any(test, feature = "test-support"))]
     impl PinnedLeaseCell<Acquired> {
-        pub(in crate::services) fn acquire(
+        pub fn acquire(
             cell: Arc<DeliveryLeaseCell>,
             key: DeliveryLeaseKey,
             coordinate: ConsumedCoordinate,
@@ -843,7 +843,7 @@ pub(in crate::services) mod lease {
                 })
         }
 
-        pub(in crate::services) fn renew(&self, deadline_ms: u64) -> bool {
+        pub fn renew(&self, deadline_ms: u64) -> bool {
             self.cell.renew_exact(
                 &self.cell,
                 &self.key,
@@ -853,12 +853,12 @@ pub(in crate::services) mod lease {
             )
         }
 
-        pub(in crate::services) fn matches(&self) -> bool {
+        pub fn matches(&self) -> bool {
             self.cell
                 .matches_exact(&self.cell, &self.key, self.token, self.coordinate)
         }
 
-        pub(in crate::services) fn commit(
+        pub fn commit(
             mut self,
             outcome: LeaseOutcome,
         ) -> Result<PinnedLeaseCell<Committed>, Self> {
@@ -883,7 +883,7 @@ pub(in crate::services) mod lease {
             Ok(successor)
         }
 
-        pub(in crate::services) fn reclaim_if_expired(&self, now_ms: u64) -> bool {
+        pub fn reclaim_if_expired(&self, now_ms: u64) -> bool {
             self.cell.reclaim_exact_if_expired(
                 &self.cell,
                 &self.key,
@@ -893,7 +893,7 @@ pub(in crate::services) mod lease {
             )
         }
 
-        pub(in crate::services) fn release(mut self) -> Result<PinnedLeaseCell<Released>, Self> {
+        pub fn release(mut self) -> Result<PinnedLeaseCell<Released>, Self> {
             if !self.release_owned_state() {
                 return Err(self);
             }
@@ -905,7 +905,7 @@ pub(in crate::services) mod lease {
 
     #[cfg(any(test, feature = "test-support"))]
     impl PinnedLeaseCell<Committed> {
-        pub(in crate::services) fn release(mut self) -> Result<PinnedLeaseCell<Released>, Self> {
+        pub fn release(mut self) -> Result<PinnedLeaseCell<Released>, Self> {
             if !self.release_owned_state() {
                 return Err(self);
             }
@@ -917,14 +917,14 @@ pub(in crate::services) mod lease {
 
     #[cfg(any(test, feature = "test-support"))]
     impl<S: GuardState> PinnedLeaseCell<S> {
-        pub(in crate::services) fn key_for_tests(&self) -> &DeliveryLeaseKey {
+        pub fn key_for_tests(&self) -> &DeliveryLeaseKey {
             &self.key
         }
-        pub(in crate::services) fn token_for_tests(&self) -> LeaseToken {
+        pub fn token_for_tests(&self) -> LeaseToken {
             self.token
         }
 
-        pub(in crate::services) fn release_owned_state(&self) -> bool {
+        pub fn release_owned_state(&self) -> bool {
             self.cell
                 .release_exact(&self.cell, &self.key, self.token, self.coordinate, |_| true)
         }
@@ -988,7 +988,7 @@ pub(in crate::services) mod lease {
             true
         }
 
-        pub(in crate::services) fn commit_exact(
+        pub fn commit_exact(
             &self,
             pinned: &Arc<Self>,
             key: &DeliveryLeaseKey,
@@ -1029,7 +1029,7 @@ pub(in crate::services) mod lease {
             self.exact_mutate(pinned, key, token, coordinate, None, |_| true)
         }
 
-        pub(in crate::services) fn renew_exact(
+        pub fn renew_exact(
             &self,
             pinned: &Arc<Self>,
             key: &DeliveryLeaseKey,
@@ -1076,7 +1076,7 @@ pub(in crate::services) mod lease {
             true
         }
 
-        pub(in crate::services) fn reclaim_exact_if_expired(
+        pub fn reclaim_exact_if_expired(
             &self,
             pinned: &Arc<Self>,
             key: &DeliveryLeaseKey,
@@ -1089,7 +1089,7 @@ pub(in crate::services) mod lease {
         })
         }
 
-        pub(in crate::services) fn release_exact_for_tests(
+        pub fn release_exact_for_tests(
             &self,
             pinned: &Arc<Self>,
             key: &DeliveryLeaseKey,

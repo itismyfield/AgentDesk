@@ -13,7 +13,7 @@ const FIRE_RETRY_BACKOFF_SECS: [i64; 3] = [60, 300, 900];
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_access {
-    pub(crate) const MAX_FIRE_RETRIES: i32 = super::MAX_FIRE_RETRIES;
+    pub const MAX_FIRE_RETRIES: i32 = super::MAX_FIRE_RETRIES;
 }
 
 /// A live future slot (manual trigger-now case) resumes as-is. Otherwise the

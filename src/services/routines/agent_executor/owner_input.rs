@@ -403,7 +403,7 @@ pub(crate) mod test_access {
     use super::*;
     use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
-    pub(crate) async fn bind_observer(
+    pub async fn bind_observer(
         store: &RoutineStore,
         run: &RunningAgentRoutineRun,
         handle: &ChannelMailboxHandle,

@@ -202,7 +202,7 @@ fn map_external_error(error: ExternalHandoffError) -> PushHandoffError {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_access {
+pub mod test_access {
     pub use super::outcome::{PushHandoffError, PushHandoffOutcome};
     use super::{ClaimedFire, DateTime, Utc};
 

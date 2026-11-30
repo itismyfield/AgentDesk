@@ -43,7 +43,7 @@ pub struct RoutineDiscordLogStatus {
 }
 
 impl RoutineDiscordLogger {
-    pub(crate) fn new(pool: Arc<PgPool>, bot_http: Option<Arc<dyn RoutineBotHttpPort>>) -> Self {
+    pub fn new(pool: Arc<PgPool>, bot_http: Option<Arc<dyn RoutineBotHttpPort>>) -> Self {
         Self { pool, bot_http }
     }
 

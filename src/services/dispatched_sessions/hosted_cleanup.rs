@@ -1,5 +1,5 @@
 //! Marker observations around the existing hosted cleanup database boundaries.
-pub(crate) mod thread_gc;
+pub mod thread_gc;
 
 use sqlx::PgPool;
 
@@ -10,7 +10,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::db::dispatched_sessions::{DeleteSessionResult, apply_session_delete_pg};
 use crate::services::tmux_turn_liveness::cleanup_host::cleanup_row_deletable;
 
-pub(crate) async fn cleanup_disconnected_sessions_pg(pool: &PgPool) -> Result<u64, String> {
+pub async fn cleanup_disconnected_sessions_pg(pool: &PgPool) -> Result<u64, String> {
     let judged = load_disconnected_cleanup_rows_pg(pool)
         .await?
         .into_iter()
@@ -19,7 +19,7 @@ pub(crate) async fn cleanup_disconnected_sessions_pg(pool: &PgPool) -> Result<u6
     delete_disconnected_sessions_pg(pool, &judged).await
 }
 
-pub(crate) async fn delete_session_by_key_pg(
+pub async fn delete_session_by_key_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Result<DeleteSessionResult, String> {

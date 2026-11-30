@@ -10,7 +10,7 @@ use crate::services::provider_error_transcript::is_strong_provider_error_transcr
 /// The normalized result of one scheduled agent turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ScheduledTurnOutcome {
+pub enum ScheduledTurnOutcome {
     Delivered,
     NoReply,
     ProviderError,
@@ -38,7 +38,7 @@ impl ScheduledTurnOutcome {
     }
 
     /// The poller's terminal-failure reason; `None` for a delivered answer.
-    pub(crate) fn failure_reason(self) -> Option<&'static str> {
+    pub fn failure_reason(self) -> Option<&'static str> {
         match self {
             Self::Delivered => None,
             Self::NoReply => Some("agent turn returned NO_REPLY"),
@@ -49,7 +49,7 @@ impl ScheduledTurnOutcome {
 }
 
 /// Whether the final non-`System` typed event is an `Error`.
-pub(crate) fn terminal_error_event(events: &[SessionTranscriptEvent]) -> bool {
+pub fn terminal_error_event(events: &[SessionTranscriptEvent]) -> bool {
     events
         .iter()
         .rev()
@@ -59,7 +59,7 @@ pub(crate) fn terminal_error_event(events: &[SessionTranscriptEvent]) -> bool {
 
 /// Classify a non-empty answer. `None` means there is no answer to classify;
 /// an empty response is reported explicitly by the completer.
-pub(crate) fn classify(
+pub fn classify(
     assistant_message: &str,
     terminal_error_event: bool,
     provider_failure: bool,
@@ -83,20 +83,20 @@ pub(crate) fn classify(
 /// What a record attempt proved; `NotOwned` means no running launch-committed
 /// delivery owns this turn (a human turn, a canceled or settled delivery).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RecordOutcome {
+pub enum RecordOutcome {
     Recorded,
     AlreadyRecorded(ScheduledTurnOutcome),
     NotOwned,
 }
 
 impl RecordOutcome {
-    pub(crate) fn is_evidence(self) -> bool {
+    pub fn is_evidence(self) -> bool {
         !matches!(self, Self::NotOwned)
     }
 }
 
 /// Write `outcome` onto the delivery that launched `turn_id`. First writer wins.
-pub(crate) async fn record(
+pub async fn record(
     pool: &PgPool,
     turn_id: &str,
     outcome: ScheduledTurnOutcome,
@@ -136,7 +136,7 @@ pub(crate) async fn record(
 
 /// For an unmarked (older) inflight row: whether `turn_id` was launched by
 /// a snapshot reservation. `None` when no agent delivery owns the turn.
-pub(crate) async fn legacy_snapshot_turn(
+pub async fn legacy_snapshot_turn(
     pool: &PgPool,
     turn_id: &str,
 ) -> Result<Option<bool>, sqlx::Error> {
@@ -155,4 +155,4 @@ pub(crate) async fn legacy_snapshot_turn(
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "turn_completion_tests.rs"]
-pub(crate) mod tests;
+pub mod tests;

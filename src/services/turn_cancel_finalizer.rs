@@ -8,7 +8,7 @@ use crate::services::turn_lifecycle::TurnLifecycleStopResult;
 pub(crate) const CANCELLED_TURN_STATUS: &str = "cancelled";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct TurnCancelCorrelation {
+pub struct TurnCancelCorrelation {
     pub provider: Option<ProviderKind>,
     pub channel_id: Option<ChannelId>,
     pub dispatch_id: Option<String>,
@@ -17,7 +17,7 @@ pub(crate) struct TurnCancelCorrelation {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct FinalizeTurnCancelRequest {
+pub struct FinalizeTurnCancelRequest {
     pub correlation: TurnCancelCorrelation,
     pub reason: String,
     pub surface: String,
@@ -51,7 +51,7 @@ impl FinalizeTurnCancelRequest {
         }
     }
 
-    pub(crate) fn from_text_stop(
+    pub fn from_text_stop(
         provider: ProviderKind,
         channel_id: ChannelId,
         command: &str,
@@ -96,14 +96,14 @@ fn text_stop_surface(command: &str) -> &'static str {
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
-pub(crate) struct FinalizedTurnCancel {
+pub struct FinalizedTurnCancel {
     pub status: &'static str,
     pub completed_at: DateTime<Utc>,
     pub details: TurnCancellationDetails,
     pub correlation: TurnCancelCorrelation,
 }
 
-pub(crate) fn finalize_turn_cancel(request: FinalizeTurnCancelRequest) -> FinalizedTurnCancel {
+pub fn finalize_turn_cancel(request: FinalizeTurnCancelRequest) -> FinalizedTurnCancel {
     let details = TurnCancellationDetails::new_with_no_op(
         &request.reason,
         &request.surface,

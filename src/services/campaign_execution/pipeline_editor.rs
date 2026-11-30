@@ -11,7 +11,7 @@ use crate::domain::campaign::{
 
 use super::control;
 
-pub(crate) fn check_references(
+pub fn check_references(
     state: &CampaignState,
     candidate: &PipelineDefinition,
 ) -> Vec<PipelineDiagnostic> {
@@ -94,7 +94,7 @@ pub(super) fn require_references(
     Err(rejection)
 }
 
-pub(crate) fn migration_available(state: &CampaignState) -> bool {
+pub fn migration_available(state: &CampaignState) -> bool {
     state.definition.input().pipeline.is_none()
         && (state.run.is_none() || state.control == CampaignControl::Stopped)
         && control::edit_guard(state).is_ok()

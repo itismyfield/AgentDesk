@@ -4,9 +4,9 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::QueueExitEvent;
 
-pub(crate) struct HasPendingSoftQueueResult {
-    pub(crate) has_pending: bool,
-    pub(crate) queue_exit_events: Vec<QueueExitEvent>,
+pub struct HasPendingSoftQueueResult {
+    pub has_pending: bool,
+    pub queue_exit_events: Vec<QueueExitEvent>,
     // Uniform queue-mutation persistence-result surface; no consumer yet.
     // See `FinishTurnResult`.
     #[allow(dead_code)]
@@ -14,29 +14,29 @@ pub(crate) struct HasPendingSoftQueueResult {
 }
 
 #[derive(Default)]
-pub(crate) struct TryStartTurnResult {
-    pub(crate) started: bool,
+pub struct TryStartTurnResult {
+    pub started: bool,
     /// The recovery fence refused the claim's episode as already ended.
-    pub(crate) refused_released_episode: bool,
+    pub refused_released_episode: bool,
     /// The active turn's absorbed ids; the claim's own only when `started`.
-    pub(crate) absorbed_source_ids: Vec<MessageId>,
-    pub(crate) queue_exit_events: Vec<QueueExitEvent>,
-    pub(crate) persistence_error: Option<String>,
+    pub absorbed_source_ids: Vec<MessageId>,
+    pub queue_exit_events: Vec<QueueExitEvent>,
+    pub persistence_error: Option<String>,
 }
 
-pub(crate) struct RestartDrainResult {
+pub struct RestartDrainResult {
     pub(crate) queued_count: usize,
-    pub(crate) persistence_error: Option<String>,
+    pub persistence_error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct QueuePersistenceFailure {
-    pub(crate) channel_id: ChannelId,
-    pub(crate) error: String,
+pub struct QueuePersistenceFailure {
+    pub channel_id: ChannelId,
+    pub error: String,
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct RestartDrainAllResult {
-    pub(crate) queued_count: usize,
-    pub(crate) persistence_errors: Vec<QueuePersistenceFailure>,
+pub struct RestartDrainAllResult {
+    pub queued_count: usize,
+    pub persistence_errors: Vec<QueuePersistenceFailure>,
 }

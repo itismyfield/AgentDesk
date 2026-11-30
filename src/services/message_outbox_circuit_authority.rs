@@ -6,7 +6,7 @@
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CircuitCoordinate {
+pub struct CircuitCoordinate {
     pub provider: String,
     pub channel_id: String,
     pub owner_instance_id: String,
@@ -18,14 +18,14 @@ pub(crate) struct CircuitCoordinate {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AuthorityReservation {
+pub enum AuthorityReservation {
     Reserved(CircuitCoordinate),
     Stale,
     NotOwner,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StageHeldOutcome {
+pub enum StageHeldOutcome {
     Staged { id: i64 },
     Idempotent { id: i64 },
     Conflict,
@@ -34,7 +34,7 @@ pub(crate) enum StageHeldOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CircuitActivation {
+pub enum CircuitActivation {
     Activated,
     AlreadyActivated,
     Stale,
@@ -45,7 +45,7 @@ pub(crate) enum CircuitActivation {
 /// stored in `message_outbox`. `NotCircuit` deliberately leaves legacy rows on
 /// the existing activation path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResumeActivation {
+pub enum ResumeActivation {
     Activated,
     AlreadyDeliverable,
     Terminal,
@@ -130,7 +130,7 @@ fn valid_same_episode_frontier_transition(
 /// epoch 1; `Some(n)` may idempotently return the current coordinate at `n`, or
 /// advance a different caller-authorized coordinate to exactly `n + 1`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn reserve_next_authority(
+pub async fn reserve_next_authority(
     pool: &PgPool,
     provider: &str,
     channel_id: &str,
@@ -272,7 +272,7 @@ async fn authority_is_current(
 
 /// Stage an exact worker-invisible row. Dedupe collisions are idempotent only
 /// when payload identity and every circuit stamp match; all others fail closed.
-pub(crate) async fn stage_held(
+pub async fn stage_held(
     pool: &PgPool,
     message: crate::services::message_outbox::OutboxMessage<'_>,
     coordinate: &CircuitCoordinate,
@@ -397,7 +397,7 @@ pub(crate) async fn stage_held(
 }
 
 #[allow(dead_code)]
-pub(crate) async fn activate_fenced(
+pub async fn activate_fenced(
     pool: &PgPool,
     outbox_id: i64,
     coordinate: &CircuitCoordinate,
@@ -464,7 +464,7 @@ pub(crate) async fn activate_fenced(
 /// Resume a staged alert by its immutable outbox coordinate. The row itself,
 /// rather than the current feature flag, determines whether fenced activation is
 /// required so an ON→OFF rollback can never un-fence an already stamped row.
-pub(crate) async fn activate_fenced_by_id(
+pub async fn activate_fenced_by_id(
     pool: &PgPool,
     outbox_id: i64,
 ) -> Result<ResumeActivation, sqlx::Error> {
@@ -621,7 +621,7 @@ pub(crate) async fn revoke_on_fresh_vouch(
 pub(crate) const DELIVERY_FENCE_CANCEL_REASON: &str = "circuit_authority_superseded_at_delivery";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DeliveryFenceOutcome {
+pub enum DeliveryFenceOutcome {
     /// Non-circuit row, or the row's circuit authority is still current: the
     /// lease is retained, `delivery_fence_checked_at` is stamped, and the caller
     /// must proceed with the Discord send.
@@ -653,7 +653,7 @@ pub(crate) enum DeliveryFenceOutcome {
 /// `held`/`pending` rows and a row already escaped to `processing` would
 /// otherwise deliver a superseded alert. Both the fence-cancel and the
 /// clear-stamp run in one transaction and target disjoint rows.
-pub(crate) async fn fence_claimed_delivery(
+pub async fn fence_claimed_delivery(
     pool: &PgPool,
     outbox_id: i64,
     claim_owner: &str,

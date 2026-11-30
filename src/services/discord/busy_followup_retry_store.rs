@@ -9,19 +9,19 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::Intervention;
 use serenity::model::id::{ChannelId, MessageId};
 
-pub(in crate::services::discord) mod draft_release_watch;
+pub mod draft_release_watch;
 #[cfg(test)]
 mod hold_release_tests;
 mod inflight_row;
-pub(in crate::services::discord) mod policy;
+pub mod policy;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod sweep_test_support;
-pub(crate) use inflight_row::FollowupRetryRow;
-pub(crate) use policy::{BacklogLayers, LayerSnapshot, RetryClass, parked_only};
+pub mod sweep_test_support;
+pub use inflight_row::FollowupRetryRow;
+pub use policy::{BacklogLayers, LayerSnapshot, RetryClass, parked_only};
 use policy::{CheckedInputView, SourceRead, read_source_in_root};
-pub(in crate::services::discord) use policy::{auto_pick, decode_checked};
+pub use policy::{auto_pick, decode_checked};
 
-pub(in crate::services::discord) const MAX_BUSY_RETRY_COUNT: u32 = 6;
+pub const MAX_BUSY_RETRY_COUNT: u32 = 6;
 pub(in crate::services::discord) const MAX_BUSY_RETRY_ELAPSED: Duration =
     Duration::from_secs(5 * 60);
 const BUSY_RETRY_STORE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -29,16 +29,16 @@ const BUSY_RETRY_STORE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The persisted record: count, real attempt cost, cap latch and notice binding.
-pub(in crate::services::discord) type BusyFollowupRetryState = policy::RetryBudget;
+pub type BusyFollowupRetryState = policy::RetryBudget;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct BusyRetryDecision {
+pub struct BusyRetryDecision {
     pub state: BusyFollowupRetryState,
     pub capped: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct BusyFollowupRetryIdentity {
+pub struct BusyFollowupRetryIdentity {
     pub user_msg_id: u64,
     pub state: Option<BusyFollowupRetryState>,
 }
@@ -56,7 +56,7 @@ fn input_file_path_in_root(
 
 /// `input_file_path_in_root` for retry-store tests declared outside this module.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn input_file_path_in_root_for_tests(
+pub fn input_file_path_in_root_for_tests(
     root: &Path,
     provider: &ProviderKind,
     channel_id: u64,
@@ -75,20 +75,20 @@ thread_local! {
 
 /// Pins this thread's store clock; `None` returns it to the wall clock.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn set_clock_for_tests(now_ms: Option<u64>) {
+pub fn set_clock_for_tests(now_ms: Option<u64>) {
     TEST_CLOCK_MS.with(|clock| clock.set(now_ms));
 }
 
 /// The fallible steps of this thread's next releases, in order (listing, then each save): `true`
 /// fails that step once.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn fail_release_steps_for_tests(steps: &[bool]) {
+pub fn fail_release_steps_for_tests(steps: &[bool]) {
     RELEASE_FAULTS.with(|faults| faults.borrow_mut().extend(steps));
 }
 
 /// Fails every retry-record write on this thread while set.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn fail_saves_for_tests(fail: bool) {
+pub fn fail_saves_for_tests(fail: bool) {
     SAVE_FAULT.with(|fault| fault.set(fail));
 }
 
@@ -247,7 +247,7 @@ fn save_in_root(
     )
 }
 
-pub(in crate::services::discord) fn load(
+pub fn load(
     provider: &ProviderKind,
     channel_id: u64,
     user_msg_id: u64,
@@ -257,7 +257,7 @@ pub(in crate::services::discord) fn load(
 }
 
 /// The id whose record carries this input's budget: the most spent one, the primary on a tie.
-pub(in crate::services::discord) fn resolve_identity(
+pub fn resolve_identity(
     provider: &ProviderKind,
     channel_id: u64,
     user_msg_id: u64,
@@ -287,7 +287,7 @@ pub(in crate::services::discord) fn resolve_identity(
 }
 
 /// How the automatic paths may treat one queued input, read from every id it carries.
-pub(crate) fn input_class(
+pub fn input_class(
     provider: &ProviderKind,
     channel_id: ChannelId,
     item: &Intervention,
@@ -324,12 +324,12 @@ pub(crate) fn carries_retry_budget(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn state_is_capped(state: Option<BusyFollowupRetryState>) -> bool {
+pub fn state_is_capped(state: Option<BusyFollowupRetryState>) -> bool {
     state.is_some_and(|state| state.exhausted())
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn is_capped(
+pub fn is_capped(
     provider: &ProviderKind,
     channel_id: u64,
     user_msg_id: u64,
@@ -339,7 +339,7 @@ pub(in crate::services::discord) fn is_capped(
 
 /// Binds the first posted card; a live binding is returned so callers edit it. A card answered or
 /// lost is replaced by this one, and the input keeps its retry budget.
-pub(in crate::services::discord) fn bind_notice_if_absent(
+pub fn bind_notice_if_absent(
     provider: &ProviderKind,
     channel_id: u64,
     user_msg_id: u64,
@@ -375,7 +375,7 @@ pub(in crate::services::discord) fn bind_notice_if_absent(
 
 /// One real pre-submit failure that cost `attempt`, carrying what the input's other ids spent; an
 /// unreadable record refuses it. `draft_session` names a pane that refused it to keep a draft.
-pub(in crate::services::discord) fn record_attempt(
+pub fn record_attempt(
     provider: &ProviderKind,
     (channel_id, user_msg_id, notice_message_id): (u64, u64, u64),
     sources: &[u64],
@@ -394,7 +394,7 @@ pub(in crate::services::discord) fn record_attempt(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn record_busy_retry(
+pub fn record_busy_retry(
     provider: &ProviderKind,
     channel_id: u64,
     user_msg_id: u64,
@@ -445,7 +445,7 @@ fn record_retry_at(
 
 /// Remove bindings that spent no retry once the retention window passes. The placeholder
 /// sweeper calls this periodically; a budget is kept however old, so age never re-arms a retry.
-pub(in crate::services::discord) fn sweep_expired() -> usize {
+pub fn sweep_expired() -> usize {
     let Some(root) = runtime_store::discord_busy_followup_retries_root() else {
         return 0;
     };
@@ -458,14 +458,14 @@ pub(in crate::services::discord) fn sweep_expired() -> usize {
 /// One release pass: inputs given a fresh budget, and whether a failed step left any for a later
 /// pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::services::discord) struct DraftRelease {
+pub struct DraftRelease {
     pub released: usize,
     pub retry: bool,
 }
 
 /// Gives this channel's inputs whose last retry met a draft protection a fresh budget once that
 /// protection is gone; inputs held by busy turns keep theirs. A failed step never stops the rest.
-pub(in crate::services::discord) fn release_draft_holds(
+pub fn release_draft_holds(
     provider: &ProviderKind,
     channel_id: u64,
     session: &str,
@@ -527,7 +527,7 @@ pub(in crate::services::discord) fn release_draft_holds(
     })
 }
 
-pub(in crate::services::discord) fn bind_legacy_draft_session(
+pub fn bind_legacy_draft_session(
     provider: &ProviderKind,
     channel: u64,
     input: u64,
@@ -546,7 +546,7 @@ pub(in crate::services::discord) fn bind_legacy_draft_session(
 
 /// Draft-held inputs to watch after a restart; legacy records may have no saved pane.
 /// A missing pane must be resolved from the current runtime binding before watching.
-pub(in crate::services::discord) fn draft_held_inputs(
+pub fn draft_held_inputs(
     provider: &ProviderKind,
 ) -> Vec<(u64, u64, Option<String>)> {
     let Ok((root, _guard)) = locked_root() else {
@@ -576,7 +576,7 @@ pub(in crate::services::discord) fn draft_held_inputs(
 
 /// Ends the input's tie to its card once its turn reached a terminal answer. Spent retries stay
 /// on an unbound record so the same input never starts a fresh budget; a bare binding is removed.
-pub(in crate::services::discord) fn release_notice(
+pub fn release_notice(
     provider: &ProviderKind,
     channel_id: ChannelId,
     inflight_state: &dyn FollowupRetryRow,
@@ -604,7 +604,7 @@ pub(in crate::services::discord) fn release_notice(
 
 /// Marks the card `notice_message_id` as no longer this input's, keeping every spent retry; the
 /// next posted placeholder binds in its place.
-pub(in crate::services::discord) fn unbind_notice_if_current(
+pub fn unbind_notice_if_current(
     provider: &ProviderKind,
     channel_id: u64,
     user_msg_id: u64,

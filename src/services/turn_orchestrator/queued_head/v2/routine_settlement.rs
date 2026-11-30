@@ -4,7 +4,7 @@ use crate::db::turns::TerminalOutcome;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Disposition {
+pub enum Disposition {
     Withdrawn,
     Unconfirmed,
     Submitted,
@@ -267,9 +267,9 @@ impl Owner {
 }
 
 impl ChannelMailboxHandle {
-    pub(crate) const ROUTINE_DELIVERY_DEADLINE: &str = ROUTINE_DELIVERY_DEADLINE_FIELD;
+    pub const ROUTINE_DELIVERY_DEADLINE: &str = ROUTINE_DELIVERY_DEADLINE_FIELD;
 
-    pub(crate) async fn settle_routine_input(
+    pub async fn settle_routine_input(
         &self,
         (namespace, ticket): (String, String),
         original: PendingQueueItem,

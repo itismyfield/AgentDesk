@@ -12,7 +12,7 @@ use crate::services::turn_orchestrator::queued_head::v2_types::cold_source::{
 
 #[cfg(unix)]
 impl Owner {
-    pub(crate) fn pin_source(
+    pub fn pin_source(
         &mut self,
         ticket: NativeTicket,
         pin: PreKeyPin,
@@ -57,13 +57,13 @@ impl Owner {
     }
 
     /// The tickets whose pre-key pins still wait for their history ACK.
-    pub(crate) fn source_binding_tickets(&self) -> Vec<NativeTicket> {
+    pub fn source_binding_tickets(&self) -> Vec<NativeTicket> {
         (self.snapshot.source_bindings.iter())
             .map(|intent| intent.ticket.clone())
             .collect()
     }
 
-    pub(crate) fn source_binding(
+    pub fn source_binding(
         &self,
         ticket: &NativeTicket,
     ) -> Result<Option<BindingIntent>, String> {
@@ -86,7 +86,7 @@ impl Owner {
         Ok(found.cloned())
     }
 
-    pub(crate) fn select_source(
+    pub fn select_source(
         &mut self,
         ticket: &NativeTicket,
         source: &Source,
@@ -131,7 +131,7 @@ impl Owner {
     }
 
     /// Called only after the exact history binding (or exact NotSent) has a durable ACK.
-    pub(crate) fn ack_source(
+    pub fn ack_source(
         &mut self,
         ticket: &NativeTicket,
         source: Option<&Source>,

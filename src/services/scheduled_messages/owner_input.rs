@@ -9,7 +9,7 @@ pub(super) use disposition::AgentTurnStartDisposition;
 
 mod disposition {
     #[derive(Debug)]
-    pub(crate) enum AgentTurnStartDisposition {
+    pub enum AgentTurnStartDisposition {
         Started,
         Accepted,
         Pending,
@@ -186,7 +186,7 @@ async fn runtime_pool(input: &OwnerInput) -> Result<PgPool, String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-tokio::task_local! { pub(crate) static OWNER: ChannelMailboxHandle; }
+tokio::task_local! { pub static OWNER: ChannelMailboxHandle; }
 
 /// The owner's start of a scheduled turn after the launch fence, keeping its metadata, hint and
 /// label; `None` leaves an unowned channel to the legacy start.
@@ -400,10 +400,10 @@ pub(super) async fn close_start_rejected(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-tokio::task_local! { pub(crate) static REJECTION_TEST: (PgPool,tokio::sync::mpsc::UnboundedSender<bool>); }
+tokio::task_local! { pub static REJECTION_TEST: (PgPool,tokio::sync::mpsc::UnboundedSender<bool>); }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_access {
+pub mod test_access {
     pub use super::disposition::AgentTurnStartDisposition;
     #[cfg(unix)]
     use super::{ChannelMailboxHandle, ClaimedFire, PgPool, RunningAgentDelivery};

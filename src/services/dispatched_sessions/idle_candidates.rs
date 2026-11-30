@@ -26,12 +26,12 @@ type PageRows = Vec<(CleanupRow, Option<String>)>;
 type Error = (StatusCode, Json<serde_json::Value>);
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct CandidatePage {
+pub struct CandidatePage {
     keys: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct CandidateReply {
+pub struct CandidateReply {
     decisions: DecisionMap,
 }
 
@@ -61,7 +61,7 @@ impl Decision {
     }
 }
 
-pub(crate) async fn idle_cleanup_candidates(
+pub async fn idle_cleanup_candidates(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(page): Json<CandidatePage>,

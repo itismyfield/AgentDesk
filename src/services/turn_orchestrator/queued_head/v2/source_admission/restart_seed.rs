@@ -2,11 +2,11 @@
 use super::*;
 use crate::db::turns::TerminalOutcome;
 
-pub(crate) const SOURCE: &str = "agentdesk_restart_seed";
+pub const SOURCE: &str = "agentdesk_restart_seed";
 
 /// Where a restart's greeting stands, read from its ticket's receipt and binds alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SeedStatus {
+pub enum SeedStatus {
     /// The owner never committed this ticket.
     Absent,
     Queued,
@@ -19,7 +19,7 @@ pub(crate) enum SeedStatus {
 }
 
 impl ChannelMailboxHandle {
-    pub(crate) fn restart_seed_input(context: Option<&serde_json::Value>) -> bool {
+    pub fn restart_seed_input(context: Option<&serde_json::Value>) -> bool {
         context
             .is_some_and(|context| context["origin"] == "headless" && context["source"] == SOURCE)
     }
@@ -178,7 +178,7 @@ impl Owner {
     }
 
     /// Whether `key` is the live attempt of a restart greeting.
-    pub(crate) fn seed_attempt(&self, key: &AttemptRef) -> bool {
+    pub fn seed_attempt(&self, key: &AttemptRef) -> bool {
         let head = self.snapshot.head_injection.as_ref();
         head.is_some_and(|head| key.matches(head))
             && self.snapshot.admission_binds.iter().any(|b| {
@@ -191,7 +191,7 @@ impl Owner {
 
     /// Records `nonce` on the greeting the claim launches, before its execution exists, so its
     /// permit knows that execution as its own; a replaced claim or taken greeting records nothing.
-    pub(crate) fn record_seed_successor(
+    pub fn record_seed_successor(
         &mut self,
         (front, number): (&Front, u64),
         nonce: &str,
@@ -214,7 +214,7 @@ impl Owner {
 
     /// Ends the greeting a Herdr user stop closed before any key: its item, binds and claim go
     /// with a cancelled receipt in one commit. Any other authority changes nothing.
-    pub(crate) fn cancel_seed_not_sent(
+    pub fn cancel_seed_not_sent(
         &mut self,
         authority: SeedStopAuthority,
     ) -> Result<(), String> {
@@ -254,7 +254,7 @@ fn of_attempt(bind: &AdmissionBind, key: &AttemptRef) -> bool {
 
 /// What lets a Herdr user stop end a greeting: the exact claim before its reserve, or the exact
 /// attempt with its not-sent proof after.
-pub(crate) enum SeedStopAuthority {
+pub enum SeedStopAuthority {
     Claimed {
         front: Front,
         number: u64,
@@ -266,13 +266,13 @@ pub(crate) enum SeedStopAuthority {
 }
 
 impl ChannelMailboxHandle {
-    pub(crate) async fn v2_seed_status(&self, ticket: String) -> Result<SeedStatus, String> {
+    pub async fn v2_seed_status(&self, ticket: String) -> Result<SeedStatus, String> {
         let ticket = Ticket::new(&ticket)?;
         self.v2_request(move |slot| Ok(slot.as_ref().ok_or("V2 not adopted")?.seed_status(&ticket)))
             .await
     }
 
-    pub(crate) async fn v2_withdraw_seed(&self, ticket: String) -> Result<bool, String> {
+    pub async fn v2_withdraw_seed(&self, ticket: String) -> Result<bool, String> {
         let ticket = Ticket::new(&ticket)?;
         self.v2_request(move |slot| {
             slot.as_mut()

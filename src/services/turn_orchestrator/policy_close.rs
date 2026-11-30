@@ -12,7 +12,7 @@ use super::{ChannelMailboxState, FinishTurnResult, InterventionMode, QueuePersis
 use crate::services::provider::CancelToken;
 
 #[path = "policy_tail.rs"]
-pub(crate) mod tail;
+pub mod tail;
 
 /// Test seam at a typed stage of the close, on the request's own probe; gone outside tests.
 macro_rules! at {
@@ -23,7 +23,7 @@ macro_rules! at {
 }
 
 /// The close's one durable effect: the non-blocking exact clear of its acked receipt row.
-pub(crate) trait ControlCustody: Send + Sync {
+pub trait ControlCustody: Send + Sync {
     fn input(&self) -> &str;
     fn owns(
         &self,
@@ -42,7 +42,7 @@ pub(super) struct InstallCustody {
 }
 
 impl super::ChannelMailboxHandle {
-    pub(crate) async fn install_control_custody(&self, custody: Arc<dyn ControlCustody>) -> bool {
+    pub async fn install_control_custody(&self, custody: Arc<dyn ControlCustody>) -> bool {
         self.request(|reply| {
             super::ChannelMailboxMsg::ControlCustody(Box::new(InstallCustody {
                 custody: Some(custody),
@@ -56,7 +56,7 @@ impl super::ChannelMailboxHandle {
 }
 
 impl super::ChannelMailboxHandle {
-    pub(crate) async fn remove_control_custody(&self, input: String) -> bool {
+    pub async fn remove_control_custody(&self, input: String) -> bool {
         self.request(|reply| {
             super::ChannelMailboxMsg::ControlCustody(Box::new(InstallCustody {
                 custody: None,
@@ -88,7 +88,7 @@ pub(super) fn admit_control(
     Ok(())
 }
 
-pub(crate) trait PolicyReceipt: Send {
+pub trait PolicyReceipt: Send {
     fn channel(&self) -> u64;
     fn try_clear(&self) -> PolicyClear;
     fn try_clear_admitted(&self, admission: &dyn Fn() -> Result<(), String>) -> PolicyClear {
@@ -99,7 +99,7 @@ pub(crate) trait PolicyReceipt: Send {
 
 /// How the receipt clear ended; only `Cleared` lets the step release anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PolicyClear {
+pub enum PolicyClear {
     Cleared,
     LockBusy,
     Missing,
@@ -110,7 +110,7 @@ pub(crate) enum PolicyClear {
 
 /// Why a close released nothing; the turn stays held with its receipt.
 #[derive(Debug)]
-pub(crate) enum PolicyRetain {
+pub enum PolicyRetain {
     Clear(PolicyClear),
     ActorClosed,
     Panicked,
@@ -118,7 +118,7 @@ pub(crate) enum PolicyRetain {
 
 /// Where a close lost sight of its result; nothing after that point is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PolicyStage {
+pub enum PolicyStage {
     FinalizerSend,
     FinalizerAck,
     MailboxSend,
@@ -127,7 +127,7 @@ pub(crate) enum PolicyStage {
 }
 
 /// The step's answer. `Committed` carries the removed token and its debit is already done.
-pub(crate) enum PolicyMailboxOutcome {
+pub enum PolicyMailboxOutcome {
     Committed(FinishTurnResult),
     Duplicate,
     /// The episode was already released exactly; only its receipt was cleared.
@@ -136,25 +136,25 @@ pub(crate) enum PolicyMailboxOutcome {
     Retained(PolicyRetain),
 }
 
-pub(crate) struct PolicyCloseRequest {
-    pub(crate) actor: Weak<CancelToken>,
-    pub(crate) user_message_id: MessageId,
-    pub(crate) turn_nonce: String,
-    pub(crate) interrupt_generation: u64,
-    pub(crate) observed_before: Instant,
-    pub(crate) receipt: Box<dyn PolicyReceipt>,
+pub struct PolicyCloseRequest {
+    pub actor: Weak<CancelToken>,
+    pub user_message_id: MessageId,
+    pub turn_nonce: String,
+    pub interrupt_generation: u64,
+    pub observed_before: Instant,
+    pub receipt: Box<dyn PolicyReceipt>,
     pub(crate) active: Arc<AtomicUsize>,
     pub(crate) persistence: QueuePersistenceContext,
     /// Set only by the finalizer, when its ledger already holds this exact episode as finalized.
-    pub(crate) release_reconcile_allowed: bool,
+    pub release_reconcile_allowed: bool,
     /// The finalizer's ledger-owned ticket; a commit seals it before the step answers.
-    pub(crate) ticket: Option<Arc<tail::PolicyCommitTicket>>,
-    pub(crate) trace: Trace,
+    pub ticket: Option<Arc<tail::PolicyCommitTicket>>,
+    pub trace: Trace,
 }
 
 /// Where a policy close was seen. The counts are process-wide totals, never per request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Point {
+pub enum Point {
     SubmitAttempt,
     SendAccepted,
     Dequeued,
@@ -171,14 +171,14 @@ static REGISTERED: AtomicU32 = AtomicU32::new(0);
 
 /// A request's observation handle; in tests it also carries the request's own probe.
 #[derive(Clone, Default)]
-pub(crate) struct Trace {
+pub struct Trace {
     #[cfg(any(test, feature = "test-support"))]
     probe: Option<Arc<test_hooks::Probe>>,
 }
 
 impl Trace {
     /// Adds `count` at `point` and marks the point reached, so a zero there is a real reading.
-    pub(crate) fn note(&self, point: Point, count: u64) {
+    pub fn note(&self, point: Point, count: u64) {
         REGISTERED.fetch_or(1 << point as u32, Ordering::Relaxed);
         COUNTS[point as usize].fetch_add(count, Ordering::Relaxed);
         #[cfg(any(test, feature = "test-support"))]
@@ -484,4 +484,4 @@ impl Drop for Commit<'_> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_hooks;
+pub mod test_hooks;

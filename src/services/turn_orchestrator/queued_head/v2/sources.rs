@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::tui_input::human_frame::history::CAPACITY;
 
-pub(crate) fn identity(item: &PendingQueueItem) -> QueueIdentity {
+pub fn identity(item: &PendingQueueItem) -> QueueIdentity {
     let item = super::super::super::pending_queue_persistence::pending_queue_item_to_intervention(
         item.clone(),
         std::time::SystemTime::now(),
@@ -11,7 +11,7 @@ pub(crate) fn identity(item: &PendingQueueItem) -> QueueIdentity {
 }
 
 impl Owner {
-    pub(crate) fn native_intent(
+    pub fn native_intent(
         &self,
     ) -> Result<Option<crate::services::tui_input::human_frame::history::v2::native::Episode>, String>
     {
@@ -215,7 +215,7 @@ pub(crate) fn migrate_parked(
 }
 
 impl Owner {
-    pub(crate) fn prepare_history(
+    pub fn prepare_history(
         &self,
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
     ) -> Result<(), String> {
@@ -293,7 +293,7 @@ impl Owner {
             source,
         )
     }
-    pub(crate) fn sync_history(
+    pub fn sync_history(
         &self,
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
     ) -> Result<(), String> {

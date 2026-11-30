@@ -5,14 +5,14 @@ mod worker;
 use crate::db::calendar_sync::{self as db, Binding, CalendarDbError, Receipt};
 use crate::services::kakao::{KakaoError, account};
 use model::EventContent;
-pub(crate) use recovery::{Recovery, recover};
+pub use recovery::{Recovery, recover};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
-pub(crate) use worker::calendar_loop;
+pub use worker::calendar_loop;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use worker::execute as execute_for_test;
+pub use worker::execute as execute_for_test;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CalendarError {
@@ -43,7 +43,7 @@ pub(crate) fn fingerprint(method: &str, path: &str, body: &Value) -> Result<Stri
     ))
 }
 
-pub(crate) async fn check_account(
+pub async fn check_account(
     pool: &PgPool,
     account_id: &str,
 ) -> Result<Binding, CalendarError> {
@@ -53,7 +53,7 @@ pub(crate) async fn check_account(
     Ok(db::bind_account(pool, account_id, identity.app_id, identity.user_id).await?)
 }
 
-pub(crate) async fn authorize_event(pool: &PgPool, event: Uuid) -> Result<(), CalendarError> {
+pub async fn authorize_event(pool: &PgPool, event: Uuid) -> Result<(), CalendarError> {
     let accounts = db::event_accounts(pool, event).await?;
     if accounts.is_empty() {
         return Err(CalendarDbError::NotFound.into());
@@ -64,7 +64,7 @@ pub(crate) async fn authorize_event(pool: &PgPool, event: Uuid) -> Result<(), Ca
     Ok(())
 }
 
-pub(crate) async fn create(
+pub async fn create(
     pool: &PgPool,
     key: &str,
     mut input: CreateEvent,
@@ -115,7 +115,7 @@ pub(crate) async fn create(
     Ok(db::create(pool, key, &fp, &content, &bindings).await?)
 }
 
-pub(crate) async fn mutate(
+pub async fn mutate(
     pool: &PgPool,
     event: Uuid,
     key: &str,
@@ -181,7 +181,7 @@ fn patched_snapshot(
     Ok(value)
 }
 
-pub(crate) fn error_code(error: &KakaoError) -> &'static str {
+pub fn error_code(error: &KakaoError) -> &'static str {
     match error {
         KakaoError::Disabled => "calendar_disabled",
         KakaoError::UnknownAccount => "account_disabled",

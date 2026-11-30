@@ -2,7 +2,7 @@ use super::super::{ChannelMailboxHandle, ChannelMailboxMsg, HeadMsg};
 use super::*;
 
 type Action = Box<dyn FnOnce(&mut Option<Owner>, bool) + Send>;
-pub(crate) struct Message(Action);
+pub struct Message(Action);
 impl Message {
     /// `v1_holds`: the legacy queue or its dispatch reservation still holds an input.
     pub(crate) fn run(self, owner: &mut Option<Owner>, v1_holds: bool) {
@@ -15,7 +15,7 @@ impl Message {
 
 impl ChannelMailboxHandle {
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn v2_adopt(&self, path: PathBuf, namespace: String) -> Result<(), String> {
+    pub async fn v2_adopt(&self, path: PathBuf, namespace: String) -> Result<(), String> {
         self.v2_request(move |slot| {
             *slot = Some(Owner::adopt(path, namespace)?);
             Ok(())
@@ -25,7 +25,7 @@ impl ChannelMailboxHandle {
 
     /// Adopts the channel's queue file in one actor turn unless its owner already holds it; an
     /// owner of another file or namespace refuses, and a legacy backlog is left to drain first.
-    pub(crate) async fn v2_ensure(&self, path: PathBuf, namespace: String) -> Result<(), String> {
+    pub async fn v2_ensure(&self, path: PathBuf, namespace: String) -> Result<(), String> {
         self.v2_turn(move |slot, v1_holds| match slot {
             Some(owner)
                 if owner.path == path
@@ -44,7 +44,7 @@ impl ChannelMailboxHandle {
     }
 
     /// Adopts the channel's own queue file under its bot's namespace unless its owner holds it.
-    pub(crate) async fn v2_ensure_channel(
+    pub async fn v2_ensure_channel(
         &self,
         persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
         channel: poise::serenity_prelude::ChannelId,
@@ -53,7 +53,7 @@ impl ChannelMailboxHandle {
         self.v2_ensure(path, namespace).await
     }
 
-    pub(crate) async fn v2_request<T: Send + 'static>(
+    pub async fn v2_request<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Option<Owner>) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
@@ -78,7 +78,7 @@ impl ChannelMailboxHandle {
 }
 
 /// The channel's own queue file and its bot's namespace, as the owner adopts them.
-pub(crate) fn v2_queue(
+pub fn v2_queue(
     persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
     channel: poise::serenity_prelude::ChannelId,
 ) -> Result<(std::path::PathBuf, String), String> {
@@ -94,7 +94,7 @@ pub(crate) fn v2_queue(
 /// Whether the queue file at `path` still holds the owner's proof that the exact attempt `key` sent
 /// no key, retained to resend or refused for good; an unreadable file proves nothing.
 #[cfg(unix)]
-pub(crate) fn proves_not_sent(
+pub fn proves_not_sent(
     path: &std::path::Path,
     namespace: &str,
     key: &serde_json::Value,

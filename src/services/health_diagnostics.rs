@@ -40,7 +40,7 @@ pub struct AutoQueueCleanupBacklog {
 /// tests can assert on the real health body without a database. The guard from
 /// `inject` holds a process-wide lock and clears the value on drop.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod backlog_probe {
+pub mod backlog_probe {
     use super::AutoQueueCleanupBacklog;
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -48,7 +48,7 @@ pub(crate) mod backlog_probe {
     static VALUE: Mutex<Option<AutoQueueCleanupBacklog>> = Mutex::new(None);
 
     /// Clears the injected value and releases the serialization lock on drop.
-    pub(crate) struct InjectedBacklog {
+    pub struct InjectedBacklog {
         _lock: MutexGuard<'static, ()>,
     }
 
@@ -58,7 +58,7 @@ pub(crate) mod backlog_probe {
         }
     }
 
-    pub(crate) fn inject(backlog: AutoQueueCleanupBacklog) -> InjectedBacklog {
+    pub fn inject(backlog: AutoQueueCleanupBacklog) -> InjectedBacklog {
         let lock = SERIALIZE
             .get_or_init(|| Mutex::new(()))
             .lock()
@@ -115,7 +115,7 @@ pub async fn probe_server_up(pg_pool: Option<&PgPool>) -> bool {
 
 /// The config audit, pipeline override and runtime-config rows in one read; no pool gives
 /// every value `None`, and a failed read gives `None` itself.
-pub(crate) async fn load_health_kv_meta(pg_pool: Option<&PgPool>) -> Option<HealthKvMeta> {
+pub async fn load_health_kv_meta(pg_pool: Option<&PgPool>) -> Option<HealthKvMeta> {
     match ProbedPool::wrap(pg_pool) {
         Some(pg_pool) => request_batch::load_health_kv_meta(pg_pool).await,
         None => Some(HealthKvMeta::default()),
@@ -162,8 +162,8 @@ pub async fn is_recent_cluster_worker(
 mod request_batch;
 mod session_state;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use request_batch::load_auto_queue_cleanup_backlog_pg;
-pub(crate) use request_batch::{HealthKvMeta, SessionLookups};
+pub use request_batch::load_auto_queue_cleanup_backlog_pg;
+pub use request_batch::{HealthKvMeta, SessionLookups};
 
 pub async fn load_channel_session_state(
     pg_pool: Option<&PgPool>,
@@ -212,12 +212,12 @@ pub async fn mark_channel_sessions_disconnected(
 }
 
 /// The mailbox channels of a detail body, as [`enrich_mailbox_sessions`] reads them.
-pub(crate) fn mailbox_session_channels(json: &serde_json::Value) -> Vec<u64> {
+pub fn mailbox_session_channels(json: &serde_json::Value) -> Vec<u64> {
     session_state::mailbox_channels(json)
 }
 
 /// The latest session row of every channel in one read.
-pub(crate) async fn load_mailbox_session_states(
+pub async fn load_mailbox_session_states(
     pg_pool: Option<&PgPool>,
     channels: &[u64],
 ) -> SessionLookups {
@@ -231,13 +231,13 @@ pub(crate) async fn load_mailbox_session_states(
 }
 
 /// One health request's session lookups; `not_started` when the deadline passed before they began.
-pub(crate) struct MailboxSessions {
+pub struct MailboxSessions {
     pub(crate) lookups: SessionLookups,
     pub(crate) not_started: bool,
 }
 
 /// Writes each mailbox row's session fields, or its `session_lookup_error`, from `sessions`.
-pub(crate) async fn enrich_mailbox_sessions(
+pub async fn enrich_mailbox_sessions(
     json: &mut serde_json::Value,
     sessions: &MailboxSessions,
 ) {

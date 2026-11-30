@@ -15,25 +15,25 @@ use crate::services::turn_lifecycle::{
 };
 use poise::serenity_prelude::ChannelId;
 
-pub(super) mod cancel_effects;
+pub mod cancel_effects;
 mod herdr_stop;
 #[cfg(unix)]
 mod http_force;
 
 pub(super) use cancel_effects::force_purge_and_settle;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use cancel_effects::force_purge_channel_mailbox;
+pub use cancel_effects::force_purge_channel_mailbox;
 pub(crate) use cancel_effects::schedule_post_cancel_queue_drain;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use cancel_effects::set_pre_purge_hook_for_test;
+pub use cancel_effects::set_pre_purge_hook_for_test;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use cancel_effects::set_pre_purge_probe_for_test;
-pub(crate) use cancel_effects::settle_v2_drops;
+pub use cancel_effects::set_pre_purge_probe_for_test;
+pub use cancel_effects::settle_v2_drops;
 
 /// What a queue cancel drives: the lifecycle stop, the queue effects and, on unix, the Herdr
 /// terminate.
 #[cfg(unix)]
-pub(crate) trait CancelRegistry:
+pub trait CancelRegistry:
     TurnStopPort + QueueCancelPort + crate::services::turn_orchestrator::HttpTerminate
 {
 }
@@ -71,7 +71,7 @@ impl QueueService {
         Self { pg_pool }
     }
 
-    pub(crate) async fn cancel_dispatch<R: CancelRegistry>(
+    pub async fn cancel_dispatch<R: CancelRegistry>(
         &self,
         health_registry: Option<&Arc<R>>,
         dispatch_id: &str,
@@ -351,7 +351,7 @@ impl QueueService {
 
     /// Cancels `channel_id`'s turn: `force` hard-kills it or, with terminate on, retires its Herdr
     /// execution; otherwise session and queue stay, and a live Herdr turn takes `/stop`.
-    pub(crate) async fn cancel_turn<R: CancelRegistry>(
+    pub async fn cancel_turn<R: CancelRegistry>(
         &self,
         health_registry: Option<&Arc<R>>,
         channel_id: &str,

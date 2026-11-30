@@ -20,14 +20,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 mod idle_candidates;
-pub(crate) use idle_candidates::{CandidatePage, CandidateReply, idle_cleanup_candidates};
+pub use idle_candidates::{CandidatePage, CandidateReply, idle_cleanup_candidates};
 
 #[path = "dispatched_sessions/canonical_identity.rs"]
 mod canonical_identity;
-pub(crate) mod hosted_cleanup;
+pub mod hosted_cleanup;
 mod listing;
 pub use listing::list_dispatched_sessions;
-pub(crate) use listing::list_dispatched_sessions_pg;
+pub use listing::list_dispatched_sessions_pg;
 mod output;
 #[cfg(all(test, unix))]
 mod resume_fence_api_tests;
@@ -35,15 +35,15 @@ pub use output::tmux_output;
 
 #[path = "dispatched_sessions/tmux_cleanup.rs"]
 mod tmux_cleanup;
-pub(crate) use tmux_cleanup::kill_tmux_session_impl;
+pub use tmux_cleanup::kill_tmux_session_impl;
 mod current_key;
-pub(crate) use current_key::current_session_key_pg;
+pub use current_key::current_session_key_pg;
 
 mod force_kill;
 #[cfg(unix)]
 mod herdr_kill;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) mod herdr_probe_tests;
+pub mod herdr_probe_tests;
 mod hook;
 use force_kill::{Entry, force_kill_session_impl_with_reason_and_forwarding};
 pub use hook::{HookSessionQuery, hook_session_with_query};
@@ -390,7 +390,7 @@ pub struct ForceKillOptions {
     pub reason: Option<String>,
 }
 
-pub(crate) async fn force_kill_session_impl_with_reason(
+pub async fn force_kill_session_impl_with_reason(
     state: &AppState,
     session_key: &str,
     retry: bool,
@@ -569,7 +569,7 @@ fn now_unix_nanos() -> i64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn selected_provider_resume_selector_for_provider<'a>(
+pub fn selected_provider_resume_selector_for_provider<'a>(
     provider_name: Option<&str>,
     ids: &'a dispatched_sessions_db::ProviderSessionIds,
 ) -> Option<&'a str> {
@@ -580,7 +580,7 @@ pub(crate) fn selected_provider_resume_selector_for_provider<'a>(
     }
 }
 
-pub(crate) async fn selected_provider_resume_selector_for_provider_recording_observation(
+pub async fn selected_provider_resume_selector_for_provider_recording_observation(
     pool: &sqlx::PgPool,
     provider_name: Option<&str>,
     ids: &dispatched_sessions_db::ProviderSessionIds,

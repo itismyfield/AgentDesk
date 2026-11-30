@@ -28,7 +28,7 @@ use crate::services::turn_orchestrator::{
 /// advance past a message "only on evidence of dispatch or answer", and the
 /// three arms do not agree on whether they carry that evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum RecoveryKnownIdArm {
+pub enum RecoveryKnownIdArm {
     /// `intervention_queue`. Presence says the message was ACCEPTED for a
     /// turn, never that a turn took it — a queued entry that is dropped before
     /// it drains was never dispatched at all.
@@ -57,7 +57,7 @@ pub(in crate::services::discord) enum RecoveryKnownIdArm {
     InjectedUnconfirmed,
 }
 
-pub(in crate::services::discord) fn queued_message_ids(
+pub fn queued_message_ids(
     snapshot: &ChannelMailboxSnapshot,
 ) -> std::collections::HashSet<u64> {
     let mut ids = std::collections::HashSet::new();
@@ -146,7 +146,7 @@ fn recovery_known_id_arms(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn recovery_known_message_ids(
+pub fn recovery_known_message_ids(
     snapshot: &ChannelMailboxSnapshot,
 ) -> std::collections::HashSet<u64> {
     recovery_known_id_arms(snapshot).into_keys().collect()
@@ -154,7 +154,7 @@ pub(in crate::services::discord) fn recovery_known_message_ids(
 
 /// #5996: the provenance map and its key set from one walk, for scans that need
 /// both membership and the arm behind it.
-pub(in crate::services::discord) fn recovery_known_arms_and_ids(
+pub fn recovery_known_arms_and_ids(
     snapshot: &ChannelMailboxSnapshot,
 ) -> (
     std::collections::HashMap<u64, RecoveryKnownIdArm>,

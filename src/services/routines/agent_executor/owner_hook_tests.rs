@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 /// A start the fixture already reserved: only the reserved turn id and its channel.
 #[derive(Clone, Debug)]
-pub(crate) struct ReservedStart {
+pub struct ReservedStart {
     pub(crate) turn_id: String,
     pub(crate) channel: u64,
 }

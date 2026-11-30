@@ -63,7 +63,7 @@ struct DecisionInput {
 /// handler passes the decoded `ReviewDecisionBody` and shared app state here;
 /// control flow, side-effect ordering, transaction boundaries, and response
 /// bodies are preserved from the former route orchestrator.
-pub(crate) async fn submit_review_decision(
+pub async fn submit_review_decision(
     state: &AppState,
     body: ReviewDecisionBody,
 ) -> DecisionResponse {

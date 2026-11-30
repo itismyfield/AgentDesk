@@ -2,7 +2,7 @@
 use super::v2_types::SnapshotV2;
 use super::*;
 
-pub(crate) enum SnapshotRead {
+pub enum SnapshotRead {
     Legacy(Vec<PendingQueueItem>, Option<Box<SnapshotMeta>>),
     ReadOnlyV2(Box<SnapshotV2>),
 }
@@ -49,7 +49,7 @@ impl SnapshotV2 {
     }
 }
 
-pub(crate) fn inspect(content: &str) -> Result<SnapshotRead, String> {
+pub fn inspect(content: &str) -> Result<SnapshotRead, String> {
     let value: serde_json::Value = serde_json::from_str(content).map_err(|e| e.to_string())?;
     if value.get("version").and_then(serde_json::Value::as_u64) == Some(2) {
         let snapshot = serde_json::from_value(value).map_err(|e| e.to_string())?;
@@ -61,7 +61,7 @@ pub(crate) fn inspect(content: &str) -> Result<SnapshotRead, String> {
 
 /// The legacy save's guard: a missing file or a legacy one saves, but a file it cannot read is
 /// kept, so the save never replaces a snapshot nobody read.
-pub(crate) fn require_legacy_write(path: &Path) -> Result<(), String> {
+pub fn require_legacy_write(path: &Path) -> Result<(), String> {
     match std::fs::read(path) {
         Ok(content) => refuse_non_legacy(path, &String::from_utf8_lossy(&content)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

@@ -9,7 +9,7 @@ mod thread_choices;
 mod failure_escalation;
 use chrono::{DateTime, Utc};
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use failure_escalation::incident_content;
+pub use failure_escalation::incident_content;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -698,7 +698,7 @@ impl RoutineStore {
         }
     }
 
-    pub(crate) fn pool(&self) -> &PgPool {
+    pub fn pool(&self) -> &PgPool {
         self.pool.as_ref()
     }
 

@@ -1,9 +1,9 @@
 //! iMessage reply contracts layered over durable origin admission.
 
-pub(crate) mod admission;
-pub(crate) mod agy_input;
+pub mod admission;
+pub mod agy_input;
 mod contract;
-pub(crate) mod episode;
+pub mod episode;
 
 use std::future::Future;
 use std::sync::OnceLock;
@@ -14,17 +14,17 @@ use sqlx::PgPool;
 use crate::db::imsg_reply::{bind_episode, bind_queued, hand_back_busy, release_episode};
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
-pub(crate) use admission::{AdmissionInput, AdmissionResponse};
+pub use admission::{AdmissionInput, AdmissionResponse};
 
 /// The delivery error when a GUID could not be bound before an effect; nothing was delivered.
-pub(crate) const UNBOUND: &str = "reply_unbound";
+pub const UNBOUND: &str = "reply_unbound";
 
 /// Marks a started turn's metadata as the admitted GUID's own, so its prompt carries the contract.
 const STARTED_MARK: &str = "reply_contract";
 
 /// An admitted iMessage being delivered; each delivery binds the GUID before its own effect.
 #[derive(Clone)]
-pub(crate) struct ReplyObligation {
+pub struct ReplyObligation {
     pool: PgPool,
     origin_id: String,
 }
@@ -38,37 +38,37 @@ fn committed(result: Result<bool, sqlx::Error>, step: &str) -> bool {
 }
 
 impl ReplyObligation {
-    pub(crate) fn new(pool: PgPool, origin_id: &str) -> Self {
+    pub fn new(pool: PgPool, origin_id: &str) -> Self {
         let origin_id = origin_id.to_string();
         Self { pool, origin_id }
     }
 
     /// The text a busy pane receives: the contract, then the person's text unchanged.
-    pub(crate) fn frame(&self, text: &str) -> String {
+    pub fn frame(&self, text: &str) -> String {
         contract::prepend(&self.origin_id, text)
     }
 
-    pub(crate) fn contract(&self) -> String {
+    pub fn contract(&self) -> String {
         contract::render(&self.origin_id)
     }
 
-    pub(crate) fn mark_started(&self, metadata: Option<Value>) -> Option<Value> {
+    pub fn mark_started(&self, metadata: Option<Value>) -> Option<Value> {
         let mut metadata = metadata.unwrap_or_else(|| json!({}));
         metadata["human_input"][STARTED_MARK] = json!("v1");
         Some(metadata)
     }
 
-    pub(crate) async fn bind_episode(&self, episode: &str, nonce: Option<&str>) -> bool {
+    pub async fn bind_episode(&self, episode: &str, nonce: Option<&str>) -> bool {
         let bound = bind_episode(&self.pool, &self.origin_id, episode, nonce).await;
         committed(bound, "episode")
     }
 
-    pub(crate) async fn release_episode(&self, episode: &str) -> bool {
+    pub async fn release_episode(&self, episode: &str) -> bool {
         let released = release_episode(&self.pool, &self.origin_id, episode).await;
         committed(released, "release")
     }
 
-    pub(crate) async fn bind_queued(&self, queued_message_id: u64) -> bool {
+    pub async fn bind_queued(&self, queued_message_id: u64) -> bool {
         let queued = queued_message_id.to_string();
         committed(
             bind_queued(&self.pool, &self.origin_id, &queued).await,
@@ -76,7 +76,7 @@ impl ReplyObligation {
         )
     }
 
-    pub(crate) async fn hand_back(
+    pub async fn hand_back(
         &self,
         episode: &str,
         nonce: &str,
@@ -97,7 +97,7 @@ fn started_contract(source: Option<&str>, metadata: Option<&Value>) -> Option<St
 }
 
 /// A started turn's reply context, led by the contract when its delivery marked the metadata.
-pub(crate) fn with_started_contract(
+pub fn with_started_contract(
     reply: Option<String>,
     source: Option<&str>,
     metadata: Option<&Value>,
@@ -116,22 +116,22 @@ fn enabled_from_env() -> bool {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn parse_enabled(raw: Option<&str>) -> bool {
+pub fn parse_enabled(raw: Option<&str>) -> bool {
     crate::utils::parse_env_flag_for_test("ADK_IMSG_OBLIGATIONS", raw, false)
 }
 
 /// Cache the kill switch once so activation requires a process restart.
-pub(crate) fn is_enabled() -> bool {
+pub fn is_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(enabled_from_env)
 }
 
-pub(crate) fn enabled_for_source(enabled: bool, source: &str) -> bool {
+pub fn enabled_for_source(enabled: bool, source: &str) -> bool {
     enabled && source.trim() == "imessage"
 }
 
 /// The iMessage route retains its reply binding and original admission source.
-pub(crate) async fn deliver_once<A, AF, D, DF, S>(
+pub async fn deliver_once<A, AF, D, DF, S>(
     pool: &PgPool,
     input: &AdmissionInput<'_>,
     authorize: A,

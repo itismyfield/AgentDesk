@@ -5,7 +5,7 @@ use super::{HeadPhase, PendingQueueItem, QueueIdentity};
 use sha2::Digest;
 use std::path::PathBuf;
 
-pub(crate) mod actor;
+pub mod actor;
 mod attempt;
 pub(crate) mod claude_handoff;
 pub(crate) mod clear;
@@ -16,29 +16,29 @@ pub(crate) mod control;
 pub(crate) mod decision;
 mod effort_continue;
 mod migration;
-pub(crate) mod origin;
+pub mod origin;
 pub(crate) mod projection;
 mod readiness_hold;
 mod refused;
 mod retained;
 pub(crate) mod retry_wait;
-pub(crate) mod rotation;
+pub mod rotation;
 pub(crate) mod routine_settlement;
-pub(crate) mod source_admission;
-pub(crate) mod sources;
+pub mod source_admission;
+pub mod sources;
 pub(crate) mod start_failure;
 pub(crate) use super::v2_types::AttemptRef;
-pub(crate) use commit::Fault;
+pub use commit::Fault;
 #[cfg(any(test, feature = "test-support"))]
 use source_admission::AdmitError;
 pub(crate) use source_admission::Ticket;
 
-pub(crate) struct Owner {
-    pub(crate) snapshot: SnapshotV2,
-    pub(crate) path: PathBuf,
-    pub(crate) bytes: Option<String>,
-    pub(crate) pending: Option<(String, SnapshotV2)>,
-    pub(crate) fault: Fault,
+pub struct Owner {
+    pub snapshot: SnapshotV2,
+    pub path: PathBuf,
+    pub bytes: Option<String>,
+    pub pending: Option<(String, SnapshotV2)>,
+    pub fault: Fault,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
     unacknowledged: Vec<(String, source_admission::Admitted)>,
     /// The front the drive handed to a turn by exact ticket and original; one owner claim spends it.
@@ -75,7 +75,7 @@ use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 impl ChannelMailboxHandle {
     /// An absent context is Discord; a stored headless iMessage or Decision input is also a person's.
-    pub(crate) fn person_input(context: Option<&serde_json::Value>) -> bool {
+    pub fn person_input(context: Option<&serde_json::Value>) -> bool {
         context.is_none_or(|context| {
             context["origin"] == "imessage"
                 || (context["origin"] == "headless"
@@ -87,7 +87,7 @@ impl ChannelMailboxHandle {
 
     /// A headless context under the Decision source whose origin names an event. Every request
     /// entry refuses that source, so only the Decision delivery of an approved event stores one.
-    pub(crate) fn decision_input(context: &serde_json::Value) -> bool {
+    pub fn decision_input(context: &serde_json::Value) -> bool {
         context["origin"] == "headless"
             && context["source"] == crate::db::decisions::SOURCE
             && context
@@ -99,7 +99,7 @@ impl ChannelMailboxHandle {
 
 impl Owner {
     /// Reuses the stored canonical original, including its generation, without accepting changed input.
-    pub(crate) fn retry_original(
+    pub fn retry_original(
         &self,
         raw: &str,
         candidate: &PendingQueueItem,
@@ -150,7 +150,7 @@ impl Owner {
     }
 
     /// Moves the earliest person ahead of waiting machine starts, with every queued bind in one commit.
-    pub(crate) fn prefer_person(&mut self, held: &Front) -> Result<bool, String> {
+    pub fn prefer_person(&mut self, held: &Front) -> Result<bool, String> {
         if self.effort_blocks(None)
             || !self.front().is_some_and(|front| is_front(&front, held))
             || self.person_at(0)
@@ -179,7 +179,7 @@ impl Owner {
         Ok(true)
     }
 
-    pub(crate) fn adopt(path: PathBuf, namespace: String) -> Result<Self, String> {
+    pub fn adopt(path: PathBuf, namespace: String) -> Result<Self, String> {
         let bytes = match std::fs::read_to_string(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -254,7 +254,7 @@ impl Owner {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn enqueue(&mut self, item: &PendingQueueItem) -> Result<bool, AdmitError> {
+    pub fn enqueue(&mut self, item: &PendingQueueItem) -> Result<bool, AdmitError> {
         if self.pending.is_some() {
             return Err(AdmitError::NotCommitted("owner recovery required".into()));
         }
@@ -272,11 +272,11 @@ impl Owner {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn enqueue_fixture(&mut self, item: &PendingQueueItem) -> Result<bool, AdmitError> {
+    pub fn enqueue_fixture(&mut self, item: &PendingQueueItem) -> Result<bool, AdmitError> {
         self.enqueue(item)
     }
 
-    pub(crate) fn reserve(
+    pub fn reserve(
         &mut self,
         attempt: AttemptIdentity,
         payload: PreparedPayload,
@@ -348,7 +348,7 @@ impl Owner {
     /// Reserves the prepared queue front as one unit: `prepared` gives each original's shown name
     /// and single-input body; the first original it does not know starts the next unit.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn reserve_unit(
+    pub fn reserve_unit(
         &mut self,
         attempt: AttemptIdentity,
         prepared: impl Fn(&PendingQueueItem) -> Option<(String, String)>,
@@ -421,7 +421,7 @@ impl Owner {
 
     /// The unattempted queue front, named by the ticket bound to its slot; a migrated or partly
     /// admitted front has none and still runs, without settling any ticket.
-    pub(crate) fn front(&self) -> Option<Front> {
+    pub fn front(&self) -> Option<Front> {
         if self.snapshot.head_injection.is_some() || self.starts.closing.is_some() {
             return None;
         }
@@ -434,7 +434,7 @@ impl Owner {
 
     /// The queued originals behind the front that join its one prompt, merged as the legacy queue
     /// merges consecutive input: one author, no reply boundary, one route.
-    pub(crate) fn followers(&self) -> Vec<PendingQueueItem> {
+    pub fn followers(&self) -> Vec<PendingQueueItem> {
         if self.front_claim.is_some() {
             return self.claimed_followers.clone();
         }
@@ -469,7 +469,7 @@ impl Owner {
 
     /// Lets one owner claim presenting exactly this front start a turn; `false` grants nothing
     /// while the front sits in an armed retry wait.
-    pub(crate) fn grant_front(&mut self, front: &Front) -> Result<bool, String> {
+    pub fn grant_front(&mut self, front: &Front) -> Result<bool, String> {
         self.held = None;
         match self.front() {
             Some(now) if is_front(&now, front) && self.retry_waiting(&now) => Ok(false),
@@ -489,14 +489,14 @@ impl Owner {
 
     /// The number of the grant `front` holds while no claim spent it.
     #[cfg(unix)]
-    pub(crate) fn grant_number_of(&self, front: &Front) -> Option<u64> {
+    pub fn grant_number_of(&self, front: &Front) -> Option<u64> {
         let granted = (self.front_grant.as_ref()).is_some_and(|g| is_front(g, front));
         (granted && self.front_claim.is_none()).then_some(self.grant_number)
     }
 
     /// The owner's turn claim spends the grant only when it and the current front are exactly
     /// `front`; a refused claim leaves it for the front it was granted to.
-    pub(crate) fn claim_turn(&mut self, message: u64, front: &Front) -> Option<Front> {
+    pub fn claim_turn(&mut self, message: u64, front: &Front) -> Option<Front> {
         let granted = front.1.message_id == message
             && self
                 .front_grant
@@ -513,12 +513,12 @@ impl Owner {
         self.front_claim.clone()
     }
 
-    pub(crate) fn claim_number(&self) -> u64 {
+    pub fn claim_number(&self) -> u64 {
         self.claim_number
     }
 
     /// Whether this exact front, claimed by the owner's turn, is still the front `message` names.
-    pub(crate) fn claimed(&self, message: u64, front: &Front) -> bool {
+    pub fn claimed(&self, message: u64, front: &Front) -> bool {
         front.1.message_id == message
             && self
                 .front_claim
@@ -529,7 +529,7 @@ impl Owner {
 
     /// Reserves the front a turn claimed, once, without spending a grant again; a front the queue
     /// moved since the claim reserves nothing.
-    pub(crate) fn reserve_claimed(
+    pub fn reserve_claimed(
         &mut self,
         (front, number): (&Front, u64),
         attempt: AttemptIdentity,
@@ -552,13 +552,13 @@ impl Owner {
 
     /// Whether the drive's right on the front is still neither spent by a reserve nor revoked.
     /// Whether the last handoff of `message` was held to wait for a real wake; read once.
-    pub(crate) fn take_held(&mut self, message: u64) -> bool {
+    pub fn take_held(&mut self, message: u64) -> bool {
         self.held.take() == Some(message)
     }
 
     /// Holds the granted front unclaimed, as a refusal before any key does, so a read of its cause
     /// wakes the drive; the grant is withdrawn.
-    pub(crate) fn hold_front(&mut self, front: &Front) -> Result<(), String> {
+    pub fn hold_front(&mut self, front: &Front) -> Result<(), String> {
         if !self.front().is_some_and(|now| is_front(&now, front)) {
             return Err("not the owner's unattempted front".into());
         }
@@ -567,7 +567,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(crate) fn front_outstanding(&self) -> bool {
+    pub fn front_outstanding(&self) -> bool {
         self.front_grant.is_some() || self.front_claim.is_some()
     }
 
@@ -615,14 +615,14 @@ impl Owner {
             || (order != TurnAdmissionOrder::Immediate && !self.snapshot.items.is_empty())
     }
 
-    pub(crate) fn json(&self) -> Result<serde_json::Value, String> {
+    pub fn json(&self) -> Result<serde_json::Value, String> {
         serde_json::to_value(&self.snapshot).map_err(|error| error.to_string())
     }
 }
 
 impl InputAttempt {
     /// Every original this attempt carries, the head original first, in arrival order.
-    pub(crate) fn members(&self) -> impl Iterator<Item = &PendingQueueItem> {
+    pub fn members(&self) -> impl Iterator<Item = &PendingQueueItem> {
         let followers = self
             .payload
             .iter()

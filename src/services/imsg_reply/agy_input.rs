@@ -11,32 +11,32 @@ use crate::services::tui_o::store::agy_spool::ImessageSource;
 use super::{AdmissionInput, ReplyObligation, admission};
 
 const HASH_PREFIX: &str = "v3:agy:";
-pub(crate) const QUEUED_ORIGIN: &str = "agy_imessage_http";
+pub const QUEUED_ORIGIN: &str = "agy_imessage_http";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WriterSelection {
-    pub(crate) root: PathBuf,
-    pub(crate) destination: u64,
-    pub(crate) logical_channel: u64,
-    pub(crate) generation: NonZeroU64,
+pub struct WriterSelection {
+    pub root: PathBuf,
+    pub destination: u64,
+    pub logical_channel: u64,
+    pub generation: NonZeroU64,
 }
 
 #[derive(Clone)]
-pub(crate) struct WriterGate {
+pub struct WriterGate {
     destination: u64,
-    pub(crate) ready: Option<WriterSelection>,
+    pub ready: Option<WriterSelection>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl WriterGate {
-    pub(crate) fn ready(writer: WriterSelection) -> Self {
+    pub fn ready(writer: WriterSelection) -> Self {
         Self {
             destination: writer.destination,
             ready: Some(writer),
         }
     }
 
-    pub(crate) fn unready(destination: u64) -> Self {
+    pub fn unready(destination: u64) -> Self {
         Self {
             destination,
             ready: None,
@@ -49,7 +49,7 @@ tokio::task_local! {
     pub static SELECTED_WRITER: WriterGate;
 }
 
-pub(crate) fn selected(provider: &ProviderKind, destination: u64) -> Option<WriterGate> {
+pub fn selected(provider: &ProviderKind, destination: u64) -> Option<WriterGate> {
     if *provider != ProviderKind::Antigravity || destination == 0 {
         return None;
     }
@@ -61,11 +61,11 @@ pub(crate) fn selected(provider: &ProviderKind, destination: u64) -> Option<Writ
     writer.filter(|gate| gate.destination == destination)
 }
 
-pub(crate) fn ready(provider: &ProviderKind, destination: u64) -> Option<WriterSelection> {
+pub fn ready(provider: &ProviderKind, destination: u64) -> Option<WriterSelection> {
     selected(provider, destination)?.ready
 }
 
-pub(crate) fn request_hash(input: &AdmissionInput<'_>, logical_channel: u64) -> String {
+pub fn request_hash(input: &AdmissionInput<'_>, logical_channel: u64) -> String {
     format!(
         "{HASH_PREFIX}{logical_channel}:{}",
         admission::request_hash(input)
@@ -85,7 +85,7 @@ pub(super) fn split_hash(hash: &str) -> (Option<u64>, &str) {
 }
 
 #[derive(Clone)]
-pub(crate) struct Admitted {
+pub struct Admitted {
     selection: WriterSelection,
     source: ImessageSource,
     guid: String,
@@ -94,7 +94,7 @@ pub(crate) struct Admitted {
 }
 
 impl Admitted {
-    pub(crate) fn new(
+    pub fn new(
         selection: WriterSelection,
         source: ImessageSource,
         guid: String,
@@ -110,11 +110,11 @@ impl Admitted {
         }
     }
 
-    pub(crate) fn binding(&self) -> &ReplyObligation {
+    pub fn binding(&self) -> &ReplyObligation {
         &self.binding
     }
 
-    pub(crate) fn for_message(&self, message: u64) -> ClaimedInput {
+    pub fn for_message(&self, message: u64) -> ClaimedInput {
         ClaimedInput {
             selection: self.selection.clone(),
             source: self.source.clone(),
@@ -126,12 +126,12 @@ impl Admitted {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ClaimedInput {
-    pub(crate) selection: WriterSelection,
-    pub(crate) source: ImessageSource,
-    pub(crate) guid: String,
-    pub(crate) author: u64,
-    pub(crate) message: u64,
+pub struct ClaimedInput {
+    pub selection: WriterSelection,
+    pub source: ImessageSource,
+    pub guid: String,
+    pub author: u64,
+    pub message: u64,
 }
 
 tokio::task_local! {
@@ -139,11 +139,11 @@ tokio::task_local! {
     static CLAIMED_INPUT: Option<ClaimedInput>;
 }
 
-pub(crate) fn claimed() -> Option<ClaimedInput> {
+pub fn claimed() -> Option<ClaimedInput> {
     CLAIMED_INPUT.try_with(Clone::clone).ok().flatten()
 }
 
-pub(crate) async fn with_claim<T>(
+pub async fn with_claim<T>(
     input: Option<ClaimedInput>,
     future: impl Future<Output = T>,
 ) -> T {
@@ -152,7 +152,7 @@ pub(crate) async fn with_claim<T>(
 
 /// A worker payload may omit the provenance. The exact queue binding still
 /// identifies it, so it cannot enter the Discord worker as a legacy input.
-pub(crate) async fn bound_row(
+pub async fn bound_row(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
     channel: u64,
@@ -169,7 +169,7 @@ pub(crate) async fn bound_row(
     crate::db::imsg_reply::read_agy_binding(pool, channel, message, episode.as_deref()).await
 }
 
-pub(crate) fn restore_queued(
+pub fn restore_queued(
     row: &Obligation,
     provider: &ProviderKind,
     channel: u64,

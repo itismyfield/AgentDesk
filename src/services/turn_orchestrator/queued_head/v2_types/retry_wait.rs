@@ -4,7 +4,7 @@ pub use crate::domain::retry_wait::RetryCause;
 
 /// One front's wait, kept across restarts; callbacks name it by front and `wait_seq` alone.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct RetryWait {
+pub struct RetryWait {
     pub(crate) ticket: Option<String>,
     pub(crate) front: RefusedMember,
     pub(crate) wait_seq: u64,
@@ -17,9 +17,9 @@ pub(crate) struct RetryWait {
 
 /// The current wait and the last wait number issued; a number is never issued twice.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Waits {
+pub struct Waits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) wait: Option<RetryWait>,
+    pub wait: Option<RetryWait>,
     #[serde(default)]
     pub(crate) seq: u64,
 }

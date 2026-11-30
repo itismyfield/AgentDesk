@@ -8,16 +8,16 @@ mod agent_ops;
 mod auto_queue_ops;
 mod cards_ops;
 mod ci_recovery_ops;
-pub(crate) mod config_ops;
+pub mod config_ops;
 mod db_ops;
 mod dispatch_ops;
 mod dm_reply_ops;
 mod escalation_ops;
 #[cfg(test)]
 mod escalation_owner_tests;
-pub(crate) mod exec_ops;
+pub mod exec_ops;
 mod http_ops;
-pub(crate) mod kanban_ops;
+pub mod kanban_ops;
 
 #[cfg(test)]
 pub(crate) use kanban_ops::reopen_done_auto_queue_entries_on_pg_tx;
@@ -37,12 +37,12 @@ mod read_bridge;
 mod review_automation_ops;
 mod review_ops;
 mod runtime_ops;
-pub(crate) mod timeouts_ops;
-pub(crate) mod turn_ops;
+pub mod timeouts_ops;
+pub mod turn_ops;
 mod unsent_notify_ops;
 
 pub(crate) use db_ops::execute_policy_sql;
-pub(crate) use exec_ops::{PolicyOpRemoveOutcome, install_policy_op_remove};
+pub use exec_ops::{PolicyOpRemoveOutcome, install_policy_op_remove};
 pub(crate) use review_ops::{ADVANCE_REVIEW_ROUND_HINT_KEY, ensure_js_error_json};
 
 use crate::supervisor::BridgeHandle;

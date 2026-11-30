@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OffReason {
+pub enum OffReason {
     NotInstalled,
     MissingKey,
     GlobalDisabled,
@@ -11,7 +11,7 @@ pub(crate) enum OffReason {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum DecisionResult {
+pub enum DecisionResult {
     Off(OffReason),
     NoAnswer(NoAnswerReason),
     Answer {
@@ -22,7 +22,7 @@ pub(crate) enum DecisionResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NoAnswerReason {
+pub enum NoAnswerReason {
     InvalidRequest,
     Timeout,
     Transport,
@@ -36,7 +36,7 @@ pub(crate) enum NoAnswerReason {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum DecisionValue {
+pub enum DecisionValue {
     #[cfg(test)]
     Noul {
         answer: bool,
@@ -48,7 +48,7 @@ pub(crate) enum DecisionValue {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Feature {
+pub enum Feature {
     IssueDuplicate,
     #[cfg(test)]
     HostAssignment,
@@ -57,13 +57,13 @@ pub(crate) enum Feature {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Scope {
+pub struct Scope {
     pub(crate) feature: Feature,
     pub(crate) repository: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum Question {
+pub enum Question {
     #[cfg(test)]
     Noul {
         instructions: String,
@@ -81,7 +81,7 @@ pub(crate) enum Question {
     },
 }
 
-pub(crate) struct DecisionRequest {
+pub struct DecisionRequest {
     pub(crate) scope: Scope,
     pub(crate) template_version: String,
     pub(crate) input_text: String,
@@ -96,7 +96,7 @@ pub(crate) struct DecisionObservation {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct DecisionAttempt {
-    pub(crate) result: DecisionResult,
+pub struct DecisionAttempt {
+    pub result: DecisionResult,
     pub(crate) observation: DecisionObservation,
 }

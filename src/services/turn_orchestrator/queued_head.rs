@@ -11,21 +11,21 @@ use super::pending_queue_persistence::{
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct SourceIdentity {
-    pub(crate) message_id: u64,
-    pub(crate) queued_generation: u64,
+pub struct SourceIdentity {
+    pub message_id: u64,
+    pub queued_generation: u64,
 }
 
 /// The primary, its generation and every source in order; terminal checks use the sources alone.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct QueueIdentity {
-    pub(crate) primary: u64,
-    pub(crate) queued_generation: u64,
-    pub(crate) sources: Vec<SourceIdentity>,
+pub struct QueueIdentity {
+    pub primary: u64,
+    pub queued_generation: u64,
+    pub sources: Vec<SourceIdentity>,
 }
 
 impl QueueIdentity {
-    pub(crate) fn of(item: &Intervention) -> Self {
+    pub fn of(item: &Intervention) -> Self {
         let ids = match item.source_message_ids.as_slice() {
             [] => vec![item.message_id],
             ids => ids.to_vec(),
@@ -54,14 +54,14 @@ impl QueueIdentity {
 /// have, and nothing resolves that on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum HeadPhase {
+pub enum HeadPhase {
     Reserved,
     MayHaveSent,
     Unknown,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PersistedHeadInjection {
+pub struct PersistedHeadInjection {
     pub(crate) identity: QueueIdentity,
     pub(crate) original: PendingQueueItem,
     pub(crate) phase: HeadPhase,
@@ -73,7 +73,7 @@ pub(crate) struct PersistedHeadInjection {
 
 /// The part of a channel snapshot beyond its items; written only while one of them is set.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct SnapshotMeta {
+pub struct SnapshotMeta {
     #[serde(default)]
     pub(crate) head_injection: Option<PersistedHeadInjection>,
     #[serde(default)]
@@ -86,37 +86,37 @@ impl SnapshotMeta {
     }
 }
 
-pub(crate) mod compat;
+pub mod compat;
 mod snapshot;
-pub(crate) mod v2;
+pub mod v2;
 #[cfg(unix)]
-pub(crate) use v2::actor::proves_not_sent;
-pub(crate) use v2::actor::v2_queue;
+pub use v2::actor::proves_not_sent;
+pub use v2::actor::v2_queue;
 #[cfg(unix)]
-pub(crate) use v2::claude_handoff::Held as HandoffHeld;
+pub use v2::claude_handoff::Held as HandoffHeld;
 pub(super) use v2::clear::clear_channel as clear_v2_channel;
-pub(crate) use v2::decision::Held as DecisionHeld;
-pub(crate) use v2::origin::{Waiting, waiting_origin};
+pub use v2::decision::Held as DecisionHeld;
+pub use v2::origin::{Waiting, waiting_origin};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use v2::retry_wait_test_support::assert_original_and_ticket_kept;
-pub(crate) use v2::routine_settlement::Disposition as RoutineInputSettlement;
-pub(crate) use v2::source_admission::TurnBind;
-pub(crate) use v2::source_admission::restart_seed::{
+pub use v2::routine_settlement::Disposition as RoutineInputSettlement;
+pub use v2::source_admission::TurnBind;
+pub use v2::source_admission::restart_seed::{
     SOURCE as RESTART_SEED_SOURCE, SeedStatus, SeedStopAuthority,
 };
-pub(crate) use v2_types::OwedDrop;
+pub use v2_types::OwedDrop;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use v2_types::cold_source::BindingIntent;
+pub use v2_types::cold_source::BindingIntent;
 #[cfg(unix)]
-pub(crate) use v2_types::cold_source::PreKeyPin;
+pub use v2_types::cold_source::PreKeyPin;
 #[cfg(unix)]
 pub use v2_types::retry_wait::RetryCause as RetryWaitCause;
-pub(crate) mod v2_types;
+pub mod v2_types;
 #[cfg(all(test, unix))]
 pub(crate) use super::pending_queue_persistence::queued_recovery::read_catalog;
 pub(super) use snapshot::parse_snapshot;
-pub(crate) use snapshot::snapshot_json;
-pub(crate) use v2_types::effort_restart as effort_intent;
+pub use snapshot::snapshot_json;
+pub use v2_types::effort_restart as effort_intent;
 
 /// The head and submitted sources a queue file holds; `None` for a missing file or a legacy array,
 /// an error for a file that cannot be read or parsed, legacy or not.
@@ -150,7 +150,7 @@ pub(super) fn purge_keeps(queue_file: &Path) -> bool {
 }
 
 /// The payload a reserved head is compared by: no clock or override field, every segment kept.
-pub(crate) fn canonical_item(item: &Intervention, channel_id: ChannelId) -> PendingQueueItem {
+pub fn canonical_item(item: &Intervention, channel_id: ChannelId) -> PendingQueueItem {
     let epoch = std::time::SystemTime::UNIX_EPOCH;
     let mut canonical =
         pending_queue_item_from_intervention(item, channel_id, None, epoch, item.created_at);
@@ -468,11 +468,11 @@ pub(super) fn blocks_claims(
     state.queued_head.meta.head_injection.is_some()
 }
 
-pub(crate) mod mend;
-pub(crate) mod prefix;
+pub mod mend;
+pub mod prefix;
 
 pub(super) use claim::step;
-pub(crate) use claim::{HeadMsg, HeadOutcome, HeadSettle, QueuedHeadClaim};
+pub use claim::{HeadMsg, HeadOutcome, HeadSettle, QueuedHeadClaim};
 #[cfg(test)]
 pub(crate) use claim::{HeadTicket, downgrade_channel_snapshot};
 
@@ -480,7 +480,7 @@ pub(crate) use claim::{HeadTicket, downgrade_channel_snapshot};
 mod claim {
     use super::*;
 
-    pub(crate) struct HeadTicket {
+    pub struct HeadTicket {
         lease: Arc<HeadLease>,
         identity: QueueIdentity,
         item: Box<Intervention>,
@@ -488,13 +488,13 @@ mod claim {
     }
 
     impl HeadTicket {
-        pub(crate) fn item(&self) -> &Intervention {
+        pub fn item(&self) -> &Intervention {
             &self.item
         }
 
         /// Names the paste about to start in `session_id`'s transcript, so the MayHaveSent settle
         /// records it with the head; a paste that cannot be named must not be typed.
-        pub(crate) fn name_paste(
+        pub fn name_paste(
             &mut self,
             nonce: &str,
             transcript: &Path,
@@ -515,7 +515,7 @@ mod claim {
         super::mend::GateCheck,
     );
 
-    pub(crate) enum QueuedHeadClaim {
+    pub enum QueuedHeadClaim {
         Reserved(HeadTicket),
         NotEligible,
         Contended,
@@ -524,14 +524,14 @@ mod claim {
     }
 
     #[derive(Clone, Copy)]
-    pub(crate) enum HeadOutcome {
+    pub enum HeadOutcome {
         MayHaveSent,
         Injected,
         NotSent,
         Unconfirmed,
     }
 
-    pub(crate) enum HeadSettle {
+    pub enum HeadSettle {
         Committed(Option<HeadTicket>),
         /// Nothing was written and the reservation stands.
         NotCommitted(HeadTicket, String),
@@ -541,7 +541,7 @@ mod claim {
         Stale,
     }
 
-    pub(crate) enum HeadMsg {
+    pub enum HeadMsg {
         V2(v2::actor::Message),
         Claim {
             expected: QueueIdentity,
@@ -784,7 +784,7 @@ mod claim {
 
     impl ChannelMailboxHandle {
         #[cfg(any(test, feature = "test-support"))]
-        pub(crate) async fn claim_queued_head(
+        pub async fn claim_queued_head(
             &self,
             expected: QueueIdentity,
             persistence: QueuePersistenceContext,
@@ -792,7 +792,7 @@ mod claim {
             self.request_head_claim(expected, persistence, None).await
         }
 
-        pub(crate) async fn claim_queued_head_if_enabled(
+        pub async fn claim_queued_head_if_enabled(
             &self,
             expected: QueueIdentity,
             persistence: QueuePersistenceContext,
@@ -824,7 +824,7 @@ mod claim {
             .unwrap_or(QueuedHeadClaim::PersistenceFailed("unreachable".into()))
         }
 
-        pub(crate) async fn settle_queued_head(
+        pub async fn settle_queued_head(
             &self,
             ticket: HeadTicket,
             outcome: HeadOutcome,

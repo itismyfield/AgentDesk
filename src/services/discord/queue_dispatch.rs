@@ -112,7 +112,7 @@ pub(super) fn log_kickoff_rejected_restore(provider: &ProviderKind, channel_id: 
 /// queue entry, so callers can pick a different reaction emoji for merged
 /// vs standalone queue entries (#1190 follow-up).
 #[derive(Clone, Debug, Default)]
-pub(in crate::services::discord) struct MailboxEnqueueOutcome {
+pub struct MailboxEnqueueOutcome {
     pub(super) enqueued: bool,
     pub(super) merged: bool,
     /// #2728: present iff `enqueued == false`. Identifies which guard

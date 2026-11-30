@@ -45,19 +45,19 @@ const PIPELINE_OVERRIDE_KEY: &str = "pipeline_override_health_report";
 const RUNTIME_CONFIG_KEY: &str = "runtime-config";
 
 /// Per-channel session lookups; `Err` is a failed measurement, `Ok(None)` a channel with no row.
-pub(crate) type SessionLookups = HashMap<u64, Result<Option<ChannelSessionState>, String>>;
+pub type SessionLookups = HashMap<u64, Result<Option<ChannelSessionState>, String>>;
 
 /// The kv_meta values health reads; a missing, NULL or unparsable value is `None`.
 #[derive(Debug, Default)]
-pub(crate) struct HealthKvMeta {
-    pub(crate) config_audit: Option<serde_json::Value>,
-    pub(crate) pipeline_overrides: Option<serde_json::Value>,
+pub struct HealthKvMeta {
+    pub config_audit: Option<serde_json::Value>,
+    pub pipeline_overrides: Option<serde_json::Value>,
     pub(crate) runtime_config: Option<serde_json::Value>,
 }
 
 impl HealthKvMeta {
     /// The dispatch-gate enabled and danger overrides persisted in `runtime-config`.
-    pub(crate) fn dispatch_gate_overrides(&self) -> (Option<bool>, Option<u64>) {
+    pub fn dispatch_gate_overrides(&self) -> (Option<bool>, Option<u64>) {
         let (enabled, danger, _stale) = crate::services::dispatch_gate::persisted_runtime_overrides(
             self.runtime_config.as_ref(),
         );
@@ -83,7 +83,7 @@ pub(super) async fn load_dispatch_outbox_stats_pg(
     })
 }
 
-pub(crate) async fn load_auto_queue_cleanup_backlog_pg(
+pub async fn load_auto_queue_cleanup_backlog_pg(
     probed: ProbedPool<'_>,
 ) -> Result<AutoQueueCleanupBacklog, String> {
     let row = probed

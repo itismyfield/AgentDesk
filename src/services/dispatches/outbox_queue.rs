@@ -29,7 +29,7 @@ mod pressure;
 
 /// Trait for outbox side-effects (Discord notifications, followups).
 /// Extracted from `dispatch_outbox_loop` to allow mock injection in tests.
-pub(crate) trait OutboxNotifier: Send + Sync {
+pub trait OutboxNotifier: Send + Sync {
     fn notify_dispatch(
         &self,
         agent_id: String,
@@ -178,7 +178,7 @@ fn generic_outbox_delivery_result(
 ///   set next_attempt_at with exponential backoff, revert to 'pending'
 /// - On max retry exceeded: mark as 'failed' (permanent failure)
 /// - For 'notify' actions: manages dispatch_notified reservation atomically
-pub(crate) async fn process_outbox_batch_with_pg<N: OutboxNotifier>(
+pub async fn process_outbox_batch_with_pg<N: OutboxNotifier>(
     pg_pool: Option<&PgPool>,
     notifier: &N,
     claim_owner: Option<&str>,
@@ -407,7 +407,7 @@ pub(crate) async fn process_outbox_batch_with_pg<N: OutboxNotifier>(
 ///
 /// This is the SINGLE place where dispatch-related Discord HTTP calls originate.
 /// All other code paths insert into the outbox table and return immediately.
-pub(crate) async fn dispatch_outbox_loop(
+pub async fn dispatch_outbox_loop(
     pg_pool: Arc<PgPool>,
     slot_row_guard: SlotRowGuard,
     claim_owner: String,

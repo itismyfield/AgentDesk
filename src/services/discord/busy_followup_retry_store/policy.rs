@@ -23,7 +23,7 @@ fn notice_bound_by_default() -> bool {
 /// latch. Legacy files carry none of the new fields; partial or unknown fields are refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::services::discord) struct RetryBudget {
+pub struct RetryBudget {
     pub notice_message_id: u64,
     pub busy_retry_count: u32,
     /// Diagnostic only; never an input to the cap.
@@ -114,7 +114,7 @@ impl RetryBudget {
 
 /// Why an input cannot run or be skipped. Consumers branch on this, never on the detail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UnavailableReason {
+pub enum UnavailableReason {
     RootUnavailable,
     ReadFailed,
     MalformedRecord,
@@ -129,13 +129,13 @@ pub(crate) enum UnavailableReason {
 
 /// A refused read: the coded reason and a detail kept for diagnostics only.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct ReadRefusal {
+pub struct ReadRefusal {
     pub reason: UnavailableReason,
     pub detail: String,
 }
 
 impl ReadRefusal {
-    pub(in crate::services::discord) fn new(
+    pub fn new(
         reason: UnavailableReason,
         detail: impl ToString,
     ) -> Self {
@@ -148,7 +148,7 @@ impl ReadRefusal {
 
 /// Restores a budget from stored bytes without guessing: truncated, partial, unknown or
 /// incomplete records are refused, never read as an empty budget.
-pub(in crate::services::discord) fn decode_checked(
+pub fn decode_checked(
     bytes: &[u8],
 ) -> Result<RetryBudget, ReadRefusal> {
     use UnavailableReason::{IncompleteRecord, InvalidNotice, MalformedRecord};
@@ -175,7 +175,7 @@ pub(in crate::services::discord) fn decode_checked(
 
 /// What one source id's retry file says, with a missing file kept apart from an unreadable one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum SourceRead {
+pub enum SourceRead {
     Absent,
     Budget(RetryBudget),
     Unreadable(ReadRefusal),
@@ -199,7 +199,7 @@ pub(super) fn read_source_in_root(
 
 /// How the automatic paths may treat one queued input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RetryClass {
+pub enum RetryClass {
     /// Runnable; it also holds back inputs that arrived later.
     Ready,
     /// Budget spent: kept, never auto-submitted, and never holds back later inputs.
@@ -210,7 +210,7 @@ pub(crate) enum RetryClass {
 
 /// Unavailable over Parked over Ready, decided only after every read; the first refusal names
 /// the reason.
-pub(in crate::services::discord) fn classify_reads<'a>(
+pub fn classify_reads<'a>(
     reads: impl IntoIterator<Item = &'a SourceRead>,
     hold_preparation: bool,
 ) -> RetryClass {
@@ -242,7 +242,7 @@ fn identity_ids(primary: u64, sources: &[MessageId]) -> Vec<u64> {
 /// One logical input's identity together with a checked read of every id it names; the only
 /// way outside this module to classify an input.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct CheckedInputView {
+pub struct CheckedInputView {
     provider: ProviderKind,
     channel_id: u64,
     primary: u64,
@@ -264,7 +264,7 @@ impl CheckedInputView {
 
     /// `read_in` for policy tests declared outside this module.
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn read_in_for_tests(
+    pub fn read_in_for_tests(
         root: Option<&Path>,
         provider: &ProviderKind,
         channel_id: u64,
@@ -397,7 +397,7 @@ impl CheckedInputView {
 
 /// Automatic selection: parked inputs are passed over, the first ready one is taken, and an
 /// unavailable one stops the walk so nothing behind it overtakes it.
-pub(in crate::services::discord) fn auto_pick(classes: &[RetryClass]) -> Option<usize> {
+pub fn auto_pick(classes: &[RetryClass]) -> Option<usize> {
     for (index, class) in classes.iter().enumerate() {
         match class {
             RetryClass::Parked => continue,
@@ -409,20 +409,20 @@ pub(in crate::services::discord) fn auto_pick(classes: &[RetryClass]) -> Option<
 }
 
 /// Whether nothing but parked inputs sits in one queue layer.
-pub(crate) fn parked_only(classes: &[RetryClass]) -> bool {
+pub fn parked_only(classes: &[RetryClass]) -> bool {
     classes.iter().all(|class| *class == RetryClass::Parked)
 }
 
 /// One queue layer as the injection check read it.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum LayerSnapshot<'a> {
+pub enum LayerSnapshot<'a> {
     Classes(&'a [RetryClass]),
     Unreadable,
 }
 
 /// The backlog a later input would pass. Both layers are required; one left unchecked refuses.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct BacklogLayers<'a> {
+pub struct BacklogLayers<'a> {
     pub memory: Option<LayerSnapshot<'a>>,
     pub disk: Option<LayerSnapshot<'a>>,
 }

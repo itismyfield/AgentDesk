@@ -32,28 +32,28 @@ static RUNTIME_WORKERS: AtomicU64 = AtomicU64::new(0);
 
 /// Beacon tick period. Several ticks fit in the watchdog's 5s probe timeout, so
 /// one late tick is not mistaken for a stall.
-pub(crate) const RUNTIME_TICK_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
+pub const RUNTIME_TICK_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Stale-tick threshold: five periods, equal to the normal probe limit. A probe
 /// near the blackout deadline may wait less without changing beacon classification.
-pub(crate) const RUNTIME_TICK_STALE_MS: u64 = 5_000;
+pub const RUNTIME_TICK_STALE_MS: u64 = 5_000;
 
 /// Brackets one Postgres health probe. `Drop` also releases the in-flight slot,
 /// so a probe cancelled mid-query cannot leave `db_in_flight` inflated.
 #[must_use = "the probe stays counted as in-flight until the guard is dropped"]
-pub(crate) struct DbProbeGuard {
+pub struct DbProbeGuard {
     settled: bool,
 }
 
 impl DbProbeGuard {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         DB_PROBES_STARTED.fetch_add(1, Ordering::Relaxed);
         DB_PROBES_IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
         Self { settled: false }
     }
 
     /// Records the probe's result and releases the in-flight slot.
-    pub(crate) fn finish(mut self, ok: bool) {
+    pub fn finish(mut self, ok: bool) {
         let at = mono_ms().saturating_add(1);
         if ok {
             LAST_DB_OK_AT.store(at, Ordering::Relaxed);
@@ -94,13 +94,13 @@ pub(crate) async fn observe_db<T>(
 /// misuse: [`probe`](ProbedPool::probe)'s closure gets the raw handle and may
 /// return it, a closure that awaits twice records one probe, and code that
 /// never wraps its pool is not covered.
-pub(crate) struct ProbedPool<'p> {
+pub struct ProbedPool<'p> {
     pool: &'p sqlx::PgPool,
 }
 
 impl<'p> ProbedPool<'p> {
     /// Wraps a health-path pool; `None` stays `None` for "no pool, no work".
-    pub(crate) fn wrap(pool: Option<&'p sqlx::PgPool>) -> Option<Self> {
+    pub fn wrap(pool: Option<&'p sqlx::PgPool>) -> Option<Self> {
         pool.map(|pool| Self { pool })
     }
 
@@ -120,7 +120,7 @@ impl<'p> ProbedPool<'p> {
 
 /// Records one beacon tick. Separate from [`spawn_runtime_liveness_beacon`] so
 /// tests can tick without a timer.
-pub(crate) fn record_runtime_tick() {
+pub fn record_runtime_tick() {
     RUNTIME_TICKS.fetch_add(1, Ordering::Relaxed);
     LAST_RUNTIME_TICK_AT.store(mono_ms().saturating_add(1), Ordering::Relaxed);
 }
@@ -131,11 +131,11 @@ pub(crate) fn record_runtime_tick() {
 /// database), so only the runtime failing to poll a ready task can stop it.
 /// Off a runtime it returns a failed [`BeaconArmed`] instead of panicking: a
 /// missing beacon costs `verdict=undetermined_no_beacon`, a panic the whole service.
-pub(crate) fn spawn_runtime_liveness_beacon() -> BeaconArmed {
+pub fn spawn_runtime_liveness_beacon() -> BeaconArmed {
     spawn_runtime_liveness_beacon_with_period(RUNTIME_TICK_PERIOD)
 }
 
-pub(crate) fn spawn_runtime_liveness_beacon_with_period(
+pub fn spawn_runtime_liveness_beacon_with_period(
     period: std::time::Duration,
 ) -> BeaconArmed {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -164,7 +164,7 @@ pub(crate) fn spawn_runtime_liveness_beacon_with_period(
 /// [`BeaconArmed::boot_report`] says which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "the watchdog thread takes this by value; dropping it means the beacon was armed for nothing"]
-pub(crate) struct BeaconArmed {
+pub struct BeaconArmed {
     /// Worker threads the beacon saw; `None` when there was no runtime to spawn on.
     workers: Option<u64>,
 }
@@ -172,13 +172,13 @@ pub(crate) struct BeaconArmed {
 impl BeaconArmed {
     /// `Some(n)` when the beacon is running on an `n`-worker runtime.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn workers(self) -> Option<u64> {
+    pub fn workers(self) -> Option<u64> {
         self.workers
     }
 
     /// The boot line to log, at ERROR when `Err`. Returned rather than logged so
     /// tests can assert on it without a tracing subscriber.
-    pub(crate) fn boot_report(self) -> Result<String, String> {
+    pub fn boot_report(self) -> Result<String, String> {
         match self.workers {
             Some(workers) => Ok(format!(
                 "hang_forensics: runtime-liveness beacon armed on {workers} worker thread(s)"
@@ -196,28 +196,28 @@ impl BeaconArmed {
 
 /// Point-in-time view of the breadcrumbs, taken by the watchdog thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Breadcrumbs {
+pub struct Breadcrumbs {
     /// Health-path Postgres awaits outstanding, process-wide so the watchdog
     /// thread can read it without touching anything the runtime could block on.
     /// Non-zero means *some* health request is in a query, not necessarily the probe's.
-    pub(crate) db_in_flight: u64,
-    pub(crate) db_probes_started: u64,
-    pub(crate) db_probes_failed: u64,
+    pub db_in_flight: u64,
+    pub db_probes_started: u64,
+    pub db_probes_failed: u64,
     /// Age of the last *successful* probe, or `None` if none ever succeeded.
-    pub(crate) last_db_ok_age_ms: Option<u64>,
+    pub last_db_ok_age_ms: Option<u64>,
     /// Age of the last *failed* probe, or `None` if none ever failed.
-    pub(crate) last_db_err_age_ms: Option<u64>,
+    pub last_db_err_age_ms: Option<u64>,
     /// Total beacon ticks since start. Zero means the beacon never ran.
-    pub(crate) runtime_ticks: u64,
+    pub runtime_ticks: u64,
     /// Age of the last beacon tick, or `None` if it never ticked.
-    pub(crate) runtime_tick_age_ms: Option<u64>,
+    pub runtime_tick_age_ms: Option<u64>,
     /// Worker threads in the runtime, or `0` if the beacon never started.
-    pub(crate) runtime_workers: u64,
+    pub runtime_workers: u64,
 }
 
 /// What the beacon says about the runtime, independently of the acceptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RuntimeLiveness {
+pub enum RuntimeLiveness {
     /// Ticked within [`RUNTIME_TICK_STALE_MS`]: at least one worker is polling.
     /// Rules out a wedged runtime, not partial starvation (N-1 blocked workers
     /// still tick it), so weigh any `handler_*` verdict against `runtime_workers=`.
@@ -240,12 +240,12 @@ impl RuntimeLiveness {
     }
 }
 
-pub(crate) fn age_since(stored: u64, now: u64) -> Option<u64> {
+pub fn age_since(stored: u64, now: u64) -> Option<u64> {
     let at = stored.checked_sub(1)?;
     Some(now.saturating_sub(at))
 }
 
-pub(crate) fn snapshot() -> Breadcrumbs {
+pub fn snapshot() -> Breadcrumbs {
     let now = mono_ms();
     Breadcrumbs {
         db_in_flight: DB_PROBES_IN_FLIGHT.load(Ordering::Relaxed),
@@ -261,11 +261,11 @@ pub(crate) fn snapshot() -> Breadcrumbs {
 
 impl Breadcrumbs {
     /// Classifies the beacon. See [`RuntimeLiveness`].
-    pub(crate) fn runtime_liveness(&self) -> RuntimeLiveness {
+    pub fn runtime_liveness(&self) -> RuntimeLiveness {
         self.runtime_liveness_with_threshold(RUNTIME_TICK_STALE_MS)
     }
 
-    pub(crate) fn runtime_liveness_with_threshold(&self, stale_limit_ms: u64) -> RuntimeLiveness {
+    pub fn runtime_liveness_with_threshold(&self, stale_limit_ms: u64) -> RuntimeLiveness {
         match self.runtime_tick_age_ms {
             None => RuntimeLiveness::Unknown,
             Some(age_ms) if age_ms <= stale_limit_ms => RuntimeLiveness::Scheduling { age_ms },
@@ -275,7 +275,7 @@ impl Breadcrumbs {
 
     /// Renders as `key=value` pairs. `tracing` writes string fields unquoted,
     /// so this stays greppable without post-processing.
-    pub(crate) fn render(&self) -> String {
+    pub fn render(&self) -> String {
         fn age(value: Option<u64>) -> String {
             value.map_or_else(|| "never".to_string(), |ms| ms.to_string())
         }
@@ -297,7 +297,7 @@ impl Breadcrumbs {
 /// The probe stage and runtime beacon together distinguish a failed listener,
 /// stalled runtime, and handler delay without tying diagnosis to exit policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HealthVerdict {
+pub enum HealthVerdict {
     Responsive,
     RuntimeStalled,
     ListenerGone,
@@ -322,7 +322,7 @@ impl HealthVerdict {
 }
 
 /// Pure classification over one captured observation; it never samples atomics.
-pub(crate) fn classify_health(
+pub fn classify_health(
     outcome: &HealthProbeOutcome,
     liveness: RuntimeLiveness,
     crumbs: &Breadcrumbs,
@@ -349,14 +349,14 @@ pub(crate) fn classify_health(
     }
 }
 
-pub(crate) fn verdict(outcome: &HealthProbeOutcome, crumbs: &Breadcrumbs) -> &'static str {
+pub fn verdict(outcome: &HealthProbeOutcome, crumbs: &Breadcrumbs) -> &'static str {
     classify_health(outcome, crumbs.runtime_liveness(), crumbs).label()
 }
 
 /// How far the watchdog's loopback probe got. Not a conclusion on its own: pair
 /// it with [`RuntimeLiveness`] via [`verdict`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HealthProbeOutcome {
+pub enum HealthProbeOutcome {
     /// The server answered. Any HTTP status counts: a 503 still proves the
     /// runtime schedules tasks, and killing on it would crash-loop the process.
     Responded { elapsed_ms: u64 },
@@ -373,11 +373,11 @@ pub(crate) enum HealthProbeOutcome {
 }
 
 impl HealthProbeOutcome {
-    pub(crate) fn is_ok(&self) -> bool {
+    pub fn is_ok(&self) -> bool {
         matches!(self, Self::Responded { .. })
     }
 
-    pub(crate) fn stage(&self) -> &'static str {
+    pub fn stage(&self) -> &'static str {
         match self {
             Self::Responded { .. } => "responded",
             Self::ConnectFailed { .. } => "connect_failed",
@@ -386,7 +386,7 @@ impl HealthProbeOutcome {
         }
     }
 
-    pub(crate) fn elapsed_ms(&self) -> u64 {
+    pub fn elapsed_ms(&self) -> u64 {
         match self {
             Self::Responded { elapsed_ms }
             | Self::ConnectFailed { elapsed_ms, .. }
@@ -395,7 +395,7 @@ impl HealthProbeOutcome {
         }
     }
 
-    pub(crate) fn error(&self) -> &str {
+    pub fn error(&self) -> &str {
         match self {
             Self::Responded { .. } => "-",
             Self::ConnectFailed { error, .. }
@@ -404,7 +404,7 @@ impl HealthProbeOutcome {
         }
     }
 
-    pub(crate) fn render(&self) -> String {
+    pub fn render(&self) -> String {
         format!(
             "stage={} elapsed_ms={} err={}",
             self.stage(),
@@ -416,14 +416,14 @@ impl HealthProbeOutcome {
 
 /// The actual socket observation time precedes diagnostic snapshots and logging.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProbeObservation {
-    pub(crate) outcome: HealthProbeOutcome,
-    pub(crate) observed_at: Instant,
+pub struct ProbeObservation {
+    pub outcome: HealthProbeOutcome,
+    pub observed_at: Instant,
 }
 
 /// Uses one absolute deadline across connect, request writes and the first byte.
 /// Blocking socket IO keeps the probe independent of stalled runtime workers.
-pub(crate) fn probe_health_once(addr: &str, host: &str, deadline: Instant) -> ProbeObservation {
+pub fn probe_health_once(addr: &str, host: &str, deadline: Instant) -> ProbeObservation {
     use std::io::{ErrorKind, Read, Write};
 
     let started = Instant::now();
@@ -523,7 +523,7 @@ pub(crate) fn probe_health_once(addr: &str, host: &str, deadline: Instant) -> Pr
 /// parallel test cannot move them mid-assertion. Outside `mod tests` because
 /// `services::health_diagnostics` tests must share the same lock.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn counter_test_lock() -> std::sync::MutexGuard<'static, ()> {
+pub fn counter_test_lock() -> std::sync::MutexGuard<'static, ()> {
     static COUNTER_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     COUNTER_TESTS.lock().unwrap_or_else(|e| e.into_inner())
 }

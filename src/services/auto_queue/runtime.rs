@@ -210,7 +210,7 @@ pub async fn clear_slot_threads_for_slot_pg(
     clear_slot_threads_pg(row_guard, health_registry, pool, agent_id, slot_index, None).await
 }
 
-pub(crate) async fn clear_slot_threads_for_runs_pg(
+pub async fn clear_slot_threads_for_runs_pg(
     row_guard: SlotRowGuard,
     health_registry: Option<SlotRuntimeHealth>,
     pool: &PgPool,
@@ -351,7 +351,7 @@ pub(crate) async fn reset_slot_thread_bindings_pg(
     reset_slot_thread_bindings_excluding_pg(row_guard, pool, agent_id, slot_index, None, None).await
 }
 
-pub(crate) async fn reset_slot_thread_bindings_excluding_pg(
+pub async fn reset_slot_thread_bindings_excluding_pg(
     row_guard: SlotRowGuard,
     pool: &PgPool,
     agent_id: &str,
@@ -597,4 +597,4 @@ mod clear_slot_sessions_pg_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "runtime/verified_clear_probe_tests.rs"]
-pub(crate) mod verified_clear_probe_tests;
+pub mod verified_clear_probe_tests;

@@ -8,7 +8,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 
 /// What a reserved headless turn starts with: the owner's runtime, the turn's channel and input.
-pub(crate) struct HeadlessTurnStart {
+pub struct HeadlessTurnStart {
     pub owner_channel_id: ChannelId,
     pub turn_channel_id: ChannelId,
     pub owner_provider: ProviderKind,
@@ -20,7 +20,7 @@ pub(crate) struct HeadlessTurnStart {
 }
 
 /// What a reserved headless DM turn starts with: the owner's runtime, the DM channel and input.
-pub(crate) struct HeadlessDmTurnStart {
+pub struct HeadlessDmTurnStart {
     pub owner_channel_id: ChannelId,
     pub dm_channel_id: ChannelId,
     pub dm_user_id: u64,
@@ -32,11 +32,11 @@ pub(crate) struct HeadlessDmTurnStart {
 }
 
 /// The one thing a caller reads of a reservation before it starts the turn.
-pub(crate) trait HeadlessTurnReservationView {
+pub trait HeadlessTurnReservationView {
     fn turn_id(&self) -> &str;
 }
 
-pub(crate) trait HeadlessTurnPort: Send + Sync {
+pub trait HeadlessTurnPort: Send + Sync {
     type Reservation: HeadlessTurnReservationView + Send;
 
     /// Reserves a turn id on `channel_id` before anything records it.

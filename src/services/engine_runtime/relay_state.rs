@@ -1,15 +1,15 @@
 //! Pure watcher registry, frontier and lease state.
 
-pub(in crate::services) mod coord;
+pub mod coord;
 
-pub(in crate::services) use super::lease;
-pub(in crate::services) use registry::RegistryState;
+pub use super::lease;
+pub use registry::RegistryState;
 
-pub(in crate::services) mod registry {
+pub mod registry {
     use self::fences::commit_under_delivery_fence;
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services) use self::fences::set_delivery_fence_permitted_hook_for_tests;
-    pub(in crate::services) use self::fences::{TerminalDeliveryFence, WatcherIdentityFence};
+    pub use self::fences::set_delivery_fence_permitted_hook_for_tests;
+    pub use self::fences::{TerminalDeliveryFence, WatcherIdentityFence};
     use super::lease::DeliveryLeaseCell;
     use poise::serenity_prelude::ChannelId;
     use std::sync::Arc;
@@ -17,31 +17,31 @@ pub(in crate::services) mod registry {
     pub(in crate::services) type IdentityProbe =
         fn(crate::config::ExecutionIdentityMode, &'static str, &str, Option<&str>) -> bool;
     #[derive(Clone, Copy)]
-    pub(in crate::services) struct RegistryObservers {
+    pub struct RegistryObservers {
         pub(in crate::services) identity: IdentityProbe,
         pub(in crate::services) bump_owner: fn(&TmuxWatcherRegistryGuard),
     }
     pub(in crate::services) type TmuxWatcherRegistryGuard = std::sync::MutexGuard<'static, ()>;
-    pub(in crate::services) struct TmuxWatcherHandle {
-        pub(in crate::services) tmux_session_name: String,
+    pub struct TmuxWatcherHandle {
+        pub tmux_session_name: String,
 
-        pub(in crate::services) output_path: String,
+        pub output_path: String,
 
-        pub(in crate::services) paused: Arc<std::sync::atomic::AtomicBool>,
+        pub paused: Arc<std::sync::atomic::AtomicBool>,
 
-        pub(in crate::services) resume_offset: Arc<std::sync::Mutex<Option<u64>>>,
+        pub resume_offset: Arc<std::sync::Mutex<Option<u64>>>,
 
-        pub(in crate::services) cancel: Arc<std::sync::atomic::AtomicBool>,
+        pub cancel: Arc<std::sync::atomic::AtomicBool>,
 
-        pub(in crate::services) pause_epoch: Arc<std::sync::atomic::AtomicU64>,
+        pub pause_epoch: Arc<std::sync::atomic::AtomicU64>,
 
-        pub(in crate::services) turn_delivered: Arc<std::sync::atomic::AtomicBool>,
+        pub turn_delivered: Arc<std::sync::atomic::AtomicBool>,
 
-        pub(in crate::services) last_heartbeat_ts_ms: Arc<std::sync::atomic::AtomicI64>,
+        pub last_heartbeat_ts_ms: Arc<std::sync::atomic::AtomicI64>,
     }
 
     #[derive(Clone)]
-    pub(in crate::services) struct ReservationRecord {
+    pub struct ReservationRecord {
         pub(in crate::services) owner_channel_id: ChannelId,
         pub(in crate::services) cancel: Arc<std::sync::atomic::AtomicBool>,
         pub(in crate::services) cell: Arc<DeliveryLeaseCell>,
@@ -53,7 +53,7 @@ pub(in crate::services) mod registry {
         reservation: Option<ReservationRecord>,
     }
     impl TmuxWatcherHandle {
-        pub(in crate::services) fn heartbeat_stale(&self) -> bool {
+        pub fn heartbeat_stale(&self) -> bool {
             let last = self
                 .last_heartbeat_ts_ms
                 .load(std::sync::atomic::Ordering::Acquire);
@@ -61,12 +61,12 @@ pub(in crate::services) mod registry {
                 || tmux_watcher_now_ms().saturating_sub(last) > TMUX_WATCHER_STALE_HEARTBEAT_MS
         }
     }
-    pub(in crate::services) const TMUX_WATCHER_STALE_HEARTBEAT_MS: i64 = 60_000;
-    pub(in crate::services) fn tmux_watcher_now_ms() -> i64 {
+    pub const TMUX_WATCHER_STALE_HEARTBEAT_MS: i64 = 60_000;
+    pub fn tmux_watcher_now_ms() -> i64 {
         chrono::Utc::now().timestamp_millis()
     }
-    pub(in crate::services) struct RegistryState {
-        pub(in crate::services) by_tmux_session: dashmap::DashMap<String, TmuxWatcherHandle>,
+    pub struct RegistryState {
+        pub by_tmux_session: dashmap::DashMap<String, TmuxWatcherHandle>,
         tmux_session_by_channel: dashmap::DashMap<ChannelId, String>,
         owner_channel_by_tmux_session: dashmap::DashMap<String, ChannelId>,
 
@@ -75,7 +75,7 @@ pub(in crate::services) mod registry {
     }
 
     impl RegistryState {
-        pub(in crate::services) fn new() -> Self {
+        pub fn new() -> Self {
             Self {
                 by_tmux_session: dashmap::DashMap::new(),
                 tmux_session_by_channel: dashmap::DashMap::new(),
@@ -84,7 +84,7 @@ pub(in crate::services) mod registry {
                 reservation_by_tmux_session: dashmap::DashMap::new(),
             }
         }
-        pub(in crate::services) fn watcher_reservation_matches(
+        pub fn watcher_reservation_matches(
             &self,
             tmux_session_name: &str,
             owner_channel_id: ChannelId,
@@ -103,7 +103,7 @@ pub(in crate::services) mod registry {
         }
 
         #[cfg(any(test, feature = "test-support"))]
-        pub(in crate::services) fn paired_reservation_matches_for_test(
+        pub fn paired_reservation_matches_for_test(
             &self,
             tmux_session_name: &str,
             owner_channel_id: ChannelId,
@@ -113,7 +113,7 @@ pub(in crate::services) mod registry {
         }
 
         #[cfg(any(test, feature = "test-support"))]
-        pub(in crate::services) fn replace_paired_cancel_for_test(
+        pub fn replace_paired_cancel_for_test(
             &self,
             tmux_session_name: &str,
             cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -125,7 +125,7 @@ pub(in crate::services) mod registry {
         }
 
         #[cfg(any(test, feature = "test-support"))]
-        pub(in crate::services) fn remove_pair_without_payload_for_test(
+        pub fn remove_pair_without_payload_for_test(
             &self,
             observers: RegistryObservers,
             guard: &TmuxWatcherRegistryGuard,
@@ -136,7 +136,7 @@ pub(in crate::services) mod registry {
         }
 
         #[cfg(any(test, feature = "test-support"))]
-        pub(in crate::services) fn clear_reservation_for_test(
+        pub fn clear_reservation_for_test(
             &self,
             guard: &TmuxWatcherRegistryGuard,
             record: ReservationRecord,
@@ -183,17 +183,17 @@ pub(in crate::services) mod registry {
             })
         }
 
-        pub(in crate::services) fn len(&self) -> usize {
+        pub fn len(&self) -> usize {
             self.by_tmux_session.len()
         }
 
-        pub(in crate::services) fn contains_key(&self, channel_id: &ChannelId) -> bool {
+        pub fn contains_key(&self, channel_id: &ChannelId) -> bool {
             self.channel_binding(channel_id)
                 .and_then(|binding| self.by_tmux_session.get(&binding.tmux_session_name))
                 .is_some()
         }
 
-        pub(in crate::services) fn get(
+        pub fn get(
             &self,
             channel_id: &ChannelId,
         ) -> Option<dashmap::mapref::one::Ref<'_, String, TmuxWatcherHandle>> {
@@ -201,7 +201,7 @@ pub(in crate::services) mod registry {
             self.by_tmux_session.get(&tmux_session_name)
         }
 
-        pub(in crate::services) fn insert_locked(
+        pub fn insert_locked(
             &self,
             observers: RegistryObservers,
             guard: &TmuxWatcherRegistryGuard,
@@ -259,7 +259,7 @@ pub(in crate::services) mod registry {
                 .map(|old| old.handle)
         }
 
-        pub(in crate::services) fn remove_locked(
+        pub fn remove_locked(
             &self,
             observers: RegistryObservers,
             guard: &TmuxWatcherRegistryGuard,
@@ -276,7 +276,7 @@ pub(in crate::services) mod registry {
             Some((removed.owner_channel_id, removed.handle))
         }
 
-        pub(in crate::services) fn remove_tmux_session_locked(
+        pub fn remove_tmux_session_locked(
             &self,
             observers: RegistryObservers,
             guard: &TmuxWatcherRegistryGuard,
@@ -289,7 +289,7 @@ pub(in crate::services) mod registry {
             Some((removed.owner_channel_id, removed.handle))
         }
 
-        pub(in crate::services) fn remove_tmux_session_if_current(
+        pub fn remove_tmux_session_if_current(
             &self,
             observers: RegistryObservers,
             guard: &TmuxWatcherRegistryGuard,
@@ -323,7 +323,7 @@ pub(in crate::services) mod registry {
             Some((removed.owner_channel_id, removed.handle))
         }
 
-        pub(in crate::services) fn cancel_and_remove_channel_if_current(
+        pub fn cancel_and_remove_channel_if_current(
             &self,
             guard: &TmuxWatcherRegistryGuard,
             channel_id: &ChannelId,
@@ -387,13 +387,13 @@ pub(in crate::services) mod registry {
             true
         }
 
-        pub(in crate::services) fn iter(
+        pub fn iter(
             &self,
         ) -> dashmap::iter::Iter<'_, String, TmuxWatcherHandle> {
             self.by_tmux_session.iter()
         }
 
-        pub(in crate::services) fn restore_owner_channel_for_tmux_session(
+        pub fn restore_owner_channel_for_tmux_session(
             &self,
             observers: RegistryObservers,
             guard: &TmuxWatcherRegistryGuard,
@@ -420,7 +420,7 @@ pub(in crate::services) mod registry {
             changed
         }
 
-        pub(in crate::services) fn clear_restored_owner_locked(
+        pub fn clear_restored_owner_locked(
             &self,
             observers: RegistryObservers,
             guard: &TmuxWatcherRegistryGuard,
@@ -435,7 +435,7 @@ pub(in crate::services) mod registry {
             }
         }
 
-        pub(in crate::services) fn retain_owner_during_session_rebind(
+        pub fn retain_owner_during_session_rebind(
             &self,
             observers: RegistryObservers,
             guard: &TmuxWatcherRegistryGuard,
@@ -460,11 +460,11 @@ pub(in crate::services) mod registry {
             true
         }
 
-        pub(in crate::services) fn has_live_watcher_handle(&self, tmux_session_name: &str) -> bool {
+        pub fn has_live_watcher_handle(&self, tmux_session_name: &str) -> bool {
             self.by_tmux_session.contains_key(tmux_session_name)
         }
 
-        pub(in crate::services) fn tmux_session_is_stale(
+        pub fn tmux_session_is_stale(
             &self,
             tmux_session_name: &str,
         ) -> Option<bool> {
@@ -473,7 +473,7 @@ pub(in crate::services) mod registry {
                 .map(|entry| entry.heartbeat_stale())
         }
 
-        pub(in crate::services) fn tmux_session_live_for_relay(
+        pub fn tmux_session_live_for_relay(
             &self,
             tmux_session_name: &str,
         ) -> Option<bool> {
@@ -482,7 +482,7 @@ pub(in crate::services) mod registry {
             })
         }
 
-        pub(in crate::services) fn watcher_output_path(
+        pub fn watcher_output_path(
             &self,
             tmux_session_name: &str,
         ) -> Option<String> {
@@ -498,21 +498,21 @@ pub(in crate::services) mod registry {
         use super::{ChannelId, RegistryState as TmuxWatcherRegistry};
 
         #[derive(Debug, Clone, PartialEq, Eq)]
-        pub(in crate::services) struct TmuxWatcherBinding {
-            pub(in crate::services) owner_channel_id: ChannelId,
-            pub(in crate::services) tmux_session_name: String,
+        pub struct TmuxWatcherBinding {
+            pub owner_channel_id: ChannelId,
+            pub tmux_session_name: String,
 
-            pub(in crate::services) output_path: Option<String>,
+            pub output_path: Option<String>,
         }
 
         #[derive(Debug, Clone, PartialEq, Eq)]
-        pub(in crate::services) struct AuthoritativeSessionBinding {
+        pub struct AuthoritativeSessionBinding {
             pub owner_channel_id: ChannelId,
             pub tmux_session_name: String,
         }
 
         impl TmuxWatcherRegistry {
-            pub(in crate::services) fn authoritative_session_bindings(
+            pub fn authoritative_session_bindings(
                 &self,
                 owner_channel_id: ChannelId,
             ) -> Vec<AuthoritativeSessionBinding> {
@@ -541,7 +541,7 @@ pub(in crate::services) mod registry {
                     .collect()
             }
 
-            pub(in crate::services) fn channel_binding(
+            pub fn channel_binding(
                 &self,
                 channel_id: &ChannelId,
             ) -> Option<TmuxWatcherBinding> {
@@ -559,7 +559,7 @@ pub(in crate::services) mod registry {
                 })
             }
 
-            pub(in crate::services) fn owner_channel_for_tmux_session(
+            pub fn owner_channel_for_tmux_session(
                 &self,
                 tmux_session_name: &str,
             ) -> Option<ChannelId> {
@@ -574,15 +574,15 @@ pub(in crate::services) mod registry {
             }
         }
     }
-    pub(in crate::services) use bindings::{AuthoritativeSessionBinding, TmuxWatcherBinding};
+    pub use bindings::{AuthoritativeSessionBinding, TmuxWatcherBinding};
 
     #[cfg(any(test, feature = "test-support"))]
     impl RegistryState {
-        pub(in crate::services) fn has_restored_owner_for_tests(&self, name: &str) -> bool {
+        pub fn has_restored_owner_for_tests(&self, name: &str) -> bool {
             self.restored_owner_by_tmux_session.contains_key(name)
         }
 
-        pub(in crate::services) fn seed_binding_for_tests(
+        pub fn seed_binding_for_tests(
             &self,
             name: &str,
             restored: Option<ChannelId>,
@@ -608,7 +608,7 @@ pub(in crate::services) mod registry {
             output_path: String,
         }
 
-        pub(in crate::services) struct WatcherIdentityFence {
+        pub struct WatcherIdentityFence {
             mode: ExecutionIdentityMode,
 
             site: &'static str,
@@ -618,7 +618,7 @@ pub(in crate::services) mod registry {
         }
 
         impl WatcherIdentityFence {
-            pub(in crate::services) fn from_capture(
+            pub fn from_capture(
                 mode: ExecutionIdentityMode,
                 site: &'static str,
                 tmux_session_name: &str,
@@ -633,7 +633,7 @@ pub(in crate::services) mod registry {
                 }
             }
 
-            pub(in crate::services) fn with_pinned_binding(
+            pub fn with_pinned_binding(
                 mut self,
                 owner_channel_id: ChannelId,
                 output_path: &str,
@@ -691,7 +691,7 @@ pub(in crate::services) mod registry {
             }
         }
 
-        pub(in crate::services) struct TerminalDeliveryFence {
+        pub struct TerminalDeliveryFence {
             lease: Arc<DeliveryLeaseCell>,
             expected_key: DeliveryLeaseKey,
 
@@ -699,7 +699,7 @@ pub(in crate::services) mod registry {
         }
 
         impl TerminalDeliveryFence {
-            pub(in crate::services) fn capture(
+            pub fn capture(
                 lease: Arc<DeliveryLeaseCell>,
                 expected_key: DeliveryLeaseKey,
                 site: &'static str,
@@ -767,7 +767,7 @@ pub(in crate::services) mod registry {
         }
 
         #[cfg(any(test, feature = "test-support"))]
-        pub(in crate::services) struct DeliveryFencePermittedHookGuard;
+        pub struct DeliveryFencePermittedHookGuard;
 
         #[cfg(any(test, feature = "test-support"))]
         impl Drop for DeliveryFencePermittedHookGuard {
@@ -779,7 +779,7 @@ pub(in crate::services) mod registry {
         }
 
         #[cfg(any(test, feature = "test-support"))]
-        pub(in crate::services) fn set_delivery_fence_permitted_hook_for_tests(
+        pub fn set_delivery_fence_permitted_hook_for_tests(
             hook: DeliveryFencePermittedHook,
         ) -> DeliveryFencePermittedHookGuard {
             *DELIVERY_FENCE_PERMITTED_HOOK
@@ -793,26 +793,26 @@ pub(in crate::services) mod registry {
 use crate::services::cluster::stream_relay::source_read_proof::SourceCertificate;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 #[derive(Default)]
-pub(in crate::services) struct FrontierResetState {
+pub struct FrontierResetState {
     incarnation: u64,
     active_mutations: usize,
     certificate: Option<SourceCertificate>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::services) struct RelayFrontierToken {
-    pub(in crate::services) reset_incarnation: u64,
-    pub(in crate::services) committed_offset: u64,
+pub struct RelayFrontierToken {
+    pub reset_incarnation: u64,
+    pub committed_offset: u64,
 }
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FrontierPublication {
+pub enum FrontierPublication {
     Published,
     Preserved,
     Unmeasured,
 }
 
 impl FrontierResetState {
-    pub(in crate::services) fn admit_mutation(
+    pub fn admit_mutation(
         &mut self,
         token: RelayFrontierToken,
         confirmed_end_offset: &AtomicU64,
@@ -825,18 +825,18 @@ impl FrontierResetState {
         self.active_mutations += 1;
         true
     }
-    pub(in crate::services) fn admit_incarnation(&mut self, reset_incarnation: u64) -> bool {
+    pub fn admit_incarnation(&mut self, reset_incarnation: u64) -> bool {
         if self.incarnation != reset_incarnation {
             return false;
         }
         self.active_mutations += 1;
         true
     }
-    pub(in crate::services) fn release_mutation(&mut self) {
+    pub fn release_mutation(&mut self) {
         self.active_mutations -= 1;
     }
 
-    pub(in crate::services) fn advance_untyped_frontier(
+    pub fn advance_untyped_frontier(
         &mut self,
         end: u64,
         generation: Option<i64>,
@@ -856,7 +856,7 @@ impl FrontierResetState {
         current.max(end)
     }
 
-    pub(in crate::services) fn frontier_token(
+    pub fn frontier_token(
         &mut self,
         confirmed_end_offset: &AtomicU64,
         confirmed_end_generation_mtime_ns: &AtomicI64,
@@ -874,7 +874,7 @@ impl FrontierResetState {
         }
     }
 
-    pub(in crate::services) fn reset_confirmed_frontier_with_generation(
+    pub fn reset_confirmed_frontier_with_generation(
         &mut self,
         expected_offset: u64,
         new_offset: u64,
@@ -907,7 +907,7 @@ impl FrontierResetState {
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub(in crate::services) fn publish_confirmed_for_tests(
+    pub fn publish_confirmed_for_tests(
         &mut self,
         end: u64,
         generation: i64,
@@ -949,7 +949,7 @@ impl FrontierResetState {
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub(in crate::services) fn frontier_tuple_for_tests(
+    pub fn frontier_tuple_for_tests(
         &self,
         confirmed_end_offset: &AtomicU64,
         generation: &AtomicI64,
@@ -962,7 +962,7 @@ impl FrontierResetState {
         )
     }
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub(in crate::services) fn certificate_for_tests(&self) -> Option<SourceCertificate> {
+    pub fn certificate_for_tests(&self) -> Option<SourceCertificate> {
         self.certificate.clone()
     }
 }

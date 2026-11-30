@@ -11,7 +11,7 @@ struct ChannelQueueSnapshotV1 {
 }
 
 /// The legacy array while `meta` is unset, the V1 object otherwise.
-pub(crate) fn snapshot_json(
+pub fn snapshot_json(
     items: Vec<PendingQueueItem>,
     meta: Option<&SnapshotMeta>,
 ) -> serde_json::Result<String> {

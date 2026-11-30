@@ -85,13 +85,13 @@ pub(super) fn purge_queue(
 
 impl ChannelMailboxHandle {
     /// Like `snapshot`, but an actor that never answered is an error, not an empty queue.
-    pub(crate) async fn try_snapshot(&self) -> Result<ChannelMailboxSnapshot, MailboxUnreachable> {
+    pub async fn try_snapshot(&self) -> Result<ChannelMailboxSnapshot, MailboxUnreachable> {
         self.request(|reply| ChannelMailboxMsg::Snapshot { reply })
             .await
     }
 
     /// Like `purge_queue`, but an actor that never answered is an error, not zero counts.
-    pub(crate) async fn try_purge_queue(
+    pub async fn try_purge_queue(
         &self,
         persistence: QueuePersistenceContext,
         clear_cancelled_active_anchor: bool,
@@ -106,7 +106,7 @@ impl ChannelMailboxHandle {
 }
 
 #[cfg(unix)]
-pub(crate) use herdr::ExpectedQueue;
+pub use herdr::ExpectedQueue;
 
 /// Why a V2 checked purge changed nothing, or did not learn whether it did.
 #[cfg(unix)]
@@ -120,7 +120,7 @@ pub(super) use herdr::{CheckedPurgeRequest, OwnCaptureRequest};
 
 /// Arms a failure returned after the next queue save of `channel` is already published.
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) fn fail_next_publication_for_test(channel: ChannelId) {
+pub fn fail_next_publication_for_test(channel: ChannelId) {
     super::pending_queue_persistence::post_save_fault::fail_next(channel);
 }
 
@@ -139,7 +139,7 @@ mod herdr {
 
     /// The queue and dispatch reservation a cancel read from the actor before asking to purge it.
     #[derive(Clone)]
-    pub(crate) struct ExpectedQueue {
+    pub struct ExpectedQueue {
         queue: Vec<Intervention>,
         reserved: Option<MessageId>,
         reserved_sources: Vec<MessageId>,
@@ -148,7 +148,7 @@ mod herdr {
     }
 
     impl ExpectedQueue {
-        pub(crate) fn of(snapshot: &ChannelMailboxSnapshot) -> Self {
+        pub fn of(snapshot: &ChannelMailboxSnapshot) -> Self {
             Self {
                 queue: snapshot.intervention_queue.clone(),
                 reserved: snapshot.pending_user_dispatch,
@@ -157,7 +157,7 @@ mod herdr {
             }
         }
 
-        pub(crate) fn with_v2(mut self, fingerprint: String) -> Self {
+        pub fn with_v2(mut self, fingerprint: String) -> Self {
             self.v2 = Some(fingerprint);
             self
         }
@@ -240,7 +240,7 @@ mod herdr {
 
     /// Where a checked purge stopped; no stage after it ran.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum PurgeStage {
+    pub enum PurgeStage {
         /// A purge-closed actor: its channel state now belongs to a successor.
         Closed,
         /// Nothing changed: a reserved head, a changed queue, or a namespace or file that differs.
@@ -256,12 +256,12 @@ mod herdr {
     }
 
     /// What a checked purge removed and, if it stopped early, where and why.
-    pub(crate) struct CheckedPurge {
+    pub struct CheckedPurge {
         /// Items this purge took out of the queue, then an unreserved dispatch marker's input.
-        pub(crate) receipt: Vec<Intervention>,
-        pub(crate) failed: Option<(PurgeStage, String)>,
+        pub receipt: Vec<Intervention>,
+        pub failed: Option<(PurgeStage, String)>,
         /// The depth measured where the purge stopped; `None` when no owner was there to measure.
-        pub(crate) queue_len_after: Option<usize>,
+        pub queue_len_after: Option<usize>,
     }
 
     impl CheckedPurge {
@@ -274,7 +274,7 @@ mod herdr {
         }
 
         /// Whether the actor kept its queue: true only when nothing changed, `None` when unknown.
-        pub(crate) fn queue_preserved(&self) -> Option<bool> {
+        pub fn queue_preserved(&self) -> Option<bool> {
             match self.failed {
                 None => Some(false),
                 Some((PurgeStage::Closed | PurgeStage::Refused | PurgeStage::NotSaved, _)) => {
@@ -419,7 +419,7 @@ mod herdr {
 
         /// A forced cancel's capture of a V2 owner's queue: its committed snapshot beside the V1
         /// shape the owner leaves empty; `None` when no V2 owner holds this queue.
-        pub(crate) async fn try_capture_v2(&self) -> Result<Option<ExpectedQueue>, String> {
+        pub async fn try_capture_v2(&self) -> Result<Option<ExpectedQueue>, String> {
             let fingerprint =
                 self.v2_request(|slot| slot.as_ref().map(|owner| owner.fingerprint()).transpose());
             let Some(fingerprint) = fingerprint.await? else {
@@ -431,7 +431,7 @@ mod herdr {
         }
 
         /// Purges this actor's queue only while it is still `expected`; unreachable is an error.
-        pub(crate) async fn try_purge_queue_if_unchanged(
+        pub async fn try_purge_queue_if_unchanged(
             &self,
             persistence: QueuePersistenceContext,
             expected: ExpectedQueue,

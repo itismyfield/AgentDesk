@@ -13,28 +13,28 @@ use uuid::Uuid;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Handoff {
-    pub(crate) op_id: Uuid,
-    pub(crate) native_session_id: Uuid,
-    pub(crate) ticket: Uuid,
-    pub(crate) body: String,
+pub struct Handoff {
+    pub op_id: Uuid,
+    pub native_session_id: Uuid,
+    pub ticket: Uuid,
+    pub body: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum HandoffError {
+pub enum HandoffError {
     Conflict,
     Gone,
     Unavailable,
 }
 
-pub(crate) struct Target {
+pub struct Target {
     pub(crate) session_row_id: i64,
     pub(crate) channel: ChannelId,
     pub(crate) persistence: QueuePersistenceContext,
 }
 
 #[derive(Serialize)]
-pub(crate) struct Status {
+pub struct Status {
     pub(crate) op_id: Uuid,
     pub(crate) native_session_id: Uuid,
     pub(crate) requested_at: DateTime<Utc>,
@@ -45,7 +45,7 @@ pub(crate) struct Status {
 }
 
 impl Target {
-    pub(crate) async fn status(&self) -> Result<Option<Status>, HandoffError> {
+    pub async fn status(&self) -> Result<Option<Status>, HandoffError> {
         let (path, namespace) = self.queue()?;
         let row_id = self.session_row_id;
         if let Some(mailbox) = ChannelMailboxRegistry::global_handle(self.channel) {
@@ -97,7 +97,7 @@ impl Target {
         Ok(snapshot.rotation)
     }
 
-    pub(crate) async fn stage(&self, handoff: Handoff) -> Result<Receipt, HandoffError> {
+    pub async fn stage(&self, handoff: Handoff) -> Result<Receipt, HandoffError> {
         let (path, namespace) = self.queue()?;
         let row_id = self.session_row_id;
         let handoff = if let Some(mailbox) = ChannelMailboxRegistry::global_handle(self.channel) {
@@ -139,7 +139,7 @@ impl Target {
 }
 
 impl Owner {
-    pub(crate) fn stage_rotation(
+    pub fn stage_rotation(
         &mut self,
         session_row_id: i64,
         handoff: Handoff,
@@ -278,6 +278,6 @@ impl RotationIntent {
     }
 }
 
-pub(crate) fn sha256(bytes: &[u8]) -> String {
+pub fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }

@@ -1,16 +1,16 @@
 //! Durable V2 data: the owner's queue, attempts, retained inputs and admission binds.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ClaudeHandoffJournal {
-    pub(crate) id: String,
-    pub(crate) logical: String,
-    pub(crate) session_key: String,
+pub struct ClaudeHandoffJournal {
+    pub id: String,
+    pub logical: String,
+    pub session_key: String,
     pub(crate) original: QueueIdentity,
-    pub(crate) pin: Option<serde_json::Value>,
-    pub(crate) ended: bool,
-    pub(crate) failures: u32,
-    pub(crate) notice_acked: bool,
+    pub pin: Option<serde_json::Value>,
+    pub ended: bool,
+    pub failures: u32,
+    pub notice_acked: bool,
     #[serde(default)]
-    pub(crate) retry_after_ms: u64,
+    pub retry_after_ms: u64,
     /// The front spending the retry budget; absent, the journal's original spends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) spender: Option<QueueIdentity>,
@@ -20,19 +20,19 @@ use super::{HeadPhase, PendingQueueItem, QueueIdentity};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod cold_source;
-pub(crate) mod effort_restart;
+pub mod effort_restart;
 #[cfg(test)]
 #[path = "v2/owner_tests/fixtures/previous_v2_reader.rs"]
 pub(crate) mod previous_v2;
 pub(crate) mod retry_wait;
-pub(crate) mod rotation;
+pub mod rotation;
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct SnapshotV2 {
+pub struct SnapshotV2 {
     pub(crate) version: u32,
-    pub(crate) items: Vec<PendingQueueItem>,
-    pub(crate) head_injection: Option<InputAttempt>,
-    pub(crate) retained_inputs: Vec<RetainedInput>,
+    pub items: Vec<PendingQueueItem>,
+    pub head_injection: Option<InputAttempt>,
+    pub retained_inputs: Vec<RetainedInput>,
     /// Inputs refused for good: no body, only what blocks a second admission and owes a notice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) refused_inputs: Vec<RefusedInput>,
@@ -42,13 +42,13 @@ pub(crate) struct SnapshotV2 {
     /// Fronts refused for good before any attempt, kept like `refused_inputs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) refused_fronts: Vec<RefusedFront>,
-    pub(crate) terminal_identities: Vec<TerminalIdentity>,
+    pub terminal_identities: Vec<TerminalIdentity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) source_bindings: Vec<cold_source::BindingIntent>,
+    pub source_bindings: Vec<cold_source::BindingIntent>,
     #[serde(default)]
-    pub(crate) namespace: Option<String>,
+    pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) admission_receipts: Vec<String>,
+    pub admission_receipts: Vec<String>,
     #[serde(default)]
     pub(crate) admission_sequence: u64,
     /// Which admission ticket each queued, attempted or settled input came in under.
@@ -60,14 +60,14 @@ pub(crate) struct SnapshotV2 {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) owed_drop_receipts: Vec<OwedDrop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) unfinished_handoff: Option<ClaudeHandoffJournal>,
+    pub unfinished_handoff: Option<ClaudeHandoffJournal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) effort_restart: Option<effort_restart::EffortRestart<PendingQueueItem>>,
     /// The front's retry wait and the last wait number issued.
     #[serde(default, skip_serializing_if = "retry_wait::Waits::is_unused")]
-    pub(crate) retry: retry_wait::Waits,
+    pub retry: retry_wait::Waits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) rotation: Option<rotation::RotationIntent>,
+    pub rotation: Option<rotation::RotationIntent>,
 }
 
 pub(crate) const ROUTINE_DELIVERY_DEADLINE_FIELD: &str = "routine_delivery_deadline_ms";
@@ -80,11 +80,11 @@ pub(crate) struct RoutineWithdrawal {
 
 /// A removed input's terminal receipt not yet in the database; acked once it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct OwedDrop {
-    pub(crate) message_id: u64,
-    pub(crate) origins: Vec<String>,
-    pub(crate) outcome: crate::db::turns::TerminalOutcome,
-    pub(crate) at_ms: u64,
+pub struct OwedDrop {
+    pub message_id: u64,
+    pub origins: Vec<String>,
+    pub outcome: crate::db::turns::TerminalOutcome,
+    pub at_ms: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -115,21 +115,21 @@ pub(crate) enum BindAt {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct InputAttempt {
+pub struct InputAttempt {
     pub(crate) identity: QueueIdentity,
-    pub(crate) original: PendingQueueItem,
-    pub(crate) phase: HeadPhase,
-    pub(crate) attempt: Option<AttemptIdentity>,
-    pub(crate) payload: Option<PreparedPayload>,
-    pub(crate) confirmation_deadline_ms: Option<u64>,
+    pub original: PendingQueueItem,
+    pub phase: HeadPhase,
+    pub attempt: Option<AttemptIdentity>,
+    pub payload: Option<PreparedPayload>,
+    pub confirmation_deadline_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) resolved_source: Option<serde_json::Value>,
+    pub resolved_source: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) payload_window: Option<PayloadWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) routine_delivery: Option<RoutineDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) resolved_target: Option<crate::services::tui_input::target_epoch::PaneEpoch>,
+    pub resolved_target: Option<crate::services::tui_input::target_epoch::PaneEpoch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) preparation_hold: Option<serde_json::Value>,
     /// The attempt a legacy snapshot recorded, kept verbatim because it names no provider or target.
@@ -153,16 +153,16 @@ pub(crate) enum PayloadWindow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct AttemptIdentity {
-    pub(crate) nonce: String,
-    pub(crate) provider: String,
-    pub(crate) target: TargetIdentity,
-    pub(crate) source: AttemptSource,
+pub struct AttemptIdentity {
+    pub nonce: String,
+    pub provider: String,
+    pub target: TargetIdentity,
+    pub source: AttemptSource,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TargetIdentity {
-    pub(crate) host: String,
+pub struct TargetIdentity {
+    pub host: String,
     pub(crate) owner: String,
     pub(crate) root: String,
     pub(crate) execution_nonce: String,
@@ -170,7 +170,7 @@ pub(crate) struct TargetIdentity {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum AttemptSource {
+pub enum AttemptSource {
     Existing {
         session_id: String,
         transcript: String,
@@ -185,8 +185,8 @@ pub(crate) enum AttemptSource {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct PreparedPayload {
-    pub(crate) frame: String,
+pub struct PreparedPayload {
+    pub frame: String,
     pub(crate) digest: String,
     pub(crate) attribution: serde_json::Value,
     /// Queue items after the head original that this one frame carries, in arrival order.
@@ -195,8 +195,8 @@ pub(crate) struct PreparedPayload {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct RetainedInput {
-    pub(crate) input: InputAttempt,
+pub struct RetainedInput {
+    pub input: InputAttempt,
     pub(crate) reason: RetainedReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) disposition: Option<RetainedDisposition>,
@@ -223,9 +223,9 @@ pub(crate) enum RetainedReason {
 
 /// One attempt of one queued unit, as the owner's callers and a refusal's record name it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct AttemptRef {
-    pub(crate) identity: QueueIdentity,
-    pub(crate) attempt: AttemptIdentity,
+pub struct AttemptRef {
+    pub identity: QueueIdentity,
+    pub attempt: AttemptIdentity,
 }
 
 /// What stays of an input the owner refused for good; nothing here can run again.
@@ -263,7 +263,7 @@ pub(crate) struct NoticeIntent {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct TerminalIdentity {
+pub struct TerminalIdentity {
     pub(crate) identity: QueueIdentity,
     pub(crate) settled_at_ms: u64,
 }
@@ -279,7 +279,7 @@ pub(crate) struct AdmissionContext {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum StartFailureKind {
+pub enum StartFailureKind {
     Opaque,
     ProviderUnsupported,
     EndpointNotLocal,
@@ -294,16 +294,16 @@ pub(crate) struct StartFailureDetail {
 
 /// The one deadline the owner fixed when readiness first held this unstarted original.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ReadinessHold {
+pub struct ReadinessHold {
     pub(crate) identity: QueueIdentity,
     /// Digest of the original's canonical body: a changed input under the same identity is another.
     pub(crate) fingerprint: String,
     pub(crate) cause: String,
-    pub(crate) started_at_ms: u64,
-    pub(crate) due_at_ms: u64,
+    pub started_at_ms: u64,
+    pub due_at_ms: u64,
     /// The original's identity check owns this wait across queue adoption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) identity_held_at_ms: Option<u64>,
+    pub identity_held_at_ms: Option<u64>,
     /// The first held unit in queue order, including the front. Legacy holds cover the front only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) members: Option<Vec<RefusedMember>>,

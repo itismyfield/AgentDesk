@@ -15,7 +15,7 @@ pub(crate) mod owner_boundary_tests;
 mod policy_maintenance;
 #[cfg(any(test, feature = "test-support"))]
 mod test_barriers;
-pub(crate) use inflight_episode::{
+pub use inflight_episode::{
     InflightEpisodeIdentity, InflightEpisodeLookup, InflightEpisodeProbe,
 };
 pub(crate) use policy_maintenance::{PolicyMaintenanceIo, maintain_policy_sessions};
@@ -28,7 +28,7 @@ pub(crate) use test_barriers::{
 
 /// Which guard qualified a session for reconciliation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StaleTurnQualification {
+pub enum StaleTurnQualification {
     /// The historical guard: no active dispatch AND an expired heartbeat.
     StaleHeartbeat,
     /// #5176: no active dispatch AND no persistent inflight-turn record for the
@@ -40,7 +40,7 @@ pub(crate) enum StaleTurnQualification {
 }
 
 impl StaleTurnQualification {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::StaleHeartbeat => "stale_heartbeat",
             Self::IdleWithoutInflight => "idle_without_inflight",
@@ -49,7 +49,7 @@ impl StaleTurnQualification {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SessionReconcileOutcome {
+pub enum SessionReconcileOutcome {
     Reconciled(StaleTurnQualification),
     Unchanged,
     NotFound,
@@ -57,7 +57,7 @@ pub(crate) enum SessionReconcileOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, sqlx::FromRow)]
-pub(crate) struct PreconditionDiagnostic {
+pub struct PreconditionDiagnostic {
     pub(crate) row_exists: bool,
     pub(crate) status: Option<String>,
     pub(crate) active_dispatch_id: Option<String>,
@@ -74,7 +74,7 @@ struct StaleTurnCandidate {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IndependentLiveness {
+pub enum IndependentLiveness {
     NoPane,
     ReadyForInput,
     LiveOrAmbiguous,
@@ -88,7 +88,7 @@ pub(crate) enum IndependentLiveness {
 /// database was unavailable while a preserved tmux turn kept running. Each
 /// candidate is therefore checked against the local tmux pane before the final
 /// guarded update. A live or ambiguous pane fails closed and remains busy.
-pub(crate) async fn reconcile_stale_turns_pg(
+pub async fn reconcile_stale_turns_pg(
     pool: &PgPool,
     registry: Option<SweepWarrantPort<'_>>,
     site: AxisBSite,
@@ -107,7 +107,7 @@ pub(crate) async fn reconcile_stale_turns_pg(
 
 /// Reconcile one session for the operator API without weakening the liveness
 /// gates used by startup and periodic sweeps.
-pub(crate) async fn reconcile_stale_turn_by_key_pg(
+pub async fn reconcile_stale_turn_by_key_pg(
     pool: &PgPool,
     session_key: &str,
     inflight_lookup: InflightEpisodeProbe,
@@ -123,7 +123,7 @@ pub(crate) async fn reconcile_stale_turn_by_key_pg(
 
 /// #5176 — the operator endpoint, with both liveness probes injectable so the
 /// widened guard can be pinned in BOTH directions without a tmux pane.
-pub(crate) async fn reconcile_stale_turn_by_key_with_probes_pg<L, I>(
+pub async fn reconcile_stale_turn_by_key_with_probes_pg<L, I>(
     pool: &PgPool,
     session_key: &str,
     liveness_probe: L,
@@ -248,7 +248,7 @@ async fn load_precondition_diagnostic_pg(
 /// never probe (a remote session key, for instance) must not become
 /// permanently unreconcilable.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum InflightObservation {
+pub enum InflightObservation {
     Present(InflightEpisodeIdentity),
     Absent,
     Unknown,
@@ -308,13 +308,13 @@ fn differs_when_both_present<T: PartialEq>(before: &Option<T>, after: &Option<T>
 }
 
 /// The session-key inflight probe over the owner runtime's inflight `lookup`.
-pub(crate) fn channel_inflight_probe(
+pub fn channel_inflight_probe(
     lookup: InflightEpisodeProbe,
 ) -> impl Fn(&str, &str) -> InflightObservation + Clone + Send + 'static {
     move |session_key, provider| channel_inflight_observation(session_key, provider, lookup)
 }
 
-pub(crate) fn channel_inflight_observation(
+pub fn channel_inflight_observation(
     session_key: &str,
     provider: &str,
     lookup: InflightEpisodeProbe,
@@ -423,9 +423,9 @@ enum CandidateApplyOutcome {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ApplySummary {
-    pub(crate) reconciled: usize,
-    pub(crate) precondition_changed: bool,
+pub struct ApplySummary {
+    pub reconciled: usize,
+    pub precondition_changed: bool,
 }
 
 async fn reconcile_idle_without_inflight_pg<L, I>(
@@ -575,7 +575,7 @@ async fn destructive_warrant_bind(
     }
 }
 
-pub(crate) async fn reconcile_stale_turns_matching_with_warrant_pg<L, I>(
+pub async fn reconcile_stale_turns_matching_with_warrant_pg<L, I>(
     pool: &PgPool,
     session_key: Option<&str>,
     liveness_probe: L,
