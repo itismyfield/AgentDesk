@@ -78,7 +78,7 @@ pub(super) fn watcher_runtime_activity_recent(session: &str) -> bool {
 /// with an injected [`WatcherLiveness`], so tests can pin every
 /// `(structural, liveness)` combination. Same gate the production sweeper
 /// uses (see [`sweep_reap_dead_watcher_rebind_origin`]).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn should_reap_dead_watcher_rebind_origin(
     state: &InflightTurnState,
     age_secs: u64,

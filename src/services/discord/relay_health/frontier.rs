@@ -4,7 +4,7 @@ pub(crate) use crate::services::engine_runtime::relay_state::FrontierPublication
 pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::RelayFrontierToken;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::Ordering;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 thread_local! {
@@ -184,7 +184,7 @@ impl TmuxRelayCoord {
             &self.confirmed_end_generation_mtime_ns,
         )
     }
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     pub(crate) fn certificate_prefix_is_current_for_tests(&self) -> bool {
         let certificate = self
             .reset_state
@@ -193,7 +193,7 @@ impl TmuxRelayCoord {
             .certificate_for_tests();
         certificate.is_some_and(|certificate| certificate.prefix_is_current())
     }
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     pub(crate) fn before_generation_for_tests(&self, hook: impl FnOnce() + 'static) {
         BEFORE_GENERATION.with_borrow_mut(|slot| *slot = Some(Box::new(hook)));
     }

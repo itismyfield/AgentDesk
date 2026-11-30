@@ -45,7 +45,7 @@ pub(in crate::services::discord) use completion_footer::TerminalSlotId;
 use completion_footer::{CompletionFooterRender, render_completion_footer};
 use context_panel::ContextPanelSnapshot;
 use recent_events::render_compact_events;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use recent_events::render_events;
 use session_panel::SessionPanelSnapshot;
 #[cfg(any(test, feature = "test-support"))]
@@ -221,7 +221,7 @@ impl PlaceholderLiveEvents {
         render_compact_events(guard.iter())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn render_raw_block_for_tests(&self, channel_id: ChannelId) -> Option<String> {
         let entry = self.by_channel.get(&channel_id)?;
         let guard = entry
@@ -332,7 +332,7 @@ impl PlaceholderLiveEvents {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn task_notification_completion_visible_in_footer_for_mode(
         &self,
         channel_id: ChannelId,

@@ -2553,5 +2553,5 @@ fn watcher_body_source(
         )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use terminal_relay_plan::first_terminal_plan;

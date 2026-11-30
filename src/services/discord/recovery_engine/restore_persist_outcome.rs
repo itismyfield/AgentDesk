@@ -156,13 +156,13 @@ fn verified_restore_output_allowed(state: &inflight::InflightTurnState, path: &s
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use test_support::codex_restart_output_for_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod test_support {
     use super::*;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn codex_restart_output_for_tests(
         tmux: &str,
         channel: u64,

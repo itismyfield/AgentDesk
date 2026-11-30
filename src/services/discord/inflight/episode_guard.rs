@@ -169,7 +169,7 @@ impl LockedInflightEpisode {
 
     /// Writes a coordinate-group change under the held lock and adopts the re-read durable row,
     /// so the caller rebuilds its pin from what is actually persisted. No second flock is taken.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn persist_coordinate_change_under_guard(
         &mut self,
         updated: &InflightTurnState,

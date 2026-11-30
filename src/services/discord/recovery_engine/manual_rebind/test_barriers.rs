@@ -66,7 +66,7 @@ impl Drop for EpisodeAuthorityHeldBarrierGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn install_post_adoption_claim_barrier(
     barrier: PostAdoptionClaimBarrier,
 ) -> PostAdoptionClaimBarrierGuard {
@@ -77,7 +77,7 @@ pub(crate) fn install_post_adoption_claim_barrier(
     PostAdoptionClaimBarrierGuard(previous)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn install_episode_authority_held_barrier(
     barrier: EpisodeAuthorityHeldBarrier,
 ) -> EpisodeAuthorityHeldBarrierGuard {

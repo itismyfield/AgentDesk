@@ -94,9 +94,9 @@ mod tmux_reattach_offsets;
 mod tmux_session_files;
 #[path = "watchers/lifecycle.rs"]
 pub(in crate::services::discord) mod watcher_lifecycle;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use watcher_lifecycle::commit_codex_watcher_restore_for_tests;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use watcher_lifecycle::commit_codex_watcher_restore_to_empty_registry_for_tests;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2136,5 +2136,5 @@ mod streaming_rollover_frozen_prefix_persistence_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use tmux_watcher::first_terminal_plan;

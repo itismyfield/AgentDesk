@@ -397,7 +397,7 @@ fn planned_restart_retention_secs(restart_mode: InflightRestartMode) -> u64 {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use super::stale_read_test_support::set_test_tmux_alive_override;
 
 /// A stale row is kept unless tmux confirms its pane dead; another host keeps it too.
@@ -843,7 +843,7 @@ fn load_inflight_probe_with_scope(
 mod boot_custody;
 use boot_custody::inflight_age_secs_for_path;
 pub(in crate::services::discord) use boot_custody::inflight_runtime_root;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use boot_custody::persist_native_boot_record;
 #[cfg(unix)]
 pub(in crate::services::discord) use boot_custody::{
@@ -855,11 +855,11 @@ pub(in crate::services::discord) use boot_reaper::reap_inflight_rows_at_boot_blo
 #[cfg(any(test, feature = "test-support"))]
 use boot_reaper::*;
 pub(crate) use custody_notice::fence_custody_notice;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) fn receipt_boundary_reap(root: &Path, provider: &ProviderKind) -> usize {
     reap_inflight_rows_at_boot_in_root(root, provider).reaped_stale
 }
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) fn receipt_boundary_reap_total(root: &Path, provider: &ProviderKind) -> usize {
     let report = reap_inflight_rows_at_boot_in_root(root, provider);
     report.reaped_stale + report.reaped_provider_mismatch + report.reaped_malformed
@@ -897,7 +897,7 @@ pub(super) mod receipt_test_events {
         )
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use custody_notice::custody_notice_text;
 #[cfg(test)]
 mod boot_custody_tests;

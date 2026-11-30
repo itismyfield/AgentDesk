@@ -24,7 +24,7 @@ pub(in crate::services::discord) struct CapturedFinish {
 }
 
 impl CapturedFinish {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn snapshot_for_test(
         &self,
     ) -> Option<&SyntheticClaimSnapshot> {
