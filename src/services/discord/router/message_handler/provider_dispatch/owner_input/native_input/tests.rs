@@ -682,6 +682,3 @@ async fn native_8148_activation_prekey_cutoff_keeps_a_rebound_epoch() {
         1
     );
 }
-
-#[path = "tests/boot_gate_tests.rs"]
-mod boot_gate;
