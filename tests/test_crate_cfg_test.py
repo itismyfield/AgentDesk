@@ -45,10 +45,10 @@ class CrateCfgTest(unittest.TestCase):
         rows = sorted(gate.scan(self.root))
         self.write(gate.BASELINE, "".join(f"{key}\n" for key in rows))
 
-    def run_gate(self, base="HEAD"):
+    def run_gate(self, base="HEAD", root=None):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *(["--base-ref", base] if base else [])],
-            cwd=self.root, text=True, capture_output=True, check=False,
+            cwd=root or self.root, text=True, capture_output=True, check=False,
         )
 
     def test_switches_statements_fields_and_items_in_dependency_owned_files(self):
@@ -399,3 +399,48 @@ fn helper() {}
             self.assertIn(f"CFG_TEST_IN_CRATE src/moved.rs:{line} ", result.stdout)
             self.assertIn(f"attach_rejected=a src/moved.rs:{line}\n", result.stdout)
         self.assert_rejected("e", [1, 2], shapes)
+
+    def test_attach_needs_a_full_clone_and_a_base_parent(self):
+        self.cut("#[cfg(test)] fn probe() {}")
+        orphan = self.run_gate("HEAD^1")
+        self.assertEqual((orphan.returncode, orphan.stdout), (2, ""), orphan.stderr)
+        self.commit_base()
+        self.assertEqual(self.run_gate("HEAD^1").returncode, 0)
+        for depth, code in ((1, 2), (2, 1)):
+            clone = self.root / f"depth{depth}"
+            gate.git(self.root, "clone", "-q", f"--depth={depth}", self.root.as_uri(), str(clone))
+            result = self.run_gate("HEAD^1", clone)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            self.assertEqual("attach_rejected=base src/moved.rs:1\n" in result.stdout, depth == 2)
+
+    def test_attach_rejects_a_use_beside_a_glob_of_the_same_module(self):
+        clock = "#[cfg(test)] use fake::Clock;"
+        self.assert_each_rejected("glob", (
+            f"mod a {{ use real::*; {clock} }}", f"mod b {{ pub(crate) use real::{{self, inner::*}}; {clock} }}",
+            f"mod c {{ #[cfg(unix)] use real::*; {clock} }}"))
+        for apart in ("mod inner { use real::*; }", "fn f() { use real::*; }", "#[cfg(test)] mod tests { use real::*; }",
+                      "fn f() -> impl Copy + use<> { let a = 2 * 2; }"):
+            with self.subTest(apart=apart):
+                self.assertEqual(self.cut(f"{clock}\n{apart}\n").returncode, 0)
+
+    def test_attach_rejects_definitions_with_process_wide_attributes(self):
+        self.assert_each_rejected("effect", [f"mod m{n} {{ {item} }}" for n, item in enumerate((
+            "#[cfg(test)] #[ctor] fn probe() {}", "#[ctor::ctor] #[cfg(test)] fn probe() {}",
+            "#[cfg(test)] #[global_allocator] static A: u8 = 0;", "#[unsafe(no_mangle)] #[cfg(test)] fn probe() {}",
+            '#[cfg(test)] #[cfg_attr(unix, unsafe(link_section = ".init_array"))] static A: u8 = 0;',
+            "#[used] #[cfg(test)] static A: u8 = 0;"))])
+        self.assertEqual(self.cut("#[cfg(test)] #[allow(dead_code)] fn ctor() {}\n#[used] static B: u8 = 0;").returncode, 0)
+
+    def test_attach_rejects_a_use_that_can_import_a_trait(self):
+        self.write("src/hooks.rs", "pub(crate) unsafe trait r#Hook<T> {}\n")
+        self.assert_each_rejected("trait", [f"mod m{n} {{ #[cfg(test)] use {tree}; }}" for n, tree in enumerate((
+            "crate::hooks::Hook", "super::{a, hooks::{Hook as H}}", "crate::hooks::Other as Hook"))])
+        self.assertEqual(self.cut("#[cfg(test)] use crate::hooks::Hooked;").returncode, 0)
+
+    def test_attach_rejects_a_use_from_another_crate(self):
+        self.write("crates/local/Cargo.toml", '[package]\nname = "local"\n[dependencies]\nasync-hook = "1"\n'
+                   '[target."cfg(unix)".dev-dependencies]\nplain = "1"\n')
+        self.write("src/hooks.rs", "extern crate plain as renamed;\n")
+        self.assert_each_rejected("extern", [f"mod m{n} {{ #[cfg(test)] use {tree}; }}" for n, tree in enumerate((
+            "async_hook::A", "plain::A", "renamed::A", "std::fmt::Write", "::unlisted::A", "{crate::a::B, plain::A}"))])
+        self.assertEqual(self.cut("#[cfg(test)] use crate::plain::{std, Seen};").returncode, 0)
