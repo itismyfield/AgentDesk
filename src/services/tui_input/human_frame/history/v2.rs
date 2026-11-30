@@ -29,7 +29,6 @@ impl Source {
             || self.session_id.is_empty()
             || self.file == [0, 0]
             || !native::same_file_at_path(file_id(&meta), self.file)
-            || meta.len() < self.offset
             || self.target["execution_nonce"]
                 .as_str()
                 .is_none_or(str::is_empty)
