@@ -442,5 +442,5 @@ fn helper() {}
                    '[target."cfg(unix)".dev-dependencies]\nplain = "1"\n')
         self.write("src/hooks.rs", "extern crate plain as renamed;\n")
         self.assert_each_rejected("extern", [f"mod m{n} {{ #[cfg(test)] use {tree}; }}" for n, tree in enumerate((
-            "async_hook::A", "plain::A", "renamed::A", "std::fmt::Write", "::unlisted::A", "{crate::a::B, plain::A}"))])
+            "async_hook::A", "plain::A", "renamed::A", "std::fmt::Write", "::unlisted::A", "r#plain::{A, B}"))])
         self.assertEqual(self.cut("#[cfg(test)] use crate::plain::{std, Seen};").returncode, 0)

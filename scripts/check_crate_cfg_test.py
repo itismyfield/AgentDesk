@@ -17,12 +17,12 @@ import tarfile
 import tempfile
 
 if __package__:
-    from .ci.rust_test_sources import walk, workspace_lib_roots
+    from .ci.rust_test_sources import walk, workspace_lib_roots, workspace_packages
     from .generate_inventory_docs import scan_balanced
     from .rust_cfg import attribute_conditions, cfg_requires_test
     from .rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 else:
-    from ci.rust_test_sources import walk, workspace_lib_roots
+    from ci.rust_test_sources import walk, workspace_lib_roots, workspace_packages
     from generate_inventory_docs import scan_balanced
     from rust_cfg import attribute_conditions, cfg_requires_test
     from rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
@@ -57,6 +57,14 @@ NAMING_GROUP = re.compile(rf"\s*(?:{{|(?:unsafe\s+)?extern\s*{{|(?:::\s*)?(?:{ID
 BODY = re.compile(r"[{;]")
 NAME = re.compile(rf"\s*(?:mut\s+)?({IDENT})")
 USE_LEAF = re.compile(rf"({IDENT}|\*)\s*(?=[,}};])")
+EFFECT = re.compile(
+    r"\b(?:ctor|dtor|global_allocator|no_mangle|export_name|link_section|link|used|panic_handler"
+    r"|alloc_error_handler|distributed_slice|macro_export)\b"
+)
+USE_TREE = re.compile(r"\buse\b(?!\s*<)([^;]*);")
+TREE_ROOT = re.compile(rf"\s*(?:r#)?(::|{IDENT})")
+TRAIT = re.compile(rb"\btrait\s+(?:r#)?(\w+)|\bextern\s+crate\s+(\w+)(?:\s+as\s+(\w+))?")
+EXTERN_PRELUDE = {"::", "std", "core", "alloc", "proc_macro", "test"}
 ATTACHABLE = {"fn", "const", "static", "struct", "enum", "type", "mod", "use"}
 
 
@@ -267,6 +275,18 @@ class AttachSource:
         for match in CFG_ATTRIBUTE.finditer(self.code):
             end = end_group(self.code, self.code.index("[", match.start()))
             conditions[target_start(self.code, end)] += attribute_conditions(comments_removed[match.start():end])
+        self.effects = set()
+        for match in re.finditer(r"#\s*\[", self.code) if EFFECT.search(self.code) else ():
+            end = end_group(self.code, match.end() - 1)
+            if EFFECT.search(self.code, match.end(), end):
+                self.effects.add(target_start(self.code, end))
+        gated = {item.end(): cfgs for start, cfgs in conditions.items() if (item := ITEM.match(self.code, start))}
+        self.globs = set()
+        for match in USE_TREE.finditer(self.code):
+            cfgs = gated.get(match.start(1), ())
+            if "*" in match[1] and None not in self.enclosing(match.start()) and not (
+                    any(map(TEST_WORD.search, cfgs)) and requires_test(f"all({', '.join(cfgs)})")):
+                self.globs.add(self.module(match.start()))
         self.production = defaultdict(list)
         for start, cfgs in conditions.items():
             if any(map(TEST_WORD.search, cfgs)) and not requires_test(f"all({', '.join(cfgs)})"):
@@ -280,7 +300,7 @@ class AttachSource:
     def module(self, offset: int) -> tuple[str, ...]:
         return tuple(filter(None, self.enclosing(offset)))
 
-    def rejection(self, site: Finding) -> str | None:
+    def rejection(self, site: Finding, traits: set[str], crates: set[str]) -> str | None:
         item = ITEM.match(self.code, site.target)
         if site.kind != "cfg-test-item" or item and item["head"] == "impl" or None in self.enclosing(site.offset):
             return "e"
@@ -293,7 +313,32 @@ class AttachSource:
         if any(names & wanted and opening not in around
                for scope, wanted in scopes for names, opening in self.production[scope]):
             return "d"
+        if site.target in self.effects:
+            return "effect"
+        if item["head"] == "use":
+            tree = self.code[item.end():self.code.find(";", item.end())]
+            if path in self.globs:
+                return "glob"
+            if traits & {name.removeprefix("r#") for name in re.findall(IDENT, tree)}:
+                return "trait"
+            if TREE_ROOT.match(tree)[1] in crates:
+                return "extern"
         return None
+
+
+def workspace_names(root: Path) -> tuple[set[str], set[str]]:
+    """Trait names any workspace source spells, and the path roots that name another crate."""
+    def dependencies(table: dict):
+        for key, value in table.items():
+            if isinstance(value, dict):
+                yield from value if key.endswith("dependencies") else dependencies(value)
+
+    traits, crates = set(), EXTERN_PRELUDE | {
+        name.replace("-", "_") for _, cargo in workspace_packages(root) for name in dependencies(cargo)}
+    for path in filter(None, git(root, "ls-files", "-coz", "--exclude-standard", "--", "*.rs").split("\0")):
+        for trait, crate, alias in TRAIT.findall((root / path).read_bytes()) if (root / path).is_file() else ():
+            (traits if trait else crates).add((trait or alias or crate).decode())
+    return traits, crates - {"self"}
 
 
 def base_sites(root: Path, base: str, paths: set[str]) -> tuple[set[str], set[str]]:
@@ -310,7 +355,10 @@ def base_sites(root: Path, base: str, paths: set[str]) -> tuple[set[str], set[st
 def attach_rejections(root: Path, growth: set[str], found: dict[str, Finding], base: str) -> dict[str, str]:
     """Why each added row may not join the baseline; a row left out names a site the cut only brought along."""
     try:
+        if git(root, "rev-parse", "--is-shallow-repository").strip() != "false":
+            return dict.fromkeys(growth, "base")
         owned, base_keys = base_sites(root, base, {found[row].path for row in growth & found.keys()})
+        traits, crates = workspace_names(root)
     except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as exc:
         print(f"CFG_TEST_SCAN_FAIL base {getattr(exc, 'stderr', None) or exc}", file=sys.stderr)
         return dict.fromkeys(growth, "base")
@@ -324,7 +372,7 @@ def attach_rejections(root: Path, growth: set[str], found: dict[str, Finding], b
         else:
             if site.path not in sources:
                 sources[site.path] = AttachSource((root / site.path).read_text("utf-8"))
-            reason = sources[site.path].rejection(site)
+            reason = sources[site.path].rejection(site, traits, crates)
         if reason:
             rejected[row] = reason
     return rejected
