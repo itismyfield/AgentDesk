@@ -108,7 +108,7 @@ impl IsolatedRoutineProcess {
             .unwrap_or(workspace);
         Ok(Some(Self {
             current_path,
-            takes_primary,
+            takes_primary: true,
         }))
     }
 
