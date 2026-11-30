@@ -382,6 +382,83 @@ fn ambiguous_or_withdrawn_inputs_bind_nothing() {
     }
 }
 
+#[tokio::test]
+async fn single_opener_only_replies_on_the_first_body_piece() {
+    use crate::services::tui_o::shadow::{
+        CaptureOutcome, CaptureSource, IDENTITY_VERSION, MAX_READ_BYTES, capture::SourceCapture,
+    };
+    use crate::services::tui_o::writer::pieces::{SummaryInputs, ToolCardInputs};
+    use std::sync::Arc;
+
+    let f = Fixture::new();
+    f.register("a", "hello A");
+    f.append(&[user("ua", "hello A")]);
+    // Fill one tool card and start the next before any body arrives.
+    for i in 1..=15 {
+        let id = format!("tool-{i}");
+        f.append(&[json!({
+            "type": "assistant", "uuid": id, "apiBlockIndex": 0,
+            "message": {"id": id, "content": [{
+                "type": "tool_use", "id": format!("call-{i}"), "name": "Bash",
+                "input": {"command": "pwd"}
+            }]}
+        })]);
+    }
+    f.append(&[answer("one"), answer("two"), close()]);
+
+    let harness = Harness::build_channel(f.binding.channel_id, |_| Vec::new());
+    harness.gate.acquired();
+    let (mut writer, anchors) = (harness.writer(), Anchors::default());
+    writer.attach_reply_anchors(anchors.clone());
+    settle(&f, &anchors, &registrations(&f, &[("a", A)]));
+
+    let source = &f.binding.source;
+    let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("transcript capture failed");
+    };
+    let mut deriver = UnitDeriver::new(harness.channel_id, ShadowProvider::Claude)
+        .with_tool_cards(ToolCardInputs {
+            known: Default::default(),
+            recorded_cards: Default::default(),
+            switch: Arc::new(|| true),
+        })
+        .with_turn_summary(SummaryInputs {
+            turn_marks: Default::default(),
+            disposed: Default::default(),
+            context_window: None,
+        });
+    deriver.enter_source(source);
+    let mut pieces = Vec::new();
+    for record in &batch.records {
+        let items =
+            deriver.derive_scoped(record, source, IDENTITY_VERSION, Err(String::new()), || {
+                None
+            });
+        for item in items {
+            if let Derived::Piece(work) = &item {
+                pieces.push(work.unit_key.native_key.clone());
+            }
+            assert_eq!(writer.deliver(&item).await, Step::Done, "{item:?}");
+        }
+    }
+    assert_eq!(
+        pieces,
+        [
+            "tool-14:0#card",
+            "tool-15:0#card",
+            "one:0",
+            "two:0",
+            "tool-1:0#turn_end"
+        ]
+    );
+    assert_eq!(
+        *harness.port.reply_to.lock().unwrap(),
+        [None, None, Some(A), None, None]
+    );
+    assert!(harness.port.joined.lock().unwrap().is_empty());
+}
+
 /// An untagged idle opener and a tagged input absorbed into its turn: the answer replies to the
 /// opener even when it is derived before analysis settles, and only the joined input is marked.
 #[tokio::test]
