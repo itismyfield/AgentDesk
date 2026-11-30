@@ -422,7 +422,7 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
         start_order: 68,
         restart_policy: WorkerRestartPolicy::LoopOwned,
         shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::WorkerLocal,
+        execution_scope: WorkerExecutionScope::LeaderOnly,
         health_owner: "kv_meta maintenance_job:<job>:<host>:* keys and tracing logs",
         notes: "Runs on each cluster node; run records are keyed by host so nodes never defer each other",
     },
