@@ -6,17 +6,14 @@ use crate::services::claude_tui::busy_inject::Outcome;
 const OUTCOME_CALLER: &str = "managed_submission_outcome";
 
 /// A leaf result that reached no key (C-s, paste and Enter all zero) on the birth that ran it.
-pub(in crate::services::discord) struct NoContentProof {
+pub struct NoContentProof {
     birth: InflightEpisodePin,
 }
 
 impl ManagedSubmission {
     /// Runs one leaf under this attempt's fence; only a no-key result yields a proof, bound to
     /// this birth.
-    pub(in crate::services::discord) fn run_leaf(
-        &self,
-        leaf: impl FnOnce() -> Outcome,
-    ) -> (Outcome, Option<NoContentProof>) {
+    pub fn run_leaf(&self, leaf: impl FnOnce() -> Outcome) -> (Outcome, Option<NoContentProof>) {
         let outcome =
             crate::services::claude_tui::submission_fence::with_scope(Some(self.fence()), leaf);
         let proof = matches!(outcome, Outcome::NotSent(_)).then(|| NoContentProof {
@@ -27,10 +24,7 @@ impl ManagedSubmission {
 
     /// Persists the not-submitted terminal on this exact birth, then closes this capability.
     /// A proof from another birth's leaf is refused before the row is read.
-    pub(in crate::services::discord) fn conclude_not_submitted(
-        &self,
-        proof: NoContentProof,
-    ) -> Result<(), String> {
+    pub fn conclude_not_submitted(&self, proof: NoContentProof) -> Result<(), String> {
         let attempt = &self.0;
         if !proof.birth.is_same_episode_as(&attempt.birth) {
             return Err("no-content proof belongs to another birth".into());
@@ -76,10 +70,7 @@ impl ManagedSubmission {
 
     /// Hands the same request to a distinct birth under the ended birth's lock; the row is
     /// replaced, never unlinked, and the new capability exists only after the read-back.
-    pub(in crate::services::discord) fn successor(
-        &self,
-        turn_nonce: String,
-    ) -> Result<ManagedSubmission, String> {
+    pub fn successor(&self, turn_nonce: String) -> Result<ManagedSubmission, String> {
         let attempt = &self.0;
         let mut row = super::super::episode_guard::lock_inflight_birth_episode(
             &attempt.provider,
@@ -118,6 +109,6 @@ impl ManagedSubmission {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 #[path = "outcome_tests.rs"]
 mod tests;

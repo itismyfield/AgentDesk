@@ -10,6 +10,8 @@ pub(in crate::services::discord) mod budget;
 mod destructive_commit;
 mod finalizer_identity;
 mod herdr_turn_evidence;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod herdr_turn_evidence_test_support;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) mod herdr_turn_evidence_tests;
 #[cfg(unix)]
@@ -96,7 +98,6 @@ pub mod row_removed;
 mod store;
 pub(super) use circuit_removal::InflightDeleteRequest;
 use circuit_removal::handoff_before_discard_locked;
-
 // #3479: the FS path layout + advisory-lock guard moved to `store.rs`.
 // `inflight_state_path` / `lock_inflight_state_path` are re-exported at the module-tree visibility so
 // root call sites and `super::*` references in sibling child modules (e.g.
@@ -203,7 +204,6 @@ use self::watcher_state::{
     WatcherRelayWatermarkOutcome, commit_watcher_terminal_delivery_locked_in_root,
     persist_watcher_relay_watermark_locked_in_root, persist_watcher_stream_progress_locked_in_root,
 };
-
 // Typed status-panel / current-message ownership writes, re-exported for `inflight::*` callers.
 mod ownership_ops;
 #[cfg(test)]

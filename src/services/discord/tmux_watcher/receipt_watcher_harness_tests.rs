@@ -16,7 +16,7 @@ const ORIGIN: &str = "G-watcher-origin";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i8432_herdr_soft_terminal_submits_and_releases_the_handed_off_turn_pg() {
-    use crate::services::discord::inflight::herdr_turn_evidence_tests::HELD;
+    use crate::services::discord::inflight::herdr_turn_evidence_test_support::HELD;
 
     let test = "i8432_herdr_soft_terminal_submits_and_releases_the_handed_off_turn_pg";
     if !isolated_in_module(module_path!(), test, &[]) {
@@ -35,11 +35,11 @@ async fn run_herdr_soft_terminal_case(
     pool: &sqlx::PgPool,
     test: &'static str,
     case: u64,
-    hosted: crate::services::discord::inflight::herdr_turn_evidence_tests::HerdrCase,
+    hosted: crate::services::discord::inflight::herdr_turn_evidence_test_support::HerdrCase,
     authorized: bool,
 ) {
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::discord::inflight::herdr_turn_evidence_tests::mark_herdr;
+    use crate::services::discord::inflight::herdr_turn_evidence_test_support::mark_herdr;
     use crate::services::discord::inflight::{
         GuardedSaveOutcome, InflightTurnIdentity, RelayOwnerKind,
         stamp_runtime_handoff_if_matches_identity,
@@ -709,7 +709,7 @@ async fn herdr_ending(
     case: u64,
     storage: sqlx::PgPool,
     pool: &sqlx::PgPool,
-    herdr: crate::services::discord::inflight::herdr_turn_evidence_tests::HerdrCase,
+    herdr: crate::services::discord::inflight::herdr_turn_evidence_test_support::HerdrCase,
 ) -> (
     Harness,
     InflightTurnState,
@@ -724,7 +724,7 @@ async fn herdr_ending(
     row.user_msg_id = 8_399_000_100 + case;
     row.input_origin_ids = vec![ORIGIN.to_string()];
     let source = std::path::PathBuf::from(format!("{}-herdr", h.path));
-    let mark = crate::services::discord::inflight::herdr_turn_evidence_tests::mark_herdr;
+    let mark = crate::services::discord::inflight::herdr_turn_evidence_test_support::mark_herdr;
     mark(pool, &h.shared.token_hash, &mut row, &source, herdr).await;
     h.save(&row);
     let token = Arc::new(crate::services::provider::CancelToken::new());
@@ -748,7 +748,7 @@ async fn herdr_ending(
 /// boot nor the next admission removes its row, mailbox or token; its own end commits once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_herdr_ending_without_its_own_end_issues_no_receipt_pg() {
-    use crate::services::discord::inflight::herdr_turn_evidence_tests::{HELD, OWN};
+    use crate::services::discord::inflight::herdr_turn_evidence_test_support::{HELD, OWN};
     let test = "a_herdr_ending_without_its_own_end_issues_no_receipt_pg";
     if !isolated_in_module(module_path!(), test, &[]) {
         return;

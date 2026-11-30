@@ -3,8 +3,6 @@ use crate::services::discord::SharedData;
 use crate::services::discord::gateway::TurnGateway;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::turn_bridge::bridge_entry_persist::entry_abort_mailbox_tests::seed_context;
-#[cfg(unix)]
-use crate::services::discord::turn_bridge::context::TurnBridgeContext;
 use crate::services::discord::turn_bridge::{BridgeCompletionSignal, spawn_turn_bridge};
 use crate::services::discord::{
     self,
@@ -1135,19 +1133,5 @@ mod herdr_settlement {
                 "{n}: {outcome:?}"
             );
         }
-    }
-}
-
-#[cfg(unix)]
-impl TurnBridgeContext {
-    pub(in crate::services::discord) fn spawn_for_native_pin_test(
-        self,
-        shared: Arc<SharedData>,
-        token: Arc<CancelToken>,
-        rx: mpsc::Receiver<StreamMessage>,
-    ) {
-        crate::services::discord::turn_bridge::bridge_entry_persist::spawn_turn_bridge(
-            shared, token, rx, self,
-        );
     }
 }

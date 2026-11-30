@@ -1533,6 +1533,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "entry_abort_fixture_test_support.rs"]
-pub(in crate::services::discord) mod entry_abort_mailbox_tests;
+pub mod entry_abort_mailbox_tests;

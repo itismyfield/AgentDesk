@@ -66,7 +66,7 @@ pub enum PendingStartState {
 
 /// Durable ownership and source values for a deferred synthetic claim.
 /// Restart restores the relay lease without resubmitting the provider prompt.
-#[cfg_attr(test, derive(Default))]
+#[cfg_attr(any(test, feature = "test-support"), derive(Default))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TuiDirectPendingStart {
     pub provider: String,
