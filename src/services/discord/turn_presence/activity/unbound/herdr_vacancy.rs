@@ -19,7 +19,6 @@ impl Vacancy {
     fn vacant(&self, provider: &ProviderKind, channel: u64) -> bool {
         self.provider.as_deref() == Some(provider.as_str())
             && self.channel_id.as_deref() == Some(channel.to_string().as_str())
-            && self.status.as_deref() == Some("disconnected")
             && self.active_dispatch_id.is_none()
             && self.thread_channel_id.is_none()
             && self.hosted_execution.is_none()
