@@ -11,12 +11,12 @@ pub(super) fn resolve(config: &DecisionGateConfig, scope: &Scope) -> Result<Dura
             config.features.issue_duplicate.enabled,
             config.features.issue_duplicate.deadline_ms,
         ),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         Feature::HostAssignment => (
             config.features.host_assignment.enabled,
             config.features.host_assignment.deadline_ms,
         ),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         Feature::RoutinePrecheck => (
             config.features.routine_precheck.enabled,
             config.features.routine_precheck.deadline_ms,

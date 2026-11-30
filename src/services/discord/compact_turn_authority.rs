@@ -58,7 +58,7 @@ impl ManagedCompactTurnIdentity {
         (identity.tmux_session_name == tmux_session_name.trim()).then_some(identity)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services) fn test_fixture(channel_id: u64, tmux_session_name: &str) -> Self {
         Self {
             channel_id,

@@ -117,7 +117,7 @@ pub(super) async fn dispatch_collected(
         CollectOutcome::Fallthrough(turn) => Some(turn),
         _ => None,
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if checkpoint_turn.is_some_and(|turn| turn.found_result) {
         crate::services::discord::inflight::o_seed_observation::terminal_checkpoint(
             ctx.watcher_provider,

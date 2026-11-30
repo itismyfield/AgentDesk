@@ -84,10 +84,10 @@ struct Cached {
     // Preserve the existing root-replaced queue wake without granting one to marker loss.
     wake_queue: bool,
 }
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 static CACHE: std::sync::LazyLock<std::sync::Mutex<BTreeMap<i64, Cached>>> =
     std::sync::LazyLock::new(Default::default);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static CACHE: std::cell::RefCell<BTreeMap<i64, Cached>> = const { std::cell::RefCell::new(BTreeMap::new()) };
     pub(crate) static BEFORE_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
@@ -103,11 +103,11 @@ mod root_replaced_hook_tests;
 pub(crate) use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS};
 
 fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         CACHE.with_borrow_mut(use_it)
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         use_it(
             &mut CACHE
@@ -270,7 +270,7 @@ fn local(
     Ok((provider, ChannelId::new(channel)))
 }
 pub(crate) async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     CURRENT_READS.with(|count| count.set(count.get() + 1));
     let HostedRecord::Known(record) = &row.record else {
         return Err("unknown record".into());
@@ -386,7 +386,7 @@ fn transition<'a>(
     channel: ChannelId,
     borrowed: Option<&SessionTransitionLease<'_, SharedData>>,
 ) -> Result<Option<SessionTransitionLease<'a, SharedData>>, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     TRANSITIONS.with(|count| count.set(count.get() + 1));
     if let Some(lease) = borrowed {
         return lease
@@ -508,7 +508,7 @@ async fn recover_inner(
         Ok(fence) => fence,
         Err(e) => return held(format!("fence: {e:?}")),
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     run_probe(&BEFORE_CAS).await;
     let checks = async {
         local(shared, record)?;
@@ -541,7 +541,7 @@ async fn recover_inner(
     if let Err(e) = retire_confirmed(pool, row, record).await {
         return held(format!("{e:?}"));
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CAS).await;
     let identity = HostedLookupKey::Canonical {
         provider: &record.owner.provider,
@@ -576,7 +576,7 @@ async fn cleanup(
     row: &HostedObservation,
     record: &HostedExecution,
 ) -> Recovery {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     CLEANUPS.with(|n| n.set(n.get() + 1));
     if let Err(error) = crate::services::herdr_launch::runtime_marker::clear_retired(record).await {
         return report(row, Recovery::RetiredCleanupPending(error));

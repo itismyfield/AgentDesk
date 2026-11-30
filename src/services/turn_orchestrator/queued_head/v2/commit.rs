@@ -5,7 +5,7 @@ use crate::services::discord::runtime_store;
 pub(crate) enum Fault {
     None,
     Before,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     AfterRename,
     Third,
     Read,

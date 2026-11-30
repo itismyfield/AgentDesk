@@ -17,7 +17,7 @@ pub(super) async fn settle_receipt(
     {
         return false;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_hooks::note_early_hold();
     if let Some(receipt) = decode(shared, provider, state) {
         receipt.settle(http, shared, state).await;
@@ -168,7 +168,7 @@ impl BeforeStartRestart {
             };
             row = acked;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         test_hooks::before_cleanup().await;
         if super::mailbox_snapshot(shared, channel)
             .await
@@ -197,7 +197,7 @@ fn kept(state: &inflight::InflightTurnState, why: &'static str) -> BeforeStartRe
     BeforeStartRestartReport::Retained(why)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) mod test_hooks {
     use std::cell::{Cell, RefCell};
     use std::future::Future;

@@ -297,7 +297,7 @@ pub(in crate::services::discord) async fn finalize_dispatch(
         .filter(|_| !completion_is_stale_for_newer_turn && !native_owns_work(pin, late))
     {
         // A stale range cannot complete a newer row’s dispatch.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::discord::inflight::o_seed_observation::record_event(
             watcher_provider,
             channel_id.get(),
@@ -314,7 +314,7 @@ pub(in crate::services::discord) async fn finalize_dispatch(
                 },
             )
             .await;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if finalization.disposition
             == crate::services::discord::streaming_finalizer::StreamingFinalDisposition::NonWorkDispatch
         {

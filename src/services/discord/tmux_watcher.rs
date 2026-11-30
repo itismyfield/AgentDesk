@@ -142,7 +142,7 @@ mod terminal_readiness;
 
 #[path = "tmux_watcher/path_b_record.rs"]
 mod path_b_record;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use path_b_record::{WatcherDispatch, finalize_dispatch};
 
 #[path = "tmux_watcher/utf8_chunk_decoder.rs"]
@@ -162,7 +162,7 @@ pub(in crate::services::discord) mod streaming_status_tick;
 
 #[path = "tmux_watcher/no_result_exits.rs"]
 mod no_result_exits;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use no_result_exits::exercise_fresh_idle_with_row;
 
 #[path = "tmux_watcher/terminal_abort_exits.rs"]
@@ -210,7 +210,7 @@ use self::terminal_preflight::*;
 use self::terminal_readiness::*;
 use self::terminal_relay_plan::*;
 use self::terminal_token_update::*;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::turn_identity::pinned_delivery_lease_key as pinned_delivery_lease_key_for_test;
 use self::turn_stream_collector::*;
 use self::utf8_chunk_decoder::*;
@@ -239,7 +239,7 @@ pub(in crate::services::discord) async fn tmux_output_watcher_with_restore(
             crate::services::provider::ProviderKind::Claude,
             String::new(),
         ));
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     record_watcher_initialized(&watcher_provider, channel_id);
     let Some(mut cancellation_custody) = cancel_handoff::Custody::acquire(
         &shared,
@@ -733,7 +733,7 @@ pub(in crate::services::discord) async fn tmux_output_watcher_with_restore(
                 last_edit_text: &mut last_edit_text,
                 restored_response_seed: &mut restored_response_seed,
             };
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             crate::services::discord::inflight::o_seed_observation::record_event(
                 &watcher_provider,
                 channel_id.get(),
@@ -2515,7 +2515,7 @@ pub(in crate::services::discord) async fn tmux_output_watcher_with_restore(
         watcher_instance_id,
         host,
         tmux_death,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         watcher_provider: watcher_provider.clone(),
     })
     .await;
@@ -2524,8 +2524,8 @@ pub(in crate::services::discord) async fn tmux_output_watcher_with_restore(
 #[cfg(test)]
 #[path = "tmux_watcher/tests.rs"]
 pub(in crate::services::discord) mod tests;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use self::tests::streaming_harness_tests::cancel_for_test;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(in crate::services::discord) use crate::services::discord::task_supervisor::watcher_spawn_observation::cancel_for_test;
 
 #[cfg(test)]
 #[path = "tmux_watcher/o_evidence_tests.rs"]

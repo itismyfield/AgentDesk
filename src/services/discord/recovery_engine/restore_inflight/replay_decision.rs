@@ -86,7 +86,7 @@ async fn resume_pg_only(pool: Option<&sqlx::PgPool>, provider: &str) {
     }
     let mut cursor = 0_i64;
     loop {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::discord::replay_policy::activation::record_read(&format!(
             "scan:{provider}:{}",
             pool.connect_options().get_database().unwrap_or_default()

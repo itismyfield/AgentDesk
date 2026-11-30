@@ -381,7 +381,7 @@ pub(in crate::services::discord) async fn terminate_explicit_herdr(
 }
 
 /// Lets Unix integration tests drive the Discord-scoped service.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[cfg(unix)]
 pub(crate) async fn terminate_explicit_herdr_for_test(
     request: impl Into<ExplicitTerminate> + Send,

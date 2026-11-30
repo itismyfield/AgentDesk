@@ -2087,12 +2087,12 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use test_support::codex_rebind_complete_for_tests;
 #[cfg(test)]
-pub(crate) use test_support::{REBIND_WRITER_SPAWNS, codex_rebind_spawn_for_tests};
+pub(crate) use test_support::codex_rebind_spawn_for_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod test_support {
     use super::*;
     #[cfg(unix)]
@@ -2109,7 +2109,7 @@ mod test_support {
         )
         .expect("recovery writer spawned")
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     thread_local! {
         pub(crate) static REBIND_WRITER_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }

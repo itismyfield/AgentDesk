@@ -30,7 +30,7 @@ mod raw_cursor_keep;
 mod raw_cursor_keep_tests;
 mod test_barriers;
 mod watcher_claim;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use test_barriers::await_post_adoption_claim_barrier;
 #[cfg(unix)]
 use watcher_claim::claim_rebind_watcher;
@@ -653,7 +653,7 @@ async fn rebind_inflight_for_channel_inner(
     .await;
     let mut inflight_rollback_on_relay_setup_failure: Option<PendingRebindInflightRollback>;
     let mut locked_episode_from_adoption: Option<super::inflight::LockedInflightEpisode> = None;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if expected_episode.is_some() {
         await_post_adoption_claim_barrier().await;
     }
