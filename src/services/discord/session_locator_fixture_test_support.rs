@@ -262,12 +262,7 @@ with os.fdopen(fd) as stream:
         let broadcast = crate::eventbus::new_broadcast();
         crate::app_state::AppState {
             pg_pool: Some(self.pool.clone()),
-            engine: crate::engine::PolicyEngine::new_with_pg(
-                &config,
-                None,
-                super::health::slot_row_host_refusal,
-            )
-            .unwrap(),
+            engine: crate::policy_engine_for_test(&config).unwrap(),
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast.clone()),
             broadcast_tx: broadcast,

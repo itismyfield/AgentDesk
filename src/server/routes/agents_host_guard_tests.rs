@@ -12,7 +12,7 @@ use crate::services::discord::host_teardown_gate::test_support::Stored;
 
 fn state(pool: sqlx::PgPool) -> AppState {
     let config = crate::config::Config::default();
-    let engine = crate::engine::PolicyEngine::new(&config).expect("policy engine");
+    let engine = crate::policy_engine_for_test(&config).expect("policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     AppState {

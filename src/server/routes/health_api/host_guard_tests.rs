@@ -18,7 +18,7 @@ async fn post_repair(
 ) -> (StatusCode, serde_json::Value) {
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
-    let engine = crate::engine::PolicyEngine::new(&engine_config).unwrap();
+    let engine = crate::policy_engine_for_test(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
     let config = crate::config::Config::default();
