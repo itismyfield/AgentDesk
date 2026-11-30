@@ -1,6 +1,6 @@
 //! The owner’s retry-wait state.
 use super::RefusedMember;
-pub(crate) use crate::domain::retry_wait::RetryCause;
+pub use crate::domain::retry_wait::RetryCause;
 
 /// One front's wait, kept across restarts; callbacks name it by front and `wait_seq` alone.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

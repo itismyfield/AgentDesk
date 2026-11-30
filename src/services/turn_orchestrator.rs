@@ -130,7 +130,7 @@ pub(crate) use queued_head::HandoffHeld;
 #[cfg(unix)]
 pub(crate) use queued_head::PreKeyPin;
 #[cfg(unix)]
-pub(crate) use queued_head::RetryWaitCause;
+pub use queued_head::RetryWaitCause;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use queued_head::assert_original_and_ticket_kept;
 pub(crate) use queued_head::effort_intent;

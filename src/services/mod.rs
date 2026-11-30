@@ -139,13 +139,13 @@ pub mod tool_output_guard;
 #[cfg(test)]
 pub(crate) mod transcript_rotation;
 // Output track: the shadow and the dormant writer store, each behind an off-by-default flag.
-pub(crate) mod tui_o {
-    pub(crate) mod cutover {
-        pub(crate) use adk_runtime::services::tui_o::cutover::*;
+pub mod tui_o {
+    pub mod cutover {
+        pub use adk_runtime::services::tui_o::cutover::*;
         #[cfg(all(test, unix))]
         mod child_funnel_tests;
     }
-    pub(crate) use adk_runtime::services::tui_o::{
+    pub use adk_runtime::services::tui_o::{
         alarm, channel_policy, exact_episode, exact_pg, exact_submission, ownership, repost,
         shadow, store, topology, turn_mode, writer,
     };

@@ -46,7 +46,7 @@ impl WriterGate {
 
 #[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    pub(crate) static SELECTED_WRITER: WriterGate;
+    pub static SELECTED_WRITER: WriterGate;
 }
 
 pub(crate) fn selected(provider: &ProviderKind, destination: u64) -> Option<WriterGate> {
@@ -135,7 +135,7 @@ pub(crate) struct ClaimedInput {
 }
 
 tokio::task_local! {
-    pub(crate) static ADMITTED_DELIVERY: Admitted;
+    pub static ADMITTED_DELIVERY: Admitted;
     static CLAIMED_INPUT: Option<ClaimedInput>;
 }
 

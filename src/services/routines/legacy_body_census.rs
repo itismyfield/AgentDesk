@@ -21,7 +21,7 @@ fn failed(id: &str, reason: &str) -> Value {
 
 #[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    pub(crate) static TEST_INPUT: (session_forwarding::ForwardCallerContext, Value, i64);
+    pub static TEST_INPUT: (session_forwarding::ForwardCallerContext, Value, i64);
 }
 
 pub(super) async fn observation(store: &RoutineStore) -> Value {
