@@ -59,7 +59,7 @@ pub(super) struct Query<'a> {
     pub range: (u64, u64),
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
