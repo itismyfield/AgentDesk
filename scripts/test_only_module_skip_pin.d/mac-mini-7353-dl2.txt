@@ -1,0 +1,6 @@
+resolver | src/services/discord/placeholder_live_events/footer_activity_test_support.rs
+resolver | src/services/discord/recovery_paths/controller_cutover/test_support.rs
+resolver | src/services/discord/session_idle_cleanup/test_support.rs
+resolver | src/services/discord/task_notification_delivery/inline_contract_test_support.rs
+resolver | src/services/discord/turn_end_summary_test_support.rs
+resolver | src/services/session_resume/catalog/test_support.rs
