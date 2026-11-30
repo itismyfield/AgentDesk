@@ -782,7 +782,7 @@ fn owner_in(
     }
     for (path, file) in files {
         let mut entries: Vec<&Entry> = (store.entries.iter().filter(same))
-            .filter(|entry| entry.path == path && same_file_at_path(entry.file, file))
+            .filter(|entry| entry.path == path && entry.file == file)
             .collect();
         entries.sort_by_key(|entry| entry.offset);
         let from = entries.first().map_or(0, |entry| entry.offset);
