@@ -857,52 +857,17 @@ pub(in crate::services::discord) fn arm_finalize_panic_once_for_test() {
     test_panic_hook::arm_in_finalize_once();
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
 #[cfg(test)]
 pub(super) mod tests {
+    pub(in crate::services::discord) use super::test_support::with_isolated_runtime_root;
     use super::*;
     use std::sync::atomic::Ordering;
 
     fn key(ch: u64) -> TurnKey {
         TurnKey::new(ChannelId::new(ch), 1, 0)
-    }
-
-    /// Isolate a finalizer test from the process-global `AGENTDESK_ROOT_DIR`
-    /// runtime root. The finalize path reads that env var (via
-    /// `inflight::clear_inflight_state_if_matches` → `runtime_root()`) and can
-    /// delete inflight files under whatever root is currently set, so these
-    /// tests must serialize against the standby/watcher tests that also mutate
-    /// the env. Acquire the SAME shared mutex the existing helpers use
-    /// (`standby_relay::with_isolated_runtime_root`,
-    /// `gateway::with_isolated_runtime_root`, `runtime_store::lock_test_env`,
-    /// all of which resolve to `config::shared_test_env_lock()`) for the FULL
-    /// duration of the test and point `AGENTDESK_ROOT_DIR` at a private temp
-    /// dir, then restore the prior value on exit so nothing leaks to a
-    /// concurrent test.
-    ///
-    /// The guard is a `std::sync::MutexGuard` (not `Send`), held across the
-    /// test's `.await` points. That is sound because every finalizer test runs
-    /// on a `flavor = "current_thread"` runtime, so its future is never moved
-    /// across threads; concurrent tests on other OS threads simply block on
-    /// `lock()` until this test releases the guard, which is exactly the
-    /// serialization we want.
-    // SAFETY (await_holding_lock): the doc comment above explains why the
-    // env-dir Mutex is intentionally held across the test awaits (current-thread
-    // runtime, serialization is the whole point). Test-only.
-    #[allow(clippy::await_holding_lock)]
-    pub(in crate::services::discord) async fn with_isolated_runtime_root<F, Fut>(f: F)
-    where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = ()>,
-    {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let tmp = tempfile::tempdir().expect("create temp runtime dir for turn finalizer test");
-        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            tmp.path(),
-        );
-        f().await;
     }
 
     /// A `Complete` on a registered Pending turn finalizes exactly once and the
