@@ -330,8 +330,7 @@ impl BootChannels {
                 let mut unconfigured = 0usize;
                 for &channel in &kept {
                     // Config dropped it and its store reads fine: expected, so no health reason.
-                    if !self.configured_binding(channel) && states[&channel] == Adoption::Committed
-                    {
+                    if states[&channel] == Adoption::Committed {
                         unconfigured += 1;
                         continue;
                     }
