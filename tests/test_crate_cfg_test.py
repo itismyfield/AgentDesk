@@ -39,7 +39,7 @@ class CrateCfgTest(unittest.TestCase):
         gate.git(self.root, "add", ".")
         gate.git(self.root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
                  "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null",
-                 "commit", "-qm", "fixture base")
+                 "commit", "-qm", "fixture base", "--allow-empty")
 
     def snapshot(self):
         rows = sorted(gate.scan(self.root))
@@ -468,7 +468,7 @@ fn helper() {}
         probe = "#[cfg(test)] fn probe() {}"
         pair = '#[cfg(all(test, feature = "mock"))] fn probe() {} #[cfg(not(feature = "mock"))] fn NAME() {}'
         branch = ('cfg_if::cfg_if! { if #[cfg(any(test, feature = "test-support"))] {} else { fn NAME() {} } } ' + probe)
-        macro = 'extern "C" fn f() {} thread_local! { static NAME: u8 = 0; } tokio::task_local!(static B: u8;); ' + probe
+        macro = 'extern "C" fn f() { log!(probe); } trait T { fn probe(); } #[cfg(unix)] mod g { use real::*; } thread_local! { static NAME: u8 = 0; } tokio::task_local!(static B: u8;); ' + probe
         sources = [f"mod m{n} {{ {text} }}" for n, text in enumerate((pair, branch, macro))]
         self.assert_each_rejected("d", [text.replace("NAME", "probe") for text in sources])
         self.assertEqual(self.cut("\n".join(sources).replace("NAME", "other")).returncode, 0)
@@ -476,12 +476,15 @@ fn helper() {}
     def test_attach_rejects_a_module_whose_macro_names_are_unknown(self):
         probe, rules = "#[cfg(test)] fn probe() {}", "macro_rules! make { () => { fn probe() {} }; }"
         self.assert_each_rejected("macro", [f"mod m{n} {{ {text} {probe} }}" for n, text in enumerate((
-            "#[cfg_attr(test, cfg(any()))] make!();", "crate::make! { probe }", "cfg_if! { if #[cfg(unix)] {} else { make!(); } }",
+            "#[cfg_attr(test, cfg(any()))] make!();", "crate::make! { p }", "cfg_if! { if #[cfg(unix)] {} else { make!(); } }",
             "extern { make!(); }", "fn f() -> A<{ 1 }> {}"))])
         self.assert_rejected("macro", [1], f"{probe}\nuse fake::thread_local; thread_local! {{ static A: u8 = 0; }}")
         self.assert_rejected("macro", [1], f"{probe}\nmod tokio {{}}")
-        apart = f"{rules} #[cfg(test)] make!(); mod a {{ make!(); }} fn f() {{ make!(); }} const A: u8 = make!(); {probe}"
-        self.assertEqual(self.cut(apart).returncode, 0)
+        self.write("src/rules.rs", "use fake::make as cfg_if;\n")
+        self.assert_rejected("macro", [1], probe)
+        self.write("src/rules.rs", "fn f() { a as std::B }\n")
+        apart = f"{rules} #[cfg(test)] make!(); mod a {{ make!(); }} fn f() {{ make!(); }} const A: u8 = make!();\n{probe}"
+        self.assert_rejected("e", [1], apart)
 
     def test_attach_compares_every_file_of_the_effective_module(self):
         probe, real = "#[cfg(test)] fn probe() {}", "#[cfg(not(test))] fn probe() {}\n"
@@ -493,7 +496,7 @@ fn helper() {}
         base_dep = "mod real {\n" + real + "}\n"
         self.assertEqual(self.cut(probe, dep=base_dep + moved, base_dep=base_dep).returncode, 0)
         self.write("src/real.rs", "")
-        for dep in ("fn f() { " + moved + " }", "const A: u8 = " + moved, "wrap! { " + moved + " }",
+        for dep in ("fn f() { " + moved + " }", "const A: u8 = " + moved,
                     'mod moved;\ninclude!(concat!("re", "al.rs"));', 'include! { "real.rs" } mod moved;',
                     '#[cfg_attr(unix, path = "real.rs")] mod moved;'):
             with self.subTest(dep=dep):

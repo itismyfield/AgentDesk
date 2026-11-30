@@ -63,8 +63,24 @@ EFFECT = re.compile(
 )
 USE_TREE = re.compile(r"\buse\b(?!\s*<)([^;]*);")
 TREE_ROOT = re.compile(rf"\s*(?:r#)?(::|{IDENT})")
-TRAIT = re.compile(rb"\btrait\s+(?:r#)?(\w+)|\bextern\s+crate\s+(\w+)(?:\s+as\s+(\w+))?")
+TRAIT = re.compile(rb"trait\s+(?:r#)?(\w+)")
+EXTERN_CRATE = re.compile(rb"extern\s+crate\s+(\w+)(?:\s+as\s+(\w+))?")
 EXTERN_PRELUDE = {"::", "std", "core", "alloc", "proc_macro", "test"}
+INCLUDE = re.compile(r"\binclude\b")
+ODD_INCLUDE = re.compile(r"\binclude\b(?!\s*!\s*\()")
+ANY_ATTRIBUTE = re.compile(r"\s*#\s*!?\s*\[")
+SPACE = re.compile(r"[\s;]*")
+FOREIGN = re.compile(r"\s*(?:unsafe\s+)?extern\s*\{")
+EXTERN_FN = re.compile(rf"\s*fn\s+({IDENT})")
+CFG_IF_GLOB = re.compile(r"[:{,]\s*\*\s*[;,}]")
+FOREIGN_NAME = re.compile(rf"\b(?:fn|static|type)\s+(?:mut\s+)?({IDENT})")
+CALL = re.compile(rf"\s*(?:::\s*)?((?:{IDENT}\s*::\s*)*{IDENT})\s*!\s*(?:{IDENT}\s*)?[({{\[]")
+SLOT_MACROS = {"thread_local", "std::thread_local", "tokio::task_local"}
+CFG_IF_MACROS = {"cfg_if", "cfg_if::cfg_if"}
+INCLUDE_MACROS = {"include", "std::include", "core::include"}
+MACRO_ROOTS = {"thread_local", "cfg_if", "include", "std", "core", "tokio"}
+KNOWN = rb"(?:thread_local|task_local|cfg_if|include|std|core|tokio)"
+SHADOWS = re.compile(rb"macro(?:_rules\s*!)?\s*" + KNOWN + rb"\b"), re.compile(rb"as\s+" + KNOWN + rb"\s*[;,}]")
 ATTACHABLE = {"fn", "const", "static", "struct", "enum", "type", "mod", "use"}
 
 
@@ -79,23 +95,32 @@ class Finding:
     target: int
 
 
-def crate_sources(root: Path) -> set[Path]:
-    sources = set()
+def crate_inventories(root: Path) -> list:
     crates = root / "crates"
     libraries = [(manifest, lib) for manifest, lib in workspace_lib_roots(root).values()
                  if manifest.is_relative_to(crates)]
     if not libraries:
         raise ValueError("no library crates found under crates/")
+    inventories = []
     for manifest, lib in libraries:
         inventory = walk(lib, root, manifest_dir=manifest.parent)
         if inventory.errors:
             raise ValueError("\n".join(inventory.errors))
+        inventories.append(inventory)
+    return inventories
+
+
+def outside_test_only(chains) -> bool:
+    return any(not any(requires_test(cfg, dependency_test=False) for cfg in chain) for chain in chains)
+
+
+def crate_sources(root: Path, inventories: list | None = None) -> set[Path]:
+    sources = set()
+    for inventory in crate_inventories(root) if inventories is None else inventories:
         for path, chains in inventory.file_cfg_texts.items():
             if not path.is_relative_to(root):
                 raise ValueError(f"crate source outside worktree: {path}")
-            if not path.name.endswith("_tests.rs") and any(
-                not any(requires_test(cfg, dependency_test=False) for cfg in chain) for chain in chains
-            ):
+            if not path.name.endswith("_tests.rs") and outside_test_only(chains):
                 sources.add(path)
     return sources
 
@@ -216,8 +241,8 @@ def keyed(sites) -> dict[str, Finding]:
     return found
 
 
-def scan(root: Path) -> dict[str, Finding]:
-    return keyed(site for path in sorted(crate_sources(root))
+def scan(root: Path, inventories: list | None = None) -> dict[str, Finding]:
+    return keyed(site for path in sorted(crate_sources(root, inventories))
                  for site in file_findings(path.relative_to(root).as_posix(), path.read_text("utf-8")))
 
 
@@ -244,11 +269,14 @@ def defined_names(code: str, start: int) -> set[str]:
         text = code[item.end():code.find(";", start) + 1]
         names = USE_LEAF.findall(text)
         names += re.findall(IDENT, text) * ("self" in names)
-    elif head in ATTACHABLE:
-        name = NAME.match(code, item.end())
+    elif head in ATTACHABLE | {"trait", "union"} or head == "extern" and EXTERN_FN.match(code, item.end()):
+        name = (EXTERN_FN if head == "extern" else NAME).match(code, item.end())
         names = [name[1]] if name else []
+    elif FOREIGN.match(code, start) and not item:
+        opening = code.index("{", start)
+        names = FOREIGN_NAME.findall(code[opening:end_group(code, opening)])
     elif group and head != "impl":
-        # A macro call, extern block or cfg_if branch can define any name it spells.
+        # A macro call or cfg_if branch can define any name it spells.
         opening = (BODY if head else HEADER_DELIMITER).search(code, group.end() if head else group.end() - 1)
         end = opening.start() if opening else len(code)
         names = re.findall(IDENT, code[start:end_group(code, end) if opening and opening[0] != ";" else end])
@@ -287,12 +315,76 @@ class AttachSource:
             if "*" in match[1] and None not in self.enclosing(match.start()) and not (
                     any(map(TEST_WORD.search, cfgs)) and requires_test(f"all({', '.join(cfgs)})")):
                 self.globs.add(self.module(match.start()))
+        self.conditions, self.definitions = conditions, defaultdict(list)
+        self.unknown, self.included, self.shadowed = set(), set(), False
+        self.read_items(0, len(self.code), ())
+        self.unplaced = {self.module(match.start()) for match in INCLUDE.finditer(self.code)
+                         if match.start() not in self.included}
+        for match in CFG_ATTRIBUTE.finditer(self.code):
+            end = end_group(self.code, self.code.index("[", match.start()))
+            if "cfg_attr" in match[0] and re.search(r"\bpath\b", self.code[match.end():end]):
+                self.unplaced.add(self.module(match.start()))
         self.production = defaultdict(list)
         for start, cfgs in conditions.items():
             if any(map(TEST_WORD.search, cfgs)) and not requires_test(f"all({', '.join(cfgs)})"):
                 module = MODULE.match(self.code, start)
                 opening = module.start(1) if module else None
                 self.production[self.module(start)].append((defined_names(self.code, start), opening))
+
+    def read_items(self, start: int, end: int, path: tuple[str, ...]):
+        """Record what each item of one module body can define outside a test build; an unread item leaves it unknown."""
+        while True:
+            while attribute := ANY_ATTRIBUTE.match(self.code, start, end):
+                start = end_group(self.code, attribute.end() - 1)
+            cfgs = self.conditions.get(start, [])
+            if SPACE.match(self.code, start, end).end() >= end:
+                return
+            test_only = bool(cfgs) and requires_test(f"all({', '.join(cfgs)})", dependency_test=False)
+            item, call = ITEM.match(self.code, start), CALL.match(self.code, start)
+            head = item["head"] if item else "extern" if FOREIGN.match(self.code, start) else None
+            macro = "".join(call[1].split()).replace("r#", "") if call and not item else None
+            stop = self.item_end(start, end, head, call)
+            if stop is None:
+                self.unknown.add(path)
+                return
+            if macro in INCLUDE_MACROS and self.code[call.end() - 1] == "(":
+                self.included.add(call.end(1) - len("include"))
+            elif not test_only:
+                self.record(start, stop, head, macro, cfgs, path)
+            start = SPACE.match(self.code, stop, end).end()
+
+    def item_end(self, start: int, end: int, head: str | None, call: re.Match | None) -> int | None:
+        if head is None:
+            return end_group(self.code, call.end() - 1) if call else None
+        while match := HEADER_DELIMITER.search(self.code, start, end):
+            if match[0] == ";":
+                return match.end()
+            start = end_group(self.code, match.start())
+            if match[0] == "{" and head not in {"use", "const", "static", "type"}:
+                return start
+        return None
+
+    def record(self, start: int, stop: int, head: str | None, macro: str | None, cfgs: list, path: tuple[str, ...]):
+        text = self.code[start:stop]
+        names = set() if head in {"impl", "macro_rules", "macro"} else defined_names(self.code, start)
+        foreign = head == "extern" and FOREIGN.match(self.code, start)
+        if macro in SLOT_MACROS:
+            names = set(re.findall(rf"\bstatic\s+(?:r#)?({IDENT})", text))
+        elif macro not in CFG_IF_MACROS | INCLUDE_MACROS | {None}:
+            self.unknown.add(path)
+        elif foreign and CALL.search(text) or macro and CALL.search(text, CALL.match(text).end()):
+            self.unknown.add(path)
+        module = MODULE.match(self.code, start) if head == "mod" else None
+        if module and module[1] == "{":
+            name = NAME.match(self.code, ITEM.match(self.code, start).end())[1].removeprefix("r#")
+            self.read_items(module.end(), stop - 1, (*path, name))
+        leaves = set(USE_LEAF.findall(text)) if head == "use" else names
+        self.shadowed |= bool(leaves & MACRO_ROOTS) and head is not None and text.split() != ["use", "cfg_if::cfg_if;"]
+        if macro and CFG_IF_GLOB.search(text):
+            names = names | {"*"}
+        elif not cfgs:
+            names = names - {"*"}
+        self.definitions[path].append((names, module is not None or bool(cfgs)))
 
     def enclosing(self, offset: int) -> list[str | None]:
         return [name for start, end, name in self.blocks if start < offset < end]
@@ -326,8 +418,58 @@ class AttachSource:
         return None
 
 
-def workspace_names(root: Path) -> tuple[set[str], set[str]]:
-    """Trait names any workspace source spells, and the path roots that name another crate."""
+class AttachTree:
+    """The head crates' files by effective module, so a site meets every definition an include! can bring beside it."""
+
+    def __init__(self, root: Path, inventories: list):
+        self.root, self.sources, self.crates = root, {}, []
+        for inventory in inventories:
+            files = defaultdict(set)
+            for path, chains in inventory.file_cfg_texts.items():
+                for outer in inventory.modules[path] if outside_test_only(chains) else ():
+                    files[outer].add(path)
+            self.crates.append((inventory, files))
+        self.traits, self.external, self.shadowed = workspace_names(root)
+
+    def source(self, path: Path) -> AttachSource:
+        if path not in self.sources:
+            self.sources[path] = AttachSource(path.read_text("utf-8"))
+        return self.sources[path]
+
+    def rejection(self, site: Finding) -> str | None:
+        path = self.root / site.path
+        source = self.source(path)
+        reason = source.rejection(site, self.traits, self.external)
+        if reason:
+            return reason
+        names, inner = defined_names(source.code, site.target), source.module(site.offset)
+        contexts = [self.context(inventory, files, (*outer, *inner), names)
+                    for inventory, files in self.crates for outer in inventory.modules.get(path, ())]
+        return min(filter(None, contexts), default=None if contexts else "include")
+
+    def context(self, inventory, files: dict, module: tuple[str, ...], names: set[str]) -> str | None:
+        reasons, twins = set(), Counter()
+        for depth in range(len(module) + 1):
+            for path in files.get(module[:depth], ()):
+                source, rest = self.source(path), module[depth:]
+                if any(defined & (names | {"*"}) for defined, _ in source.definitions[rest]):
+                    reasons.add("d")
+                for level, name in enumerate(rest):
+                    twins[depth + level] += sum(
+                        gated and name in defined for defined, gated in source.definitions[rest[:level]])
+                if rest in source.unknown or source.shadowed or self.shadowed:
+                    reasons.add("macro")
+                if any(rest[:len(place)] == place for place in source.unplaced):
+                    reasons.add("include")
+        if any(count > 1 for count in twins.values()):
+            reasons.add("d")
+        if any("include!" in entry for entry in inventory.unreadable):
+            reasons.add("include")
+        return next((reason for reason in ("d", "macro", "include") if reason in reasons), None)
+
+
+def workspace_names(root: Path) -> tuple[set[str], set[str], bool]:
+    """Trait names any workspace source spells, the path roots that name another crate, and any redefined known macro."""
     def dependencies(table: dict):
         for key, value in table.items():
             if isinstance(value, dict):
@@ -335,50 +477,64 @@ def workspace_names(root: Path) -> tuple[set[str], set[str]]:
 
     traits, crates = set(), EXTERN_PRELUDE | {
         name.replace("-", "_") for _, cargo in workspace_packages(root) for name in dependencies(cargo)}
+    shadowed = False
     for path in filter(None, git(root, "ls-files", "-coz", "--exclude-standard", "--", "*.rs").split("\0")):
-        for trait, crate, alias in TRAIT.findall((root / path).read_bytes()) if (root / path).is_file() else ():
-            (traits if trait else crates).add((trait or alias or crate).decode())
-    return traits, crates - {"self"}
+        text = (root / path).read_bytes() if (root / path).is_file() else b""
+        shadowed = shadowed or any(pattern.search(text) for pattern in SHADOWS)
+        traits.update(map(bytes.decode, TRAIT.findall(text)))
+        crates.update((alias or crate).decode() for crate, alias in EXTERN_CRATE.findall(text))
+    return traits, crates - {"self"}, shadowed
 
 
-def base_sites(root: Path, base: str, paths: set[str]) -> tuple[set[str], set[str]]:
-    """Files the base tree's crates own, and the keys of the given files there; a symlink is not the same file."""
+def fully_read(inventory) -> bool:
+    """Whether the walk followed every file of a crate; only literal `include!(...)` and plain `#[path]` are followed."""
+    def odd(text: str) -> bool:
+        return ODD_INCLUDE.search(text) is not None and ODD_INCLUDE.search(
+            blank_segments(text, {COMMENT, LITERAL})[0]) is not None
+
+    return not inventory.unreadable and not any(odd(path.read_text("utf-8")) for path in inventory.reached)
+
+
+def base_sites(root: Path, base: str, paths: set[str]) -> tuple[set[str] | None, set[str]]:
+    """Files the base tree's crates own (None when that is unproven), and the keys of the given files there."""
     with tempfile.TemporaryDirectory() as scratch:
         archive, tree = Path(scratch, "base.tar"), Path(scratch, "base").resolve()
         git(root, "archive", f"--output={archive}", base, "--", "*.rs", "*.toml")
         shutil.unpack_archive(archive, tree, filter="data")
+        # A symlink is not the same file.
         same = [path for path in paths if (tree / path).is_file() and (tree / path).resolve() == tree / path]
         keys = keyed(site for path in same for site in file_findings(path, (tree / path).read_text("utf-8")))
-        return {path.relative_to(tree).as_posix() for path in crate_sources(tree)}, set(keys)
+        inventories = crate_inventories(tree)
+        if not all(map(fully_read, inventories)):
+            return None, set(keys)
+        return {path.relative_to(tree).as_posix() for path in crate_sources(tree, inventories)}, set(keys)
 
 
-def attach_rejections(root: Path, growth: set[str], found: dict[str, Finding], base: str) -> dict[str, str]:
+def attach_rejections(root: Path, growth: set[str], found: dict[str, Finding], base: str, inventories: list) -> dict[str, str]:
     """Why each added row may not join the baseline; a row left out names a site the cut only brought along."""
     try:
         if git(root, "rev-parse", "--is-shallow-repository").strip() != "false":
             return dict.fromkeys(growth, "base")
         owned, base_keys = base_sites(root, base, {found[row].path for row in growth & found.keys()})
-        traits, crates = workspace_names(root)
+        tree = AttachTree(root, inventories)
     except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as exc:
         print(f"CFG_TEST_SCAN_FAIL base {getattr(exc, 'stderr', None) or exc}", file=sys.stderr)
         return dict.fromkeys(growth, "base")
-    rejected, sources = {}, {}
+    rejected = {}
     for row in growth:
         site = found.get(row)
-        if site is None or site.path in owned:
+        if site is None or owned is None or site.path in owned:
             reason = "a"
         elif site.allowed or row not in base_keys:
             reason = "b"
         else:
-            if site.path not in sources:
-                sources[site.path] = AttachSource((root / site.path).read_text("utf-8"))
-            reason = sources[site.path].rejection(site, traits, crates)
+            reason = tree.rejection(site)
         if reason:
             rejected[row] = reason
     return rejected
 
 
-def check(root: Path, found: dict[str, Finding], base_ref: str | None) -> int:
+def check(root: Path, found: dict[str, Finding], base_ref: str | None, inventories: list | None = None) -> int:
     baseline = baseline_rows((root / BASELINE).read_text("utf-8"))
     base = git(root, "rev-parse", "--verify", f"{'HEAD^1' if base_ref is None else base_ref}^{{commit}}").strip()
     base_has_baseline = git(root, "ls-tree", base, "--", BASELINE)
@@ -393,7 +549,7 @@ def check(root: Path, found: dict[str, Finding], base_ref: str | None) -> int:
 
     rejected = dict.fromkeys(growth, "base")
     if growth and base_ref is not None:
-        rejected = attach_rejections(root, growth, found, base)
+        rejected = attach_rejections(root, growth, found, base, inventories or crate_inventories(root))
     if attached := len(growth) - len(rejected):
         print(f"CFG_TEST_BASELINE_ATTACHED rows={attached}")
     growth &= rejected.keys()
@@ -401,7 +557,8 @@ def check(root: Path, found: dict[str, Finding], base_ref: str | None) -> int:
         print(f"CFG_TEST_BASELINE_FAIL added row {row}")
         path = re.match(r'\["([^"]*)"', row)
         site = f"{found[row].path}:{found[row].line}" if row in found else f"{path[1] if path else BASELINE}:0"
-        print(f"attach_rejected={rejected[row]} {site}")
+        if base_ref is not None:
+            print(f"attach_rejected={rejected[row]} {site}")
     stale = baseline - found.keys()
     for row in sorted(stale):
         print(f"CFG_TEST_BASELINE_FAIL stale row {row}")
@@ -423,7 +580,8 @@ def main() -> int:
     args = parser.parse_args()
     try:
         root = args.root.resolve()
-        found = scan(root)
+        inventories = crate_inventories(root)
+        found = scan(root, inventories)
         if args.snapshot:
             for row in sorted(found):
                 print(row)
@@ -431,7 +589,7 @@ def main() -> int:
             for site in found.values():
                 print(f"CFG_TEST_IN_CRATE {site.path}:{site.line} {site.kind} {site.signature}")
         else:
-            return check(root, found, args.base_ref)
+            return check(root, found, args.base_ref, inventories)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"CFG_TEST_SCAN_FAIL {getattr(exc, 'stderr', None) or exc}", file=sys.stderr)
         return 2
