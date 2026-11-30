@@ -264,7 +264,7 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
         && entry.restart_floor()
         && let (Some(tail), Some(nonce)) = (&tail, source.nonce.as_deref())
         && let Some((floor, _)) = entry.recovery
-        && tail.barrier <= floor.max(tail.terminal)
+        && tail.barrier <= floor
         && let Ok(ctx) =
             crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", nonce)
         && closed_turn::closed_since(&source.path, &tail.stamp, &source.native, ctx.created_at)
