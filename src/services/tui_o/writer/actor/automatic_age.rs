@@ -21,7 +21,7 @@ pub(super) fn last_dialogue(cursor: &Cursor) -> Option<SystemTime> {
     last_dialogue_for(cursor, ShadowProvider::Claude, None)
 }
 
-pub(super) fn last_dialogue_for(
+pub(in crate::services::tui_o::writer) fn last_dialogue_for(
     cursor: &Cursor,
     provider: ShadowProvider,
     provider_root: Option<&Path>,
@@ -75,6 +75,11 @@ fn claude_dialogue(bytes: &[u8]) -> Option<SystemTime> {
         last = Some(last.map_or(timestamp, |previous: SystemTime| previous.max(timestamp)));
     }
     last
+}
+
+/// Whether the age policy alone still holds a source, as `automatic::ready` reports Young.
+pub(in crate::services::tui_o::writer) fn young(last: Option<SystemTime>, now: SystemTime) -> bool {
+    last.is_some() && !old_enough(last, now)
 }
 
 pub(super) fn old_enough(last: Option<SystemTime>, now: SystemTime) -> bool {

@@ -248,6 +248,8 @@ pub(super) struct Reader {
     pub(super) observation: Option<CleanupWitness>,
     pub(super) persisted_at: Option<SystemTime>,
     pub(super) parked: bool,
+    /// The last dialogue read at this descriptor fingerprint, so unchanged files are not reread.
+    pub(super) age: Option<(Fingerprint, Option<SystemTime>)>,
 }
 impl Reader {
     pub(super) fn new(source: SourceId, capture: Option<SourceCapture>) -> Self {
@@ -267,6 +269,7 @@ impl Reader {
             observation: None,
             persisted_at: None,
             parked: false,
+            age: None,
         }
     }
 

@@ -1624,6 +1624,7 @@ src/
 │   │   │   ├── accepted_tests.rs
 │   │   │   └── js_handoff.rs
 │   │   ├── busy_followup_retry_store/
+│   │   │   ├── bound_notice_scan.rs
 │   │   │   ├── draft_release_watch.rs
 │   │   │   ├── hold_release_tests.rs
 │   │   │   ├── inflight_row.rs
@@ -2766,6 +2767,8 @@ src/
 │   │   │   │   │   │   │   └── review_tests.rs
 │   │   │   │   │   │   ├── metadata_hold.rs
 │   │   │   │   │   │   └── restart_gate_tests.rs
+│   │   │   │   │   ├── start_failure/
+│   │   │   │   │   │   └── herdr_unsent_unwind.rs
 │   │   │   │   │   ├── stream_json_turn/
 │   │   │   │   │   │   └── admission_tests.rs
 │   │   │   │   │   ├── handoff_retry_tests.rs
@@ -2904,6 +2907,7 @@ src/
 │   │   │   │   └── retry_prompt_context.rs
 │   │   │   ├── authorization.rs
 │   │   │   ├── dispatch_trigger.rs
+│   │   │   ├── enqueue_loss.rs
 │   │   │   ├── herdr_consent.rs
 │   │   │   ├── intake_dispatch.rs
 │   │   │   ├── intake_gate.rs
@@ -3931,6 +3935,7 @@ src/
 │   │   ├── decision_forums.rs
 │   │   ├── decision_forums_tests.rs
 │   │   ├── delegation_card.rs
+│   │   ├── delete_ownership.rs
 │   │   ├── delivery_lease_cell.rs
 │   │   ├── delivery_lease_key.rs
 │   │   ├── destructive_cancel_capture.rs
@@ -4591,6 +4596,7 @@ src/
 │   │   └── terminal_usage.rs
 │   ├── session_forwarding/
 │   │   ├── probe/
+│   │   │   ├── build_witness.rs
 │   │   │   ├── fixture_tests.rs
 │   │   │   └── tests.rs
 │   │   ├── trusted_target/
@@ -4892,6 +4898,7 @@ src/
 │   │   │   └── tests.rs
 │   │   ├── cutover/
 │   │   │   ├── channel_gate/
+│   │   │   │   ├── cleanup_reach.rs
 │   │   │   │   └── tests.rs
 │   │   │   ├── intake_route/
 │   │   │   │   └── input.rs

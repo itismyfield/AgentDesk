@@ -2170,6 +2170,105 @@ pub async fn open() { TestPostgresDb::create().await; }
         self.assertIn("q::tests::auto::mend::grandchild", pg)
         self.assertNotIn("q::tests::auto::mend::pure", pg)
 
+    def rt_tree(self, reexport, dep="rt", cluster="services"):
+        """A root crate whose `services` re-exports sibling crate `rt`; the cluster module lives under `rt::{cluster}`."""
+        self.tree({"Cargo.toml": '[package]\nname = "x"\n[workspace]\nmembers = ["crates/rt"]\n'
+                                 f'[dependencies]\n{dep} = {{ package = "rt", path = "crates/rt" }}\n',
+                   "src/lib.rs": "mod db;\nmod support;\nmod services;\n#[cfg(test)]\nmod krx_tests;\n",
+                   "src/services.rs": reexport,
+                   "src/krx_tests.rs": "use crate::services::cluster::snapshot::tests::Fixture;\n"
+                                       "#[test]\nfn reaches_fixture() { let _f = Fixture::new(); }\n#[test]\nfn pure() {}\n",
+                   "crates/rt/Cargo.toml": '[package]\nname = "rt"\n[lib]\npath = "src/lib.rs"\n',
+                   "crates/rt/src/lib.rs": "pub mod services;\npub mod implementation;\n",
+                   "crates/rt/src/services.rs": "pub mod cluster;\n" if cluster == "services" else "",
+                   "crates/rt/src/implementation.rs": "pub mod cluster;\n" if cluster == "implementation" else "",
+                   f"crates/rt/src/{cluster}/cluster.rs": "pub mod snapshot;\n",
+                   f"crates/rt/src/{cluster}/cluster/snapshot.rs":
+                       'pub fn seal() {}\n#[cfg(any(test, feature = "test-support"))]\n#[path = "snapshot_tests.rs"]\npub mod tests;\n',
+                   f"crates/rt/src/{cluster}/cluster/snapshot_tests.rs":
+                       "use crate::db::TestPostgresDb;\npub struct Fixture { pub db: TestPostgresDb }\n"
+                       "impl Fixture {\n    pub fn new() -> Self { Fixture { db: TestPostgresDb::create() } }\n}\n"
+                       "pub enum Mode { Fast }\nfixture_fn!(open_fixture);\n"})
+
+    def run_cli(self, unloaded=False):
+        """(exit code, stderr) of `classify` with the real exemptions cleared; `unloaded` drops every dependency."""
+        discover, err = pgc.discover_pg_inventory, io.StringIO()
+        forced = lambda *args, **kwargs: discover(*args, **{**kwargs, "dependencies": {}})  # noqa: E731
+        with mock.patch.object(pgc, "discover_pg_inventory", forced if unloaded else discover), \
+                mock.patch.object(pgc, "EXEMPT", {}), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = pgc.main(["--repo-root", str(self.root), "classify", "--json-out", str(self.root / "out.json")])
+        return rc, err.getvalue()
+
+    def crate_reexport_case(self, reexport, dep="rt", cluster="services", rt_services=None):
+        """#8528: root `services::cluster` reaches a sibling crate, whose test-support Fixture needs PG."""
+        self.rt_tree(reexport, dep, cluster)
+        if rt_services is not None:
+            self.tree({"crates/rt/src/services.rs": rt_services})
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual(problems, [])
+        self.assertIn("krx_tests::reaches_fixture", pg)
+        self.assertNotIn("krx_tests::pure", pg)
+        # Without the crate's items the reach is unknown: a problem that fails the check, not a silent non-PG.
+        pg, problems = pgc.classify(self.root, exempt={}, dependencies={})
+        self.assertNotIn("krx_tests::reaches_fixture", pg)
+        self.assertNotIn("krx_tests::pure", pg)
+        self.assertTrue(any(p.startswith(f"unloaded-workspace-crate: krx_tests::reaches_fixture: {dep}::services")
+                            for p in problems), problems)
+        rc, err = self.run_cli(unloaded=True)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"ERROR x: unloaded-workspace-crate: krx_tests::reaches_fixture: {dep}::services", err)
+        self.assertEqual(self.run_cli(), (0, ""))
+
+    def test_a_fixture_re_exported_from_a_workspace_crate_makes_the_test_pg(self):
+        self.crate_reexport_case("pub use rt::services::cluster;\n")
+
+    def test_a_fixture_glob_re_exported_from_a_workspace_crate_makes_the_test_pg(self):
+        self.crate_reexport_case("pub use rt::services::*;\n")
+
+    def test_a_fixture_in_a_renamed_workspace_dependency_makes_the_test_pg(self):
+        self.crate_reexport_case("pub use runtime_alias::services::cluster;\n", dep="runtime_alias")
+
+    def test_a_fixture_through_a_glob_then_a_named_re_export_makes_the_test_pg(self):
+        self.crate_reexport_case("pub use rt::services::*;\n", cluster="implementation",
+                                 rt_services="pub use crate::implementation::cluster;\n")
+
+    def test_a_fixture_through_a_named_then_a_glob_re_export_makes_the_test_pg(self):
+        self.crate_reexport_case("pub use rt::services::cluster;\n", cluster="implementation",
+                                 rt_services="pub use crate::implementation::*;\n")
+
+    def test_an_unresolved_test_support_item_of_a_loaded_dependency_is_a_problem(self):
+        self.rt_tree("pub use rt::services::cluster;\n")
+        self.tree({"src/krx_tests.rs": "use crate::services::cluster::snapshot::{self, tests};\n"
+                                       "#[test]\nfn opens_macro_fixture() { tests::open_fixture(); }\n"
+                                       "#[test]\nfn production_and_enum() { snapshot::seal(); let _ = tests::Mode::Fast; }\n"
+                                       "#[test]\nfn pure() {}\n"})
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual(problems, ["unresolved-test-support-item: krx_tests::opens_macro_fixture: "
+                                    "rt::services::cluster::snapshot::tests::open_fixture: names a dependency's "
+                                    "test-support item the classifier cannot resolve"])
+        self.assertFalse({"krx_tests::production_and_enum", "krx_tests::pure"} & set(pg))
+        rc, err = self.run_cli()
+        self.assertEqual(rc, 1)
+        self.assertIn("unresolved-test-support-item: krx_tests::opens_macro_fixture", err)
+        self.tree({"src/krx_tests.rs": "use crate::services::cluster::snapshot::{self, tests};\n"
+                                       "#[test]\nfn production_and_enum() { snapshot::seal(); let _ = tests::Mode::Fast; }\n"
+                                       "#[test]\nfn pure() {}\n"})
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual((problems, set(pg) & {"krx_tests::production_and_enum", "krx_tests::pure"}), ([], set()))
+        self.assertEqual(self.run_cli(), (0, ""))
+
+    def test_one_cargo_key_naming_two_workspace_packages_fails_closed(self):
+        self.rt_tree("pub use rt::services::cluster;\n")
+        self.tree({"Cargo.toml": '[package]\nname = "x"\n[workspace]\nmembers = ["crates/rt", "crates/other"]\n'
+                                 '[dependencies]\nrt = { path = "crates/rt" }\nshared = { package = "rt", path = "crates/rt" }\n',
+                   "crates/rt/Cargo.toml": '[package]\nname = "rt"\n[lib]\npath = "src/lib.rs"\n'
+                                           '[dependencies]\nshared = { package = "other", path = "../other" }\n',
+                   "crates/other/Cargo.toml": '[package]\nname = "other"\n[lib]\npath = "src/lib.rs"\n',
+                   "crates/other/src/lib.rs": ""})
+        rc, err = self.run_cli()
+        self.assertEqual(rc, 1)
+        self.assertIn("dependency key shared names both", err)
+
     def test_a_use_of_a_child_module_is_relative_to_its_module(self):
         self.tree({"src/lib.rs": "mod db;\nmod support;\nmod h;\n",
                    "src/h.rs": "#[cfg(test)]\nmod tests {\n    mod service {\n        pub(super) struct Service;\n"
