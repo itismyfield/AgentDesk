@@ -8,12 +8,12 @@ use crate::services::tui_input::human_frame::history::v2::{
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use serde::Deserialize;
 
-pub(in crate::services::discord) struct BootInputs {
+pub struct BootInputs {
     inputs: Vec<RestoredInput>,
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct RestoredInput {
+pub struct RestoredInput {
     record: RestoredRecord,
     row: Option<InflightTurnState>,
     key: TurnKey,
@@ -21,7 +21,7 @@ pub(in crate::services::discord) struct RestoredInput {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) enum RestoreStep {
+pub enum RestoreStep {
     Register,
     Settle,
     Abstain(bool),
@@ -362,7 +362,7 @@ impl RestoredInput {
 
 impl BootInputs {
     /// `prepare` for an async caller: the custody flock is awaited on the blocking pool.
-    pub(in crate::services::discord) async fn prepare_off_worker(
+    pub async fn prepare_off_worker(
         root: std::path::PathBuf,
         generation: u64,
     ) -> Result<Self, String> {
@@ -371,7 +371,7 @@ impl BootInputs {
             .map_err(|error| error.to_string())?
     }
 
-    pub(in crate::services::discord) fn prepare(
+    pub fn prepare(
         root: &std::path::Path,
         generation: u64,
     ) -> Result<Self, String> {
@@ -412,7 +412,7 @@ impl BootInputs {
         })
     }
 
-    pub(in crate::services::discord) async fn restore(
+    pub async fn restore(
         self,
         shared: &Arc<SharedData>,
     ) -> Result<(), String> {
@@ -554,7 +554,7 @@ pub(super) async fn restore(
     failure.map_or(Ok(()), Err)
 }
 
-pub(in crate::services::discord) async fn boot_ready(
+pub async fn boot_ready(
     shared: &Arc<SharedData>,
     channel: ChannelId,
 ) -> bool {
@@ -582,7 +582,7 @@ impl TurnFinalizer {
 #[path = "native_restore_gc_tests.rs"]
 mod gc_tests;
 
-pub(in crate::services::discord) fn validate_record(record: &RestoredRecord) -> Result<(), String> {
+pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
     let Some(outcome) = record.settlement.outcome.as_ref() else {
         record.settlement.barrier(&record.namespace)?;
         return Ok(());

@@ -14,7 +14,7 @@ use super::{
 };
 
 #[derive(Debug, Clone)]
-pub(in crate::services::discord) struct RestoredWatcherTurn {
+pub struct RestoredWatcherTurn {
     pub(super) current_msg_id: MessageId,
     pub(super) status_message_id: Option<MessageId>,
     pub(super) response_sent_offset: usize,
@@ -52,7 +52,7 @@ pub(in crate::services::discord) struct RestoredWatcherTurn {
 
 /// The transcript range one producer read for a seed body, in that file and session generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) struct SeedBodySource {
+pub struct SeedBodySource {
     pub(in crate::services::discord) range: (u64, u64),
     pub(in crate::services::discord) file: (u64, u64),
     pub(in crate::services::discord) generation_mtime_ns: i64,
@@ -111,7 +111,7 @@ pub(super) fn normalize_response_sent_offset(
     offset
 }
 
-pub(in crate::services::discord) fn restored_watcher_turn_from_inflight(
+pub fn restored_watcher_turn_from_inflight(
     state: &super::super::inflight::InflightTurnState,
     tmux_session_name: &str,
     finish_mailbox_on_completion: bool,
@@ -279,7 +279,7 @@ pub(super) fn restored_seed_reassigned_to_different_turn(
 /// Returns `Some(hint)` on first call per turn and flips `injected` to true;
 /// subsequent calls return `None` so the hint is never repeated within a
 /// single monitor auto-turn frame.
-pub(in crate::services::discord) fn consume_monitor_auto_turn_preamble_once(
+pub fn consume_monitor_auto_turn_preamble_once(
     injected: &mut bool,
 ) -> Option<&'static str> {
     if *injected {
@@ -409,7 +409,7 @@ pub(super) async fn finish_monitor_auto_turn_if_claimed(
     }
 }
 
-pub(in crate::services::discord) fn build_monitor_triggered_inflight_state(
+pub fn build_monitor_triggered_inflight_state(
     mut state: super::super::inflight::InflightTurnState,
 ) -> super::super::inflight::InflightTurnState {
     state.request_owner_user_id = 0;

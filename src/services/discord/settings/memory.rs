@@ -3,7 +3,7 @@ use super::*;
 use crate::domain::memory::MemoryBackendKind;
 use crate::domain::memory::ResolvedMemorySettings;
 
-pub(crate) fn memory_settings_for_binding(
+pub fn memory_settings_for_binding(
     role_binding: Option<&RoleBinding>,
 ) -> ResolvedMemorySettings {
     crate::services::channel_roles::memory_settings_for_binding(

@@ -105,7 +105,7 @@ pub(crate) struct WatcherSoftTerminalAuthority {
 /// loaded. The pre-turn `state` snapshot is still evaluated under the legacy
 /// exact-offset rule and retained as a telemetry-only field so the flight
 /// recorder can show the old verdict next to the new one.
-pub(crate) fn watcher_soft_terminal_has_turn_authority(
+pub fn watcher_soft_terminal_has_turn_authority(
     state: Option<&crate::services::discord::inflight::InflightTurnState>,
     tmux_session_name: &str,
     data_start_offset: u64,

@@ -234,7 +234,7 @@ mod source_epoch_read_tests {
 }
 
 #[derive(Debug, Default, Clone)]
-pub(in crate::services::discord) struct Utf8ChunkDecoder {
+pub struct Utf8ChunkDecoder {
     pending: Vec<u8>,
     pending_start_offset: Option<u64>,
     pending_source: Option<super::loop_poll_prologue::WatcherSourceAuthority>,

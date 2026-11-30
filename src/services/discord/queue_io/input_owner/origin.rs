@@ -2,7 +2,7 @@
 //! joins a running turn or waits for its own.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InputOrigin {
+pub enum InputOrigin {
     Discord,
     Imessage,
     /// A selection or opinion the Decision service approved; its origin names the PG event.
@@ -18,7 +18,7 @@ pub(crate) enum InputOrigin {
 
 /// The verified execution of the target, never read from an origin name or a source string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Execution {
+pub enum Execution {
     LocalTui,
     /// A TUI on another node: placement hands it to that node's owner.
     RemoteTui,
@@ -103,7 +103,7 @@ impl InputOrigin {
 
     /// The Decision counterpart under its own domain: the channel and the event origin fix the
     /// message and the ticket, never the session that was current when the request was made.
-    pub(crate) fn decision_identity(
+    pub fn decision_identity(
         channel: u64,
         source: Option<&str>,
         metadata: Option<&serde_json::Value>,
@@ -155,7 +155,7 @@ impl Execution {
 
     /// Any TUI target goes to a TUI owner whatever the origin, a remote one to its own node's
     /// through placement; a process or non-TUI provider keeps its own path.
-    pub(crate) fn owner_takes(self, _origin: InputOrigin) -> bool {
+    pub fn owner_takes(self, _origin: InputOrigin) -> bool {
         matches!(self, Self::LocalTui | Self::RemoteTui)
     }
 }

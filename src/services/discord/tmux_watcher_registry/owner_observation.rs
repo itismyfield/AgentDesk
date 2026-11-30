@@ -12,12 +12,12 @@ pub(super) fn bump_owner_observation_epoch(_guard: &TmuxWatcherRegistryGuard) {
     });
 }
 
-pub(in crate::services::discord) fn owner_observation_epoch() -> Option<u64> {
+pub fn owner_observation_epoch() -> Option<u64> {
     let epoch = OWNER_EPOCH.load(Ordering::Acquire);
     (epoch != u64::MAX).then_some(epoch)
 }
 
-pub(in crate::services::discord) fn with_owner_publication<R>(
+pub fn with_owner_publication<R>(
     expected_epoch: u64,
     publish: impl FnOnce(&TmuxWatcherRegistryGuard) -> R,
 ) -> Result<R, &'static str> {

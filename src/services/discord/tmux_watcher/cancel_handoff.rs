@@ -24,13 +24,13 @@ pub(in crate::services::discord) struct HandoffStore {
 
 #[derive(Clone)]
 pub(in crate::services::discord) struct RecordedEpisode {
-    pub(in crate::services::discord) original: InflightTurnState,
+    pub original: InflightTurnState,
     authority: WatcherSourceAuthority,
     source: Arc<std::fs::File>,
 }
 
 impl RecordedEpisode {
-    pub(in crate::services::discord) fn matches_source(
+    pub fn matches_source(
         &self,
         generation: Option<i64>,
         stamp: Option<crate::services::cluster::stream_relay::SourceStamp>,
@@ -41,7 +41,7 @@ impl RecordedEpisode {
     }
 }
 
-pub(in crate::services::discord) fn recorded_episode(
+pub fn recorded_episode(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -211,7 +211,7 @@ impl Pending {
 /// its checkpoint. A successor cannot race ahead of a still-running predecessor.
 /// Waiting is bounded: a wedged reader leaves custody intact and the caller exits
 /// for the existing recovery machinery, rather than guessing that it joined.
-pub(in crate::services::discord) struct Custody {
+pub struct Custody {
     store: Store,
     pending: OwnedMutexGuard<Vec<Pending>>,
     checkpoint: Option<Pending>,
@@ -222,7 +222,7 @@ pub(in crate::services::discord) struct Custody {
 }
 
 impl Custody {
-    pub(in crate::services::discord) async fn acquire(
+    pub async fn acquire(
         shared: &SharedData,
         channel: ChannelId,
         provider: &ProviderKind,
@@ -258,7 +258,7 @@ impl Custody {
         })
     }
 
-    pub(in crate::services::discord) fn take_for_current(
+    pub fn take_for_current(
         &mut self,
         shared: &SharedData,
         channel: ChannelId,
@@ -333,7 +333,7 @@ impl Custody {
         Some(pending)
     }
 
-    pub(in crate::services::discord) fn checkpoint(
+    pub fn checkpoint(
         &mut self,
         parser: &TurnParseState<'_>,
         relay: &SupervisorRelayState<'_>,
@@ -427,7 +427,7 @@ impl Drop for Custody {
 pub(in crate::services::discord) mod interrupted_adoption_tests;
 
 #[path = "cancel_handoff/completion.rs"]
-pub(in crate::services::discord) mod completion;
+pub mod completion;
 
 /// A retained original episode still owes preview/actor settlement after the
 /// sink commits. Do not let the rowless watermark shortcut bypass that epilogue.
@@ -456,7 +456,7 @@ pub(super) fn has_recorded_completion(
 /// Cancellation moves custody; it does not discard output this collector already
 /// parsed. The post-collect cancel exit belongs to the no-result path only, so a
 /// turn whose terminal was parsed before the cancel still reaches delivery.
-pub(in crate::services::discord) fn cancel_yields_before_delivery(
+pub fn cancel_yields_before_delivery(
     cancel: &AtomicBool,
     turn: Option<&CollectedTurnStream>,
 ) -> bool {

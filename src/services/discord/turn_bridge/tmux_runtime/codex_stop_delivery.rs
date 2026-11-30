@@ -201,7 +201,7 @@ fn unobserved() -> HerdrNotSent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum HerdrNotSent {
+pub enum HerdrNotSent {
     Idle,
     /// The turn or the pane could not be read, so whether it runs is unknown.
     Unobserved,
@@ -217,7 +217,7 @@ pub(in crate::services::discord) enum HerdrNotSent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum HerdrDelivery {
+pub enum HerdrDelivery {
     Sent,
     NotSent(HerdrNotSent),
     Indeterminate,
@@ -264,7 +264,7 @@ fn herdr_command_eligible(
 }
 
 /// Whether the host marker beside tmux name `name` names Herdr.
-pub(in crate::services::discord) fn herdr_marked(name: &str) -> bool {
+pub fn herdr_marked(name: &str) -> bool {
     use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
     read_host_kind_marker(name)
         == HostKindMarker::Known(crate::services::session_host::HostKind::Herdr)
@@ -272,7 +272,7 @@ pub(in crate::services::discord) fn herdr_marked(name: &str) -> bool {
 
 /// The eligibility check and the intent write in one call, for executor tests without a mailbox.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn admit_herdr_command(
+pub fn admit_herdr_command(
     token: &Arc<CancelToken>,
     current: Option<&Arc<CancelToken>>,
     provider: &ProviderKind,
@@ -294,7 +294,7 @@ pub(crate) fn admit_herdr_command(
 /// What a Herdr user stop did. Whatever the outcome the turn stays with its provider: the stop
 /// never cancels the token, and only the provider's own terminal record ends the turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum HerdrStop {
+pub enum HerdrStop {
     /// This stop recorded the turn's intent; the delivery is its one Escape's outcome.
     Requested(HerdrDelivery),
     /// An earlier stop recorded the intent, or the token is already cancelling.
@@ -312,7 +312,7 @@ pub(in crate::services::discord) struct StopObservation {
 }
 
 impl HerdrNotSent {
-    pub(crate) fn reason(self) -> &'static str {
+    pub fn reason(self) -> &'static str {
         use HerdrNotSent::*;
         match self {
             Idle => "idle",
@@ -331,7 +331,7 @@ impl HerdrNotSent {
 }
 
 impl HerdrStop {
-    pub(in crate::services::discord) fn observation(self) -> StopObservation {
+    pub fn observation(self) -> StopObservation {
         let (intent, delivery, reason, settlement) = match self {
             Self::Requested(HerdrDelivery::Sent) => ("recorded", "sent", None, Some("host_owned")),
             Self::Requested(HerdrDelivery::Indeterminate) => {
@@ -355,7 +355,7 @@ impl HerdrStop {
     }
 
     /// Key delivery is not terminal confirmation; refused requests claim no settlement owner.
-    pub(in crate::services::discord) fn reply(self) -> &'static str {
+    pub fn reply(self) -> &'static str {
         use HerdrNotSent::*;
         let reason = match self {
             Self::Requested(HerdrDelivery::Sent) => {
@@ -395,7 +395,7 @@ impl HerdrStop {
 
 /// A user stop on a Herdr turn: judged eligible without a write, admitted by the mailbox only
 /// while `token` is the channel's turn, then at most one Escape. It never cancels or cleans up.
-pub(crate) async fn herdr_command_stop(
+pub async fn herdr_command_stop(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     channel: poise::serenity_prelude::ChannelId,
@@ -591,7 +591,7 @@ impl LateRun {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn interrupt_herdr(
+pub async fn interrupt_herdr(
     pool: &sqlx::PgPool,
     token: &Arc<CancelToken>,
     provider: &ProviderKind,

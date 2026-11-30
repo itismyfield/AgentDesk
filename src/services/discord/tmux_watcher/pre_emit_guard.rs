@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum PreEmitGuardOutcome {
+pub enum PreEmitGuardOutcome {
     ContinueWatcherLoop,
     Proceed,
 }

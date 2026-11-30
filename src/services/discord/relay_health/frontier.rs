@@ -1,7 +1,7 @@
 use super::super::{SharedData, TmuxRelayCoord};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use crate::services::engine_runtime::relay_state::FrontierPublication;
-pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::RelayFrontierToken;
+pub use crate::services::engine_runtime::relay_state::RelayFrontierToken;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
@@ -18,7 +18,7 @@ fn before_generation() {
         }
     });
 }
-pub(in crate::services::discord) struct RelayFrontierMutationGuard {
+pub struct RelayFrontierMutationGuard {
     coord: Arc<TmuxRelayCoord>,
 }
 impl Drop for RelayFrontierMutationGuard {
@@ -32,14 +32,14 @@ impl Drop for RelayFrontierMutationGuard {
     }
 }
 impl SharedData {
-    pub(in crate::services::discord) fn relay_frontier_token(
+    pub fn relay_frontier_token(
         &self,
         channel_id: ChannelId,
     ) -> RelayFrontierToken {
         self.tmux_relay_coord(channel_id).frontier_token()
     }
 
-    pub(in crate::services::discord) fn relay_frontier_token_is_current(
+    pub fn relay_frontier_token_is_current(
         &self,
         channel_id: ChannelId,
         token: RelayFrontierToken,
@@ -47,7 +47,7 @@ impl SharedData {
         self.relay_frontier_token(channel_id) == token
     }
 
-    pub(in crate::services::discord) fn acquire_relay_frontier_mutation(
+    pub fn acquire_relay_frontier_mutation(
         &self,
         channel_id: ChannelId,
         token: RelayFrontierToken,

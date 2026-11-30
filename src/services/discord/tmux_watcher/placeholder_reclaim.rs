@@ -31,7 +31,7 @@ pub(super) fn drop_placeholder_orphan_record(
 /// also treats it as a bounded finalize deferral; a redrive shield deliberately
 /// uses that non-destructive path for at most 900s.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn reclaim_orphan_external_input_placeholder(
+pub async fn reclaim_orphan_external_input_placeholder(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

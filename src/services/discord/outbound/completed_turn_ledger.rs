@@ -33,7 +33,7 @@
 //! holds both `alias(P, n, H)` and `entry(P, Some(n))`; a missing link duplicates, never loses.
 
 #[cfg(unix)]
-pub(in crate::services::discord) mod o_pending;
+pub mod o_pending;
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::{HashMap, HashSet};
@@ -50,7 +50,7 @@ use crate::services::discord::runtime_store;
 use crate::services::provider::ProviderKind;
 #[cfg(all(test, unix))]
 pub(crate) use crate::services::discord::runtime_store::completed_turn_ledger_model::settled_commit_ms_by_user_msg_id;
-pub(in crate::services::discord) use crate::services::discord::runtime_store::completed_turn_ledger_model::{
+pub use crate::services::discord::runtime_store::completed_turn_ledger_model::{
     CompletedTurnEntry, CompletedTurnLedger, MergedAlias, ledger_path, read_ledger, read_ledger_at,
 };
 
@@ -72,7 +72,7 @@ const ROWLESS_ALIAS_CAP: usize = 64;
 /// Production scans read through `catch_up::settled_ledger_consult`, which
 /// needs the same read for the restart arm; this is the plain set for tests.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn settled_user_msg_ids(
+pub fn settled_user_msg_ids(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> HashSet<u64> {
@@ -321,7 +321,7 @@ fn record_alias_at(
 /// effort: a path/IO failure is logged and swallowed (the ledger only suppresses
 /// a false notice; its absence falls through to the legacy TooOld/DLQ path, so a
 /// missed append is never silent loss).
-pub(in crate::services::discord) fn append_completed_turn(
+pub fn append_completed_turn(
     provider: &ProviderKind,
     channel_id: u64,
     user_msg_id: u64,
@@ -331,7 +331,7 @@ pub(in crate::services::discord) fn append_completed_turn(
 
 /// [`append_completed_turn`] for a delivery that proved its episode. Pass a nonce only with
 /// same-episode provenance: a wrong one could settle another episode's absorbed ids.
-pub(in crate::services::discord) fn append_completed_episode(
+pub fn append_completed_episode(
     provider: &ProviderKind,
     channel_id: u64,
     user_msg_id: u64,
@@ -360,7 +360,7 @@ pub(in crate::services::discord) fn append_completed_episode(
 
 /// Durably record that episode `turn_nonce` of `primary` absorbed `absorbed`, before the claim
 /// is reported. Best effort: a missing alias leaves them unsettled (a duplicate, never loss).
-pub(in crate::services::discord) fn record_merged_alias(
+pub fn record_merged_alias(
     provider: &ProviderKind,
     channel_id: u64,
     primary: u64,

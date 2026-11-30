@@ -11,7 +11,7 @@ struct Observation {
 
 static OBSERVATIONS: LazyLock<Mutex<HashMap<u64, Observation>>> = LazyLock::new(Mutex::default);
 
-pub(in crate::services::discord) struct Probe(u64);
+pub struct Probe(u64);
 
 impl Probe {
     pub(in crate::services::discord) fn install(channel: ChannelId) -> Self {

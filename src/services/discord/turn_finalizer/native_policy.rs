@@ -77,7 +77,7 @@ impl NativePrepared {
             }
     }
 
-    pub(in crate::services::discord) async fn install_control(
+    pub async fn install_control(
         &self,
         history: &Registry,
         shared: &Arc<SharedData>,
@@ -240,7 +240,7 @@ impl NativePrepared {
     }
 }
 
-pub(in crate::services::discord) async fn reconcile(
+pub async fn reconcile(
     entry: &mut LedgerEntry,
     shared: &Arc<SharedData>,
 ) {

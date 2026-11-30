@@ -14,7 +14,7 @@ fn identity<'a>(hash: &'a str, channel: &'a str) -> CanonicalSessionIdentity<'a>
     }
 }
 
-pub(super) async fn current_row(
+pub async fn current_row(
     pool: &PgPool,
     hash: &str,
     provider: &ProviderKind,
@@ -153,7 +153,7 @@ pub(super) fn candidates(
 }
 
 /// Only an unlabelled physical tmux start follows the canonical row's actual name.
-pub(super) fn headless_registration(
+pub fn headless_registration(
     tmux_name: &mut Option<String>,
     session_key: Option<&str>,
     canonical: bool,
@@ -165,7 +165,7 @@ pub(super) fn headless_registration(
     true
 }
 
-pub(super) async fn channel_key(
+pub async fn channel_key(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: u64,
@@ -211,7 +211,7 @@ pub(super) async fn origin_deferred(
 }
 
 #[cfg(unix)]
-pub(crate) use unix::RegistrationScope;
+pub use unix::RegistrationScope;
 #[cfg(all(unix, test))]
 use unix::created;
 
@@ -274,12 +274,12 @@ mod unix {
         })
     }
 
-    pub(crate) struct RegistrationScope {
+    pub struct RegistrationScope {
         active: bool,
         _completion: crate::services::tui_prompt_dedupe::binding_context::registration::Scope,
     }
     impl RegistrationScope {
-        pub(crate) fn enter(
+        pub fn enter(
             pool: Option<&PgPool>,
             hash: &str,
             provider: &ProviderKind,

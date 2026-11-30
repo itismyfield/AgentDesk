@@ -221,7 +221,7 @@ pub(super) fn native_owns_work(pin: OwnedRow<'_>, late: OwnedRow<'_>) -> bool {
         .any(|(held, row)| held && row.is_some_and(|row| row.dispatch_id.is_some()))
 }
 
-pub(in crate::services::discord) struct WatcherDispatch<'a> {
+pub struct WatcherDispatch<'a> {
     pub(in crate::services::discord) shared: &'a SharedData,
     pub(in crate::services::discord) channel_id: ChannelId,
     pub(in crate::services::discord) watcher_provider: &'a ProviderKind,
@@ -234,7 +234,7 @@ pub(in crate::services::discord) struct WatcherDispatch<'a> {
     pub(in crate::services::discord) completion_is_stale_for_newer_turn: bool,
 }
 
-pub(in crate::services::discord) async fn finalize_dispatch(
+pub async fn finalize_dispatch(
     request: WatcherDispatch<'_>,
 ) -> (Option<String>, bool) {
     let WatcherDispatch {

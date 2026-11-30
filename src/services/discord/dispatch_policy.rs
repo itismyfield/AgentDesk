@@ -28,7 +28,7 @@ fn hidden_monitor_auto_turn_origin_marker() -> &'static str {
     })
 }
 
-pub(in crate::services::discord) fn prepend_monitor_auto_turn_origin(text: &str) -> String {
+pub fn prepend_monitor_auto_turn_origin(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         String::new()
@@ -37,7 +37,7 @@ pub(in crate::services::discord) fn prepend_monitor_auto_turn_origin(text: &str)
     }
 }
 
-pub(in crate::services::discord) fn strip_monitor_auto_turn_origin<'a>(
+pub fn strip_monitor_auto_turn_origin<'a>(
     text: &'a str,
 ) -> (Cow<'a, str>, bool) {
     if let Some(rest) = text.strip_prefix(hidden_monitor_auto_turn_origin_marker()) {
@@ -51,7 +51,7 @@ pub(in crate::services::discord) fn strip_monitor_auto_turn_origin<'a>(
     (Cow::Borrowed(text), false)
 }
 
-pub(crate) fn has_non_turn_provenance(text: &str) -> bool {
+pub fn has_non_turn_provenance(text: &str) -> bool {
     let (without_alert, has_operational_alert) = strip_operational_alert_origin(text);
     let (_, has_monitor_origin) = strip_monitor_auto_turn_origin(without_alert.as_ref());
     has_operational_alert || has_monitor_origin
@@ -67,10 +67,10 @@ pub(super) fn should_process_allowed_bot_turn_text(text: &str) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct StaleDispatchTurn {
-    pub(in crate::services::discord) dispatch_id: String,
-    pub(in crate::services::discord) status: String,
-    pub(in crate::services::discord) queue_exit_kind: QueueExitKind,
+pub struct StaleDispatchTurn {
+    pub dispatch_id: String,
+    pub status: String,
+    pub queue_exit_kind: QueueExitKind,
 }
 
 fn dispatch_status_allows_turn(status: &str) -> bool {
@@ -111,7 +111,7 @@ fn filter_queued_dispatch_exit(
     stale.filter(|_| !preserve_on_cancel)
 }
 
-pub(in crate::services::discord) async fn stale_dispatch_turn_for_text(
+pub async fn stale_dispatch_turn_for_text(
     pg_pool: Option<&sqlx::PgPool>,
     text: &str,
 ) -> Option<StaleDispatchTurn> {
@@ -153,7 +153,7 @@ pub(in crate::services::discord) async fn stale_dispatch_turn_for_text(
     }
 }
 
-pub(in crate::services::discord) async fn stale_dispatch_turn_for_queued_intervention(
+pub async fn stale_dispatch_turn_for_queued_intervention(
     pg_pool: Option<&sqlx::PgPool>,
     intervention: &Intervention,
 ) -> Option<StaleDispatchTurn> {
@@ -161,7 +161,7 @@ pub(in crate::services::discord) async fn stale_dispatch_turn_for_queued_interve
     filter_queued_dispatch_exit(intervention.preserve_on_cancel(), stale)
 }
 
-pub(in crate::services::discord) fn is_allowed_turn_sender(
+pub fn is_allowed_turn_sender(
     allowed_bot_ids: &[u64],
     announce_bot_id: Option<u64>,
     author_id: u64,
@@ -459,7 +459,7 @@ mod allowed_turn_sender_tests {
     }
 }
 
-pub(in crate::services::discord) async fn resolve_announce_bot_user_id(
+pub async fn resolve_announce_bot_user_id(
     shared: &SharedData,
 ) -> Option<u64> {
     let registry = shared.health_registry()?;
@@ -468,7 +468,7 @@ pub(in crate::services::discord) async fn resolve_announce_bot_user_id(
         .await
 }
 
-pub(in crate::services::discord) fn should_phase2_recover_message(
+pub fn should_phase2_recover_message(
     message_id: u64,
     checkpoint: Option<u64>,
     existing_ids: &std::collections::HashSet<u64>,

@@ -12,23 +12,23 @@
 /// identical to its pre-#3016 inline sequence during the incremental window.
 /// Routed sites preserve their old side-effects; only ownership moves.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord) struct FinalizeContext {
+pub struct FinalizeContext {
     /// Whether `do_finalize` clears inflight as part of the finalize. Bridge
     /// branches and the watcher clear inflight inline in their own flow before
     /// submitting, so they pass `false`; only the deadline-armed reconcile
     /// backstop (no caller to clear it) passes `true`.
-    pub(in crate::services::discord) clear_inflight: bool,
+    pub clear_inflight: bool,
     /// Whether to mark the removed token's completion-cleanup. The bridge did
     /// this on a non-cancel terminal (still gated on `!event.is_cancel()`); the
     /// watcher's `finish_restored_watcher_active_turn` did NOT — it only set
     /// `cancelled`. Keeping this per-site avoids changing provider-watchdog
     /// semantics on the watcher path.
-    pub(in crate::services::discord) allow_completion_cleanup: bool,
+    pub allow_completion_cleanup: bool,
     /// Legacy context bit for paths that historically owned post-finalize queue
     /// admission. Queue drain is now driven by the #4048 completion-event
     /// listener; this bit remains as part of the backstop/no-owner context shape
     /// used by reaction cleanup and outcome assertions.
-    pub(in crate::services::discord) kickoff_queue: bool,
+    pub kickoff_queue: bool,
     /// Whether an identity-guard miss is expected/idempotent for this submitter.
     /// The real reconcile backstop is intentionally quiet on misses; recovery
     /// submitters with the same side-effect knobs must still warn.
@@ -38,7 +38,7 @@ pub(in crate::services::discord) struct FinalizeContext {
 impl FinalizeContext {
     /// Only the captured hosted episode is settled; output ownership stays with its reader.
     #[cfg(unix)]
-    pub(in crate::services::discord) fn host_terminated() -> Self {
+    pub fn host_terminated() -> Self {
         Self {
             clear_inflight: true,
             allow_completion_cleanup: false,
@@ -50,7 +50,7 @@ impl FinalizeContext {
     /// Bridge non-delegation / missing-handoff branches: bridge owns the
     /// inflight clear elsewhere, marks completion-cleanup on non-cancel, and
     /// leaves queue admission to the completion-event listener.
-    pub(in crate::services::discord) fn bridge() -> Self {
+    pub fn bridge() -> Self {
         Self {
             clear_inflight: false,
             allow_completion_cleanup: true,
@@ -64,7 +64,7 @@ impl FinalizeContext {
     /// cleanup. Queue admission is now driven by the
     /// #4048 completion-event listener; watcher-specific dispatch_ok guards
     /// remain outside finalizer cleanup.
-    pub(in crate::services::discord) fn watcher() -> Self {
+    pub fn watcher() -> Self {
         Self {
             clear_inflight: false,
             allow_completion_cleanup: false,
@@ -94,7 +94,7 @@ impl FinalizeContext {
     /// already cleared it), does NOT mark completion-cleanup, and keeps the
     /// legacy queue-admission context bit. The actual
     /// drain trigger is now the #4048 completion-event listener.
-    pub(in crate::services::discord) fn monitor() -> Self {
+    pub fn monitor() -> Self {
         Self {
             clear_inflight: false,
             allow_completion_cleanup: false,

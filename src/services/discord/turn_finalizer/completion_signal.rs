@@ -18,7 +18,7 @@ use super::*;
 ///   ProcessBackend, or a non-JSONL provider).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 // #3016 S3: wired into the watcher fresh-idle finalize decision.
-pub(in crate::services::discord) enum CompletionSignal {
+pub enum CompletionSignal {
     Done,
     PausedLive,
     Unknown,
@@ -28,7 +28,7 @@ pub(in crate::services::discord) enum CompletionSignal {
 /// provider's on-disk JSONL transcript. Shared by the public
 /// `completion_signal_state` (see it for the Done/PausedLive/Unknown
 /// rationale) and the reconciler's watcher-backstop liveness re-check.
-pub(in crate::services::discord) fn completion_signal_from_transcript(
+pub fn completion_signal_from_transcript(
     provider: &ProviderKind,
     runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
     transcript_path: &std::path::Path,

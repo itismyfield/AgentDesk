@@ -176,7 +176,7 @@ pub(super) async fn reconcile(
     Ok(Verdict::Ready(id))
 }
 
-pub(crate) async fn fence_custody_notice(
+pub async fn fence_custody_notice(
     pool: &PgPool,
     id: i64,
     target: &str,

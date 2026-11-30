@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 /// Check user authorization through `user_is_authorized` and log rejection.
 /// Allow-all mode still requires an explicitly configured owner.
-pub(super) async fn check_auth(
+pub async fn check_auth(
     user_id: UserId,
     user_name: &str,
     shared: &Arc<SharedData>,
@@ -55,13 +55,13 @@ pub(super) fn user_is_authorized(settings: &DiscordBotSettings, user_id: u64) ->
 
 /// Recovered-author authorization through the shared predicate; a separately
 /// timed read may observe different settings than live intake did.
-pub(super) async fn author_authorized(shared: &Arc<SharedData>, user_id: u64) -> bool {
+pub async fn author_authorized(shared: &Arc<SharedData>, user_id: u64) -> bool {
     let settings = shared.settings.read().await;
     user_is_authorized(&settings, user_id)
 }
 
 /// Check if a user is the owner (not just allowed)
-pub(super) async fn check_owner(user_id: UserId, shared: &Arc<SharedData>) -> bool {
+pub async fn check_owner(user_id: UserId, shared: &Arc<SharedData>) -> bool {
     let settings = shared.settings.read().await;
     settings.owner_user_id == Some(user_id.get())
 }
@@ -69,7 +69,7 @@ pub(super) async fn check_owner(user_id: UserId, shared: &Arc<SharedData>) -> bo
 /// Check for pending DM replies and consume them. The answer text is stored
 /// in the consumed row's context (as `_answer`), and a notification is sent
 /// to the source agent's Discord channel so its session can process the reply.
-pub(super) async fn try_handle_pending_dm_reply(
+pub async fn try_handle_pending_dm_reply(
     pg_pool: Option<&sqlx::PgPool>,
     msg: &serenity::Message,
 ) -> bool {
@@ -320,7 +320,7 @@ async fn consume_pending_dm_reply(
 }
 
 /// Rate limit helper — ensures minimum 1s gap between API calls per channel
-pub(super) async fn rate_limit_wait(shared: &SharedData, channel_id: ChannelId) {
+pub async fn rate_limit_wait(shared: &SharedData, channel_id: ChannelId) {
     let min_gap = tokio::time::Duration::from_millis(1000);
     let sleep_until = {
         let now = tokio::time::Instant::now();

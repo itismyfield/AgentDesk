@@ -19,7 +19,7 @@ use crate::services::provider::ProviderKind;
 static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct StatusPanelSingletonBinding {
+pub struct StatusPanelSingletonBinding {
     pub panel_message_id: u64,
     pub generation: u64,
 }
@@ -69,7 +69,7 @@ fn bind_in_root(
     runtime_store::atomic_write(&path, &json)
 }
 
-pub(in crate::services::discord) fn bind_if_owned(
+pub fn bind_if_owned(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: u64,
@@ -294,7 +294,7 @@ pub(in crate::services::discord) fn release_suppressed_panel_binding(
     }
 }
 
-pub(in crate::services::discord) fn load(
+pub fn load(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: u64,

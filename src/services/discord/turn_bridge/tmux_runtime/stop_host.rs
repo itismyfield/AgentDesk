@@ -21,7 +21,7 @@ use crate::services::session_host::TargetHost;
 /// A tmux name whose `.host_kind` marker is absent or tmux when the stop began, or that a
 /// force-kill verdict `approved` after reading its host.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct LegacyTmuxName {
+pub struct LegacyTmuxName {
     name: String,
     approved: bool,
 }
@@ -33,7 +33,7 @@ impl LegacyTmuxName {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum StopRefusal {
+pub enum StopRefusal {
     /// The token's `.host_kind` marker is not tmux; `local_tmux` logs what it holds.
     Marker,
     /// The token names a session other than the one the force-kill verdict approved.
@@ -49,7 +49,7 @@ pub(in crate::services::discord) enum StopRefusal {
 /// A verified Herdr pane; the session name keys the turn's generation and composer fences.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
-pub(in crate::services::discord) struct HerdrStopTarget {
+pub struct HerdrStopTarget {
     pub(super) session: String,
     pub(super) pane: String,
     pub(super) host: Arc<dyn InteractiveSessionHost>,
@@ -57,7 +57,7 @@ pub(in crate::services::discord) struct HerdrStopTarget {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) enum StopTarget {
+pub enum StopTarget {
     /// No tmux name: the process backend, unchanged.
     Process,
     LegacyTmux(LegacyTmuxName),
@@ -83,14 +83,14 @@ pub(in crate::services::discord) enum StopSettlement {
 
 /// What a stop did: whether it recorded a termination, and who settles the turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) struct StopOutcome {
-    pub(in crate::services::discord) termination_recorded: bool,
+pub struct StopOutcome {
+    pub termination_recorded: bool,
     pub(in crate::services::discord) settlement: StopSettlement,
 }
 
 impl StopOutcome {
     /// Whether the stopped turn's inflight row may be cleared or its turn finished by fallback.
-    pub(in crate::services::discord) fn may_clear_inflight(&self) -> bool {
+    pub fn may_clear_inflight(&self) -> bool {
         matches!(self.settlement, StopSettlement::Legacy)
     }
 }
@@ -105,7 +105,7 @@ pub(super) enum HerdrStopWrite {
 
 impl StopTarget {
     /// The production verdict: the marker filter alone admits tmux, and no tmux is probed.
-    pub(in crate::services::discord) fn for_token(token: &CancelToken) -> Self {
+    pub fn for_token(token: &CancelToken) -> Self {
         Self::judge(token.tmux_session_name(), None)
     }
 
@@ -177,7 +177,7 @@ impl StopTarget {
     }
 
     /// Only the process backend and a legacy tmux name keep the PID and session paths.
-    pub(in crate::services::discord) fn reaches_legacy_host(&self) -> bool {
+    pub fn reaches_legacy_host(&self) -> bool {
         matches!(self, Self::Process | Self::LegacyTmux(_))
     }
 
@@ -219,7 +219,7 @@ impl StopTarget {
 }
 
 /// The interrupt for a target outside tmux: no I/O, except a Claude Herdr pane's Escape.
-pub(in crate::services::discord) async fn interrupt_unhosted(
+pub async fn interrupt_unhosted(
     target: &StopTarget,
     provider: &ProviderKind,
     token: &Arc<CancelToken>,

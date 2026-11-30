@@ -12,16 +12,16 @@ use tower::ServiceExt;
 use tracing_subscriber::layer::SubscriberExt;
 
 const CHILD_ENV: &str = "ADK_HERDR_TERMINATE_ROUTE_CHILD";
-pub(crate) const LOOPBACK: &str = "127.0.0.1:40000";
-pub(crate) const JSON: (&str, &str) = ("content-type", "application/json");
+pub const LOOPBACK: &str = "127.0.0.1:40000";
+pub const JSON: (&str, &str) = ("content-type", "application/json");
 
-pub(crate) fn body(key: &str, nonce: &str) -> String {
+pub fn body(key: &str, nonce: &str) -> String {
     json!({"session_key": key, "execution_nonce": nonce, "reason": "operator test"}).to_string()
 }
 
 /// Runs test `path` (its module path and name) alone in a child process that owns the live
 /// config; true in that child.
-pub(crate) fn in_child(path: &str) -> bool {
+pub fn in_child(path: &str) -> bool {
     let name = path.split_once("::").unwrap().1;
     if let Some(child) = std::env::var_os(CHILD_ENV) {
         assert_eq!(child, name);
@@ -45,21 +45,21 @@ pub(crate) fn in_child(path: &str) -> bool {
     false
 }
 
-pub(crate) fn switch(on: bool) {
+pub fn switch(on: bool) {
     let live = crate::config_live_reload::current();
     let mut config = live.map(|c| (*c).clone()).unwrap_or_default();
     config.runtime.herdr_terminate_enabled = on.then_some(true);
     crate::config_live_reload::install(config);
 }
 
-pub(crate) fn current_thread() -> tokio::runtime::Runtime {
+pub fn current_thread() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
 }
 
-pub(crate) async fn post(
+pub async fn post(
     app: &Router,
     peer: &str,
     headers: &[(&str, &str)],
@@ -83,19 +83,19 @@ pub(crate) async fn post(
     )
 }
 
-pub(crate) async fn closed_pool() -> sqlx::PgPool {
+pub async fn closed_pool() -> sqlx::PgPool {
     let pool = unreachable_pool();
     pool.close().await;
     pool
 }
 
-pub(crate) fn unreachable_pool() -> sqlx::PgPool {
+pub fn unreachable_pool() -> sqlx::PgPool {
     sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://postgres@127.0.0.1:1/absent")
         .unwrap()
 }
 
-pub(crate) fn refusal(status: StatusCode, result: &str, detail: &str) -> (StatusCode, Value) {
+pub fn refusal(status: StatusCode, result: &str, detail: &str) -> (StatusCode, Value) {
     (
         status,
         json!({"ok": false, "result": result, "detail": detail}),
@@ -104,12 +104,12 @@ pub(crate) fn refusal(status: StatusCode, result: &str, detail: &str) -> (Status
 
 /// Result records the terminate target wrote on this thread, field by field.
 #[derive(Clone, Default)]
-pub(crate) struct Results(
+pub struct Results(
     pub(in crate::services::discord) Arc<Mutex<Vec<BTreeMap<String, String>>>>,
 );
 
 impl Results {
-    pub(crate) fn take(&self) -> Vec<BTreeMap<String, String>> {
+    pub fn take(&self) -> Vec<BTreeMap<String, String>> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 }
@@ -135,7 +135,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Results {
     }
 }
 
-pub(crate) fn capture() -> (Results, tracing::subscriber::DefaultGuard) {
+pub fn capture() -> (Results, tracing::subscriber::DefaultGuard) {
     crate::logging::test_capture::pin_callsite_interest();
     let results = Results::default();
     let subscriber = tracing_subscriber::registry().with(results.clone());
@@ -143,7 +143,7 @@ pub(crate) fn capture() -> (Results, tracing::subscriber::DefaultGuard) {
 }
 
 /// Each record's result, after checking it names the request and its reason.
-pub(crate) fn results_of(
+pub fn results_of(
     records: Vec<BTreeMap<String, String>>,
     key: &str,
     nonce: &str,

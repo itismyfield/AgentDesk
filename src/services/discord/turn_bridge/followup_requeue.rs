@@ -23,7 +23,7 @@ fn retry_present_or_accepted(outcome: &crate::services::discord::MailboxEnqueueO
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) struct FollowupRequeueOutcome {
+pub struct FollowupRequeueOutcome {
     pub(super) requeued: bool,
     pub(super) retry_capped: bool,
     pub(super) notice_message_id: Option<MessageId>,
@@ -88,12 +88,12 @@ fn schedule_retry_if_eligible(
 /// One submission that failed before reaching the pane: its turn and the bridge-active time it
 /// cost, frozen once when the stream loop ended.
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) struct BusyAttempt<'a> {
+pub struct BusyAttempt<'a> {
     pub(in crate::services::discord) turn_id: &'a str,
     pub(in crate::services::discord) cost: std::time::Duration,
 }
 
-pub(in crate::services::discord) async fn requeue_if_needed(
+pub async fn requeue_if_needed(
     outcome: &mut Option<FollowupRequeueOutcome>,
     flags: (bool, bool),
     context: (&Arc<SharedData>, &ProviderKind, ChannelId),
@@ -132,7 +132,7 @@ pub(in crate::services::discord) async fn requeue_if_needed(
 
 mod attempt;
 pub(in crate::services::discord) mod preparation_notice;
-pub(in crate::services::discord) use attempt::requeue_claude_tui_followup_pre_submit_timeout;
+pub use attempt::requeue_claude_tui_followup_pre_submit_timeout;
 
 pub(in crate::services::discord) mod draft_release;
 use draft_release::watch_draft_release;
@@ -141,7 +141,7 @@ use draft_release::{DRAFT_RELEASE_POLL, draft_release_watches};
 
 /// Re-protects saved panes, resolving legacy holds through the current watcher binding.
 /// Holds without a binding keep their input and budget for a later recovery.
-pub(in crate::services::discord) fn rewatch_draft_holds(
+pub fn rewatch_draft_holds(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     live_queue_ids: &std::collections::HashMap<ChannelId, std::collections::HashSet<u64>>,
@@ -151,7 +151,7 @@ pub(in crate::services::discord) fn rewatch_draft_holds(
 
 /// Legacy holds can acquire their current pane binding only after watcher restoration.
 #[cfg(unix)]
-pub(in crate::services::discord) async fn rewatch_legacy_draft_holds(
+pub async fn rewatch_legacy_draft_holds(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {

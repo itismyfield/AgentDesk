@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::services::discord) fn synthetic_thread_channel_name(
+pub fn synthetic_thread_channel_name(
     parent_name: &str,
     channel_id: ChannelId,
 ) -> String {
@@ -33,7 +33,7 @@ pub(super) fn choose_restore_channel_name(
         .map(ToOwned::to_owned)
 }
 
-pub(in crate::services::discord) fn resolve_is_dm_channel(
+pub fn resolve_is_dm_channel(
     dm_hint: Option<bool>,
     live_channel_lookup_says_dm: bool,
 ) -> bool {
@@ -48,7 +48,7 @@ pub(in crate::services::discord) fn resolve_is_dm_channel(
 /// names are looked up via the in-memory guild cache and avoid an extra REST
 /// hop. Worker-side callers without a live shard pass `None` and pay the
 /// REST fallback at line ~978 instead. Correctness is identical either way.
-pub(in crate::services::discord) async fn resolve_channel_category(
+pub async fn resolve_channel_category(
     http: &Arc<serenity::http::Http>,
     cache: Option<&Arc<serenity::cache::Cache>>,
     channel_id: serenity::model::id::ChannelId,
@@ -100,7 +100,7 @@ pub(in crate::services::discord) async fn resolve_channel_category(
     (ch_name, cat_name)
 }
 
-pub(in crate::services::discord) async fn validate_live_channel_routing_with_dm_hint(
+pub async fn validate_live_channel_routing_with_dm_hint(
     ctx: &serenity::prelude::Context,
     provider: &ProviderKind,
     settings: &DiscordBotSettings,
@@ -120,7 +120,7 @@ pub(in crate::services::discord) async fn validate_live_channel_routing_with_dm_
 
 /// Queue execution needs current channel policy, not a Gateway shard. Keep
 /// the same thread inheritance, DM and bot allowlist checks on REST workers.
-pub(in crate::services::discord) async fn validate_rest_channel_routing(
+pub async fn validate_rest_channel_routing(
     http: &Arc<serenity::Http>,
     _cache: Option<&Arc<serenity::cache::Cache>>,
     provider: &ProviderKind,
@@ -133,7 +133,7 @@ pub(in crate::services::discord) async fn validate_rest_channel_routing(
         .map(|_| ())
 }
 
-pub(in crate::services::discord) async fn validate_rest_channel_routing_with_parent(
+pub async fn validate_rest_channel_routing_with_parent(
     http: &Arc<serenity::Http>,
     provider: &ProviderKind,
     settings: &DiscordBotSettings,
@@ -172,7 +172,7 @@ pub(in crate::services::discord) async fn validate_rest_channel_routing_with_par
     Ok(parent)
 }
 
-pub(in crate::services::discord) async fn validate_live_channel_routing(
+pub async fn validate_live_channel_routing(
     ctx: &serenity::prelude::Context,
     provider: &ProviderKind,
     settings: &DiscordBotSettings,
@@ -181,7 +181,7 @@ pub(in crate::services::discord) async fn validate_live_channel_routing(
     validate_live_channel_routing_with_dm_hint(ctx, provider, settings, channel_id, None).await
 }
 
-pub(in crate::services::discord) async fn provider_handles_channel(
+pub async fn provider_handles_channel(
     ctx: &serenity::prelude::Context,
     provider: &ProviderKind,
     settings: &DiscordBotSettings,
@@ -203,7 +203,7 @@ pub(in crate::services::discord) async fn provider_handles_channel(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum RuntimeChannelBindingStatus {
+pub enum RuntimeChannelBindingStatus {
     Owned,
     Unowned,
     Unknown,
@@ -217,7 +217,7 @@ fn is_actual_thread_kind(kind: poise::serenity_prelude::ChannelType) -> bool {
     )
 }
 
-pub(in crate::services::discord) async fn resolve_runtime_channel_binding_status(
+pub async fn resolve_runtime_channel_binding_status(
     http: &Arc<serenity::Http>,
     channel_id: serenity::model::id::ChannelId,
 ) -> RuntimeChannelBindingStatus {
@@ -261,7 +261,7 @@ pub(in crate::services::discord) async fn resolve_runtime_channel_binding_status
     }
 }
 
-pub(in crate::services::discord) async fn resolve_channel_name(
+pub async fn resolve_channel_name(
     http: &Arc<serenity::Http>,
     channel_id: serenity::ChannelId,
 ) -> Result<Option<String>, serenity::Error> {
@@ -273,7 +273,7 @@ pub(in crate::services::discord) async fn resolve_channel_name(
 
 /// If `channel_id` is a Discord thread, return the parent channel ID and name.
 /// For non-thread channels, returns `None`.
-pub(in crate::services::discord) async fn resolve_thread_parent(
+pub async fn resolve_thread_parent(
     http: &Arc<serenity::Http>,
     channel_id: serenity::model::id::ChannelId,
 ) -> Option<(serenity::model::id::ChannelId, Option<String>)> {
@@ -293,7 +293,7 @@ pub(in crate::services::discord) async fn resolve_thread_parent(
 
 /// The thread's parent as an automatic check needs it: a channel that is no thread reads `None`,
 /// and a failed read stays an error rather than passing for a channel with no parent.
-pub(in crate::services::discord) async fn checked_thread_parent(
+pub async fn checked_thread_parent(
     http: &Arc<serenity::Http>,
     channel_id: serenity::model::id::ChannelId,
 ) -> Result<Option<serenity::model::id::ChannelId>, serenity::Error> {

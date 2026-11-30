@@ -63,7 +63,7 @@ impl super::PlaceholderLiveEvents {
     /// Removes terminal footer slots addressed by card kind and nonempty
     /// `tool_use_id`. Missing/id-less/unknown-kind inputs return without eviction;
     /// a reused `tool_use_id` can address multiple slots with that identity (#4055/#5348).
-    pub(in crate::services::discord) fn claim_terminal_slot_for_card(
+    pub fn claim_terminal_slot_for_card(
         &self,
         channel_id: ChannelId,
         kind: &str,

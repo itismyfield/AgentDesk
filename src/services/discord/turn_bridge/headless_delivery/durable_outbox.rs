@@ -6,7 +6,7 @@ const HEADLESS_DELIVERY_OUTBOX_VISIBLE_POLL: std::time::Duration =
     std::time::Duration::from_millis(100);
 
 const DURABLE_HEADLESS_OUTBOX_ENV: &str = "AGENTDESK_HEADLESS_DURABLE_OUTBOX";
-pub(in crate::services::discord) const MAX_HEADLESS_SESSION_ROUTING_KEY_BYTES: usize = 1_024;
+pub const MAX_HEADLESS_SESSION_ROUTING_KEY_BYTES: usize = 1_024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct HeadlessSessionRoutingKey<'a, const MAX_BYTES: usize>(&'a str);
@@ -62,7 +62,7 @@ impl<'a> DurableHeadlessOutboxIdentity<'a> {
     }
 }
 
-pub(in crate::services::discord) async fn wait_for_headless_delivery_outbox_visible(
+pub async fn wait_for_headless_delivery_outbox_visible(
     pool: &sqlx::PgPool,
     outbox_id: i64,
     timeout: std::time::Duration,
@@ -125,7 +125,7 @@ fn durable_headless_outbox_enabled() -> bool {
 }
 
 /// `producer_turn_nonce` names the turn that queued the row; only that turn's frames may cite it.
-pub(in crate::services::discord) async fn enqueue_headless_outbox(
+pub async fn enqueue_headless_outbox(
     pool: &sqlx::PgPool,
     message: crate::services::message_outbox::OutboxMessage<'_>,
     owning_user_msg_id: Option<MessageId>,
@@ -157,7 +157,7 @@ pub(in crate::services::discord) async fn enqueue_headless_outbox(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) async fn enqueue_headless_outbox_with_rollout(
+pub async fn enqueue_headless_outbox_with_rollout(
     pool: &sqlx::PgPool,
     message: crate::services::message_outbox::OutboxMessage<'_>,
     owning_user_msg_id: Option<MessageId>,
@@ -181,7 +181,7 @@ pub(in crate::services::discord) async fn enqueue_headless_outbox_with_rollout(
     .await
 }
 
-pub(in crate::services::discord) async fn enqueue_headless_outbox_with_origin(
+pub async fn enqueue_headless_outbox_with_origin(
     pool: &sqlx::PgPool,
     message: crate::services::message_outbox::OutboxMessage<'_>,
     owning_user_msg_id: Option<MessageId>,

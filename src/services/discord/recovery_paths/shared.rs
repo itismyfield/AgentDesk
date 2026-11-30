@@ -19,7 +19,7 @@
 /// `placeholder_sweeper::is_permanent_message_gone_status` allowlist) from a
 /// transient failure (5xx / 429 / network, where retrying is correct).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum RecoveryRelayOutcome {
+pub enum RecoveryRelayOutcome {
     /// The assistant response actually reached Discord.
     Delivered,
     /// Discord said the channel/message can never come back (404/403/410).

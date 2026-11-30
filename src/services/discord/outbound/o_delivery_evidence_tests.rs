@@ -94,7 +94,7 @@ impl AlarmSink for Alarms {
     }
 }
 
-pub(in crate::services::discord) struct Fixture {
+pub struct Fixture {
     pub root: std::path::PathBuf,
     pub source: SourceId,
     pub row: InflightTurnState,
@@ -126,7 +126,7 @@ pub(in crate::services::discord) fn force_seam_stall(
     FORCED_STALL.set(Some((seam, limit)));
 }
 
-pub(in crate::services::discord) async fn bounded<T>(
+pub async fn bounded<T>(
     seam: &str,
     future: impl std::future::Future<Output = T>,
 ) -> T {

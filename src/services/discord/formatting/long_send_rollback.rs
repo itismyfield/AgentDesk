@@ -59,7 +59,7 @@ pub(super) fn transport_receipt(
 
 /// Receipt list -> message ids, shared by every legacy entry point that keeps
 /// its `Vec<MessageId>` return type over a receipt-returning body.
-pub(in crate::services::discord) fn message_ids_from_receipts(
+pub fn message_ids_from_receipts(
     receipts: Vec<TransportReceipt>,
 ) -> Result<Vec<MessageId>, Error> {
     receipts
@@ -74,7 +74,7 @@ pub(in crate::services::discord) fn message_ids_from_receipts(
         .collect()
 }
 
-pub(in crate::services::discord) async fn send_long_message_raw_with_rollback(
+pub async fn send_long_message_raw_with_rollback(
     http: &serenity::Http,
     channel_id: ChannelId,
     rollback_anchor_msg_id: MessageId,
@@ -96,7 +96,7 @@ pub(in crate::services::discord) async fn send_long_message_raw_with_rollback(
 /// Receipt-preserving sibling of [`send_long_message_raw_with_rollback`]. The
 /// legacy name above keeps its return type for the frozen source-order
 /// contract; sink instrumentation consumes the actual POST receipts here.
-pub(in crate::services::discord) async fn send_long_message_raw_with_rollback_returning_receipts(
+pub async fn send_long_message_raw_with_rollback_returning_receipts(
     http: &serenity::Http,
     channel_id: ChannelId,
     rollback_anchor_msg_id: MessageId,

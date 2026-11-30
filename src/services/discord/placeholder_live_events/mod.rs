@@ -73,7 +73,7 @@ use common::{
 use status_panel::{format_and_truncate_status_panel_sections, truncate_status_panel_sections};
 
 pub(in crate::services::discord) use recent_events::RecentPlaceholderEvent;
-pub(in crate::services::discord) use status_events::{
+pub use status_events::{
     status_events_from_task_notification_with_tool_use_id, status_events_from_tool_result_with_id,
     status_events_from_tool_use_with_id,
 };
@@ -92,13 +92,13 @@ pub(in crate::services::discord) use recent_events::events_from_json;
 pub(in crate::services::discord) use status_events::status_events_from_json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum TaskCompletionDisplayPolicy {
+pub enum TaskCompletionDisplayPolicy {
     FooterOnly,
     CardRequired,
 }
 
 #[derive(Debug, Default)]
-pub(in crate::services::discord) struct PlaceholderLiveEvents {
+pub struct PlaceholderLiveEvents {
     tool_activity_display: crate::config::ToolActivityDisplay,
     by_channel: dashmap::DashMap<ChannelId, Mutex<VecDeque<RecentPlaceholderEvent>>>,
     status_by_channel: dashmap::DashMap<ChannelId, Mutex<StatusPanelState>>,
@@ -346,7 +346,7 @@ impl PlaceholderLiveEvents {
     }
 
     #[cfg(any(unix, test))]
-    pub(in crate::services::discord) fn set_session_panel_lifecycle_event(
+    pub fn set_session_panel_lifecycle_event(
         &self,
         channel_id: ChannelId,
         session_instance_key: Option<&str>,
@@ -399,7 +399,7 @@ impl PlaceholderLiveEvents {
     /// claimed. See `StatusPanelState::claim_session_banner` for the identity
     /// keying (session_instance_key → provider_session_id → rendered line).
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn claim_session_banner_line(
+    pub fn claim_session_banner_line(
         &self,
         channel_id: ChannelId,
         provider: &ProviderKind,
@@ -625,7 +625,7 @@ impl PlaceholderLiveEvents {
         true
     }
 
-    pub(in crate::services::discord) fn render_status_panel(
+    pub fn render_status_panel(
         &self,
         channel_id: ChannelId,
         provider: &ProviderKind,

@@ -31,7 +31,7 @@ pub(in crate::services::discord) fn local_endpoint(channel: u64) -> Option<Herdr
 }
 
 /// Starts the channel's server if it is absent, without waiting.
-pub(in crate::services::discord) fn demand(channel: u64) {
+pub fn demand(channel: u64) {
     if let Some(launch) = local_endpoint(channel) {
         autostart::demand(&launch);
     }
@@ -44,7 +44,7 @@ pub(in crate::services::discord) async fn ensure_server(channel: u64) {
     }
 }
 
-pub(in crate::services::discord) async fn canonical_row(
+pub async fn canonical_row(
     pool: &sqlx::PgPool,
     token_hash: &str,
     provider: &ProviderKind,

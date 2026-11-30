@@ -9,7 +9,7 @@ pub(super) fn connected() -> bool {
 /// Restores the previous state when dropped.
 pub(in crate::services::discord) struct Guard(bool);
 
-pub(in crate::services::discord) fn connect() -> Guard {
+pub fn connect() -> Guard {
     Guard(CONNECTED.with(|cell| cell.replace(true)))
 }
 

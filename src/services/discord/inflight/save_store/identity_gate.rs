@@ -12,36 +12,36 @@ mod heartbeat;
 #[path = "identity_gate/host_locator.rs"]
 mod host_locator;
 #[path = "identity_gate/runtime_stamp.rs"]
-pub(in crate::services::discord) mod runtime_stamp;
+pub mod runtime_stamp;
 #[path = "identity_gate/stamp_merge.rs"]
 mod stamp_merge;
 #[path = "identity_gate/stream_loop_patch.rs"]
 mod stream_loop_patch;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::inflight) use bridge_entry::patch_bridge_entry_state_if_identity_unchanged_in_root;
-pub(in crate::services::discord) use bridge_entry::{
+pub use bridge_entry::{
     patch_bridge_entry_state_if_identity_unchanged,
     patch_bridge_entry_state_tracking_placeholder_clear,
 };
 use captured_nonce::{identity_matches_with_offset_guard, read_owned_row_for_guarded_write};
-pub(in crate::services::discord) use completion_preserve::save_inflight_state_if_matches_identity;
+pub use completion_preserve::save_inflight_state_if_matches_identity;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::inflight) use completion_preserve::save_inflight_state_if_matches_identity_in_root;
 use guarded_read::read_inflight_state_for_guarded_write;
-pub(in crate::services::discord) use heartbeat::touch_inflight_state_if_matches_identity;
+pub use heartbeat::touch_inflight_state_if_matches_identity;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::inflight) use heartbeat::touch_inflight_state_if_matches_identity_in_root;
 use host_locator::{copy_hosted_binding, hosted_binding, hosted_binding_write_admitted};
-pub(in crate::services::discord) use runtime_stamp::stamp_runtime_handoff_if_matches_identity;
+pub use runtime_stamp::stamp_runtime_handoff_if_matches_identity;
 pub(in crate::services::discord) use stamp_merge::GuardedStampTarget;
 use stamp_merge::{merge_forward_response_progress, merge_runtime_stamp_progress};
-pub(in crate::services::discord) use stream_loop_patch::{
+pub use stream_loop_patch::{
     StreamRelayAuthority, clear_long_running_placeholder_if_matches_identity,
     patch_restart_mode_if_matches_identity, save_stream_tick_state_if_bridge_authority,
     save_stream_tick_state_preserving_current_message_races,
 };
 
-pub(in crate::services::discord) fn save_inflight_state_if_identity_unchanged<
+pub fn save_inflight_state_if_identity_unchanged<
     T: GuardedStampTarget,
 >(
     state: T,
@@ -82,7 +82,7 @@ pub(in crate::services::discord::inflight) fn save_inflight_state_if_identity_un
 /// expected identity is captured before the caller mutates its restamp cursor,
 /// so the durable row must still have the loaded birth offset; the written state
 /// may then advance that cursor.
-pub(in crate::services::discord) fn save_inflight_state_if_identity_matches_allow_output_restamp<
+pub fn save_inflight_state_if_identity_matches_allow_output_restamp<
     T: GuardedStampTarget,
 >(
     state: T,
@@ -244,7 +244,7 @@ fn save_inflight_state_identity_gated_in_root<T: GuardedStampTarget>(
 /// refuses restart-marked rows. This narrow RMW keeps that guard intact and
 /// patches only the cleaned terminal `full_response` back onto the same
 /// restart-preserved row.
-pub(in crate::services::discord) fn patch_restart_full_response_if_identity_unchanged(
+pub fn patch_restart_full_response_if_identity_unchanged(
     state: &InflightTurnState,
     caller: &'static str,
 ) -> GuardedSaveOutcome {
@@ -374,7 +374,7 @@ pub(in crate::services::discord::inflight) fn patch_restart_full_response_if_ide
     }
 }
 
-pub(in crate::services::discord) fn recovery_anchor_msg_id_if_matches_identity(
+pub fn recovery_anchor_msg_id_if_matches_identity(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -392,7 +392,7 @@ pub(in crate::services::discord) fn recovery_anchor_msg_id_if_matches_identity(
     .map(|(message_id, _)| message_id)
 }
 
-pub(in crate::services::discord) fn recovery_anchor_message_if_matches_identity(
+pub fn recovery_anchor_message_if_matches_identity(
     provider: &ProviderKind,
     channel_id: u64,
     episode: (&InflightTurnIdentity, Option<u64>, Option<&str>),
@@ -429,7 +429,7 @@ pub(in crate::services::discord) fn recovery_anchor_message_if_matches_identity(
     Some(current_message)
 }
 
-pub(in crate::services::discord) fn bind_recovery_anchor_if_matches_identity(
+pub fn bind_recovery_anchor_if_matches_identity(
     provider: &ProviderKind,
     channel_id: u64,
     episode: (&InflightTurnIdentity, Option<u64>, Option<&str>),
@@ -451,7 +451,7 @@ pub(in crate::services::discord) fn bind_recovery_anchor_if_matches_identity(
     )
 }
 
-pub(in crate::services::discord) fn bind_recovery_anchor_for_snapshot(
+pub fn bind_recovery_anchor_for_snapshot(
     provider: &ProviderKind,
     state: &mut InflightTurnState,
     anchor_msg_id: u64,
@@ -568,7 +568,7 @@ fn bind_recovery_anchor_if_matches_snapshot(
     }
 }
 
-pub(in crate::services::discord) fn persist_leak_recovery_response_offset_if_matches_identity_locked(
+pub fn persist_leak_recovery_response_offset_if_matches_identity_locked(
     provider: &ProviderKind,
     channel_id: u64,
     delivered: &InflightTurnState,
@@ -643,7 +643,7 @@ pub(in crate::services::discord::inflight) fn persist_leak_recovery_response_off
     }
 }
 
-pub(in crate::services::discord) fn persist_recovery_output_path_if_matches_identity_locked(
+pub fn persist_recovery_output_path_if_matches_identity_locked(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -727,7 +727,7 @@ pub(in crate::services::discord::inflight) fn persist_recovery_output_path_if_ma
 /// marker, and consume the restart marker because successful adoption transferred
 /// lifecycle authority to this process. It never resurrects a concurrently-cleared
 /// row (closes the load-then-blind-save TOCTOU window, #4370 F1).
-pub(in crate::services::discord) fn mark_readopted_from_inflight_if_identity_unchanged(
+pub fn mark_readopted_from_inflight_if_identity_unchanged(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,

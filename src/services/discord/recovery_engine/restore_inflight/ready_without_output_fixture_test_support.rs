@@ -7,7 +7,7 @@ use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::{self as serenity, ChannelId};
 use std::sync::Arc;
 
-pub(in crate::services::discord) struct Fixture {
+pub struct Fixture {
     pub(in crate::services::discord) state: inflight::InflightTurnState,
     pub(in crate::services::discord) shared: Arc<SharedData>,
     _owned_root: Option<(crate::config::TestEnvVarGuard, tempfile::TempDir)>,

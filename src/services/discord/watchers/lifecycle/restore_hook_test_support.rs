@@ -4,13 +4,13 @@ use std::sync::{Arc, LazyLock, Mutex};
 type ReaderStart = Arc<Mutex<Option<u64>>>;
 static READER_STARTS: LazyLock<Mutex<HashMap<u64, ReaderStart>>> = LazyLock::new(Mutex::default);
 
-pub(in crate::services::discord) struct ReaderStartObservation {
+pub struct ReaderStartObservation {
     channel: u64,
     offset: ReaderStart,
 }
 
 impl ReaderStartObservation {
-    pub(in crate::services::discord) fn install(channel: u64) -> Self {
+    pub fn install(channel: u64) -> Self {
         let offset = Arc::new(Mutex::new(None));
         let mut starts = READER_STARTS.lock().unwrap();
         assert!(!starts.contains_key(&channel), "one observer per channel");
@@ -18,7 +18,7 @@ impl ReaderStartObservation {
         Self { channel, offset }
     }
 
-    pub(in crate::services::discord) fn offset(&self) -> Option<u64> {
+    pub fn offset(&self) -> Option<u64> {
         *self.offset.lock().unwrap()
     }
 }

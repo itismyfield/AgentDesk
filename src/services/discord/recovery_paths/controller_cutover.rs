@@ -116,7 +116,7 @@ pub(in crate::services::discord) fn recovery_short_replace_should_cutover(
 /// `post_send_finalize` a no-op (the replace IS the edit); `NoLease` means no
 /// lease/heartbeat/double-acquire (transport-only).
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn deliver_recovery_replace_via_controller<G>(
+pub async fn deliver_recovery_replace_via_controller<G>(
     gateway: &G,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

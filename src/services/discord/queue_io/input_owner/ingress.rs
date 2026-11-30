@@ -15,7 +15,7 @@ tokio::task_local! { static EXISTING_RETRY: bool; static NOTICE_CLAIMED: bool; }
 #[path = "ingress_hook_test_support.rs"]
 mod ingress_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use ingress_hook_tests::{ADOPTS, BEFORE_INGRESS_HOLD, BEFORE_RESUME};
+pub use ingress_hook_tests::{ADOPTS, BEFORE_INGRESS_HOLD, BEFORE_RESUME};
 
 /// Whether a local TUI channel's seams adopt its queue: always in production.
 fn adopts() -> bool {
@@ -25,22 +25,22 @@ fn adopts() -> bool {
     true
 }
 
-pub(crate) async fn existing_retry<F: std::future::Future>(future: F) -> F::Output {
+pub async fn existing_retry<F: std::future::Future>(future: F) -> F::Output {
     EXISTING_RETRY.scope(true, future).await
 }
 
 /// Admits originals inside `future` with their queue notice already claimed when `claimed`:
 /// this bot's notice reply to the message is already in the channel.
-pub(crate) async fn notice_claimed<F: std::future::Future>(claimed: bool, future: F) -> F::Output {
+pub async fn notice_claimed<F: std::future::Future>(claimed: bool, future: F) -> F::Output {
     NOTICE_CLAIMED.scope(claimed, future).await
 }
 
 /// The one Pending contract; code, tests and the report state it in these words.
-pub(crate) const PENDING_CONTRACT: &str = "Pending은 Accepted·Consumed·재접수 가능한 일반 오류가 아니다. 재호출·복구에서 원 입력과 identity를 유지한다.";
+pub const PENDING_CONTRACT: &str = "Pending은 Accepted·Consumed·재접수 가능한 일반 오류가 아니다. 재호출·복구에서 원 입력과 identity를 유지한다.";
 
 /// The owner has not confirmed this ticket's admission; see [`PENDING_CONTRACT`].
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct OwnerPending(pub(crate) AdmissionTicket);
+pub struct OwnerPending(pub AdmissionTicket);
 
 impl std::fmt::Display for OwnerPending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -56,7 +56,7 @@ impl std::error::Error for OwnerPending {}
 
 /// What an ingress seam got from the owner; Pending is its own case, never an acceptance or refusal.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Intake {
+pub enum Intake {
     Accepted,
     Pending(OwnerPending),
     Rejected(String),
@@ -67,7 +67,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 impl Intake {
     /// A live arrival: Pending stays typed and keeps the checkpoint, so catch-up re-enters the
     /// same message under the same derived ticket.
-    pub(crate) fn live(self) -> Result<IntakeExecution, Error> {
+    pub fn live(self) -> Result<IntakeExecution, Error> {
         match self {
             Self::Accepted => Ok(IntakeExecution::Executed),
             Self::Pending(pending) => Err(Box::new(pending)),
@@ -76,7 +76,7 @@ impl Intake {
     }
 
     /// A claimed worker row: Pending holds the row's custody unsettled; it is not a failure.
-    pub(crate) fn worker(self) -> Result<IntakeExecution, Error> {
+    pub fn worker(self) -> Result<IntakeExecution, Error> {
         match self {
             Self::Accepted => Ok(IntakeExecution::Executed),
             Self::Pending(_) => Ok(IntakeExecution::Deferred),
@@ -87,7 +87,7 @@ impl Intake {
 
 /// Why an arrival waits in the queue instead of joining the running input; only these notify.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Hold {
+pub enum Hold {
     #[cfg(any(unix, test, feature = "test-support"))]
     SessionSwitch,
     RestartRecovery,
@@ -110,7 +110,7 @@ const DIALOG_NOTICE: &str = "큐에 들어갔습니다 · 승인 창 응답 대�
 
 impl Hold {
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) const ALL: [Self; 8] = [
+    pub const ALL: [Self; 8] = [
         Self::SessionSwitch,
         Self::RestartRecovery,
         Self::Uploads,
@@ -121,7 +121,7 @@ impl Hold {
         Self::Dialog,
     ];
 
-    pub(crate) fn notice(self) -> String {
+    pub fn notice(self) -> String {
         match self {
             #[cfg(any(unix, test, feature = "test-support"))]
             Self::Dialog => DIALOG_NOTICE.into(),
@@ -130,13 +130,13 @@ impl Hold {
     }
 
     /// Whether a posted text is a hold notice, whatever hold posted it.
-    pub(crate) fn is_notice(text: &str) -> bool {
+    pub fn is_notice(text: &str) -> bool {
         [QUEUE_NOTICE, DIALOG_NOTICE].contains(&text.trim())
     }
 
     /// Only a refusal proven to precede any content can owe a queue-hold notice.
     #[cfg(unix)]
-    pub(crate) fn from_refusal(error: &str) -> Option<Self> {
+    pub fn from_refusal(error: &str) -> Option<Self> {
         if !error.starts_with("NotSent(") {
             return None;
         }
@@ -180,7 +180,7 @@ impl Hold {
 }
 
 /// The holds an ingress seam can see itself; the rest come from the owner's preparation.
-pub(crate) fn ingress_hold(shared: &SharedData, uploads_pending: bool) -> Option<Hold> {
+pub fn ingress_hold(shared: &SharedData, uploads_pending: bool) -> Option<Hold> {
     use std::sync::atomic::Ordering::Relaxed;
     let restart = &shared.restart;
     if !restart.reconcile_done.load(Relaxed) || restart.restart_pending.load(Relaxed) {
@@ -191,7 +191,7 @@ pub(crate) fn ingress_hold(shared: &SharedData, uploads_pending: bool) -> Option
 
 /// A real handoff refused this front: notify each still-unattempted original in its merged unit.
 #[cfg(unix)]
-pub(crate) async fn handoff_held(
+pub async fn handoff_held(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -240,7 +240,7 @@ pub(crate) async fn handoff_held(
 
 /// Exercises the production notice claim for direct hold checks.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn held(
+pub async fn held(
     shared: &SharedData,
     handle: &ChannelMailboxHandle,
     channel: ChannelId,
@@ -281,18 +281,18 @@ async fn held_once(
 
 /// The caller keeps this exact original and ticket across Pending and restart.
 #[derive(Clone)]
-pub(crate) struct Original {
-    pub(crate) item: PendingQueueItem,
-    pub(crate) ticket: AdmissionTicket,
+pub struct Original {
+    pub item: PendingQueueItem,
+    pub ticket: AdmissionTicket,
 }
 
 impl Original {
-    pub(crate) fn with_ticket(item: PendingQueueItem, ticket: AdmissionTicket) -> Self {
+    pub fn with_ticket(item: PendingQueueItem, ticket: AdmissionTicket) -> Self {
         Self { item, ticket }
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn admit(&self, handle: &ChannelMailboxHandle) -> Admission {
+    pub async fn admit(&self, handle: &ChannelMailboxHandle) -> Admission {
         super::admission::admit(handle, &self.item, self.ticket.clone()).await
     }
 
@@ -344,13 +344,13 @@ fn same_input(stored: &PendingQueueItem, offered: &PendingQueueItem) -> bool {
         && stored.text == offered.text
 }
 
-pub(crate) async fn installed(handle: &ChannelMailboxHandle) -> Result<bool, String> {
+pub async fn installed(handle: &ChannelMailboxHandle) -> Result<bool, String> {
     handle.v2_request(|owner| Ok(owner.is_some())).await
 }
 
 /// How this node runs the channel's turns: a Claude or Codex channel whose hosting resolves to
 /// the TUI is a local TUI target; any other runs its own path.
-pub(crate) fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execution {
+pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execution {
     use crate::services::provider_hosting::{
         ProviderSessionDriver, resolve_provider_session_selection_with_channel as select,
     };
@@ -363,13 +363,13 @@ pub(crate) fn execution(provider: &ProviderKind, channel: u64) -> super::origin:
 }
 
 /// Whether this node's owner takes a start on the channel's target; it reads that target only.
-pub(crate) fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
+pub fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
     use super::origin::InputOrigin;
     cfg!(unix) && adopts() && execution(provider, channel).owner_takes(InputOrigin::HttpStart)
 }
 
 /// Adopts a local TUI channel's queue file in one actor turn; whether an owner then holds it.
-pub(crate) async fn adopt(
+pub async fn adopt(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -395,7 +395,7 @@ pub(crate) async fn owner_will_take(
 }
 
 /// The live and worker seam: the owner admits the exact original, never a callback.
-pub(crate) async fn intake(
+pub async fn intake(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     request: &crate::services::cluster::intake_turn::IntakeRequest,
@@ -460,7 +460,7 @@ async fn admit_raw(
 
 /// The ticket a Discord original derives from its provider, channel and sources, so every
 /// re-entry of the same message, after Pending or a restart, names the same admission.
-pub(crate) fn discord_ticket(
+pub fn discord_ticket(
     provider: &ProviderKind,
     channel: ChannelId,
     message: u64,
@@ -472,7 +472,7 @@ pub(crate) fn discord_ticket(
 }
 
 /// Copies the queue's provenance, including per-source cancellation and routing rights.
-pub(crate) fn original(
+pub fn original(
     provider: &ProviderKind,
     channel: ChannelId,
     role: Option<u64>,
@@ -533,7 +533,7 @@ pub(crate) fn original(
 
 /// The common queue seam. Its outcome type has no Pending case, so Pending is reported as the
 /// typed [`OwnerPending`] text; every caller keeps its custody on it and re-enters the same ticket.
-pub(crate) async fn enqueue(
+pub async fn enqueue(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

@@ -23,11 +23,11 @@ impl Drop for Waiting {
             .remove(&self.0);
     }
 }
-pub(in crate::services::discord) const HELD: &str = "NotSent(\"claude_handoff_held\")";
+pub const HELD: &str = "NotSent(\"claude_handoff_held\")";
 const RETAINED: &str = "NotSent(\"owner_start_failed\")";
 
 /// What a front's turn runs under, as the context kept with it tells.
-pub(crate) enum Start<'a> {
+pub enum Start<'a> {
     /// A person's input, which runs in the channel's own session and alone opens a handoff.
     Person,
     /// A routine, scheduled or HTTP start; its kept context names the session it runs under.
@@ -41,7 +41,7 @@ enum Target {
     Unresolved,
 }
 
-pub(crate) async fn prepare(
+pub async fn prepare(
     shared: Option<&Shared>,
     mailbox: &ChannelMailboxHandle,
     provider: &ProviderKind,
@@ -323,12 +323,12 @@ fn front_tag(front: &Front) -> String {
     format!("front:{}:{}", front.1.message_id, front.1.queued_generation)
 }
 
-pub(in crate::services::discord) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
 /// Retry only after wrapper row and token cleanup; unrelated wakes still check the durable deadline.
-pub(crate) async fn retry_start(shared: &Shared, channel: Channel) -> Result<bool, String> {
+pub async fn retry_start(shared: &Shared, channel: Channel) -> Result<bool, String> {
     let journal = shared
         .mailbox(channel)
         .v2_request(|slot| Ok(slot.as_ref().and_then(|owner| owner.handoff())))
@@ -420,7 +420,7 @@ async fn refuse(
     schedule(shared.clone(), channel, front_tag(front), 1);
     Err(HELD.into())
 }
-pub(in crate::services::discord) fn schedule(
+pub fn schedule(
     shared: Shared,
     channel: Channel,
     id: String,
@@ -523,7 +523,7 @@ async fn notice(
 }
 
 /// An input-free journal still selects an actor at boot; a Bound row closes its remaining work.
-pub(crate) fn recover(shared: Shared, channel: Channel) {
+pub fn recover(shared: Shared, channel: Channel) {
     tokio::spawn(async move {
         let mailbox = shared.mailbox(channel);
         let journal = mailbox
@@ -551,7 +551,7 @@ pub(crate) fn recover(shared: Shared, channel: Channel) {
 }
 
 /// A Bound Herdr row's gated pane, physical writer and attempt target.
-pub(crate) fn bound_herdr(
+pub fn bound_herdr(
     plan: &HerdrTurnPlan,
 ) -> Option<(
     crate::services::session_host::HerdrTarget,
@@ -571,7 +571,7 @@ pub(crate) fn bound_herdr(
 }
 
 /// Observes the supplied host without resolving a replacement execution.
-pub(crate) fn observe_busy(
+pub fn observe_busy(
     channel: u64,
     logical: &str,
     host: &TurnHost,
@@ -624,9 +624,9 @@ fn busy_output_ready(channel: u64) -> bool {
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "claude_handoff_hook_test_support.rs"]
-pub(in crate::services::discord) mod hook_tests;
+pub mod hook_tests;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod tests {
+pub mod tests {
     pub(crate) use super::hook_tests::{force_host, herdr_host};
 }

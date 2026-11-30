@@ -21,7 +21,7 @@ use crate::services::discord::turn_finalizer::{
 /// liveness, a JSONL-less fallback readiness observation, and the
 /// background-agent payload bit consumed by the footer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TuiCompletionGateOutcome {
+pub enum TuiCompletionGateOutcome {
     NotGated,
     ConfirmedIdle,
     SkippedDead,
@@ -157,7 +157,7 @@ pub(super) fn post_terminal_jsonl_payload_contains_init_without_user_event(paylo
 #[path = "completion_gate_tests.rs"]
 mod matched_session_jsonl_gate_tests;
 
-pub(in crate::services::discord) async fn run_tui_completion_gate(
+pub async fn run_tui_completion_gate(
     provider: &ProviderKind,
     channel_id: ChannelId,
     tmux_session_name: &str,

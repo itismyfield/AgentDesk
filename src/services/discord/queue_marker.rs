@@ -14,7 +14,7 @@ fn effective_queued_generation(shared: &SharedData, generation: u64) -> u64 {
     }
 }
 
-pub(in crate::services::discord) async fn note_added_current(
+pub async fn note_added_current(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -28,7 +28,7 @@ pub(in crate::services::discord) async fn note_added_current(
     .await
 }
 
-pub(in crate::services::discord) async fn note_added_queued_generation(
+pub async fn note_added_queued_generation(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -44,7 +44,7 @@ pub(in crate::services::discord) async fn note_added_queued_generation(
     .await
 }
 
-pub(in crate::services::discord) async fn note_removed_current(
+pub async fn note_removed_current(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -58,7 +58,7 @@ pub(in crate::services::discord) async fn note_removed_current(
     .await;
 }
 
-pub(in crate::services::discord) async fn note_exit_feedback_added(
+pub async fn note_exit_feedback_added(
     shared: &SharedData,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -103,7 +103,7 @@ async fn note_removed_via_shared_generation(
         .await;
 }
 
-pub(in crate::services::discord) async fn note_removed_queued_generation(
+pub async fn note_removed_queued_generation(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -144,7 +144,7 @@ pub(in crate::services::discord) async fn drain_queue_exit_markers(
     }
 }
 
-pub(in crate::services::discord) async fn drain_dispatched_queue_markers(
+pub async fn drain_dispatched_queue_markers(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,

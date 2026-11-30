@@ -551,7 +551,7 @@ fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io:
 }
 
 impl DiscordBotSettings {
-    pub(in crate::services::discord) fn try_save_bot_settings(
+    pub fn try_save_bot_settings(
         &self,
         token: &str,
     ) -> std::io::Result<()> {
@@ -559,7 +559,7 @@ impl DiscordBotSettings {
     }
 }
 
-pub(crate) fn save_bot_settings(token: &str, settings: &DiscordBotSettings) {
+pub fn save_bot_settings(token: &str, settings: &DiscordBotSettings) {
     if let Err(error) = try_save_bot_settings(token, settings) {
         tracing::warn!(%error, "failed to persist bot settings");
     }

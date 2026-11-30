@@ -1,14 +1,14 @@
 //! Explicit termination of one Herdr execution, by the operator route, a user clear or an HTTP
 //! force cancel, and the close of an execution no row records.
-pub(crate) mod http_force;
+pub mod http_force;
 mod never_started;
-pub(crate) mod restart_recovery;
+pub mod restart_recovery;
 mod retired_wake;
-pub(crate) mod root_replaced;
+pub mod root_replaced;
 
 use crate::services::session_host::operation_policy::terminate_enabled;
-pub(crate) use crate::services::turn_orchestrator::RetiredExclusion;
-pub(in crate::services::discord) use never_started::{
+pub use crate::services::turn_orchestrator::RetiredExclusion;
+pub use never_started::{
     NeverStartedTerminate, terminate_never_started,
 };
 
@@ -32,7 +32,7 @@ use futures::FutureExt;
 use sqlx::PgPool;
 use std::sync::Arc;
 
-pub(crate) struct OperatorTerminate {
+pub struct OperatorTerminate {
     pub(crate) session_key: String,
     pub(crate) execution_nonce: String,
 }
@@ -40,7 +40,7 @@ pub(crate) struct OperatorTerminate {
 type Postlude = Box<
     dyn FnOnce(RetiredExclusion) -> futures::future::BoxFuture<'static, TerminationResult> + Send,
 >;
-pub(crate) struct ExplicitTerminate {
+pub struct ExplicitTerminate {
     request: OperatorTerminate,
     after: Option<Postlude>,
     by_pane: bool,
@@ -57,14 +57,14 @@ impl From<OperatorTerminate> for ExplicitTerminate {
 impl OperatorTerminate {
     /// An operator's terminate that, with the `.host_kind` marker absent, rests on the exact pane
     /// proof alone: the pane's root shell, provider and binding nonce must be the recorded ones.
-    pub(crate) fn verified_by_pane(self) -> ExplicitTerminate {
+    pub fn verified_by_pane(self) -> ExplicitTerminate {
         ExplicitTerminate {
             by_pane: true,
             ..ExplicitTerminate::from(self)
         }
     }
 
-    pub(crate) fn after_retire<F, Fut>(self, after: F) -> ExplicitTerminate
+    pub fn after_retire<F, Fut>(self, after: F) -> ExplicitTerminate
     where
         F: FnOnce(RetiredExclusion) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = TerminationResult> + Send + 'static,
@@ -77,7 +77,7 @@ impl OperatorTerminate {
     }
 }
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TerminationResult {
+pub enum TerminationResult {
     /// The live switch is off; nothing was read or written.
     Disabled,
     Refused(String),
@@ -89,7 +89,7 @@ pub(crate) enum TerminationResult {
 
 impl TerminationResult {
     /// The result's name and detail, shared by the operator route's reply and the result log.
-    pub(crate) fn outcome(&self) -> (&'static str, String) {
+    pub fn outcome(&self) -> (&'static str, String) {
         use HerdrTerminateResult as Close;
         match self {
             Self::Disabled | Self::Close(Close::Refused(TerminateRefusal::Disabled)) => {
@@ -134,7 +134,7 @@ impl Drop for UnsentClose {
         }
     }
 }
-pub(in crate::services::discord) struct CapturedTurn {
+pub struct CapturedTurn {
     key: TurnKey,
     pub(super) token: Arc<CancelToken>,
     /// The actor seen holding `token`; settlement is confirmed on it, never on a re-resolved one.
@@ -144,11 +144,11 @@ pub(in crate::services::discord) struct CapturedTurn {
 }
 impl CapturedTurn {
     /// The captured turn's nonce, which names its episode.
-    pub(in crate::services::discord) fn nonce(&self) -> Option<&str> {
+    pub fn nonce(&self) -> Option<&str> {
         self.snapshot.turn_nonce.as_deref()
     }
 }
-pub(in crate::services::discord) async fn capture_turn(
+pub async fn capture_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -226,7 +226,7 @@ pub(super) async fn execution_end(target: HerdrTarget, record: HostedExecution) 
         Err(_) => ExecutionEnd::Unconfirmed,
     }
 }
-pub(super) async fn retire_confirmed(
+pub async fn retire_confirmed(
     pool: &PgPool,
     row: &HostedObservation,
     record: &HostedExecution,
@@ -259,7 +259,7 @@ use terminate_hook_tests::{
     run_probe,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use terminate_hook_tests::{
+pub use terminate_hook_tests::{
     probe_after_capture, probe_after_close, probe_after_fence, probe_after_settlement,
     probe_before_postlude, probe_settlement_window,
 };
@@ -289,7 +289,7 @@ async fn settle_and_release<E>(
     }
 }
 
-pub(in crate::services::discord) async fn settle_captured(
+pub async fn settle_captured(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     turn: Option<CapturedTurn>,
@@ -353,7 +353,7 @@ async fn confirm_captured_released(
     }
 }
 /// Production callers: [`terminate_registered_herdr`] and a user clear of a Herdr channel.
-pub(in crate::services::discord) async fn terminate_explicit_herdr(
+pub async fn terminate_explicit_herdr(
     request: impl Into<ExplicitTerminate> + Send,
     shared: Arc<SharedData>,
     pool: &PgPool,
@@ -383,7 +383,7 @@ pub(in crate::services::discord) async fn terminate_explicit_herdr(
 /// Lets Unix integration tests drive the Discord-scoped service.
 #[cfg(any(test, feature = "test-support"))]
 #[cfg(unix)]
-pub(crate) async fn terminate_explicit_herdr_for_test(
+pub async fn terminate_explicit_herdr_for_test(
     request: impl Into<ExplicitTerminate> + Send,
     shared: Arc<SharedData>,
     pool: &PgPool,
@@ -638,7 +638,7 @@ pub(crate) async fn close_unrecorded(
     close_fenced(&target, &fence).await?;
     read_end(target, orphan.clone()).await
 }
-pub(in crate::services::discord) async fn load(
+pub async fn load(
     pool: &PgPool,
     key: &str,
 ) -> Result<HostedObservation, TerminationResult> {
@@ -652,7 +652,7 @@ pub(in crate::services::discord) async fn load(
 
 /// The operator route's entry. The switch is read before any IO; the service then runs on a
 /// detached task so a dropped request cannot stop it between its close and its settlement.
-pub(crate) async fn terminate_registered_herdr(
+pub async fn terminate_registered_herdr(
     registry: &(impl ChannelRuntimeLookup + ?Sized),
     pool: PgPool,
     request: impl Into<ExplicitTerminate>,
@@ -747,13 +747,13 @@ impl Logged {
 
 /// Queue access for settlement-window tests that live outside the discord module.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_queue {
+pub mod test_queue {
     use super::{Arc, ChannelId, ProviderKind, SharedData};
     use serenity::model::id::{MessageId, UserId};
 
-    pub(crate) const ORIGINAL: &str = "original input preserved";
+    pub const ORIGINAL: &str = "original input preserved";
 
-    pub(crate) async fn queue_original(shared: &Arc<SharedData>, channel: ChannelId) {
+    pub async fn queue_original(shared: &Arc<SharedData>, channel: ChannelId) {
         let provider = ProviderKind::Claude;
         let prompt = super::super::Intervention {
             author_id: UserId::new(7),
@@ -781,7 +781,7 @@ pub(crate) mod test_queue {
     }
 
     /// The idle-queue dequeue a kickoff performs; `None` means nothing may start yet.
-    pub(crate) async fn take_queued(
+    pub async fn take_queued(
         shared: &Arc<SharedData>,
         channel: ChannelId,
     ) -> Option<String> {
@@ -791,7 +791,7 @@ pub(crate) mod test_queue {
             .map(|intervention| intervention.text)
     }
 
-    pub(crate) async fn queued_texts(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<String> {
+    pub async fn queued_texts(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<String> {
         let state = shared.mailbox(channel).snapshot().await;
         state
             .intervention_queue
@@ -803,7 +803,7 @@ pub(crate) mod test_queue {
 
 /// An active turn for settlement tests that live outside the discord module.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_turn {
+pub mod test_turn {
     use super::super::inflight::{InflightTurnState, RelayOwnerKind, save_inflight_state};
     use super::super::turn_finalizer::CompletionAdmissionPlan;
     use super::{
@@ -815,7 +815,7 @@ pub(crate) mod test_turn {
 
     /// Turn `nonce` holds `channel` on message `id`, with matching inflight evidence and a live
     /// finalizer entry, as a running watcher-owned turn leaves them.
-    pub(crate) async fn start(
+    pub async fn start(
         shared: &Arc<SharedData>,
         channel: ChannelId,
         id: u64,
@@ -860,7 +860,7 @@ pub(crate) mod test_turn {
     }
 
     /// A natural terminal settles turn `nonce`, releasing exactly `token`.
-    pub(crate) async fn finish_naturally(
+    pub async fn finish_naturally(
         shared: &Arc<SharedData>,
         channel: ChannelId,
         id: u64,
@@ -884,7 +884,7 @@ pub(crate) mod test_turn {
     }
 
     /// The channel's active token; a mailbox that does not answer fails the test.
-    pub(crate) async fn active(
+    pub async fn active(
         shared: &SharedData,
         channel: ChannelId,
     ) -> Option<Arc<CancelToken>> {
@@ -901,20 +901,20 @@ pub(crate) mod test_turn {
     }
 
     /// The persisted inflight turn's message id and nonce.
-    pub(crate) fn inflight(channel: ChannelId) -> Option<(u64, Option<String>)> {
+    pub fn inflight(channel: ChannelId) -> Option<(u64, Option<String>)> {
         super::super::inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
             .map(|row| (row.effective_finalizer_turn_id(), row.turn_nonce))
     }
 
     /// The next finalize on this thread fails before releasing its token.
-    pub(crate) fn arm_settlement_panic() {
+    pub fn arm_settlement_panic() {
         super::super::turn_finalizer::arm_finalize_panic_once_for_test();
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "herdr_terminate/route_fixture_test_support.rs"]
-pub(crate) mod route_tests;
+pub mod route_tests;
 
 #[cfg(test)]
 #[path = "herdr_terminate_tests.rs"]

@@ -55,7 +55,7 @@ use crate::services::provider::ProviderKind;
 /// this field and therefore deserialize as `Aborted`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum TerminalCardStatus {
+pub enum TerminalCardStatus {
     Completed,
     #[default]
     Aborted,
@@ -64,7 +64,7 @@ pub(in crate::services::discord) enum TerminalCardStatus {
 /// Durable identity of the turn episode that owned a live card. All fields are
 /// additive defaults so records written before episode fencing remain readable.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub(in crate::services::discord) struct AbandonEpisodeIdentity {
+pub struct AbandonEpisodeIdentity {
     #[serde(default)]
     pub user_msg_id: u64,
     #[serde(default)]
@@ -95,7 +95,7 @@ impl AbandonEpisodeIdentity {
 /// ownership key within a channel; the remaining fields render the terminal card
 /// without an inflight row.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(in crate::services::discord) struct AbandonRecord {
+pub struct AbandonRecord {
     pub msg_id: u64,
     #[serde(default)]
     pub started_at: String,
@@ -292,7 +292,7 @@ fn load_pending_in_root(
 /// a different episode takes ownership). #3859 r5: returns `Err` when the durable
 /// write failed (or no runtime root is resolvable) so the failure-path caller can
 /// PRESERVE the inflight row instead of deleting it without a record.
-pub(in crate::services::discord) fn enqueue(
+pub fn enqueue(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: u64,
@@ -305,7 +305,7 @@ pub(in crate::services::discord) fn enqueue(
 }
 
 /// All pending `(channel_id, record)` abandon requests for this bot.
-pub(in crate::services::discord) fn load_pending(
+pub fn load_pending(
     provider: &ProviderKind,
     token_hash: &str,
 ) -> Vec<(u64, AbandonRecord)> {

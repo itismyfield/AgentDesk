@@ -8,18 +8,18 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{ExternalInputRelayLease, ExternalInputRelayOwner};
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct Witness {
-    pub(in crate::services::discord) episode: InflightEpisodePin,
-    pub(in crate::services::discord) actor: std::sync::Weak<CancelToken>,
-    pub(in crate::services::discord) pg_pin: Option<HookSessionActorPin>,
+pub struct Witness {
+    pub episode: InflightEpisodePin,
+    pub actor: std::sync::Weak<CancelToken>,
+    pub pg_pin: Option<HookSessionActorPin>,
 }
 
-pub(in crate::services::discord) static CLAIMS: LazyLock<
+pub static CLAIMS: LazyLock<
     Mutex<std::collections::HashMap<(String, u64), Witness>>,
 > = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 /// Advance the matching live witness while the caller holds the row and source guards.
-pub(in crate::services::discord) fn preserve_admitted_source(
+pub fn preserve_admitted_source(
     before: &InflightEpisodePin,
     admitted: &InflightTurnState,
     actor: &Arc<CancelToken>,
@@ -40,7 +40,7 @@ pub(in crate::services::discord) fn preserve_admitted_source(
 }
 
 /// Carry a live witness across a write to the same episode while the bridge still owns it.
-pub(in crate::services::discord) fn preserve_stamped_source(
+pub fn preserve_stamped_source(
     before: &InflightEpisodePin,
     stamped: &InflightTurnState,
 ) {
@@ -60,7 +60,7 @@ pub(in crate::services::discord) fn preserve_stamped_source(
     }
 }
 
-pub(in crate::services::discord) struct TuiDirectExternalInputLeaseGuard {
+pub struct TuiDirectExternalInputLeaseGuard {
     provider: ProviderKind,
     tmux_session_name: String,
     channel_id: ChannelId,
@@ -69,7 +69,7 @@ pub(in crate::services::discord) struct TuiDirectExternalInputLeaseGuard {
 }
 
 impl TuiDirectExternalInputLeaseGuard {
-    pub(in crate::services::discord) fn new(
+    pub fn new(
         provider: ProviderKind,
         tmux_session_name: &str,
         channel_id: ChannelId,
@@ -84,7 +84,7 @@ impl TuiDirectExternalInputLeaseGuard {
         }
     }
 
-    pub(in crate::services::discord) fn disarm(&mut self) {
+    pub fn disarm(&mut self) {
         self.active = false;
     }
 
@@ -108,7 +108,7 @@ impl Drop for TuiDirectExternalInputLeaseGuard {
     }
 }
 
-pub(in crate::services::discord) fn clear_external_input_bridge_lease_if_current(
+pub fn clear_external_input_bridge_lease_if_current(
     provider: &ProviderKind,
     tmux_session_name: &str,
     channel_id: ChannelId,
@@ -125,17 +125,17 @@ pub(in crate::services::discord) fn clear_external_input_bridge_lease_if_current
     )
 }
 
-pub(in crate::services::discord) fn bridge_adapter_owns_external_turn(
+pub fn bridge_adapter_owns_external_turn(
     owner: ExternalInputRelayOwner,
 ) -> bool {
     owner == ExternalInputRelayOwner::BridgeAdapter
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) struct DormantSyntheticClaim {
+pub struct DormantSyntheticClaim {
     pub(in crate::services::discord) row: InflightTurnState,
     pub(in crate::services::discord) actor: Arc<CancelToken>,
-    pub(in crate::services::discord) lease: ExternalInputRelayLease,
+    pub lease: ExternalInputRelayLease,
     pub(in crate::services::discord) _lease: Option<TuiDirectExternalInputLeaseGuard>,
     pub(in crate::services::discord) _serial: tokio::sync::OwnedMutexGuard<()>,
 }

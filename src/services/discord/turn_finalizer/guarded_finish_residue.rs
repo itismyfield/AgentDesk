@@ -23,7 +23,7 @@ impl super::TurnFinalizer {
 /// deferred kick, so `INFO: skipped` understated a park that only a residue
 /// owner or an active-turn completion will ever undo. Say so, name the owner,
 /// and make sure a retry is actually armed.
-pub(in crate::services::discord) async fn handle_idle_queue_guard_skip(
+pub async fn handle_idle_queue_guard_skip(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -94,7 +94,7 @@ pub(in crate::services::discord) async fn handle_idle_queue_guard_skip(
 /// the skip reason and owner identity #5068 §1 asked to keep durable. Follow-up
 /// work, not smuggled into this fix.
 #[derive(Clone, Debug)]
-pub(in crate::services::discord) struct GuardedFinishResidue {
+pub struct GuardedFinishResidue {
     pub(in crate::services::discord) expected_user_msg_id: u64,
     pub(in crate::services::discord) active_user_msg_id: u64,
     pub(in crate::services::discord) generation: u64,
@@ -114,7 +114,7 @@ impl GuardedFinishResidue {
     /// Does `snapshot` still show the exact foreground owner this residue
     /// recorded? A successor can reuse a Discord message id during recovery, so
     /// the nonce is mandatory alongside the id.
-    pub(in crate::services::discord) fn matches_observed_owner(
+    pub fn matches_observed_owner(
         &self,
         snapshot: &ChannelMailboxSnapshot,
     ) -> bool {

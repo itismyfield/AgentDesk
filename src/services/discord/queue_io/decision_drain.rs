@@ -15,10 +15,10 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, DecisionHeld as Held,
 };
 
-pub(crate) mod queued;
+pub mod queued;
 
 /// Whether a request body claims the Decision source, in its source or its input metadata.
-pub(crate) fn self_declared(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
+pub fn self_declared(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
     let named = |value: &str| value.trim().eq_ignore_ascii_case(SOURCE);
     let field = |key| {
         metadata
@@ -31,10 +31,10 @@ pub(crate) fn self_declared(source: Option<&str>, metadata: Option<&serde_json::
             .is_some_and(|origin| origin.trim_start().starts_with("decision:"))
 }
 
-pub(crate) const SOURCE_REFUSED: &str = "decision_source_not_allowed";
+pub const SOURCE_REFUSED: &str = "decision_source_not_allowed";
 
 /// A handoff never carries a Decision input: both its HTTP route and its service entry ask here.
-pub(crate) fn reject_handoff_source(
+pub fn reject_handoff_source(
     source: Option<&str>,
     metadata: Option<&serde_json::Value>,
 ) -> Result<(), &'static str> {
@@ -51,7 +51,7 @@ static RUN: OnceLock<decisions::Run> = OnceLock::new();
 
 /// Fixes this run's start before the process moves any event, so a row it moves is never read
 /// as an earlier run's. Every entry that starts, journals or recovers an event asks here first.
-pub(crate) async fn run(pool: &PgPool) -> Result<&'static decisions::Run, sqlx::Error> {
+pub async fn run(pool: &PgPool) -> Result<&'static decisions::Run, sqlx::Error> {
     if let Some(run) = RUN.get() {
         return Ok(run);
     }
@@ -65,7 +65,7 @@ fn node() -> String {
 }
 
 /// Marks that approved events exist, so the owner's drain settles them from now on.
-pub(crate) fn note_open() {
+pub fn note_open() {
     OPEN.store(true, Ordering::Relaxed);
 }
 
@@ -207,7 +207,7 @@ pub(in crate::services::discord) async fn fail(
 }
 
 /// Closes an event its first attempt could not hand over while the owner may hold its original.
-pub(crate) async fn close_admitted(
+pub async fn close_admitted(
     pool: &PgPool,
     (event_id, origin, channel_id): (Uuid, &str, u64),
     reason: &str,
@@ -304,7 +304,7 @@ async fn settle_as(
 /// Runs the owner's idle handoff of `front`. A Decision front is first checked against its PG
 /// event and journaled: an unapproved or closed one leaves unrun, and the result settles it.
 #[cfg(unix)]
-pub(crate) async fn hand_idle(
+pub async fn hand_idle(
     pool: Option<&PgPool>,
     mailbox: &ChannelMailboxHandle,
     context: Option<&serde_json::Value>,
@@ -453,7 +453,7 @@ pub async fn recover_boot(pool: &PgPool) -> Result<usize, sqlx::Error> {
 }
 
 /// Runs the boot recovery beside a runtime's other start-up work; without PG there is no event.
-pub(crate) fn spawn_boot_recovery(pool: Option<PgPool>) {
+pub fn spawn_boot_recovery(pool: Option<PgPool>) {
     let Some(pool) = pool else { return };
     tokio::spawn(async move {
         if let Err(error) = recover_boot(&pool).await {

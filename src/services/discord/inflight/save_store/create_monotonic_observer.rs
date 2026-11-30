@@ -128,7 +128,7 @@ pub(super) fn observe_successful_real_create(state: &InflightTurnState) {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod test_seams {
+pub mod test_seams {
     use super::*;
     #[cfg(any(test, feature = "test-support"))]
     use std::cell::RefCell;
@@ -215,7 +215,7 @@ pub(in crate::services::discord) mod test_seams {
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "create_monotonic_fixture_test_support.rs"]
-pub(in crate::services::discord) mod fixture;
+pub mod fixture;
 
 #[cfg(test)]
 mod tests {

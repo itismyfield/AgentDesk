@@ -18,7 +18,7 @@ use crate::services::session_host::ChannelTeardown;
 use crate::services::session_host::HostLiveness;
 
 /// The gate for `tmux_name` under `provider`'s runtime on `channel_id`, read as stored.
-pub(crate) async fn channel_teardown(
+pub async fn channel_teardown(
     registry: &(impl ChannelRuntimeLookup + ?Sized),
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -49,7 +49,7 @@ pub(crate) async fn channel_teardown(
 }
 
 /// [`keyed_teardown`] under `shared`'s namespaced key for `tmux_name`.
-pub(in crate::services::discord) async fn shared_teardown(
+pub async fn shared_teardown(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: u64,
@@ -100,7 +100,7 @@ async fn runtime_names(
 
 /// Whether everything `channel_id`'s runtime would stop is the session a verdict approved; with
 /// no name approved, the runtime must hold no session name at all.
-pub(crate) async fn runtime_target_holds(
+pub async fn runtime_target_holds(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -120,7 +120,7 @@ pub(crate) async fn runtime_target_holds(
 
 /// The force-kill gate on `channel_id`'s runtime, with the runtime it admits: that runtime holds
 /// only `tmux_name`, and the caller's row, its key and the channel's row all read legacy.
-pub(crate) async fn runtime_teardown(
+pub async fn runtime_teardown(
     registry: &(impl ChannelRuntimeLookup + ?Sized),
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -198,7 +198,7 @@ pub(crate) fn row_provider(
 
 /// The gate for a caller that read `session_key` from its own row, with the row's raw
 /// provider: only that row found legacy with no host trace admits it, a missing row keeps it.
-pub(crate) async fn row_gate(
+pub async fn row_gate(
     pool: &PgPool,
     stored_provider: Option<&str>,
     channel_id: u64,
@@ -220,7 +220,7 @@ pub(crate) async fn row_gate(
 
 /// Why a stored row's session may not be torn down, checked before the caller changes
 /// anything; the reason keeps the row lookup's own category.
-pub(crate) async fn row_host_refusal(
+pub async fn row_host_refusal(
     pool: &PgPool,
     stored_provider: Option<&str>,
     channel_id: Option<&str>,
@@ -252,7 +252,7 @@ pub(crate) async fn row_host_refusal(
 
 /// The runtime the nameless gate admits for a teardown holding no tmux name; `None` keeps it,
 /// as does a runtime that holds a session name after all.
-pub(crate) async fn nameless_runtime_teardown(
+pub async fn nameless_runtime_teardown(
     registry: &(impl ChannelRuntimeLookup + ?Sized),
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -275,7 +275,7 @@ pub(crate) async fn nameless_runtime_teardown(
 
 /// A nameless force-kill target's tmux name found as the cancel lookup finds it, minus its
 /// inflight backfill write (the flag); an unreadable inflight row errs so the caller keeps.
-pub(crate) async fn guard_tmux_name(
+pub async fn guard_tmux_name(
     registry: &(impl ChannelRuntimeLookup + ?Sized),
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -299,7 +299,7 @@ pub(crate) async fn guard_tmux_name(
 }
 
 /// The inflight finalizer backfill the cancel lookup writes, run only once the guard admits.
-pub(crate) fn backfill_inflight_after_guard(provider: &ProviderKind, channel_id: ChannelId) {
+pub fn backfill_inflight_after_guard(provider: &ProviderKind, channel_id: ChannelId) {
     let _ = super::inflight::load_inflight_state(provider, channel_id.get());
 }
 

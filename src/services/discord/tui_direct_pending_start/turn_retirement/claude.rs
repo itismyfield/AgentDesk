@@ -110,7 +110,7 @@ fn keep_end(channel: u64, source: &SourceId, nonce: &str, basis: &str) {
 }
 
 /// Keeps the end of execution `nonce` when it is the one a Claude takeover of `channel` took.
-pub(crate) fn note_ended(channel: u64, nonce: &str, basis: &str) {
+pub fn note_ended(channel: u64, nonce: &str, basis: &str) {
     let Ok(Some(takeover)) = takeover_source(channel) else {
         return;
     };

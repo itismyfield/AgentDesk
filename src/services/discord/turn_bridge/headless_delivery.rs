@@ -251,27 +251,27 @@ pub(super) fn headless_delivery_bot_alias<'a>(
 /// own provider (#5159's user-turn default) that preference is dropped, because
 /// the `shared` http this function falls through to already *is* that provider's
 /// bot — the identity the placeholder-edit arm would have posted under.
-pub(in crate::services::discord) fn headless_direct_fallback_prefers_notify_http(
+pub fn headless_direct_fallback_prefers_notify_http(
     delivery_bot: Option<&str>,
 ) -> bool {
     caller_supplied_delivery_bot(delivery_bot).is_some()
 }
 
-pub(in crate::services::discord) mod durable_outbox;
+pub mod durable_outbox;
 mod intake_outbox_argument;
 use intake_outbox_argument::HeadlessDeliveryRuntimeArguments;
-pub(in crate::services::discord) use intake_outbox_argument::{
+pub use intake_outbox_argument::{
     HeadlessDeliveryArguments, HeadlessDeliveryInputs, assemble_headless_delivery_arguments,
 };
 
-pub(in crate::services::discord) mod outcome;
+pub mod outcome;
 pub(crate) use outcome::{
     HeadlessDeliveryDisposition, HeadlessDeliveryOutcome, headless_delivery_disposition,
     preserve_ambiguous_headless_delivery_for_retry,
 };
 use outcome::{classify_visible_outbox_result, run_headless_direct_fallback};
 
-pub(in crate::services::discord) async fn enqueue_headless_delivery(
+pub async fn enqueue_headless_delivery(
     arguments: HeadlessDeliveryArguments<'_>,
 ) -> HeadlessDeliveryOutcome {
     let runtime = arguments.into_runtime_arguments();
@@ -560,7 +560,7 @@ async fn enqueue_headless_turn_row(
 
 /// The production row write for `state`'s turn, without waiting for the worker to send it.
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) async fn enqueue_headless_turn_row_for_test(
+pub async fn enqueue_headless_turn_row_for_test(
     shared: &Arc<SharedData>,
     state: &InflightTurnState,
     session_key: Option<&str>,
@@ -587,7 +587,7 @@ pub(in crate::services::discord) async fn enqueue_headless_turn_row_for_test(
 
 /// Enqueues under `claim`; O owning the channel or a held identity enqueues nothing and the
 /// turn stays preserved for retry.
-pub(in crate::services::discord) async fn enqueue_claimed_headless_delivery(
+pub async fn enqueue_claimed_headless_delivery(
     claim: Option<crate::services::tui_o::cutover::BodyClaim<'_>>,
     arguments: HeadlessDeliveryArguments<'_>,
 ) -> HeadlessDeliveryOutcome {

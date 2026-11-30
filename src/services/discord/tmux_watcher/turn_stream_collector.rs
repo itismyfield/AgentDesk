@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 #[path = "turn_stream_collector/chunk_forward.rs"]
-pub(in crate::services::discord) mod chunk_forward;
+pub mod chunk_forward;
 use chunk_forward::{forward_turn_chunk_to_supervisor_relay, forwarded_chunk};
 #[path = "turn_stream_collector/state.rs"]
 mod state;

@@ -36,7 +36,7 @@ pub(in crate::services::discord) fn recovery_handled_channel_exists(
     false
 }
 
-pub(in crate::services::discord) async fn store_recovery_handled_channels(
+pub async fn store_recovery_handled_channels(
     shared: &SharedData,
     channel_ids: &[u64],
 ) {
@@ -97,7 +97,7 @@ pub(in crate::services::discord) async fn store_recovery_handled_channels(
     let _ = shared;
 }
 
-pub(in crate::services::discord) async fn clear_recovery_handled_channels(shared: &SharedData) {
+pub async fn clear_recovery_handled_channels(shared: &SharedData) {
     if let Err(error) =
         super::super::super::internal_api::clear_kv_prefix("recovery_handled_channel:")
     {

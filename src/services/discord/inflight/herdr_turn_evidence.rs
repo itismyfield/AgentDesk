@@ -24,7 +24,7 @@ pub(in crate::services::discord) enum HerdrTurnEvidence {
 }
 
 /// Routes recorded starts to their rows; a live registry installs it.
-pub(in crate::services::discord) fn install_turn_start_sink() {
+pub fn install_turn_start_sink() {
     crate::services::provider::cancel_token_claude_interrupt::install_turn_start_sink(persist);
 }
 
@@ -101,7 +101,7 @@ pub(super) fn carry_forward(
 }
 
 /// The fresh-idle signal for `row`: a Herdr turn ends on its own terminal only and is held otherwise.
-pub(in crate::services::discord) async fn herdr_fresh_idle_signal(
+pub async fn herdr_fresh_idle_signal(
     shared: &SharedData,
     provider: &ProviderKind,
     row: Option<&InflightTurnState>,
@@ -117,7 +117,7 @@ pub(in crate::services::discord) async fn herdr_fresh_idle_signal(
 
 /// Whether a watcher path that would clear `row`, release its mailbox or cancel its token must keep
 /// them: a Herdr row whose own end is not proven.
-pub(in crate::services::discord) async fn herdr_turn_held(
+pub async fn herdr_turn_held(
     shared: &SharedData,
     provider: &ProviderKind,
     row: Option<&InflightTurnState>,

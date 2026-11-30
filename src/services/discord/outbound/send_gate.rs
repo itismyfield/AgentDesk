@@ -28,7 +28,7 @@ use crate::services::message_outbox::source_registry::{SendCallerClass, validate
 ///
 /// `summary` is optional minimal fallback content if Discord rejects the
 /// length-truncated primary send.
-pub(crate) async fn send_message_with_backends(
+pub async fn send_message_with_backends(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     target: &str,
@@ -105,7 +105,7 @@ pub(super) fn production_manual_outbound_client(
     SerenityManualOutboundClient { http }
 }
 
-pub(in crate::services::discord) fn dm_default_agent_authorizes_unmapped_private_channel(
+pub fn dm_default_agent_authorizes_unmapped_private_channel(
     is_private_channel: bool,
     source: &str,
     provider: &ProviderKind,
@@ -124,24 +124,24 @@ pub(in crate::services::discord) fn dm_default_agent_authorizes_unmapped_private
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ManualOutboundOptions {
-    pub(crate) body_census: Option<serde_json::Value>,
-    pub(crate) output_origin:
+pub struct ManualOutboundOptions {
+    pub body_census: Option<serde_json::Value>,
+    pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub(crate) allow_unbound_internal_channel: bool,
     /// Grants the durable message-outbox producer access to its reserved
     /// delivery-id namespace and inline Discord nonce rollout. This is
     /// intentionally independent from unbound-channel authorization.
-    pub(crate) trusted_internal_outbox: bool,
-    pub(crate) channel_owner_provider: Option<ProviderKind>,
-    pub(crate) image_attachment:
+    pub trusted_internal_outbox: bool,
+    pub channel_owner_provider: Option<ProviderKind>,
+    pub image_attachment:
         Option<std::sync::Arc<crate::services::message_outbox::StoredOutboxAttachment>>,
     pub(crate) record_transcript: bool,
     pub(crate) transcript_source_label: Option<String>,
 }
 
 /// Provider-owned notices use the same channel runtime credentials as tool cards.
-pub(in crate::services::discord) async fn resolve_manual_bot_http(
+pub async fn resolve_manual_bot_http(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     bot: &str,
     channel_id: ChannelId,
@@ -161,7 +161,7 @@ pub(in crate::services::discord) async fn resolve_manual_bot_http(
 }
 
 /// The durable routing cursor owns retries; this only resolves the bot and posts once.
-pub(crate) async fn post_routing_notice(
+pub async fn post_routing_notice(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     channel_id: u64,
     content: &str,
@@ -181,7 +181,7 @@ pub(crate) async fn post_routing_notice(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn send_message_with_backends_and_delivery_options(
+pub async fn send_message_with_backends_and_delivery_options(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     target: &str,
@@ -727,7 +727,7 @@ agents:
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use wire_support::deliver_options_on_wire;
+pub use wire_support::deliver_options_on_wire;
 
 /// Manual sends against a fake Discord REST endpoint, for tests here and above this crate.
 #[cfg(any(test, feature = "test-support"))]
@@ -902,7 +902,7 @@ pub(in crate::services::discord::outbound) mod wire_support {
         (state, SerenityManualOutboundClient { http }, task)
     }
 
-    pub(crate) async fn deliver_options_on_wire(
+    pub async fn deliver_options_on_wire(
         options: super::ManualOutboundOptions,
         content: &str,
         correlation: &str,

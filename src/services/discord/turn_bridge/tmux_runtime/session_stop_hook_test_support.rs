@@ -1,4 +1,4 @@
-pub(in crate::services::discord) struct TestBindingRoot(Option<std::path::PathBuf>);
+pub struct TestBindingRoot(Option<std::path::PathBuf>);
 
 impl TestBindingRoot {
     pub(in crate::services::discord) fn enter(root: Option<&std::path::Path>) -> Self {

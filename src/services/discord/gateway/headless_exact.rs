@@ -24,14 +24,14 @@ impl Drop for PresentationHookGuard {
     }
 }
 
-pub(in crate::services::discord) struct HeadlessExactGateway {
+pub struct HeadlessExactGateway {
     base: HeadlessGateway,
     restart: Option<Arc<Restart>>,
     presentation: Option<Arc<dyn TurnGateway>>,
 }
 
 impl HeadlessExactGateway {
-    pub(in crate::services::discord) fn new(
+    pub fn new(
         restart: impl Fn(ChannelId, ExactRetry) -> GatewayFuture<'static, ExactHandoff>
         + Send
         + Sync
@@ -43,7 +43,7 @@ impl HeadlessExactGateway {
             presentation: None,
         }
     }
-    pub(in crate::services::discord) fn with_presentation(
+    pub fn with_presentation(
         exact: Option<Self>,
         presentation: Arc<dyn TurnGateway>,
     ) -> Self {
@@ -57,7 +57,7 @@ impl HeadlessExactGateway {
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub(in crate::services::discord) fn before_next_presentation(
+    pub fn before_next_presentation(
         hook: PresentationHook,
     ) -> impl Drop {
         *BEFORE_PRESENTATION

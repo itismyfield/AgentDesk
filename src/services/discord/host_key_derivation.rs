@@ -15,7 +15,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::HostLiveness;
 
 /// Reads each hash's namespaced key and its `(provider, hash, channel)` tuple, then merges.
-pub(super) async fn derive_hosted_lookup(
+pub async fn derive_hosted_lookup(
     pool: &PgPool,
     hashes: &[String],
     provider: &ProviderKind,
@@ -91,7 +91,7 @@ pub(super) fn merge_lookups(lookups: Vec<HostedLookup>) -> HostedLookup {
 
 /// The tmux name the one `(provider, hash, channel)` row behind `hashes` records under its own
 /// key, for a caller with no channel name; no row, a failed read or two rows answer instead.
-pub(super) async fn derive_channel_session_name(
+pub async fn derive_channel_session_name(
     pool: &PgPool,
     hashes: &[String],
     provider: &ProviderKind,
@@ -152,7 +152,7 @@ pub(super) async fn derive_channel_session_key(
 
 /// Whether a routine probe's failure on `tmux_name` may stand: the row behind a registered
 /// hash is a found legacy row and no marker or inflight row names another host.
-pub(crate) async fn routine_session_failure_admitted(
+pub async fn routine_session_failure_admitted(
     registered_hashes: impl Future<Output = Vec<String>> + Send,
     pool: &PgPool,
     provider: &ProviderKind,

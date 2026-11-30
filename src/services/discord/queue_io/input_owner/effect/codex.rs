@@ -9,7 +9,7 @@ use crate::services::discord::queue_io::human_input::CodexLedger;
 use crate::services::session_host::HerdrTarget;
 
 /// One input as main's Codex busy transaction takes it, whichever host the pane runs on.
-pub(crate) struct CodexInput {
+pub struct CodexInput {
     /// The logical session the history and the legacy ledger name.
     pub(crate) session: String,
     pub(crate) rollout: PathBuf,
@@ -98,7 +98,7 @@ impl codex_inject::Ledger for OwnedLedger<'_> {
     }
 }
 
-pub(crate) struct BusyCodex {
+pub struct BusyCodex {
     pub(crate) pane: busy_inject::Pane,
     pub(crate) timing: &'static codex_inject::Timing,
     pub(crate) input: CodexInput,
@@ -122,7 +122,7 @@ impl BusyCodex {
 
 /// A busy Codex pane on Herdr: the owner's adapter on the execution's gate, held to the physical
 /// pane its execution runs on.
-pub(crate) struct BusyCodexHerdr {
+pub struct BusyCodexHerdr {
     pub(crate) target: HerdrTarget,
     /// The pane's physical writer `socket_path#pane_id`, as the Herdr gate names it.
     pub(crate) writer: String,
@@ -167,7 +167,7 @@ fn composer(pane: busy_inject::Pane) -> impl FnMut() -> Screen + Send + 'static 
 
 /// An idle Codex tmux pane: one pre-key read of the composer, then the owner's pinned paste, settle
 /// and Enter; nothing is read after a key, and a paste of unknown effect is never resent.
-pub(crate) fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Leaf {
+pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Leaf {
     use crate::services::claude_tui::busy_inject::stash::Key;
     use crate::services::codex_tui::input::{
         admit_owned_codex_prompt, try_with_composer_mutation_lock,

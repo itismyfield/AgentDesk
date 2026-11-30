@@ -17,7 +17,7 @@ use super::{db_id, message_id};
 const RESPONSE_LEASE_SECONDS: i64 = 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum ResponseDeliveryOwner {
+pub enum ResponseDeliveryOwner {
     Sink,
     Watcher,
 }
@@ -32,7 +32,7 @@ impl ResponseDeliveryOwner {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct ResponseDeliveryClaim {
+pub struct ResponseDeliveryClaim {
     pub(in super::super) scope: TaskCardScope,
     pub(in super::super) response_turn_key: String,
     pub(in super::super) card_message_id: u64,
@@ -53,7 +53,7 @@ impl ResponseDeliveryClaim {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum ResponseDeliveryClaimOutcome {
+pub enum ResponseDeliveryClaimOutcome {
     Owned(ResponseDeliveryClaim),
     Wait,
     SentUncommitted { card_message_id: u64 },
@@ -61,9 +61,9 @@ pub(in crate::services::discord) enum ResponseDeliveryClaimOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct ExistingResponseDelivery {
-    pub(in crate::services::discord) outcome: ResponseDeliveryClaimOutcome,
-    pub(in crate::services::discord) card_message_id: u64,
+pub struct ExistingResponseDelivery {
+    pub outcome: ResponseDeliveryClaimOutcome,
+    pub card_message_id: u64,
     pub(in crate::services::discord) event_key: String,
     pub(in crate::services::discord) response_turn_key: String,
     pub(in crate::services::discord) card_bot_key: String,

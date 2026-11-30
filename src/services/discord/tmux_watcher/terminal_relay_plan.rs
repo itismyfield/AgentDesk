@@ -879,7 +879,7 @@ mod lost_body_record_pg_tests;
 
 /// Drive the real custody entry, retaining its relay slot through the common body gate.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn first_terminal_plan(
+pub async fn first_terminal_plan(
     shared: Arc<SharedData>,
     channel: u64,
     session: &str,

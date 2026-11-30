@@ -12,29 +12,29 @@ use std::time::Duration;
 // OS-level PID-exit observation moved verbatim into sibling leaf modules; the
 // async orchestration + session-teardown logic stays here and reaches the
 // moved items by their original bare names via these glob/explicit re-imports.
-pub(crate) mod claude_stop_delivery;
-pub(crate) mod claude_stop_identity;
-pub(crate) mod claude_stop_pane;
+pub mod claude_stop_delivery;
+pub mod claude_stop_identity;
+pub mod claude_stop_pane;
 mod native_stop;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) mod native_stop_probe_test_support;
-pub(in crate::services::discord) use native_stop::NativeStop;
+pub mod native_stop_probe_test_support;
+pub use native_stop::NativeStop;
 #[cfg(unix)]
-pub(crate) mod codex_stop_delivery;
+pub mod codex_stop_delivery;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) mod codex_stop_delivery_hook_test_support;
+pub mod codex_stop_delivery_hook_test_support;
 #[cfg(all(test, unix))]
 pub(crate) mod codex_stop_delivery_test_support;
 mod interrupt_policy;
-pub(in crate::services::discord) mod judged_stop;
+pub mod judged_stop;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) mod judged_stop_test_support;
+pub mod judged_stop_test_support;
 mod owned_input_stop;
 mod pid_exit;
 mod process_backend_cancel;
-pub(in crate::services::discord) mod process_table;
-pub(in crate::services::discord) mod session_stop;
-pub(in crate::services::discord) mod stop_host;
+pub mod process_table;
+pub mod session_stop;
+pub mod stop_host;
 
 use claude_stop_delivery::interrupt_claude_turn_session_preserving;
 use interrupt_policy::*;
@@ -48,10 +48,10 @@ use stop_host::{LegacyTmuxName, StopOutcome, StopTarget};
 pub(in crate::services::discord) use session_stop::SessionStop;
 
 #[cfg(unix)]
-pub(in crate::services::discord) use codex_stop_delivery::herdr_marked;
+pub use codex_stop_delivery::herdr_marked;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use judged_stop::begin_command_stop;
-pub(in crate::services::discord) use judged_stop::{
+pub use judged_stop::begin_command_stop;
+pub use judged_stop::{
     ChannelJudgement, ChannelStop, CommandStop, begin_user_stop, keeps_turn,
 };
 
@@ -62,12 +62,12 @@ pub(in crate::services::discord) use judged_stop::{
 pub(in crate::services::discord) use interrupt_policy::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON;
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn tmux_generation_file_mtime_ns(tmux_session_name: &str) -> i64 {
+pub fn tmux_generation_file_mtime_ns(tmux_session_name: &str) -> i64 {
     crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(tmux_session_name)
 }
 
 #[cfg(not(unix))]
-pub(in crate::services::discord) fn tmux_generation_file_mtime_ns(_tmux_session_name: &str) -> i64 {
+pub fn tmux_generation_file_mtime_ns(_tmux_session_name: &str) -> i64 {
     0
 }
 
@@ -431,7 +431,7 @@ async fn interrupt_on(
     }
 }
 
-pub(in crate::services::discord) fn bind_cancel_token_tmux_runtime(
+pub fn bind_cancel_token_tmux_runtime(
     provider: &ProviderKind,
     token: &Arc<CancelToken>,
     tmux_session_name: &str,
@@ -508,7 +508,7 @@ fn register_legacy_pid(
 ///
 /// Raw stops use this sequence; Native preserve stops confirm the same turn ended
 /// before their caller reuses the existing post-publish recovery.
-pub(in crate::services::discord) async fn stop_active_turn(
+pub async fn stop_active_turn(
     provider: &ProviderKind,
     token: &Arc<CancelToken>,
     cleanup_policy: TmuxCleanupPolicy,
@@ -520,7 +520,7 @@ pub(in crate::services::discord) async fn stop_active_turn(
 }
 
 /// [`stop_active_turn`], reporting who settles the turn: only a legacy stop's inflight may go.
-pub(in crate::services::discord) async fn stop_active_turn_with_outcome(
+pub async fn stop_active_turn_with_outcome(
     provider: &ProviderKind,
     token: &Arc<CancelToken>,
     cleanup_policy: TmuxCleanupPolicy,
@@ -532,7 +532,7 @@ pub(in crate::services::discord) async fn stop_active_turn_with_outcome(
 
 /// [`stop_active_turn`], or for a force-kill whose verdict approved `Some(name)` (`None`: a process
 /// turn) a stop that reads no marker again and refuses a token naming another session.
-pub(in crate::services::discord) async fn stop_approved_turn(
+pub async fn stop_approved_turn(
     provider: &ProviderKind,
     token: &Arc<CancelToken>,
     approved: Option<Option<&str>>,
@@ -546,7 +546,7 @@ pub(in crate::services::discord) async fn stop_approved_turn(
 }
 
 /// Every stage acts on `target`, never on a name the token holds by then.
-pub(in crate::services::discord) async fn stop_active_turn_on(
+pub async fn stop_active_turn_on(
     target: &StopTarget,
     provider: &ProviderKind,
     token: &Arc<CancelToken>,
@@ -750,7 +750,7 @@ fn hard_stop_pid_for_unresponsive_provider(
     Some(candidate)
 }
 
-pub(in crate::services::discord) fn cancel_active_token(
+pub fn cancel_active_token(
     token: &Arc<CancelToken>,
     cleanup_policy: TmuxCleanupPolicy,
     reason: &str,
@@ -804,7 +804,7 @@ fn cancel_active_token_on(
 }
 
 #[cfg(unix)]
-pub(crate) fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
+pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
     use crate::services::tmux_common::session_temp_path;
     (
         session_temp_path(tmux_session_name, "jsonl"),
@@ -813,7 +813,7 @@ pub(crate) fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
+pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
     let tmp = std::env::temp_dir();
     (
         tmp.join(format!("agentdesk-{}.jsonl", tmux_session_name))
@@ -825,7 +825,7 @@ pub(crate) fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
     )
 }
 
-pub(in crate::services::discord) fn stale_inflight_message(saved_response: &str) -> String {
+pub fn stale_inflight_message(saved_response: &str) -> String {
     let cleaned = restart_saved_response_for_discord(saved_response);
     let cleaned = cleaned.trim();
     if cleaned.is_empty() {

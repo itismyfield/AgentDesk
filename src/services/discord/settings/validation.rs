@@ -2,7 +2,7 @@ use super::*;
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::provider::ProviderRuntimeExt;
 
-pub(crate) fn channel_supports_provider(
+pub fn channel_supports_provider(
     provider: &ProviderKind,
     channel_name: Option<&str>,
     is_dm: bool,
@@ -33,7 +33,7 @@ pub(crate) fn channel_supports_provider(
     )
 }
 
-pub(crate) fn bot_settings_allow_channel(
+pub fn bot_settings_allow_channel(
     settings: &DiscordBotSettings,
     channel_id: ChannelId,
     is_dm: bool,
@@ -67,7 +67,7 @@ pub(crate) fn bot_settings_allow_agent(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BotChannelRoutingGuardFailure {
+pub enum BotChannelRoutingGuardFailure {
     ChannelNotAllowed,
     AgentMismatch,
     ProviderMismatch,
@@ -84,7 +84,7 @@ impl std::fmt::Display for BotChannelRoutingGuardFailure {
 }
 
 impl BotChannelRoutingGuardFailure {
-    pub(crate) fn is_expected_cross_bot_skip(self) -> bool {
+    pub fn is_expected_cross_bot_skip(self) -> bool {
         matches!(self, Self::ChannelNotAllowed | Self::AgentMismatch)
     }
 
@@ -105,7 +105,7 @@ impl BotChannelRoutingGuardFailure {
     }
 }
 
-pub(crate) fn validate_bot_channel_routing(
+pub fn validate_bot_channel_routing(
     settings: &DiscordBotSettings,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -122,7 +122,7 @@ pub(crate) fn validate_bot_channel_routing(
     )
 }
 
-pub(crate) fn validate_bot_channel_routing_with_provider_channel(
+pub fn validate_bot_channel_routing_with_provider_channel(
     settings: &DiscordBotSettings,
     provider: &ProviderKind,
     allowlist_channel_id: ChannelId,
@@ -172,7 +172,7 @@ fn lookup_suffix_provider(channel_name: &str) -> Option<ProviderKind> {
     None
 }
 
-pub(crate) fn resolve_role_binding(
+pub fn resolve_role_binding(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<RoleBinding> {
@@ -183,21 +183,21 @@ pub(crate) fn resolve_role_binding(
 /// Resolve the prompt-cache TTL bucket (#1088) for a Discord channel.
 /// Currently only `agentdesk_config` channels expose this field; other
 /// binding sources fall back to `None` (default 5m).
-pub(crate) fn resolve_cache_ttl_minutes(
+pub fn resolve_cache_ttl_minutes(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<u32> {
     agentdesk_config::resolve_cache_ttl_minutes(channel_id, channel_name)
 }
 
-pub(crate) fn resolve_dispatch_profile(
+pub fn resolve_dispatch_profile(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<super::super::DispatchProfile> {
     agentdesk_config::resolve_dispatch_profile(channel_id, channel_name)
 }
 
-pub(crate) fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
+pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
     let mut merged = std::collections::BTreeMap::<u64, RegisteredChannelBinding>::new();
 
     if org_schema::org_schema_exists() {
@@ -215,7 +215,7 @@ pub(crate) fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding
 
 use crate::services::channel_roles::resolve_workspace;
 
-pub(crate) fn has_configured_channel_binding(
+pub fn has_configured_channel_binding(
     channel_id: ChannelId,
     _channel_name: Option<&str>,
 ) -> bool {

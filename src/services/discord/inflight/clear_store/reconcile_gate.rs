@@ -11,7 +11,7 @@ use super::*;
 /// from [`GuardedClearOutcome`] so the normal turn-owner cleanup contract does
 /// not gain a reconcile-only variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum ReconcileClearOutcome {
+pub enum ReconcileClearOutcome {
     /// The locked, freshly-read row's `born_generation` matches the process
     /// generation. That is a generation match, not a claim about which process
     /// wrote the row.
@@ -26,7 +26,7 @@ pub(in crate::services::discord) enum ReconcileClearOutcome {
 }
 
 /// The generation fence is fail-open for legacy rows (`born_generation == 0`).
-pub(in crate::services::discord) fn row_is_current_generation(
+pub fn row_is_current_generation(
     state: &InflightTurnState,
     current_generation: u64,
 ) -> bool {
@@ -135,7 +135,7 @@ impl AllowedGenerationFacts {
 }
 
 /// Clear a normal reconcile row after a locked fresh-read generation fence.
-pub(in crate::services::discord) fn clear_inflight_state_for_reconcile(
+pub fn clear_inflight_state_for_reconcile(
     provider: &ProviderKind,
     snapshot: &InflightTurnState,
 ) -> ReconcileClearOutcome {
@@ -158,7 +158,7 @@ pub(in crate::services::discord) fn clear_inflight_state_for_reconcile(
 }
 
 /// Clear a reconcile-owned rebind-origin row after the same generation fence.
-pub(in crate::services::discord) fn clear_rebind_origin_for_reconcile(
+pub fn clear_rebind_origin_for_reconcile(
     provider: &ProviderKind,
     snapshot: &InflightTurnState,
 ) -> ReconcileClearOutcome {

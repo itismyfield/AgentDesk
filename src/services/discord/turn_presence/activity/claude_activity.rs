@@ -13,7 +13,7 @@ pub(super) fn busy_source_permitted() -> bool {
         .is_none_or(|hook| hook())
 }
 
-pub(in crate::services::discord) struct Busy {
+pub struct Busy {
     active: bool,
     token: Option<Snapshot>,
 }

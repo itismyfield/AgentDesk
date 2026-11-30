@@ -92,7 +92,7 @@ pub(super) const ABORT_MARKER_HARD_CAP_TTL_MULTIPLIER: u64 = 6;
 /// [`MarkerOrigin::Abort`] — the conservative pre-#3303 semantics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum MarkerOrigin {
+pub enum MarkerOrigin {
     /// The synthetic turn-start ABORTed on the backstop escalation budget
     /// (#3296): the pinned identity is the FOREIGN prior turn the worker
     /// deferred on.
@@ -112,7 +112,7 @@ pub(super) enum MarkerOrigin {
 /// be proven (`origin == DeferredClaim`, #3303). All fields are primitives so
 /// the JSON survives a dcserver version swap.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct AbortedAnchorMarker {
+pub struct AbortedAnchorMarker {
     pub provider: String,
     pub channel_id: u64,
     /// Identity pin (I4): the ONLY message any `✅`/`⚠` correction may target.
@@ -153,7 +153,7 @@ pub(super) struct AbortedAnchorMarker {
 }
 
 impl AbortedAnchorMarker {
-    pub(in crate::services::discord) fn file_stem(&self) -> String {
+    pub fn file_stem(&self) -> String {
         format!(
             "{}_{}_{}",
             self.provider, self.channel_id, self.anchor_message_id
@@ -234,21 +234,21 @@ use store::reload;
 #[cfg(test)]
 use store::tombstone_root;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use store::{
+pub use store::{
     COMMIT_TOMBSTONE_RETENTION_MS, load_commit_tombstones, record_commit_tombstone_at_with_offset,
     record_commit_tombstone_at_with_offsets, set_test_root_override,
 };
-pub(in crate::services::discord) use store::{
+pub use store::{
     CommitTombstone, delete, gc_expired_commit_tombstones, holds_for_retention, load_all,
     load_for_channel, record, record_commit_tombstone_with_offset,
     record_commit_tombstone_with_offsets, try_claim_marker,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use store::{record_commit_tombstone_at, root};
+pub use store::{record_commit_tombstone_at, root};
 pub(in crate::services::discord) use sweep::sweep_expired;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use sweep::sweep_expired_with_applier;
-pub(in crate::services::discord) use tombstone::{
+pub use tombstone::{
     cover_from_commit_tombstone, post_abort_commit_tombstone, record_for_abort,
 };
 

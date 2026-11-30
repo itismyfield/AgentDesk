@@ -15,7 +15,7 @@ mod store;
 mod terminal_identity;
 // Background-child completions from transcript task notifications, re-imported by `tui_prompt_relay`.
 #[cfg(unix)]
-pub(in crate::services::discord) mod background_child_completion;
+pub mod background_child_completion;
 
 #[cfg(test)]
 mod footer_retirement_tests;
@@ -33,13 +33,13 @@ use crate::services::session_backend::{StreamLineState, classify_task_notificati
 use self::card_post::deliver_card_post_claim;
 use self::inline_delivery::deliver_claim;
 pub(in crate::services::discord) use self::terminal_identity::footer_background_marker_session_key;
-pub(super) use gateway::{
+pub use gateway::{
     CardBot, CardDeliveryClients, CardPostReconcile, DiscordTaskCardTransport, TaskCardTransport,
     TaskCardTransportError,
 };
 #[cfg(test)]
 pub(in crate::services::discord) use response_chunks::send_task_response_chunks;
-pub(in crate::services::discord) use response_chunks::{
+pub use response_chunks::{
     DiscordResponseChunkTransport, ResponseChunkDeliveryError, claim_at_post,
     send_task_response_chunks_with_card_repair,
 };
@@ -47,7 +47,7 @@ use retired_metadata::ensure_card_with_metadata;
 pub(in crate::services::discord) use retired_metadata::replace_confirmed_missing_card;
 
 use self::store::{CardClaim, ClaimedCard, StoreIntent};
-pub(super) use self::store::{
+pub use self::store::{
     ExistingResponseDelivery, ResponseDeliveryClaim, ResponseDeliveryClaimOutcome,
     ResponseDeliveryOwner,
 };
@@ -57,7 +57,7 @@ pub(super) use self::store::{
 /// Only sanitized semantic fields cross the parser/sink boundary. Raw provider
 /// envelopes and `agent_path` never do.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct TaskNotificationContext {
+pub struct TaskNotificationContext {
     task_id: Option<String>,
     tool_use_id: Option<String>,
     status: String,
@@ -67,7 +67,7 @@ pub(super) struct TaskNotificationContext {
 }
 
 impl TaskNotificationContext {
-    pub(super) fn from_stream_json(
+    pub fn from_stream_json(
         value: &serde_json::Value,
         state: &StreamLineState,
     ) -> Option<Self> {
@@ -133,7 +133,7 @@ impl TaskNotificationContext {
         })
     }
 
-    pub(super) fn routing_kind(&self) -> TaskNotificationKind {
+    pub fn routing_kind(&self) -> TaskNotificationKind {
         match self.kind.as_str() {
             "subagent" => TaskNotificationKind::Subagent,
             "monitor_auto_turn" => TaskNotificationKind::MonitorAutoTurn,
@@ -141,7 +141,7 @@ impl TaskNotificationContext {
         }
     }
 
-    pub(super) fn event_key(&self) -> &str {
+    pub fn event_key(&self) -> &str {
         &self.event_key
     }
 
@@ -158,7 +158,7 @@ impl TaskNotificationContext {
         .then_some(self.event_key())
     }
 
-    pub(super) fn to_event(
+    pub fn to_event(
         &self,
         channel_id: u64,
         provider: &str,
@@ -189,7 +189,7 @@ impl TaskNotificationContext {
 
 /// Keeps the same priority rule as the pre-existing kind merge while retaining
 /// the complete context belonging to the winning kind.
-pub(super) fn merge_context(
+pub fn merge_context(
     current: Option<TaskNotificationContext>,
     next: TaskNotificationContext,
 ) -> Option<TaskNotificationContext> {
@@ -257,7 +257,7 @@ impl TaskCardScope {
     }
 }
 
-pub(super) fn provider_bot_key(provider: &str) -> String {
+pub fn provider_bot_key(provider: &str) -> String {
     format!("provider:{}", provider.trim().to_ascii_lowercase())
 }
 
@@ -269,7 +269,7 @@ enum TaskCardPayload {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct TaskCardEvent {
+pub struct TaskCardEvent {
     scope: TaskCardScope,
     task_id: Option<String>,
     tool_use_id: Option<String>,
@@ -307,15 +307,15 @@ impl TaskCardEvent {
         }
     }
 
-    pub(super) fn supports_footer_deferral(&self) -> bool {
+    pub fn supports_footer_deferral(&self) -> bool {
         self.task_id.is_some() || self.tool_use_id.is_some()
     }
 
-    pub(super) fn tool_use_id(&self) -> Option<&str> {
+    pub fn tool_use_id(&self) -> Option<&str> {
         self.tool_use_id.as_deref()
     }
 
-    pub(super) fn kind(&self) -> &str {
+    pub fn kind(&self) -> &str {
         &self.kind
     }
 
@@ -347,7 +347,7 @@ pub(in crate::services::discord) fn response_turn_key(
     ])
 }
 
-pub(in crate::services::discord) fn fallback_response_turn_key(
+pub fn fallback_response_turn_key(
     channel_id: u64,
     provider: &str,
     session_key: &str,
@@ -365,7 +365,7 @@ pub(in crate::services::discord) fn fallback_response_turn_key(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn durable_response_turn_key(
+pub fn durable_response_turn_key(
     channel_id: u64,
     provider: &str,
     session_key: &str,
@@ -408,7 +408,7 @@ pub(in crate::services::discord) fn response_chunk_nonce_for_generation(
 
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn claim_task_response_delivery(
+pub async fn claim_task_response_delivery(
     pool: Option<&PgPool>,
     channel_id: u64,
     provider: &str,
@@ -467,7 +467,7 @@ pub(in crate::services::discord) async fn claim_task_response_delivery_with_reco
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn claim_task_response_delivery_with_recovery_key_and_started_at(
+pub async fn claim_task_response_delivery_with_recovery_key_and_started_at(
     pool: Option<&PgPool>,
     channel_id: u64,
     provider: &str,
@@ -496,7 +496,7 @@ pub(in crate::services::discord) async fn claim_task_response_delivery_with_reco
     .await
 }
 
-pub(in crate::services::discord) async fn claim_existing_task_response_delivery(
+pub async fn claim_existing_task_response_delivery(
     pool: Option<&PgPool>,
     channel_id: u64,
     provider: &str,
@@ -508,7 +508,7 @@ pub(in crate::services::discord) async fn claim_existing_task_response_delivery(
     store::claim_existing_response_delivery(pool, &lookup_scope, response_turn_key, owner).await
 }
 
-pub(in crate::services::discord) async fn mark_task_response_delivered(
+pub async fn mark_task_response_delivered(
     pool: Option<&PgPool>,
     claim: &ResponseDeliveryClaim,
 ) -> Result<(), String> {
@@ -522,7 +522,7 @@ pub(in crate::services::discord) async fn mark_task_response_sent(
     store::mark_response_sent(pool, claim).await
 }
 
-pub(in crate::services::discord) async fn rebind_task_response_card(
+pub async fn rebind_task_response_card(
     pool: Option<&PgPool>,
     claim: &ResponseDeliveryClaim,
     replacement_card_message_id: u64,
@@ -533,12 +533,12 @@ pub(in crate::services::discord) async fn rebind_task_response_card(
 const RESPONSE_COMMIT_ATTEMPTS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum TaskResponseCommitOutcome {
+pub enum TaskResponseCommitOutcome {
     Delivered,
     SentButUncommitted { error: String },
 }
 
-pub(in crate::services::discord) async fn record_task_response_sent_bounded(
+pub async fn record_task_response_sent_bounded(
     pool: Option<&PgPool>,
     claim: &ResponseDeliveryClaim,
 ) -> Result<(), String> {
@@ -557,7 +557,7 @@ pub(in crate::services::discord) async fn record_task_response_sent_bounded(
     ))
 }
 
-pub(in crate::services::discord) async fn commit_task_response_delivered_bounded(
+pub async fn commit_task_response_delivered_bounded(
     pool: Option<&PgPool>,
     claim: &ResponseDeliveryClaim,
 ) -> TaskResponseCommitOutcome {
@@ -583,19 +583,19 @@ fn force_task_response_delivered_failures(claim: &ResponseDeliveryClaim, attempt
     store::force_response_deliver_failures(claim, attempts);
 }
 
-pub(in crate::services::discord) async fn renew_task_response_delivery(
+pub async fn renew_task_response_delivery(
     pool: Option<&PgPool>,
     claim: &ResponseDeliveryClaim,
 ) -> Result<(), String> {
     store::renew_response_delivery(pool, claim).await
 }
 
-pub(in crate::services::discord) struct TaskResponseDeliveryHeartbeat {
+pub struct TaskResponseDeliveryHeartbeat {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl TaskResponseDeliveryHeartbeat {
-    pub(in crate::services::discord) fn stop(mut self) {
+    pub fn stop(mut self) {
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -610,7 +610,7 @@ impl Drop for TaskResponseDeliveryHeartbeat {
     }
 }
 
-pub(in crate::services::discord) fn task_response_delivery_heartbeat(
+pub fn task_response_delivery_heartbeat(
     pool: Option<&PgPool>,
     claim: Option<&ResponseDeliveryClaim>,
 ) -> TaskResponseDeliveryHeartbeat {
@@ -634,13 +634,13 @@ pub(in crate::services::discord) fn task_response_delivery_heartbeat(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum EnsureIntent {
+pub enum EnsureIntent {
     Observation,
     Promotion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CardDisposition {
+pub enum CardDisposition {
     Created,
     Existing,
     Edited,
@@ -648,14 +648,14 @@ pub(super) enum CardDisposition {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct CardEnsureOutcome {
-    pub(super) message_id: u64,
-    pub(super) bot_key: String,
-    pub(super) disposition: CardDisposition,
+pub struct CardEnsureOutcome {
+    pub message_id: u64,
+    pub bot_key: String,
+    pub disposition: CardDisposition,
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum CardEnsureError {
+pub enum CardEnsureError {
     #[error("task card delivery is busy: {0}")]
     Busy(String),
     #[error("task card delivery is transient: {0}")]
@@ -668,7 +668,7 @@ pub(super) enum CardEnsureError {
     Store(String),
 }
 
-pub(super) async fn record_footer_only(
+pub async fn record_footer_only(
     pool: Option<&PgPool>,
     event: &TaskCardEvent,
 ) -> Result<(), CardEnsureError> {
@@ -678,7 +678,7 @@ pub(super) async fn record_footer_only(
         .map_err(CardEnsureError::Store)
 }
 
-pub(super) async fn ensure_card<T: TaskCardTransport>(
+pub async fn ensure_card<T: TaskCardTransport>(
     pool: Option<&PgPool>,
     clients: &CardDeliveryClients,
     transport: &T,
@@ -688,7 +688,7 @@ pub(super) async fn ensure_card<T: TaskCardTransport>(
     ensure_card_with_metadata(pool, clients, transport, event, intent, None).await
 }
 
-pub(in crate::services::discord) async fn ensure_card_with_shared(
+pub async fn ensure_card_with_shared(
     shared: &super::SharedData,
     clients: &CardDeliveryClients,
     transport: &impl TaskCardTransport,

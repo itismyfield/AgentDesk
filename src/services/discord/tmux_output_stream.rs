@@ -2,7 +2,7 @@ use super::*;
 
 /// Tracks tool/thinking status during watcher output processing.
 #[derive(Clone)]
-pub(in crate::services::discord) struct WatcherToolState {
+pub struct WatcherToolState {
     /// Current tool status line (e.g. "⚙ Bash: `ls`")
     pub current_tool_line: Option<String>,
     /// Previous distinct tool/thinking status for 2-line trail rendering.
@@ -43,11 +43,11 @@ impl WatcherToolState {
         }
     }
 
-    pub(in crate::services::discord) fn set_provider(&mut self, provider: &ProviderKind) {
+    pub fn set_provider(&mut self, provider: &ProviderKind) {
         self.native_codex_enabled = *provider == ProviderKind::Codex;
     }
 
-    pub(in crate::services::discord) fn restore_native_codex(
+    pub fn restore_native_codex(
         &mut self,
         decoder: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
         response: &mut String,
@@ -115,7 +115,7 @@ impl WatcherToolState {
     }
 }
 
-pub(in crate::services::discord) fn flush_placeholder_live_events(
+pub fn flush_placeholder_live_events(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     tool_state: &mut WatcherToolState,
@@ -140,14 +140,14 @@ pub(in crate::services::discord) fn flush_placeholder_live_events(
     dirty
 }
 
-pub(in crate::services::discord) fn force_next_watcher_status_update(
+pub fn force_next_watcher_status_update(
     last_status_update: &mut tokio::time::Instant,
 ) {
     *last_status_update =
         tokio::time::Instant::now() - crate::services::discord::status_update_interval();
 }
 
-pub(in crate::services::discord) fn build_watcher_placeholder_status_block(
+pub fn build_watcher_placeholder_status_block(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     indicator: &str,
@@ -174,12 +174,12 @@ pub(in crate::services::discord) fn build_watcher_placeholder_status_block(
 #[path = "tmux_output_stream/native_codex.rs"]
 mod native_codex;
 use native_codex::process_native_codex_messages;
-pub(in crate::services::discord) use native_codex::{
+pub use native_codex::{
     is_native_codex_payload, read_native_codex_state, watcher_source_witness,
 };
 
 /// Process buffered watcher lines, tracking text, tools, and terminal events.
-pub(in crate::services::discord) fn process_watcher_lines(
+pub fn process_watcher_lines(
     buffer: &mut String,
     state: &mut StreamLineState,
     full_response: &mut String,
@@ -188,7 +188,7 @@ pub(in crate::services::discord) fn process_watcher_lines(
     process_watcher_lines_for_turn(buffer, state, full_response, tool_state, None, None)
 }
 
-pub(in crate::services::discord) fn process_watcher_lines_for_turn(
+pub fn process_watcher_lines_for_turn(
     buffer: &mut String,
     state: &mut StreamLineState,
     full_response: &mut String,
@@ -1658,6 +1658,6 @@ mod tests {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use native_codex::{
+pub use native_codex::{
     codex_native_read_for_tests, codex_source_witness_present_for_tests,
 };

@@ -21,7 +21,7 @@ const DESTRUCTIVE_CANCEL_REPROBE_ATTEMPTS: usize = 3;
 const DESTRUCTIVE_CANCEL_REPROBE_ATTEMPTS: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct DestructiveCancelIdentityPin {
+pub struct DestructiveCancelIdentityPin {
     pub finalizer_turn_id: u64,
     pub mailbox_active_user_msg_id: Option<u64>,
     pub tmux_session_name: Option<String>,
@@ -39,7 +39,7 @@ impl DestructiveCancelIdentityPin {
         }
     }
 
-    pub(in crate::services::discord) fn matches_state(
+    pub fn matches_state(
         &self,
         state: &inflight::InflightTurnState,
     ) -> bool {
@@ -53,7 +53,7 @@ impl DestructiveCancelIdentityPin {
 const DESTRUCTIVE_FENCE_LEASE_SITE: &str = "destructive_fence";
 
 #[derive(Clone, Debug)]
-pub(in crate::services::discord) struct DestructiveCancelProbeSnapshot {
+pub struct DestructiveCancelProbeSnapshot {
     pub finalizer_claim_snapshot: super::turn_finalizer::SyntheticClaimSnapshot,
     pub pin: DestructiveCancelIdentityPin,
     pub inflight_identity: inflight::InflightTurnIdentity,
@@ -84,7 +84,7 @@ impl DestructiveCancelProbeSnapshot {
         Self::from_pinned_state(shared, state, pin, watcher_owner_channel)
     }
 
-    pub(in crate::services::discord) fn from_pinned_state(
+    pub fn from_pinned_state(
         shared: &SharedData,
         state: &inflight::InflightTurnState,
         pin: DestructiveCancelIdentityPin,
@@ -205,32 +205,32 @@ fn output_mtime_age_secs(metadata: &std::fs::Metadata) -> Option<i64> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum DestructiveCancelGate {
+pub enum DestructiveCancelGate {
     Allowed(&'static str),
     Denied(&'static str),
 }
 
 impl DestructiveCancelGate {
-    pub(in crate::services::discord) fn allowed_reason(self) -> Option<&'static str> {
+    pub fn allowed_reason(self) -> Option<&'static str> {
         match self {
             Self::Allowed(reason) => Some(reason),
             Self::Denied(_) => None,
         }
     }
 
-    pub(in crate::services::discord) fn denied_reason(self) -> Option<&'static str> {
+    pub fn denied_reason(self) -> Option<&'static str> {
         match self {
             Self::Allowed(_) => None,
             Self::Denied(reason) => Some(reason),
         }
     }
 
-    pub(in crate::services::discord) fn is_allowed(self) -> bool {
+    pub fn is_allowed(self) -> bool {
         matches!(self, Self::Allowed(_))
     }
 }
 
-pub(in crate::services::discord) async fn evaluate(
+pub async fn evaluate(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,

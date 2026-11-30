@@ -7,7 +7,7 @@ use super::{
     queued_placeholders_store, schedule_deferred_idle_queue_kickoff, serenity,
 };
 
-pub(in crate::services::discord) fn queue_exit_feedback_emoji(kind: QueueExitKind) -> char {
+pub fn queue_exit_feedback_emoji(kind: QueueExitKind) -> char {
     match kind {
         QueueExitKind::Cancelled => '🚫',
         QueueExitKind::Expired => '⌛',
@@ -21,7 +21,7 @@ pub(in crate::services::discord) fn queue_exit_feedback_emoji(kind: QueueExitKin
 /// dispatched. Replaces the `📬 메시지 대기 중` promise with a concise
 /// terminal notice, so the user is not left wondering when the turn will
 /// run.
-pub(super) fn queue_exit_card_body(kind: QueueExitKind) -> &'static str {
+pub fn queue_exit_card_body(kind: QueueExitKind) -> &'static str {
     match kind {
         QueueExitKind::Cancelled => {
             "🚫 **큐에서 제거됨** — 사용자 요청으로 대기 목록에서 제외했습니다."
@@ -35,7 +35,7 @@ pub(super) fn queue_exit_card_body(kind: QueueExitKind) -> &'static str {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct QueueExitVisibleCard {
+pub struct QueueExitVisibleCard {
     pub(super) user_msg_id: MessageId,
     pub(super) placeholder_msg_id: MessageId,
     pub(super) kind: QueueExitKind,
@@ -51,7 +51,7 @@ pub(super) struct QueueExitVisibleCard {
 /// card, so every drained card goes through `queued_card_gate` and only
 /// `Released` ones are returned — which is what keeps the exit-body EDIT /
 /// DELETE off a card another queue entry still needs.
-pub(super) async fn queue_exit_drain_queued_placeholders(
+pub async fn queue_exit_drain_queued_placeholders(
     shared: &SharedData,
     channel_id: ChannelId,
     queue_exit_events: &[&QueueExitEvent],
@@ -119,7 +119,7 @@ pub(super) async fn queue_exit_drain_queued_placeholders(
     released_cards
 }
 
-pub(super) async fn apply_queue_exit_feedback(
+pub async fn apply_queue_exit_feedback(
     shared: &SharedData,
     channel_id: ChannelId,
     queue_exit_events: &[QueueExitEvent],
@@ -202,7 +202,7 @@ pub(super) async fn apply_queue_exit_feedback(
     }
 }
 
-pub(super) struct QueueExitPendingPlaceholderDeleter {
+pub struct QueueExitPendingPlaceholderDeleter {
     pub(super) http: Arc<serenity::Http>,
 }
 
@@ -222,7 +222,7 @@ impl queued_card_gate::StalePlaceholderDeleter for QueueExitPendingPlaceholderDe
     }
 }
 
-pub(in crate::services::discord) async fn drain_pending_queue_exit_placeholder_clears(
+pub async fn drain_pending_queue_exit_placeholder_clears(
     shared: &SharedData,
 ) {
     // Phase 5.2 of intake-node-routing (issue #2009): use gateway-or-token
@@ -235,7 +235,7 @@ pub(in crate::services::discord) async fn drain_pending_queue_exit_placeholder_c
     drain_pending_queue_exit_placeholder_clears_with(shared, &deleter).await;
 }
 
-pub(in crate::services::discord) async fn drain_pending_queue_exit_placeholder_clears_with(
+pub async fn drain_pending_queue_exit_placeholder_clears_with(
     shared: &SharedData,
     deleter: &dyn queued_card_gate::StalePlaceholderDeleter,
 ) -> (usize, usize) {
@@ -316,7 +316,7 @@ pub(in crate::services::discord) async fn drain_pending_queue_exit_placeholder_c
     (deleted, failed)
 }
 
-pub(in crate::services::discord) async fn enqueue_internal_followup(
+pub async fn enqueue_internal_followup(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,

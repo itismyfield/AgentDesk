@@ -18,30 +18,30 @@ const CANCEL_REASON: &str = "mailbox_cancel_active_turn";
 
 /// The actor reply or inflight row went unobserved; closed receiver evidence belongs to that handle.
 #[derive(Debug)]
-pub(in crate::services::discord) struct StopUnobserved {
+pub struct StopUnobserved {
     closed_receiver: bool,
     reason: &'static str,
 }
 
 impl StopUnobserved {
-    pub(in crate::services::discord) fn reason(&self) -> &'static str {
+    pub fn reason(&self) -> &'static str {
         self.reason
     }
 }
 
 /// A channel's judged stop; `Ok(None)` with no active turn.
-pub(in crate::services::discord) type ChannelJudgement =
+pub type ChannelJudgement =
     Result<Option<ChannelStop>, StopUnobserved>;
 
 /// Whether `judgement` keeps the turn: a refused host or a turn that could not be read.
-pub(in crate::services::discord) fn keeps_turn(judgement: &ChannelJudgement) -> bool {
+pub fn keeps_turn(judgement: &ChannelJudgement) -> bool {
     match judgement {
         Ok(stop) => stop.as_ref().is_some_and(ChannelStop::refused),
         Err(_) => true,
     }
 }
 
-pub(in crate::services::discord) struct ChannelStop {
+pub struct ChannelStop {
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
@@ -57,7 +57,7 @@ pub(in crate::services::discord) struct ChannelStop {
 impl ChannelStop {
     /// Judges `channel`'s active turn. `approved` is a force-kill verdict's session; with
     /// `bind_unbound`, a token with no name is judged by its inflight row.
-    pub(in crate::services::discord) async fn judge(
+    pub async fn judge(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
@@ -113,7 +113,7 @@ impl ChannelStop {
     }
 
     /// Offline consumers may finish a directly observed closed receiver; reply loss stays unknown.
-    pub(in crate::services::discord) fn offline_if_closed(
+    pub fn offline_if_closed(
         judged: ChannelJudgement,
     ) -> ChannelJudgement {
         match judged {
@@ -150,29 +150,29 @@ impl ChannelStop {
         }
     }
 
-    pub(in crate::services::discord) fn refused(&self) -> bool {
+    pub fn refused(&self) -> bool {
         matches!(self.target, StopTarget::Refused { .. })
     }
 
     /// The judged session name, legacy or refused.
-    pub(in crate::services::discord) fn session(&self) -> Option<&str> {
+    pub fn session(&self) -> Option<&str> {
         match &self.target {
             StopTarget::Refused { name, .. } => Some(name),
             target => target.legacy_name().map(LegacyTmuxName::as_str),
         }
     }
 
-    pub(in crate::services::discord) fn legacy_name(&self) -> Option<&str> {
+    pub fn legacy_name(&self) -> Option<&str> {
         self.target.legacy_name().map(LegacyTmuxName::as_str)
     }
 
     /// The judged token, which keys the finish that may follow the stop.
-    pub(in crate::services::discord) fn token(&self) -> &Arc<CancelToken> {
+    pub fn token(&self) -> &Arc<CancelToken> {
         &self.token
     }
 
     /// A forced stop's intent on the judged token, recorded before its cancel is published.
-    pub(in crate::services::discord) fn intend_termination(&self, policy: TmuxCleanupPolicy) {
+    pub fn intend_termination(&self, policy: TmuxCleanupPolicy) {
         if self.target.effective_policy(policy).should_cleanup_tmux() {
             let expected = self.target.expected_binding();
             self.token.intend_termination(Some(expected));
@@ -181,7 +181,7 @@ impl ChannelStop {
 
     /// Cancels the judged token only while it is still the channel's turn, then records the
     /// tombstone under the name judged with it and binds the name the judge read.
-    pub(in crate::services::discord) async fn cancel(&self) -> CancelActiveTurnResult {
+    pub async fn cancel(&self) -> CancelActiveTurnResult {
         let mailbox = self.shared.mailbox(self.channel);
         let expected = self.token.clone();
         let reason = CANCEL_REASON.to_string();
@@ -193,7 +193,7 @@ impl ChannelStop {
     }
 
     /// A user stop's cancel as the mailbox decided it under the token's Herdr slot.
-    pub(crate) async fn cancel_user(&self) -> StopCancel {
+    pub async fn cancel_user(&self) -> StopCancel {
         if !self.same_actor() {
             return StopCancel::NotCurrent;
         }
@@ -224,7 +224,7 @@ impl ChannelStop {
         }
     }
 
-    pub(in crate::services::discord) async fn native(
+    pub async fn native(
         &self,
         reason: &str,
     ) -> Option<super::NativeStop> {
@@ -272,7 +272,7 @@ impl ChannelStop {
     }
 
     /// Stops the judged token on the judged target.
-    pub(in crate::services::discord) async fn stop(
+    pub async fn stop(
         &self,
         policy: TmuxCleanupPolicy,
         reason: &str,
@@ -282,7 +282,7 @@ impl ChannelStop {
     }
 
     /// The outcome of a judged turn the caller leaves unstopped.
-    pub(in crate::services::discord) fn unstopped(&self) -> StopOutcome {
+    pub fn unstopped(&self) -> StopOutcome {
         StopOutcome {
             termination_recorded: false,
             settlement: self.target.settlement(false),
@@ -315,7 +315,7 @@ fn unobserved(channel: ChannelId, error: String) -> StopUnobserved {
     }
 }
 
-pub(in crate::services::discord) enum CommandStop {
+pub enum CommandStop {
     NoActiveTurn,
     Native(super::NativeStop),
     Observed(bool),
@@ -331,7 +331,7 @@ pub(in crate::services::discord) enum CommandStop {
 
 /// Historical unnamed-stop behavior retained for regression tests.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) async fn begin_command_stop(
+pub async fn begin_command_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -341,7 +341,7 @@ pub(in crate::services::discord) async fn begin_command_stop(
 }
 
 /// A named user stop takes Herdr intent and Escape instead of any cancel.
-pub(in crate::services::discord) async fn begin_user_stop(
+pub async fn begin_user_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -354,7 +354,7 @@ pub(in crate::services::discord) async fn begin_user_stop(
 impl ChannelStop {
     /// Matches the row's turn nonce before handing the captured token to the actor's CAS.
     #[cfg(unix)]
-    pub(in crate::services::discord) async fn herdr_agent_stop(
+    pub async fn herdr_agent_stop(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
@@ -392,7 +392,7 @@ impl ChannelStop {
 
     /// A user stop judged once: only a live Herdr turn takes its `/stop`, on the token judged
     /// here; any other turn is left to the caller with nothing done.
-    pub(in crate::services::discord) async fn herdr_user_stop(
+    pub async fn herdr_user_stop(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,

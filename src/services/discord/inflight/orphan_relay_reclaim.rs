@@ -109,7 +109,7 @@ pub(in crate::services::discord) fn session_bound_relay_external_input_orphan_st
 }
 
 /// `now`-bound wrapper over [`session_bound_relay_external_input_orphan_shape_at`].
-pub(in crate::services::discord) fn session_bound_relay_external_input_orphan_shape(
+pub fn session_bound_relay_external_input_orphan_shape(
     state: &InflightTurnState,
 ) -> bool {
     session_bound_relay_external_input_orphan_shape_at(state, now_unix())
@@ -117,7 +117,7 @@ pub(in crate::services::discord) fn session_bound_relay_external_input_orphan_sh
 
 /// Outcome of [`downgrade_orphaned_session_bound_relay_owner_locked`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum OrphanRelayReclaimOutcome {
+pub enum OrphanRelayReclaimOutcome {
     /// The orphaned `SessionBoundRelay` owner was downgraded to `None` (the
     /// bridge-adapter backstop). The row now rejoins ownerless recovery.
     Downgraded,
@@ -149,7 +149,7 @@ pub(in crate::services::discord) enum OrphanRelayReclaimOutcome {
 /// row is downgraded and single delivery is guaranteed downstream by the
 /// send-point committed re-gate (`idle_relay_range_action` over a FRESH
 /// `effective_committed_offset`). See this module's header.
-pub(in crate::services::discord) fn downgrade_orphaned_session_bound_relay_owner_locked(
+pub fn downgrade_orphaned_session_bound_relay_owner_locked(
     provider: &ProviderKind,
     channel_id: u64,
     require_identity: &InflightTurnIdentity,
@@ -262,7 +262,7 @@ fn downgrade_orphan_owner_in_root(
 /// Watchdog / relay-recovery reclaim of the pinned episode's `SessionBoundRelay` row. The
 /// supervisor producer outlives the tmux watcher, so without a watcher the sink never hears it.
 /// The owner flips at once; the idle relay still waits the 300 s ownerless age from `updated_at`.
-pub(in crate::services::discord) fn reclaim_watcherless_session_bound_relay_owner(
+pub fn reclaim_watcherless_session_bound_relay_owner(
     shared: &crate::services::discord::SharedData,
     provider: &ProviderKind,
     channel_id: u64,
@@ -315,7 +315,7 @@ pub(in crate::services::discord) fn reclaim_watcherless_session_bound_relay_owne
 
 /// Outcome of [`mark_session_bound_relay_delivered_locked`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum MarkDeliveredOutcome {
+pub enum MarkDeliveredOutcome {
     /// The durable `session_bound_delivered` marker is now set on the row
     /// (either freshly stamped this call or already set — idempotent).
     Marked,
@@ -341,7 +341,7 @@ pub(in crate::services::discord) enum MarkDeliveredOutcome {
 /// under the lock guarantees the marker only ever lands on the SAME turn whose
 /// delivery was confirmed — never on a replacement turn. Idempotent: a row that
 /// already carries the marker returns `Marked` without a redundant write.
-pub(in crate::services::discord) fn mark_session_bound_relay_delivered_locked(
+pub fn mark_session_bound_relay_delivered_locked(
     provider: &ProviderKind,
     channel_id: u64,
     require_identity: &InflightTurnIdentity,

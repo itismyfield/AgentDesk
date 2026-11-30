@@ -15,7 +15,7 @@ use super::*;
 ///
 /// All outcomes are logged at trace/info level so the sweeper safety-net
 /// strikes are easy to spot when this hook misses.
-pub(in crate::services::discord) fn emit_explicit_inflight_cleanup_signal(
+pub fn emit_explicit_inflight_cleanup_signal(
     provider: &ProviderKind,
     channel_id: ChannelId,
     expected_user_msg_id: u64,
@@ -173,7 +173,7 @@ mod soft_terminal_authority;
 
 // #5175: the soft-terminal authority contract lives in its own module; keep it
 // reachable under the historical `turn_identity::` path the watcher globs in.
-pub(in crate::services::discord) use soft_terminal_authority::watcher_soft_terminal_has_turn_authority;
+pub use soft_terminal_authority::watcher_soft_terminal_has_turn_authority;
 pub(super) use soft_terminal_authority::{
     SoftTerminalAuthorityDenial, WatcherSoftTerminalAuthority,
 };
@@ -246,7 +246,7 @@ pub(super) fn pinned_finalizer_turn_id(
         .unwrap_or(0)
 }
 
-pub(in crate::services::discord) fn pinned_delivery_lease_key(
+pub fn pinned_delivery_lease_key(
     channel_id: poise::serenity_prelude::ChannelId,
     generation: u64,
     inflight_before_relay: Option<&crate::services::discord::inflight::InflightTurnState>,
@@ -491,7 +491,7 @@ pub(super) fn should_submit_restored_watcher_finalize(
 /// turn or an OLDER turn (`turn_start_offset < current_offset`), or there is no
 /// inflight, or it is `rebind_origin`/`user_msg_id == 0`, this returns FALSE and
 /// all existing behavior is preserved.
-pub(in crate::services::discord) fn committed_completion_is_stale_for_newer_turn(
+pub fn committed_completion_is_stale_for_newer_turn(
     inflight_before_relay: Option<&crate::services::discord::inflight::InflightTurnState>,
     inflight_state: Option<&crate::services::discord::inflight::InflightTurnState>,
     tmux_session_name: &str,
@@ -538,7 +538,7 @@ pub(in crate::services::discord) fn committed_completion_is_stale_for_newer_turn
 /// Narrow by construction: for a normal anchor completion (the inflight is THIS
 /// or an OLDER turn with `start < current_offset`, absent, or on a different
 /// session) this returns FALSE → the anchor cleanup runs as today.
-pub(in crate::services::discord) fn committed_anchor_cleanup_is_stale_for_newer_turn(
+pub fn committed_anchor_cleanup_is_stale_for_newer_turn(
     inflight_before_relay: Option<&crate::services::discord::inflight::InflightTurnState>,
     inflight_state: Option<&crate::services::discord::inflight::InflightTurnState>,
     tmux_session_name: &str,

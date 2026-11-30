@@ -35,11 +35,11 @@ use crate::services::turn_orchestrator::{DispatchLease, Intervention, QueueIdent
 use super::super::{Error, SharedData};
 
 /// The hosted-TUI promote gate's future, borrowed from its arguments.
-pub(in crate::services::discord) type PromoteBlockedFuture<'a> =
+pub type PromoteBlockedFuture<'a> =
     Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
 /// A router future borrowed from its arguments.
-pub(in crate::services::discord) type PortFuture<'a, T> =
+pub type PortFuture<'a, T> =
     Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[cfg(unix)]
@@ -69,7 +69,7 @@ type InjectQueuedHead = for<'a> fn(
 ) -> PortFuture<'a, InjectAttempt>;
 
 /// One dequeued intervention's queued admission request, as the router's admission takes it.
-pub(in crate::services::discord) struct QueuedAdmission<'a> {
+pub struct QueuedAdmission<'a> {
     pub provider: ProviderKind,
     pub channel_id: ChannelId,
     pub intervention: &'a Intervention,
@@ -82,7 +82,7 @@ pub(in crate::services::discord) struct QueuedAdmission<'a> {
 }
 
 /// How a queued admission ended; only an admitted intake runs the caller's step and finishes.
-pub(in crate::services::discord) enum QueuedRun {
+pub enum QueuedRun {
     /// Deferred, refused a non-portable attachment, or consumed into a held request.
     NotAdmitted,
     /// Admission could not restore the dequeued head.
@@ -95,7 +95,7 @@ pub(in crate::services::discord) enum QueuedRun {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) struct RouterPorts {
+pub struct RouterPorts {
     /// Wakes the channel's owner drive.
     #[cfg(unix)]
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),

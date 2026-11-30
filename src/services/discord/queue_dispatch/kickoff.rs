@@ -6,13 +6,13 @@ use crate::services::discord::shared_state::{PortFuture, QueuedAdmission, Queued
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "cancel_backstop_race_support_tests.rs"]
-pub(in crate::services::discord) mod cancel_backstop_test_support;
+pub mod cancel_backstop_test_support;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "owner_race_hook_test_support.rs"]
 mod owner_race_hook_test_support;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use owner_race_hook_test_support::{
+pub use owner_race_hook_test_support::{
     before_take, install_owner_race_pause, owner_race_kick_attempts, owner_race_pause,
     pause_before_take,
 };
@@ -25,7 +25,7 @@ pub(in crate::services::discord) enum KickoffLane {
     QueuedOnly(&'static str),
 }
 
-pub(in crate::services::discord) async fn kickoff_idle_queue_channel(
+pub async fn kickoff_idle_queue_channel(
     deps: &IntakeDeps<'_>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -288,7 +288,7 @@ async fn kickoff_queue_channel_inner(
 /// handoff injections sit idle because no turn-completion event triggers
 /// the dequeue chain.
 /// The name a queued turn runs under: its author's Discord name, or a stable stand-in.
-pub(in crate::services::discord) async fn queued_owner_name(
+pub async fn queued_owner_name(
     http: &serenity::Http,
     author: UserId,
 ) -> String {
@@ -301,7 +301,7 @@ pub(in crate::services::discord) async fn queued_owner_name(
     }
 }
 
-pub(in crate::services::discord) async fn kickoff_idle_queues(
+pub async fn kickoff_idle_queues(
     ctx: &serenity::Context,
     shared: &Arc<SharedData>,
     token: &str,
@@ -320,7 +320,7 @@ pub(in crate::services::discord) async fn kickoff_idle_queues(
     .await
 }
 
-pub(in crate::services::discord) async fn kickoff_idle_queues_with_deps(
+pub async fn kickoff_idle_queues_with_deps(
     deps: &IntakeDeps<'_>,
     provider: &ProviderKind,
 ) -> usize {

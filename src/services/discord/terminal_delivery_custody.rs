@@ -174,7 +174,7 @@ mod codex_absence {
 pub(crate) use codex_absence::codex_absent_launch_clear;
 
 /// Lets runtime callers below Discord read this store; `HealthRegistry::new` installs it.
-pub(crate) fn install_runtime_reads() {
+pub fn install_runtime_reads() {
     use crate::services::tui_prompt_dedupe::terminal_custody::{TerminalCustody, install};
     install(TerminalCustody {
         retains_channel,
@@ -184,7 +184,7 @@ pub(crate) fn install_runtime_reads() {
 
 /// Test entry points install the Codex row reader and these custody reads themselves.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn install_dl_ports_for_tests() {
+pub fn install_dl_ports_for_tests() {
     crate::services::discord::install_codex_absence_reader();
     install_runtime_reads();
 }
@@ -320,7 +320,7 @@ async fn lock(path: &Path) -> Result<DeliveryRecordLock, String> {
 /// A successful return means the exact retry payload reached a file and
 /// `fsync_parent_dir` returned `Ok` (no flush on Windows). The initial snapshot cannot be replaced on retry;
 /// receipt/cleanup progress recorded by the terminal adapter is preserved.
-pub(in crate::services::discord) async fn persist(
+pub async fn persist(
     key: &str,
     payload: &Value,
 ) -> Result<(), String> {
@@ -368,7 +368,7 @@ async fn persist_at(root: &Path, key: &str, payload: &Value) -> Result<(), Strin
 
 /// Called by message_outbox_loop, including after restart. A failed resume
 /// keeps custody; only the terminal adapter can attest that it is settled.
-pub(crate) async fn drain(registry: &impl ChannelRuntimeLookup) {
+pub async fn drain(registry: &impl ChannelRuntimeLookup) {
     let result = match root() {
         Ok(root) => {
             drain_with(&root, |mut payload, checkpoint| async move {
@@ -391,7 +391,7 @@ pub(crate) async fn drain(registry: &impl ChannelRuntimeLookup) {
 
 /// Whether a retained episode may belong to `channel`, read without taking record locks; a record
 /// that does not parse counts, since its channel cannot be ruled out.
-pub(crate) fn retains_channel(channel: u64) -> Result<bool, String> {
+pub fn retains_channel(channel: u64) -> Result<bool, String> {
     retains_channel_at(&root()?, channel)
 }
 

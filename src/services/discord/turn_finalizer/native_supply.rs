@@ -14,9 +14,9 @@ use std::sync::Mutex;
 #[path = "native_abstain.rs"]
 pub(in crate::services::discord::turn_finalizer) mod native_abstain;
 #[path = "native_completion.rs"]
-pub(in crate::services::discord) mod native_completion;
+pub mod native_completion;
 #[path = "native_terminal.rs"]
-pub(in crate::services::discord) mod native_terminal;
+pub mod native_terminal;
 #[path = "native_binding.rs"]
 pub(in crate::services::discord) mod source_binding;
 
@@ -41,7 +41,7 @@ struct Port {
     pending: Mutex<HashMap<String, Job>>,
 }
 
-pub(in crate::services::discord) fn port(
+pub fn port(
     channel: u64,
     shared: Arc<SharedData>,
     bindings: Arc<dyn BindingEvents>,

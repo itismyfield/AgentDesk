@@ -21,7 +21,7 @@ fn should_log_sweep_report(report: SweepPassReport, sweeps_since_heartbeat: u64)
 /// Spawn the long-lived background task that runs the stall sweeper at the
 /// configured interval until the runtime exits. Should be called once per
 /// provider during dcserver bootstrap.
-pub(in crate::services::discord) fn spawn_placeholder_sweeper(
+pub fn spawn_placeholder_sweeper(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
     provider: ProviderKind,
@@ -56,7 +56,7 @@ pub(in crate::services::discord) fn spawn_placeholder_sweeper(
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::services::discord) struct TickReport {
+pub struct TickReport {
     pass: SweepPassReport,
     drained_abort_markers: usize,
     swept_orphan_anchors: usize,
@@ -74,7 +74,7 @@ impl TickReport {
 }
 
 /// One sweeper tick: the row pass, then the durable-record drains in fixed order.
-pub(in crate::services::discord) async fn run_placeholder_sweeper_tick(
+pub async fn run_placeholder_sweeper_tick(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

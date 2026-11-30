@@ -26,7 +26,7 @@ pub(in crate::services::discord) async fn blocked(
     }
 }
 
-pub(in crate::services::discord) async fn lookup(
+pub async fn lookup(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: u64,

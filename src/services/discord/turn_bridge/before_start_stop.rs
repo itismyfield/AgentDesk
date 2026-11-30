@@ -26,7 +26,7 @@ const NOTICE_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::fr
 const ADMITTED_ABORT_NOTICE: &str = "⏹ 중단됨";
 
 /// The bridge exit; true keeps the turn held. A held row is never sealed or closed by policy.
-pub(in crate::services::discord) async fn exit_held(
+pub async fn exit_held(
     shared: &Arc<SharedData>,
     gateway: &dyn TurnGateway,
     actor: &Arc<CancelToken>,
@@ -271,7 +271,7 @@ fn stop_reply_target(row: &InflightTurnState) -> Option<MessageId> {
 
 /// The stop notice as a reply to `row`'s message, for a body O owns. The turn nonce names the
 /// send, so a resend after a lost ack is deduplicated rather than shown twice.
-pub(in crate::services::discord) async fn send_stop_reply(
+pub async fn send_stop_reply(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     row: &InflightTurnState,
@@ -312,7 +312,7 @@ async fn mailbox_owns(mailbox: &ChannelMailboxHandle, actor: &Arc<CancelToken>) 
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) async fn consume_once(
+pub async fn consume_once(
     shared: &Arc<SharedData>,
     fin: &TurnFinalizer,
     actor: &Arc<CancelToken>,
@@ -340,7 +340,7 @@ pub(in crate::services::discord) async fn consume_once(
 
 /// The typed close of the row the notice ACK returned. The captured actor's own step clears its
 /// receipt and only then releases the turn, so a successor never starts over it.
-pub(in crate::services::discord) fn policy_intent(
+pub fn policy_intent(
     shared: &Arc<SharedData>,
     actor: &Arc<CancelToken>,
     row: &InflightTurnState,
@@ -388,11 +388,11 @@ pub(in crate::services::discord) fn policy_intent(
 #[path = "before_start_stop_hook_test_support.rs"]
 mod before_start_stop_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod test_hooks {
-    pub(in crate::services::discord) use super::before_start_stop_hook_tests::STOP_AT;
+pub mod test_hooks {
+    pub use super::before_start_stop_hook_tests::STOP_AT;
     pub(super) use super::before_start_stop_hook_tests::{boundary, submitting};
     #[cfg(unix)]
-    pub(in crate::services::discord) use super::before_start_stop_hook_tests::{
+    pub use super::before_start_stop_hook_tests::{
         observe, submitted,
     };
 }

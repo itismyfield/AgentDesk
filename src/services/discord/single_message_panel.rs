@@ -27,7 +27,7 @@ pub(in crate::services::discord) fn single_message_panel_spinner_frame(
     SINGLE_MESSAGE_PANEL_SPINNER_FRAMES[index % SINGLE_MESSAGE_PANEL_SPINNER_FRAMES.len()]
 }
 
-pub(in crate::services::discord) fn enabled() -> bool {
+pub fn enabled() -> bool {
     static CACHED: OnceLock<bool> = OnceLock::new();
     *CACHED.get_or_init(|| {
         let enabled = configured_enabled();
@@ -43,7 +43,7 @@ fn configured_enabled() -> bool {
 }
 
 // Footer writes are retired; callers keep the flag arguments until the legacy panel path goes.
-pub(in crate::services::discord) fn footer_mode_enabled(
+pub fn footer_mode_enabled(
     _single_message_panel_enabled: bool,
 ) -> bool {
     false
@@ -446,7 +446,7 @@ pub(in crate::services::discord) fn finalize_streaming_footer(
 /// animated footer/Tasks block is replaced by this single static line so the
 /// user can tell the turn was cut short by a restart rather than left hanging
 /// on a frozen spinner forever.
-pub(in crate::services::discord) const STARTUP_RECLAIM_STOP_MARKER: &str = "⏹ (재시작으로 중단됨)";
+pub const STARTUP_RECLAIM_STOP_MARKER: &str = "⏹ (재시작으로 중단됨)";
 
 /// #3412: true when `text` still carries a LIVE animated footer that a prior
 /// generation left frozen — either a single-message streaming status line
@@ -610,7 +610,7 @@ fn line_starts_with_spinner_glyph(line: &str) -> bool {
 /// renderable. Returns `None` when there is no frozen TAIL footer to reclaim (so
 /// the caller can skip the edit) — the body itself is NEVER mutated, and a
 /// mid-body footer quote never matches.
-pub(in crate::services::discord) fn reclaim_finalize_text(
+pub fn reclaim_finalize_text(
     last_edit_text: &str,
     provider: &super::ProviderKind,
 ) -> Option<String> {

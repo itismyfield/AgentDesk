@@ -10,7 +10,7 @@ use super::response_chunks::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum CardPostReconcile {
+pub enum CardPostReconcile {
     Found(u64),
     Ambiguous(String),
     Transient(String),
@@ -18,13 +18,13 @@ pub(in crate::services::discord) enum CardPostReconcile {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct CardBot {
+pub struct CardBot {
     pub(in crate::services::discord) key: String,
     pub(in crate::services::discord) http: Arc<serenity::Http>,
 }
 
 impl CardBot {
-    pub(in crate::services::discord) fn new(
+    pub fn new(
         key: impl Into<String>,
         http: Arc<serenity::Http>,
     ) -> Self {
@@ -36,12 +36,12 @@ impl CardBot {
 }
 
 #[derive(Clone, Default)]
-pub(in crate::services::discord) struct CardDeliveryClients {
+pub struct CardDeliveryClients {
     bots: Vec<CardBot>,
 }
 
 impl CardDeliveryClients {
-    pub(in crate::services::discord) fn new(bots: impl IntoIterator<Item = CardBot>) -> Self {
+    pub fn new(bots: impl IntoIterator<Item = CardBot>) -> Self {
         let mut unique = Vec::<CardBot>::new();
         for bot in bots {
             if !unique.iter().any(|existing| existing.key == bot.key) {
@@ -63,13 +63,13 @@ impl CardDeliveryClients {
         self.bots.first()
     }
 
-    pub(in crate::services::discord) fn by_key(&self, key: &str) -> Option<&CardBot> {
+    pub fn by_key(&self, key: &str) -> Option<&CardBot> {
         self.bots.iter().find(|bot| bot.key == key)
     }
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::services::discord) enum TaskCardTransportError {
+pub enum TaskCardTransportError {
     #[error("{0}")]
     Transient(String),
     #[error("{0}")]
@@ -79,7 +79,7 @@ pub(in crate::services::discord) enum TaskCardTransportError {
 }
 
 #[allow(async_fn_in_trait)]
-pub(in crate::services::discord) trait TaskCardTransport:
+pub trait TaskCardTransport:
     Send + Sync
 {
     async fn post_card(
@@ -113,12 +113,12 @@ pub(in crate::services::discord) trait TaskCardTransport:
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct DiscordTaskCardTransport {
+pub struct DiscordTaskCardTransport {
     shared: Arc<super::super::SharedData>,
 }
 
 impl DiscordTaskCardTransport {
-    pub(in crate::services::discord) fn new(shared: Arc<super::super::SharedData>) -> Self {
+    pub fn new(shared: Arc<super::super::SharedData>) -> Self {
         Self { shared }
     }
 }

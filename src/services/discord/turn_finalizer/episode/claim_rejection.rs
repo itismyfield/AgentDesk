@@ -1,7 +1,7 @@
 use super::{ProviderKind, TurnKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum ClaimRejection {
+pub enum ClaimRejection {
     IdentityMismatch,
     NativeControlCustodyDenied,
     ActorMiss,

@@ -1,15 +1,15 @@
 use super::*;
-pub(in crate::services::discord) mod backstop;
-pub(super) mod held_sources;
-pub(in crate::services::discord) mod human_input;
-pub(crate) mod input_owner;
+pub mod backstop;
+pub mod held_sources;
+pub mod human_input;
+pub mod input_owner;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use input_owner::admission as input_admission;
-pub(in crate::services::discord) use input_owner::ingress as input_ingress;
-pub(crate) mod retained_notice;
+pub use input_owner::admission as input_admission;
+pub use input_owner::ingress as input_ingress;
+pub mod retained_notice;
 pub(in crate::services) use backstop::BackstopSlot;
-pub(in crate::services::discord) use backstop::spawn_turn_completion_idle_queue_listener;
-pub(super) use backstop::{
+pub use backstop::spawn_turn_completion_idle_queue_listener;
+pub use backstop::{
     DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY, arm_event_backstop_after_no_start_if_queue_nonempty,
     arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
     schedule_deferred_idle_queue_kickoff_immediate,
@@ -20,22 +20,22 @@ use backstop::{
     emit_idle_queue_backstop_warn, idle_queue_backstop_backlog_units,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use backstop::{
+pub use backstop::{
     idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests,
 };
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
-pub(in crate::services::discord) mod cancel_backstop_test_support;
+pub mod cancel_backstop_test_support;
 
-pub(in crate::services::discord) mod auto_queue_eligibility;
-pub(crate) mod decision_drain;
-pub(in crate::services::discord) mod queued_head_inject;
-pub(in crate::services::discord) mod transport;
+pub mod auto_queue_eligibility;
+pub mod decision_drain;
+pub mod queued_head_inject;
+pub mod transport;
 mod turn_admission;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
-pub(super) use turn_admission::{
+pub use turn_admission::{
     input_persistence_refusal_notice, mailbox_enqueue_observed_intervention,
     mailbox_recovery_kickoff, mailbox_try_start_turn_adopting, mailbox_try_start_turn_behind_queue,
     mailbox_try_start_turn_kinded_with_feedback, mailbox_try_start_turn_unless_released,
@@ -49,11 +49,11 @@ tokio::task_local! {
 #[path = "queue_io/idle_queue_kick_hook_test_support.rs"]
 mod idle_queue_kick_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use idle_queue_kick_hook_tests::{
+pub use idle_queue_kick_hook_tests::{
     IdleQueueKickHookResetForTests, set_idle_queue_kick_hook_for_tests,
 };
 
-pub(in crate::services::discord) async fn mailbox_cancel_queued_primary_message(
+pub async fn mailbox_cancel_queued_primary_message(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -77,14 +77,14 @@ pub(in crate::services::discord) async fn mailbox_cancel_queued_primary_message(
     result
 }
 
-pub(in crate::services::discord) struct CancelledInput {
+pub struct CancelledInput {
     pub author: u64,
     pub id: u64,
     pub text: String,
 }
 
 #[derive(Default)]
-pub(in crate::services::discord) struct CancelAllReport {
+pub struct CancelAllReport {
     pub queued: Vec<CancelledInput>,
     pub retained: Vec<CancelledInput>,
     pub uncertain: usize,
@@ -93,7 +93,7 @@ pub(in crate::services::discord) struct CancelAllReport {
     pub count_unknown: bool,
 }
 
-pub(in crate::services::discord) async fn mailbox_cancel_all_waiting(
+pub async fn mailbox_cancel_all_waiting(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -213,7 +213,7 @@ pub(in crate::services::discord) async fn mailbox_cancel_all_waiting(
     report
 }
 
-pub(super) async fn with_post_enqueue_idle_queue_kick_suppressed<F>(future: F) -> F::Output
+pub async fn with_post_enqueue_idle_queue_kick_suppressed<F>(future: F) -> F::Output
 where
     F: std::future::Future,
 {
@@ -244,7 +244,7 @@ fn race_loss_requeue_snapshot_has_idle_kickable_backlog(
         && idle_queue_snapshot_has_kickable_backlog(shared, provider, channel_id, snapshot)
 }
 
-pub(super) fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
+pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel_id: ChannelId,
@@ -328,7 +328,7 @@ pub(super) fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
 }
 
 /// A resumed writer wakes its V2 owner even while a foreground turn holds the channel.
-pub(super) fn schedule_writer_ready_queue_kick(
+pub fn schedule_writer_ready_queue_kick(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel_id: ChannelId,
@@ -350,7 +350,7 @@ pub(super) fn schedule_writer_ready_queue_kick(
     });
 }
 
-pub(super) fn schedule_post_enqueue_idle_queue_kick(
+pub fn schedule_post_enqueue_idle_queue_kick(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel_id: ChannelId,
@@ -408,7 +408,7 @@ pub(super) fn schedule_post_enqueue_idle_queue_kick(
     });
 }
 
-pub(super) async fn kick_idle_queue_channel_if_context_available(
+pub async fn kick_idle_queue_channel_if_context_available(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -420,7 +420,7 @@ pub(super) async fn kick_idle_queue_channel_if_context_available(
 
 /// The queued-only lane's kick: it may paste the first ready input into a busy TUI and nothing
 /// else, so it never reports a started turn.
-pub(super) async fn kick_queued_only_channel_if_context_available(
+pub async fn kick_queued_only_channel_if_context_available(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,

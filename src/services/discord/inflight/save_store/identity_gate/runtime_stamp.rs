@@ -6,14 +6,14 @@ use crate::services::discord::turn_bridge::{tmux_generation_file_mtime_ns, tmux_
 use crate::services::discord::{ChannelId, MessageId, SharedData};
 use captured_terminal_admission::{ParkedProof, captured_binding_matches};
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(in crate::services::discord) struct TuiTerminalRange {
-    pub(in crate::services::discord) identity: InflightTurnIdentity,
-    pub(in crate::services::discord) result: String,
-    pub(in crate::services::discord) rollout_path: String,
-    pub(in crate::services::discord) session_id: String,
-    pub(in crate::services::discord) source: ExactJsonlSourceIdentity,
+pub struct TuiTerminalRange {
+    pub identity: InflightTurnIdentity,
+    pub result: String,
+    pub rollout_path: String,
+    pub session_id: String,
+    pub source: ExactJsonlSourceIdentity,
     #[serde(default)]
-    pub(in crate::services::discord) source_file_identity: Option<(u64, u64)>,
+    pub source_file_identity: Option<(u64, u64)>,
     /// How the admitted frame's provider record ended the turn; `Completed` is not written, so a
     /// completed range keeps its earlier bytes and older ranges read as `Completed`.
     #[serde(default, skip_serializing_if = "NativeTerminalKind::is_completed")]
@@ -25,7 +25,7 @@ pub(in crate::services::discord) struct TuiTerminalRange {
     #[serde(skip)]
     parked: Option<Box<ParkedProof>>,
 }
-pub(in crate::services::discord) type CodexRange = TuiTerminalRange;
+pub type CodexRange = TuiTerminalRange;
 
 fn nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
@@ -54,7 +54,7 @@ fn binding_matches(tmux: &str, path: &Path, session: &str, offsets: [u64; 2]) ->
 }
 
 impl InflightTurnState {
-    pub(in crate::services::discord) fn requires_pinned_terminal_recovery(&self) -> bool {
+    pub fn requires_pinned_terminal_recovery(&self) -> bool {
         match (self.provider_kind(), self.runtime_kind) {
             (Some(ProviderKind::Claude), Some(RuntimeHandoffKind::ClaudeTui)) => {
                 self.tui_terminal_source_file_identity.is_some()
@@ -337,7 +337,7 @@ impl TuiTerminalRange {
 
     /// Reconstruct only previously admitted evidence; live validation remains
     /// the existing publisher's responsibility.
-    pub(in crate::services::discord) fn from_retained_tui_terminal(
+    pub fn from_retained_tui_terminal(
         row: &InflightTurnState,
     ) -> Option<Self> {
         if !row.requires_pinned_terminal_recovery() {
@@ -374,7 +374,7 @@ impl TuiTerminalRange {
         self.source_path(false)
     }
 
-    pub(in crate::services::discord) fn receipt_source_path(&self) -> Option<PathBuf> {
+    pub fn receipt_source_path(&self) -> Option<PathBuf> {
         self.source_path(true)
     }
 
@@ -545,7 +545,7 @@ impl TuiTerminalRange {
     }
 }
 
-pub(in crate::services::discord) fn stamp_runtime_handoff_if_matches_identity<
+pub fn stamp_runtime_handoff_if_matches_identity<
     T: GuardedStampTarget,
 >(
     state: T,
@@ -1262,7 +1262,7 @@ impl InflightTurnState {
     /// Captured native completions require the reader's file, generation and
     /// original actor. Invalid evidence never degrades to an unpinned Done;
     /// Codex callers without a captured source retain their established gate.
-    pub(in crate::services::discord) async fn admit_tui_terminal_frame(
+    pub async fn admit_tui_terminal_frame(
         &mut self,
         baseline: &mut InflightTurnState,
         expected: &InflightTurnIdentity,

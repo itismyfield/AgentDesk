@@ -4,7 +4,7 @@ use crate::services::turn_orchestrator::{
     ClaimObservation, TryStartTurnResult, TurnAdmissionOrder,
 };
 
-pub(in crate::services::discord) async fn mailbox_try_start_turn_kinded_with_feedback(
+pub async fn mailbox_try_start_turn_kinded_with_feedback(
     shared: &SharedData,
     channel_id: ChannelId,
     cancel_token: Arc<CancelToken>,
@@ -27,7 +27,7 @@ pub(in crate::services::discord) async fn mailbox_try_start_turn_kinded_with_fee
 /// #5937 — the Discord text-intake claim. Unlike recovery, reaper and healing
 /// claims, this one is inbound traffic, so it waits behind anything already
 /// queued for the channel instead of taking an idle slot ahead of it.
-pub(in crate::services::discord) async fn mailbox_try_start_turn_behind_queue(
+pub async fn mailbox_try_start_turn_behind_queue(
     shared: &SharedData,
     channel_id: ChannelId,
     cancel_token: Arc<CancelToken>,
@@ -56,7 +56,7 @@ pub(in crate::services::discord) async fn mailbox_try_start_turn_behind_queue(
 /// Recovery re-mint of a persisted episode: refused by the mailbox actor, in
 /// the same step as the claim, when that episode did not start after the last
 /// exact release.
-pub(in crate::services::discord) async fn mailbox_try_start_turn_unless_released(
+pub async fn mailbox_try_start_turn_unless_released(
     shared: &SharedData,
     channel_id: ChannelId,
     cancel_token: Arc<CancelToken>,
@@ -78,7 +78,7 @@ pub(in crate::services::discord) async fn mailbox_try_start_turn_unless_released
 
 /// Row -> lease re-adoption: the claim's own step refuses the ROW's episode unless it
 /// started after the last exact release, and records the installed token as started.
-pub(in crate::services::discord) async fn mailbox_try_start_turn_adopting(
+pub async fn mailbox_try_start_turn_adopting(
     shared: &SharedData,
     channel_id: ChannelId,
     cancel_token: Arc<CancelToken>,
@@ -216,7 +216,7 @@ async fn mailbox_try_start_turn_ordered(
     result
 }
 
-pub(in crate::services::discord) async fn mailbox_recovery_kickoff(
+pub async fn mailbox_recovery_kickoff(
     shared: &SharedData,
     channel_id: ChannelId,
     cancel_token: Arc<CancelToken>,
@@ -260,7 +260,7 @@ pub(in crate::services::discord) async fn mailbox_recovery_kickoff(
 mod tests;
 
 /// Replies to each source whose input could not be stored, asking the author to resend it.
-pub(in crate::services::discord) async fn input_persistence_refusal_notice(
+pub async fn input_persistence_refusal_notice(
     shared: &SharedData,
     channel: ChannelId,
     sources: &[u64],
@@ -291,7 +291,7 @@ pub(in crate::services::discord) async fn input_persistence_refusal_notice(
 
 /// `observed` is the claim observation of the snapshot that
 /// classified `intervention` (catch-up); `None` for live intake.
-pub(in crate::services::discord) async fn mailbox_enqueue_observed_intervention(
+pub async fn mailbox_enqueue_observed_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,

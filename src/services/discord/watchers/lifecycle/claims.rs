@@ -13,16 +13,16 @@ pub(crate) enum WatcherClaimAction {
 // handle, not a tmux process, and `turn_bridge` threads it on every target.
 // It therefore lives in the cfg-independent `tmux_watcher_registry` module;
 // this re-export keeps the `tmux::WatcherClaimIncarnation` path unchanged.
-pub(in crate::services::discord) use crate::services::discord::tmux_watcher_registry::WatcherClaimIncarnation;
+pub use crate::services::discord::tmux_watcher_registry::WatcherClaimIncarnation;
 // `ClaimAdoptionEvictionGuard` is deliberately not re-exported: every caller
 // binds it as `let _guard = evict_claim_before_adoption_for_test(..)` and never
 // names the type, matching the guard-type policy stated in
 // `tmux_watcher_registry.rs`.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use crate::services::discord::tmux_watcher_registry::evict_claim_before_adoption_for_test;
+pub use crate::services::discord::tmux_watcher_registry::evict_claim_before_adoption_for_test;
 
 #[derive(Debug, Clone)]
-pub(crate) struct WatcherClaimOutcome {
+pub struct WatcherClaimOutcome {
     pub(crate) action: WatcherClaimAction,
     owner_channel_id: ChannelId,
     incarnation: WatcherClaimIncarnation,
@@ -41,7 +41,7 @@ impl WatcherClaimOutcome {
         }
     }
 
-    pub(crate) fn owner_channel_id(&self) -> ChannelId {
+    pub fn owner_channel_id(&self) -> ChannelId {
         self.owner_channel_id
     }
 
@@ -49,7 +49,7 @@ impl WatcherClaimOutcome {
         &self.incarnation
     }
 
-    pub(crate) fn should_spawn(&self) -> bool {
+    pub fn should_spawn(&self) -> bool {
         matches!(
             self.action,
             WatcherClaimAction::SpawnFresh
@@ -59,7 +59,7 @@ impl WatcherClaimOutcome {
         )
     }
 
-    pub(crate) fn replaced_existing(&self) -> bool {
+    pub fn replaced_existing(&self) -> bool {
         matches!(
             self.action,
             WatcherClaimAction::SpawnReplacedStale
@@ -68,7 +68,7 @@ impl WatcherClaimOutcome {
         )
     }
 
-    pub(crate) fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self.action {
             WatcherClaimAction::SpawnFresh => "spawn_fresh",
             WatcherClaimAction::SpawnReplacedStale => "spawn_replaced_stale",
@@ -94,7 +94,7 @@ pub(crate) fn find_watcher_by_tmux_session(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ThreadFollowUpParent {
+pub struct ThreadFollowUpParent {
     channel_id: ChannelId,
     provenance: &'static str,
 }
@@ -115,13 +115,13 @@ impl ThreadFollowUpParent {
     }
 }
 
-pub(crate) fn thread_follow_up_parent_from_live(
+pub fn thread_follow_up_parent_from_live(
     thread_parent_channel_id: Option<ChannelId>,
 ) -> Option<ThreadFollowUpParent> {
     thread_parent_channel_id.map(ThreadFollowUpParent::live_discord)
 }
 
-pub(crate) fn thread_follow_up_parent_channel_id(
+pub fn thread_follow_up_parent_channel_id(
     channel_id: ChannelId,
     logical_channel_id: Option<u64>,
     thread_id: Option<u64>,
@@ -196,7 +196,7 @@ pub(crate) fn restore_scan_should_skip_existing_watcher(
 /// A claim on a Herdr pane whose execution no reconcile admitted: nothing was claimed,
 /// reused or replaced, so there is no owner to adopt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WatchWithheld;
+pub struct WatchWithheld;
 
 /// The Herdr admission check a claim runs under the registry lock; the guard keeps the
 /// admission map locked until the claim commits. Takes no source authority.
@@ -226,7 +226,7 @@ fn admit_claim(
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Parks this thread's claim after its admission read until the test resumes it.
-    pub(crate) static CLAIM_PAUSE: std::cell::RefCell<
+    pub static CLAIM_PAUSE: std::cell::RefCell<
         Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     > = const { std::cell::RefCell::new(None) };
 }
@@ -329,7 +329,7 @@ pub(in crate::services::discord) fn try_claim_watcher_for_host(
 /// preserves the existing new-turn recovery behavior without allowing two
 /// owners for one tmux session.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn claim_or_reuse_watcher(
+pub fn claim_or_reuse_watcher(
     watchers: &TmuxWatcherRegistry,
     channel_id: ChannelId,
     handle: TmuxWatcherHandle,
@@ -339,7 +339,7 @@ pub(in crate::services::discord) fn claim_or_reuse_watcher(
     claim_watcher(watchers, channel_id, handle, provider, source, false, None)
 }
 
-pub(in crate::services::discord) fn claim_or_reuse_watcher_for_host(
+pub fn claim_or_reuse_watcher_for_host(
     watchers: &TmuxWatcherRegistry,
     channel_id: ChannelId,
     handle: TmuxWatcherHandle,
@@ -357,7 +357,7 @@ pub(in crate::services::discord) fn claim_or_reuse_watcher_for_host(
 /// proves that the persisted Codex render seed belongs to an earlier provider
 /// turn: reusing that incumbent would keep the stale Discord anchor alive.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn claim_or_replace_watcher(
+pub fn claim_or_replace_watcher(
     watchers: &TmuxWatcherRegistry,
     channel_id: ChannelId,
     handle: TmuxWatcherHandle,
@@ -367,7 +367,7 @@ pub(in crate::services::discord) fn claim_or_replace_watcher(
     claim_watcher(watchers, channel_id, handle, provider, source, true, None)
 }
 
-pub(in crate::services::discord) fn claim_or_replace_watcher_for_host(
+pub fn claim_or_replace_watcher_for_host(
     watchers: &TmuxWatcherRegistry,
     channel_id: ChannelId,
     handle: TmuxWatcherHandle,
@@ -624,7 +624,7 @@ fn claim_watcher_for_host(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn claim_cross_channel_tmux_watcher_for_test(
+pub fn claim_cross_channel_tmux_watcher_for_test(
     requested_channel_id: ChannelId,
     existing_channel_id: ChannelId,
     thread_parent_channel_id: Option<ChannelId>,

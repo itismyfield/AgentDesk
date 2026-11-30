@@ -90,14 +90,14 @@ use crate::services::provider::ProviderKind;
 /// A successful read, a genuinely absent store, or a present store whose
 /// coverage cannot be interpreted.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum ReceiptIndexRead {
+pub enum ReceiptIndexRead {
     Ready(ReceiptIndex),
     Absent,
     Unknown(ReceiptIndexUnknownReason),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum ReceiptIndexUnknownReason {
+pub enum ReceiptIndexUnknownReason {
     ReceiptStoreUnreadable,
 }
 
@@ -121,7 +121,7 @@ struct FrontierPrefix {
 /// Merged delivered-range unions per projection key, plus the record's single
 /// frontier prefix.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(in crate::services::discord) struct ReceiptIndex {
+pub struct ReceiptIndex {
     /// Sorted and merged by [`ReceiptIndex::from_record`]; [`ReceiptIndex::covers`]
     /// relies on both properties.
     receipt_ranges: HashMap<ReceiptProjectionKey, Vec<(u64, u64)>>,
@@ -129,7 +129,7 @@ pub(in crate::services::discord) struct ReceiptIndex {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum CoverageProvenance {
+pub enum CoverageProvenance {
     ExactReceipt,
     FrontierPrefix,
     Mixed,
@@ -199,7 +199,7 @@ impl ReceiptIndex {
     }
 
     /// Label coverage without changing `covers`; exact union evidence takes precedence.
-    pub(in crate::services::discord) fn coverage_provenance(
+    pub fn coverage_provenance(
         &self,
         provider: &ProviderKind,
         tmux_session_name: &str,
@@ -245,7 +245,7 @@ impl ReceiptIndex {
     /// asked for them to be clipped. It also does not detect the rewrite — a
     /// transcript that shrank and then regrew past the old frontier presents the
     /// same length as one that never shrank.
-    pub(in crate::services::discord) fn with_frontier_clamped_to_eof(
+    pub fn with_frontier_clamped_to_eof(
         mut self,
         transcript_len: u64,
     ) -> Self {
@@ -312,7 +312,7 @@ fn sort_and_merge(ranges: &mut Vec<(u64, u64)>) {
 /// conservative contract), so `symlink_metadata` performs the one further
 /// classification this module needs: a missing path is `Absent`, and a path that
 /// exists or cannot be stat'ed is `Unknown`.
-pub(in crate::services::discord) fn read_receipt_index_at(path: &Path) -> ReceiptIndexRead {
+pub fn read_receipt_index_at(path: &Path) -> ReceiptIndexRead {
     if let Some(record) = read_record_at(path) {
         return match ReceiptIndex::from_record(&record) {
             Ok(index) => ReceiptIndexRead::Ready(index),

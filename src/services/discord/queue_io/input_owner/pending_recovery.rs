@@ -22,7 +22,7 @@ use crate::services::session_host::operation_policy::terminate_enabled;
 
 /// Ends the never-started execution `claim`'s front waited on, then drops that wait. A turn still
 /// holding the channel, a logged start or the switch off closes nothing; the next turn follows.
-pub(crate) async fn recover(shared: &Arc<SharedData>, channel: ChannelId, claim: &FrontClaim) {
+pub async fn recover(shared: &Arc<SharedData>, channel: ChannelId, claim: &FrontClaim) {
     let Some(request) = qualified(shared, channel, claim).await else {
         return;
     };

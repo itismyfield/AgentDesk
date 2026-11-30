@@ -16,7 +16,7 @@ pub struct HumanInputRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum InjectAttempt {
+pub enum InjectAttempt {
     /// Nothing was reserved or sent; the caller's own start or queue follows.
     NotSent(&'static str),
     Injected {
@@ -41,14 +41,14 @@ pub(crate) enum InjectAttempt {
 }
 
 /// The head was left Unknown by an earlier attempt; nothing types it again.
-pub(in crate::services::discord) const HEAD_UNKNOWN: &str = "queued_head_unknown";
+pub const HEAD_UNKNOWN: &str = "queued_head_unknown";
 /// The Unknown head was consumed on transcript proof alone; nothing was typed for it.
-pub(in crate::services::discord) const RECONCILED: &str = "queued_head_reconciled";
+pub const RECONCILED: &str = "queued_head_reconciled";
 
 impl InjectAttempt {
     /// `(outcome, reason, head_state)` of a finished attempt: `terminal`, or `queued` for a
     /// handed-back NotSent, only where the actor committed it; otherwise unknown or unavailable.
-    pub(crate) fn queued_report(&self) -> (&'static str, &'static str, &'static str) {
+    pub fn queued_report(&self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Injected { .. } => ("injected", "", "terminal"),
             Self::NotSent(RECONCILED) => ("reconciled", RECONCILED, "terminal"),
@@ -63,7 +63,7 @@ impl InjectAttempt {
 }
 
 /// Tells the dedupe observers the nonce is this Discord message, aimed at the target turn.
-pub(in crate::services::discord) struct CodexLedger<'a> {
+pub struct CodexLedger<'a> {
     pub(in crate::services::discord) session: &'a str,
     pub(in crate::services::discord) nonce: &'a str,
     pub(in crate::services::discord) target_turn: &'a str,

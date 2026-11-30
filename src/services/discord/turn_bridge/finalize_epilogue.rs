@@ -13,7 +13,7 @@
 
 use super::*;
 
-pub(in crate::services::discord) fn resume_pinned_watcher(
+pub fn resume_pinned_watcher(
     watchers: &crate::services::discord::TmuxWatcherRegistry,
     pin: Option<&WatcherClaimIncarnation>,
     offset: u64,

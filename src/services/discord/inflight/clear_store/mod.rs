@@ -19,10 +19,10 @@ mod reconcile_gate;
 mod snapshot;
 #[cfg(unix)]
 pub(in crate::services::discord) use identity::clear_admitted_restart_terminal;
-pub(in crate::services::discord) use identity::clear_inflight_state_for_captured_episode;
+pub use identity::clear_inflight_state_for_captured_episode;
 
-pub(in crate::services::discord) use self::abandon::request_inflight_abandon_for_captured_episode;
-pub(crate) use self::abandon::request_inflight_abandon_if_matches;
+pub use self::abandon::request_inflight_abandon_for_captured_episode;
+pub use self::abandon::request_inflight_abandon_if_matches;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use self::abandon::request_inflight_abandon_if_matches_zero_owned;
 #[cfg(any(test, feature = "test-support"))]
@@ -37,7 +37,7 @@ pub(super) use self::identity::{
     clear_inflight_state_if_matches_identity_turn_nonce_in_root,
     clear_rebind_origin_inflight_state_if_matches_identity_in_root,
 };
-pub(in crate::services::discord) use self::reconcile_gate::{
+pub use self::reconcile_gate::{
     ReconcileClearOutcome, clear_inflight_state_for_reconcile, clear_rebind_origin_for_reconcile,
     row_is_current_generation,
 };
@@ -49,7 +49,7 @@ use crate::services::discord::runtime_store::durable_publish::sync_moved;
 static ARCHIVE_READ_ERROR: std::sync::Mutex<Option<std::path::PathBuf>> =
     std::sync::Mutex::new(None);
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) struct ArchiveReadError;
+pub struct ArchiveReadError;
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for ArchiveReadError {
     fn drop(&mut self) {
@@ -57,12 +57,12 @@ impl Drop for ArchiveReadError {
     }
 }
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn inject_archive_read_error(path: &std::path::Path) -> ArchiveReadError {
+pub fn inject_archive_read_error(path: &std::path::Path) -> ArchiveReadError {
     *ARCHIVE_READ_ERROR.lock().unwrap() = Some(path.to_owned());
     ArchiveReadError
 }
 
-pub(crate) fn clear_inflight_state(provider: &ProviderKind, channel_id: u64) -> bool {
+pub fn clear_inflight_state(provider: &ProviderKind, channel_id: u64) -> bool {
     let Some(root) = inflight_runtime_root() else {
         return false;
     };
@@ -84,7 +84,7 @@ pub(crate) fn clear_inflight_state(provider: &ProviderKind, channel_id: u64) -> 
 /// Outcome of an explicit-signal cleanup attempt that is guarded against
 /// racing the next turn's inflight write (#2427 Pitfall #1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GuardedClearOutcome {
+pub enum GuardedClearOutcome {
     /// File matched the expected `user_msg_id` and was removed.
     Cleared,
     /// File existed but a different `user_msg_id` was on disk — the next
@@ -123,7 +123,7 @@ pub(crate) enum GuardedClearOutcome {
 /// * `restart_mode = Some(_)` — preserved (planned drain/hot-swap turns
 ///   must survive across the dcserver restart they were saved for).
 /// * `rebind_origin = true` — preserved (Pitfall #5).
-pub(crate) fn clear_inflight_state_if_matches(
+pub fn clear_inflight_state_if_matches(
     provider: &ProviderKind,
     channel_id: u64,
     expected_user_msg_id: u64,
@@ -134,7 +134,7 @@ pub(crate) fn clear_inflight_state_if_matches(
     clear_inflight_state_if_matches_in_root(&root, provider, channel_id, expected_user_msg_id)
 }
 
-pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity(
+pub fn clear_inflight_state_if_matches_identity(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -142,7 +142,7 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity(
     clear_inflight_state_if_matches_identity_returning_row(provider, channel_id, expected).0
 }
 
-pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_returning_row(
+pub fn clear_inflight_state_if_matches_identity_returning_row(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -155,7 +155,7 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_ret
     )
 }
 
-pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_turn_nonce(
+pub fn clear_inflight_state_if_matches_identity_turn_nonce(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -173,7 +173,7 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_tur
     )
 }
 
-pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_generation(
+pub fn clear_inflight_state_if_matches_identity_generation(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -196,14 +196,14 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_gen
 }
 
 /// Clear only the exact captured row, including anchor, nonce and save generation.
-pub(in crate::services::discord) fn clear_inflight_state_for_snapshot(
+pub fn clear_inflight_state_for_snapshot(
     provider: &ProviderKind,
     snapshot: &InflightTurnState,
 ) -> GuardedClearOutcome {
     GuardedClearOutcome::for_snapshot_with_detail(provider, snapshot).0
 }
 
-pub(in crate::services::discord) fn clear_rebind_origin_inflight_state_if_matches_identity(
+pub fn clear_rebind_origin_inflight_state_if_matches_identity(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -221,7 +221,7 @@ pub(in crate::services::discord) fn clear_rebind_origin_inflight_state_if_matche
     )
 }
 
-pub(in crate::services::discord) fn archive_inflight_state_if_matches_identity_generation(
+pub fn archive_inflight_state_if_matches_identity_generation(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -331,7 +331,7 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
     }
 }
 
-pub(in crate::services::discord) fn clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence(
+pub fn clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -351,7 +351,7 @@ pub(in crate::services::discord) fn clear_lifecycle_inflight_state_if_matches_id
     )
 }
 
-pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_after_delivery(
+pub fn clear_inflight_state_if_matches_identity_after_delivery(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -376,7 +376,7 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_aft
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn refresh_inflight_last_offset_if_matches_identity(
+pub fn refresh_inflight_last_offset_if_matches_identity(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -404,7 +404,7 @@ pub(in crate::services::discord) fn refresh_inflight_last_offset_if_matches_iden
 
 /// Root-explicit variant for unit tests. Production callers should use
 /// [`clear_inflight_state_if_matches`].
-pub(in crate::services::discord) fn clear_inflight_state_if_matches_in_root(
+pub fn clear_inflight_state_if_matches_in_root(
     root: &std::path::Path,
     provider: &ProviderKind,
     channel_id: u64,
@@ -505,7 +505,7 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_in_root(
 /// `user_msg_id != 0` and we return `UserMsgMismatch` — preserving the newer
 /// owner so its status panel can still complete. Planned-restart markers and
 /// rebind origins are preserved exactly like the non-zero guarded clear.
-pub(crate) fn clear_inflight_state_if_matches_zero_owned(
+pub fn clear_inflight_state_if_matches_zero_owned(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> GuardedClearOutcome {
@@ -517,7 +517,7 @@ pub(crate) fn clear_inflight_state_if_matches_zero_owned(
 
 /// Root-explicit variant of [`clear_inflight_state_if_matches_zero_owned`] for
 /// unit tests.
-pub(in crate::services::discord) fn clear_inflight_state_if_matches_zero_owned_in_root(
+pub fn clear_inflight_state_if_matches_zero_owned_in_root(
     root: &std::path::Path,
     provider: &ProviderKind,
     channel_id: u64,
@@ -829,7 +829,7 @@ pub(super) fn clear_inflight_state_if_matches_tmux_response_in_root(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn refresh_inflight_last_offset_if_matches_identity_in_root(
+pub fn refresh_inflight_last_offset_if_matches_identity_in_root(
     root: &std::path::Path,
     provider: &ProviderKind,
     channel_id: u64,

@@ -68,7 +68,7 @@ impl Latch {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct LiveSummary {
+pub struct LiveSummary {
     key: TurnKey,
     runtime_kind: Option<RuntimeHandoffKind>,
     outcome: Outcome,
@@ -113,7 +113,7 @@ pub(in crate::services::discord) fn outcome(cancelled: bool, failed: bool) -> Ou
 }
 
 impl LiveSummary {
-    pub(in crate::services::discord) fn bridge(
+    pub fn bridge(
         channel: ChannelId,
         state: &InflightTurnState,
         generation: u64,
@@ -216,7 +216,7 @@ fn elapsed_since(started: DateTime<Utc>, ended: DateTime<Utc>) -> Option<u64> {
 
 /// Facts observed only as the watcher consumes this turn, before a boundary is reinserted.
 #[derive(Clone, Copy, Default)]
-pub(in crate::services::discord) struct WatcherOutcome {
+pub struct WatcherOutcome {
     failed: bool,
     aborted: bool,
 }
@@ -260,7 +260,7 @@ impl WatcherOutcome {
     }
 }
 
-pub(in crate::services::discord) async fn post_live<G: TurnGateway + ?Sized>(
+pub async fn post_live<G: TurnGateway + ?Sized>(
     gateway: &G,
     provider: &ProviderKind,
     summary: LiveSummary,

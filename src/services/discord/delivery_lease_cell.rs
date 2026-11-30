@@ -1,6 +1,6 @@
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::lease::payload_lock_entries_for_test;
-pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::lease::{
+pub use crate::services::engine_runtime::relay_state::lease::payload_lock_entries_for_test;
+pub use crate::services::engine_runtime::relay_state::lease::{
     DeliveryLeaseCell, LeaseHolder, LeaseOutcome, LeaseSnapshot, assert_payload_not_held,
     lease_now_ms,
 };
@@ -11,7 +11,7 @@ use std::sync::Arc;
 // KE owns `DeliveryLeaseKey`, so these constructors hang off the Discord types they read.
 impl super::inflight::InflightTurnState {
     #[track_caller]
-    pub(in crate::services::discord) fn delivery_lease_key(
+    pub fn delivery_lease_key(
         &self,
         channel_id: ChannelId,
         generation: u64,
@@ -50,7 +50,7 @@ impl super::SharedData {
     /// (§5.2). The returned `Arc` is shared across all watcher instances for the
     /// channel so a replacement watcher sees the live holder and skips the
     /// duplicate send (B2).
-    pub(in crate::services::discord) fn delivery_lease(
+    pub fn delivery_lease(
         &self,
         channel_id: ChannelId,
     ) -> Arc<DeliveryLeaseCell> {
@@ -62,7 +62,7 @@ impl super::SharedData {
 #[path = "delivery_lease_cell/exact_lease_tests.rs"]
 mod exact_lease;
 #[cfg(unix)]
-pub(super) mod source_epoch_observer;
+pub mod source_epoch_observer;
 
 // ===========================================================================
 // #3041 §2-§3 — Delivery-lease `DeliveryLeaseCell` state machine.
@@ -287,13 +287,13 @@ mod publication_coordinate_tests {
 /// dead-holder recovery is ~15s. P1-2 reuses this so the WATCHER and the BRIDGE
 /// share one deadline against the one per-channel cell — whoever holds it blocks
 /// the other's acquire (cross-actor duplicate prevention).
-pub(in crate::services::discord) const DELIVERY_LEASE_DEADLINE_MS: u64 = 15_000;
+pub const DELIVERY_LEASE_DEADLINE_MS: u64 = 15_000;
 
 /// #3041 P1-1/P1-2: how often an in-flight holder renews its delivery lease.
 /// Must be strictly less than (and a small fraction of)
 /// [`DELIVERY_LEASE_DEADLINE_MS`] so a live holder always re-extends before
 /// expiry even if one tick is delayed (the deadline is 3× this).
-pub(in crate::services::discord) const DELIVERY_LEASE_HEARTBEAT_MS: u64 = 5_000;
+pub const DELIVERY_LEASE_HEARTBEAT_MS: u64 = 5_000;
 
 /// #3041 P1-1 (§3, codex R2 Issue-1) / P1-2: RAII handle for the in-flight
 /// delivery-lease heartbeat task, shared by the watcher and the bridge. The
@@ -307,7 +307,7 @@ pub(in crate::services::discord) const DELIVERY_LEASE_HEARTBEAT_MS: u64 = 5_000;
 /// lease (matched on holder+key), so a last tick that races `stop()`+commit
 /// merely extends our own deadline, which the immediately-following commit then
 /// flips to `Committed` — harmless.
-pub(in crate::services::discord) struct DeliveryLeaseHeartbeat {
+pub struct DeliveryLeaseHeartbeat {
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -319,7 +319,7 @@ impl DeliveryLeaseHeartbeat {
     /// its own as soon as a `renew` returns false (the lease is no longer ours —
     /// committed, released, or reclaimed), so it self-terminates even before an
     /// explicit `stop()`.
-    pub(in crate::services::discord) fn spawn(
+    pub fn spawn(
         cell: std::sync::Arc<DeliveryLeaseCell>,
         holder: LeaseHolder,
         key: DeliveryLeaseKey,

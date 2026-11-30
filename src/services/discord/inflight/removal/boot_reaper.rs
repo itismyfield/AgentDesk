@@ -6,7 +6,7 @@ use super::*;
 /// Counts from one reaper pass; `already_ran` marks a caller that waited on
 /// another bot's pass for the same provider.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct BootReapReport {
+pub struct BootReapReport {
     pub(super) already_ran: bool,
     pub(super) kept: usize,
     pub(super) refused: usize,
@@ -21,7 +21,7 @@ pub(crate) struct BootReapReport {
 
 #[cfg(unix)]
 impl BootReapReport {
-    pub(in crate::services::discord) fn native_preparation_complete(&self) -> bool {
+    pub fn native_preparation_complete(&self) -> bool {
         self.incomplete == 0
     }
 }
@@ -90,7 +90,7 @@ async fn prepare_before_reap(provider: &ProviderKind) -> BootPreparation {
     }
 }
 
-pub(crate) async fn reap_inflight_rows_at_boot_blocking(
+pub async fn reap_inflight_rows_at_boot_blocking(
     provider: &ProviderKind,
     pg_pool: Option<sqlx::PgPool>,
 ) -> BootReapReport {

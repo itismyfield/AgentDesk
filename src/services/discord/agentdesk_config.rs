@@ -16,7 +16,7 @@ use crate::services::provider::ProviderKind;
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
 #[derive(Clone, Debug)]
-pub(crate) struct AgentSetupConfigInput {
+pub struct AgentSetupConfigInput {
     pub agent_id: String,
     pub provider: String,
     pub channel_id: String,
@@ -25,13 +25,13 @@ pub(crate) struct AgentSetupConfigInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AgentSetupConfigMutation {
+pub enum AgentSetupConfigMutation {
     Created,
     Unchanged,
     Conflict(String),
 }
 
-pub(crate) fn load_agent_setup_config(root: &Path) -> Result<(Config, PathBuf, bool), String> {
+pub fn load_agent_setup_config(root: &Path) -> Result<(Config, PathBuf, bool), String> {
     let path = crate::config::config_path::config_path_in(root);
     match crate::config::config_path::load_config_file(&path) {
         Ok(Some(config)) => Ok((config, path, true)),
@@ -40,7 +40,7 @@ pub(crate) fn load_agent_setup_config(root: &Path) -> Result<(Config, PathBuf, b
     }
 }
 
-pub(crate) fn ensure_agent_setup_config(
+pub fn ensure_agent_setup_config(
     config: &mut Config,
     input: &AgentSetupConfigInput,
 ) -> AgentSetupConfigMutation {
@@ -125,7 +125,7 @@ pub(super) fn load_agentdesk_config() -> Option<Config> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ResolvedDiscordBotConfig {
+pub struct ResolvedDiscordBotConfig {
     pub name: String,
     pub token: String,
     pub provider: Option<ProviderKind>,
@@ -136,7 +136,7 @@ pub(super) struct ResolvedDiscordBotConfig {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct ResolvedDmDefaultAgent {
+pub struct ResolvedDmDefaultAgent {
     pub role_binding: RoleBinding,
     pub workspace: String,
 }
@@ -170,7 +170,7 @@ fn agent_display_name(agent: &crate::config::AgentDef) -> String {
         .unwrap_or_else(|| agent.name.clone())
 }
 
-pub(super) fn thread_inheritance_enabled(
+pub fn thread_inheritance_enabled(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> bool {
@@ -193,9 +193,9 @@ fn effective_channel_provider(provider_key: &str, channel: &AgentChannel) -> Opt
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ChannelWorktreeIsolationPolicy {
-    pub(super) non_main_provider_channel: bool,
-    pub(super) isolate_override: Option<bool>,
+pub struct ChannelWorktreeIsolationPolicy {
+    pub non_main_provider_channel: bool,
+    pub isolate_override: Option<bool>,
     pub(super) agent_provider: Option<ProviderKind>,
     pub(super) channel_provider: Option<ProviderKind>,
 }
@@ -235,7 +235,7 @@ fn find_agent_channel_for_provider<'a>(
     })
 }
 
-pub(super) fn resolve_dm_default_agent(provider: &ProviderKind) -> Option<ResolvedDmDefaultAgent> {
+pub fn resolve_dm_default_agent(provider: &ProviderKind) -> Option<ResolvedDmDefaultAgent> {
     let config = load_agentdesk_config()?;
     let agent_id = config
         .discord
@@ -312,7 +312,7 @@ pub(super) fn dm_default_agent_allows_outbound_source(
             .unwrap_or(false)
 }
 
-pub(super) fn resolve_worktree_isolation_policy(
+pub fn resolve_worktree_isolation_policy(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<ChannelWorktreeIsolationPolicy> {
@@ -407,7 +407,7 @@ pub(super) fn load_discord_bot_configs() -> Vec<ResolvedDiscordBotConfig> {
     bots
 }
 
-pub(super) fn find_discord_bot_by_token(token: &str) -> Option<ResolvedDiscordBotConfig> {
+pub fn find_discord_bot_by_token(token: &str) -> Option<ResolvedDiscordBotConfig> {
     load_discord_bot_configs()
         .into_iter()
         .find(|bot| bot.token == token)
@@ -423,7 +423,7 @@ pub(super) fn find_discord_bot_by_token(token: &str) -> Option<ResolvedDiscordBo
 /// - onboarding-managed alias bots (`command`, `command_2`, ...)
 /// - bots explicitly scoped to agent channel IDs
 /// - bots explicitly pinned to a concrete agent id
-pub(super) fn collect_agent_bot_names() -> HashSet<String> {
+pub fn collect_agent_bot_names() -> HashSet<String> {
     let Some(config) = load_agentdesk_config() else {
         return HashSet::new();
     };
@@ -567,7 +567,7 @@ pub(super) fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding
     bindings.into_values().collect()
 }
 
-pub(crate) fn configured_workspaces() -> Vec<String> {
+pub fn configured_workspaces() -> Vec<String> {
     let Some(config) = load_agentdesk_config() else {
         return Vec::new();
     };
@@ -592,7 +592,7 @@ pub(crate) fn configured_workspaces() -> Vec<String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use crate::config::test_env::write_bindings_for_test;
+pub use crate::config::test_env::write_bindings_for_test;
 
 #[cfg(test)]
 mod worktree_isolation_policy_tests {

@@ -12,7 +12,7 @@ use crate::services::tui_o::turn_mode::{self, TurnConfig};
 use crate::services::tui_o::writer::input_facts::{InputFacts, TurnState};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum Confirmation {
+pub enum Confirmation {
     Confirmed,
     /// The boot selection leaves the channel on Legacy turns.
     Unselected,
@@ -21,7 +21,7 @@ pub(in crate::services::discord) enum Confirmation {
 }
 
 /// Confirms each selected channel of `owned`; a refused one keeps Legacy turns for now.
-pub(in crate::services::discord) fn confirm_codex_channels(
+pub fn confirm_codex_channels(
     config: Option<&TurnConfig>,
     owned: impl FnOnce() -> Vec<u64>,
 ) -> Vec<u64> {
@@ -45,7 +45,7 @@ pub(in crate::services::discord) fn confirm_codex_channels(
 
 /// A late takeover waits for its turn in the rollout its init committed, before or after a restart;
 /// any other committed channel waits only for Legacy's unfinished turn.
-pub(in crate::services::discord) fn confirm_current(
+pub fn confirm_current(
     channel: u64,
     config: &TurnConfig,
 ) -> Confirmation {

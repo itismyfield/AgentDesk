@@ -11,29 +11,29 @@ use std::time::Duration;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 /// The owner's granted front: its slot's ticket and the original.
-pub(crate) type Front = (Option<String>, PendingQueueItem);
+pub type Front = (Option<String>, PendingQueueItem);
 /// The right to reserve one front with the originals merged behind it when it was claimed, spent
 /// from its grant by the owner's turn claim; it moves, never copies, from that claim to the reserve.
-pub(crate) struct FrontClaim(Front, Vec<PendingQueueItem>, u64);
+pub struct FrontClaim(Front, Vec<PendingQueueItem>, u64);
 
 impl FrontClaim {
-    pub(crate) fn front(&self) -> &Front {
+    pub fn front(&self) -> &Front {
         &self.0
     }
 
     /// The queued originals behind the front that its one prompt carries, in arrival order.
-    pub(crate) fn followers(&self) -> &[PendingQueueItem] {
+    pub fn followers(&self) -> &[PendingQueueItem] {
         &self.1
     }
 
     /// The owner's number for this claim; only the current claim of that owner reserves.
-    pub(crate) fn number(&self) -> u64 {
+    pub fn number(&self) -> u64 {
         self.2
     }
 }
 
 /// The owner's turn claim on a front the drive granted; `None` when the owner refuses it.
-pub(crate) async fn claim_turn(
+pub async fn claim_turn(
     mailbox: &ChannelMailboxHandle,
     message: u64,
     front: &Front,
@@ -48,13 +48,13 @@ pub(crate) async fn claim_turn(
 }
 
 /// Runs one granted front to its local settlement; the AI's completion is not awaited.
-pub(crate) type Handoff =
+pub type Handoff =
     Arc<dyn Fn(Front) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
 
 /// Runs once a pass found no front left to hand; the notices the owner owes post here.
-pub(crate) type Settled = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+pub type Settled = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-pub(crate) struct Drive {
+pub struct Drive {
     pub(crate) mailbox: ChannelMailboxHandle,
     pub(crate) channel: u64,
     pub(crate) handoff: Handoff,
@@ -85,7 +85,7 @@ fn lane(channel: u64) -> Arc<Lane> {
 }
 
 /// Starts the channel's drive unless one runs; a running drive looks at the front once more.
-pub(crate) fn wake(drive: Arc<Drive>) {
+pub fn wake(drive: Arc<Drive>) {
     crate::services::tui_o::store::wake_writer(drive.channel);
     let lane = lane(drive.channel);
     lane.again.store(true, Ordering::SeqCst);
@@ -211,7 +211,7 @@ async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
 mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn grant_stalled_for_tests(
+pub async fn grant_stalled_for_tests(
     mailbox: ChannelMailboxHandle,
     channel: u64,
 ) -> Option<Front> {

@@ -41,7 +41,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::{fs, io, path::Path};
 
 /// Request owner id stamped on TUI-direct synthetic turn rows in place of a Discord user.
-pub(in crate::services::discord) const TUI_DIRECT_SYNTHETIC_OWNER_USER_ID: u64 = 1;
+pub const TUI_DIRECT_SYNTHETIC_OWNER_USER_ID: u64 = 1;
 
 mod watcher_cancel;
 
@@ -49,9 +49,9 @@ mod restore_gate;
 
 mod state;
 #[allow(unused_imports)]
-pub(in crate::services::discord) use state::turn_retirement;
+pub use state::turn_retirement;
 
-pub(super) use state::{
+pub use state::{
     AbortCleanupFn, ClaimFn, PENDING_START_BACKSTOP, PENDING_START_CLAIM_RETRY_BACKOFF,
     PENDING_START_MAX_BACKSTOP_CYCLES, PENDING_START_MAX_CLAIM_ATTEMPTS, PENDING_START_POLL,
     PendingStartState, PriorTurnObservation, PriorTurnView, ReclaimOrphanFn,
@@ -66,9 +66,9 @@ pub(super) use state::{
     RESTART_ORPHAN_COMMITTED_GRACE_SECS, clear_abandoned_synthetic_start_presence,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(super) use state::{pending_synthetic_start_abandoned, reset_present_for_tests};
+pub use state::{pending_synthetic_start_abandoned, reset_present_for_tests};
 
-pub(in crate::services::discord) use state::inflight_generation_precedes_current;
+pub use state::inflight_generation_precedes_current;
 #[cfg(any(test, feature = "test-support"))]
 use state::{
     ActiveWorkerGuard, claude_tui_output_path_missing, mark_absent, mark_present,
@@ -82,7 +82,7 @@ use state::{
     stale_foreign_probe, take_retired, update_claim_attempt_count,
 };
 
-pub(super) fn holds_for_retention(
+pub fn holds_for_retention(
     provider: &ProviderKind,
     channel: u64,
     anchor: Option<u64>,
@@ -125,7 +125,7 @@ pub(super) fn holds_for_retention(
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(in crate::services::discord) enum DestructiveCancelHookPoint {
+pub enum DestructiveCancelHookPoint {
     /// The death/identity gate has allowed, before any pin is captured.
     PostGate,
     /// #5071 T3-A1: the flock-held row commit has returned and the registry CAS
@@ -153,7 +153,7 @@ fn run_destructive_cancel_post_gate_hook_for_tests(point: DestructiveCancelHookP
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) struct DestructiveCancelPostGateHookGuard;
+pub struct DestructiveCancelPostGateHookGuard;
 
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for DestructiveCancelPostGateHookGuard {
@@ -165,7 +165,7 @@ impl Drop for DestructiveCancelPostGateHookGuard {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn set_destructive_cancel_post_gate_hook_for_tests(
+pub fn set_destructive_cancel_post_gate_hook_for_tests(
     hook: DestructiveCancelPostGateHook,
 ) -> DestructiveCancelPostGateHookGuard {
     *DESTRUCTIVE_CANCEL_POST_GATE_HOOK
@@ -186,7 +186,7 @@ pub(in crate::services::discord) fn set_destructive_cancel_post_gate_hook_for_te
 static CHANNEL_LOCKS: LazyLock<Mutex<HashMap<(String, u64), Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(super) fn channel_lock(provider: &str, channel_id: u64) -> Arc<tokio::sync::Mutex<()>> {
+pub fn channel_lock(provider: &str, channel_id: u64) -> Arc<tokio::sync::Mutex<()>> {
     let mut table = CHANNEL_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
     table
         .entry((provider.to_string(), channel_id))
@@ -197,7 +197,7 @@ pub(super) fn channel_lock(provider: &str, channel_id: u64) -> Arc<tokio::sync::
 mod foreign_recovery;
 #[cfg(test)]
 use foreign_recovery::{ForeignRecoverySource, submit_stale_foreign_inflight_cancel};
-pub(in crate::services::discord) use foreign_recovery::{
+pub use foreign_recovery::{
     demote_leaked_foreign_inflight_if_current, demote_stale_foreign_inflight_if_current,
 };
 
@@ -220,7 +220,7 @@ pub(in crate::services::discord) mod retirement_recheck_tests;
 /// would need the never-observed prior row to clear AND a new claim to land
 /// inside the same µs window), while pinning nothing forfeits drain coverage
 /// outright — a guaranteed bounded `⚠` even on an answered anchor.
-pub(super) fn pin_abort_foreign_identity(
+pub fn pin_abort_foreign_identity(
     last_view_foreign: Option<(u64, String)>,
     read_cleanup_instant_row: impl FnOnce() -> Option<(u64, String)>,
 ) -> Option<(u64, String)> {
@@ -233,7 +233,7 @@ pub(super) fn pin_abort_foreign_identity(
 /// terminal backstop ABORT it runs `abort_cleanup_fn` (the aborted-anchor
 /// marker record — #3282/#3296) before dropping the record. Returns immediately
 /// so the observer loop is never blocked.
-pub(super) fn spawn_worker(
+pub fn spawn_worker(
     shared: Arc<SharedData>,
     record: TuiDirectPendingStart,
     view_fn: ViewFn,
@@ -659,7 +659,7 @@ static POST_ABORT_PROMOTE_CALLS: std::sync::atomic::AtomicU32 =
 /// injected (`FnOnce` flavor of the `ClaimFn` injection convention);
 /// production passes [`record_claim_marker_if_watcher_owned`] itself, so the
 /// signature match is compiler-pinned at the call site.
-pub(in crate::services::discord) fn record_inline_claim_marker_if_claimed(
+pub fn record_inline_claim_marker_if_claimed(
     claimed: bool,
     provider: &str,
     channel_id: u64,

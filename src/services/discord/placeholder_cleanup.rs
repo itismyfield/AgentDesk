@@ -8,7 +8,7 @@ const PLACEHOLDER_CLEANUP_TTL: Duration = Duration::from_secs(60 * 60);
 const PLACEHOLDER_CLEANUP_CAPACITY: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlaceholderCleanupOperation {
+pub enum PlaceholderCleanupOperation {
     DeleteTerminal,
     DeleteNonterminal,
     EditTerminal,
@@ -16,7 +16,7 @@ pub(super) enum PlaceholderCleanupOperation {
 }
 
 impl PlaceholderCleanupOperation {
-    pub(super) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::DeleteTerminal => "delete_terminal",
             Self::DeleteNonterminal => "delete_nonterminal",
@@ -27,7 +27,7 @@ impl PlaceholderCleanupOperation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlaceholderCleanupFailureClass {
+pub enum PlaceholderCleanupFailureClass {
     PermissionOrRoutingDiagnostic,
     LifecycleFailure,
 }
@@ -42,7 +42,7 @@ impl PlaceholderCleanupFailureClass {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum PlaceholderCleanupOutcome {
+pub enum PlaceholderCleanupOutcome {
     Succeeded,
     AlreadyGone,
     Failed {
@@ -85,7 +85,7 @@ impl PlaceholderCleanupOutcome {
         }
     }
 
-    pub(super) fn failed(detail: impl Into<String>) -> Self {
+    pub fn failed(detail: impl Into<String>) -> Self {
         let detail = detail.into();
         Self::Failed {
             class: classify_cleanup_failure(&detail),
@@ -95,7 +95,7 @@ impl PlaceholderCleanupOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PlaceholderCleanupRecord {
+pub struct PlaceholderCleanupRecord {
     pub(super) provider: ProviderKind,
     pub(super) channel_id: ChannelId,
     pub(super) message_id: MessageId,
@@ -119,7 +119,7 @@ struct StoredPlaceholderCleanupRecord {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct PlaceholderCleanupRegistry {
+pub struct PlaceholderCleanupRegistry {
     records: dashmap::DashMap<PlaceholderCleanupKey, StoredPlaceholderCleanupRecord>,
 }
 
@@ -377,13 +377,13 @@ pub(in crate::services::discord) fn committed_terminal_anchor_protects_delete(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TerminalCleanupDeleteProtection {
+pub enum TerminalCleanupDeleteProtection {
     CommittedTerminal,
     RetryPending,
 }
 
 impl TerminalCleanupDeleteProtection {
-    pub(in crate::services::discord) fn relay_delete_outcome(self) -> &'static str {
+    pub fn relay_delete_outcome(self) -> &'static str {
         match self {
             Self::CommittedTerminal => "skipped_committed_terminal",
             Self::RetryPending => "skipped_terminal_retry_pending",
@@ -391,7 +391,7 @@ impl TerminalCleanupDeleteProtection {
     }
 }
 
-pub(in crate::services::discord) fn terminal_cleanup_protects_delete(
+pub fn terminal_cleanup_protects_delete(
     registry: &PlaceholderCleanupRegistry,
     provider: &ProviderKind,
     channel_id: ChannelId,

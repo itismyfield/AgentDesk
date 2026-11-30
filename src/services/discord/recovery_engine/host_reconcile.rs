@@ -13,7 +13,7 @@ use crate::services::session_host::{HostKind, HostRecover, HostRecovery, host_fo
 use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HostReconcile {
+pub enum HostReconcile {
     /// A found row with no hosted record keeps main's tmux path.
     Legacy,
     /// The stored Bound execution against what its pane runs now.
@@ -28,14 +28,14 @@ pub(crate) enum HostReconcile {
 
 impl HostReconcile {
     /// Only a confirmed match lets input, an attach or a watcher take the pane.
-    pub(crate) fn admits_reconnect(&self) -> bool {
+    pub fn admits_reconnect(&self) -> bool {
         *self == Self::Herdr(HerdrExecutionMatch::Match)
     }
 }
 
 /// The found row's record against its exact pane; a missing, failed or conflicting read is
 /// never legacy.
-pub(crate) fn reconcile_hosted(
+pub fn reconcile_hosted(
     lookup: &HostedLookup,
     reader: &dyn HerdrExecutionReader,
 ) -> HostReconcile {
@@ -71,7 +71,7 @@ fn reconcile_record(record: &HostedRecord, reader: &dyn HerdrExecutionReader) ->
 }
 
 /// Reads the session's row and reconciles it; the row is never written.
-pub(crate) async fn reconcile_hosted_session_pg(
+pub async fn reconcile_hosted_session_pg(
     pool: &PgPool,
     key: HostedLookupKey<'_>,
     reader: &(dyn HerdrExecutionReader + Sync),
@@ -82,7 +82,7 @@ pub(crate) async fn reconcile_hosted_session_pg(
 
 /// Whether the name's `.host_kind` marker names a host other than tmux; an absent or
 /// unreadable marker does not.
-pub(in crate::services::discord) fn names_another_host(tmux_name: &str) -> bool {
+pub fn names_another_host(tmux_name: &str) -> bool {
     let marker = read_host_kind_marker(tmux_name);
     matches!(marker, HostKindMarker::Known(kind) if kind != HostKind::Tmux)
 }

@@ -14,7 +14,7 @@ use super::{
     SharedData, apply_queue_exit_feedback, queue_persistence_context, turn_completion_events,
 };
 
-pub(in crate::services::discord) fn unavailable_finish_turn_result() -> FinishTurnResult {
+pub fn unavailable_finish_turn_result() -> FinishTurnResult {
     FinishTurnResult {
         removed_token: None,
         has_pending: false,
@@ -24,7 +24,7 @@ pub(in crate::services::discord) fn unavailable_finish_turn_result() -> FinishTu
     }
 }
 
-pub(in crate::services::discord) async fn mailbox_clear_recovery_marker(
+pub async fn mailbox_clear_recovery_marker(
     shared: &SharedData,
     channel_id: ChannelId,
 ) {
@@ -43,7 +43,7 @@ pub(in crate::services::discord) async fn mailbox_clear_recovery_marker(
 }
 
 /// Where a judged finish finds the channel's actor.
-pub(in crate::services::discord) enum MailboxLookup {
+pub enum MailboxLookup {
     Create,
     /// Recovery's non-creating lookup: an instance-local actor, never the process-global mirror.
     Peek,
@@ -51,7 +51,7 @@ pub(in crate::services::discord) enum MailboxLookup {
 
 /// Finishes the channel's turn only while `expected` still keys it: the judged token, or `None`
 /// for a judged empty slot. Only a finish that ran marks recovery done and announces completion.
-pub(in crate::services::discord) async fn mailbox_finish_judged_turn(
+pub async fn mailbox_finish_judged_turn(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -69,7 +69,7 @@ pub(in crate::services::discord) async fn mailbox_finish_judged_turn(
 
 /// A stop's judged finish: its token release is only observed, never a queue wake, because the
 /// stop itself resumes the queue once its own cleanup is done.
-pub(in crate::services::discord) async fn mailbox_finish_stopped_turn(
+pub async fn mailbox_finish_stopped_turn(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -113,7 +113,7 @@ async fn finish_judged(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) async fn mailbox_finish_cancelled_turn(
+pub async fn mailbox_finish_cancelled_turn(
     shared: &SharedData,
     channel_id: ChannelId,
 ) -> FinishTurnResult {
@@ -123,7 +123,7 @@ pub(in crate::services::discord) async fn mailbox_finish_cancelled_turn(
 /// #5951 — `expected` binds the finish to the actor incarnation that accepted
 /// an earlier request (the force purge). A registered actor that is not that
 /// incarnation is a successor, and its turn is not this caller's to finish.
-pub(in crate::services::discord) async fn mailbox_finish_cancelled_turn_on(
+pub async fn mailbox_finish_cancelled_turn_on(
     shared: &SharedData,
     channel_id: ChannelId,
     expected: Option<&ChannelMailboxHandle>,
@@ -148,7 +148,7 @@ pub(in crate::services::discord) async fn mailbox_finish_cancelled_turn_on(
     result
 }
 
-pub(in crate::services::discord) async fn mailbox_finish_turn(
+pub async fn mailbox_finish_turn(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -185,7 +185,7 @@ pub(in crate::services::discord) async fn mailbox_finish_turn(
 /// On mismatch it returns `removed_token = None`, exactly like an idempotent
 /// second `mailbox_finish_turn`, so the finalizer's counter-decrement gate is
 /// a no-op.
-pub(in crate::services::discord) async fn mailbox_finish_turn_if_matches(
+pub async fn mailbox_finish_turn_if_matches(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -223,7 +223,7 @@ pub(in crate::services::discord) async fn mailbox_finish_turn_if_matches(
 
 /// Releases only the admitted token when setup ends before bridge guards exist, with no row
 /// cleanup or terminal completion. True when this unwind released that token itself.
-pub(in crate::services::discord) async fn unwind_unstarted_turn(
+pub async fn unwind_unstarted_turn(
     shared: &std::sync::Arc<SharedData>,
     channel_id: ChannelId,
     cancel: &std::sync::Arc<crate::services::provider::CancelToken>,
@@ -291,7 +291,7 @@ async fn mailbox_finish_turn_if_matches_episode_started_before_inner(
     result
 }
 
-pub(in crate::services::discord) async fn mailbox_finish_turn_if_matches_episode_started_before(
+pub async fn mailbox_finish_turn_if_matches_episode_started_before(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -338,7 +338,7 @@ pub(in crate::services::discord) async fn mailbox_finish_turn_if_matches_episode
     .await
 }
 
-pub(in crate::services::discord) async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
+pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -359,7 +359,7 @@ pub(in crate::services::discord) async fn mailbox_finish_turn_if_matches_episode
     .await
 }
 
-pub(in crate::services::discord) async fn mailbox_clear_channel(
+pub async fn mailbox_clear_channel(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -425,7 +425,7 @@ async fn settle_clear(
 
 /// Hands accepted work back to the channel's actor, replaying it while a purge-closed one refuses.
 /// A refusal that outlasts the retries is an error, not an empty merge counted as duplicates.
-pub(super) async fn restitution<Fut>(
+pub async fn restitution<Fut>(
     shared: &SharedData,
     channel_id: ChannelId,
     op: impl FnMut(ChannelMailboxHandle) -> Fut,
@@ -439,7 +439,7 @@ where
 }
 
 /// Retry closed actors before returning a typed refusal, retaining the actor's response.
-pub(super) async fn try_restitution<Fut>(
+pub async fn try_restitution<Fut>(
     shared: &SharedData,
     channel_id: ChannelId,
     op: impl FnMut(ChannelMailboxHandle) -> Fut,
@@ -454,7 +454,7 @@ where
 }
 
 /// Preserve legacy defaults and the exhausted-Closed error for existing callers.
-pub(super) fn legacy_restitution_refusal(refusal: MailboxRefusal) -> HydratePendingQueueResult {
+pub fn legacy_restitution_refusal(refusal: MailboxRefusal) -> HydratePendingQueueResult {
     match refusal {
         MailboxRefusal::Closed => HydratePendingQueueResult {
             persistence_error: Some("mailbox still purge-closed after retries".to_string()),

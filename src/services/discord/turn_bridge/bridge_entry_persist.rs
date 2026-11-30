@@ -11,7 +11,7 @@ use identity_and_owner::{
 
 mod identity_and_owner;
 
-pub(in crate::services::discord) fn spawn_turn_bridge(
+pub fn spawn_turn_bridge(
     shared_owned: Arc<SharedData>,
     cancel_token: Arc<CancelToken>,
     rx: mpsc::Receiver<StreamMessage>,
@@ -21,7 +21,7 @@ pub(in crate::services::discord) fn spawn_turn_bridge(
 }
 
 // The non-Clone receiver is the phase witness: capture consumes it before stream processing.
-pub(in crate::services::discord) async fn capture_bridge_clear_fence(
+pub async fn capture_bridge_clear_fence(
     shared: &SharedData,
     channel: ChannelId,
     rx: mpsc::Receiver<StreamMessage>,

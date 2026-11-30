@@ -33,14 +33,14 @@ use super::formatting::{
 use super::gateway::TurnGateway;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct PlaceholderKey {
+pub struct PlaceholderKey {
     pub(super) provider: ProviderKind,
     pub(super) channel_id: ChannelId,
     pub(super) message_id: MessageId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlaceholderLifecycle {
+pub enum PlaceholderLifecycle {
     NotCreated,
     /// Mailbox-queued turn waiting for the active turn to finish (#1332).
     /// Visually distinct from `Active` so the user is not misled into thinking
@@ -52,7 +52,7 @@ pub(super) enum PlaceholderLifecycle {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PlaceholderActiveInput {
+pub struct PlaceholderActiveInput {
     pub(super) reason: MonitorHandoffReason,
     pub(super) started_at_unix: i64,
     pub(super) tool_summary: Option<String>,
@@ -239,7 +239,7 @@ impl std::ops::DerefMut for PlaceholderSlotState {
 }
 
 #[derive(Debug, Default)]
-pub(in crate::services::discord) struct PlaceholderEntrySlot {
+pub struct PlaceholderEntrySlot {
     state: Mutex<PlaceholderSlotState>,
 }
 
@@ -254,13 +254,13 @@ pub(super) struct PlaceholderIncarnation {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct PlaceholderController {
+pub struct PlaceholderController {
     pub(in crate::services::discord) entries:
         dashmap::DashMap<PlaceholderKey, Arc<PlaceholderEntrySlot>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlaceholderControllerOutcome {
+pub enum PlaceholderControllerOutcome {
     /// Discord PATCH was issued and committed.
     Edited,
     /// Lifecycle transition succeeded but coalesced — no PATCH was issued.
@@ -1275,4 +1275,4 @@ mod live_events_tests {
 /// #5035: the single enforcement point for destroying a queued placeholder
 /// card. Lives under `placeholder_controller` so `detach_by_message` can be
 /// narrowed to this subtree.
-pub(in crate::services::discord) mod queued_card_gate;
+pub mod queued_card_gate;

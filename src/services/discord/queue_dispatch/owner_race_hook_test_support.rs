@@ -10,7 +10,7 @@ static OWNER_RACE_PAUSES: std::sync::Mutex<Vec<OwnerRacePause>> = std::sync::Mut
 static OWNER_RACE_KICKS: std::sync::Mutex<Vec<(ChannelId, usize)>> =
     std::sync::Mutex::new(Vec::new());
 
-pub(in crate::services::discord) fn owner_race_kick_attempts(channel: ChannelId) -> usize {
+pub fn owner_race_kick_attempts(channel: ChannelId) -> usize {
     OWNER_RACE_KICKS
         .lock()
         .unwrap()
@@ -19,7 +19,7 @@ pub(in crate::services::discord) fn owner_race_kick_attempts(channel: ChannelId)
         .map_or(0, |entry| entry.1)
 }
 
-pub(in crate::services::discord) fn install_owner_race_pause(
+pub fn install_owner_race_pause(
     channel: ChannelId,
     stage: &'static str,
 ) -> (
@@ -44,7 +44,7 @@ pub(in crate::services::discord) fn install_owner_race_pause(
     (entered, resume)
 }
 
-pub(in crate::services::discord) async fn owner_race_pause(
+pub async fn owner_race_pause(
     channel: ChannelId,
     stage: &'static str,
 ) {
@@ -78,7 +78,7 @@ struct SelectionHook {
 thread_local! {
     static BEFORE_TAKE: std::cell::RefCell<Option<SelectionHook>> = const { std::cell::RefCell::new(None) };
 }
-pub(in crate::services::discord) fn pause_before_take(
+pub fn pause_before_take(
     channel: ChannelId,
 ) -> (
     tokio::sync::oneshot::Receiver<()>,
@@ -95,7 +95,7 @@ pub(in crate::services::discord) fn pause_before_take(
     });
     (observed, resume)
 }
-pub(in crate::services::discord) async fn before_take(channel: ChannelId) {
+pub async fn before_take(channel: ChannelId) {
     let hook = BEFORE_TAKE.with(|slot| {
         if slot
             .borrow()

@@ -29,7 +29,7 @@ fn idle_session_watcher_cleanup(has_watcher: bool) -> IdleSessionWatcherCleanup 
 /// 가 부모 `mod.rs` 의 재수출 바인딩을 집어간다. 따라서 `mod.rs` 쪽 `use` 는
 /// 그 파일 안에서 호출되지 않더라도 load-bearing 이다 — 제거하면 호출부가
 /// 이름을 해석하지 못한다.
-pub(in crate::services::discord) async fn maybe_cleanup_sessions(shared: &Arc<SharedData>) {
+pub async fn maybe_cleanup_sessions(shared: &Arc<SharedData>) {
     use std::sync::OnceLock;
     static LAST_CLEANUP: OnceLock<tokio::sync::Mutex<tokio::time::Instant>> = OnceLock::new();
     let last = LAST_CLEANUP.get_or_init(|| tokio::sync::Mutex::new(tokio::time::Instant::now()));
@@ -42,7 +42,7 @@ pub(in crate::services::discord) async fn maybe_cleanup_sessions(shared: &Arc<Sh
     cleanup_expired_sessions(shared).await;
 }
 
-pub(in crate::services::discord) async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
+pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
     struct ExpiredSessionCleanup {
         channel_id: ChannelId,
         channel_name: Option<String>,
@@ -209,7 +209,7 @@ pub(in crate::services::discord) async fn cleanup_expired_sessions(shared: &Arc<
     tracing::info!("  [cleanup] Removed {} idle session(s)", expired.len());
 }
 
-pub(in crate::services::discord) async fn mark_session_disconnected_for_idle_cleanup(
+pub async fn mark_session_disconnected_for_idle_cleanup(
     pg_pool: Option<&sqlx::PgPool>,
     session_key: &str,
 ) -> bool {
@@ -339,7 +339,7 @@ pub(crate) async fn lookup_active_recap_for_channel(
     Ok(row.map(|(k, c, m)| (k, c as u64, m as u64)))
 }
 
-pub(in crate::services::discord) async fn spawn_clear_captured_idle_recap_for_channel(
+pub async fn spawn_clear_captured_idle_recap_for_channel(
     http: std::sync::Arc<serenity::Http>,
     pool: PgPool,
     channel_id: u64,

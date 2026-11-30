@@ -15,7 +15,7 @@ fn persistence(shared: &SharedData) -> QueuePersistenceContext {
     QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None)
 }
 
-pub(in crate::services::discord) async fn pin_source(
+pub async fn pin_source(
     shared: &Arc<SharedData>,
     namespace: &str,
     ticket: &Ticket,
@@ -131,7 +131,7 @@ fn boundary(path: &std::path::Path) -> Result<(u64, Option<[u64; 2]>), String> {
     Ok((meta.len(), Some([meta.dev(), meta.ino()])))
 }
 
-pub(in crate::services::discord) async fn release_unkeyed_source(
+pub async fn release_unkeyed_source(
     shared: &Arc<SharedData>,
     history: &Registry,
     namespace: &str,
@@ -417,6 +417,6 @@ mod hook_test_support;
 #[path = "native_binding_tests.rs"]
 mod tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use hook_test_support::BindingRoot;
+pub use hook_test_support::BindingRoot;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::turn_finalizer) use hook_test_support::bind_before_key_witness;

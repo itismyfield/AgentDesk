@@ -7,12 +7,12 @@
 use serde::Serialize;
 
 mod frontier;
-pub(in crate::services::discord) mod retry_delay;
-pub(in crate::services::discord) use frontier::{RelayFrontierMutationGuard, RelayFrontierToken};
+pub mod retry_delay;
+pub use frontier::{RelayFrontierMutationGuard, RelayFrontierToken};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum RelayActiveTurn {
+pub enum RelayActiveTurn {
     None,
     Foreground,
     ExplicitBackground,
@@ -26,7 +26,7 @@ impl RelayActiveTurn {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum RelayStallState {
+pub enum RelayStallState {
     Healthy,
     ActiveForegroundStream,
     ExplicitBackgroundWork,
@@ -38,7 +38,7 @@ pub(in crate::services::discord) enum RelayStallState {
 }
 
 impl RelayStallState {
-    pub(in crate::services::discord) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Healthy => "healthy",
             Self::ActiveForegroundStream => "active_foreground_stream",
@@ -51,7 +51,7 @@ impl RelayStallState {
         }
     }
 
-    pub(in crate::services::discord) fn should_log_at_debug(self) -> bool {
+    pub fn should_log_at_debug(self) -> bool {
         !matches!(
             self,
             Self::Healthy | Self::ActiveForegroundStream | Self::ExplicitBackgroundWork
@@ -76,7 +76,7 @@ impl RelayStallState {
 /// not this one's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(in crate::services::discord) enum CoordFrontierObservation {
+pub enum CoordFrontierObservation {
     /// The map holds an entry whose `confirmed_end_offset` is past zero.
     Advanced { offset: u64 },
     /// The map holds an entry that has never committed a byte.
@@ -88,7 +88,7 @@ pub(in crate::services::discord) enum CoordFrontierObservation {
 impl CoordFrontierObservation {
     /// `None` means the lookup missed; `Some` carries that entry's
     /// `confirmed_end_offset`.
-    pub(in crate::services::discord) fn observe(confirmed_end_offset: Option<u64>) -> Self {
+    pub fn observe(confirmed_end_offset: Option<u64>) -> Self {
         match confirmed_end_offset {
             None => Self::Absent,
             Some(0) => Self::PresentZero,
@@ -112,7 +112,7 @@ impl CoordFrontierObservation {
 /// BEFORE anything of the turn was relayed (#5943).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(in crate::services::discord) enum DurableFrontierObservation {
+pub enum DurableFrontierObservation {
     /// No durable row, or a row that carries neither offset.
     RowAbsent,
     /// A row that has relayed nothing yet (`None` from birth to first relay, #5943).
@@ -159,7 +159,7 @@ impl DurableFrontierObservation {
     /// Callers pass `None` for its "never observed" zero, so a coordinate that
     /// never advanced cannot manufacture a mismatch against a row that did —
     /// nor, since the r1 review, an agreement with one.
-    pub(in crate::services::discord) fn observe(
+    pub fn observe(
         relayed_start: Option<u64>,
         row_generation_ns: Option<i64>,
         live_generation_ns: Option<i64>,
@@ -200,7 +200,7 @@ impl DurableFrontierObservation {
     /// incarnation, whose fresh wrapper legitimately starts at zero —
     /// `watermark_after_output_regression`), a zero `relayed_start` (the value
     /// the guard exists to distrust), and a row that relayed nothing yet.
-    pub(in crate::services::discord) fn durable_delivery_witness(self) -> Option<u64> {
+    pub fn durable_delivery_witness(self) -> Option<u64> {
         match self {
             Self::RowAbsent | Self::RowUnrelayed { .. } | Self::GenerationMismatch { .. } => None,
             Self::RowPresent { relayed_start, .. }
@@ -212,7 +212,7 @@ impl DurableFrontierObservation {
 
     /// #5943 r3: the row's birth offset, the floor a redrive resumes from when
     /// [`Self::durable_delivery_witness`] has nothing to say.
-    pub(in crate::services::discord) fn turn_start_offset(self) -> Option<u64> {
+    pub fn turn_start_offset(self) -> Option<u64> {
         match self {
             Self::RowAbsent => None,
             Self::RowUnrelayed { turn_start_offset } => Some(turn_start_offset),
@@ -231,7 +231,7 @@ impl DurableFrontierObservation {
 
 /// The two witnesses, side by side and neither derived from the other.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub(in crate::services::discord) struct FrontierProvenance {
+pub struct FrontierProvenance {
     pub coord_observation: CoordFrontierObservation,
     pub durable_observation: DurableFrontierObservation,
 }
@@ -251,7 +251,7 @@ pub(in crate::services::discord) struct FrontierProvenance {
 /// this slice does not do is name a hypothesis from it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum FrontierHypothesis {
+pub enum FrontierHypothesis {
     /// H1 — the coordinate entry is gone while the durable row still names a
     /// relayed offset: the frontier the poll reports is the `unwrap_or` zero,
     /// not a measurement.
@@ -266,7 +266,7 @@ pub(in crate::services::discord) enum FrontierHypothesis {
 }
 
 impl FrontierProvenance {
-    pub(in crate::services::discord) fn observe(
+    pub fn observe(
         coord_observation: CoordFrontierObservation,
         durable_observation: DurableFrontierObservation,
     ) -> Self {
@@ -310,7 +310,7 @@ impl FrontierProvenance {
     /// reset that observes `watermark == 0` in that instant and early-returns
     /// without restamping. H2 off such a transient pair is not guaranteed
     /// against, here or by the fence; nothing about it survives a crash.
-    pub(in crate::services::discord) fn hypothesis(self) -> FrontierHypothesis {
+    pub fn hypothesis(self) -> FrontierHypothesis {
         match (self.coord_observation, self.durable_observation) {
             // `RowPresent` is design §2.3's H1 row as written, and is kept
             // spelled out for it. The production poll cannot reach it — r2
@@ -338,7 +338,7 @@ impl FrontierProvenance {
 /// hypothesis. No verdict, classifier or recovery consumes it; `cli::doctor`'s
 /// `frontier_provenance_evidence` reads it back as display-only evidence.
 #[derive(Debug, Serialize)]
-pub(in crate::services::discord) struct FrontierProvenanceReport {
+pub struct FrontierProvenanceReport {
     #[serde(flatten)]
     provenance: FrontierProvenance,
     /// The other end of this channel's parent/thread axis, when the caller
@@ -355,7 +355,7 @@ pub(in crate::services::discord) struct FrontierProvenanceReport {
 }
 
 impl FrontierProvenanceReport {
-    pub(in crate::services::discord) fn of(
+    pub fn of(
         provenance: FrontierProvenance,
         counterpart_coord: Option<CoordFrontierObservation>,
     ) -> Self {
@@ -368,7 +368,7 @@ impl FrontierProvenanceReport {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub(in crate::services::discord) struct RelayHealthSnapshot {
+pub struct RelayHealthSnapshot {
     pub provider: String,
     pub channel_id: u64,
     pub active_turn: RelayActiveTurn,
@@ -408,7 +408,7 @@ pub(in crate::services::discord) struct RelayHealthSnapshot {
 
 impl RelayHealthSnapshot {
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn test_snapshot() -> Self {
+    pub fn test_snapshot() -> Self {
         Self {
             provider: "codex".to_string(),
             channel_id: 42,
@@ -467,7 +467,7 @@ impl RelayHealthSnapshot {
     /// duplicated ones: with `A` this method and `U` a measured waiting tail,
     /// `A || (rest && (U || (!measured && A)))` reduces to `A || (rest && U)`,
     /// which is what each site decided before S3.
-    pub(in crate::services::discord) fn watcher_binding_is_not_a_live_relay_owner(&self) -> bool {
+    pub fn watcher_binding_is_not_a_live_relay_owner(&self) -> bool {
         !self.watcher_attached || self.watcher_attached_stale || !self.watcher_owns_live_relay
     }
 
@@ -503,7 +503,7 @@ impl RelayHealthSnapshot {
     /// A dead tmux session is not available as one of those witnesses:
     /// `tmux_alive == Some(true)` is a conjunct here, so every shape this
     /// predicate describes is a live pane whose relay is dead.
-    pub(in crate::services::discord) fn relay_frontier_never_advanced_with_unread_tail(
+    pub fn relay_frontier_never_advanced_with_unread_tail(
         &self,
     ) -> bool {
         self.desynced
@@ -562,7 +562,7 @@ impl RelayHealthSnapshot {
     /// `reachability::composite_tests::section_6_2_enrichment` builds is the
     /// failed-stat one. What `Some(0)` itself does and does not prove is in
     /// `relay_recovery::unread_tail_is_proven_drained`.
-    pub(in crate::services::discord) fn idle_witness_tail_is_not_waiting(&self) -> bool {
+    pub fn idle_witness_tail_is_not_waiting(&self) -> bool {
         if !self.bridge_inflight_present {
             return true;
         }
@@ -576,7 +576,7 @@ impl RelayHealthSnapshot {
 /// two policies have different meanings and no reason to move together.
 pub(in crate::services::discord) const UNPAIRED_ACTIVE_TOKEN_GRACE_SECS: u64 = 600;
 
-pub(in crate::services::discord) fn observation_age_secs(
+pub fn observation_age_secs(
     observed_at_ms: i64,
     event_at_ms: Option<i64>,
 ) -> Option<u64> {
@@ -584,10 +584,10 @@ pub(in crate::services::discord) fn observation_age_secs(
     (elapsed_ms >= 0).then_some(elapsed_ms as u64 / 1_000)
 }
 
-pub(in crate::services::discord) struct RelayStallClassifier;
+pub struct RelayStallClassifier;
 
 impl RelayStallClassifier {
-    pub(in crate::services::discord) fn classify(
+    pub fn classify(
         snapshot: &RelayHealthSnapshot,
     ) -> RelayStallState {
         if snapshot.tmux_alive == Some(true)

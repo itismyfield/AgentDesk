@@ -33,7 +33,7 @@ impl TurnIdRef<'_> {
     }
 }
 
-pub(crate) struct TickContext<'a> {
+pub struct TickContext<'a> {
     pub(crate) shared_owned: &'a Arc<SharedData>,
     pub(crate) gateway: &'a Arc<dyn TurnGateway>,
     pub(crate) channel_id: ChannelId,
@@ -50,7 +50,7 @@ pub(crate) struct TickContext<'a> {
     pub(crate) spinner: &'static [&'static str],
 }
 
-pub(crate) struct TickRuntime<'a> {
+pub struct TickRuntime<'a> {
     pub(crate) spin_idx: &'a mut usize,
     pub(crate) last_status_panel_text: &'a mut String,
     pub(crate) last_status_panel_edit: &'a mut tokio::time::Instant,

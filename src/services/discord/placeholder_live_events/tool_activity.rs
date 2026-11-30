@@ -398,7 +398,7 @@ fn observed_unix() -> i64 {
 }
 
 impl super::PlaceholderLiveEvents {
-    pub(in crate::services::discord) fn with_tool_activity_display(
+    pub fn with_tool_activity_display(
         display: ToolActivityDisplay,
     ) -> Self {
         Self {

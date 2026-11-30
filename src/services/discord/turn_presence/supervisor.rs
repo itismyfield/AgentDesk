@@ -17,17 +17,17 @@ use super::activity::{Activity, Reading, reading_now};
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 
-pub(in crate::services::discord) const TICK: Duration = Duration::from_secs(3);
-pub(in crate::services::discord) const TYPING_EVERY: Duration = Duration::from_secs(6);
+pub const TICK: Duration = Duration::from_secs(3);
+pub const TYPING_EVERY: Duration = Duration::from_secs(6);
 const TYPING_RETRY: Duration = Duration::from_secs(30);
-pub(in crate::services::discord) const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
+pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
 const WAKE_EVERY: Duration = Duration::from_secs(30);
 /// Wakes on the same queue head before the supervisor asks why it does not move.
 const HELD_AFTER_WAKES: u32 = 2;
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
 
 /// Channels each provider runtime confirmed into turn mode.
-pub(in crate::services::discord) static REGISTERED: LazyLock<
+pub static REGISTERED: LazyLock<
     Mutex<HashMap<String, BTreeSet<u64>>>,
 > = LazyLock::new(Default::default);
 /// What each supervised channel last published, for the turn endpoint.
@@ -36,10 +36,10 @@ pub(in crate::services::discord) static PRESENCE: LazyLock<
 > = LazyLock::new(Default::default);
 static STARTED: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
 
-pub(in crate::services::discord) struct Started(String);
+pub struct Started(String);
 
 impl Started {
-    pub(in crate::services::discord) fn new(provider: &ProviderKind) -> Self {
+    pub fn new(provider: &ProviderKind) -> Self {
         let provider = provider.as_str().to_string();
         *lock(&STARTED).entry(provider.clone()).or_default() += 1;
         Self(provider)
@@ -65,14 +65,14 @@ pub(in crate::services::discord) mod notice_store;
 #[path = "unknown_notice.rs"]
 mod notices;
 #[cfg(unix)]
-pub(crate) use notices::operator::observe_boxed as observe_operator_notice;
+pub use notices::operator::observe_boxed as observe_operator_notice;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use notices::operator::{
+pub use notices::operator::{
     restart_for_test as restart_operator_notice_for_test,
     send_on_this_thread as send_operator_notices_on_this_thread,
 };
 
-pub(crate) struct UnknownSnapshot {
+pub struct UnknownSnapshot {
     pub channel_id: u64,
     pub provider: String,
     pub agent_id: Option<String>,
@@ -86,16 +86,16 @@ pub(crate) struct UnknownSnapshot {
     pub notice_store_error: Option<String>,
 }
 
-pub(crate) fn unknown_snapshots() -> Vec<UnknownSnapshot> {
+pub fn unknown_snapshots() -> Vec<UnknownSnapshot> {
     notices::snapshots()
 }
 
-pub(in crate::services::discord) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Adds channels a confirmation point returned; only their names are kept.
-pub(in crate::services::discord) fn register(provider: &ProviderKind, channels: &[u64]) {
+pub fn register(provider: &ProviderKind, channels: &[u64]) {
     if channels.is_empty() {
         return;
     }
@@ -104,7 +104,7 @@ pub(in crate::services::discord) fn register(provider: &ProviderKind, channels: 
     set.extend(channels.iter().copied().filter(|&channel| channel != 0));
 }
 
-pub(in crate::services::discord) fn registered(provider: &ProviderKind) -> Vec<u64> {
+pub fn registered(provider: &ProviderKind) -> Vec<u64> {
     let registered = lock(&REGISTERED);
     let set = registered.get(provider.as_str());
     let turns = crate::services::tui_o::turn_mode::transcript_turns;
@@ -113,12 +113,12 @@ pub(in crate::services::discord) fn registered(provider: &ProviderKind) -> Vec<u
 }
 
 /// A pending hourglass is safe only while this provider supervises the confirmed channel.
-pub(in crate::services::discord) fn observes(provider: &ProviderKind, channel: u64) -> bool {
+pub fn observes(provider: &ProviderKind, channel: u64) -> bool {
     lock(&STARTED).contains_key(provider.as_str()) && registered(provider).contains(&channel)
 }
 
 /// Spawns the provider's supervisor; call once its bot token is set so no send precedes HTTP.
-pub(in crate::services::discord) fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
+pub fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
     super::activity::initialize_tail();
     LazyLock::force(&PROCESS_STARTED);
     let started = Started::new(&provider);
@@ -133,7 +133,7 @@ pub(in crate::services::discord) fn spawn(shared: Arc<SharedData>, provider: Pro
 
 /// An attachment's Busy read joins the existing stamped presence publication and effects.
 #[cfg(unix)]
-pub(in crate::services::discord) async fn observe_source_busy(
+pub async fn observe_source_busy(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: u64,
@@ -177,7 +177,7 @@ pub(in crate::services::discord) async fn observe_source_busy(
 }
 
 /// The turn endpoint's `turn_presence` block, or `None` outside turn mode.
-pub(crate) fn status(channel: u64) -> Option<serde_json::Value> {
+pub fn status(channel: u64) -> Option<serde_json::Value> {
     if !crate::services::tui_o::turn_mode::transcript_turns(channel) {
         return None;
     }
@@ -186,7 +186,7 @@ pub(crate) fn status(channel: u64) -> Option<serde_json::Value> {
 }
 
 #[derive(Debug)]
-pub(in crate::services::discord) struct Presence {
+pub struct Presence {
     activity: Activity,
     reason: &'static str,
     observed_at: Option<DateTime<Utc>>,
@@ -195,7 +195,7 @@ pub(in crate::services::discord) struct Presence {
     activity_since: DateTime<Utc>,
     /// Moves on every activity transition; a send from an older generation counts nothing.
     generation: u64,
-    pub(in crate::services::discord) next_typing_at: Option<Instant>,
+    pub next_typing_at: Option<Instant>,
     sending: Option<AbortHandle>,
     sent_ok_total: u64,
     late_ok_total: u64,
@@ -213,7 +213,7 @@ pub(in crate::services::discord) struct Presence {
 }
 
 impl Presence {
-    pub(in crate::services::discord) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             activity: Activity::Unknown,
             reason: "not_observed",
@@ -239,7 +239,7 @@ impl Presence {
         }
     }
 
-    pub(in crate::services::discord) fn json(&self) -> serde_json::Value {
+    pub fn json(&self) -> serde_json::Value {
         let held = self.queue_held.as_ref();
         serde_json::json!({
             "activity": name(self.activity),
@@ -273,7 +273,7 @@ impl Presence {
 
 /// What a published observation asks the supervisor to do after releasing its locks.
 #[derive(Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum Action {
+pub enum Action {
     Typing(u64),
     Kickoff,
     /// The idle transition of a channel whose input owner holds the queue wakes that owner.
@@ -285,7 +285,7 @@ pub(in crate::services::discord) enum Action {
 
 /// Everything the supervisor reads or sends outside its own state; tests script it.
 #[async_trait]
-pub(in crate::services::discord) trait Effects:
+pub trait Effects:
     Send + Sync + 'static
 {
     fn channels(&self) -> Vec<u64>;
@@ -315,13 +315,13 @@ pub(in crate::services::discord) trait Effects:
     async fn inject_target(&self, channel: u64) -> Option<(String, String)>;
 }
 
-pub(in crate::services::discord) struct Supervisor<E: Effects> {
+pub struct Supervisor<E: Effects> {
     effects: Arc<E>,
     channels: HashMap<u64, Arc<Mutex<Presence>>>,
 }
 
 impl<E: Effects> Supervisor<E> {
-    pub(in crate::services::discord) fn new(effects: Arc<E>) -> Self {
+    pub fn new(effects: Arc<E>) -> Self {
         Self {
             effects,
             channels: HashMap::new(),
@@ -403,7 +403,7 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
-    pub(in crate::services::discord) fn presence(&mut self, channel: u64) -> Arc<Mutex<Presence>> {
+    pub fn presence(&mut self, channel: u64) -> Arc<Mutex<Presence>> {
         let presence = self.channels.entry(channel).or_insert_with(|| {
             let mut state = Presence::new();
             state.notice = Some(notices::Owner::get(self.effects.notice_scope(channel)));
@@ -613,7 +613,7 @@ fn name(activity: Activity) -> String {
 }
 
 /// Applies one published observation and returns what to do outside the locks.
-pub(in crate::services::discord) fn apply(
+pub fn apply(
     presence: &mut Presence,
     channel: u64,
     now: Instant,
@@ -717,7 +717,7 @@ fn wake(
 }
 
 /// Counts a send only for the generation that started it while the channel still reads busy.
-pub(in crate::services::discord) fn typed(
+pub fn typed(
     presence: &mut Presence,
     channel: u64,
     generation: u64,
@@ -811,7 +811,7 @@ async fn waiting_input(
     )
 }
 
-pub(in crate::services::discord) struct LiveEffects {
+pub struct LiveEffects {
     pub(in crate::services::discord) shared: Arc<SharedData>,
     pub(in crate::services::discord) provider: ProviderKind,
 }

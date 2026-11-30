@@ -7,7 +7,7 @@ use crate::services::provider::{
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct VerifiedNativeUserPin {
+pub struct VerifiedNativeUserPin {
     input: NativeUserPin,
     provider: String,
     channel_id: u64,
@@ -56,7 +56,7 @@ impl VerifiedNativeUserPin {
 
 /// Busy inputs the owner handed into this episode's running turn, kept for a recovered token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct NativeBusyChildren {
+pub struct NativeBusyChildren {
     provider: String,
     channel_id: u64,
     request_owner_user_id: u64,
@@ -91,7 +91,7 @@ impl NativeBusyChildren {
 impl InflightTurnState {
     /// Whether this row's own verified input record lies inside `range` of the transcript file
     /// `source` (dev, ino) on `tmux_session`: a frame holding it ends this row's turn, not an older one.
-    pub(in crate::services::discord) fn native_input_within(
+    pub fn native_input_within(
         &self,
         source: (u64, u64),
         tmux_session: &str,
@@ -180,7 +180,7 @@ pub(super) fn carry_forward(
 
 /// The running turn's token learns a busy attempt before its paste, and the attempt's birth
 /// episode keeps it; a failed save leaves a recovered token without it, so its stop stays refused.
-pub(in crate::services::discord) fn record_native_busy_child(
+pub fn record_native_busy_child(
     row: &InflightTurnState,
     token: &CancelToken,
     attempt: &str,
@@ -209,7 +209,7 @@ pub(in crate::services::discord) fn record_native_busy_child(
     let _ = locked.persist_verified_under_guard(&updated, "native_busy_child");
 }
 
-pub(in crate::services::discord) fn bind_native_stop_pin(
+pub fn bind_native_stop_pin(
     row: &InflightTurnState,
     token: &Arc<CancelToken>,
 ) {
@@ -287,7 +287,7 @@ fn persist_native_pin(locked: &mut LockedInflightEpisode, input: &NativeUserPin)
 
 #[cfg(unix)]
 impl InflightTurnState {
-    pub(in crate::services::discord) fn recover_consumed_input(
+    pub fn recover_consumed_input(
         &self,
         consumed: &crate::services::tui_input::human_frame::history::v2::carried::Consumed,
     ) -> Option<Self> {
@@ -357,7 +357,7 @@ impl InflightTurnState {
 }
 
 /// Recovery keeps the proof across an app generation as a candidate the stop rechecks.
-pub(in crate::services::discord) fn restore_native_stop_pin(
+pub fn restore_native_stop_pin(
     row: &InflightTurnState,
     token: &Arc<CancelToken>,
 ) {
@@ -392,7 +392,7 @@ impl Drop for NativePinObservation {
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) fn native_pin_observation_count(channel: u64) -> usize {
+pub fn native_pin_observation_count(channel: u64) -> usize {
     NATIVE_PIN_OBSERVATIONS
         .0
         .lock()
@@ -403,7 +403,7 @@ pub(in crate::services::discord) fn native_pin_observation_count(channel: u64) -
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) fn wait_native_pin_observations(
+pub fn wait_native_pin_observations(
     channel: u64,
     expected: usize,
     timeout: std::time::Duration,
@@ -427,7 +427,7 @@ pub(in crate::services::discord) fn wait_native_pin_observations(
 
 /// A busy writer's original source and pane, retained until its own native user row appears.
 #[cfg(unix)]
-pub(in crate::services::discord) struct BusyNativeInput {
+pub struct BusyNativeInput {
     session: String,
     nonce: String,
     frame: String,
@@ -442,7 +442,7 @@ pub(in crate::services::discord) struct BusyNativeInput {
 
 #[cfg(unix)]
 impl BusyNativeInput {
-    pub(in crate::services::discord) fn capture(
+    pub fn capture(
         session: &str,
         nonce: &str,
         frame: &str,
@@ -476,7 +476,7 @@ impl BusyNativeInput {
         })
     }
 
-    pub(in crate::services::discord) fn adopt(&self, offset: u64) {
+    pub fn adopt(&self, offset: u64) {
         if self.submitted.load(std::sync::atomic::Ordering::Acquire)
             && let Some(pin) = self.verify(offset)
         {
@@ -537,7 +537,7 @@ impl BusyNativeInput {
 mod busy_input_tests;
 
 /// Verifies the persisted input in its historical transcript without consulting the current pane.
-pub(in crate::services::discord) fn historical_input_verified(row: &InflightTurnState) -> bool {
+pub fn historical_input_verified(row: &InflightTurnState) -> bool {
     let Some(pin) = row
         .native_stop_user_pin
         .as_ref()

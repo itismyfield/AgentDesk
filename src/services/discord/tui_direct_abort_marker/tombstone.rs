@@ -9,7 +9,7 @@ use super::{AbortedAnchorMarker, commit_tombstone_matches_marker, now_ms};
 /// with the commit instant. The id-0-for-real-marker carve-out is the only
 /// exception: because id-0 is not an identity, that tombstone must be recorded
 /// at-or-after this marker was created.
-pub(in crate::services::discord) fn cover_from_commit_tombstone(
+pub fn cover_from_commit_tombstone(
     marker: &mut AbortedAnchorMarker,
 ) -> bool {
     if marker.covered_at_ms.is_some() {
@@ -35,7 +35,7 @@ pub(in crate::services::discord) fn cover_from_commit_tombstone(
 /// ANSWERED anchors at the ms boundary (false `⚠`). The record-instant 대조
 /// above owns evidence predating the marker; this subsidiary guard mirrors the
 /// drain's.
-pub(in crate::services::discord) fn post_abort_commit_tombstone(
+pub fn post_abort_commit_tombstone(
     marker: &AbortedAnchorMarker,
 ) -> Option<u64> {
     load_commit_tombstones(&marker.provider, marker.channel_id)
@@ -49,7 +49,7 @@ pub(in crate::services::discord) fn post_abort_commit_tombstone(
 /// The ABORT path's one-call record: build the marker (always uncovered —
 /// codex r2), run the record-instant tombstone 대조, persist. Returns the
 /// persisted marker for the caller's structured log fields.
-pub(in crate::services::discord) fn record_for_abort(
+pub fn record_for_abort(
     provider: String,
     channel_id: u64,
     anchor_message_id: u64,

@@ -43,7 +43,7 @@ impl ManagedSubmission {
                 .birth
                 .is_same_episode_as(&InflightEpisodePin::from_state(state))
     }
-    pub(in crate::services::discord) fn preparation_hold(&self) -> Option<PreparationHold> {
+    pub fn preparation_hold(&self) -> Option<PreparationHold> {
         self.0
             .evidence
             .lock()

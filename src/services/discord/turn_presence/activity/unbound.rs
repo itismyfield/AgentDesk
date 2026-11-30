@@ -22,7 +22,7 @@ use crate::services::tui_o::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum Origin {
+pub enum Origin {
     Core,
     Fallback,
     Binding(u64),
@@ -44,7 +44,7 @@ pub(in crate::services::discord) struct Candidates {
     pub(in crate::services::discord) inflight: bool,
 }
 
-pub(in crate::services::discord) fn observe_candidates(
+pub fn observe_candidates(
     channel: u64,
     provider: &ProviderKind,
     core: Option<&str>,
@@ -151,7 +151,7 @@ fn unbound_candidates(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum Scope {
+pub enum Scope {
     LocalInventory,
     LocalNameless,
     HerdrFirstCreate,
@@ -395,11 +395,11 @@ pub(in crate::services::discord) enum Absence {
     HerdrRetired,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum Verdict {
+pub enum Verdict {
     Absent(Absence),
     Hold(&'static str),
 }
-pub(in crate::services::discord) fn decide_unbound(
+pub fn decide_unbound(
     candidates: Result<Candidates, String>,
     scope: HostScope,
     inventory: &Inventory,
@@ -536,14 +536,14 @@ fn local_registration(config: &Config, channel: u64, provider: &ProviderKind) ->
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod dormancy_hook_test_support;
+pub mod dormancy_hook_test_support;
 #[cfg(test)]
 #[path = "unbound/unit_tests.rs"]
 mod tests;
 
 mod binding_metadata;
-pub(in crate::services::discord) mod cross_runtime_owners;
+pub mod cross_runtime_owners;
 pub(super) mod herdr_bound;
 pub(super) mod hold_leaf;
-pub(in crate::services::discord) mod live;
-pub(in crate::services::discord) mod routine_owner;
+pub mod live;
+pub mod routine_owner;

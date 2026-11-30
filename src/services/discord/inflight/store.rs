@@ -12,7 +12,7 @@ pub(super) use response_offset_observation::StreamResponseOffsetInputs;
 use response_offset_observation::response_offset_details;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum InflightDeliveryRewindReason {
+pub enum InflightDeliveryRewindReason {
     TerminalErrorReset,
     MissingWatcherReclaim,
 }
@@ -32,7 +32,7 @@ impl InflightDeliveryRewindReason {
 /// [`GuardedSaveOutcome::is_identity_mismatch_legacy`] reproduces the old
 /// collapsed value for consumers that predate the split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum GuardedSaveOutcome {
+pub enum GuardedSaveOutcome {
     /// On-disk row still matched the turn identity; the row was rewritten.
     Saved,
     /// No inflight row existed (`NotFound` only — see `guarded_read.rs`). The
@@ -92,7 +92,7 @@ pub(super) fn inflight_provider_dir(root: &Path, provider: &ProviderKind) -> Pat
     root.join(provider.as_str())
 }
 
-pub(in crate::services::discord) fn inflight_state_path(
+pub fn inflight_state_path(
     root: &Path,
     provider: &ProviderKind,
     channel_id: u64,
@@ -100,7 +100,7 @@ pub(in crate::services::discord) fn inflight_state_path(
     inflight_provider_dir(root, provider).join(format!("{channel_id}.json"))
 }
 
-pub(crate) struct InflightStateFileLock {
+pub struct InflightStateFileLock {
     file: fs::File,
     state_path: PathBuf,
 }
@@ -143,7 +143,7 @@ pub(in crate::services::discord) fn second_handle_try_lock(
 /// writer. Handle close (including process exit) releases the lock;
 /// network-filesystem behavior and non-cooperating writers are outside the
 /// contract.
-pub(crate) fn lock_inflight_state_path(path: &Path) -> Result<InflightStateFileLock, String> {
+pub fn lock_inflight_state_path(path: &Path) -> Result<InflightStateFileLock, String> {
     #[cfg(any(test, feature = "test-support"))]
     boot_observation::attempt(path, boot_observation::Attempt::Lock);
     let file = open_inflight_lock_file(path)?;
@@ -155,7 +155,7 @@ pub(crate) fn lock_inflight_state_path(path: &Path) -> Result<InflightStateFileL
 }
 
 // Contention is retryable; scheduler callers must not wait for another open handle.
-pub(crate) fn try_lock_inflight_state_path(path: &Path) -> Result<InflightStateFileLock, String> {
+pub fn try_lock_inflight_state_path(path: &Path) -> Result<InflightStateFileLock, String> {
     try_lock_inflight_state_path_typed(path).map_err(TryLockRefusal::detail)
 }
 
@@ -234,13 +234,13 @@ pub(super) mod boot_observation {
     }
 
     // Root-keyed process state follows custody/reaper work onto blocking threads.
-    pub(crate) struct Probe {
+    pub struct Probe {
         root: PathBuf,
         observation: Arc<Observation>,
     }
 
     impl Probe {
-        pub(crate) fn new(root: PathBuf, latch: oneshot::Receiver<()>) -> Self {
+        pub fn new(root: PathBuf, latch: oneshot::Receiver<()>) -> Self {
             let observation = Arc::new(Observation {
                 counts: Mutex::new(Counts::default()),
                 latch: Mutex::new(Some(latch)),
@@ -255,7 +255,7 @@ pub(super) mod boot_observation {
             Self { root, observation }
         }
 
-        pub(crate) fn counts(&self) -> Counts {
+        pub fn counts(&self) -> Counts {
             self.observation.counts.lock().unwrap().clone()
         }
     }

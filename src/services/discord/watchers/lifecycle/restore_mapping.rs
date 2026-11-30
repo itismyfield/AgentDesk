@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::tmux_common::tmux_owner_path;
 
-pub(in crate::services::discord) fn session_belongs_to_current_runtime(
+pub fn session_belongs_to_current_runtime(
     session_name: &str,
     current_owner_marker: &str,
 ) -> bool {

@@ -10,7 +10,7 @@ pub(super) mod guarded_persist;
 #[path = "stream_tick/o_panel.rs"]
 mod o_panel;
 #[path = "stream_tick/rollover_guard.rs"]
-pub(in crate::services::discord) mod rollover_guard;
+pub mod rollover_guard;
 use guarded_persist::{
     GuardedSaveOutcome, StreamTickCandidateSaveContext, VisibleMutationAuthority,
     dirty_after_guarded_save, fence_stream_tick_visible_mutation_with_candidate_cleanup,
@@ -18,11 +18,11 @@ use guarded_persist::{
     sync_stream_tick_tool_fields, visible_mutation_authority_after_guarded_save,
 };
 #[path = "stream_tick/output.rs"]
-pub(crate) mod output;
+pub mod output;
 #[path = "stream_tick/reclaim.rs"]
 mod reclaim;
 #[path = "stream_tick/runtime.rs"]
-pub(crate) mod runtime;
+pub mod runtime;
 use rollover_guard::{GuardedRolloverEditOutcome, guarded_bridge_rollover_edit};
 use runtime::{ProviderRef, TurnIdRef};
 

@@ -35,43 +35,43 @@ use super::SharedData;
 // #3041 P1-0: dormant lease types for the *Delivery messages below (mod.rs §2-§3).
 use super::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome};
 
-pub(in crate::services::discord) mod actor_state;
+pub mod actor_state;
 #[cfg(unix)]
-pub(in crate::services::discord) mod native_prepare;
+pub mod native_prepare;
 use actor_state::{panic_payload_summary, resolve_ledger_key};
-pub(in crate::services::discord) mod cleanup;
-pub(in crate::services::discord) mod completion_admission;
+pub mod cleanup;
+pub mod completion_admission;
 mod completion_admission_actor;
 pub(in crate::services::discord) mod completion_signal;
 mod delivery_lease;
-pub(in crate::services::discord) mod episode;
-pub(in crate::services::discord) mod finalize;
+pub mod episode;
+pub mod finalize;
 mod finalize_context;
 mod guarded_finish_residue;
-pub(in crate::services::discord) mod reconcile;
-pub(in crate::services::discord) mod terminal_handler;
-pub(in crate::services::discord) mod watcher_backstop;
+pub mod reconcile;
+pub mod terminal_handler;
+pub mod watcher_backstop;
 
-pub(in crate::services::discord) use cleanup::SyntheticClaimSnapshot;
+pub use cleanup::SyntheticClaimSnapshot;
 // #3479 r9: completion-signal enum + pure derivation extracted; re-exported so
 // the `completion_signal_state` method and the watcher-backstop re-check below
 // reference them unqualified, byte-identical.
 use self::actor_state::{FinalizeMsg, LedgerEntry, PendingCompletionAdmission, Phase};
 #[cfg(test)]
 use self::completion_admission::CompletionAdmission;
-pub(in crate::services::discord) use self::completion_admission::CompletionAdmissionPlan;
+pub use self::completion_admission::CompletionAdmissionPlan;
 use self::completion_admission::publish_claimed_queue_eligible;
 use self::completion_admission_actor::{
     apply_pending_completion_admission, handle_completion_admission_message,
     note_mailbox_release_after_finalize, take_exact_pending_completion_admission,
 };
-pub(in crate::services::discord) use self::completion_signal::{
+pub use self::completion_signal::{
     CompletionSignal, completion_signal_from_transcript,
 };
 use self::episode::TerminalEvidence;
-pub(in crate::services::discord) use self::episode::{PolicyCloseIntent, claim_normal_episode};
-pub(in crate::services::discord) use self::guarded_finish_residue::GuardedFinishResidue;
-pub(in crate::services::discord) use self::guarded_finish_residue::handle_idle_queue_guard_skip;
+pub use self::episode::{PolicyCloseIntent, claim_normal_episode};
+pub use self::guarded_finish_residue::GuardedFinishResidue;
+pub use self::guarded_finish_residue::handle_idle_queue_guard_skip;
 // #3479 r9: dormant delivery-lease handlers extracted to the child module; the
 // actor-loop call sites below reference them unqualified, byte-identical.
 #[allow(unused_imports)] // handlers are `#[cfg(unix)]`-conditional + dormant.
@@ -87,12 +87,12 @@ use self::watcher_backstop::{
 // #3894: per-submission finalize context extracted; re-exported so external
 // submit sites + the routed in-file call sites reference `FinalizeContext`
 // unqualified, byte-identical.
-pub(in crate::services::discord) use self::finalize_context::FinalizeContext;
+pub use self::finalize_context::FinalizeContext;
 // #3894: the finalize side-effect chokepoint extracted; re-imported so
 // `handle_terminal` + the reconcile/backstop child call it byte-identically.
 use self::finalize::do_finalize;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use self::finalize::do_finalize_with_release as do_finalize_with_release_for_test;
+pub use self::finalize::do_finalize_with_release as do_finalize_with_release_for_test;
 // #3894: the timer-driven reconcile/backstop cluster extracted; re-imported so
 // the actor loop's reconcile `select!` arm stays byte-identical.
 use self::reconcile::reconcile;
@@ -131,17 +131,17 @@ const COMPLETION_ADMISSION_TTL: Duration = Duration::from_secs(10 * 60);
 /// terminal (`user_msg_id == 0`, recovery/orphan paths) collapses onto the
 /// channel's single live entry (see `resolve_ledger_key`), never a literal 0.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord) struct TurnKey {
+pub struct TurnKey {
     pub(in crate::services::discord) episode: Option<[u8; 32]>,
-    pub(in crate::services::discord) channel_id: ChannelId,
+    pub channel_id: ChannelId,
     /// 0 == "unknown identity" (recovery/orphan paths): resolved to the
     /// channel's single live entry instead of a literal-0 key.
-    pub(in crate::services::discord) user_msg_id: u64,
-    pub(in crate::services::discord) generation: u64,
+    pub user_msg_id: u64,
+    pub generation: u64,
 }
 
 impl TurnKey {
-    pub(in crate::services::discord) fn new(
+    pub fn new(
         channel_id: ChannelId,
         user_msg_id: u64,
         generation: u64,
@@ -155,7 +155,7 @@ impl TurnKey {
     }
 
     /// Bind only identity captured by this producer, never a later live turn.
-    pub(in crate::services::discord) fn with_episode_nonce(mut self, nonce: Option<&str>) -> Self {
+    pub fn with_episode_nonce(mut self, nonce: Option<&str>) -> Self {
         self.episode = Some(episode::episode_fingerprint(nonce));
         self
     }
@@ -168,7 +168,7 @@ impl TurnKey {
     /// The literal full-identity key for this turn. The finalize ledger keys on
     /// this `LedgerKey` so channel-only (`user_msg_id == 0`) recovery/orphan
     /// terminals collapse onto the same live entry.
-    pub(in crate::services::discord) fn exact_key(&self) -> LedgerKey {
+    pub fn exact_key(&self) -> LedgerKey {
         LedgerKey {
             episode: self.episode,
             channel_id: self.channel_id,
@@ -181,7 +181,7 @@ impl TurnKey {
 /// The exact ledger match: channel + restart generation + user message id.
 /// Full identity so sequential same-channel turns never collide.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(in crate::services::discord) struct LedgerKey {
+pub struct LedgerKey {
     pub(in crate::services::discord) episode: Option<[u8; 32]>,
     pub(in crate::services::discord) channel_id: ChannelId,
     pub(in crate::services::discord) generation: u64,
@@ -256,7 +256,7 @@ pub(in crate::services::discord) fn resolve_channel_only<'a>(
 /// terminals need (Phases 2-3); the remaining sweeper/recovery variants land
 /// in Phase 4 and are listed here so the matrix is explicit.
 #[derive(Clone, Debug)]
-pub(in crate::services::discord) enum TerminalEvent {
+pub enum TerminalEvent {
     /// Explicit lease recovery; not evidence that provider output was delivered.
     OperatorRelease(Box<super::turn_lease::OperatorRelease>),
     /// Normal completion — bridge or watcher relayed (or intentionally
@@ -310,7 +310,7 @@ fn terminal_event_kind_str(event: &TerminalEvent) -> &'static str {
 /// Outcome of a terminal submission. The submitter uses this to decide whether
 /// it owns the post-finalize bookkeeping (it performed the one finalize) or
 /// must do nothing (someone else already finalized this turn).
-pub(in crate::services::discord) enum FinalizeOutcome {
+pub enum FinalizeOutcome {
     /// This submission performed the one finalize.
     Finalized {
         removed_token: Option<Arc<CancelToken>>,
@@ -328,7 +328,7 @@ pub(in crate::services::discord) enum FinalizeOutcome {
 
 /// Result of a policy close; only `Settled` and `DuplicateConfirmed` mean its turn was released.
 #[derive(Debug)]
-pub(in crate::services::discord) enum PolicyCloseOutcome {
+pub enum PolicyCloseOutcome {
     Settled,
     DuplicateConfirmed,
     Superseded,
@@ -339,7 +339,7 @@ pub(in crate::services::discord) enum PolicyCloseOutcome {
 /// A per-runtime actor, held as `Arc<TurnFinalizer>` on `SharedData`. One
 /// owning task drains the `mpsc`; all public methods are cheap
 /// submit-or-await wrappers.
-pub(in crate::services::discord) struct TurnFinalizer {
+pub struct TurnFinalizer {
     pub(in crate::services::discord) tx: mpsc::UnboundedSender<FinalizeMsg>,
     guarded_finish_residues: guarded_finish_residue::GuardedFinishResidues,
 }
@@ -352,7 +352,7 @@ impl TurnFinalizer {
     /// tests build `SharedData` outside any runtime (`tokio::spawn` would
     /// panic), so without a reactor the unbounded sender just buffers and the
     /// dormant finalizer stays inert.
-    pub(in crate::services::discord) fn spawn() -> Arc<Self> {
+    pub fn spawn() -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(actor_loop(rx));
@@ -365,7 +365,7 @@ impl TurnFinalizer {
 
     /// Arms the next finalize side-effect run on this thread to panic.
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn arm_finalize_panic_for_test() {
+    pub fn arm_finalize_panic_for_test() {
         test_panic_hook::arm_in_finalize_once();
     }
 
@@ -405,7 +405,7 @@ impl TurnFinalizer {
 
     /// Submit a terminal event and await the exactly-once decision. Returns
     /// `AlreadyFinalized` if another actor already finalized this turn.
-    pub(in crate::services::discord) async fn submit_terminal(
+    pub async fn submit_terminal(
         &self,
         key: TurnKey,
         provider: ProviderKind,
@@ -563,7 +563,7 @@ impl TurnFinalizer {
     /// task is gone (teardown) it returns `false`. #3016 phase-5b1: wired into
     /// the `bridge_handoff_finds_watcher_handle` invariant (`turn_bridge/mod.rs`)
     /// in place of the legacy `mailbox_finalize_owed.load()` consumer.
-    pub(in crate::services::discord) async fn has_live_watcher_pending(
+    pub async fn has_live_watcher_pending(
         &self,
         channel_id: ChannelId,
         generation: u64,

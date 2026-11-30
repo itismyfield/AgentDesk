@@ -29,7 +29,7 @@ const HISTORY_MAX_PAGES: usize = 10;
 const MAX_CARD_REPAIRS_PER_SEND: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct ResponseChunkHistoryMessage {
+pub struct ResponseChunkHistoryMessage {
     pub(in crate::services::discord) channel_id: u64,
     pub(in crate::services::discord) message_id: u64,
     pub(in crate::services::discord) author_id: u64,
@@ -40,7 +40,7 @@ pub(in crate::services::discord) struct ResponseChunkHistoryMessage {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::services::discord) enum ResponseChunkPostError {
+pub enum ResponseChunkPostError {
     #[error("required task-card reference is no longer valid: {0}")]
     UnknownReference(String),
     #[error("transient Discord response-chunk failure: {0}")]
@@ -50,7 +50,7 @@ pub(in crate::services::discord) enum ResponseChunkPostError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(in crate::services::discord) enum ResponseChunkHistoryError {
+pub enum ResponseChunkHistoryError {
     #[error("transient Discord response-history failure: {0}")]
     Transient(String),
     #[error("permanent Discord response-history rejection: {0}")]
@@ -58,7 +58,7 @@ pub(in crate::services::discord) enum ResponseChunkHistoryError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::services::discord) enum ResponseChunkDeliveryError {
+pub enum ResponseChunkDeliveryError {
     #[error("required task-card reference is no longer valid: {detail}")]
     UnknownReference { detail: String },
     #[error("transient task-response chunk delivery failure: {0}")]
@@ -70,7 +70,7 @@ pub(in crate::services::discord) enum ResponseChunkDeliveryError {
 }
 
 #[allow(async_fn_in_trait)]
-pub(in crate::services::discord) trait ResponseChunkTransport:
+pub trait ResponseChunkTransport:
     Send + Sync
 {
     async fn bot_user_id(&self) -> Result<u64, String>;
@@ -98,13 +98,13 @@ pub(in crate::services::discord) trait ResponseChunkTransport:
     }
 }
 
-pub(in crate::services::discord) struct DiscordResponseChunkTransport<'a> {
+pub struct DiscordResponseChunkTransport<'a> {
     http: &'a serenity::Http,
     shared: &'a Arc<SharedData>,
 }
 
 impl<'a> DiscordResponseChunkTransport<'a> {
-    pub(in crate::services::discord) fn new(
+    pub fn new(
         http: &'a serenity::Http,
         shared: &'a Arc<SharedData>,
     ) -> Self {
@@ -207,7 +207,7 @@ impl ResponseChunkTransport for DiscordResponseChunkTransport<'_> {
 
 /// A response transport that claims the channel's body inside its first chunk post, after the
 /// identity, journal, confirmed-chunk, quarantine and history decisions that send nothing.
-pub(in crate::services::discord) struct ClaimAtPost<'a, T> {
+pub struct ClaimAtPost<'a, T> {
     inner: &'a T,
     body: BodyClaim<'a>,
     state: std::sync::Mutex<PostClaim>,
@@ -223,7 +223,7 @@ enum PostClaim {
     Refused(Option<IdentityError>),
 }
 
-pub(in crate::services::discord) fn claim_at_post<'a, T: ResponseChunkTransport>(
+pub fn claim_at_post<'a, T: ResponseChunkTransport>(
     inner: &'a T,
     body: BodyClaim<'a>,
 ) -> ClaimAtPost<'a, T> {
@@ -237,7 +237,7 @@ pub(in crate::services::discord) fn claim_at_post<'a, T: ResponseChunkTransport>
 }
 
 impl<T> ClaimAtPost<'_, T> {
-    pub(in crate::services::discord) fn observing(
+    pub fn observing(
         mut self,
         source: BodySource,
         site: BodySite,
@@ -557,7 +557,7 @@ pub(in crate::services::discord) async fn send_task_response_chunks<T: ResponseC
 /// delivery pass. Exhaustion remains transient: the durable response claim and
 /// terminal frontier retain authority for a later pass instead of converting a
 /// second deletion race into permanent response loss.
-pub(in crate::services::discord) async fn send_task_response_chunks_with_card_repair<
+pub async fn send_task_response_chunks_with_card_repair<
     C: super::TaskCardTransport,
     R: ResponseChunkTransport,
 >(

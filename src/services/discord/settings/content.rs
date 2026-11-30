@@ -23,7 +23,7 @@ impl RoleBinding {
     }
 }
 
-pub(in crate::services::discord) fn load_role_prompt(binding: &RoleBinding) -> Option<String> {
+pub fn load_role_prompt(binding: &RoleBinding) -> Option<String> {
     let prompt_path = Path::new(&binding.prompt_file);
     let (resolved_path, metadata) = resolve_role_prompt_path(prompt_path)?;
     let modified = metadata.modified().ok();
@@ -52,7 +52,7 @@ pub(in crate::services::discord) fn load_role_prompt(binding: &RoleBinding) -> O
     Some(content)
 }
 
-pub(in crate::services::discord) fn read_canon_prompt(
+pub fn read_canon_prompt(
     path: &Path,
     layer: &str,
     provider: &str,
@@ -197,7 +197,7 @@ mod role_prompt_cache_tests {
 /// ```
 ///
 /// Files without any markers behave exactly like before (whole content kept).
-pub(in crate::services::discord) fn load_shared_prompt_for_profile(
+pub fn load_shared_prompt_for_profile(
     profile: &str,
 ) -> Option<String> {
     let path_str = agentdesk_config::load_shared_prompt_path().or_else(|| {
@@ -493,7 +493,7 @@ mod shared_prompt_profile_tests {
     }
 }
 
-pub(in crate::services::discord) fn load_review_tuning_guidance() -> Option<String> {
+pub fn load_review_tuning_guidance() -> Option<String> {
     let root = runtime_store::agentdesk_root()?;
     let path = root.join("runtime").join("review-tuning-guidance.txt");
     let content = fs::read_to_string(path).ok()?;
@@ -572,7 +572,7 @@ pub(in crate::services::discord) fn invalidate_peer_guidance_cache_for_tests() {
     *guard = PeerGuidanceCacheState::default();
 }
 
-pub(in crate::services::discord) fn render_peer_agent_guidance(
+pub fn render_peer_agent_guidance(
     current_role_id: &str,
 ) -> Option<String> {
     render_peer_agent_guidance_with_cache(current_role_id, true)
@@ -657,13 +657,13 @@ fn render_peer_agent_guidance_with_cache(current_role_id: &str, memoize: bool) -
     Some(rendered)
 }
 
-pub(in crate::services::discord) fn channel_upload_dir(
+pub fn channel_upload_dir(
     channel_id: ChannelId,
 ) -> Option<std::path::PathBuf> {
     discord_uploads_root().map(|p| p.join(channel_id.get().to_string()))
 }
 
-pub(in crate::services::discord) fn cleanup_old_uploads(max_age: Duration) {
+pub fn cleanup_old_uploads(max_age: Duration) {
     let Some(root) = discord_uploads_root() else {
         return;
     };
@@ -714,7 +714,7 @@ pub(in crate::services::discord) fn cleanup_old_uploads(max_age: Duration) {
     }
 }
 
-pub(in crate::services::discord) fn cleanup_channel_uploads(channel_id: ChannelId) {
+pub fn cleanup_channel_uploads(channel_id: ChannelId) {
     if let Some(dir) = channel_upload_dir(channel_id) {
         let _ = fs::remove_dir_all(dir);
     }

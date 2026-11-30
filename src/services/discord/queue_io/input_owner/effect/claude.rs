@@ -6,14 +6,14 @@ use crate::services::claude_tui::busy_inject;
 use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome};
 use crate::services::claude_tui::owner_input;
 
-pub(crate) type ProbeGuard = Box<
+pub type ProbeGuard = Box<
     dyn FnOnce(
             crate::services::claude_tui::host_input::busy::BusyProbe,
         ) -> crate::services::claude_tui::host_input::busy::BusyProbe
         + Send,
 >;
 
-pub(crate) struct BusyClaude {
+pub struct BusyClaude {
     pub(crate) probe_guard: Option<ProbeGuard>,
     pub(crate) operation: BusyOperation,
     pub(crate) session: String,
@@ -127,7 +127,7 @@ static CAPTURE_GATES: std::sync::LazyLock<
 > = std::sync::LazyLock::new(Default::default);
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_capture(
+pub fn pause_capture(
     channel: u64,
 ) -> (
     tokio::sync::oneshot::Receiver<()>,

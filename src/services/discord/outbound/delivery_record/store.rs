@@ -17,7 +17,7 @@ const CONFIRMED_DELIVERY_RECEIPT_LIMIT: usize = 32;
 /// transient in-flight claim (cleared on release), the frontier is the
 /// release-surviving delivered offset (only a `Delivered` outcome writes it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct DeliveryRecord {
+pub struct DeliveryRecord {
     /// Live/in-flight claim. CLEARED on release (`clear_lease_at`); a leftover
     /// value after restart is the in-flight state B3 reconciles.
     #[serde(default)]
@@ -53,7 +53,7 @@ pub(in crate::services::discord) struct DeliveryRecord {
 /// rejects every default/missing component; compatibility must never become a
 /// false delivered proof.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct ExactJsonlSourceIdentity {
+pub struct ExactJsonlSourceIdentity {
     #[serde(default)]
     pub provider: String,
     #[serde(default)]
@@ -87,7 +87,7 @@ impl ExactJsonlSourceIdentity {
 /// the source's `offset_authority_channel_id` identifies the record key. Those
 /// channels intentionally differ for reused-watcher bridge handoffs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct ConfirmedDeliveryReceipt {
+pub struct ConfirmedDeliveryReceipt {
     #[serde(default)]
     pub source: ExactJsonlSourceIdentity,
     #[serde(default)]
@@ -109,7 +109,7 @@ impl ConfirmedDeliveryReceipt {
 /// Stored under the DELIVERY channel in its own sidecar subtree, while the
 /// delivered frontier itself is stored under `watcher_owner_channel_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct WatcherOwnerContext {
+pub struct WatcherOwnerContext {
     pub watcher_owner_channel_id: u64,
     pub tmux_session_name: String,
     pub generation_mtime_ns: i64,
@@ -120,7 +120,7 @@ pub(in crate::services::discord) struct WatcherOwnerContext {
 /// the identity-gated inline advance (I1), never the removed pre-sink Part(a)
 /// write. `generation_mtime_ns` guards the #1270 rotation-vs-respawn watermark.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct DeliveredCommit {
+pub struct DeliveredCommit {
     pub range: (u64, u64),
     pub generation_mtime_ns: i64,
     pub attempts: u32,
@@ -141,7 +141,7 @@ pub(in crate::services::discord) struct DeliveredCommit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct DeliveredContentFingerprint {
+pub struct DeliveredContentFingerprint {
     pub channel_id: u64,
     pub content_hash: String,
     pub content_len: u64,
@@ -167,7 +167,7 @@ fn delivery_owner_context_root() -> Option<PathBuf> {
     runtime_store::runtime_root().map(|root| root.join(DELIVERY_OWNER_CONTEXT_DIR))
 }
 
-pub(in crate::services::discord) fn delivery_record_path(
+pub fn delivery_record_path(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> Option<PathBuf> {
@@ -207,7 +207,7 @@ pub(super) fn delivery_owner_context_path(
 }
 
 // The per-record flock lives in `runtime_store::record_lock` so engine rings below Discord share it.
-pub(in crate::services::discord) use crate::services::discord::runtime_store::record_lock::{
+pub use crate::services::discord::runtime_store::record_lock::{
     DeliveryRecordLock, lock_record_path,
 };
 
@@ -217,7 +217,7 @@ pub(in crate::services::discord) use crate::services::discord::runtime_store::re
 
 /// I3 conservative: missing OR malformed → `None`, never an `Err` a caller might
 /// misread as "delivered". A torn/garbage record reads as not-yet-delivered.
-pub(in crate::services::discord) fn read_record_at(path: &Path) -> Option<DeliveryRecord> {
+pub fn read_record_at(path: &Path) -> Option<DeliveryRecord> {
     let content = fs::read_to_string(path).ok()?;
     serde_json::from_str(&content).ok()
 }
@@ -323,7 +323,7 @@ pub(super) struct WatcherFrontierLockAuthority<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord) struct WatcherDeliveryRecordAuthority {
+pub struct WatcherDeliveryRecordAuthority {
     pub(in crate::services::discord) lease_reset_incarnation: u64,
     pub(in crate::services::discord) generation_mtime_ns: i64,
     pub(in crate::services::discord) ledger_user_msg_id: Option<u64>,
@@ -361,7 +361,7 @@ pub(in crate::services::discord) struct WatcherDeliveryRecordAuthority {
 /// inside the argument-count lint without an `allow` (the structural clippy
 /// ratchet, #4519, counts those per file).
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord) struct RecoveryDeliveryRecordAuthority {
+pub struct RecoveryDeliveryRecordAuthority {
     pub(in crate::services::discord) generation_mtime_ns: i64,
     pub(in crate::services::discord) attempts: u32,
     pub(in crate::services::discord) expected_gone_anchor: Option<(u64, u64)>,
@@ -511,7 +511,7 @@ pub(super) fn write_delivered_frontier_guarded_at_with_before_lock(
 
 /// Persist a confirmed frontier through the current tmux incarnation guard.
 /// Delayed lower/equal-END writers preserve the existing winning commit whole.
-pub(in crate::services::discord) fn write_delivered_frontier(
+pub fn write_delivered_frontier(
     provider: &ProviderKind,
     channel_id: u64,
     tmux_session_name: &str,

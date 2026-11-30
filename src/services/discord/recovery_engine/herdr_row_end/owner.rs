@@ -25,7 +25,7 @@ impl RowHold {
 }
 
 /// The channel's fresh durable row, when a prior process's Herdr turn holds it.
-pub(in crate::services::discord) fn restarted_herdr_hold(
+pub fn restarted_herdr_hold(
     provider: &ProviderKind,
     channel: u64,
     current: u64,
@@ -76,7 +76,7 @@ pub(in crate::services::discord) async fn hold_queue(
 
 /// Holds inputs while the row's granted server is absent or replaced; only witnesses are
 /// compared, so a kept server's policy never holds them.
-pub(in crate::services::discord) async fn server_replaced_hold(
+pub async fn server_replaced_hold(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -102,7 +102,7 @@ pub(in crate::services::discord) async fn server_replaced_hold(
 }
 
 /// REST's hold, read against this process's generation.
-pub(in crate::services::discord) fn holds_rest(provider: &ProviderKind, channel: u64) -> bool {
+pub fn holds_rest(provider: &ProviderKind, channel: u64) -> bool {
     let current = crate::services::discord::runtime_store::process_generation();
     restarted_herdr_hold(provider, channel, current).is_some()
 }
@@ -124,7 +124,7 @@ fn restarted_owner(
 
 /// A prior process's Herdr row whose end an owner other than a generic sweep settles: the end
 /// pass, an admitted terminal, a before-start receipt, a hand-off, a rebind or a replay.
-pub(in crate::services::discord) fn dedicated_cleanup_owner(
+pub fn dedicated_cleanup_owner(
     provider: &ProviderKind,
     row: &inflight::InflightTurnState,
     current: u64,

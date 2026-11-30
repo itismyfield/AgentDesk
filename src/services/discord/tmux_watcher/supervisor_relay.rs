@@ -43,7 +43,7 @@ pub(super) use self::supervisor_frame_source::{
 /// session simply not in the registry's matched set) the function is a
 /// total no-op and adds no measurable overhead vs the pre-E5 hot path.
 #[derive(Clone)]
-pub(in crate::services::discord) struct SessionBoundRelayAckTarget {
+pub struct SessionBoundRelayAckTarget {
     pub(in crate::services::discord) metrics:
         std::sync::Arc<crate::services::cluster::stream_relay::RelayMetrics>,
     pub(in crate::services::discord) sequence: u64,

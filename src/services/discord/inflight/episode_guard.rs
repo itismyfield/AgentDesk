@@ -6,7 +6,7 @@ use super::*;
 /// Includes every row axis consumed by the guarded handoff; mutable progress
 /// fields remain outside the identity and are read from the lock-held state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct InflightEpisodePin {
+pub struct InflightEpisodePin {
     provider: String,
     channel_id: u64,
     channel_name: Option<String>,
@@ -28,7 +28,7 @@ pub(in crate::services::discord) struct InflightEpisodePin {
 }
 
 impl InflightEpisodePin {
-    pub(in crate::services::discord) fn from_state(state: &InflightTurnState) -> Self {
+    pub fn from_state(state: &InflightTurnState) -> Self {
         Self {
             provider: state.provider.clone(),
             channel_id: state.channel_id,
@@ -59,7 +59,7 @@ impl InflightEpisodePin {
     /// pair this with. Callers use this before carrying a witness forward, so a
     /// successor episode can never be adopted under the previous allocation's
     /// proof.
-    pub(in crate::services::discord) fn is_same_episode_as(&self, other: &Self) -> bool {
+    pub fn is_same_episode_as(&self, other: &Self) -> bool {
         self.provider == other.provider
             && self.channel_id == other.channel_id
             && self.request_owner_user_id == other.request_owner_user_id
@@ -69,13 +69,13 @@ impl InflightEpisodePin {
             && self.started_at == other.started_at
     }
 
-    pub(in crate::services::discord) fn matches_state(&self, state: &InflightTurnState) -> bool {
+    pub fn matches_state(&self, state: &InflightTurnState) -> bool {
         *self == Self::from_state(state)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum InflightEpisodeLockError {
+pub enum InflightEpisodeLockError {
     Missing,
     Mismatch,
     Io,
@@ -83,7 +83,7 @@ pub(in crate::services::discord) enum InflightEpisodeLockError {
 
 /// Keeps the canonical inflight advisory lock held while a synchronous watcher claim
 /// and spawn handoff is performed for the exact adopted episode.
-pub(in crate::services::discord) struct LockedInflightEpisode {
+pub struct LockedInflightEpisode {
     _lock: super::store::InflightStateFileLock,
     root: std::path::PathBuf,
     path: std::path::PathBuf,
@@ -91,7 +91,7 @@ pub(in crate::services::discord) struct LockedInflightEpisode {
 }
 
 impl LockedInflightEpisode {
-    pub(in crate::services::discord) fn state(&self) -> &InflightTurnState {
+    pub fn state(&self) -> &InflightTurnState {
         &self.state
     }
 
@@ -109,7 +109,7 @@ impl LockedInflightEpisode {
         }
     }
 
-    pub(in crate::services::discord) fn bind_synthetic_anchor_under_guard(
+    pub fn bind_synthetic_anchor_under_guard(
         &mut self,
     ) -> GuardedSaveOutcome {
         if self.state.user_msg_id == 0
@@ -139,7 +139,7 @@ impl LockedInflightEpisode {
 
     /// Persists `updated` and re-reads the row under the same lock, so `Saved` means the
     /// durable row is exactly this write.
-    pub(in crate::services::discord) fn persist_verified_under_guard(
+    pub fn persist_verified_under_guard(
         &mut self,
         updated: &InflightTurnState,
         caller: &'static str,
@@ -186,7 +186,7 @@ impl LockedInflightEpisode {
         self.adopt_reread_write(written)
     }
 
-    pub(in crate::services::discord) fn mark_readopted_under_guard(
+    pub fn mark_readopted_under_guard(
         &mut self,
     ) -> GuardedSaveOutcome {
         if self.state.rebind_origin {
@@ -205,7 +205,7 @@ impl LockedInflightEpisode {
 /// Atomically adopt one exact episode and retain the same canonical advisory lock.
 /// No reader or replacement writer can observe the adoption without ordering
 /// after the full watcher handoff protected by the returned guard.
-pub(in crate::services::discord) fn adopt_and_lock_inflight_episode(
+pub fn adopt_and_lock_inflight_episode(
     state: &InflightTurnState,
     expected_identity: &InflightTurnIdentity,
     expected_episode: &InflightEpisodePin,
@@ -228,7 +228,7 @@ pub(in crate::services::discord) fn adopt_and_lock_inflight_episode(
     Ok(LockedInflightEpisode::new(lock, root, path, state))
 }
 
-pub(in crate::services::discord) fn lock_inflight_episode(
+pub fn lock_inflight_episode(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightEpisodePin,

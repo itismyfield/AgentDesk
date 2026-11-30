@@ -3,7 +3,7 @@
 use super::host_reconcile::HostReconcile;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum HerdrSourceAttach {
+pub enum HerdrSourceAttach {
     /// The row holds no hosted execution; the tmux path keeps it.
     NotHerdr,
     /// The reconcile did not admit this execution; nothing was registered.

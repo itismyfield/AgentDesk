@@ -15,13 +15,13 @@ pub(super) struct Record {
     outcome: Mutex<Outcome>,
 }
 
-pub(in crate::services::discord) struct Scope {
+pub struct Scope {
     shared: Arc<SharedData>,
     records: Arc<Records>,
 }
 
 impl Scope {
-    pub(in crate::services::discord) fn new(shared: &Arc<SharedData>) -> Self {
+    pub fn new(shared: &Arc<SharedData>) -> Self {
         let records = Arc::new(Mutex::new(Vec::new()));
         let previous = SCOPES
             .lock()
@@ -34,11 +34,11 @@ impl Scope {
         }
     }
 
-    pub(in crate::services::discord) fn submissions(&self) -> usize {
+    pub fn submissions(&self) -> usize {
         self.records.lock().unwrap().len()
     }
 
-    pub(in crate::services::discord) async fn cancel_and_join_all(&self) -> Vec<(u64, Outcome)> {
+    pub async fn cancel_and_join_all(&self) -> Vec<(u64, Outcome)> {
         let records = self.records.lock().unwrap().clone();
         for record in &records {
             cancel_for_test(&record.cancel, Ordering::Release);
@@ -46,7 +46,7 @@ impl Scope {
         self.join_all().await
     }
 
-    pub(in crate::services::discord) async fn join_all(&self) -> Vec<(u64, Outcome)> {
+    pub async fn join_all(&self) -> Vec<(u64, Outcome)> {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let records = self.records.lock().unwrap().clone();
@@ -120,6 +120,6 @@ pub(super) fn finished(record: &Option<Arc<Record>>, outcome: Outcome) {
     }
 }
 
-pub(in crate::services::discord) fn cancel_for_test(cancel: &Arc<AtomicBool>, ordering: Ordering) {
+pub fn cancel_for_test(cancel: &Arc<AtomicBool>, ordering: Ordering) {
     cancel.store(true, ordering);
 }

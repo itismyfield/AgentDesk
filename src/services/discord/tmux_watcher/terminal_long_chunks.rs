@@ -20,13 +20,13 @@ use super::controller_heartbeat::WatcherPostHeartbeat;
 /// Exact receipts still require a matching fresh inflight row; the pinned user
 /// message id is used only for post-persist completed-turn settlement.
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) struct WatcherDeliveryIdentity {
+pub struct WatcherDeliveryIdentity {
     pub(in crate::services::discord) generation_mtime_ns: i64,
     pub(in crate::services::discord) lease_reset_incarnation: u64,
     pub(in crate::services::discord) ledger_user_msg_id: Option<u64>,
 }
 
-pub(in crate::services::discord) fn watcher_delivery_identity(
+pub fn watcher_delivery_identity(
     source_generation_mtime_ns: i64,
     source_reset_incarnation: u64,
     lease_key: Option<&crate::services::discord::DeliveryLeaseKey>,
@@ -40,13 +40,13 @@ pub(in crate::services::discord) fn watcher_delivery_identity(
     }
 }
 
-pub(in crate::services::discord) struct WatcherDeliveryMutation {
+pub struct WatcherDeliveryMutation {
     _guard: crate::services::discord::RelayFrontierMutationGuard,
     identity: WatcherDeliveryIdentity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum GuardedWatcherDeliveryResult {
+pub enum GuardedWatcherDeliveryResult {
     Persisted,
     AdvancedWithoutProof,
     LandedStale,
@@ -66,7 +66,7 @@ pub(in crate::services::discord) struct WatcherTerminalDeliveryProof {
 /// `delivery_record.rs`, not here, so this must not be read as "the epilogue runs
 /// atomically". Admission gates on the source incarnation only; a concurrent
 /// advance of `committed_offset` is harmless and must not reject a live delivery.
-pub(in crate::services::discord) fn begin_watcher_delivery_mutation(
+pub fn begin_watcher_delivery_mutation(
     shared: &SharedData,
     channel_id: ChannelId,
     tmux_session_name: &str,
@@ -161,7 +161,7 @@ pub(in crate::services::discord) fn advance_watcher_terminal_delivery(
 /// Record only after watcher transport, lease commit, and in-memory advance all
 /// succeed. The mutation guard prevents a reset from crossing the lease-time
 /// identity snapshot and durable record mutation.
-pub(in crate::services::discord) fn record_watcher_terminal_delivery(
+pub fn record_watcher_terminal_delivery(
     target: WatcherDeliveryTarget<'_>,
     identity: WatcherDeliveryIdentity,
     range: (u64, u64),

@@ -29,7 +29,7 @@ pub(in crate::services::discord) use custody::waiting_for_receipt;
 use witness::{Stamp, Witness};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum ResumeOutcome {
+pub enum ResumeOutcome {
     AlreadyPresent,
     WriterReady,
     Held(String),
@@ -48,7 +48,7 @@ static PROOFS: LazyLock<Arc<tokio::sync::Semaphore>> =
 static CACHE: LazyLock<Mutex<HashMap<String, Cached>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(in crate::services::discord) async fn ensure(
+pub async fn ensure(
     shared: Arc<SharedData>,
     tmux: String,
     cancel: Arc<AtomicBool>,
@@ -114,7 +114,7 @@ pub(in crate::services::discord) async fn ensure(
     outcome
 }
 
-pub(in crate::services::discord) fn schedule(shared: Arc<SharedData>, channel: ChannelId) {
+pub fn schedule(shared: Arc<SharedData>, channel: ChannelId) {
     let watcher = shared
         .tmux_watchers
         .get(&channel)
@@ -136,7 +136,7 @@ fn current(shared: &SharedData, channel: ChannelId, tmux: &str, cancel: &Arc<Ato
         })
         && shared.tmux_watchers.owner_channel_for_tmux_session(tmux) == Some(channel)
 }
-pub(in crate::services::discord) fn applicable(
+pub fn applicable(
     state: &InflightTurnState,
     tmux: &str,
     len: u64,
@@ -394,11 +394,11 @@ fn retry(context: &Context) {
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "producer_resume/producer_resume_hook_test_support.rs"]
-pub(in crate::services::discord) mod producer_resume_hook_tests;
+pub mod producer_resume_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use producer_resume_hook_tests::record_epilogue_body;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn relay_generation_present_for_test(path: &str) -> bool {
+pub fn relay_generation_present_for_test(path: &str) -> bool {
     generations::present(path)
 }

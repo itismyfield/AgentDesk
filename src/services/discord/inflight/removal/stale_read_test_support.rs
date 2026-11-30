@@ -37,11 +37,11 @@ pub(super) fn stale_override_test_mutex() -> &'static Mutex<()> {
 }
 
 pub(super) const G: u64 = 59_960;
-pub(in crate::services::discord) const STALE: i64 = INFLIGHT_MAX_AGE_SECS as i64 + 1;
-pub(in crate::services::discord) const CLAUDE: ProviderKind = ProviderKind::Claude;
+pub const STALE: i64 = INFLIGHT_MAX_AGE_SECS as i64 + 1;
+pub const CLAUDE: ProviderKind = ProviderKind::Claude;
 
 /// Pinned generation, no live tmux pane, rows under `AGENTDESK_ROOT_DIR`.
-pub(in crate::services::discord) struct Env {
+pub struct Env {
     root: tempfile::TempDir,
     _root_env: crate::config::TestEnvVarGuard,
     _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
@@ -49,7 +49,7 @@ pub(in crate::services::discord) struct Env {
 }
 
 impl Env {
-    pub(in crate::services::discord) fn new() -> Self {
+    pub fn new() -> Self {
         let tmux = stale_override_test_mutex()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -87,7 +87,7 @@ impl Env {
     }
 
     /// Writes `state` verbatim into the Claude directory, `age` seconds old.
-    pub(in crate::services::discord) fn seed(
+    pub fn seed(
         &self,
         state: &InflightTurnState,
         age: i64,
@@ -106,7 +106,7 @@ impl Drop for Env {
     }
 }
 
-pub(in crate::services::discord) fn row(channel_id: u64, tmux: Option<&str>) -> InflightTurnState {
+pub fn row(channel_id: u64, tmux: Option<&str>) -> InflightTurnState {
     let (owner, msg, text) = (42, channel_id + 1, "prompt".to_string());
     let (tmux, out) = (tmux.map(str::to_string), Some("/tmp/out.jsonl".to_string()));
     let mut state = InflightTurnState::new(
@@ -122,7 +122,7 @@ pub(super) fn rewrite(path: &Path, state: &InflightTurnState, age: i64) {
     filetime::set_file_mtime(path, mtime).unwrap();
 }
 
-pub(in crate::services::discord) fn snapshot(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
+pub fn snapshot(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
     (
         fs::read(path).unwrap(),
         fs::metadata(path).unwrap().modified().unwrap(),
@@ -131,7 +131,7 @@ pub(in crate::services::discord) fn snapshot(path: &Path) -> (Vec<u8>, std::time
 
 /// The shapes the loader verdict retires: stale prior-generation, malformed,
 /// and another provider's row filed in this directory.
-pub(in crate::services::discord) fn seed_retirable(env: &Env) -> [PathBuf; 3] {
+pub fn seed_retirable(env: &Env) -> [PathBuf; 3] {
     let malformed = inflight_state_path(&env.dir(), &CLAUDE, 999);
     let mut foreign = row(5_996_003, None);
     foreign.provider = ProviderKind::Codex.as_str().to_string();
@@ -178,7 +178,7 @@ pub(super) fn after_watcher_absence_check(channel_id: u64) {
 
 /// Seeds the sessions row `claude/<token>/mac-mini:<name>` for `channel_id`;
 /// `raw` is its hosted record, `None` for SQL NULL. Returns the row's key.
-pub(in crate::services::discord) async fn seed_session_row(
+pub async fn seed_session_row(
     pool: &PgPool,
     name: &str,
     channel_id: u64,
@@ -190,7 +190,7 @@ pub(in crate::services::discord) async fn seed_session_row(
 }
 
 /// [`seed_session_row`] under a key the caller built.
-pub(in crate::services::discord) async fn seed_session_row_keyed(
+pub async fn seed_session_row_keyed(
     pool: &PgPool,
     key: &str,
     channel_id: u64,
@@ -200,7 +200,7 @@ pub(in crate::services::discord) async fn seed_session_row_keyed(
 }
 
 /// [`seed_session_row_keyed`] with the channel identity of bot hash `hash`.
-pub(in crate::services::discord) async fn seed_session_row_hashed(
+pub async fn seed_session_row_hashed(
     pool: &PgPool,
     key: &str,
     channel_id: u64,

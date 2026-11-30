@@ -61,13 +61,13 @@ pub(crate) fn load_dispatch_card_id(shared: &SharedData, dispatch_id: &str) -> O
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct ReadyForInputFailureResult {
+pub struct ReadyForInputFailureResult {
     pub dispatch_failed: bool,
     pub card_id: Option<String>,
     pub card_marked: bool,
 }
 
-pub(in crate::services::discord) async fn fail_dispatch_for_ready_for_input_stall(
+pub async fn fail_dispatch_for_ready_for_input_stall(
     shared: &Arc<SharedData>,
     dispatch_id: &str,
     tmux_session_name: &str,

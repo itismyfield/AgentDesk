@@ -5,7 +5,7 @@ pub(in crate::services::discord) fn visible_anchor(_legacy_status_block: &str) -
     "⠋ 계속 처리 중"
 }
 
-pub(in crate::services::discord) fn enqueue_completed_singletons(
+pub fn enqueue_completed_singletons(
     provider: &crate::services::provider::ProviderKind,
     token_hash: &str,
 ) -> usize {

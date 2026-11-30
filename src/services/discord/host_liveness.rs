@@ -19,7 +19,7 @@ use crate::services::tmux_turn_liveness::IndependentTmuxReadiness;
 
 /// Tmux only when neither the `.host_kind` marker nor the inflight row records another
 /// host; only the hosted binding writes a row locator, so any locator is such a record.
-pub(in crate::services::discord) fn local_tmux(
+pub fn local_tmux(
     name: &str,
     row: Option<&InflightTurnState>,
 ) -> bool {
@@ -39,7 +39,7 @@ pub(in crate::services::discord) fn local_tmux(
 }
 
 /// Pane liveness of a local tmux session; anything else is `Unknown` with no probe.
-pub(in crate::services::discord) fn observe_liveness(
+pub fn observe_liveness(
     name: &str,
     row: Option<&InflightTurnState>,
 ) -> SessionLiveness {
@@ -90,7 +90,7 @@ pub(in crate::services::discord) async fn tmux_verdict_gate(
 }
 
 /// A known historical host must confirm death; missing evidence never stands for absence.
-pub(in crate::services::discord) fn historical_execution_ended(name: &str) -> bool {
+pub fn historical_execution_ended(name: &str) -> bool {
     historical_execution_liveness(name) == Some(HostLiveness::DeadOrAbsent)
 }
 
@@ -102,7 +102,7 @@ pub(in crate::services::discord) fn historical_execution_ended(name: &str) -> bo
 /// independently prove that no inflight bridge owns the turn and that the TUI
 /// is structurally terminal. Keeping the conjunction here prevents the two
 /// recovery surfaces from drifting toward different definitions of a zombie.
-pub(in crate::services::discord) const fn terminal_evidence_allows_mailbox_release(
+pub const fn terminal_evidence_allows_mailbox_release(
     mailbox_holds_active_turn: bool,
     release_authorized: bool,
     inflight_state_present: bool,
@@ -116,7 +116,7 @@ pub(in crate::services::discord) const fn terminal_evidence_allows_mailbox_relea
 
 /// `Missing` is terminal evidence, not an error: a foreground turn whose tmux
 /// session no longer exists cannot be running.
-pub(in crate::services::discord) fn readiness_is_structurally_idle(
+pub fn readiness_is_structurally_idle(
     readiness: IndependentTmuxReadiness,
 ) -> bool {
     matches!(
@@ -127,7 +127,7 @@ pub(in crate::services::discord) fn readiness_is_structurally_idle(
 
 /// Probe through the shared readiness authority. An absent or blank binding is
 /// unmeasured, so it cannot authorize releasing foreground ownership.
-pub(in crate::services::discord) fn tui_structurally_idle(
+pub fn tui_structurally_idle(
     provider: &ProviderKind,
     token: &Arc<CancelToken>,
 ) -> Option<bool> {

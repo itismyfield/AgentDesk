@@ -2,7 +2,7 @@ use super::*;
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::BodySite;
 #[path = "tmux_watcher/cancel_handoff.rs"]
-pub(in crate::services::discord) mod cancel_handoff;
+pub mod cancel_handoff;
 use crate::services::discord::InflightTurnState;
 use crate::services::discord::outbound::delivery_record as dr; // #3089 B2b
 use crate::services::discord::replace_outcome_policy::{
@@ -12,14 +12,14 @@ use crate::services::discord::replace_outcome_policy::{
 
 #[path = "tmux_watcher/entry.rs"]
 mod entry;
-pub(in crate::services::discord) use self::entry::tmux_output_watcher;
+pub use self::entry::tmux_output_watcher;
 
 #[path = "tmux_watcher/legacy_state.rs"]
 mod legacy_state;
 use self::legacy_state::*;
 
 #[path = "tmux_watcher/liveness.rs"]
-pub(in crate::services::discord) mod liveness;
+pub mod liveness;
 
 pub(super) use self::liveness::watcher_lifecycle_terminal_delivery_observed;
 use self::liveness::*;
@@ -44,9 +44,9 @@ mod prompt_observe;
 use self::prompt_observe::*;
 
 #[path = "tmux_watcher/turn_identity.rs"]
-pub(in crate::services::discord) mod turn_identity;
+pub mod turn_identity;
 
-pub(in crate::services::discord) use self::turn_identity::emit_explicit_inflight_cleanup_signal;
+pub use self::turn_identity::emit_explicit_inflight_cleanup_signal;
 use self::turn_identity::*;
 
 #[path = "tmux_watcher/completion_gate.rs"]
@@ -55,7 +55,7 @@ mod completion_gate;
 use self::completion_gate::*;
 
 #[path = "tmux_watcher/commit_decisions.rs"]
-pub(in crate::services::discord) mod commit_decisions;
+pub mod commit_decisions;
 
 use self::commit_decisions::*;
 
@@ -63,7 +63,7 @@ use self::commit_decisions::*;
 mod controller_heartbeat;
 
 #[path = "tmux_watcher/placeholder_reclaim.rs"]
-pub(in crate::services::discord) mod placeholder_reclaim;
+pub mod placeholder_reclaim;
 
 #[path = "tmux_watcher/single_message_footer.rs"]
 mod single_message_footer;
@@ -76,13 +76,13 @@ pub(in crate::services::discord) mod completion_producer;
 mod single_message_footer_tests;
 
 #[path = "tmux_watcher/terminal_send.rs"]
-pub(in crate::services::discord) mod terminal_send;
+pub mod terminal_send;
 
 #[path = "tmux_watcher/terminal_delivery_types.rs"]
 mod terminal_delivery_types;
 
 #[path = "tmux_watcher/terminal_long_chunks.rs"]
-pub(in crate::services::discord) mod terminal_long_chunks;
+pub mod terminal_long_chunks;
 
 #[path = "tmux_watcher/terminal_direct_fallback.rs"]
 mod terminal_direct_fallback;
@@ -91,7 +91,7 @@ mod terminal_direct_fallback;
 mod o_delegated_arm;
 
 #[path = "tmux_watcher/task_response_authority.rs"]
-pub(in crate::services::discord) mod task_response_authority;
+pub mod task_response_authority;
 
 #[path = "tmux_watcher/discrete_trigger_marker.rs"]
 mod discrete_trigger_marker;
@@ -125,10 +125,10 @@ use self::provider_session_persistence::persist_watcher_provider_session_id;
 // terminal-resend / emission-slot-guard half. Items are `pub(super)` there and
 // re-imported here so the watcher loop's call sites stay byte-identical.
 #[path = "tmux_watcher/supervisor_relay.rs"]
-pub(in crate::services::discord) mod supervisor_relay;
+pub mod supervisor_relay;
 
 #[path = "tmux_watcher/session_bound_ack.rs"]
-pub(in crate::services::discord) mod session_bound_ack;
+pub mod session_bound_ack;
 
 // #3479 Phase-1 rank-2: two more cohesive PURE clusters extracted to sibling
 // submodules (pure move, zero logic change). `utf8_chunk_decoder` holds the
@@ -143,53 +143,53 @@ mod terminal_readiness;
 #[path = "tmux_watcher/path_b_record.rs"]
 mod path_b_record;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use path_b_record::{WatcherDispatch, finalize_dispatch};
+pub use path_b_record::{WatcherDispatch, finalize_dispatch};
 
 #[path = "tmux_watcher/utf8_chunk_decoder.rs"]
-pub(in crate::services::discord) mod utf8_chunk_decoder;
+pub mod utf8_chunk_decoder;
 
 #[path = "tmux_watcher/jsonl_rotation.rs"]
 mod jsonl_rotation;
 
 #[path = "tmux_watcher/loop_poll_prologue.rs"]
-pub(in crate::services::discord) mod loop_poll_prologue;
+pub mod loop_poll_prologue;
 
 #[path = "tmux_watcher/stall_exit.rs"]
 mod stall_exit;
 
 #[path = "tmux_watcher/streaming_status_tick.rs"]
-pub(in crate::services::discord) mod streaming_status_tick;
+pub mod streaming_status_tick;
 
 #[path = "tmux_watcher/no_result_exits.rs"]
 mod no_result_exits;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use no_result_exits::exercise_fresh_idle_with_row;
+pub use no_result_exits::exercise_fresh_idle_with_row;
 
 #[path = "tmux_watcher/terminal_abort_exits.rs"]
 mod terminal_abort_exits;
 
 #[path = "tmux_watcher/pre_emit_guard.rs"]
-pub(in crate::services::discord) mod pre_emit_guard;
+pub mod pre_emit_guard;
 
 #[path = "tmux_watcher/terminal_preflight.rs"]
 mod terminal_preflight;
 
 #[path = "tmux_watcher/terminal_relay_plan.rs"]
-pub(in crate::services::discord) mod terminal_relay_plan;
+pub mod terminal_relay_plan;
 
 #[path = "tmux_watcher/terminal_commit_epilogue.rs"]
-pub(in crate::services::discord) mod terminal_commit_epilogue;
+pub mod terminal_commit_epilogue;
 
 #[path = "tmux_watcher/turn_stream_collector.rs"]
-pub(in crate::services::discord) mod turn_stream_collector;
+pub mod turn_stream_collector;
 
 #[path = "tmux_watcher/post_stream_exit.rs"]
-pub(in crate::services::discord) mod post_stream_exit;
+pub mod post_stream_exit;
 
 #[path = "tmux_watcher/terminal_token_update.rs"]
 mod terminal_token_update;
 
-pub(in crate::services::discord) use self::completion_gate::{
+pub use self::completion_gate::{
     TuiCompletionGateOutcome, run_tui_completion_gate,
 };
 use self::completion_producer::*;
@@ -211,13 +211,13 @@ use self::terminal_readiness::*;
 use self::terminal_relay_plan::*;
 use self::terminal_token_update::*;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use self::turn_identity::pinned_delivery_lease_key as pinned_delivery_lease_key_for_test;
+pub use self::turn_identity::pinned_delivery_lease_key as pinned_delivery_lease_key_for_test;
 use self::turn_stream_collector::*;
 use self::utf8_chunk_decoder::*;
 
 /// Background watcher variant used by restart recovery to continue editing an
 /// existing streaming placeholder instead of creating a new one.
-pub(in crate::services::discord) async fn tmux_output_watcher_with_restore(
+pub async fn tmux_output_watcher_with_restore(
     channel_id: ChannelId,
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
@@ -2525,7 +2525,7 @@ pub(in crate::services::discord) async fn tmux_output_watcher_with_restore(
 #[path = "tmux_watcher/tests.rs"]
 pub(in crate::services::discord) mod tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use crate::services::discord::task_supervisor::watcher_spawn_observation::cancel_for_test;
+pub use crate::services::discord::task_supervisor::watcher_spawn_observation::cancel_for_test;
 
 #[cfg(test)]
 #[path = "tmux_watcher/o_evidence_tests.rs"]
@@ -2554,4 +2554,4 @@ fn watcher_body_source(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use terminal_relay_plan::first_terminal_plan;
+pub use terminal_relay_plan::first_terminal_plan;

@@ -32,7 +32,7 @@ impl TypingTransport for SerenityTypingTransport {
     }
 }
 
-pub(in crate::services::discord) fn spawn_native_typing_indicator(
+pub fn spawn_native_typing_indicator(
     shared: &Arc<SharedData>,
     http: Arc<serenity::Http>,
     channel_id: ChannelId,

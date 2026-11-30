@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) async fn rebind_inflight_for_channel(
+pub async fn rebind_inflight_for_channel(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -24,7 +24,7 @@ pub(crate) async fn rebind_inflight_for_channel(
     recovery.run(rebind).await
 }
 
-pub(crate) async fn rebind_inflight_for_channel_with_minimum_start_offset(
+pub async fn rebind_inflight_for_channel_with_minimum_start_offset(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

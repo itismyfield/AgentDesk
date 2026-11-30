@@ -9,7 +9,7 @@ use super::SharedData;
 /// Unreachable reads as idle: a dead actor admits no turn either way, the one
 /// reclaim caller (session idle cleanup) has independent liveness guards, and
 /// "busy" would permanently hold a live parent channel or voice path.
-pub(in crate::services::discord) async fn mailbox_has_active_turn(
+pub async fn mailbox_has_active_turn(
     shared: &SharedData,
     channel_id: ChannelId,
 ) -> bool {
@@ -24,7 +24,7 @@ pub(in crate::services::discord) async fn mailbox_has_active_turn(
 /// `mailbox_has_active_turn` so a continuously-cycling background turn
 /// (monitor relay / self-paced TUI loop) does not starve a queued user
 /// intervention. Unreachable reads as idle, as in `mailbox_has_active_turn`.
-pub(in crate::services::discord) async fn mailbox_has_blocking_active_turn(
+pub async fn mailbox_has_blocking_active_turn(
     shared: &SharedData,
     channel_id: ChannelId,
 ) -> bool {
@@ -37,7 +37,7 @@ pub(in crate::services::discord) async fn mailbox_has_blocking_active_turn(
 /// Unreachable reads as busy: for callers that must not act on a channel
 /// whose turn they cannot rule out. Unix-only: its sole caller is the tmux module.
 #[cfg(unix)]
-pub(in crate::services::discord) async fn mailbox_has_active_turn_or_unreachable(
+pub async fn mailbox_has_active_turn_or_unreachable(
     shared: &SharedData,
     channel_id: ChannelId,
 ) -> bool {
@@ -50,7 +50,7 @@ pub(in crate::services::discord) async fn mailbox_has_active_turn_or_unreachable
 /// Gate for the watcher-direct session-idle commit. An unreachable actor warns
 /// because, unlike an active turn, it persists until the mailbox is purged.
 #[cfg(unix)]
-pub(in crate::services::discord) async fn mailbox_blocks_session_idle_commit(
+pub async fn mailbox_blocks_session_idle_commit(
     shared: &SharedData,
     channel_id: ChannelId,
     tmux_session_name: &str,
@@ -83,7 +83,7 @@ pub(in crate::services::discord) async fn mailbox_blocks_session_idle_commit(
 }
 
 /// Blocking-turn counterpart of `mailbox_has_active_turn_or_unreachable`.
-pub(in crate::services::discord) async fn mailbox_has_blocking_active_turn_or_unreachable(
+pub async fn mailbox_has_blocking_active_turn_or_unreachable(
     shared: &SharedData,
     channel_id: ChannelId,
 ) -> bool {
@@ -94,7 +94,7 @@ pub(in crate::services::discord) async fn mailbox_has_blocking_active_turn_or_un
 }
 
 /// Waits for the channel's turn to end; an unreachable actor never counts as ended.
-pub(in crate::services::discord) async fn wait_for_turn_end(
+pub async fn wait_for_turn_end(
     shared: &SharedData,
     channel_id: ChannelId,
     timeout: std::time::Duration,

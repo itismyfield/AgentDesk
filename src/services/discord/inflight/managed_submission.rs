@@ -15,7 +15,7 @@ mod evidence;
 mod outcome;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum SubmissionPhase {
+pub enum SubmissionPhase {
     /// The boundary is installed and no payload write was allowed yet.
     Waiting,
     /// The fence persisted before the first payload; resending is unsafe even if no key landed.
@@ -56,9 +56,9 @@ impl<'de> Deserialize<'de> for SubmissionPhase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct ManagedSubmissionRecord {
+pub struct ManagedSubmissionRecord {
     pub(in crate::services::discord) protocol: u32,
-    pub(in crate::services::discord) phase: SubmissionPhase,
+    pub phase: SubmissionPhase,
 }
 
 impl ManagedSubmissionRecord {
@@ -69,7 +69,7 @@ impl ManagedSubmissionRecord {
         }
     }
 
-    pub(in crate::services::discord) fn is_waiting(&self) -> bool {
+    pub fn is_waiting(&self) -> bool {
         self.protocol == MANAGED_SUBMISSION_PROTOCOL && self.phase == SubmissionPhase::Waiting
     }
 
@@ -131,7 +131,7 @@ struct Attempt {
 
 /// Live input capability of the attempt that installed the boundary; never persisted.
 #[derive(Clone)]
-pub(in crate::services::discord) struct ManagedSubmission(Arc<Attempt>);
+pub struct ManagedSubmission(Arc<Attempt>);
 
 impl std::fmt::Debug for ManagedSubmission {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -142,7 +142,7 @@ impl std::fmt::Debug for ManagedSubmission {
 }
 
 /// How a provider `Err` of a managed attempt is reported.
-pub(in crate::services::discord) enum SubmissionFailure {
+pub enum SubmissionFailure {
     GuardedRunning,
     GuardedStopped(InputRun),
     /// The fence refused before any payload; the request stays in its Waiting row.
@@ -155,7 +155,7 @@ pub(in crate::services::discord) enum SubmissionFailure {
 }
 
 impl ManagedSubmission {
-    pub(in crate::services::discord) fn fence(&self) -> Arc<dyn SubmissionFence> {
+    pub fn fence(&self) -> Arc<dyn SubmissionFence> {
         self.0.clone()
     }
 
@@ -163,10 +163,10 @@ impl ManagedSubmission {
         self.0.refusal()
     }
 
-    pub(in crate::services::discord) fn observer(&self) -> Arc<dyn Owner> {
+    pub fn observer(&self) -> Arc<dyn Owner> {
         self.0.clone()
     }
-    pub(in crate::services::discord) fn guarded_hold(&self) -> bool {
+    pub fn guarded_hold(&self) -> bool {
         !matches!(
             &*self
                 .0
@@ -176,13 +176,13 @@ impl ManagedSubmission {
             GuardedState::Dormant | GuardedState::Finished(InputRun::Applied)
         )
     }
-    pub(in crate::services::discord) fn idle_stash_entered(&self) -> bool {
+    pub fn idle_stash_entered(&self) -> bool {
         matches!(
             *self.0.gate.lock().unwrap_or_else(PoisonError::into_inner),
             Gate::IdleStashFenced
         )
     }
-    pub(in crate::services::discord) fn classify_failure(&self) -> SubmissionFailure {
+    pub fn classify_failure(&self) -> SubmissionFailure {
         let guarded = self
             .0
             .guarded
@@ -392,7 +392,7 @@ fn mark_may_have_submitted(
 
 /// Installs `Waiting` before the row is created when the Claude TUI on tmux will type the
 /// prompt; any other route stays LegacyUnknown and gets no capability.
-pub(in crate::services::discord) fn install_managed_submission_boundary(
+pub fn install_managed_submission_boundary(
     state: &mut InflightTurnState,
     host: &TurnHost,
 ) -> Option<ManagedSubmission> {
@@ -430,11 +430,11 @@ mod tests;
 
 /// Fault injection for the fence write, keyed by channel so parallel tests stay apart.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod fault {
+pub mod fault {
     use std::sync::Mutex;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(in crate::services::discord) enum FenceWriteFault {
+    pub enum FenceWriteFault {
         /// The temp file cannot be written; nothing reaches the directory.
         Write,
         /// The temp file is written but never renamed over the row.
@@ -443,7 +443,7 @@ pub(in crate::services::discord) mod fault {
 
     static FAULTS: Mutex<Vec<(u64, FenceWriteFault)>> = Mutex::new(Vec::new());
 
-    pub(in crate::services::discord) fn arm(channel_id: u64, fault: FenceWriteFault) {
+    pub fn arm(channel_id: u64, fault: FenceWriteFault) {
         FAULTS.lock().unwrap().push((channel_id, fault));
     }
 

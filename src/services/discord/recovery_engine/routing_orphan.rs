@@ -135,7 +135,7 @@ async fn routing_orphan_tmux_alive(
 /// `ProbeError` must NOT be mistaken for death, so it preserves the row instead
 /// of permitting the budget force-clear that would tear down a live, recoverable
 /// re-bound pane.
-pub(in crate::services::discord) async fn cleanup_routing_orphaned_inflight(
+pub async fn cleanup_routing_orphaned_inflight(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

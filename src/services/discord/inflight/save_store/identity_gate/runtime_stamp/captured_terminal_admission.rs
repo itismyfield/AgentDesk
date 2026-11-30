@@ -409,7 +409,7 @@ impl TuiTerminalRange {
     }
     /// Consume an existing ACK after process-local bindings disappear. This
     /// never returns publication authority or installs a replacement binding.
-    pub(in crate::services::discord) fn confirmed_receipt_for_captured_row(
+    pub fn confirmed_receipt_for_captured_row(
         &self,
         local: &InflightTurnState,
         message_id: u64,

@@ -12,7 +12,7 @@ pub(super) const PR_MERGE_COMPLETION_CONTRACT: &str = "- 머지 계약 (설정�
      - 완료 조건은 direct push 가 아니라 `PR open + babysitting` 이다.";
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CurrentTaskContext<'a> {
+pub struct CurrentTaskContext<'a> {
     pub(crate) dispatch_id: Option<&'a str>,
     pub(crate) card_id: Option<&'a str>,
     pub(crate) dispatch_title: Option<&'a str>,
@@ -22,7 +22,7 @@ pub(crate) struct CurrentTaskContext<'a> {
 }
 
 impl CurrentTaskContext<'_> {
-    pub(crate) fn id_only(&self) -> bool {
+    pub fn id_only(&self) -> bool {
         self.dispatch_id.is_some()
             && self.card_id.is_none()
             && self.dispatch_title.is_none()

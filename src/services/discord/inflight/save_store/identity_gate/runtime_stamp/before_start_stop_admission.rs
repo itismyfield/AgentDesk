@@ -188,7 +188,7 @@ impl InflightTurnState {
 
     /// Admits a `pending` receipt on the locked fresh row of this birth episode and returns that
     /// row as stored. Any refusal writes nothing and leaves the turn held.
-    pub(in crate::services::discord) async fn admit_before_start_receipt(
+    pub async fn admit_before_start_receipt(
         &self,
         nonce: &str,
         basis: CloseBasis,
@@ -377,7 +377,7 @@ mod fault {
     static RENAMES_ARMED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
     impl InflightTurnState {
-        pub(in crate::services::discord) fn arm_before_start_receipt_fault(
+        pub fn arm_before_start_receipt_fault(
             channel_id: u64,
             rename: bool,
         ) {
@@ -389,7 +389,7 @@ mod fault {
 
         /// Whether every armed fault of `channel_id` was consumed by a receipt write, a rename
         /// fault only by one real rename attempt that the OS refused.
-        pub(in crate::services::discord) fn before_start_receipt_faults_consumed(
+        pub fn before_start_receipt_faults_consumed(
             channel_id: u64,
         ) -> bool {
             let mut renames = RENAMES.lock().unwrap();

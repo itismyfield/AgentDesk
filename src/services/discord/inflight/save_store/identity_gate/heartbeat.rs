@@ -6,7 +6,7 @@ use super::*;
 /// snapshot over fields that another component may have advanced. The durable
 /// row must retain the explicit identity captured before the stream tick began,
 /// and restart/rebind authority changes fail closed.
-pub(in crate::services::discord) fn touch_inflight_state_if_matches_identity(
+pub fn touch_inflight_state_if_matches_identity(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,

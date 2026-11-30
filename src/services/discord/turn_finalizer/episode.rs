@@ -16,9 +16,9 @@ pub(super) fn episode_fingerprint(nonce: Option<&str>) -> [u8; 32] {
         .map_or([0; 32], |nonce| *blake3::hash(nonce.as_bytes()).as_bytes())
 }
 
-pub(in crate::services::discord) struct CapturedFinish {
-    pub(in crate::services::discord) finish: crate::services::turn_orchestrator::FinishTurnResult,
-    pub(in crate::services::discord) snapshot: Option<SyntheticClaimSnapshot>,
+pub struct CapturedFinish {
+    pub finish: crate::services::turn_orchestrator::FinishTurnResult,
+    pub snapshot: Option<SyntheticClaimSnapshot>,
     /// This claim itself removed the episode's row.
     pub(super) row_cleared: bool,
 }
@@ -47,7 +47,7 @@ impl CapturedFinish {
 
 /// The digest authenticates the observed nonce; the existing mailbox actor
 /// then compares the full nonce and start cutoff at the actual mutation.
-pub(in crate::services::discord) async fn claim_normal_episode(
+pub async fn claim_normal_episode(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     key: TurnKey,
@@ -228,7 +228,7 @@ fn warn_episode_row_retained(
     );
 }
 
-pub(in crate::services::discord) struct TerminalEvidence {
+pub struct TerminalEvidence {
     /// Observed legacy None is distinct from an uncaptured episode.
     pub(in crate::services::discord) episode_captured: bool,
     pub(in crate::services::discord) turn_nonce: Option<String>,
@@ -239,12 +239,12 @@ pub(in crate::services::discord) struct TerminalEvidence {
 
 /// One policy close, built from the row the notice ACK returned: the finalizer owns it, and only
 /// the captured mailbox actor may commit its mailbox half.
-pub(in crate::services::discord) struct PolicyCloseIntent {
-    pub(in crate::services::discord) key: TurnKey,
+pub struct PolicyCloseIntent {
+    pub key: TurnKey,
     pub(in crate::services::discord) provider: ProviderKind,
-    pub(in crate::services::discord) mailbox:
+    pub mailbox:
         crate::services::turn_orchestrator::ChannelMailboxHandle,
-    pub(in crate::services::discord) request:
+    pub request:
         crate::services::turn_orchestrator::policy_close::PolicyCloseRequest,
     pub(in crate::services::discord) snapshot: SyntheticClaimSnapshot,
 }
@@ -733,7 +733,7 @@ impl TerminalEvidence {
 impl TurnFinalizer {
     /// A rowless recovery may still carry the mailbox episode it observed
     /// before proving eligibility. It must not manufacture a row snapshot.
-    pub(in crate::services::discord) async fn submit_terminal_with_episode_nonce(
+    pub async fn submit_terminal_with_episode_nonce(
         &self,
         key: TurnKey,
         provider: ProviderKind,
@@ -832,7 +832,7 @@ impl TurnFinalizer {
 
     /// The policy close's own submission: a lost send or ACK is `Unconfirmed`, never the
     /// ordinary `AlreadyFinalized` and its compensation.
-    pub(in crate::services::discord) async fn submit_policy_close(
+    pub async fn submit_policy_close(
         &self,
         intent: PolicyCloseIntent,
         shared: Arc<SharedData>,

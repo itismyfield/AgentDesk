@@ -1,28 +1,28 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::services::discord) enum CompletionAdmissionPlan {
+pub enum CompletionAdmissionPlan {
     Immediate,
     AfterTerminalProjectionSettled,
     AfterTerminalProjectionAndDispositionSettled,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord) struct CompletionAdmission {
+pub struct CompletionAdmission {
     #[cfg(unix)]
-    pub(in crate::services::discord) native_input: Option<bool>,
+    pub native_input: Option<bool>,
     pub(super) plan: CompletionAdmissionPlan,
     pub(super) mailbox_released: bool,
-    pub(in crate::services::discord) operator_released: bool,
+    pub operator_released: bool,
     pub(super) terminal_projection_settled: bool,
-    pub(in crate::services::discord) terminal_projection_allows_queue: bool,
+    pub terminal_projection_allows_queue: bool,
     pub(super) terminal_disposition_settled: bool,
-    pub(in crate::services::discord) terminal_disposition_allows_queue: bool,
+    pub terminal_disposition_allows_queue: bool,
     pub(super) queue_eligible_published: bool,
 }
 
 impl CompletionAdmission {
-    pub(in crate::services::discord) fn new(plan: CompletionAdmissionPlan) -> Self {
+    pub fn new(plan: CompletionAdmissionPlan) -> Self {
         Self {
             #[cfg(unix)]
             native_input: None,
@@ -43,11 +43,11 @@ impl CompletionAdmission {
         }
     }
 
-    pub(in crate::services::discord) fn note_mailbox_released(&mut self) {
+    pub fn note_mailbox_released(&mut self) {
         self.mailbox_released = true;
     }
 
-    pub(in crate::services::discord) fn note_terminal_projection_settled(
+    pub fn note_terminal_projection_settled(
         &mut self,
         allow_queue: bool,
     ) {
@@ -58,7 +58,7 @@ impl CompletionAdmission {
         self.terminal_projection_allows_queue = allow_queue;
     }
 
-    pub(in crate::services::discord) fn note_terminal_disposition_settled(
+    pub fn note_terminal_disposition_settled(
         &mut self,
         allow_queue: bool,
     ) {
@@ -92,7 +92,7 @@ impl CompletionAdmission {
         (barrier_satisfied || authorized_release) && !self.queue_eligible_published
     }
 
-    pub(in crate::services::discord) fn claim_queue_eligible(&mut self) -> bool {
+    pub fn claim_queue_eligible(&mut self) -> bool {
         if !self.claimable() {
             return false;
         }

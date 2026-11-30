@@ -14,7 +14,7 @@ const SLOW: std::time::Duration = std::time::Duration::from_secs(120);
 static COMPLETED: LazyLock<Mutex<HashMap<Operation, String>>> = LazyLock::new(Default::default);
 static CHANGED: LazyLock<tokio::sync::Notify> = LazyLock::new(Default::default);
 
-pub(crate) fn completed(operation: &Operation) -> Option<String> {
+pub fn completed(operation: &Operation) -> Option<String> {
     COMPLETED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -22,7 +22,7 @@ pub(crate) fn completed(operation: &Operation) -> Option<String> {
         .cloned()
 }
 
-pub(crate) fn remember(operation: &Operation, response: String) {
+pub fn remember(operation: &Operation, response: String) {
     COMPLETED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -32,14 +32,14 @@ pub(crate) fn remember(operation: &Operation, response: String) {
 
 /// A new process remembers nothing: only the owner's durable ticket still names the operation.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn forget_for_tests(operation: &Operation) {
+pub fn forget_for_tests(operation: &Operation) {
     COMPLETED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(operation);
 }
 
-pub(crate) async fn wait_completed(operation: &Operation) -> Option<String> {
+pub async fn wait_completed(operation: &Operation) -> Option<String> {
     let key = (operation.namespace().into(), operation.channel());
     // Later restarts must not extend a waiter past the gate it first observed.
     let mut observed = None;
@@ -65,7 +65,7 @@ pub(crate) async fn wait_completed(operation: &Operation) -> Option<String> {
     }
 }
 
-pub(crate) struct Gate {
+pub struct Gate {
     key: Key,
     shared: Arc<SharedData>,
     channel: ChannelId,
@@ -95,7 +95,7 @@ impl Gate {
 }
 
 /// How long the channel's running restart has held its gate, logged once it is slow.
-pub(crate) fn held(shared: &SharedData, channel: ChannelId) -> Option<std::time::Duration> {
+pub fn held(shared: &SharedData, channel: ChannelId) -> Option<std::time::Duration> {
     let key = (
         format!("{}/{}", shared.provider.as_str(), shared.token_hash),
         channel.get(),
@@ -134,7 +134,7 @@ impl Drop for Gate {
     }
 }
 
-pub(crate) fn inflight(provider: &str, token: &str, channel: u64) -> bool {
+pub fn inflight(provider: &str, token: &str, channel: u64) -> bool {
     ACTIVE
         .lock()
         .unwrap_or_else(|e| e.into_inner())

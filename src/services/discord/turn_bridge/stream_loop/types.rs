@@ -14,15 +14,15 @@ use crate::services::discord::inflight::CodexRange;
 pub(crate) mod terminal_prepare_test {
     use super::*;
     #[derive(Default)]
-    pub(crate) struct TerminalPrepareTestHook {
+    pub struct TerminalPrepareTestHook {
         pub(crate) channel_id: u64,
         pub(crate) before_admission: bool,
-        pub(crate) after_send: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
-        pub(crate) entered: tokio::sync::Notify,
-        pub(crate) release: tokio::sync::Notify,
-        pub(crate) after_revalidation: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        pub after_send: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        pub entered: tokio::sync::Notify,
+        pub release: tokio::sync::Notify,
+        pub after_revalidation: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
-    pub(crate) static TERMINAL_PREPARE_TEST_HOOK: std::sync::Mutex<
+    pub static TERMINAL_PREPARE_TEST_HOOK: std::sync::Mutex<
         Option<Arc<TerminalPrepareTestHook>>,
     > = std::sync::Mutex::new(None);
 

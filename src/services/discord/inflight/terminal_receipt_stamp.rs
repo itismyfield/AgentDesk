@@ -18,7 +18,7 @@ impl InflightTurnState {
 }
 
 /// Marks the on-disk row of this execution; an earlier mark is kept.
-pub(in crate::services::discord) fn stamp_terminal_receipt_if_matches_identity(
+pub fn stamp_terminal_receipt_if_matches_identity(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,

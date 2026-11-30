@@ -226,7 +226,7 @@ fn tui_direct_watcher_synthetic_inflight_shape_matches(
 }
 
 /// A watcher-owned TUI-direct synthetic row of this session that started before `current_offset`.
-pub(in crate::services::discord) fn tui_direct_watcher_synthetic_inflight_matches(
+pub fn tui_direct_watcher_synthetic_inflight_matches(
     state: Option<&InflightTurnState>,
     tmux_session_name: &str,
     current_offset: u64,

@@ -5,7 +5,7 @@ use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 /// Adopts the channel's queue file unless its owner already holds it, then settles, projects and
 /// notifies.
-pub(crate) async fn recover(
+pub async fn recover(
     handle: &ChannelMailboxHandle,
     (path, namespace): (std::path::PathBuf, String),
     history: Registry,

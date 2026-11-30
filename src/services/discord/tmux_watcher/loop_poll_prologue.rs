@@ -1,6 +1,6 @@
 use super::*;
 #[path = "loop_poll_prologue/watcher_resume.rs"]
-pub(in crate::services::discord) mod watcher_resume;
+pub mod watcher_resume;
 use self::watcher_resume::watcher_resume_outcome;
 use crate::services::discord::tmux::tmux_output_stream::watcher_source_witness;
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 #[path = "loop_poll_prologue/types.rs"]
 mod types;
-pub(in crate::services::discord) use types::WatcherSourceAuthority;
+pub use types::WatcherSourceAuthority;
 pub(super) use types::*;
 
 pub(super) async fn poll_watcher_output_or_continue(

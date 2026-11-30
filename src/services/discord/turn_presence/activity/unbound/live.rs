@@ -922,8 +922,8 @@ pub(in crate::services::discord) struct Stamp {
     basis: Option<String>,
     config: Option<Arc<Config>>,
     runtime_root: Option<std::path::PathBuf>,
-    generation: u64,
-    revision: u64,
+    pub generation: u64,
+    pub revision: u64,
     pub(in crate::services::discord) snapshot: Option<Snapshot>,
     pub(in crate::services::discord) namespace: Option<Observation>,
     superseded: bool,
@@ -1080,7 +1080,7 @@ pub(in crate::services::discord) mod fixture_tests;
 
 impl super::super::Reading {
     /// Only a revalidated local Legacy absence releases queue admission, never teardown.
-    pub(in crate::services::discord) async fn local_legacy_absence_for_start(
+    pub async fn local_legacy_absence_for_start(
         &self,
         name: Option<&str>,
     ) -> bool {

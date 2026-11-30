@@ -19,7 +19,7 @@ pub(in crate::services::discord) struct EffectRead {
     id: u64,
 }
 
-pub(in crate::services::discord) fn begin(channel: u64) -> EffectRead {
+pub fn begin(channel: u64) -> EffectRead {
     begin_at(channel, Instant::now())
 }
 

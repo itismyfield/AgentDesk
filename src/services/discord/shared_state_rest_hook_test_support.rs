@@ -10,9 +10,9 @@ pub(super) fn current() -> Option<Arc<serenity::http::Http>> {
     HTTP.with(|cell| cell.borrow().clone())
 }
 
-pub(in crate::services::discord) struct Guard(Option<Arc<serenity::http::Http>>);
+pub struct Guard(Option<Arc<serenity::http::Http>>);
 
-pub(in crate::services::discord) fn install(http: Arc<serenity::http::Http>) -> Guard {
+pub fn install(http: Arc<serenity::http::Http>) -> Guard {
     Guard(HTTP.with(|cell| cell.replace(Some(http))))
 }
 
@@ -26,7 +26,7 @@ impl Drop for Guard {
 pub(in crate::services::discord) type RestLog = Arc<std::sync::Mutex<Vec<(String, u64)>>>;
 
 /// A recording REST mock installed for this thread; created messages count up from `base`.
-pub(in crate::services::discord) async fn recording_mock(
+pub async fn recording_mock(
     base: u64,
     channel: u64,
 ) -> (RestLog, Guard) {

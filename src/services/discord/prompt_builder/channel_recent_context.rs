@@ -11,10 +11,10 @@ const MAX_RECENT_PAIRS: u64 = 10;
 const TRUNCATION_MARKER: &str = "…[truncated]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ChannelRecentContextManifestInput {
-    pub(crate) rendered_context: String,
+pub struct ChannelRecentContextManifestInput {
+    pub rendered_context: String,
     pub(crate) pair_count: usize,
-    pub(crate) audit_reason: String,
+    pub audit_reason: String,
 }
 
 impl ChannelRecentContextManifestInput {
@@ -26,7 +26,7 @@ impl ChannelRecentContextManifestInput {
         }
     }
 
-    pub(crate) fn append_rendered_context_to(&self, context_chunks: &mut Vec<String>) {
+    pub fn append_rendered_context_to(&self, context_chunks: &mut Vec<String>) {
         if !self.rendered_context.trim().is_empty() {
             context_chunks.push(self.rendered_context.clone());
         }
@@ -34,7 +34,7 @@ impl ChannelRecentContextManifestInput {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn load_channel_recent_context<T>(
+pub async fn load_channel_recent_context<T>(
     pg_pool: Option<&PgPool>,
     channel_id: ChannelId,
     session_id: Option<&str>,

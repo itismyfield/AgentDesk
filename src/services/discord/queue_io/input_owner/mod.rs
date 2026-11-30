@@ -1,27 +1,27 @@
 //! The common TUI input owner as callers outside the actor see it; test-only until its ingress is
 //! wired. Each later slice adds its own `mod` line here and nothing else.
-pub(crate) mod admission;
-pub(crate) mod claude_handoff;
-pub(crate) mod closed;
+pub mod admission;
+pub mod claude_handoff;
+pub mod closed;
 #[cfg(unix)]
-pub(crate) mod cold;
-pub(crate) mod drive;
-pub(crate) mod effect;
+pub mod cold;
+pub mod drive;
+pub mod effect;
 pub(crate) mod effort_continue;
-pub(crate) mod held_watch;
-pub(crate) mod ingress;
+pub mod held_watch;
+pub mod ingress;
 #[cfg(all(test, unix))]
 mod native_intent_tests;
-pub(crate) mod notice;
-pub(crate) mod origin;
-pub(crate) mod pending_recovery;
-pub(crate) mod pump;
-pub(crate) mod recovery;
-pub(crate) mod restart_gate;
-pub(crate) mod restart_seed;
-pub(crate) mod routine;
-pub(crate) mod start;
-pub(crate) mod target;
+pub mod notice;
+pub mod origin;
+pub mod pending_recovery;
+pub mod pump;
+pub mod recovery;
+pub mod restart_gate;
+pub mod restart_seed;
+pub mod routine;
+pub mod start;
+pub mod target;
 
 #[cfg(test)]
 mod effort_close_tests;

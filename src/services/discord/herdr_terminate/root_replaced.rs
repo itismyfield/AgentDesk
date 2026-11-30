@@ -29,7 +29,7 @@ pub(in crate::services::discord) mod missing_marker {
     }
 }
 #[cfg(unix)]
-pub(in crate::services::discord) mod preclaim;
+pub mod preclaim;
 
 use super::*;
 use crate::db::dispatched_session_canonical_identity::{
@@ -44,16 +44,16 @@ use crate::services::tui_prompt_dedupe as dedupe;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Recovery {
+pub enum Recovery {
     Held(String),
     RetiredCleanupPending(String),
     Retired,
 }
 /// An exact Bound observation eligible for a replaced-root proof, never an end authority.
 #[derive(Clone, Debug)]
-pub(crate) struct RootReplacedCandidate(HostedObservation);
+pub struct RootReplacedCandidate(HostedObservation);
 impl RootReplacedCandidate {
-    pub(in crate::services::discord) fn from_refusal(
+    pub fn from_refusal(
         row: &HostedObservation,
         attach: &HerdrSourceAttach,
     ) -> Option<Self> {
@@ -90,17 +90,17 @@ static CACHE: std::sync::LazyLock<std::sync::Mutex<BTreeMap<i64, Cached>>> =
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static CACHE: std::cell::RefCell<BTreeMap<i64, Cached>> = const { std::cell::RefCell::new(BTreeMap::new()) };
-    pub(crate) static BEFORE_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
-    pub(crate) static CURRENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static TRANSITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static AFTER_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
-    pub(crate) static CLEANUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static BEFORE_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
+    pub static CURRENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static TRANSITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static AFTER_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
+    pub static CLEANUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 #[cfg(any(test, feature = "test-support"))]
 #[path = "root_replaced_hook_test_support.rs"]
 mod root_replaced_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS};
+pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS};
 
 fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
     #[cfg(any(test, feature = "test-support"))]
@@ -116,7 +116,7 @@ fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
         )
     }
 }
-pub(crate) fn prune(rows: &[HostedObservation]) {
+pub fn prune(rows: &[HostedObservation]) {
     cache(|entries| {
         entries.retain(|_, entry| {
             entry
@@ -128,7 +128,7 @@ pub(crate) fn prune(rows: &[HostedObservation]) {
         })
     });
 }
-pub(in crate::services::discord) fn remember_candidate(candidate: &RootReplacedCandidate) {
+pub fn remember_candidate(candidate: &RootReplacedCandidate) {
     cache(|entries| {
         let row = &candidate.0;
         let entry = entries.entry(row.session_id()).or_insert_with(|| Cached {
@@ -160,7 +160,7 @@ pub(in crate::services::discord) fn candidate_for(
 }
 /// Whether this process saw unfinished recovery for this same, now retired execution.
 #[cfg(unix)]
-pub(in crate::services::discord) fn incomplete_for(row: &HostedObservation) -> bool {
+pub fn incomplete_for(row: &HostedObservation) -> bool {
     cache(|entries| {
         entries
             .get(&row.session_id())
@@ -222,7 +222,7 @@ fn report(row: &HostedObservation, result: Recovery) -> Recovery {
     result
 }
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn result_for_test(row: &HostedObservation) -> Option<Recovery> {
+pub fn result_for_test(row: &HostedObservation) -> Option<Recovery> {
     cache(|entries| {
         entries
             .get(&row.session_id())
@@ -269,7 +269,7 @@ fn local(
     }
     Ok((provider, ChannelId::new(channel)))
 }
-pub(crate) async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), String> {
+pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
     CURRENT_READS.with(|count| count.set(count.get() + 1));
     let HostedRecord::Known(record) = &row.record else {
@@ -344,7 +344,7 @@ async fn quiet(
     }
     Ok(())
 }
-pub(crate) async fn recover(
+pub async fn recover(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     candidate: &RootReplacedCandidate,
@@ -353,7 +353,7 @@ pub(crate) async fn recover(
     remember_candidate(candidate);
     recover_report(shared, pool, &candidate.0, transition, false).await
 }
-pub(crate) async fn recover_retired(
+pub async fn recover_retired(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     row: &HostedObservation,
