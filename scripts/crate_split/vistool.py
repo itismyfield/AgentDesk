@@ -1091,8 +1091,10 @@ class Widener:
         ops = {}
         for e in edits:
             rel, index = e["file"], e["line"] - 1
-            if self._place(rel, index + 1):
-                raise VisFail("resume_mismatch", f"{rel}:{index + 1} {self._place(rel, index + 1)[1]}")
+            place = self._place(rel, index + 1)
+            # An above declaration is a recorded edit `_leak_from_above` allowed; another crate's never is.
+            if place and place[0] != "cut_residue":
+                raise VisFail("resume_mismatch", f"{rel}:{index + 1} {place[1]}")
             lines = self.lines(rel)
             if index >= len(lines) or lines[index] != e["before"]:
                 raise VisFail("resume_mismatch", f"{rel}:{index + 1} is not `{e['before'].strip()}`")

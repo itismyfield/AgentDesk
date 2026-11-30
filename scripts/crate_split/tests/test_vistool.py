@@ -329,6 +329,25 @@ class RecordedDiagnostics(unittest.TestCase):
             up = w.resolve(leak_at("src/up/mod.rs", 3), r, root, "upper", "probe_lower")
             self.assertEqual((up[0], up[1][0]), ({}, "cut_residue"))
 
+    def test_resume_keeps_an_above_edit_and_refuses_another_crates(self):
+        # VIS-KE round 8: round 7 widened the above `ProviderChannelStop` (an above impl's leak); preload must
+        # take that recorded edit back, while a line in a prior crate or outside the partition still stops it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ("src/a/mod.rs", "src/up/mod.rs", "src/old/mod.rs"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("pub(crate) struct T;\n")
+            sides = {"src/a/mod.rs": "x", "src/up/mod.rs": "above", "src/old/mod.rs": "prior"}
+            layout = SimpleNamespace(crate="LOW", x_files={"src/a/mod.rs"}, upper_origin={},
+                                     module_at=lambda rel, line: (), side_of=lambda rel, line=None: sides[rel],
+                                     locate=lambda m: None)
+            w = vistool.Widener(layout, root, root)
+            edit = lambda rel: {"file": rel, "line": 1, "before": "pub(crate) struct T;", "after": "pub struct T;"}
+            self.assertEqual(len(w.preload([edit("src/a/mod.rs"), edit("src/up/mod.rs")])), 2)
+            with self.assertRaises(vistool.VisFail) as err:
+                w.preload([edit("src/old/mod.rs")])
+            self.assertEqual(err.exception.reason, "resume_mismatch")
+
     def test_lower_reexport_of_a_task_local_static(self):
         # VIS-KE round 2: `CONTROL_TEST_PAUSE` is declared inside `tokio::task_local! { pub(crate) static .. }`;
         # its visibility token sits in the macro body, which is not item level.
