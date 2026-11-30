@@ -65,7 +65,7 @@ impl RestoredInput {
     /// Whether an earlier process of this runtime took the attempt; `capture` read its episode's.
     fn earlier(&self, shared: &SharedData) -> bool {
         let identity = &self.record.settlement.ticket.key["identity"];
-        let past = Some(0)..Some(shared.restart.current_generation);
+        let past = Some(0)..=Some(shared.restart.current_generation);
         let earlier = |at: &serde_json::Value| past.contains(&at["queued_generation"].as_u64());
         self.record.namespace.strip_prefix("claude/") == Some(shared.token_hash.as_str())
             && earlier(identity)
