@@ -27,6 +27,7 @@ sys.path.insert(0, str(HERE.parent))
 import vistool  # noqa: E402
 import vistool_real  # noqa: E402
 import vistool_testcfg  # noqa: E402
+import vis_replay  # noqa: E402
 
 FX = HERE / "fixtures" / "vistool"
 MINI = FX / "mini"
@@ -884,6 +885,22 @@ class LoopGuard(unittest.TestCase):
                            "text": [{"text": "pub use probe_lower::core;"}]}]}
         ok, line, *_ = self.scripted([([], [gone])])
         self.assertEqual((ok, line.split(" crate=")[0]), (False, "VISTOOL_FAIL upper_probe_broken"))
+
+    def test_resume_filter_keeps_head_lines_drops_wider_and_stops_on_others(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, git = fixture_repo(Path(tmp))
+            e = lambda line, before, after: {"file": "src/core.rs", "line": line, "before": before, "after": after}
+            rec = Path(tmp) / "rec.json"
+            keep = e(1, "pub(crate) mod util;", "pub mod util;")
+            wider = e(1, "mod util;", "pub(crate) mod util;")
+            rec.write_text(json.dumps({"crate": "LOW", "head": "x", "final_edits": [keep, wider]}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(vis_replay.resume_filter(repo, rec, Path(tmp) / "out.json"), 0)
+            self.assertEqual(json.loads((Path(tmp) / "out.json").read_text())["final_edits"], [keep])
+            rec.write_text(json.dumps({"crate": "LOW", "final_edits": [e(1, "pub(crate) mod gone;", "pub mod gone;")]}))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(vis_replay.resume_filter(repo, rec, Path(tmp) / "out2.json"), 1)
+            self.assertIn("MISMATCH src/core.rs:1", out.getvalue())
 
     def test_patch_and_apply_start_from_head_not_the_probe_text(self):
         # VIS-KE: transform_lower opens `pub(crate) mod store;` in lower's services/mod.rs. An edit in that same
