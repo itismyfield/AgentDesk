@@ -295,6 +295,40 @@ class RecordedDiagnostics(unittest.TestCase):
             self.assertEqual(w.resolve(lint("method `Real::own`", 11), r, root, "lower", "probe_lower"),
                              ({("src/a/mod.rs", 10): ("item",)}, "edit"))
 
+    def test_lower_e0446_from_an_above_impl_widens_the_above_type(self):
+        # VIS-KE round 6: X's `TurnStopPort` is `pub`; an above `impl TurnStopPort for HealthRegistry
+        # { type Shared = SharedData; }` leaks the above `pub(crate) struct SharedData` (E0446 in lower). The
+        # type its "declared as crate-private" span names widens; an X interface leaking it stays cut residue.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {"src/a/mod.rs": "pub trait Port {\n    type Shared;\n}\npub fn run() -> crate::up::Data { todo!() }\n",
+                     "src/up/mod.rs": "pub(crate) struct Data;\nimpl crate::a::Port for Data {\n    type Shared = Data;\n}\n"}
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            mods = {"src/a/mod.rs": ("a",), "src/up/mod.rs": ("up",)}
+            layout = SimpleNamespace(crate="LOW", x_files={"src/a/mod.rs"}, module_at=lambda rel, line: mods[rel],
+                                     side_of=lambda rel, line=None: "x" if rel == "src/a/mod.rs" else "above",
+                                     locate=lambda m: next(((f, 1, 10 ** 9) for f, mm in mods.items() if mm == m), None))
+            w = vistool.Widener(layout, root, UPPER)
+            r = vistool.Resolver(root, UPPER, "src/probe_lower_lib.rs", "src/lib.rs")
+
+            def leak_at(rel, line, code="E0446"):
+                return {"level": "error", "code": {"code": code}, "message": "crate-private type `Data` in public interface",
+                        "children": [], "spans": [
+                            {"is_primary": True, "file_name": str(root / rel), "line_start": line, "line_end": line,
+                             "label": "can't leak crate-private type"},
+                            {"is_primary": False, "file_name": str(root / "src/up/mod.rs"), "line_start": 1,
+                             "line_end": 1, "label": "`Data` declared as crate-private"}]}
+
+            self.assertEqual(w.resolve(leak_at("src/up/mod.rs", 3), r, root, "lower", "probe_lower"),
+                             ({("src/up/mod.rs", 0): ("item",)}, "edit"))
+            x_leak = w.resolve(leak_at("src/a/mod.rs", 4), r, root, "lower", "probe_lower")
+            self.assertEqual((x_leak[0], x_leak[1][0]), ({}, "cut_residue"))
+            # Upper reports keep the old rule: an above declaration is never widened for them.
+            up = w.resolve(leak_at("src/up/mod.rs", 3), r, root, "upper", "probe_lower")
+            self.assertEqual((up[0], up[1][0]), ({}, "cut_residue"))
+
     def test_lower_reexport_of_a_task_local_static(self):
         # VIS-KE round 2: `CONTROL_TEST_PAUSE` is declared inside `tokio::task_local! { pub(crate) static .. }`;
         # its visibility token sits in the macro body, which is not item level.

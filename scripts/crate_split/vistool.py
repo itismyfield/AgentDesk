@@ -832,6 +832,7 @@ class Widener:
 
         outcome: 'edit' | (residue class | 'outside_crate' | 'unresolved', why)."""
         kind, name, owner = message_target(diag)
+        reporter = side
         if code_of(diag) in ("E0364", "E0365"):
             return self._reexport(diag, name, resolver, run_root)
         span = definition_span(diag)
@@ -848,8 +849,11 @@ class Widener:
         if side == "upper":
             # Declared in the upper copy itself: a method of an upper `impl` on a lower type, or an above type.
             return {}, ("impl_residue" if code_of(diag) == "E0624" else "cut_residue", f"upper {rel}")
-        if self._place(rel, span["line_start"]):
-            return {}, self._place(rel, span["line_start"])
+        place = self._place(rel, span["line_start"])
+        if place and place[0] == "cut_residue" and self._leak_from_above(diag, resolver, run_root, reporter):
+            place = None
+        if place:
+            return {}, place
         lines = self.lines(rel)
         start, end = span["line_start"] - 1, span["line_end"] - 1
         if kind == "field":
@@ -892,6 +896,19 @@ class Widener:
                     return {}, ("unresolved", f"`{name}` is an item of the trait impl at {rel}:{at + 1}")
                 index = at
         return self._edit(rel, index, self._notch(diag, rel, index), name)
+
+    def _leak_from_above(self, diag, resolver, run_root, reporter):
+        """Lower's interface leak (E0446, private_interfaces, private_bounds) whose leaking interface is itself
+        in an above file: once X's trait is `pub`, an above `impl XTrait for T { type A = AboveType; }` needs
+        AboveType as wide (VIS-KE: HealthRegistry's `type Shared = SharedData`). Its declaration widens even
+        though it is above; a prior crate's or an unpartitioned one never does (`_place` says so first)."""
+        if reporter != "lower" or (code_of(diag) != IFACE_CODE and code_of(diag) not in VIS_LINTS):
+            return False
+        primary = primary_span(diag)
+        if not primary:
+            return False
+        where_side, where_rel = resolver.rel(primary["file_name"], run_root)
+        return where_side == "lower" and self.layout.side_of(where_rel, primary["line_start"]) == "above"
 
     def _notch(self, diag, rel, index):
         """`pub`, except for E0446 on a type narrower than the crate: rustc does not say how visible the
