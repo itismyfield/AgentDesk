@@ -49,6 +49,11 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
 
 /// A Discord REST stand-in for thread calls, and a client that talks to it.
 async fn thread_api(create: Create) -> ThreadApi {
+    thread_api_reading(create, "404 Not Found").await
+}
+
+/// The same stand-in, answering every read of a thread with `read`.
+async fn thread_api_reading(create: Create, read: &'static str) -> ThreadApi {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let creates = Arc::new(AtomicUsize::new(0));
@@ -73,10 +78,7 @@ async fn thread_api(create: Create) -> ThreadApi {
                     "403 Forbidden",
                     json!({"message": "Missing Permissions", "code": 50013}),
                 ),
-                (false, _) => (
-                    "404 Not Found",
-                    json!({"message": "Unknown Channel", "code": 10003}),
-                ),
+                (false, _) => (read, json!({"message": "Unknown Channel", "code": 10003})),
             };
             let body = body.to_string();
             let head = format!(
@@ -233,11 +235,7 @@ async fn a_thread_create_nobody_confirmed_is_repeated_by_neither_the_run_nor_its
     std::fs::write(fixture.stubs.join("release"), "").unwrap();
     turn_ended(&fixture, THREAD).await;
     assert_eq!(channel_state(&fixture, PRIMARY).await, before);
-    sqlx::query("UPDATE routine_runs SET status = 'failed' WHERE id = $1")
-        .bind(&run)
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
+    end_run(&fixture, &run).await;
 
     // Control: a create that never reached Discord made nothing, so the run waits to try again.
     let api = thread_api(Create::Offline).await;
@@ -251,6 +249,108 @@ async fn a_thread_create_nobody_confirmed_is_repeated_by_neither_the_run_nor_its
         "thread_unavailable"
     );
     fixture.db.drop().await;
+}
+
+/// A saved thread that is gone or shut moves to a new one, pinned before the provider starts; one
+/// only unreachable now stays. A move that is not saved ends the run with no provider started.
+#[tokio::test]
+async fn unusable_result_thread_moves_its_pin_pg() {
+    if !api_child(&format!(
+        "{TEST}thread_tests::unusable_result_thread_moves_its_pin_pg"
+    )) {
+        return;
+    }
+    let fixture = fixture().await;
+    fixture.discord.unname_channel(THREAD.get());
+    fixture.discord.add_thread(THREAD.get(), PRIMARY.get());
+    let old = ChannelId::new(1_479_671_302_387_081_174);
+    let start = |api: &ThreadApi| {
+        let (http, shared, pool) = (
+            api.http.clone(),
+            fixture.shared.clone(),
+            Arc::new(fixture.pool.clone()),
+        );
+        let fixture = &fixture;
+        async move {
+            let registry = Arc::new(HealthRegistry::new());
+            registry.register("claude".to_string(), shared).await;
+            registry.register_http("claude".to_string(), http).await;
+            let executor = build_routine_agent_executor(pool, Some(registry), 60)
+                .with_headless_fresh_agents(true);
+            let spare = (2, Some("fallback8117"));
+            let (store, _, claimed, _) = routine_claim_with(fixture, false, Some(old), spare).await;
+            let run = claimed.run_id.clone();
+            let prompt = "nightly report".to_string();
+            let start =
+                executor.start_agent_run(&store, claimed, prompt, None, None, None, None, false);
+            let started = start.await.unwrap();
+            let polled = executor.poll_agent_runs(&store, 10, false).await.unwrap();
+            assert!(polled.is_empty(), "{polled:?}");
+            (run, started)
+        }
+    };
+    let pin = |thread: ChannelId| Some(thread.get().to_string());
+
+    for read in ["429 Too Many Requests", "503 Service Unavailable"] {
+        let api = thread_api_reading(Create::Made, read).await;
+        let (run, waiting) = start(&api).await;
+        assert_eq!(waiting.status, "deferred", "{read} {waiting:?}");
+        assert_eq!(api.creates.load(Ordering::SeqCst), 0, "{read}");
+        let (failure, _, saved) = thread_outcome(&fixture, &run).await;
+        assert_eq!((failure, saved), (None, pin(old)), "{read}");
+        assert!(nothing_ran(&fixture, &[PRIMARY, THREAD]), "{read}");
+        end_run(&fixture, &run).await;
+    }
+
+    for read in ["404 Not Found", "403 Forbidden"] {
+        let api = thread_api_reading(Create::Made, read).await;
+        let (run, started) = start(&api).await;
+        assert_eq!(started.status, "running", "{read} {started:?}");
+        assert_eq!(api.creates.load(Ordering::SeqCst), 1, "{read}");
+        let moved = (None, None, pin(THREAD));
+        assert_eq!(thread_outcome(&fixture, &run).await, moved, "{read}");
+        assert!(turn_active(&fixture, THREAD).await && !turn_active(&fixture, PRIMARY).await);
+        turn_ended(&fixture, THREAD).await;
+        end_run(&fixture, &run).await;
+        std::fs::remove_file(fixture.stubs.join("spawned")).unwrap();
+        let clear = crate::services::discord::inflight::clear_inflight_state;
+        assert!(clear(&ProviderKind::Claude, THREAD.get()));
+    }
+
+    // The store fails the save, or saves nothing.
+    for refuse in ["RAISE EXCEPTION 'pin store down';", "RETURN NULL;"] {
+        let trigger = format!(
+            "CREATE OR REPLACE FUNCTION refuse_pin() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 IF NEW.run_spec IS DISTINCT FROM OLD.run_spec THEN {refuse} END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE OR REPLACE TRIGGER refuse_pin BEFORE UPDATE ON routine_runs
+             FOR EACH ROW EXECUTE FUNCTION refuse_pin()"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(trigger))
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+        let api = thread_api_reading(Create::Made, "404 Not Found").await;
+        let (run, failed) = start(&api).await;
+        assert_eq!(failed.status, "failed", "{refuse} {failed:?}");
+        let error = failed.error.unwrap();
+        assert!(error.contains(&THREAD.get().to_string()), "{error}");
+        assert_eq!(api.creates.load(Ordering::SeqCst), 1, "{refuse}");
+        let unsaved = (Some("create_unconfirmed".to_string()), None, pin(old));
+        assert_eq!(thread_outcome(&fixture, &run).await, unsaved, "{refuse}");
+        assert!(nothing_ran(&fixture, &[PRIMARY, THREAD]), "{refuse}");
+    }
+    fixture.db.drop().await;
+}
+
+/// Ends a run the case is done with, so the next claim is its own.
+async fn end_run(fixture: &Fixture, run: &str) {
+    sqlx::query("UPDATE routine_runs SET status = 'failed' WHERE id = $1")
+        .bind(run)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
 }
 
 /// A start under a key of its own leaves what the thread's host was judged to be, refused or run.
