@@ -596,14 +596,15 @@ async fn unsettled_ended(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     let Some(pool) = shared.pg_pool.as_ref() else {
         return unsettled.is_empty();
     };
-    let lookup = host::claude_row(pool, &shared.token_hash, channel.get()).await;
+    let at = (shared.token_hash.as_str(), channel.get());
+    let lookup = host::claude_row(pool, at.0, at.1).await;
     let mut read: Vec<(&serde_json::Value, host::EarlierExecution)> = Vec::new();
     let mut ended = 0;
     for input in unsettled.iter().filter(|input| input.earlier(shared)) {
         let target = &input.record.settlement.ticket.key["attempt"]["target"];
         let now = match read.iter().find(|(seen, _)| *seen == target) {
             Some((_, now)) => *now,
-            None => host::earlier_execution(pool, &lookup, target).await,
+            None => host::earlier_execution(pool, at, &lookup, target).await,
         };
         read.push((target, now));
         ended += usize::from(now == host::EarlierExecution::Ended);

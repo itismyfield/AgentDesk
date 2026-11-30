@@ -9,7 +9,8 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
-    legacy_return::returned_pg, load_hosted_execution_pg,
+    legacy_return::{returned_pg, superseded_pg},
+    load_hosted_execution_pg,
 };
 use crate::services::session_host::HerdrExecutionMatch;
 use crate::services::session_host::HerdrExecutionReader;
@@ -117,9 +118,11 @@ pub(in crate::services::discord) enum EarlierExecution {
     RowGone,
 }
 
-/// Reads what attempt target `target` runs now, against its channel's row; nothing is written.
+/// Reads what attempt target `target` runs now, against the row of its channel under a token;
+/// nothing is written. A row that names another execution says nothing of a Herdr target's own.
 pub(in crate::services::discord) async fn earlier_execution(
     pool: &PgPool,
+    channel: (&str, u64),
     lookup: &HostedLookup,
     target: &serde_json::Value,
 ) -> EarlierExecution {
@@ -130,15 +133,29 @@ pub(in crate::services::discord) async fn earlier_execution(
     if owner.is_empty() || nonce.is_empty() {
         return Held;
     }
+    let tmux = target["host"] == HostKind::Tmux.as_str();
     match lookup {
-        HostedLookup::Missing => {}
+        HostedLookup::Missing => {
+            if !tmux && let Some(end) = superseded_end(pool, channel, (owner, nonce)).await {
+                return end;
+            }
+        }
         HostedLookup::Found(row) => match &row.record {
             HostedRecord::Legacy => match returned_pg(pool, row, (owner, nonce)).await {
                 Ok(true) => return Ended,
-                Ok(false) if target["host"] != HostKind::Herdr.as_str() => {}
-                Ok(false) | Err(_) => return Held,
+                Ok(false) if tmux => {}
+                Ok(false) => {
+                    let end = superseded_end(pool, channel, (owner, nonce)).await;
+                    return end.unwrap_or(Held);
+                }
+                Err(_) => return Held,
             },
-            HostedRecord::Known(stored) if stored.execution_nonce != nonce => {}
+            HostedRecord::Known(stored) if stored.execution_nonce != nonce => {
+                if !tmux {
+                    let end = superseded_end(pool, channel, (owner, nonce)).await;
+                    return end.unwrap_or(Held);
+                }
+            }
             HostedRecord::Known(stored) if stored.owner.logical_key == owner => {
                 match (stored_ended(stored).await, stored.state) {
                     (true, HostedState::Retired) => return Ended,
@@ -163,6 +180,33 @@ pub(in crate::services::discord) async fn earlier_execution(
         _ if row_gone => RowGone,
         _ => Held,
     }
+}
+
+/// The end of the execution `owner` ran as `nonce` on `channel`, read again from the retired record
+/// kept when it left its row; `None` when no record of that nonce was kept.
+async fn superseded_end(
+    pool: &PgPool,
+    (token, channel): (&str, u64),
+    (owner, nonce): (&str, &str),
+) -> Option<EarlierExecution> {
+    use EarlierExecution::{Ended, Held};
+    let Ok(kept) = superseded_pg(pool, nonce).await else {
+        return Some(Held);
+    };
+    for record in &kept {
+        let HostedRecord::Known(stored) = record else {
+            return Some(Held);
+        };
+        let of = &stored.owner;
+        let named = of.logical_key == owner
+            && of.provider == "claude"
+            && of.discord_token_hash == token
+            && of.channel_id == channel.to_string();
+        if !named || stored.state != HostedState::Retired || !stored_ended(stored).await {
+            return Some(Held);
+        }
+    }
+    (!kept.is_empty()).then_some(Ended)
 }
 
 /// Whether the stored execution reads as over where it ran, its provider's process too. Endpoints

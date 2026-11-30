@@ -1,5 +1,5 @@
 //! Offline conversion of one exact retired row to the existing legacy representation,
-//! and the read of what it archived.
+//! and the reads of what it, a successor or a deletion took off the row.
 use super::*;
 use crate::services::session_host::legacy_return::RetiredEnd;
 
@@ -102,6 +102,19 @@ pub async fn returned_pg(
     .bind(nonce)
     .fetch_one(pool)
     .await
+}
+
+/// Every record of `nonce` kept when a successor, a return or a deletion took it off its row.
+#[cfg(unix)]
+pub async fn superseded_pg(pool: &PgPool, nonce: &str) -> Result<Vec<HostedRecord>, sqlx::Error> {
+    let kept: Vec<Value> = sqlx::query_scalar(
+        "SELECT hosted_execution FROM superseded_hosted_executions WHERE execution_nonce = $1",
+    )
+    .bind(nonce)
+    .fetch_all(pool)
+    .await?;
+    let decode = |raw: &Value| HostedRecord::decode(Some(raw));
+    Ok(kept.iter().map(decode).collect())
 }
 
 fn database_error(error: sqlx::Error) -> HostedTransitionError {
