@@ -383,6 +383,10 @@ class RecordedDiagnostics(unittest.TestCase):
                 got, _ = vistool.run_check("cargo", Path("/w"), [], Path("/t"), Path("/w"))
             self.assertEqual([(d["message"], d["_test"]) for d in got], [("cannot find value `x`", False), ("t", True)])
 
+    def test_top_defs_line_ranks_definition_sites(self):
+        sites = vistool.Counter({"src/m.rs:144 E0603": 3, "src/t.rs:4 E0603": 5, "src/u.rs:1 E0616": 1})
+        self.assertEqual(vistool.top_defs_line(sites, 2), "src/t.rs:4×5(E0603) src/m.rs:144×3(E0603)")
+
     def test_lower_reexport_of_a_task_local_static(self):
         # VIS-KE round 2: `CONTROL_TEST_PAUSE` is declared inside `tokio::task_local! { pub(crate) static .. }`;
         # its visibility token sits in the macro body, which is not item level.

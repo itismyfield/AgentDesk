@@ -31,7 +31,7 @@ stopped run's `final_edits` (same crate, its files unchanged since its head, eve
 """
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import difflib
 import json
 import os
@@ -42,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 VERSION = "mkrxv-1"
 VIS_CODES = {"E0603", "E0624", "E0616", "E0451", "E0364", "E0365"}
@@ -1477,6 +1478,69 @@ def vistool(repo, partition_path, crate, *, out_dir, max_iters=10, apply=False, 
                      apply=apply, keep_probe=keep_probe, cargo=cargo, log=log, resume=resume)
 
 
+def classify_round(low, up, widener, resolver, probe, restricted):
+    """One round's verdict on lower's and upper's diagnostics (run_probe and vis_replay.py share it):
+    vis, residue {class: [diag]}, low_err, edits {(rel, idx): [ops, codes, sites]}, unresolved, outside, and
+    sites, a Counter of definition sites `rel:line code` the visibility diagnostics point at."""
+    vis, residue, low_err = [], defaultdict(list), []
+    for d in low:
+        code = code_of(d)
+        if is_vis(d) or (code in VIS_LINTS and d.get("level") == "warning") or code == IFACE_CODE:
+            vis.append((d, probe.lower, True))
+        elif d.get("level") == "error":
+            low_err.append(d)
+    for d in up:
+        if d.get("level") != "error":
+            continue
+        if probe_reexport_error(d) or code_of(d) == IFACE_CODE:
+            # Lower lacks a module upper re-exports, or upper's interface leaks a type no edit here
+            # reaches: as residue it would hide every edit behind it and pass a build that failed.
+            raise VisFail("upper_probe_broken", f"{where(d, resolver)} {d.get('message')}")
+        if is_vis(d):
+            vis.append((d, probe.upper, False))
+        else:
+            residue[classify_residue(d, restricted)].append(d)
+    edits, unresolved, outside = {}, [], []
+    sites = Counter()
+    for d, run_root, from_lower in vis:
+        new, outcome = widener.resolve(d, resolver, run_root, "lower" if from_lower else "upper",
+                                       probe.lib_name)
+        sites[def_site(d, new, resolver, run_root)] += 1
+        if outcome == "edit":
+            for key, op in new.items():
+                entry = edits.setdefault(key, [set(), set(), set()])
+                entry[0].add(op)
+                entry[1].add(code_of(d))
+                entry[2].add(where(d, resolver))
+            continue
+        kind, why = outcome
+        if from_lower and d.get("level") == "error":
+            # A lower error nothing here repairs keeps upper from running: never a success (P1-2).
+            low_err.append(d)
+        elif kind in ("cut_residue", "macro_path", "impl_residue"):
+            residue[kind].append(d)
+        elif kind == "outside_crate":
+            outside.append(f"{code_of(d)} {why} <- {where(d, resolver)}")
+        else:
+            unresolved.append(f"{code_of(d)} {d.get('message')} :: {why} <- {where(d, resolver)}")
+    return SimpleNamespace(vis=vis, residue=residue, low_err=low_err, edits=edits, unresolved=unresolved,
+                           outside=outside, sites=sites)
+
+
+def def_site(diag, new, resolver, run_root):
+    """`rel:line code` of the definition a visibility diagnostic is about: its first edit, else its span."""
+    if new:
+        rel, index = min(new)
+        return f"{rel}:{index + 1} {code_of(diag)}"
+    span = definition_span(diag) or primary_span(diag) or {}
+    rel = resolver.rel(span["file_name"], run_root)[1] if span.get("file_name") else "?"
+    return f"{rel}:{span.get('line_start', 0)} {code_of(diag)}"
+
+
+def top_defs_line(sites, n=10):
+    return " ".join(f"{site.split(' ')[0]}×{count}({site.split(' ')[-1]})" for site, count in sites.most_common(n))
+
+
 def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=False, cargo="cargo", log=print,
               resume=None):
     """The widening rounds shared by shadow and real mode; `probe` owns the copies and the cargo calls."""
@@ -1512,45 +1576,9 @@ def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=Fal
                 ran_upper = True
             (out_dir / f"vistool-{label}-diags-{iters}.json").write_text(
                 json.dumps({"lower": low, "upper": up}, indent=0, ensure_ascii=False), "utf-8")
-            vis, residue, low_err = [], defaultdict(list), []
-            for d in low:
-                code = code_of(d)
-                if is_vis(d) or (code in VIS_LINTS and d.get("level") == "warning") or code == IFACE_CODE:
-                    vis.append((d, probe.lower, True))
-                elif d.get("level") == "error":
-                    low_err.append(d)
-            for d in up:
-                if d.get("level") != "error":
-                    continue
-                if probe_reexport_error(d) or code_of(d) == IFACE_CODE:
-                    # Lower lacks a module upper re-exports, or upper's interface leaks a type no edit here
-                    # reaches: as residue it would hide every edit behind it and pass a build that failed.
-                    raise VisFail("upper_probe_broken", f"{where(d, resolver)} {d.get('message')}")
-                if is_vis(d):
-                    vis.append((d, probe.upper, False))
-                else:
-                    residue[classify_residue(d, restricted)].append(d)
-            edits, unresolved, outside = {}, [], []
-            for d, run_root, from_lower in vis:
-                new, outcome = widener.resolve(d, resolver, run_root, "lower" if from_lower else "upper",
-                                               probe.lib_name)
-                if outcome == "edit":
-                    for key, op in new.items():
-                        entry = edits.setdefault(key, [set(), set(), set()])
-                        entry[0].add(op)
-                        entry[1].add(code_of(d))
-                        entry[2].add(where(d, resolver))
-                    continue
-                kind, why = outcome
-                if from_lower and d.get("level") == "error":
-                    # A lower error nothing here repairs keeps upper from running: never a success (P1-2).
-                    low_err.append(d)
-                elif kind in ("cut_residue", "macro_path", "impl_residue"):
-                    residue[kind].append(d)
-                elif kind == "outside_crate":
-                    outside.append(f"{code_of(d)} {why} <- {where(d, resolver)}")
-                else:
-                    unresolved.append(f"{code_of(d)} {d.get('message')} :: {why} <- {where(d, resolver)}")
+            r = classify_round(low, up, widener, resolver, probe, restricted)
+            vis, residue, low_err, edits, unresolved, outside = r.vis, r.residue, r.low_err, r.edits, r.unresolved, r.outside
+            log(f"LANE_NOTE top_defs iter={iters} " + top_defs_line(r.sites), file=sys.stderr)
             vis_count = len(vis)
             # rustc skips its field-privacy pass (E0451) while any other error stands: say so, never hide it.
             manifest["privacy_pass_masked"] = any(d.get("level") == "error" for d in up) or not ran_upper
