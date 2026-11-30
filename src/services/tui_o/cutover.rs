@@ -17,6 +17,7 @@ pub use channel_gate::{
     o_owns_tui_output_for_channel_reserving, peek_o_owns_tui_output_for_channel,
     peek_o_owns_tui_output_for_channel_tmux,
 };
+pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
 #[cfg(all(test, unix))]
