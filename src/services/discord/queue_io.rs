@@ -3,7 +3,7 @@ pub(in crate::services::discord) mod backstop;
 pub(super) mod held_sources;
 pub(in crate::services::discord) mod human_input;
 pub(crate) mod input_owner;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use input_owner::admission as input_admission;
 pub(in crate::services::discord) use input_owner::ingress as input_ingress;
 pub(crate) mod retained_notice;
@@ -19,7 +19,7 @@ use backstop::{
     DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
     emit_idle_queue_backstop_warn, idle_queue_backstop_backlog_units,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use backstop::{
     idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests,
 };

@@ -31,7 +31,7 @@ fn watcher_send_failure_message(
 }
 
 pub(super) use super::reaction_lifecycle::is_real_discord_message_id;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use super::reaction_lifecycle::reaction_target_channel_for_shared;
 
 #[path = "formatting/long_send_rollback.rs"]

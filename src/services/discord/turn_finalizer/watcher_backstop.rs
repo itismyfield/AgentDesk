@@ -231,7 +231,7 @@ impl From<TurnKey> for BackstopTurn {
 }
 
 /// A channel-only check names no ledger turn, so no Herdr abort can end it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl From<ChannelId> for BackstopTurn {
     fn from(channel_id: ChannelId) -> Self {
         Self {

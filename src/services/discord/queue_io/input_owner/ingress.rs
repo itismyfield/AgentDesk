@@ -109,7 +109,7 @@ const QUEUE_NOTICE: &str = "큐에 들어갔습니다";
 const DIALOG_NOTICE: &str = "큐에 들어갔습니다 · 승인 창 응답 대기";
 
 impl Hold {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) const ALL: [Self; 8] = [
         Self::SessionSwitch,
         Self::RestartRecovery,
@@ -239,7 +239,7 @@ pub(crate) async fn handoff_held(
 }
 
 /// Exercises the production notice claim for direct hold checks.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn held(
     shared: &SharedData,
     handle: &ChannelMailboxHandle,

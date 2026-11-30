@@ -12,7 +12,7 @@ pub(crate) enum InputOrigin {
     /// The greeting an authorized restart command queued; only its durable bind names it.
     RestartSeed,
     Routine,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     DirectHeadless,
 }
 

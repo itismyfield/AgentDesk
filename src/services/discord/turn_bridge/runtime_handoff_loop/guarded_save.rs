@@ -5,7 +5,7 @@
 
 use super::super::super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static TEST_ATOMIC_STAMP_FAILURE_COUNTDOWN: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
@@ -14,7 +14,7 @@ std::thread_local! {
 #[cfg(all(test, unix))]
 pub(super) struct AtomicStampFailureGuard;
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 impl Drop for AtomicStampFailureGuard {
     fn drop(&mut self) {
         TEST_ATOMIC_STAMP_FAILURE_COUNTDOWN.set(None);
@@ -28,7 +28,7 @@ pub(super) fn fail_guarded_runtime_atomic_stamp_on_call(call: usize) -> AtomicSt
     AtomicStampFailureGuard
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn injected_atomic_stamp_failure() -> bool {
     TEST_ATOMIC_STAMP_FAILURE_COUNTDOWN.with(|countdown| match countdown.get() {
         Some(1) => {
@@ -103,7 +103,7 @@ pub(super) fn guarded_runtime_atomic_stamp(
     use crate::services::discord::inflight::{
         GuardedSaveOutcome, stamp_runtime_handoff_if_matches_identity,
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if injected_atomic_stamp_failure() {
         inflight_state.clone_from(persisted_baseline);
         return GuardedSaveOutcome::IoError;

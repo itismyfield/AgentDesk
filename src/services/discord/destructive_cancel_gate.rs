@@ -11,13 +11,13 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::provider::ProviderKind;
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const DESTRUCTIVE_CANCEL_REPROBE_DELAY: Duration = Duration::from_secs(1);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const DESTRUCTIVE_CANCEL_REPROBE_DELAY: Duration = Duration::from_millis(10);
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const DESTRUCTIVE_CANCEL_REPROBE_ATTEMPTS: usize = 3;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const DESTRUCTIVE_CANCEL_REPROBE_ATTEMPTS: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

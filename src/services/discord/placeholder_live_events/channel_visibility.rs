@@ -33,7 +33,7 @@ impl PanelChannelKind {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn suppression(self) -> Option<PanelSuppression> {
         match self {
             Self::Guild => None,

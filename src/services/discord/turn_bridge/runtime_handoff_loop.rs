@@ -971,7 +971,7 @@ pub(crate) async fn handle_runtime_handoff_loop_message(
 #[cfg(all(test, unix))]
 #[path = "runtime_handoff_loop/codex_replacement_fixture_test_support.rs"]
 mod codex_replacement_fixture_tests;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use codex_replacement_fixture_tests::adopt_codex_replacement_for_test;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use tests::read_error_fallback::hand_failed_followup_read_to_watcher_for_test;

@@ -102,7 +102,7 @@ pub(super) fn retire_drifted_row(
         warn_declined(provider, key, row, finish, "proof", reason, None);
         return false;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     before_cas(key.channel_id.get());
     let (outcome, detail) = GuardedClearOutcome::for_snapshot_with_detail(provider, row);
     match (outcome, detail.reason) {
@@ -215,7 +215,7 @@ pub(super) fn set_before_cas(channel: u64, hook: CasHook) {
     BEFORE_CAS.lock().unwrap().push((channel, hook));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn before_cas(channel: u64) {
     let hook = {
         let mut hooks = BEFORE_CAS.lock().unwrap();

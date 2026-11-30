@@ -194,7 +194,7 @@ async fn edit_chunk0_returning_receipt(
     message_id: MessageId,
     content: &str,
 ) -> Result<TransportReceipt, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(result) = super::chunk_transport_test_hook::edit(channel_id, message_id, content) {
         return result
             .map(|(returned, edited)| {

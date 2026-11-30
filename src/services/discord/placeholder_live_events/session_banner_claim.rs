@@ -19,7 +19,7 @@ struct SessionBannerPrefixClaim {
 }
 
 impl SessionBannerClaims {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn claim_once(
         &mut self,
         session: Option<&SessionPanelSnapshot>,

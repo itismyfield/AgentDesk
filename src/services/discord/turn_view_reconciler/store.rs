@@ -107,23 +107,23 @@ impl TurnViewReconciler {
                 http: route.http().clone(),
             });
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let _ = (shared, target_kind, source);
         match identity {
             TurnViewIdentity::IntakeHttp(http) => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 let _ = &http;
                 Some(ResolvedIdentity {
                     label: TurnViewTargetKind::IntakeUserMessage
                         .identity_label()
                         .to_string(),
                     token_hash: Some(shared.token_hash.clone()),
-                    #[cfg(not(test))]
+                    #[cfg(not(any(test, feature = "test-support")))]
                     http,
                 })
             }
             TurnViewIdentity::IntakeShared => {
-                #[cfg(not(test))]
+                #[cfg(not(any(test, feature = "test-support")))]
                 {
                     let Some(http) = shared.serenity_http_or_token_fallback() else {
                         tracing::warn!(
@@ -141,7 +141,7 @@ impl TurnViewReconciler {
                         http,
                     })
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 {
                     let _ = shared;
                     Some(ResolvedIdentity {
@@ -153,7 +153,7 @@ impl TurnViewReconciler {
                 }
             }
             TurnViewIdentity::ProviderBot => {
-                #[cfg(not(test))]
+                #[cfg(not(any(test, feature = "test-support")))]
                 {
                     let Some(http) = shared.serenity_http_or_token_fallback() else {
                         tracing::warn!(
@@ -171,7 +171,7 @@ impl TurnViewReconciler {
                         http,
                     })
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 {
                     let _ = shared;
                     Some(ResolvedIdentity {
@@ -182,7 +182,7 @@ impl TurnViewReconciler {
                     })
                 }
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             TurnViewIdentity::Test(label) => {
                 let _ = (shared, target_kind, source);
                 Some(ResolvedIdentity {
@@ -207,7 +207,7 @@ impl TurnViewReconciler {
                 http: route.http().clone(),
             });
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             let http = match record.token_hash.as_deref() {
                 Some(token_hash) if token_hash != shared.token_hash => {
@@ -231,7 +231,7 @@ impl TurnViewReconciler {
                 http,
             })
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             let _ = (shared, source);
             Some(ResolvedIdentity {

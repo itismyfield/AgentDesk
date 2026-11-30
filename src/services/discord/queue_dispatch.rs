@@ -213,7 +213,7 @@ impl MailboxTakeNextSoftOutcome {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn mailbox_take_next_soft_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -298,7 +298,7 @@ pub(super) async fn mailbox_take_next_automatic_intervention(
         let (selected_message_id, result) =
             match automatic_progression(shared, provider, channel_id, &snapshot) {
                 AutomaticQueueProgression::Eligible(message_id) => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     input_effect_tests::before_take(channel_id).await;
                     (
                         Some(message_id),

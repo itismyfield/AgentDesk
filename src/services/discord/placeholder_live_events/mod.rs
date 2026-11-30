@@ -48,7 +48,7 @@ use recent_events::render_compact_events;
 #[cfg(test)]
 use recent_events::render_events;
 use session_panel::SessionPanelSnapshot;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use session_panel::is_session_panel_banner;
 #[cfg(test)]
 use status_panel::{CompletedKind, DerivedStatus};
@@ -398,7 +398,7 @@ impl PlaceholderLiveEvents {
     /// `None` when the channel has no session snapshot or its banner was already
     /// claimed. See `StatusPanelState::claim_session_banner` for the identity
     /// keying (session_instance_key → provider_session_id → rendered line).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn claim_session_banner_line(
         &self,
         channel_id: ChannelId,

@@ -125,7 +125,7 @@ impl PinnedTerminalTransport<'_> {
                 Ok(BodySend::OwnedByO) | Err(_) => (None, true, false),
             }
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if message_id.is_some()
             && let Some(hook) = terminal_prepare_test::for_channel(channel)
             && let Some(mutate) = hook.after_send.lock().unwrap().take()
@@ -293,7 +293,7 @@ pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
             // Pin consumes the lease, including on failure. Only uncaptured Codex retains
             // legacy retry permission after that release.
             Held(lease) => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 if let Some(hook) = terminal_prepare_test::for_channel(delivery_channel) {
                     if let Some(mutate) = hook.after_revalidation.lock().unwrap().take() {
                         mutate();
@@ -312,7 +312,7 @@ pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
 macro_rules! dispatch_pinned_terminal {
     ($shared:ident $gateway:ident $provider:ident $owner:ident $inflight:ident $end:ident $admitted:ident $channel:ident $message:ident $body:ident $start:ident $dispatch:ident $session:ident $turn:ident $long:ident $full:ident $footer_mode:ident $committed:ident $visible:ident $sent:ident $footer:ident $preserve:ident $skip_owner:ident $handled:ident $outcome:ident $claim:ident) => {{
         if $admitted.is_some() {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(hook) = $crate::services::discord::turn_bridge::stream_loop::types::terminal_prepare_test::for_channel($channel) {
                 if !hook.before_admission {
                     hook.entered.notify_one();

@@ -190,7 +190,7 @@ impl TurnViewReconciler {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn pending_injected_count(&self, channel: ChannelId) -> usize {
         self.injected
             .channels
