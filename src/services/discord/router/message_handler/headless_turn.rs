@@ -186,7 +186,7 @@ async fn start_reserved_headless_turn_admitted(
     let isolated_run = isolated_context::IsolatedRoutineProcess::resolve(
         (shared, channel_id, &provider),
         prompt,
-        metadata.as_ref(),
+        (metadata.as_ref(), result_thread.is_some()),
         tmux_session_label.as_deref(),
         is_dm_hint,
         || {
@@ -261,7 +261,7 @@ async fn start_reserved_headless_turn_admitted(
     )
     .await?;
     let mailbox_scope = process_mailbox::ProcessMailboxScope::of(
-        isolated_run.is_some(),
+        isolated_run.as_ref().is_some_and(|run| run.takes_primary),
         is_dm_hint == Some(true),
         early_thread_parent.is_some(),
     );

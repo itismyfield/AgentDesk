@@ -762,9 +762,6 @@ fn judge_process_thread(
         .ok_or(IdentityError::ChildDeliveryHeld)?;
     let candidate = &child.candidate;
     if !selected_process_parent(snapshot, parent, kind)
-        || snapshot.child_dormant(channel)
-        || candidate.child_parked()
-        || !candidate.late_adopt_origin()
         || snapshot
             .execution(channel)
             .is_some_and(|execution| execution.permit.is_err())
@@ -772,20 +769,12 @@ fn judge_process_thread(
         return Err(IdentityError::ChildDeliveryHeld);
     }
     let _fence = matches!(usage, Use::Body).then(|| candidate.lock_thread_body());
-    if kind == RuntimeHandoffKind::ClaudeTui
-        && super::claude_thread::resume_fenced(channel, None, Some(parent))
-    {
-        return Err(IdentityError::ChildDeliveryHeld);
-    }
-    match usage {
-        Use::Peek if candidate.peek() == channel_policy::Adoption::Deferred => {
-            Ok(legacy(ClaimReason::Deferred))
-        }
-        Use::Peek => Err(IdentityError::ChildDeliveryHeld),
+    let claimed = match usage {
+        Use::Peek => candidate.process_body_reason(candidate.peek()).map(legacy),
         Use::Body => candidate
-            .claim_deferred_body(channel, origin.unwrap_or_else(std::panic::Location::caller))
-            .ok_or(IdentityError::ChildDeliveryHeld),
-    }
+            .claim_process_body(channel, origin.unwrap_or_else(std::panic::Location::caller)),
+    };
+    claimed.ok_or(IdentityError::ChildDeliveryHeld)
 }
 
 mod cleanup_reach;
