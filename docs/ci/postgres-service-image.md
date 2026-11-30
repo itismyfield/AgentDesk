@@ -26,7 +26,8 @@ above, so the PR workflow adds one exact proof lane on the floor version:
 - Job `pg15_owner_proof` (`PostgreSQL 15 owner proof`) overrides
   `POSTGRES_SERVICE_IMAGE` to `postgres:15` at job level and fails unless
   `SHOW server_version_num` reports a `15xxxx` server.
-- It runs only the ids in `scripts/ci/pg15_required_ids.txt` (root lib) and
+- It runs only the ids in `scripts/ci/pg15_required_ids.txt` (root lib),
+  `scripts/ci/pg15_required_engine_ids.txt` (`-p adk-engine`) and
   `scripts/ci/pg15_required_runtime_ids.txt` (`-p adk-runtime`) with `--exact`,
   one `scripts/run_test_lane.py --expected-ids` lane per lib binary, so a
   missing, extra, ignored or unexecuted id, or an empty list, is red. The

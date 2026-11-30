@@ -18,7 +18,8 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
 # PG15 exact-proof ids file -> the workspace package whose lib binary runs it (None: the root package).
-PG15_LANES = {"scripts/ci/pg15_required_ids.txt": None, "scripts/ci/pg15_required_runtime_ids.txt": "adk-runtime"}
+PG15_LANES = {"scripts/ci/pg15_required_ids.txt": None, "scripts/ci/pg15_required_engine_ids.txt": "adk-engine",
+              "scripts/ci/pg15_required_runtime_ids.txt": "adk-runtime"}
 # The gate pin as the workflow holds it; fixtures that edit the gate swap this value for the edited hash.
 CI_RUNNER_HARDENING_SHA256 = re.search(
     r"pin scripts/check-ci-runner-hardening\.sh ([0-9a-f]{64})", PR_WORKFLOW.read_text(encoding="utf-8")
