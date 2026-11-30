@@ -219,15 +219,34 @@ impl Orphan {
     }
 
     /// An attempt `nonce`'s execution on `host` took under `token` and left with no outcome.
-    fn leave(&mut self, root: &std::path::Path, (host, token, nonce): (&str, &str, &str)) {
+    fn leave(&mut self, root: &std::path::Path, execution: (&str, &str, &str)) {
+        self.leave_at(root, execution, (Some(1), &[Some(1)]));
+    }
+
+    /// `leave`, of an input queued at these generations; `None` leaves the field out.
+    fn leave_at(
+        &mut self,
+        root: &std::path::Path,
+        (host, token, nonce): (&str, &str, &str),
+        (primary, sources): (Option<u64>, &[Option<u64>]),
+    ) {
         use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
         let id = self.channel * 10 + self.records.len() as u64;
         let target =
             json!({"host":host,"owner":self.owner,"root":"/orphan","execution_nonce":nonce});
         let warm = root.join(format!("warm-{id}.json"));
         let mut input = Fixture::at_target(warm, id, false, target).input;
-        input["identity"] = json!({"primary":id,"queued_generation":1,
-            "sources":[{"message_id":id,"queued_generation":1}]});
+        let at = |mut facts: serde_json::Value, generation: Option<u64>| {
+            if let Some(generation) = generation {
+                facts["queued_generation"] = json!(generation);
+            }
+            facts
+        };
+        let sources: Vec<_> = (id..)
+            .zip(sources)
+            .map(|(id, generation)| at(json!({"message_id":id}), *generation))
+            .collect();
+        input["identity"] = at(json!({"primary":id,"sources":sources}), primary);
         let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
         let namespace = format!("claude/{token}");
         self.history.prepare(&namespace, &input).unwrap();
@@ -600,6 +619,45 @@ async fn a_retired_execution_lets_the_machine_start_go_only_when_its_end_reads_a
         orphan.retire(row).await;
         let shared = orphan.boot(&root).await;
         assert_eq!(orphan.starts(&shared).await, *starts, "case {at}");
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+/// Only an input queued wholly before this process is read past the gate: each generation it names
+/// must be known and older.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_an_input_queued_wholly_before_this_process_passes_the_boot_gate_pg() {
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().join("runtime");
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let cases: [(Option<u64>, &[Option<u64>], bool); 14] = [
+        (Some(0), &[Some(0)], true),
+        (Some(1), &[Some(1)], true),
+        (Some(1), &[Some(0), Some(1)], true),
+        (Some(2), &[Some(2)], false),
+        (Some(3), &[Some(3)], false),
+        (None, &[None], false),
+        (Some(2), &[Some(1)], false),
+        (Some(3), &[Some(1)], false),
+        (None, &[Some(1)], false),
+        (Some(1), &[Some(2)], false),
+        (Some(1), &[Some(3)], false),
+        (Some(1), &[None], false),
+        (Some(1), &[Some(2), Some(1)], false),
+        (Some(1), &[Some(1), Some(2)], false),
+    ];
+    for (at, (primary, sources, opens)) in (0u64..).zip(cases) {
+        let mut orphan = Orphan::new(&root, 850_111 + at, &pool);
+        let (token, nonce) = (orphan.token.clone(), orphan.nonce.clone());
+        let execution = ("herdr", token.as_str(), nonce.as_str());
+        orphan.leave_at(&root, execution, (primary, sources));
+        let session = HostSessionRef::tmux(&orphan.owner);
+        let _session = InjectedPresenceGuard::set(session, Missing);
+        let shared = orphan.boot(&root).await;
+        let ready = native_prepare::boot_ready(&shared, ChannelId::new(orphan.channel)).await;
+        assert_eq!(ready, opens, "queued at {primary:?} with {sources:?}");
     }
     pool.close().await;
     db.drop().await;
