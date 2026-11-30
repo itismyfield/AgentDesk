@@ -419,7 +419,10 @@ impl Candidate {
         origin: &'static std::panic::Location<'static>,
     ) -> Option<BodyClaimed> {
         let state = self.lock();
-        let reason = self.process_body_reason(*state)?;
+        if *state != Adoption::Deferred || !self.late_adopt_origin() {
+            return None;
+        }
+        let reason = ClaimReason::Deferred;
         #[cfg(any(test, feature = "test-support"))]
         Self::before_legacy_started(channel);
         let seq = self.sends.started.fetch_add(1, Ordering::SeqCst) + 1;
