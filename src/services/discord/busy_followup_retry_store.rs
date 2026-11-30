@@ -17,7 +17,7 @@ mod inflight_row;
 pub mod policy;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sweep_test_support;
-pub(in crate::services::discord) use bound_notice_scan::notice_bound_in_channel_checked;
+pub use bound_notice_scan::notice_bound_in_channel_checked;
 pub use inflight_row::FollowupRetryRow;
 pub use policy::{BacklogLayers, LayerSnapshot, RetryClass, parked_only};
 use policy::{CheckedInputView, SourceRead, read_source_in_root};

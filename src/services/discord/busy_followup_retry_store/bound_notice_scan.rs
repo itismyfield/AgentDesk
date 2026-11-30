@@ -6,7 +6,7 @@ use crate::services::provider::ProviderKind;
 
 /// `Ok(true)` when an input record binds `message_id` as its notice. A missing channel directory
 /// is absence; an unreadable directory or record is `Err`, never absence.
-pub(in crate::services::discord) fn notice_bound_in_channel_checked(
+pub fn notice_bound_in_channel_checked(
     provider: &ProviderKind,
     channel_id: u64,
     message_id: u64,
