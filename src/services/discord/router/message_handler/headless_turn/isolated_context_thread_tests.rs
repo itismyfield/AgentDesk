@@ -253,6 +253,67 @@ async fn a_thread_create_nobody_confirmed_is_repeated_by_neither_the_run_nor_its
     fixture.db.drop().await;
 }
 
+/// A start under a key of its own leaves what the thread's host was judged to be, refused or run.
+#[tokio::test]
+async fn a_start_under_its_own_key_keeps_the_threads_recorded_host_pg() {
+    use crate::config::session_hosts::force_for_test as force_hosts;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::session_host::thread_host;
+    if !api_child(&format!(
+        "{TEST}thread_tests::a_start_under_its_own_key_keeps_the_threads_recorded_host_pg"
+    )) {
+        return;
+    }
+    let fixture = fixture().await;
+    let parent = PRIMARY.get();
+    let _hosts = force_hosts(Some("mac-mini"), &[(parent, "mac-mini")]);
+    let _child = force_relation_for_test(THREAD.get(), Relation::Child { parent });
+    let herdr = || {
+        let thread = THREAD.get();
+        let current = thread_host::current_execution_cached(thread);
+        let current = matches!(current, thread_host::Execution::Herdr(_));
+        let next = thread_host::next_is_herdr(thread);
+        [current, next, thread_host::runs_herdr(thread)]
+    };
+    thread_host::record_judged(THREAD.get(), Some(true));
+    assert_eq!(herdr(), [true; 3], "the person's turn on this thread");
+
+    // The run's own key carries a row nobody can read, so the start is refused.
+    let provider = &ProviderKind::Claude;
+    let key = channel_key(&fixture.shared, &provider.build_tmux_session_name(LABEL));
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash,
+                               channel_id, hosted_execution)
+         VALUES ($1, 'claude', 'idle', 'scheduled_snapshot', $2, $3, '{\"schema\": 99}')",
+    )
+    .bind(&key)
+    .bind(&fixture.shared.token_hash)
+    .bind(THREAD.get().to_string())
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let run = || start(&fixture, THREAD, "thread-agent", routine(None), Some(LABEL));
+    assert!(
+        run()
+            .await
+            .is_err_and(|error| error.contains("InvalidTarget"))
+    );
+    assert!(nothing_ran(&fixture, &[THREAD]));
+    assert_eq!(herdr(), [true; 3], "after a refused start");
+
+    sqlx::query("DELETE FROM sessions WHERE session_key = $1")
+        .bind(&key)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    assert_eq!(run().await, Ok(()));
+    assert!(turn_active(&fixture, THREAD).await);
+    assert_eq!(herdr(), [true; 3], "while the run holds the thread");
+    turn_ended(&fixture, THREAD).await;
+    assert_eq!(herdr(), [true; 3], "after the run");
+    fixture.db.drop().await;
+}
+
 mod routine_result_process_tests {
     use super::*;
     use crate::domain::bot_role::UtilityBotRole;
