@@ -422,9 +422,9 @@ impl Drop for Custody {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "cancel_handoff/interrupted_adoption_tests.rs"]
-pub(in crate::services::discord) mod interrupted_adoption_tests;
+pub mod interrupted_adoption_tests;
 
 #[path = "cancel_handoff/completion.rs"]
 pub mod completion;
@@ -463,12 +463,12 @@ pub fn cancel_yields_before_delivery(
     cancel.load(Ordering::Acquire) && !turn.is_some_and(|turn| turn.found_result)
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) mod capsule_observation {
+#[cfg(any(test, feature = "test-support"))]
+pub mod capsule_observation {
     use super::*;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub(in crate::services::discord) struct Summary {
+    pub struct Summary {
         pub body: String,
         pub buffer: String,
         pub offset: u64,
@@ -479,7 +479,7 @@ pub(in crate::services::discord) mod capsule_observation {
         pub has_startup_snapshot: bool,
         pub startup_snapshot: Option<serde_json::Value>,
         pub restored_response_seed: String,
-        pub(in crate::services::discord) authority: WatcherSourceAuthority,
+        pub authority: WatcherSourceAuthority,
         pub opened_source: crate::services::cluster::stream_relay::SourceFileIdentity,
         pub cancel_address: usize,
         pub has_restored_seed: bool,
@@ -489,7 +489,7 @@ pub(in crate::services::discord) mod capsule_observation {
         pub utf8_state: String,
     }
 
-    pub(in crate::services::discord) async fn pending(
+    pub async fn pending(
         shared: &SharedData,
         channel: ChannelId,
     ) -> Vec<Summary> {
