@@ -7,15 +7,15 @@ pub const PROMPT: &str =
 
 #[derive(Clone, Deserialize)]
 pub struct Request {
-    pub(crate) operation: String,
-    pub(crate) native_session: String,
-    pub(crate) interrupted_episode: Option<String>,
+    pub operation: String,
+    pub native_session: String,
+    pub interrupted_episode: Option<String>,
     #[serde(default)]
-    pub(crate) desired_revision: u64,
+    pub desired_revision: u64,
     #[serde(default)]
-    pub(crate) ready: bool,
+    pub ready: bool,
     #[serde(default)]
-    pub(crate) cut: Option<Cut>,
+    pub cut: Option<Cut>,
 }
 
 /// The process a restart is about to end, so a restarted server can tell whether it did.

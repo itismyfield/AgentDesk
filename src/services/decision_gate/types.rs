@@ -58,8 +58,8 @@ pub enum Feature {
 
 #[derive(Debug, Clone)]
 pub struct Scope {
-    pub(crate) feature: Feature,
-    pub(crate) repository: Option<String>,
+    pub feature: Feature,
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone)]
