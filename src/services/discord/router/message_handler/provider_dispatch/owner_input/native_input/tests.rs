@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-use crate::services::tui_input::human_frame::history::v2::Registry;
+use crate::services::tui_input::human_frame::history::v2::{Registry, native};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn cold_attempt(
@@ -681,4 +681,167 @@ async fn native_8148_activation_prekey_cutoff_keeps_a_rebound_epoch() {
             .load(std::sync::atomic::Ordering::SeqCst),
         1
     );
+}
+
+/// One unproven record an earlier process left on `channel`, its execution named on `host`.
+async fn earlier_record(
+    root: &std::path::Path,
+    (channel, primary): (u64, u64),
+    (token, host): (&str, &str),
+    keyed: bool,
+) -> (Registry, String, native::Ticket, String) {
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+    let owner = format!("AgentDesk-claude-orphan-{channel}");
+    let warm = root.join(format!("warm-{channel}.json"));
+    let nonce = format!("orphan-{channel}");
+    let target = json!({"host":host,"owner":owner,"root":"/orphan","execution_nonce":nonce});
+    let mut input = Fixture::at_target(warm, channel, false, target).input;
+    input["identity"] = json!({"primary":primary,"queued_generation":1,
+        "sources":[{"message_id":primary,"queued_generation":1}]});
+    let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
+    let namespace = format!("claude/{token}");
+    let history = Registry::at(root.join("injected_frames.json"));
+    history.prepare(&namespace, &input).unwrap();
+    let ticket = native::Ticket {
+        source: Some(history.source(&namespace, &key).unwrap()),
+        key,
+        channel_id: channel,
+        owning_episode: None,
+        extra: Default::default(),
+    };
+    history.prepare_native(&namespace, &ticket).unwrap();
+    if keyed {
+        history.note_native_any_key(&namespace, &ticket).unwrap();
+    }
+    (history, namespace, ticket, owner)
+}
+
+/// An earlier boot preserved every unsettled record two days before this one.
+async fn preserved_two_days_ago(
+    root: &std::path::Path,
+    history: &Registry,
+    namespace: &str,
+    ticket: &native::Ticket,
+) {
+    let record = history.native_boot_record(namespace, ticket).unwrap();
+    let persist = crate::services::discord::inflight::persist_native_boot_record_off_worker;
+    persist(root.to_path_buf(), record).await.unwrap();
+    let preserved = (chrono::Utc::now() - chrono::Duration::days(2)).to_rfc3339();
+    for episode in std::fs::read_dir(root.join("discord_custody/claude")).unwrap() {
+        let path = episode.unwrap().path().join("rev-0000/manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        manifest["preserved_at"] = json!(preserved);
+        std::fs::write(&path, manifest.to_string()).unwrap();
+    }
+}
+
+/// Whether a machine start queued on `channel` goes past the boot gate after a boot on `root`; the
+/// drive answers `Wait::Event` with NotSent("synthetic_waits_idle").
+async fn boot_then_start(
+    root: &std::path::Path,
+    (channel, generation): (u64, u64),
+    pool: &sqlx::PgPool,
+) -> bool {
+    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+    let mut next = make(Some(pool.clone()));
+    std::sync::Arc::get_mut(&mut next)
+        .unwrap()
+        .restart
+        .current_generation = generation;
+    let plan = native_prepare::BootInputs::prepare_off_worker(root.to_path_buf(), generation);
+    plan.await.unwrap().restore(&next).await.unwrap();
+    let context = json!({"origin":"headless","synthetic_label":format!("orphan-{channel}")});
+    let waits = super::super::start_waits(&next, ChannelId::new(channel), &context).await;
+    !matches!(waits, super::super::Wait::Event(_))
+}
+
+async fn channel_notices(pool: &sqlx::PgPool, channel: u64) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE target = $1")
+        .bind(format!("channel:{channel}"))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// An ended execution's unproven record ends at boot and frees the machine start, over a second
+/// boot too; only a person's input of the last day is told, and once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boot_closes_an_ended_executions_record_and_frees_the_machine_start_pg() {
+    use crate::services::session_host::model::{HostPresence, HostSessionRef};
+    use crate::services::session_host::test_support::InjectedPresenceGuard;
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().join("runtime");
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+    let token = make(None).token_hash.clone();
+    let snowflake = |age: chrono::Duration| {
+        let at = (chrono::Utc::now() - age).timestamp_millis() as u64;
+        (at - 1_420_070_400_000) << 22
+    };
+    let old = snowflake(chrono::Duration::days(9));
+    let cases = [
+        ("tmux", false, snowflake(chrono::Duration::hours(1)), 1),
+        ("herdr", false, old, 0),
+        ("herdr", false, 9_000_000_000_000_008_500, 0),
+        ("tmux", true, old, 0),
+    ];
+    for (channel, (host, keyed, primary, told)) in (850_001u64..).zip(cases) {
+        let (history, namespace, ticket, owner) =
+            earlier_record(&root, (channel, primary), (&token, host), keyed).await;
+        if keyed {
+            preserved_two_days_ago(&root, &history, &namespace, &ticket).await;
+        }
+        let pane = HostSessionRef::tmux(&owner);
+        let _gone = InjectedPresenceGuard::set(pane, HostPresence::Missing);
+        for generation in [2, 3] {
+            let started = boot_then_start(&root, (channel, generation), &pool).await;
+            assert!(started, "{host} keyed={keyed}: synthetic_waits_idle");
+            assert_eq!(channel_notices(&pool, channel).await, told, "{host}");
+        }
+        let saved = history.native_settlement(&namespace, &ticket).unwrap();
+        assert!(saved.cleanup_complete && !saved.extra.contains_key("not_sent"));
+        let outcome = saved.outcome.unwrap();
+        let unverified = native::Disposition::TransferredUnverified;
+        assert_eq!(outcome.disposition, unverified);
+        assert!(outcome.range.is_none() && !outcome.extra.contains_key("native_proof"));
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+/// A record whose execution runs or could not be read stays however old it is, as does a keyed run
+/// O may still prove; the machine start waits and nothing is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boot_keeps_a_live_unread_or_provable_record_and_the_machine_start_waits_pg() {
+    use crate::services::session_host::model::{HostPresence, HostSessionRef};
+    use crate::services::session_host::test_support::InjectedPresenceGuard;
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().join("runtime");
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+    let token = make(None).token_hash.clone();
+    let cases = [
+        (true, true, HostPresence::Present),
+        (false, true, HostPresence::Present),
+        (false, true, HostPresence::ProbeFailed),
+        (true, false, HostPresence::Missing),
+    ];
+    for (channel, (keyed, aged, presence)) in (850_011u64..).zip(cases) {
+        let (history, namespace, ticket, owner) =
+            earlier_record(&root, (channel, channel), (&token, "tmux"), keyed).await;
+        if aged {
+            preserved_two_days_ago(&root, &history, &namespace, &ticket).await;
+        }
+        let _pane = InjectedPresenceGuard::set(HostSessionRef::tmux(&owner), presence);
+        let started = boot_then_start(&root, (channel, 2), &pool).await;
+        assert!(!started, "keyed={keyed} {presence:?}");
+        let saved = history.native_settlement(&namespace, &ticket).unwrap();
+        assert!(saved.outcome.is_none() && !saved.cleanup_complete);
+        assert_eq!(channel_notices(&pool, channel).await, 0);
+    }
+    pool.close().await;
+    db.drop().await;
 }
