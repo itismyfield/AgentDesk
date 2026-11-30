@@ -114,9 +114,6 @@ static BLOCKING_CALL_SITE_OBSERVER: std::sync::Mutex<
     Option<std::sync::mpsc::Sender<std::thread::ThreadId>>,
 > = std::sync::Mutex::new(None);
 
-#[cfg(test)]
-static BLOCKING_CALL_SITE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 #[cfg(any(test, feature = "test-support"))]
 fn observe_blocking_call_site() {
     if let Some(observer) = BLOCKING_CALL_SITE_OBSERVER
@@ -1258,12 +1255,14 @@ mod active_dispatch_worktree_keep_set_pg_tests {
 #[cfg(test)]
 mod blocking_directory_walk_tests {
     use super::{
-        BLOCKING_CALL_SITE_OBSERVER, BLOCKING_CALL_SITE_TEST_LOCK, SweepReport,
-        cleanup_managed_candidate_off_runtime, collect_child_directories_off_runtime,
-        is_managed_root_child_off_runtime, record_cleanup_outcome, remove_orphan_worktree,
+        BLOCKING_CALL_SITE_OBSERVER, SweepReport, cleanup_managed_candidate_off_runtime,
+        collect_child_directories_off_runtime, is_managed_root_child_off_runtime,
+        record_cleanup_outcome, remove_orphan_worktree,
     };
     use std::sync::mpsc;
     use std::time::Duration;
+
+    static BLOCKING_CALL_SITE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn install_observer() -> mpsc::Receiver<std::thread::ThreadId> {
         let (sender, receiver) = mpsc::channel();

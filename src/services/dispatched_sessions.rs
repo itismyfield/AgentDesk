@@ -1382,7 +1382,7 @@ mod kill_tmux_resume_tests {
     #[test]
     fn claude_selector_uses_raw_growth_from_persisted_watermark_after_restart() {
         let _selector_guard = selector_observation_test_lock();
-        crate::services::session_selector_validity::clear_selector_observations_for_tests();
+        crate::services::session_selector_validity::tests::clear_selector_observations_for_tests();
         let cwd = tempfile::tempdir().expect("cwd tempdir");
         let claude_home = tempfile::tempdir().expect("claude home tempdir");
         let cached_session_id = uuid::Uuid::new_v4().to_string();
@@ -1433,7 +1433,7 @@ mod kill_tmux_resume_tests {
     #[test]
     fn claude_selector_keeps_cached_when_raw_len_equals_persisted_watermark() {
         let _selector_guard = selector_observation_test_lock();
-        crate::services::session_selector_validity::clear_selector_observations_for_tests();
+        crate::services::session_selector_validity::tests::clear_selector_observations_for_tests();
         let cwd = tempfile::tempdir().expect("cwd tempdir");
         let claude_home = tempfile::tempdir().expect("claude home tempdir");
         let cached_session_id = uuid::Uuid::new_v4().to_string();
@@ -1485,7 +1485,7 @@ mod kill_tmux_resume_tests {
     #[test]
     fn claude_selector_ignores_raw_growth_evidence_for_different_raw_id() {
         let _selector_guard = selector_observation_test_lock();
-        crate::services::session_selector_validity::clear_selector_observations_for_tests();
+        crate::services::session_selector_validity::tests::clear_selector_observations_for_tests();
         let cwd = tempfile::tempdir().expect("cwd tempdir");
         let claude_home = tempfile::tempdir().expect("claude home tempdir");
         let cached_session_id = uuid::Uuid::new_v4().to_string();
