@@ -173,13 +173,7 @@ fn opens_turn(record: &Value) -> bool {
             record["subtype"].as_str(),
             Some("compact_boundary" | "scheduled_task_fire" | "api_error")
         ),
-        Some("attachment") => match attachment["type"].as_str() {
-            Some("poll_events") => true,
-            Some("hook_additional_context" | "hook_blocking_error") => {
-                attachment["hookEvent"] == "Stop"
-            }
-            _ => stop_continues(attachment),
-        },
+        Some("attachment") => stop_continues(attachment),
         Some(_) => false,
     }
 }
