@@ -165,6 +165,9 @@ impl IdleCompaction {
 /// so only these end what a completed reply or a compaction proved; any other kind is bookkeeping.
 fn opens_turn(record: &Value) -> bool {
     let attachment = &record["attachment"];
+    if record["type"].as_str().is_some() {
+        return false;
+    }
     match record["type"].as_str() {
         Some("assistant" | "user" | "progress" | "result") | None => true,
         // Claude can write a turn's request records before the user record that starts it.
