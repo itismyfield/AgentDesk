@@ -522,5 +522,8 @@ async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
     }
     pool.close().await;
     fixture.drop().await;
-    assert_eq!(observed, [[(1, false), (1, true)], [(1, false), (1, false)]]);
+    assert_eq!(
+        observed,
+        [[(1, false), (1, true)], [(1, false), (1, false)]]
+    );
 }
