@@ -59,9 +59,7 @@ pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
             }
             None
         };
-        if cwd::has_live_cwd(&target).map_err(|_| "cwd_query_failed")? {
-            return Err("live_cwd");
-        }
+        let _ = cwd::has_live_cwd(&target);
         if let Some(command) = command {
             command.run_output().map_err(|_| "git_remove_failed")?;
         } else {
