@@ -27,6 +27,18 @@ def vis_rank(line):
     return sum(RANK.get(re_tok.replace(" ", ""), 1) for re_tok in vt.VIS_TOKEN.findall(line))
 
 
+def stale(diag, widener, resolver):
+    """A visibility diagnostic whose definition line, as rustc quoted it, is no longer the probe's line: the
+    edits or a commit since then changed it, so a fresh check would not report it."""
+    span = vt.is_vis(diag) and vt.definition_span(diag)
+    quoted = span and (span.get("text") or [{}])[0].get("text")
+    if not quoted:
+        return False
+    side, rel = resolver.rel(span["file_name"], Path(diag.get("_root", ".")))
+    lines = widener.lines(rel) if side == "lower" else None
+    return bool(lines) and 0 < span["line_start"] <= len(lines) and lines[span["line_start"] - 1] != quoted
+
+
 def replay(repo, partition, crate, edits, diags, ignore_test=False):
     probe = vt.ShadowProbe(repo, partition, crate)
     try:
@@ -35,14 +47,14 @@ def replay(repo, partition, crate, edits, diags, ignore_test=False):
         widener.preload(json.loads(Path(edits).read_text("utf-8")).get("final_edits", []))
         restricted = vt.restricted_defs(layout, widener.lines)
         saved = json.loads(Path(diags).read_text("utf-8"))
-        r = vt.classify_round(saved["lower"], saved["upper"], widener, resolver, probe, restricted)
-        counts = {k: len(v) for k, v in r.residue.items()}
-        if ignore_test:
-            # Saved `_test` values predate the profile.test fix: count the residue as if none were test-only.
-            plain = [k if vt.is_vis(d) else vt.classify_residue({**d, "_test": False}, restricted)
-                     for k, v in r.residue.items() for d in v]
-            counts = {k: plain.count(k) for k in sorted(set(plain))}
-        return r, counts
+        # Saved `_test` values predate the profile.test fix: --ignore-test-flag counts as if none were test-only.
+        fresh = {side: [{**d, "_test": False} if ignore_test else d for d in saved[side]
+                        if not stale(d, widener, resolver)] for side in ("lower", "upper")}
+        r = vt.classify_round(fresh["lower"], fresh["upper"], widener, resolver, probe, restricted)
+        r.stale = sum(len(saved[side]) - len(fresh[side]) for side in ("lower", "upper"))
+        r.stale += sum("already pub" in u for u in r.unresolved)  # the line is already as wide as asked
+        r.unresolved = [u for u in r.unresolved if "already pub" not in u]
+        return r, {k: len(v) for k, v in r.residue.items()}
     finally:
         probe.cleanup()
 
@@ -90,7 +102,7 @@ def main(argv=None):
     for ignore in ([False, True] if args.ignore_test_flag else [False]):
         r, counts = replay(repo, args.partition, args.crate, args.edits, args.diags, ignore)
         tag = "REPLAY_IGNORE_TEST" if ignore else "REPLAY"
-        print(f"{tag} crate={args.crate} edits={len(r.edits)} unresolved={len(r.unresolved)} "
+        print(f"{tag} crate={args.crate} stale={r.stale} edits={len(r.edits)} unresolved={len(r.unresolved)} "
               f"lower_err={len(r.low_err)} outside={len(r.outside)} "
               + " ".join(f"{k}={counts.get(k, 0)}" for k in vt.RESIDUES))
         if not ignore:
