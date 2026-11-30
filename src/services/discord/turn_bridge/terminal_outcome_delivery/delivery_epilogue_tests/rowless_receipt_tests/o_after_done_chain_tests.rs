@@ -1,14 +1,20 @@
 //! An O channel's Claude TUI turn from the after-Done watcher handoff to its completed panel,
 //! and the real bridge's terminal owner for each order the producer's frames can arrive in.
 
-use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::{ReplaceBehaviour, TerminalDeliveryDriver, DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TMUX_SESSION, DRIVER_USER_MSG_ID};
+use crate::services::discord::make_shared_data_for_tests;
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{
+    DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TMUX_SESSION, DRIVER_USER_MSG_ID,
+    ReplaceBehaviour, TerminalDeliveryDriver,
+};
 use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::memory::TokenUsage;
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::Arc;
-use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::{DRIVER_BODY, DriverCall, drive_bridge_stream_tick, prove_claude_input};
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{
+    DRIVER_BODY, DriverCall, drive_bridge_stream_tick, prove_claude_input,
+};
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::{run, run_postlude, run_postlude_for_owner};
 use crate::services::discord::turn_bridge::BridgeCompletionSignal;
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::TerminalOutcomeDeliveryState;
@@ -122,7 +128,8 @@ async fn finish_turn(
     crate::services::discord::turn_bridge::single_message_footer::SEPARATE_PANEL_FOR_TESTS
         .set(true);
     let _separate = SeparatePanel;
-    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    let mut driver =
+        TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
     let ui = &mut Arc::get_mut(&mut driver.shared).expect("fresh driver").ui;
     ui.two_message_panel_enabled = true;
     driver.inflight.runtime_kind = Some(ClaudeTui);
@@ -224,7 +231,8 @@ enum Frame {
 /// handoff), and returns the bridge's completion signal and the bodies it posted.
 async fn bridge_turn(o_owns: bool, drains: &[&[Frame]]) -> (BridgeCompletionSignal, Vec<String>) {
     use crate::services::discord::turn_bridge::{TurnBridgeContext, spawn_turn_bridge};
-    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    let mut driver =
+        TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
     let channel_id = ChannelId::new(DRIVER_CHANNEL_ID);
     driver.inflight.runtime_kind = Some(ClaudeTui);
     inflight::save_inflight_state(&driver.inflight).expect("seed the Claude TUI row");
@@ -382,7 +390,8 @@ async fn i7441b_o_tick_empty_tail_nonempty_tail_and_after_done_settle_pg() {
     use crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_delivery_settled;
     use crate::services::discord::outbound::o_delivery_evidence::tests::Fixture;
     for mode in 0..3 {
-        let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+        let mut driver =
+            TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
         let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
             "i7441b_tick",
             "O tick capture",
