@@ -171,6 +171,10 @@ impl MaintenanceJob for StorageHangDumpCleanupJob {
 pub(super) struct StorageDbRetentionJob;
 
 impl MaintenanceJob for StorageDbRetentionJob {
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::WorkerLocal
+    }
+
     fn name(&self) -> &'static str {
         "storage.db_retention"
     }
