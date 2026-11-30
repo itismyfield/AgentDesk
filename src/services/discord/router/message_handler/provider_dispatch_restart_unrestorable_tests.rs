@@ -275,6 +275,71 @@ fn a_restored_reply_with_no_active_turn_delivers_the_original_once_pg() {
     });
 }
 
+/// A tool call the previous process never finished reads as running past a large record and the
+/// markers; the idle pane still takes the original once, through the busy writer, and settles it.
+#[test]
+fn an_unfinished_tool_before_a_restart_delivers_the_original_once_to_the_idle_pane_pg() {
+    let fx = Fixture::with_root(
+        "restart-unfinished-tool",
+        None,
+        crate::config::TestRuntimeRootGuard::new(),
+    );
+    let launcher = Arc::new(Launcher::default());
+    let (nonce, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::new(&fx, &started);
+    let session = &started.session;
+    append(
+        &started.path,
+        &[
+            json!({"type":"user","uuid":uuid(),"sessionId":session,
+                "message":{"role":"user","content":"run a long tool"}}),
+            json!({"type":"assistant","uuid":uuid(),"sessionId":session,"apiBlockIndex":0,
+                "message":{"id":"killed-tool","role":"assistant","stop_reason":"tool_use",
+                "content":[{"type":"tool_use","id":"tool","name":"Bash","input":{}}]}}),
+            json!({"type":"file-history-snapshot","sessionId":session,"pad":"x".repeat(70_000)}),
+            json!({"type":"mode","sessionId":session}),
+            json!({"type":"permission-mode","sessionId":session}),
+        ],
+    );
+    readiness::test_support::forget_session(fx.logical());
+    assert!(readiness::observe(fx.logical(), Some(&started.path)).is_none());
+    assert!(readiness::observe_restored_reply(fx.logical(), Some(&started.path)).is_none());
+    show_idle_screen(&fx);
+    let heads = late_tests::write_on_enter(&fx, &intake, session, &started.path, false);
+    intake.runtime.block_on(async {
+        let counts = dispatch::OwnerTurn::probes(CHANNEL);
+        let front = intake.front().await;
+        let original = front.1.clone();
+        let start =
+            dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
+        assert_eq!(tokio::time::timeout(LIMIT, start).await.unwrap(), Ok(()));
+        let after = dispatch::OwnerTurn::probes(CHANNEL);
+        assert_eq!((after.0 - counts.0, after.1 - counts.1), (1, 0));
+        let sends = fx.rig.sends();
+        assert_eq!(sends.len() - before, 2, "one paste and one Enter");
+        assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
+        assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
+        assert_eq!(heads.lock().unwrap().len(), 2);
+        for head in heads.lock().unwrap().iter() {
+            assert_eq!(head["original"]["message_id"], original.message_id);
+            assert_eq!(head["attempt"]["target"]["execution_nonce"], nonce);
+        }
+        let state = intake
+            .mailbox
+            .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
+        let state = state.await.unwrap();
+        assert_eq!(state["items"], json!([]), "{state}");
+        assert_eq!(state["retained_inputs"], json!([]), "{state}");
+        assert!(state["head_injection"].is_null(), "{state}");
+        assert!(state["refused_fronts"].is_null() && state["refused_inputs"].is_null());
+        assert_eq!(discard_notices(&intake), 0);
+        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+    });
+}
+
 /// A still-busy pane with no active turn holds the original under the readiness due; an idle
 /// screen before that due sends it once, with no notice.
 #[test]

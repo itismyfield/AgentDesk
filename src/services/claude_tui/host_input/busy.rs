@@ -150,11 +150,41 @@ pub enum BusyState {
     Busy,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HeldReason {
+    HostUnavailable,
+    ExecutionDead,
+    OutputNotReady,
+    CaptureUnreadable,
+    Modal,
+    SourceAuthorityBusy,
+    SourceMissing,
+    SourceChanged,
+    JsonlUnknown,
+}
+
+impl HeldReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::HostUnavailable => "host_unavailable",
+            Self::ExecutionDead => "execution_dead",
+            Self::OutputNotReady => "output_not_ready",
+            Self::CaptureUnreadable => "capture_unreadable",
+            Self::Modal => "modal",
+            Self::SourceAuthorityBusy => "source_authority_busy",
+            Self::SourceMissing => "source_missing",
+            Self::SourceChanged => "source_changed",
+            Self::JsonlUnknown => "jsonl_unknown",
+        }
+    }
+}
+
 /// The immutable target read for this front and the source its later key must still name.
 #[derive(Clone)]
 pub struct BusyObservation {
     context: Option<Arc<herdr::Context>>,
     state: BusyState,
+    held_reason: Option<HeldReason>,
     source: Option<herdr::Source>,
 }
 
@@ -175,12 +205,18 @@ impl BusyObservation {
         Self {
             context: None,
             state,
+            held_reason: (state == BusyState::Held).then_some(HeldReason::HostUnavailable),
             source: None,
         }
     }
 
     pub fn state(&self) -> BusyState {
         self.state
+    }
+
+    /// A stable diagnostic from the captured observation, for the intake disposition log.
+    pub fn held_reason(&self) -> Option<&'static str> {
+        self.held_reason.map(HeldReason::as_str)
     }
 
     pub fn transcript(&self) -> Option<&Path> {

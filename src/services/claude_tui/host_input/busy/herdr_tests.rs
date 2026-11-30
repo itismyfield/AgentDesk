@@ -389,5 +389,39 @@ fn an_idle_relay_does_not_delegate_a_busy_input_source() {
     drop(registry);
 }
 
+#[test]
+fn a_turn_behind_a_large_tool_result_and_request_records_reads_busy() {
+    let fx = BindingFixture::new();
+    let source = live_source(&fx);
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    pane(&rig);
+    let hosted = observe_busy(CHANNEL, LOGICAL, &host(&rig), "observation-fixture");
+    let hosted = hosted.context_for_test().unwrap();
+    let context = Context::for_test(
+        CHANNEL,
+        LOGICAL.into(),
+        N1.into(),
+        |_| true,
+        hosted.target_for_test().clone(),
+        hosted.writer_for_test().to_owned(),
+        hosted.attempt_target_for_test().clone(),
+    );
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&source.path)
+        .unwrap();
+    for record in [
+        json!({"type":"user","sessionId":source.session_id,"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"t","content":"x".repeat(40_000)}]}}),
+        json!({"type":"api-request-shape","pad":"x".repeat(30_000)}),
+    ] {
+        writeln!(file, "{record}").unwrap();
+        let state = context.read_for_test().state_for_test();
+        assert_eq!(state, BusyState::Busy, "{}", record["type"]);
+    }
+    assert!(rig.sends().is_empty());
+}
+
 #[path = "idle_compaction_tests.rs"]
 mod idle_compaction_tests;
