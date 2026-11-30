@@ -707,7 +707,7 @@ fn kv_key(record: &str, field: &str) -> String {
 fn record_name(job: &dyn MaintenanceJob, node: &str) -> String {
     match job.scope() {
         WorkerExecutionScope::LeaderOnly => job.name().to_string(),
-        WorkerExecutionScope::WorkerLocal => format!("{}:{node}", job.name()),
+        WorkerExecutionScope::WorkerLocal => { let _ = node; job.name().to_string() },
     }
 }
 
