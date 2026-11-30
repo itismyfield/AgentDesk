@@ -1,4 +1,18 @@
 use super::*;
+use crate::services::discord::outbound::o_delivery_evidence::tests::{
+    Alarms, Fixture, Lease, bounded,
+};
+use crate::services::tui_o::{
+    ownership::OwnershipGate,
+    shadow::{CaptureOutcome, CaptureSource, capture::SourceCapture},
+    store::{OStore, spool::SpoolFrame},
+    writer::{
+        deliver::{ChannelWriter, Step},
+        pieces::{Derived, UnitDeriver},
+    },
+};
+use serde_json::json;
+use std::io::Write;
 
 fn pending(id: u64, nonce: &str) -> Pending {
     Pending {
@@ -336,4 +350,178 @@ async fn capture_after_a_reboot_projects_against_the_older_stored_source() {
     let ledger = read_ledger(&ProviderKind::Claude, f.row.channel_id).unwrap();
     assert!(ledger.settled_ids().contains(&f.row.user_msg_id));
     assert!(read(&pending_path).unwrap().is_empty());
+}
+
+const LABEL: &str = "-# 💭 생각\n";
+
+async fn recorded_v8_thinking(channel: u64, thought: &str, source_is_thinking: bool) -> Fixture {
+    let mut fixture = bounded(
+        "thinking fixture",
+        Fixture::new_with_terminal(
+            channel,
+            ProviderKind::Claude,
+            &[],
+            0,
+            Some(json!({"type":"system","subtype":"metadata"})),
+        ),
+    )
+    .await;
+    let thinking = json!({"type":"assistant","uuid":"thought","apiBlockIndex":0,
+        "message":{"id":"thought","content":[{"type":"thinking","thinking":thought}]}});
+    let mut source_row = thinking.clone();
+    if !source_is_thinking {
+        source_row["message"]["content"][0] =
+            json!({"type":"text","text":format!("{LABEL}{thought}")});
+    }
+    let terminal = json!({"type":"result","result":""});
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.source.path)
+        .unwrap();
+    write!(file, "{source_row}\n{terminal}\n").unwrap();
+    drop(file);
+    let mut capture = SourceCapture::open(fixture.source.clone(), fixture.row.last_offset).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(1024 * 1024) else {
+        panic!("capture")
+    };
+    fixture
+        .writer
+        .store()
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    fixture.row.last_offset = batch.captured_through;
+    let mut record = batch.records[0].clone();
+    if !source_is_thinking {
+        record.line = serde_json::to_vec(&thinking).unwrap();
+    }
+    let mut deriver = UnitDeriver::new(channel, manifest::provider(&ProviderKind::Claude).unwrap());
+    for work in deriver.derive_with_version(&record, 8) {
+        assert_eq!(
+            bounded("v8 thinking delivery", fixture.writer.deliver(&work)).await,
+            Step::Done
+        );
+    }
+    fixture
+}
+
+fn terminal(fixture: &Fixture, deadline: Instant) -> Manifest {
+    let plan = manifest::build_terminal(
+        &fixture.root,
+        manifest::Query {
+            provider: &ProviderKind::Claude,
+            channel: fixture.row.channel_id,
+            path: &fixture.source.path,
+            file: (fixture.source.dev, fixture.source.ino),
+            range: (0, fixture.row.last_offset),
+        },
+        deadline,
+    )
+    .unwrap();
+    assert!(plan.completed);
+    assert_eq!(plan.input.as_deref(), Some("input"));
+    plan
+}
+
+#[tokio::test]
+async fn v9_terminal_proves_v8_thinking_receipts_and_replays_without_posting_again() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let thought = format!("{}\r\nsecond row", "a".repeat(2100));
+    let fixture = recorded_v8_thinking(854903, &thought, true).await;
+    let channel = fixture.row.channel_id;
+    let posted: Vec<_> = fixture
+        .port
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|message| message.content.clone())
+        .collect();
+    assert_eq!(posted.len(), 2);
+    assert_eq!(posted.concat(), thought);
+    let spool = fixture
+        .root
+        .join("o_store")
+        .join(channel.to_string())
+        .join("spool");
+    for entry in std::fs::read_dir(spool).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|extension| extension.to_str()) == Some("seg") {
+            let bytes = std::fs::read(&path).unwrap();
+            let newline = bytes.iter().position(|byte| *byte == b'\n').unwrap();
+            let mut header: serde_json::Value = serde_json::from_slice(&bytes[..newline]).unwrap();
+            header["identity_version"] = json!(8);
+            let mut v8 = serde_json::to_vec(&header).unwrap();
+            v8.extend_from_slice(&bytes[newline..]);
+            std::fs::write(path, v8).unwrap();
+        }
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let plan = terminal(&fixture, deadline);
+    assert_eq!(plan.body, thought);
+    assert_eq!(plan.pieces[0].payload, format!("{LABEL}{}", posted[0]));
+    assert_eq!(plan.pieces[1].payload, posted[1]);
+    assert!(
+        bounded(
+            "v8 thinking receipt",
+            o_delivery_evidence::episode(&fixture.root, None, &*fixture.port, &plan, deadline),
+        )
+        .await
+        .is_some()
+    );
+
+    drop(fixture.writer);
+    let store = OStore::existing(&fixture.root).unwrap();
+    let mut opened = store
+        .open_channel(&store.read_era().unwrap().unwrap(), channel)
+        .unwrap()
+        .unwrap();
+    let mut deriver = UnitDeriver::new(channel, manifest::provider(&ProviderKind::Claude).unwrap());
+    let mut replayed = Vec::new();
+    opened
+        .for_each_frame(&fixture.source, |frame, version| {
+            assert_eq!(version, 8);
+            if let SpoolFrame::Record(record) = frame {
+                replayed.extend(deriver.derive_with_version(&record, version));
+            }
+        })
+        .unwrap();
+    let gate = Arc::new(OwnershipGate::default());
+    gate.acquired();
+    let mut writer = ChannelWriter::new(opened, gate, fixture.port.clone(), Lease, Alarms);
+    assert_eq!(replayed.len(), posted.len());
+    for (work, originally_posted) in replayed.iter().zip(&posted) {
+        let Derived::Piece(piece) = work else {
+            panic!("expected replayed piece")
+        };
+        assert_eq!(&piece.payload, originally_posted);
+        assert_eq!(
+            bounded("v8 thinking replay", writer.deliver(work)).await,
+            Step::Done
+        );
+    }
+    assert_eq!(fixture.port.messages.lock().unwrap().len(), posted.len());
+}
+
+#[tokio::test]
+async fn labelled_text_does_not_accept_an_unlabelled_thinking_receipt_for_its_key() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let fixture = recorded_v8_thinking(854904, "visible prose", false).await;
+    assert_eq!(
+        fixture.port.messages.lock().unwrap()[0].content,
+        "visible prose"
+    );
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let plan = terminal(&fixture, deadline);
+    assert_eq!(plan.body, format!("{LABEL}visible prose"));
+    assert_eq!(plan.pieces[0].payload, plan.body);
+    assert!(
+        bounded(
+            "labelled prose receipt",
+            o_delivery_evidence::episode(&fixture.root, None, &*fixture.port, &plan, deadline),
+        )
+        .await
+        .is_none()
+    );
 }

@@ -86,7 +86,7 @@ fn retained_v5_thinking_stays_excluded_while_new_v6_bodies_post_in_order() {
                         ))
                     )
                 }),
-            "old text must be durably settled before the v6 replay"
+            "old text must be durably settled before replay"
         );
         drop(old);
         assert_eq!(spool_versions(&f, Some(5)), [5]);
@@ -107,13 +107,13 @@ fn retained_v5_thinking_stays_excluded_while_new_v6_bodies_post_in_order() {
             f.channel().ledger().excluded(&old_thought),
             Some("pre_v6_thinking")
         );
-        append(&f.pane.path, &row("new-v6", "T_NEW", "X_NEW"));
+        append(&f.pane.path, &row("new", "T_NEW", "X_NEW"));
         resumed.capture().unwrap();
         resumed.deliver(20).await;
         assert_eq!(
             f.posts(),
-            ["X_OLD", "T_NEW", "X_NEW"],
-            "new v6 bodies must retain their native order"
+            ["X_OLD", "-# 💭 생각\nT_NEW", "X_NEW"],
+            "new pieces must retain their native order"
         );
         assert_eq!(spool_versions(&f, None), [5, IDENTITY_VERSION]);
         drop(resumed);
@@ -122,7 +122,7 @@ fn retained_v5_thinking_stays_excluded_while_new_v6_bodies_post_in_order() {
         restarted.deliver(20).await;
         assert_eq!(
             f.posts(),
-            ["X_OLD", "T_NEW", "X_NEW"],
+            ["X_OLD", "-# 💭 생각\nT_NEW", "X_NEW"],
             "mixed-version replay must not repost either generation"
         );
         assert_eq!(

@@ -490,6 +490,59 @@ mod fork_mask_tests;
 mod fork_tests;
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
+
+#[tokio::test]
+async fn v8_thinking_spool_replays_original_payload_bytes_once() {
+    use recovery_tests::{fixture, header_version, payloads, resume, segments};
+
+    let (harness, ids, bindings) = fixture(1);
+    let source = &ids[0];
+    let first = "a".repeat(1990);
+    let second = format!("{}\n두 번째 줄 💭", "a".repeat(210));
+    let row = serde_json::json!({
+        "type": "assistant",
+        "uuid": "thinking-row",
+        "apiBlockIndex": 0,
+        "message": {
+            "id": "thinking-message",
+            "content": [{"type": "thinking", "thinking": format!("{first}{second}"), "signature": "s"}]
+        }
+    });
+    append(&source.path, format!("{row}\n").as_bytes());
+    let mut writer = harness.writer();
+    let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("capture")
+    };
+    writer
+        .store()
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    drop(writer);
+
+    let segment = segments(&harness).pop().unwrap();
+    header_version(&segment, Some(8));
+    let spool = std::fs::read(&segment).unwrap();
+    let (sources, mut writer, _, owed) = resume(&harness, bindings.clone());
+    assert_eq!(payloads(&owed), [first.clone(), second.clone()]);
+    assert_eq!(writer.deliver(&owed[0]).await, Step::Done);
+    drop((sources, writer));
+
+    let (sources, mut writer, _, owed) = resume(&harness, bindings.clone());
+    assert_eq!(sources.replayed.posted, 1);
+    assert_eq!(harness.port.posts(), [first.clone()]);
+    assert_eq!(payloads(&owed), [second.clone()]);
+    assert_eq!(writer.deliver(&owed[0]).await, Step::Done);
+    drop((sources, writer));
+
+    let (sources, _, _, owed) = resume(&harness, bindings);
+    assert_eq!(sources.replayed.posted, 2);
+    assert!(owed.is_empty());
+    assert_eq!(harness.port.posts(), [first, second]);
+    assert_eq!(std::fs::read(segment).unwrap(), spool);
+    assert!(harness.alarms.taken().is_empty());
+}
+
 #[cfg(unix)]
 #[path = "renumber_tests.rs"]
 mod renumber_tests;

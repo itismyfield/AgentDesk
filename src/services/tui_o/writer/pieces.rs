@@ -206,7 +206,7 @@ impl UnitDeriver {
         self.derive_with_version(record, crate::services::tui_o::shadow::IDENTITY_VERSION)
     }
 
-    pub(crate) fn derive_with_version(
+    pub fn derive_with_version(
         &mut self,
         record: &CapturedRecord,
         identity_version: u32,
