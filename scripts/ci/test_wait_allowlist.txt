@@ -230,7 +230,6 @@ src/services/tui_prompt_dedupe/runtime_binding/codex_verified_tests.rs
 src/services/tui_prompt_dedupe/runtime_binding/codex_verified/provenance/admission_tests.rs
 src/services/tui_prompt_dedupe/tests.rs
 src/services/turn_orchestrator/injected_inputs_tests.rs
-src/services/turn_orchestrator/mailbox_unreachable_tests.rs
 src/services/turn_orchestrator/mailbox_unreachable_tests/health_barrier_tests.rs
 src/services/turn_orchestrator/queued_head/v2/owner_tests.rs
 src/services/turn_summary_line/quota_tests.rs

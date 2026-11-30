@@ -1,5 +1,6 @@
 pub(crate) use super::test_support::Fixture;
 use super::*;
+use filetime::{FileTime, set_file_mtime};
 use std::io::{Cursor, Write};
 
 /// Run `body` with this thread's log events captured as plain text.

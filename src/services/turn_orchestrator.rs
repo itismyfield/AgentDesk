@@ -31,11 +31,10 @@ mod injected_inputs;
 mod intervention;
 mod lease_release;
 #[cfg(any(test, feature = "test-support"))]
-#[path = "turn_orchestrator/mailbox_unreachable_tests.rs"]
+#[path = "turn_orchestrator/mailbox_unreachable_tests/health_barrier_tests.rs"]
 mod mailbox_fixture;
 mod mailbox_observation;
 #[cfg(test)]
-#[path = "turn_orchestrator/mailbox_unreachable_case_tests.rs"]
 mod mailbox_unreachable_tests;
 #[cfg(unix)]
 pub use http_terminate::{Expected, HttpTerminate, Released};
