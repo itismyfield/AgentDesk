@@ -302,6 +302,7 @@ pub fn confirmed_now(channel: u64) -> bool {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[path = "claude/test_support.rs"]
 pub mod test_support;
 
 #[cfg(test)]
