@@ -197,7 +197,7 @@ fn kept(state: &inflight::InflightTurnState, why: &'static str) -> BeforeStartRe
     BeforeStartRestartReport::Retained(why)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) mod test_hooks {
     use std::cell::{Cell, RefCell};
     use std::future::Future;

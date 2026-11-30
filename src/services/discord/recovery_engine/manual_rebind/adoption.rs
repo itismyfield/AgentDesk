@@ -235,18 +235,18 @@ pub(crate) struct AdoptFenceForward<'a> {
 
 /// Channels whose custody INSERT a test accepts in place of PG; any other channel takes the
 /// production path.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) static ADOPT_FENCE_FORWARD_TEST_CUSTODY: std::sync::Mutex<
     std::collections::BTreeSet<String>,
 > = std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) static ADOPT_FENCE_FORWARD_DISPATCHES: std::sync::Mutex<
     Vec<(crate::db::relay_dead_letter::RelayDeadLetterRecord, String)>,
 > = std::sync::Mutex::new(Vec::new());
 
 /// Bytes a test appends to a transcript just before custody reads it, as a live turn would.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static ADOPT_FENCE_FORWARD_TEST_GROWTH: std::sync::Mutex<
     std::collections::BTreeMap<String, Vec<u8>>,
 > = std::sync::Mutex::new(std::collections::BTreeMap::new());

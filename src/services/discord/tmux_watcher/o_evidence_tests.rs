@@ -1,3 +1,4 @@
+use super::legacy_state::DLQ_TASKS;
 use super::*;
 use crate::services::cluster::stream_relay::RelayProducer;
 use crate::services::discord::inflight::{
@@ -8,14 +9,6 @@ use crate::services::discord::outbound::o_delivery_evidence::tests::{
 };
 use std::sync::atomic::Ordering;
 
-thread_local! {
-    static DLQ_TASKS: std::cell::RefCell<Vec<tokio::task::JoinHandle<()>>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-pub(super) fn retain_dlq_task(task: Option<tokio::task::JoinHandle<()>>) {
-    if let Some(task) = task {
-        DLQ_TASKS.with(|tasks| tasks.borrow_mut().push(task));
-    }
-}
 pub(super) async fn flush_dlq_tasks() {
     let tasks = DLQ_TASKS.with(|tasks| std::mem::take(&mut *tasks.borrow_mut()));
     for task in tasks {

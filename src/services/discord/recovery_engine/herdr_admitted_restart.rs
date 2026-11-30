@@ -224,7 +224,7 @@ pub(super) fn admitted(
     AdmittedRestartTerminal::from_row(provider, state)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod test_hooks {
     use std::cell::RefCell;
     use std::future::Future;

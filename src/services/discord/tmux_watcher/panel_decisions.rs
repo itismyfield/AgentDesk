@@ -287,13 +287,13 @@ pub(super) fn redrive_shielded_placeholder(
 
 /// A test's parked abandonment check: the call site its backtrace must name, then the
 /// channels that report the park and release it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type AbandonPause = (
     &'static str,
     std::sync::mpsc::Sender<()>,
     std::sync::mpsc::Receiver<()>,
 );
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) static ABANDON_PAUSE: std::sync::Mutex<Option<AbandonPause>> =
     std::sync::Mutex::new(None);
 

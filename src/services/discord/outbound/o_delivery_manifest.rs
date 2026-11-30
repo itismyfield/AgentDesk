@@ -23,7 +23,7 @@ use tokio::time::Instant;
 pub(super) const BODY_CAP: usize = 1024 * 1024;
 const SOURCE_CAP: usize = 2 * 1024 * 1024;
 pub(super) const PREFIX_CAP: usize = 64 * 1024 * 1024;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) static SOURCE_BYTES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 

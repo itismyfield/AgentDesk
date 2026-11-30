@@ -53,3 +53,14 @@ pub(super) fn record_checkpoint(
         "checkpoint",
     );
 }
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub(super) static DLQ_TASKS: std::cell::RefCell<Vec<tokio::task::JoinHandle<()>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn retain_dlq_task(task: Option<tokio::task::JoinHandle<()>>) {
+    if let Some(task) = task {
+        DLQ_TASKS.with(|tasks| tasks.borrow_mut().push(task));
+    }
+}

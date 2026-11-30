@@ -63,7 +63,7 @@ pub(super) async fn adopt_coordinates(
             // A cancelled caller must not reopen the slot before this adoption commits.
             let _recovery = recovery;
             #[cfg(any(test, feature = "test-support"))]
-            super::coordinate_adoption_tests::adoption_gap::pause(adoption_state.channel_id);
+            adoption_gap::pause(adoption_state.channel_id);
             super::inflight::adopt_and_lock_inflight_episode(
                 &adoption_state,
                 &expected_identity,
@@ -102,4 +102,36 @@ pub(super) async fn adopt_coordinates(
         rollback_expected_turn_start_offset,
         rollback_expected_last_offset_for_rebase,
     )
+}
+
+/// Stops one channel's blocking adoption before it takes the episode lock.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod adoption_gap {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    type Gap = (Sender<()>, Receiver<()>);
+    static GAPS: Mutex<Option<HashMap<u64, Gap>>> = Mutex::new(None);
+
+    /// Returns (reached, resume) for the channel's next blocking adoption.
+    pub(in super::super) fn arm(channel_id: u64) -> (Receiver<()>, Sender<()>) {
+        let (reached_tx, reached_rx) = channel();
+        let (resume_tx, resume_rx) = channel();
+        let mut gaps = GAPS.lock().unwrap_or_else(|e| e.into_inner());
+        gaps.get_or_insert_with(HashMap::new)
+            .insert(channel_id, (reached_tx, resume_rx));
+        (reached_rx, resume_tx)
+    }
+
+    pub(super) fn pause(channel_id: u64) {
+        let gap = {
+            let mut gaps = GAPS.lock().unwrap_or_else(|e| e.into_inner());
+            gaps.as_mut().and_then(|gaps| gaps.remove(&channel_id))
+        };
+        if let Some((reached, resume)) = gap {
+            let _ = reached.send(());
+            let _ = resume.recv();
+        }
+    }
 }

@@ -2525,7 +2525,7 @@ pub(in crate::services::discord) async fn tmux_output_watcher_with_restore(
 #[path = "tmux_watcher/tests.rs"]
 pub(in crate::services::discord) mod tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use self::tests::streaming_harness_tests::cancel_for_test;
+pub(in crate::services::discord) use crate::services::discord::task_supervisor::watcher_spawn_observation::cancel_for_test;
 
 #[cfg(test)]
 #[path = "tmux_watcher/o_evidence_tests.rs"]

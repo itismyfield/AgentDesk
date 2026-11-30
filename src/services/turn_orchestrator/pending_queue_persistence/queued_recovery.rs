@@ -278,7 +278,7 @@ mod scan_fault {
         static ARMED: RefCell<Option<Fault>> = const { RefCell::new(None) };
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) struct Guard(Option<Fault>);
 
     #[cfg(test)]

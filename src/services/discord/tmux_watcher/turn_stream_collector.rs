@@ -16,7 +16,7 @@ pub(in crate::services::discord) use state::*;
 
 #[path = "turn_stream_collector/entry.rs"]
 mod entry;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "turn_stream_collector/observations_tests.rs"]
 mod o_test;
 pub(in crate::services::discord) use entry::collect_turn_stream_until_terminal;

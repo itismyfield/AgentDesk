@@ -91,13 +91,13 @@ pub(in crate::services::discord) fn session_panel_instance_key(
     Some(format!("{name}#{nonce}"))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type PreserveMtimeAfterMetadataHook = std::sync::Arc<dyn Fn() + Send + Sync + 'static>;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static PRESERVE_MTIME_AFTER_METADATA_HOOK: std::sync::LazyLock<
     std::sync::Mutex<Option<PreserveMtimeAfterMetadataHook>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static PRESERVE_MTIME_BEFORE_REWRITE_HOOK: std::sync::LazyLock<
     std::sync::Mutex<Option<PreserveMtimeAfterMetadataHook>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));

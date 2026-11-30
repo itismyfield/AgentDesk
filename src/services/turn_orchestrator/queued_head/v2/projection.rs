@@ -11,7 +11,7 @@ use crate::services::turn_orchestrator::pending_queue_persistence::{
 #[cfg(test)]
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, ChannelMailboxState};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use poise::serenity_prelude::ChannelId;
 
 /// Boot recovery runs every channel's queue before any inflight, marker or placeholder step.
@@ -25,7 +25,7 @@ pub(crate) enum Phase {
 }
 
 #[derive(Debug, PartialEq)]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) enum Step {
     /// Adopt the channel's file, metadata-only included.
     Adopt(ChannelId),

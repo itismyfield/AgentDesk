@@ -17,7 +17,7 @@ async fn load_dispatch_type_for_restart_handoff(
     dispatch_id: &str,
 ) -> Option<String> {
     #[cfg(any(test, feature = "test-support"))]
-    retirement_await_tests::checkpoint("dispatch_lookup").await;
+    retirement_await::checkpoint("dispatch_lookup").await;
     let pool = shared.pg_pool.as_ref()?;
     sqlx::query("SELECT dispatch_type FROM task_dispatches WHERE id = $1")
         .bind(dispatch_id)
@@ -393,7 +393,7 @@ pub(super) async fn start_restart_handoff_from_state(
                 state.tmux_session_name.as_deref().unwrap_or("<unknown>")
             );
             #[cfg(any(test, feature = "test-support"))]
-            let record_only = retirement_await_tests::record_dispatch_failure();
+            let record_only = retirement_await::record_dispatch_failure();
             #[cfg(not(any(test, feature = "test-support")))]
             let record_only = false;
             if !record_only {
@@ -408,7 +408,7 @@ pub(super) async fn start_restart_handoff_from_state(
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    retirement_await_tests::checkpoint("core_lock").await;
+    retirement_await::checkpoint("core_lock").await;
     let seeded_channel_name = {
         let mut data = shared.core.lock().await;
         seed_restart_handoff_session_metadata(&mut data.sessions, channel_id, &state)
@@ -522,7 +522,7 @@ pub(super) async fn resume_aborted_restart_turn(
         // dispatch path spawns a fresh session for the queued item.
         let snapshot = super::mailbox_snapshot(shared.as_ref(), channel_id).await;
         #[cfg(any(test, feature = "test-support"))]
-        retirement_await_tests::checkpoint("rowless_snapshot").await;
+        retirement_await::checkpoint("rowless_snapshot").await;
         let has_queued_backlog = snapshot.queue_depth() > 0;
         // codex review P2: only auto-drain when the mailbox is IDLE. The
         // watcher death handler runs asynchronously, so by the time it fires a
@@ -906,6 +906,59 @@ mod o_cut_tests {
             assert_eq!(check.adoption(), Adoption::Released);
         })
         .await;
+    }
+}
+
+/// Parks a restart handoff at a named await for the retirement-await tests.
+#[cfg(any(test, feature = "test-support"))]
+mod retirement_await {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::sync::Notify;
+
+    #[derive(Clone)]
+    pub(super) struct HeldAwait {
+        pub(super) site: &'static str,
+        pub(super) entered: Arc<Notify>,
+        pub(super) release: Arc<Notify>,
+        pub(super) dispatch_failures: Arc<AtomicUsize>,
+    }
+
+    impl HeldAwait {
+        pub(super) fn new(site: &'static str) -> Self {
+            Self {
+                site,
+                entered: Arc::default(),
+                release: Arc::default(),
+                dispatch_failures: Arc::default(),
+            }
+        }
+
+        async fn hold(&self) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+    }
+
+    tokio::task_local! {
+        pub(super) static HELD: HeldAwait;
+    }
+
+    pub(super) async fn checkpoint(site: &'static str) {
+        if let Ok(held) = HELD.try_with(Clone::clone)
+            && held.site == site
+        {
+            held.hold().await;
+        }
+    }
+
+    // The dispatch reducer is replaced only inside this task-local fixture; no live DB is used.
+    pub(super) fn record_dispatch_failure() -> bool {
+        HELD.try_with(|held| {
+            held.dispatch_failures.fetch_add(1, Ordering::Relaxed);
+        })
+        .is_ok()
     }
 }
 

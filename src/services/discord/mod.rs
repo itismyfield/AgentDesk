@@ -683,7 +683,7 @@ pub(crate) use shared_data::SharedData;
 pub(crate) use shared_data::make_shared_data_for_tests;
 #[cfg(test)]
 pub(super) use shared_data::make_shared_data_for_tests_with_barrier;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use shared_data::make_shared_data_for_tests_with_storage;
 
 use queue_dispatch::persistence_context as queue_persistence_context;

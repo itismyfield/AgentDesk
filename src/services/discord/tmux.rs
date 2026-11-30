@@ -50,10 +50,8 @@ mod relay_decisions;
 #[path = "tmux/turn_lifecycle.rs"]
 mod turn_lifecycle;
 
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use self::active_bridge_turn_guard_tests::restored_watcher_should_yield;
 pub(in crate::services::discord) use self::relay_decisions::sniff_background_agent_pending_for_completion;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use self::relay_decisions::watcher_should_yield_to_inflight_state;
 pub(super) use self::relay_decisions::{
     WatcherLineOutcome, WatcherTerminalKind, should_gate_completion_for_tui_quiescence,
@@ -612,6 +610,21 @@ const MONITOR_AUTO_TURN_MISSED_SIGNAL_FALLBACK: tokio::time::Duration =
     tokio::time::Duration::from_secs(30);
 
 /// The monitor auto-turn start a test races against a recovery; `true` once its token is registered.
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord) fn restored_watcher_should_yield(
+    state: &crate::services::discord::inflight::InflightTurnState,
+    tmux_session_name: &str,
+    data_start_offset: u64,
+    current_offset: u64,
+) -> bool {
+    watcher_should_yield_to_inflight_state(
+        Some(state),
+        tmux_session_name,
+        data_start_offset,
+        current_offset,
+    )
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn monitor_start_for_test(
     shared: &Arc<SharedData>,
@@ -1280,20 +1293,6 @@ mod active_bridge_turn_guard_tests {
     use crate::services::provider::ProviderKind;
     use std::ffi::OsString;
     use std::path::Path;
-
-    pub(in crate::services::discord) fn restored_watcher_should_yield(
-        state: &InflightTurnState,
-        tmux_session_name: &str,
-        data_start_offset: u64,
-        current_offset: u64,
-    ) -> bool {
-        watcher_should_yield_to_inflight_state(
-            Some(state),
-            tmux_session_name,
-            data_start_offset,
-            current_offset,
-        )
-    }
 
     struct EnvGuard {
         key: &'static str,
