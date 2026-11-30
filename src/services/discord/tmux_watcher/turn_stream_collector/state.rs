@@ -7,7 +7,7 @@ pub(in crate::services::discord) enum CollectOutcome {
     Fallthrough(CollectedTurnStream),
 }
 
-pub(in crate::services::discord) struct TurnStreamCollectorContext {
+pub struct TurnStreamCollectorContext {
     pub(in crate::services::discord) http: Arc<serenity::Http>,
     pub(in crate::services::discord) shared: Arc<SharedData>,
     pub(in crate::services::discord) channel_id: ChannelId,

@@ -56,7 +56,11 @@ pub(in crate::services::discord) use foreign_terminal_handoff::resume as resume_
 mod prompt_too_long_guidance;
 mod queue_retry_silence;
 mod recovery_retry;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod recovery_retry_guard_test_support;
 pub(super) mod rowless_receipt;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod rowless_receipt_test_support;
 
 use crate::services::discord::session_banner::DiscordTurnSessionBanner;
 use terminal_controller_cutover::{bridge_body_claim, bridge_o_body_peek_decision};

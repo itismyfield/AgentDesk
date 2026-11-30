@@ -69,3 +69,9 @@ pub(crate) struct RestartCompletionReport {
     #[serde(default)]
     pub doctor_summary: Option<serde_json::Value>,
 }
+
+impl RestartCompletionReport {
+    pub fn provider_kind(&self) -> Option<ProviderKind> {
+        ProviderKind::from_str(&self.provider)
+    }
+}

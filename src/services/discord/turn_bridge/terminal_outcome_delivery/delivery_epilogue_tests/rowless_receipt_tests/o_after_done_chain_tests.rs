@@ -15,7 +15,9 @@ use std::sync::Arc;
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{
     DRIVER_BODY, DriverCall, drive_bridge_stream_tick, prove_claude_input,
 };
-use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::{run, run_postlude, run_postlude_for_owner};
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::rowless_receipt_test_support::{
+    run, run_postlude, run_postlude_for_owner,
+};
 use crate::services::discord::turn_bridge::BridgeCompletionSignal;
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::TerminalOutcomeDeliveryState;
 use crate::services::discord::turn_bridge::WatcherHandoffClaimOutcome;

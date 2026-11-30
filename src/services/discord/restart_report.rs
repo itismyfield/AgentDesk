@@ -24,11 +24,6 @@ const AWAITING_REPORT_MAX_AGE: chrono::Duration = chrono::Duration::minutes(5);
 use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
-impl RestartCompletionReport {
-    fn provider_kind(&self) -> Option<ProviderKind> {
-        ProviderKind::from_str(&self.provider)
-    }
-}
 pub(crate) type RestartReportError = String;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettleOutcome {
