@@ -504,6 +504,6 @@ pub async fn configured_refusal(
         .tmux_refusal()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "host_defer_gate_fixture_test_support.rs"]
-pub(crate) mod tests;
+pub mod tests;

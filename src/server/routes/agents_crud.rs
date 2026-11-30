@@ -1069,7 +1069,7 @@ mod restart_gate_tests {
     use super::*;
     use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
     use crate::services::discord::host_teardown_gate::test_support::{
-        Stored, busy_turn, inflight_needing_backfill, shared_on,
+        Stored, busy_turn, inflight_needing_backfill,
     };
     use axum::{
         Router,
@@ -1104,7 +1104,7 @@ mod restart_gate_tests {
         let tmux = ScriptedTmux::install();
         let (db, pool) = postgres().await;
         let config = crate::config::Config::default();
-        let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+        let engine = crate::policy_engine_for_test(&config).unwrap();
         let broadcast_tx = crate::eventbus::new_broadcast();
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
         let state = AppState {
@@ -1200,7 +1200,7 @@ mod restart_gate_tests {
             .iter()
             .find(|(label, ..)| *label == "process-runtime")
             .unwrap();
-        let shared = shared_on(&pool).await;
+        let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
         let _token = busy_turn(
             &shared,
             poise::serenity_prelude::ChannelId::new(*channel),

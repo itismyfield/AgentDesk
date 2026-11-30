@@ -2,9 +2,11 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, pending, wire};
 use crate::services::discord::host_defer_gate::tests::{
-    Case, Nameless, isolated_runtime_root, map_channel, postgres, with_second_bot,
+    Case, Nameless, isolated_runtime_root, map_channel, postgres,
 };
-use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, shared_on};
+use crate::services::discord::host_key_derivation::test_support::seed_row;
+use crate::services::discord::host_teardown_fixture_test_host::{shared_on, with_second_bot};
+use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key};
 use crate::services::discord::inflight;
 use crate::services::provider::ProviderKind;
 
@@ -67,8 +69,7 @@ async fn the_promote_gate_reads_the_channel_row_under_another_name_pg() {
         };
         if stored != Stored::Missing {
             let hash = Some(shared.token_hash.as_str());
-            let seed = crate::services::discord::host_key_derivation::tests::seed_row;
-            seed(&pool, "claude", hash, &key, channel.get(), raw).await;
+            seed_row(&pool, "claude", hash, &key, channel.get(), raw).await;
         }
         let held = gate(&shared, &provider, channel).await;
         let expected = matches!(stored, Stored::Hosted | Stored::Future);
@@ -119,9 +120,8 @@ async fn the_promote_gate_leaves_a_herdr_channel_to_its_turn_host_pg() {
             Some(state) => wire(&record(&row_owner, "n1", state)),
             None => wire(&pending(&row_owner, "n1")),
         };
-        let seed = crate::services::discord::host_key_derivation::tests::seed_row;
         let hash = Some(shared.token_hash.as_str());
-        seed(
+        seed_row(
             &pool,
             "claude",
             hash,
@@ -288,10 +288,9 @@ async fn the_promote_gate_starts_only_the_turn_that_moves_this_node_s_claude_bac
             true => wire(&stored),
             false => future_schema(&row_owner),
         };
-        let seed = crate::services::discord::host_key_derivation::tests::seed_row;
         let hash = Some(shared.token_hash.as_str());
         let key = channel_key(&shared, &name);
-        seed(&pool, "claude", hash, &key, channel.get(), Some(raw)).await;
+        seed_row(&pool, "claude", hash, &key, channel.get(), Some(raw)).await;
         assert_eq!(gate(&shared, &provider, channel).await, held, "{case}");
     }
     db.drop().await;

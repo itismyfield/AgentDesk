@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::discord::admin_host_guard::tests::api_child;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
-use crate::services::discord::host_teardown_gate::test_support::shared_on;
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::tui_prompt_dedupe::{self as dedupe, ClaudeSessionRotation};
 
 const OLD: &str = "af3ece1a-0000-4000-8000-000000008261";
@@ -536,7 +536,7 @@ impl Fixture {
 /// Serves the real runtime API on `pool`, so the selector hook writes and reads real rows.
 async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::AbortHandle {
     let config = crate::config::Config::default();
-    let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+    let engine = crate::policy_engine_for_test(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
     let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());

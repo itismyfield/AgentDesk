@@ -4,7 +4,7 @@ use super::super::start_idle;
 use crate::services::discord::SharedData;
 use crate::services::discord::admin_host_guard::tests::{ModeTmux, Tmux, api_child};
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
-use crate::services::discord::host_teardown_gate::test_support::runtime;
+use crate::services::discord::host_teardown_fixture_test_host::runtime;
 use crate::services::discord::queue_io::input_owner::{admission, routine};
 use crate::services::discord::router::message_handler::headless_turn::STARTS_RESOLVED;
 use crate::services::provider::ProviderKind;

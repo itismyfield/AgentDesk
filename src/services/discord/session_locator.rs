@@ -212,6 +212,11 @@ pub(super) async fn origin_deferred(
 
 #[cfg(unix)]
 pub use unix::RegistrationScope;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub fn observe_old_for_tests(id: i64, key: &str, channel: u64) -> bool {
+    unix::observe_old(id, key, channel)
+}
+
 #[cfg(all(unix, test))]
 use unix::created;
 

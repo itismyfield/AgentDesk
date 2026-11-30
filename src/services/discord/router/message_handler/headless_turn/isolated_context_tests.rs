@@ -1,6 +1,6 @@
 //! A headless routine run through the real headless start on its agent's primary channel: the
 //! channel's session, clear boundary and session row stay as they were from start to turn end.
-use crate::services::discord::SharedData;
+use crate::services::discord::{SharedData, host_teardown_fixture_test_host};
 use crate::services::discord::admin_host_guard::tests::{ModeTmux, Recorder, Tmux, api_child};
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::discord::health::{
@@ -8,7 +8,7 @@ use crate::services::discord::health::{
     start_reserved_headless_agent_turn_with_owner_channel,
 };
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
-use crate::services::discord::host_teardown_gate::test_support::{channel_key, shared_on};
+use crate::services::discord::host_teardown_gate::test_support::channel_key;
 use crate::services::discord::inflight::load_inflight_state_read_only;
 use crate::services::discord::router::message_handler::headless_turn::STARTS_RESOLVED;
 use crate::services::provider::ProviderKind;
@@ -94,7 +94,7 @@ async fn fixture() -> Fixture {
     crate::services::discord::internal_api::init(api.port, None);
     let (db, pool) = postgres().await;
     // A real token hash shape, so the runtime API accepts the identity a session hook names.
-    let mut shared = shared_on(&pool).await;
+    let mut shared = host_teardown_fixture_test_host::shared_on(&pool).await;
     Arc::get_mut(&mut shared).unwrap().token_hash = "discord_8117811781178117".to_string();
     let registry = Arc::new(HealthRegistry::new());
     registry
@@ -203,7 +203,7 @@ async fn start_turn(
 /// Serves the real runtime API on the fixture's database, so session hooks write real rows.
 async fn real_api(fixture: &Fixture) -> tokio::task::AbortHandle {
     let config = crate::config::Config::default();
-    let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+    let engine = crate::policy_engine_for_test(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
     let app = crate::server::routes::api_router_with_pg(

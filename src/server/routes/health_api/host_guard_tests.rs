@@ -6,8 +6,9 @@ use axum::http::{Request, StatusCode};
 use poise::serenity_prelude::ChannelId;
 use tower::ServiceExt;
 
+use crate::services::discord::host_teardown_fixture_test_host::{runtime, shared_on};
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, busy_turn, channel_key, runtime, seed, shared_on, turn_kept,
+    Stored, busy_turn, channel_key, seed, turn_kept,
 };
 
 async fn post_repair(
@@ -17,7 +18,7 @@ async fn post_repair(
 ) -> (StatusCode, serde_json::Value) {
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
-    let engine = crate::engine::PolicyEngine::new(&engine_config).unwrap();
+    let engine = crate::policy_engine_for_test(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
     let config = crate::config::Config::default();

@@ -5,8 +5,9 @@ use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, busy_turn, channel_key, seed, shared_on,
+    Stored, busy_turn, channel_key, seed,
 };
 use crate::services::discord::outbound::restart_report_types::RestartReportContext;
 use crate::services::discord::recovery_engine::o_cut_recorder;

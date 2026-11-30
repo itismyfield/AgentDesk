@@ -303,8 +303,8 @@ pub fn backfill_inflight_after_guard(provider: &ProviderKind, channel_id: Channe
     let _ = super::inflight::load_inflight_state(provider, channel_id.get());
 }
 
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 #[cfg(test)]
 mod row_provider_tests {

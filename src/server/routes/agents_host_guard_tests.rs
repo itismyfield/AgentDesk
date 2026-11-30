@@ -12,7 +12,7 @@ use crate::services::discord::host_teardown_gate::test_support::Stored;
 
 fn state(pool: sqlx::PgPool) -> AppState {
     let config = crate::config::Config::default();
-    let engine = crate::engine::PolicyEngine::new(&config).expect("policy engine");
+    let engine = crate::policy_engine_for_test(&config).expect("policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     AppState {
@@ -214,7 +214,8 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
 // change no turn, session row or dispatch; a legacy turn's stop marks its row as in main.
 #[tokio::test]
 async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
-    use crate::services::discord::host_teardown_gate::test_support::{nameless_turn, runtime};
+    use crate::services::discord::host_teardown_fixture_test_host::runtime;
+    use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;

@@ -80,7 +80,7 @@ impl Overlap {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
-            crate::services::discord::host_teardown_gate::test_support::runtime(&pool).await;
+            crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
         let provider = ProviderKind::Claude;
         crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel(), "c2")
             .await;

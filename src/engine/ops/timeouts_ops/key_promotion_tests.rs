@@ -1,5 +1,6 @@
 //! Session-kill and repair test on the DL key-promotion rig.
 #![cfg(unix)]
+use crate::services::discord::session_locator_fixture_test_support::PromotionRig;
 use rquickjs::Object;
 use serde_json::Value;
 
@@ -8,8 +9,7 @@ use serde_json::Value;
 async fn key_promotion_current_primary_policy_kill_and_repair_have_effect_pg() {
     // A policy holding the current primary or the kept alias acts on the one live session.
     for (channel, alias) in [(81190305, false), (81190315, true)] {
-        let rig =
-            crate::services::discord::session_locator::tests::PromotionRig::new(channel).await;
+        let rig = PromotionRig::new(channel).await;
         let before = rig.queue().await;
         let asked = rig.asked(alias).to_string();
         let runtime = rquickjs::Runtime::new().unwrap();

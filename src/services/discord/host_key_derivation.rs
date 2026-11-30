@@ -182,6 +182,10 @@ pub async fn routine_session_failure_admitted(
     matches!(teardown, KeyedTeardown::Cleared(_))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[path = "host_key_derivation_test_support.rs"]
+pub mod test_support;
+
 #[cfg(test)]
 #[path = "host_key_derivation_tests.rs"]
 pub(crate) mod tests;
