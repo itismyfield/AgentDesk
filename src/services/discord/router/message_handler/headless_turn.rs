@@ -914,7 +914,7 @@ async fn start_reserved_headless_turn_admitted(
             .as_ref()
             .map(|binding| binding.role_id.as_str()),
         &shared.token_hash,
-        turn_local_session,
+        false,
         shared.api_port,
     )
     .await;
