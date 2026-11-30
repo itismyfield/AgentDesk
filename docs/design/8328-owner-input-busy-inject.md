@@ -479,7 +479,7 @@ U 결정(코드 근거, w1 그대로):
 | A4a | `/stop`·`!stop` | `commands/control.rs:674`, `judged_stop.rs:352,449-458` | busy child를 inject로 옮겨 native stop 확인 유지. 흡수 전 Esc 회수(`Withdraw`)는 미전송 종료 + 재전송 요청 | S1-D |
 | A4b | agent/Herdr stop | `agents_stop.rs:45`, `codex_stop_delivery.rs:251,417,772` | Codex Tab 입력이 연 턴의 stop을 `anchor_bindings`·`awaiting_echo` 근거로 허용(지금은 later native turn이라 409) | S2 |
 | A5a | stale release | `stale_turn.rs:219,286` | 고아 행 해제 유지, 입력 결정권은 뺌 ◆ | S1-E |
-| A5b | lease release | `turn_lease.rs:71,148,273` | inspect에 `awaiting_echo` 노출 ◆ | S1-C |
+| A5b | lease release | `turn_finalizer/operator_release.rs`의 `active_lease`·`identity`, `release_on`, `OperatorRelease::claim` | inspect에 `awaiting_echo` 노출 ◆ | S1-C |
 | A6 | #4030 demotion | `foreign_recovery.rs:74,365`, `destructive_cancel_gate.rs:234` | `awaiting_echo`가 있으면 pane을 살아 있음으로 봄 ◆ | S1-C |
 | A7 | presence wake | `supervisor.rs:657,695,884` | wake 조건에서 토큰 제외(owner 보관 front), unknown 알림 조건에 `awaiting_echo` 추가, ➕는 합류 결합 뒤에만 ◇ | S1-A(➕), S1-C(wake·알림) |
 | A8 | #3277 deadline | `turn_finalizer/reconcile.rs:223,270,331` | 토큰 턴 유지, 귀속 대기는 자기 deadline ◆ | S1-C |
@@ -490,7 +490,7 @@ U 결정(코드 근거, w1 그대로):
 
 ## 10. #8432·#8430 경계
 
-- #8432와 겹치는 함수(표시만): `health/turn_deliver.rs:131,166`, `stale_turn.rs:219-302`, `turn_lease.rs:71-334`, `turn_finalizer/reconcile.rs:223-358`, `foreign_recovery.rs:74,365`. 구현은 #8432가 착지한 main 위에서 새 브랜치로 시작한다.
+- #8432와 겹치는 함수(표시만): `health/turn_deliver.rs:131,166`, `stale_turn.rs:219-302`, `turn_finalizer/operator_release.rs`의 `active_lease`·`identity`·`matching_inflight`·`release_on`·`OperatorRelease::{clear_late_projection, claim}`, `turn_finalizer/reconcile.rs:223-358`, `foreign_recovery.rs:74,365`. 구현은 #8432가 착지한 main 위에서 새 브랜치로 시작한다.
 - 목표 경로는 입력 liveness를 토큰 해제에 기대지 않는다(`Target8432` GREEN). 그래도 Cancel·stop·lease 손잡이 때문에 #8432는 필요하다.
 - #8430은 안전망으로 남는다.
 

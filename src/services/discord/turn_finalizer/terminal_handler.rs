@@ -8,6 +8,8 @@ pub(in crate::services::discord) mod native_policy;
 #[path = "policy_commit.rs"]
 mod policy_commit;
 pub(super) use policy_commit::PolicyCommit;
+#[path = "operator_release.rs"]
+pub(in crate::services::discord) mod operator_release;
 pub(in crate::services::discord) async fn handle_terminal(
     ledger: &mut HashMap<LedgerKey, LedgerEntry>,
     pending_admission: &mut HashMap<LedgerKey, PendingCompletionAdmission>,

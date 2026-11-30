@@ -35,7 +35,7 @@ main에서 재사용할 보장:
 | 원본/attempt·source inode·실행 nonce 검증 | `src/services/tui_input/human_frame/history/v2.rs:12`, `:23`, `:323`, `:395` | episode nonce와 input settlement의 영속 연결 |
 | 같은 episode/actor만 lease 해제 | `src/services/discord/turn_finalizer/episode.rs:47`, `:79`, `:89` | native ticket 전용 admission 및 완료 결과 기록 |
 | 늦은 stream write는 행 부활 불가 | `src/services/discord/inflight/save_store/identity_gate/guarded_read.rs:7` (RowAbsent 반환), `stream_loop_patch.rs:34` | 실제 TB tick·handoff·postloop 경합 시험으로 재확인 |
-| 운영자 release는 CAS, 큐·provider 보존, 성공 배송을 주장하지 않음 | `src/services/discord/turn_lease.rs:298`, `:309`, `:329` | 새 경로와 같은 episode 결과 경쟁만 연결; 명령 추가 없음 |
+| 운영자 release는 CAS, 큐·provider 보존, 성공 배송을 주장하지 않음 | `src/services/discord/turn_finalizer/operator_release.rs`의 `OperatorRelease::claim` | 새 경로와 같은 episode 결과 경쟁만 연결; 명령 추가 없음 |
 
 이슈 DoD 4개 중 main만으로 완전히 충족된 것은 없다. 위 leaf 보장은 재구현하지 않는다.
 
@@ -107,7 +107,7 @@ WARN은 `(ticket, episode, source incarnation)`에 대해 native idle 관측이 
 | `src/services/turn_orchestrator.rs:1948`, `:2015`, `:2042` TryStart/Restore/RecoveryKickoff | Inject/BootRestore. old 결과가 있으면 새 턴으로 remint하지 않음 |
 | `src/services/turn_orchestrator.rs:2393`, `:2400`, `:2408`, `:2435` Finish/IfToken/IfMatches/HardStop | Settle/AdjacentEnd. Complete는 O 증거 필요; Cancel은 별도 결과 |
 | `src/services/turn_orchestrator/clear_channel.rs:161`, `checked_purge.rs:32`, `queued_head/v2/control.rs:111`, `policy_close.rs:348` | 명시적 clear/취소·정책 결과를 기존 원본에 기록. drop/clear를 native 성공으로 바꾸지 않음 |
-| `src/services/discord/turn_lease.rs:298` 운영자 release | OperatorRelease. 먼저 이긴 결과 유지; 늦은 O Complete는 결과 덮기/재완료 0 |
+| `src/services/discord/turn_finalizer/operator_release.rs`의 `OperatorRelease::claim` 운영자 release | OperatorRelease. 먼저 이긴 결과 유지; 늦은 O Complete는 결과 덮기/재완료 0 |
 | `src/services/discord/turn_finalizer/episode.rs:89`, `:136` | Settle/ProjectionClear. actor CAS와 row CAS 사이 crash/debt 보존 |
 | `src/services/discord/turn_finalizer/completion_admission.rs:61`, `:89` | Kick. 입력 projection 정리·result 기록을 확인한 뒤 exactly-once wake claim |
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:602`, `queue_io/input_owner/drive.rs:88` | Kick/InjectHead. wake 병합 후 실제 head와 lease 재검증 |
@@ -120,7 +120,7 @@ WARN은 `(ticket, episode, source incarnation)`에 대해 native idle 관측이 
 ## 관련 노드와 함수 접점
 
 - **#8114** 착지 대기 head `41ace13c`는 이 기준 main에 없다는 브리프를 따른다. `provider_dispatch/owner_input.rs::{hand_busy, paste_busy, owner_drive, Registration::read_as, wake}`, `claude_tui/host_input/busy/herdr.rs`와 겹친다. busy TranscriptUnavailable 수리를 복제하지 않는다. busy 주입이 가능해지면 외부 run 합류가 더 자주 생기므로 #8148의 run membership은 별도 수용 조건이다. #8114의 sent/may-have-sent/awaited-clear 결과를 주입 실행 완료로 바꾸지 않는다.
-- **#8128** r3 리뷰 중. `turn_lease.rs::{release_on, OperatorRelease::claim}`, `turn_finalizer/episode.rs::{claim_episode, claim_normal_episode}`, `recovery_engine/restore_inflight.rs`, `commands/control/clear_teardown/execution_cleanup.rs`의 cleanup 경계와 겹친다. #8128의 재시작/Terminate exact execution 증거를 소비하고 herdr recovery를 선취하지 않는다. actual locator/endpoint를 ticket에 전달하는 인터페이스만 합의한다.
+- **#8128** r3 리뷰 중. `turn_finalizer/operator_release.rs::{release_on, OperatorRelease::claim}`, `turn_finalizer/episode.rs::{claim_episode, claim_normal_episode}`, `recovery_engine/restore_inflight.rs`, `commands/control/clear_teardown/execution_cleanup.rs`의 cleanup 경계와 겹친다. #8128의 재시작/Terminate exact execution 증거를 소비하고 herdr recovery를 선취하지 않는다. actual locator/endpoint를 ticket에 전달하는 인터페이스만 합의한다.
 - #7651 4a에 `NativeInputTicket + NativeInputSettlement + result-before-release + queue wake`를 정본 계약으로 넘긴다. 4b/4c 때 origin·headless 이전이 끝나면 compatibility adapter를 삭제한다. 새 TB 큐 parser를 남기지 않는다.
 
 ## 시험·관측으로 닫을 DoD

@@ -48,6 +48,9 @@ pub(in crate::services::discord) struct RuntimePorts {
         fn(&ProviderKind, u64) -> Option<RestartCompletionReport>,
     pub(in crate::services::discord) clear_loaded_restart_report:
         fn(Option<&RestartCompletionReport>),
+    #[cfg(unix)]
+    pub(in crate::services::discord) consent_endpoint:
+        fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
 }
 
 /// #3038 cluster F — live-placeholder/status-panel state: cleanup

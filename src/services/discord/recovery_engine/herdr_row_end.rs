@@ -169,7 +169,7 @@ pub(in crate::services::discord) fn request_row_end(
     super::task_supervisor::spawn_observed("herdr_row_end_request", async move {
         let _ending = ending;
         if ask == RowEndAsk::Input {
-            super::herdr_server_replaced::ensure_server(channel.get()).await;
+            super::herdr_server_replaced::ensure_server(&shared, channel.get()).await;
         }
         let transition = shared
             .session_transition_locks

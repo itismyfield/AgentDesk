@@ -727,7 +727,7 @@ host_parity:
     verdict: 같음
     owner: 기존 수동 정산 유지. Z는 `/stop`의 확인된 종료 증거와 공통 exact 정산을 사용
     evidence: '`src/server/routes/domains/runtime.rs:17–20`, `src/server/routes/turn_lease.rs:15,33`, `src/cli/turn_lease.rs:4–28,44–55`,
-      `src/services/discord/turn_lease/registry.rs:15–37`, `src/services/discord/turn_lease.rs:148–166,232–241,272–325`'
+      `src/services/discord/turn_lease/registry.rs:15–37`, `src/services/discord/turn_finalizer/operator_release.rs`의 `release_on`, `OperatorRelease::claim`'
   - feature_id: cancel-stop
     scope: API `POST /api/agents/{id}/turn/stop`
     tmux: 활성 세션을 골라 queue 보존 stop을 실행하고 결과 응답
