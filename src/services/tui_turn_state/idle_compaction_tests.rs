@@ -241,13 +241,14 @@ fn a_conversation_record_inside_a_compaction_still_breaks_it() {
         json!({"type":"result","result":"old result"}),
         json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}),
         json!({"type":"permission-mode"}),
+        json!({"type":"system","subtype":"scheduled_task_fire"}),
         json!({"type":"attachment","attachment":{"type":"hook_success","hookEvent":"Stop","stdout":added}}),
     ] {
-        assert_ne!(
-            observe(bracketed(extra.clone())),
-            TuiTurnState::Idle,
-            "{extra}"
-        );
+        let mut before_summary = bracketed(extra.clone());
+        before_summary.swap(2, 3);
+        for records in [bracketed(extra.clone()), before_summary] {
+            assert_ne!(observe(records), TuiTurnState::Idle, "{extra}");
+        }
     }
 }
 
