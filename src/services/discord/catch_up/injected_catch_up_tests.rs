@@ -1,6 +1,8 @@
 //! Neither catch-up phase replays a message an injection already put into a pane, from the
 //! process table or the provider file; a channel that never injected scans as before.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 use crate::services::discord;
 use crate::services::discord::inject_disposition::{self, InjectionOutcome, test_support};
@@ -470,11 +472,16 @@ async fn leaseless_runtime_takes_the_queue_drain_retry_as_before() {
     );
 }
 
-struct SweepAt(chrono::DateTime<chrono::Utc>, std::time::Instant);
+struct SweepAt {
+    wall: chrono::DateTime<chrono::Utc>,
+    instant: std::time::Instant,
+    samples: AtomicUsize,
+}
 
 impl crate::services::discord::catch_up::clock::CatchUpClock for SweepAt {
     fn sample(&self) -> (chrono::DateTime<chrono::Utc>, std::time::Instant) {
-        (self.0, self.1)
+        self.samples.fetch_add(1, Ordering::Relaxed);
+        (self.wall, self.instant)
     }
 }
 
@@ -498,18 +505,22 @@ async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
             channel_id, message, HUMAN_ID, false, text,
         )]);
         let (wall, instant) = (chrono::Utc::now(), std::time::Instant::now());
-        let mut queued = Vec::new();
+        let mut sweeps = Vec::new();
         for later in [0, 150] {
-            let at = SweepAt(
-                wall + chrono::Duration::seconds(later),
-                instant + Duration::from_secs(later as u64),
-            );
+            let at = SweepAt {
+                wall: wall + chrono::Duration::seconds(later),
+                instant: instant + Duration::from_secs(later as u64),
+                samples: AtomicUsize::new(0),
+            };
             run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&at)).await;
-            queued.push(queued_sources(&shared, channel_id).await == vec![message]);
+            sweeps.push((
+                at.samples.load(Ordering::Relaxed),
+                queued_sources(&shared, channel_id).await == vec![message],
+            ));
         }
-        observed.push(queued);
+        observed.push(sweeps);
     }
     pool.close().await;
     fixture.drop().await;
-    assert_eq!(observed, [[false, true], [false, false]]);
+    assert_eq!(observed, [[(1, false), (1, true)], [(1, false), (1, false)]]);
 }

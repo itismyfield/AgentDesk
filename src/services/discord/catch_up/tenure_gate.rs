@@ -216,11 +216,9 @@ fn system_sample() -> (DateTime<Utc>, Instant) {
 pub(super) async fn sweep_allowed_at(
     shared: &SharedData,
     provider: &ProviderKind,
-    clock: &dyn super::clock::CatchUpClock,
+    sample: (DateTime<Utc>, Instant),
 ) -> bool {
-    history_allowed(shared, provider, clock.sample())
-        .await
-        .is_ok()
+    history_allowed(shared, provider, sample).await.is_ok()
 }
 
 /// [`sweep_allowed_at`] on the system clock.

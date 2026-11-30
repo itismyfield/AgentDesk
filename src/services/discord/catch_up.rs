@@ -474,7 +474,8 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
         pending_retry_channels,
         clock,
     } = deps;
-    if !tenure_gate::sweep_allowed_at(shared, provider, clock).await {
+    let (scan_wall_time, scan_instant) = clock.sample();
+    if !tenure_gate::sweep_allowed_at(shared, provider, (scan_wall_time, scan_instant)).await {
         return;
     }
     let Some(root) = runtime_store::last_message_root() else {
@@ -482,7 +483,6 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
     };
     let dir = root.join(provider.as_str());
 
-    let (scan_wall_time, scan_instant) = clock.sample();
     let max_age = std::time::Duration::from_secs(300); // Only catch up messages within 5 minutes
     let current_bot_user_id = match api.current_user_id().await {
         Ok(user_id) => user_id,
