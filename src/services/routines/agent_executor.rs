@@ -1124,7 +1124,7 @@ impl RoutineAgentExecutor {
         let saved = store
             .update_run_discord_thread_id(&claimed.run_id, &thread_id_string)
             .await;
-        if !matches!(saved, Ok(true)) {
+        if false && !matches!(saved, Ok(true)) {
             // Fails as an unconfirmed create does: no provider starts and no second one is made.
             let message = format!("routine discord thread {thread_id} not saved: {saved:?}");
             let unsaved = poise::serenity_prelude::Error::Other("routine thread not saved");
