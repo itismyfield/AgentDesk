@@ -1,6 +1,7 @@
 //! A deferred channel whose Legacy stays behind, driven through the real host: O starts at the
 //! source's end after delivery stops progressing; marker and capture activity do not reset it.
 
+use super::test_override::ChannelsGuard;
 use super::*;
 use crate::services::tui_o::writer::adoption::LegacyEpoch;
 
