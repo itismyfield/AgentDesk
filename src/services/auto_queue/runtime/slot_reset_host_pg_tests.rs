@@ -31,12 +31,10 @@ pub(crate) mod host {
     use super::runtime_clears_after_done;
     use crate::config::TestEnvVarGuard;
     use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::ke_assembly_test_host::archive_fixture::ArchiveFixture;
     use crate::services::auto_queue::runtime::{
         clear_slot_threads_for_slot_pg, reset_slot_thread_bindings_excluding_pg,
-        test_support::{
-            archive_fixture::ArchiveFixture, runtime_clear_completion_count,
-            runtime_target_session_keys,
-        },
+        test_support::{runtime_clear_completion_count, runtime_target_session_keys},
     };
     use crate::services::discord::health::slot_row_host_refusal;
     use crate::services::discord::host_teardown_gate::test_support::{
