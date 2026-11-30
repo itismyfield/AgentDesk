@@ -261,3 +261,75 @@ async fn an_unobserved_held_context_leaves_later_ambient_metadata_intact() {
     let actual = census_scope(tag.clone(), context.run(async { current_census() })).await;
     assert_eq!(actual, tag);
 }
+
+// Cleanup reach is O only where O owns the channel or its transcript turns, unknown where ownership
+// is undecided, and Legacy for every released, deferred, pending or unselected channel.
+#[test]
+fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+    use CleanupReach::{Legacy, O, Unknown};
+    let both = |channel, expected| {
+        for kind in [None, Some(ClaudeTui)] {
+            assert_eq!(cleanup_reach(channel, kind), expected, "{channel} {kind:?}");
+        }
+    };
+    both(8_480_001, Legacy);
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {}, "tui_o": {"writer": {"channels": [8_480_011]}},
+        "agents": [{"id": "w", "name": "W", "channels": {
+            "claude": {"id": "8480011", "runtime": "tui"}, "codex": {"id": "8480012", "runtime": "tui"}
+        }}],
+    }))
+    .unwrap();
+    for (state, expected) in [(Adoption::Committed, O), (Adoption::Held, O)] {
+        let boot = BootChannels::validate(&config).unwrap().adopted(state);
+        let _boot = test_override::force_boot(boot);
+        both(8_480_011, expected);
+        both(8_480_099, Legacy);
+        assert_eq!(
+            cleanup_reach(8_480_012, Some(CodexTui)),
+            Legacy,
+            "unselected TUI"
+        );
+        assert_eq!(
+            cleanup_reach(8_480_011, Some(CodexTui)),
+            Unknown,
+            "kind mismatch"
+        );
+    }
+    {
+        let _empty = test_override::force_channels(&[]);
+        both(8_480_011, Legacy);
+    }
+    let _pending = test_override::force_candidates(&[
+        (8_480_021, ClaudeTui),
+        (8_480_022, ClaudeTui),
+        (8_480_023, ClaudeTui),
+    ]);
+    let candidate = |c| test_override::with_channels(|boot| boot?.candidate(c).cloned()).unwrap();
+    candidate(8_480_021).release_for_test(8_480_021);
+    assert!(candidate(8_480_022).defer_for_test(8_480_022));
+    for channel in [8_480_021, 8_480_022, 8_480_023] {
+        both(channel, Legacy);
+    }
+    assert_eq!(
+        candidate(8_480_023).peek(),
+        Adoption::Pending,
+        "a peek keeps it pending"
+    );
+    test_override::with_channels(|boot| {
+        boot.unwrap()
+            .record_child_fixture(&crate::services::tui_o::store::Initialized {
+                channel: 8_480_024,
+                sources: Vec::new(),
+                initial_anchor: 0,
+                build_digest: "fixture".into(),
+                at: chrono::Utc::now(),
+                policy_parent: Some(99),
+            })
+    });
+    both(8_480_024, Unknown);
+    let _transcript = crate::services::tui_o::turn_mode::TestConfirmation::new(8_480_021);
+    both(8_480_021, O);
+}
