@@ -12,19 +12,32 @@ use std::sync::Arc;
 use crate::engine::PolicyEngine;
 use crate::services::engine_runtime::health_port::AppHealthRegistry;
 
-/// Shared application state passed to all route handlers.
-#[derive(Clone)]
-pub struct AppState {
+/// Shared application state passed to all route handlers; `R` is the runtime health registry.
+pub struct AppState<R = AppHealthRegistry> {
     pub pg_pool: Option<sqlx::PgPool>,
     pub engine: PolicyEngine,
     pub config: Arc<crate::config::Config>,
     pub broadcast_tx: crate::eventbus::BroadcastTx,
     pub batch_buffer: crate::eventbus::BatchBuffer,
-    pub health_registry: Option<Arc<AppHealthRegistry>>,
+    pub health_registry: Option<Arc<R>>,
     pub cluster_instance_id: Option<String>,
 }
 
-impl AppState {
+impl<R> Clone for AppState<R> {
+    fn clone(&self) -> Self {
+        Self {
+            pg_pool: self.pg_pool.clone(),
+            engine: self.engine.clone(),
+            config: self.config.clone(),
+            broadcast_tx: self.broadcast_tx.clone(),
+            batch_buffer: self.batch_buffer.clone(),
+            health_registry: self.health_registry.clone(),
+            cluster_instance_id: self.cluster_instance_id.clone(),
+        }
+    }
+}
+
+impl<R> AppState<R> {
     pub fn pg_pool_ref(&self) -> Option<&sqlx::PgPool> {
         self.pg_pool.as_ref()
     }
@@ -46,8 +59,8 @@ impl AppState {
     }
 }
 
-impl From<&AppState> for crate::services::session_forwarding::ForwardCallerContext {
-    fn from(state: &AppState) -> Self {
+impl<R> From<&AppState<R>> for crate::services::session_forwarding::ForwardCallerContext {
+    fn from(state: &AppState<R>) -> Self {
         Self {
             pg_pool: state.pg_pool.clone(),
             config: state.config.clone(),

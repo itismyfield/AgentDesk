@@ -61,8 +61,8 @@ impl Decision {
     }
 }
 
-pub(crate) async fn idle_cleanup_candidates(
-    State(state): State<AppState>,
+pub(crate) async fn idle_cleanup_candidates<R>(
+    State(state): State<AppState<R>>,
     headers: HeaderMap,
     Json(page): Json<CandidatePage>,
 ) -> Result<Json<CandidateReply>, Error> {

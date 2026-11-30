@@ -174,8 +174,8 @@ async fn store_submitted_order_on_pg(
     Ok(outcome)
 }
 
-pub(super) async fn submit_order_with_pg(
-    state: &AppState,
+pub(super) async fn submit_order_with_pg<R>(
+    state: &AppState<R>,
     run_id: &str,
     headers: &HeaderMap,
     principal: Option<&RequestPrincipal>,
@@ -332,8 +332,8 @@ pub(super) async fn submit_order_with_pg(
     ))
 }
 
-pub async fn submit_order(
-    State(state): State<AppState>,
+pub async fn submit_order<R>(
+    State(state): State<AppState<R>>,
     Path(run_id): Path<String>,
     headers: HeaderMap,
     principal: Option<Extension<RequestPrincipal>>,

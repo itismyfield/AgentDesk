@@ -898,7 +898,7 @@ async fn terminal_waiting_status_keeps_a_successor_active_pg() {
     let pool = db.connect_and_migrate().await;
     let config = crate::config::Config::default();
     let broadcast_tx = crate::eventbus::new_broadcast();
-    let state = crate::app_state::AppState {
+    let state = crate::app_state::AppState::<discord::health::HealthRegistry> {
         pg_pool: Some(pool.clone()),
         engine: crate::engine::PolicyEngine::new(&config).unwrap(),
         config: Arc::new(config),

@@ -116,7 +116,7 @@ async fn probe_receiver(
 ) {
     let config = crate::config::Config::default();
     let broadcast_tx = crate::eventbus::new_broadcast();
-    let state = crate::app_state::AppState {
+    let state = crate::server::routes::AppState {
         pg_pool: None,
         engine: crate::engine::PolicyEngine::new(&config).unwrap(),
         config: Arc::new(config),
