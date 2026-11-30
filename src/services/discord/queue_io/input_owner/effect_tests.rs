@@ -209,6 +209,7 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
         .enable_all()
         .build()
         .unwrap();
+    let _entered = runtime.enter();
     for (channel, moved) in [(8_459_221, false), (8_459_222, true)] {
         warm_pre_key_hold(&runtime, channel, moved);
     }

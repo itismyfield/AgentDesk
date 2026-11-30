@@ -373,7 +373,10 @@ async fn recover_retained_fronts(cases: &[(u64, bool, bool)]) {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|bind| bind["receipt"] == "t-10")
+                    .find(|bind| {
+                        let receipt = bind["receipt"].as_str();
+                        receipt.is_some_and(|receipt| receipt.starts_with("tk:t-10:"))
+                    })
                     .unwrap()
                     .clone();
                 let attempt = serde_json::from_value(json!({
