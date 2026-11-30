@@ -9,6 +9,8 @@ use sqlx::{PgPool, Row};
 
 mod storage_jobs;
 
+use super::worker_registry::WorkerExecutionScope;
+
 use self::storage_jobs::{
     MemoryMementoConsolidationJob, StorageDbRetentionJob, StorageHangDumpCleanupJob,
     StorageTargetSweepJob, StorageTmpPipelineSweepJob, StorageWorktreeOrphanSweepJob,
@@ -75,6 +77,10 @@ impl MaintenanceSchedule {
 pub(crate) trait MaintenanceJob: Send + Sync {
     fn name(&self) -> &'static str;
     fn schedule(&self) -> MaintenanceSchedule;
+    /// Worker-local jobs clean the files of the node they run on; leader jobs act on shared state.
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::LeaderOnly
+    }
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a>;
 }
 
@@ -117,6 +123,14 @@ impl MaintenanceJobRegistry {
 
     fn jobs(&self) -> &[Arc<dyn MaintenanceJob>] {
         self.jobs.as_ref().as_slice()
+    }
+
+    /// Jobs one scheduler loop runs; each keeps its full-registry index, which sets its boot stagger.
+    fn jobs_in(
+        &self,
+        _scope: WorkerExecutionScope,
+    ) -> impl Iterator<Item = (usize, &Arc<dyn MaintenanceJob>)> {
+        self.jobs.iter().enumerate()
     }
 }
 
@@ -353,18 +367,22 @@ struct MaintenanceJobState {
 pub(crate) async fn scheduler_loop(
     pg_pool: Arc<PgPool>,
     prompt_manifest_retention: crate::config::PromptManifestRetentionConfig,
+    scope: WorkerExecutionScope,
 ) {
     let registry = MaintenanceJobRegistry::static_registry_with_config(prompt_manifest_retention);
     let store: Arc<dyn MaintenanceJobStore> =
         Arc::new(PgMaintenanceJobStore::new(pg_pool.as_ref().clone()));
 
     tracing::info!(
-        job_count = registry.jobs().len(),
+        scope = scope.as_doc_str(),
+        job_count = registry.jobs_in(scope).count(),
         "maintenance scheduler started"
     );
     run_scheduler_loop(
         pg_pool.as_ref().clone(),
         registry,
+        scope,
+        &crate::services::platform::hostname_short(),
         store,
         DEFAULT_SCHEDULER_TICK,
         None,
@@ -374,22 +392,29 @@ pub(crate) async fn scheduler_loop(
 
 pub(crate) async fn list_job_statuses_pg(pg_pool: PgPool) -> Vec<MaintenanceJobStatus> {
     let store: Arc<dyn MaintenanceJobStore> = Arc::new(PgMaintenanceJobStore::new(pg_pool));
-    build_job_statuses(&MaintenanceJobRegistry::static_registry(), store).await
+    build_job_statuses(
+        &MaintenanceJobRegistry::static_registry(),
+        &crate::services::platform::hostname_short(),
+        store,
+    )
+    .await
 }
 
 async fn run_scheduler_loop(
     pg_pool: PgPool,
     registry: MaintenanceJobRegistry,
+    scope: WorkerExecutionScope,
+    node: &str,
     store: Arc<dyn MaintenanceJobStore>,
     tick_interval: Duration,
     max_completed_runs: Option<usize>,
 ) {
-    let mut next_runs = initialize_next_runs(&registry, store.clone()).await;
+    let mut next_runs = initialize_next_runs(&registry, scope, node, store.clone()).await;
     let mut completed_runs = 0usize;
 
     loop {
         let now = Utc::now();
-        for (index, job) in registry.jobs().iter().enumerate() {
+        for (index, job) in registry.jobs_in(scope) {
             let job_name = job.name().to_string();
             let next_run = match next_runs.get(&job_name).copied() {
                 Some(value) => value,
@@ -400,14 +425,15 @@ async fn run_scheduler_loop(
                 continue;
             }
 
-            run_job_once(pg_pool.clone(), job.clone(), store.clone()).await;
+            let record = record_name(job.as_ref(), node);
+            run_job_once(pg_pool.clone(), job.clone(), &record, store.clone()).await;
             completed_runs = completed_runs.saturating_add(1);
 
             let next = add_duration(Utc::now(), job.schedule().every);
             next_runs.insert(job_name, next);
             write_metric_ignore(
                 store.as_ref(),
-                &kv_key(job.name(), "next_run_ms"),
+                &kv_key(&record, "next_run_ms"),
                 &datetime_to_millis(next).to_string(),
             )
             .await;
@@ -423,19 +449,22 @@ async fn run_scheduler_loop(
 
 async fn initialize_next_runs(
     registry: &MaintenanceJobRegistry,
+    scope: WorkerExecutionScope,
+    node: &str,
     store: Arc<dyn MaintenanceJobStore>,
 ) -> std::collections::HashMap<String, DateTime<Utc>> {
     let now = Utc::now();
     let mut next_runs = std::collections::HashMap::new();
 
-    for (index, job) in registry.jobs().iter().enumerate() {
-        let last_run_ms = read_i64(store.as_ref(), &kv_key(job.name(), "last_run_ms")).await;
+    for (index, job) in registry.jobs_in(scope) {
+        let record = record_name(job.as_ref(), node);
+        let last_run_ms = read_i64(store.as_ref(), &kv_key(&record, "last_run_ms")).await;
         let last_run = last_run_ms.and_then(datetime_from_millis);
         let next_run = startup_next_run(job.schedule(), last_run, now, index);
 
         write_metric_ignore(
             store.as_ref(),
-            &kv_key(job.name(), "next_run_ms"),
+            &kv_key(&record, "next_run_ms"),
             &datetime_to_millis(next_run).to_string(),
         )
         .await;
@@ -448,6 +477,7 @@ async fn initialize_next_runs(
 async fn run_job_once(
     pg_pool: PgPool,
     job: Arc<dyn MaintenanceJob>,
+    record: &str,
     store: Arc<dyn MaintenanceJobStore>,
 ) {
     let started_at = Utc::now();
@@ -461,10 +491,10 @@ async fn run_job_once(
         "maintenance job started"
     );
 
-    write_metric_ignore(store.as_ref(), &kv_key(job_name, "last_status"), "running").await;
+    write_metric_ignore(store.as_ref(), &kv_key(record, "last_status"), "running").await;
     write_metric_ignore(
         store.as_ref(),
-        &kv_key(job_name, "last_started_ms"),
+        &kv_key(record, "last_started_ms"),
         &started_ms,
     )
     .await;
@@ -474,24 +504,19 @@ async fn run_job_once(
     let elapsed_ms = duration_millis_i64(elapsed).to_string();
     let finished_ms = datetime_to_millis(Utc::now()).to_string();
 
-    increment_counter(store.as_ref(), &kv_key(job_name, "run_count")).await;
+    increment_counter(store.as_ref(), &kv_key(record, "run_count")).await;
+    write_metric_ignore(store.as_ref(), &kv_key(record, "last_run_ms"), &finished_ms).await;
     write_metric_ignore(
         store.as_ref(),
-        &kv_key(job_name, "last_run_ms"),
-        &finished_ms,
-    )
-    .await;
-    write_metric_ignore(
-        store.as_ref(),
-        &kv_key(job_name, "last_duration_ms"),
+        &kv_key(record, "last_duration_ms"),
         &elapsed_ms,
     )
     .await;
 
     match result {
         Ok(()) => {
-            write_metric_ignore(store.as_ref(), &kv_key(job_name, "last_status"), "ok").await;
-            write_metric_ignore(store.as_ref(), &kv_key(job_name, "last_error"), "").await;
+            write_metric_ignore(store.as_ref(), &kv_key(record, "last_status"), "ok").await;
+            write_metric_ignore(store.as_ref(), &kv_key(record, "last_error"), "").await;
             tracing::info!(
                 job = job_name,
                 duration_ms = duration_millis_i64(elapsed),
@@ -501,9 +526,9 @@ async fn run_job_once(
         }
         Err(error) => {
             let message = error.to_string();
-            increment_counter(store.as_ref(), &kv_key(job_name, "failure_count")).await;
-            write_metric_ignore(store.as_ref(), &kv_key(job_name, "last_status"), "error").await;
-            write_metric_ignore(store.as_ref(), &kv_key(job_name, "last_error"), &message).await;
+            increment_counter(store.as_ref(), &kv_key(record, "failure_count")).await;
+            write_metric_ignore(store.as_ref(), &kv_key(record, "last_status"), "error").await;
+            write_metric_ignore(store.as_ref(), &kv_key(record, "last_error"), &message).await;
             tracing::warn!(
                 job = job_name,
                 duration_ms = duration_millis_i64(elapsed),
@@ -517,33 +542,34 @@ async fn run_job_once(
 
 async fn build_job_statuses(
     registry: &MaintenanceJobRegistry,
+    node: &str,
     store: Arc<dyn MaintenanceJobStore>,
 ) -> Vec<MaintenanceJobStatus> {
     let mut statuses = Vec::with_capacity(registry.jobs().len());
     let now = Utc::now();
 
     for (index, job) in registry.jobs().iter().enumerate() {
-        let last_run_ms = read_i64(store.as_ref(), &kv_key(job.name(), "last_run_ms")).await;
-        let persisted_next_ms = read_i64(store.as_ref(), &kv_key(job.name(), "next_run_ms")).await;
-        let last_duration_ms =
-            read_i64(store.as_ref(), &kv_key(job.name(), "last_duration_ms")).await;
-        let run_count = match read_i64(store.as_ref(), &kv_key(job.name(), "run_count")).await {
+        let record = record_name(job.as_ref(), node);
+        let last_run_ms = read_i64(store.as_ref(), &kv_key(&record, "last_run_ms")).await;
+        let persisted_next_ms = read_i64(store.as_ref(), &kv_key(&record, "next_run_ms")).await;
+        let last_duration_ms = read_i64(store.as_ref(), &kv_key(&record, "last_duration_ms")).await;
+        let run_count = match read_i64(store.as_ref(), &kv_key(&record, "run_count")).await {
             Some(value) => value,
             None => 0,
         };
-        let failure_count =
-            match read_i64(store.as_ref(), &kv_key(job.name(), "failure_count")).await {
-                Some(value) => value,
-                None => 0,
-            };
-        let last_status = match read_string(store.as_ref(), &kv_key(job.name(), "last_status"))
+        let failure_count = match read_i64(store.as_ref(), &kv_key(&record, "failure_count")).await
+        {
+            Some(value) => value,
+            None => 0,
+        };
+        let last_status = match read_string(store.as_ref(), &kv_key(&record, "last_status"))
             .await
             .filter(|value| !value.trim().is_empty())
         {
             Some(value) => value,
             None => "never".to_string(),
         };
-        let last_error = read_string(store.as_ref(), &kv_key(job.name(), "last_error"))
+        let last_error = read_string(store.as_ref(), &kv_key(&record, "last_error"))
             .await
             .filter(|value| !value.trim().is_empty());
 
@@ -671,8 +697,12 @@ fn datetime_millis_to_rfc3339(value: i64) -> Option<String> {
     datetime_from_millis(value).map(|datetime| datetime.to_rfc3339())
 }
 
-fn kv_key(job_name: &str, field: &str) -> String {
-    format!("maintenance_job:{job_name}:{field}")
+fn kv_key(record: &str, field: &str) -> String {
+    format!("maintenance_job:{record}:{field}")
+}
+
+fn record_name(job: &dyn MaintenanceJob, _node: &str) -> String {
+    job.name().to_string()
 }
 
 /// Registry-membership assertions. Lives outside the removed SQLite-only gate

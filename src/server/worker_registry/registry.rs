@@ -227,6 +227,7 @@ impl SupervisedWorkerRegistry {
                         super::super::maintenance::scheduler_loop(
                             maintenance_pg_pool,
                             prompt_manifest_retention,
+                            spec.execution_scope,
                         )
                         .await;
                     }
