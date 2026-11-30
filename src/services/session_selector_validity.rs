@@ -96,14 +96,6 @@ fn selector_file_observed_growth(selector: &str, activity: SelectorFileActivity)
     grew
 }
 
-#[cfg(test)]
-pub(crate) fn clear_selector_observations_for_tests() {
-    SELECTOR_OBSERVATIONS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clear();
-}
-
 fn normalized(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
@@ -148,8 +140,15 @@ fn selector_file_recently_growing(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn clear_selector_observations_for_tests() {
+        SELECTOR_OBSERVATIONS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+    }
 
     fn selector_observation_test_lock() -> std::sync::MutexGuard<'static, ()> {
         crate::config::shared_test_env_lock()
