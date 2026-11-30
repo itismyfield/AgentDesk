@@ -16,7 +16,8 @@ use super::super::{
 };
 use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
 use crate::services::discord::host_defer_gate::tests::{Case, map_channel, postgres};
-use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, shared_on};
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key};
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
 

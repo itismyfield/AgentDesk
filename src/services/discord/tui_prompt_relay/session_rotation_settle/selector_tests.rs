@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::discord::admin_host_guard::tests::api_child;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
-use crate::services::discord::host_teardown_gate::test_support::shared_on;
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::tui_prompt_dedupe::{self as dedupe, ClaudeSessionRotation};
 
 const OLD: &str = "af3ece1a-0000-4000-8000-000000008261";

@@ -99,7 +99,7 @@ impl Node {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut shared =
-            crate::services::discord::host_teardown_gate::test_support::shared_on(&pool).await;
+            crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
         let registry = Arc::new(HealthRegistry::new());
         Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
         registry.register("claude".into(), shared.clone()).await;
@@ -1094,7 +1094,7 @@ fn e07_root_replaced_retired_is_not_http_success_pg() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
-            crate::services::discord::host_teardown_gate::test_support::runtime(&pool).await;
+            crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
         let provider = ProviderKind::Claude;
         crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel(), "e07-clear")
             .await;

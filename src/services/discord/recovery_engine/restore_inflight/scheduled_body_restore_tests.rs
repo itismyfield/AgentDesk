@@ -1,8 +1,7 @@
 //! Restart recovery delivering a scheduled snapshot answer through each direct body path.
 
-use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, channel_key, seed, shared_on,
-};
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
 use crate::services::discord::inflight;
 use crate::services::discord::outbound::restart_report_types::RestartReportContext;
 use crate::services::discord::recovery_engine::o_cut_recorder;

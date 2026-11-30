@@ -35,6 +35,8 @@ pub(crate) mod host_defer_gate;
 pub(crate) mod host_key_derivation;
 pub(crate) mod host_liveness;
 pub(crate) mod host_teardown_gate;
+#[cfg(test)]
+pub(crate) mod host_teardown_fixture_test_host;
 pub(crate) mod http;
 mod id_bridge;
 mod idle_detector;

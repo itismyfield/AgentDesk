@@ -1069,7 +1069,7 @@ mod restart_gate_tests {
     use super::*;
     use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
     use crate::services::discord::host_teardown_gate::test_support::{
-        Stored, busy_turn, inflight_needing_backfill, shared_on,
+        Stored, busy_turn, inflight_needing_backfill,
     };
     use axum::{
         Router,
@@ -1200,7 +1200,7 @@ mod restart_gate_tests {
             .iter()
             .find(|(label, ..)| *label == "process-runtime")
             .unwrap();
-        let shared = shared_on(&pool).await;
+        let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
         let _token = busy_turn(
             &shared,
             poise::serenity_prelude::ChannelId::new(*channel),

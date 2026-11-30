@@ -372,7 +372,7 @@ mod pg {
         HostedLocation, HostedOwner, HostedState,
     };
     use crate::services::discord::health::o_transition::{Target, resolve_context};
-    use crate::services::discord::host_teardown_gate::test_support::runtime;
+    use crate::services::discord::host_teardown_fixture_test_host::runtime;
     use crate::services::session_host::herdr_socket_rig_tests::{
         HerdrRig, KEY, NODE, PANE, SESSION,
     };

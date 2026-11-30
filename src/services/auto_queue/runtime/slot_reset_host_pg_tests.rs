@@ -36,10 +36,10 @@ pub(crate) mod host {
         clear_slot_threads_for_slot_pg, reset_slot_thread_bindings_excluding_pg,
         test_support::{runtime_clear_completion_count, runtime_target_session_keys},
     };
-    use crate::services::discord::health::slot_row_host_refusal;
+    use crate::services::discord::{health::slot_row_host_refusal, host_teardown_fixture_test_host};
     use crate::services::discord::host_teardown_gate::test_support::{
         Stored, busy_turn, channel_key, inflight_needing_backfill, mailbox_turn_active,
-        nameless_turn, running_session, runtime, runtime_state, seed, shared_on,
+        nameless_turn, running_session, runtime_state, seed,
     };
 
     /// Where `tmux` resolves: a live isolated server, a missing binary, or no server socket.
@@ -616,7 +616,7 @@ pub(crate) mod host {
         crate::services::discord::install_engine_probes();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let (shared, registry) = runtime(&pool).await;
+        let (shared, registry) = host_teardown_fixture_test_host::runtime(&pool).await;
         let conditions = [Tmux::LiveServer, Tmux::MissingBinary, Tmux::NoServerSocket];
         for (round, condition) in conditions.into_iter().enumerate() {
             let tmux = TmuxEnv::install(condition);
@@ -738,8 +738,8 @@ pub(crate) mod host {
         crate::services::discord::install_engine_probes();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let (shared, registry) = runtime(&pool).await;
-        let qwen = shared_on(&pool).await;
+        let (shared, registry) = host_teardown_fixture_test_host::runtime(&pool).await;
+        let qwen = host_teardown_fixture_test_host::shared_on(&pool).await;
         registry.register("qwen".to_string(), qwen.clone()).await;
         let conditions = [Tmux::LiveServer, Tmux::MissingBinary, Tmux::NoServerSocket];
         for (round, condition) in conditions.into_iter().enumerate() {
