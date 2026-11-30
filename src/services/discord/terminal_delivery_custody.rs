@@ -443,7 +443,7 @@ fn observes_retained_at(
     Ok(false)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn drain_for_test<F, Fut>(resume: F) -> Result<usize, String>
 where
     F: FnMut(Value, Arc<CustodyCheckpoint>) -> Fut,

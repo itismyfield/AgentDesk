@@ -1,5 +1,4 @@
 use super::completion_delivery::BEFORE_CLAIM;
-pub(in crate::services::discord) use super::completion_delivery::before_claim;
 use super::*;
 use crate::services::discord::outbound::{
     completed_turn_ledger, o_delivery_evidence::tests::Fixture,

@@ -9,7 +9,7 @@ use crate::services::provider::session_probe::SessionLiveness;
 /// shape-identical to a live-but-idle row (#3154/#3540 require live Watcher
 /// rebinds to survive restarts). Only a *runtime* probe can tell them apart,
 /// tests inject the runtime verdict through this trait.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) trait WatcherLiveness {
     /// True only when the watcher owning `state` is *provably* dead **or
     /// idle-stuck**: no runtime activity has advanced within
