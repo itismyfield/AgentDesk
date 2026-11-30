@@ -34,9 +34,9 @@ use super::gateway::TurnGateway;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PlaceholderKey {
-    pub(super) provider: ProviderKind,
-    pub(super) channel_id: ChannelId,
-    pub(super) message_id: MessageId,
+    pub provider: ProviderKind,
+    pub channel_id: ChannelId,
+    pub message_id: MessageId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,14 +53,14 @@ pub enum PlaceholderLifecycle {
 
 #[derive(Debug, Clone)]
 pub struct PlaceholderActiveInput {
-    pub(super) reason: MonitorHandoffReason,
-    pub(super) started_at_unix: i64,
-    pub(super) tool_summary: Option<String>,
-    pub(super) command_summary: Option<String>,
-    pub(super) reason_detail: Option<String>,
-    pub(super) context_line: Option<String>,
-    pub(super) request_line: Option<String>,
-    pub(super) progress_line: Option<String>,
+    pub reason: MonitorHandoffReason,
+    pub started_at_unix: i64,
+    pub tool_summary: Option<String>,
+    pub command_summary: Option<String>,
+    pub reason_detail: Option<String>,
+    pub context_line: Option<String>,
+    pub request_line: Option<String>,
+    pub progress_line: Option<String>,
 }
 
 #[derive(Debug, Clone)]

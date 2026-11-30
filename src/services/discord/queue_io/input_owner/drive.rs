@@ -60,11 +60,11 @@ pub type Settled = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Se
 
 pub struct Drive {
     pub mailbox: ChannelMailboxHandle,
-    pub(crate) channel: u64,
-    pub(crate) handoff: Handoff,
-    pub(crate) settled: Option<Settled>,
+    pub channel: u64,
+    pub handoff: Handoff,
+    pub settled: Option<Settled>,
     /// Sends a held front's delay notices; without it the drive claims none.
-    pub(crate) notice: Option<super::delay_notice::DelayNotice>,
+    pub notice: Option<super::delay_notice::DelayNotice>,
 }
 
 /// A failed tick is tried again this long after it, never at once for a due already past.

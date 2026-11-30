@@ -13,12 +13,12 @@ pub(super) const PR_MERGE_COMPLETION_CONTRACT: &str = "- 머지 계약 (설정�
 
 #[derive(Debug, Clone, Default)]
 pub struct CurrentTaskContext<'a> {
-    pub(crate) dispatch_id: Option<&'a str>,
-    pub(crate) card_id: Option<&'a str>,
-    pub(crate) dispatch_title: Option<&'a str>,
-    pub(crate) dispatch_context: Option<&'a str>,
-    pub(crate) card_title: Option<&'a str>,
-    pub(crate) github_issue_url: Option<&'a str>,
+    pub dispatch_id: Option<&'a str>,
+    pub card_id: Option<&'a str>,
+    pub dispatch_title: Option<&'a str>,
+    pub dispatch_context: Option<&'a str>,
+    pub card_title: Option<&'a str>,
+    pub github_issue_url: Option<&'a str>,
 }
 
 impl CurrentTaskContext<'_> {

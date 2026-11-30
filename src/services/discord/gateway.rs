@@ -251,9 +251,9 @@ pub trait TurnGateway: Send + Sync {
 
 #[derive(Clone)]
 pub struct LiveDiscordTurnContext {
-    pub(super) ctx: serenity::Context,
-    pub(super) token: String,
-    pub(super) request_owner: UserId,
+    pub ctx: serenity::Context,
+    pub token: String,
+    pub request_owner: UserId,
 }
 
 pub struct DiscordGateway {

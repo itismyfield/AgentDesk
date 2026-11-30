@@ -11,17 +11,17 @@ use crate::services::session_host::HerdrTarget;
 /// One input as main's Codex busy transaction takes it, whichever host the pane runs on.
 pub struct CodexInput {
     /// The logical session the history and the legacy ledger name.
-    pub(crate) session: String,
-    pub(crate) rollout: PathBuf,
+    pub session: String,
+    pub rollout: PathBuf,
     /// An observed model turn for diagnostics; empty when the readable rollout has none.
-    pub(crate) target_turn: String,
-    pub(crate) channel: u64,
-    pub(crate) message: Option<u64>,
-    pub(crate) source: String,
-    pub(crate) author: String,
-    pub(crate) name: String,
-    pub(crate) nonce: String,
-    pub(crate) text: String,
+    pub target_turn: String,
+    pub channel: u64,
+    pub message: Option<u64>,
+    pub source: String,
+    pub author: String,
+    pub name: String,
+    pub nonce: String,
+    pub text: String,
 }
 
 impl CodexInput {
@@ -100,9 +100,9 @@ impl codex_inject::Ledger for OwnedLedger<'_> {
 }
 
 pub struct BusyCodex {
-    pub(crate) pane: busy_inject::Pane,
-    pub(crate) timing: &'static codex_inject::Timing,
-    pub(crate) input: CodexInput,
+    pub pane: busy_inject::Pane,
+    pub timing: &'static codex_inject::Timing,
+    pub input: CodexInput,
 }
 
 impl BusyCodex {
@@ -124,10 +124,10 @@ impl BusyCodex {
 /// A busy Codex pane on Herdr: the owner's adapter on the execution's gate, held to the physical
 /// pane its execution runs on.
 pub struct BusyCodexHerdr {
-    pub(crate) target: HerdrTarget,
+    pub target: HerdrTarget,
     /// The pane's physical writer `socket_path#pane_id`, as the Herdr gate names it.
-    pub(crate) writer: String,
-    pub(crate) input: CodexInput,
+    pub writer: String,
+    pub input: CodexInput,
 }
 
 impl BusyCodexHerdr {

@@ -32,7 +32,7 @@ pub struct FinalizeContext {
     /// Whether an identity-guard miss is expected/idempotent for this submitter.
     /// The real reconcile backstop is intentionally quiet on misses; recovery
     /// submitters with the same side-effect knobs must still warn.
-    pub(in crate::services::discord) expected_idempotent_guard_miss: bool,
+    pub expected_idempotent_guard_miss: bool,
 }
 
 impl FinalizeContext {

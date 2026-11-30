@@ -149,7 +149,7 @@ impl TmuxRelayCoord {
         )
     }
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub(crate) fn publish_confirmed_for_tests(
+    pub fn publish_confirmed_for_tests(
         &self,
         end: u64,
         generation: i64,
@@ -174,7 +174,7 @@ impl TmuxRelayCoord {
         )
     }
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub(crate) fn frontier_tuple_for_tests(&self) -> (u64, i64, u64, bool) {
+    pub fn frontier_tuple_for_tests(&self) -> (u64, i64, u64, bool) {
         let state = self
             .reset_state
             .lock()

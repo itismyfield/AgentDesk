@@ -11,7 +11,7 @@ pub enum PreEmitGuardOutcome {
     Proceed,
 }
 
-pub(in crate::services::discord) struct PreEmitGuardContext<'a> {
+pub struct PreEmitGuardContext<'a> {
     pub(in crate::services::discord) http: &'a Arc<serenity::Http>,
     pub(in crate::services::discord) shared: &'a Arc<SharedData>,
     pub(in crate::services::discord) channel_id: serenity::ChannelId,
@@ -25,7 +25,7 @@ pub(in crate::services::discord) struct PreEmitGuardContext<'a> {
     pub(in crate::services::discord) turn_delivered: &'a Arc<AtomicBool>,
 }
 
-pub(in crate::services::discord) struct PreEmitGuardLocals<'a> {
+pub struct PreEmitGuardLocals<'a> {
     pub(in crate::services::discord) epoch_snapshot: u64,
     pub(in crate::services::discord) monitor_auto_turn_deferred: bool,
     pub(in crate::services::discord) placeholder_msg_id: Option<serenity::MessageId>,
@@ -37,7 +37,7 @@ pub(in crate::services::discord) struct PreEmitGuardLocals<'a> {
     pub(in crate::services::discord) last_edit_text: &'a String,
 }
 
-pub(in crate::services::discord) struct PreEmitGuardState<'a> {
+pub struct PreEmitGuardState<'a> {
     pub(in crate::services::discord) monitor_auto_turn_claimed: &'a mut bool,
     pub(in crate::services::discord) monitor_auto_turn_finished: &'a mut bool,
     pub(in crate::services::discord) monitor_auto_turn_synthetic_msg_id:
@@ -54,7 +54,7 @@ pub(in crate::services::discord) struct PreEmitGuardState<'a> {
     pub(in crate::services::discord) full_response: &'a mut String,
 }
 
-pub(in crate::services::discord) async fn run_pre_emit_guard(
+pub async fn run_pre_emit_guard(
     context: &PreEmitGuardContext<'_>,
     locals: PreEmitGuardLocals<'_>,
     state: &mut PreEmitGuardState<'_>,

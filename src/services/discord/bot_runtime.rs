@@ -222,7 +222,7 @@ pub fn mark_reconcile_complete(shared: &SharedData) {
 
 /// `mark_reconcile_complete`, for tests outside `services`.
 #[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
-pub(crate) fn mark_reconcile_complete_for_test(shared: &SharedData) {
+pub fn mark_reconcile_complete_for_test(shared: &SharedData) {
     mark_reconcile_complete(shared);
 }
 

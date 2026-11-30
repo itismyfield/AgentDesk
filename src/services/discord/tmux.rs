@@ -809,10 +809,10 @@ pub(in crate::services::discord) fn advance_watcher_confirmed_end_for_generation
 /// within the argument-count ratchet instead of carrying an `allow`.
 #[derive(Clone, Copy)]
 pub struct WatcherDeliveryTarget<'a> {
-    pub(in crate::services::discord) shared: &'a SharedData,
-    pub(in crate::services::discord) provider: &'a ProviderKind,
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) tmux_session_name: &'a str,
+    pub shared: &'a SharedData,
+    pub provider: &'a ProviderKind,
+    pub channel_id: ChannelId,
+    pub tmux_session_name: &'a str,
 }
 
 fn advance_watcher_confirmed_end_inner(

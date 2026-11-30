@@ -10,7 +10,7 @@ use crate::services::tui_o::{
 use std::time::{Instant, SystemTime};
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub(in crate::services::discord) struct Reader {
+pub struct Reader {
     binding: SourceBinding,
     history: Registry,
     facts: Option<InputFacts>,

@@ -69,9 +69,9 @@ pub fn note_open() {
     OPEN.store(true, Ordering::Relaxed);
 }
 
-pub(in crate::services::discord) const INTERRUPTED: &str = "interrupted_before_delivery";
+pub const INTERRUPTED: &str = "interrupted_before_delivery";
 #[cfg(unix)]
-pub(in crate::services::discord) const CLOSED: &str = "NotSent(\"decision_closed\")";
+pub const CLOSED: &str = "NotSent(\"decision_closed\")";
 #[cfg(unix)]
 const UNAPPROVED: &str = "NotSent(\"decision_not_approved\")";
 
@@ -118,7 +118,7 @@ async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Res
 }
 
 /// The message id the event's original is admitted under on its channel.
-pub(in crate::services::discord) fn message_of(channel: u64, origin: &str) -> u64 {
+pub fn message_of(channel: u64, origin: &str) -> u64 {
     let metadata = serde_json::json!({"human_input": {"origin_id": origin}});
     InputOrigin::decision_identity(channel, Some(SOURCE), Some(&metadata)).map_or(0, |id| id.0)
 }
@@ -383,7 +383,7 @@ pub async fn hand_idle(
 
 /// Settles the channel's open events, then removes each original its owner still holds of an
 /// event PG closed. Returns the originals whose removal failed: only their notices wait.
-pub(crate) async fn settle_channel(
+pub async fn settle_channel(
     pool: &PgPool,
     mailbox: &ChannelMailboxHandle,
     channel: u64,
@@ -426,7 +426,7 @@ pub(crate) async fn settle_channel(
 
 /// Settles, without a second write, every row whose holder's run is over for this node's run
 /// started at `boot`; a waiting original keeps waiting under its ticket.
-pub(in crate::services::discord) async fn recover_before(
+pub async fn recover_before(
     pool: &PgPool,
     boot: chrono::DateTime<chrono::Utc>,
     mailbox_of: impl Fn(u64) -> Option<ChannelMailboxHandle>,

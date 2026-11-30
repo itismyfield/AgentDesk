@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// restored watcher finalize / direct-terminal idle commit / queue kickoff /
 /// terminal stop decision), moved verbatim from tmux_watcher.rs L3746-4115.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TerminalCommitEpilogueOutcome {
+pub enum TerminalCommitEpilogueOutcome {
     BreakWatcherLoop,
     Fallthrough,
 }
 
-pub(in crate::services::discord) struct TerminalCommitEpilogueContext<'a> {
+pub struct TerminalCommitEpilogueContext<'a> {
     pub(in crate::services::discord) shared: &'a Arc<SharedData>,
     pub(in crate::services::discord) channel_id: serenity::ChannelId,
     pub(in crate::services::discord) watcher_provider: &'a ProviderKind,
@@ -25,7 +25,7 @@ pub(in crate::services::discord) struct TerminalCommitEpilogueContext<'a> {
     pub(in crate::services::discord) host: &'a HostSnapshot,
 }
 
-pub(in crate::services::discord) struct TerminalCommitEpilogueLocals<'a> {
+pub struct TerminalCommitEpilogueLocals<'a> {
     pub(in crate::services::discord) terminal_output_committed: bool,
     pub(in crate::services::discord) lifecycle_stage_paused: bool,
     pub(in crate::services::discord) relay_suppressed: bool,
@@ -54,7 +54,7 @@ pub(in crate::services::discord) struct TerminalCommitEpilogueLocals<'a> {
     pub(in crate::services::discord) data_start_offset: u64,
 }
 
-pub(in crate::services::discord) struct TerminalCommitEpilogueState<'a> {
+pub struct TerminalCommitEpilogueState<'a> {
     pub(in crate::services::discord) turn_result_relayed: &'a mut bool,
     pub(in crate::services::discord) watcher_direct_terminal_idle_committed: &'a mut bool,
     pub(in crate::services::discord) monitor_auto_turn_claimed: &'a mut bool,
@@ -112,7 +112,7 @@ pub(super) fn committed_finalize_target<'a>(
     (0, inflight_before_relay)
 }
 
-pub(in crate::services::discord) async fn run_terminal_commit_epilogue(
+pub async fn run_terminal_commit_epilogue(
     context: &TerminalCommitEpilogueContext<'_>,
     locals: TerminalCommitEpilogueLocals<'_>,
     state: &mut TerminalCommitEpilogueState<'_>,

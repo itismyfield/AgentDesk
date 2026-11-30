@@ -57,7 +57,7 @@ impl HeadlessExactGateway {
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub(in crate::services::discord) fn before_next_presentation(
+    pub fn before_next_presentation(
         hook: PresentationHook,
     ) -> impl Drop {
         *BEFORE_PRESENTATION

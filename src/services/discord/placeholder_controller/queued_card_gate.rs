@@ -214,7 +214,7 @@ fn is_unknown_message(error: &serenity::Error) -> bool {
 /// Timer-only HTTP seam; the common pending drain re-gates before calling it.
 /// Unlike the boot deleter, an already-gone message counts as cleared.
 pub struct QueueExitRetryDeleter {
-    pub(in crate::services::discord) http: Arc<serenity::http::Http>,
+    pub http: Arc<serenity::http::Http>,
 }
 
 impl StalePlaceholderDeleter for QueueExitRetryDeleter {

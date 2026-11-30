@@ -25,7 +25,7 @@ impl RestartReportContext {
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct RestartAttempt(pub(in crate::services::discord) String);
+pub struct RestartAttempt(pub String);
 impl RestartAttempt {
     pub fn new() -> Self {
         Self(uuid::Uuid::new_v4().to_string())
@@ -36,20 +36,20 @@ impl RestartAttempt {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RestartFailure {
+pub enum RestartFailure {
     Cancelled,
     RolledBack,
     Unverified,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", content = "reason", rename_all = "snake_case")]
-pub(crate) enum RestartReportState {
+pub enum RestartReportState {
     Awaiting,
     Succeeded,
     Failed(RestartFailure),
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct RestartCompletionReport {
+pub struct RestartCompletionReport {
     pub version: u32,
     pub provider: String,
     pub channel_id: u64,

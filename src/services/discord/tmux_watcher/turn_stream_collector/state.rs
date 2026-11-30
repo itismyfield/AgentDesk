@@ -2,7 +2,7 @@
 use super::*;
 
 #[allow(clippy::large_enum_variant)]
-pub(in crate::services::discord) enum CollectOutcome {
+pub enum CollectOutcome {
     ContinueWatcherLoop,
     Fallthrough(CollectedTurnStream),
 }
@@ -16,12 +16,12 @@ pub struct TurnStreamCollectorContext {
     pub(in crate::services::discord) output_path: String,
     pub(in crate::services::discord) input_fifo_path: String,
     pub(in crate::services::discord) watcher_thread_channel_id: Option<u64>,
-    pub(in crate::services::discord) cancel: Arc<AtomicBool>,
-    pub(in crate::services::discord) paused: Arc<AtomicBool>,
-    pub(in crate::services::discord) pause_epoch: Arc<AtomicU64>,
-    pub(in crate::services::discord) turn_delivered: Arc<AtomicBool>,
-    pub(in crate::services::discord) last_heartbeat_ts_ms: Arc<AtomicI64>,
-    pub(in crate::services::discord) jsonl_notify: Arc<tokio::sync::Notify>,
+    pub cancel: Arc<AtomicBool>,
+    pub paused: Arc<AtomicBool>,
+    pub pause_epoch: Arc<AtomicU64>,
+    pub turn_delivered: Arc<AtomicBool>,
+    pub last_heartbeat_ts_ms: Arc<AtomicI64>,
+    pub jsonl_notify: Arc<tokio::sync::Notify>,
     pub(in crate::services::discord) dead_marker_notify: Arc<tokio::sync::Notify>,
     pub(in crate::services::discord) turn_result_relayed: bool,
     pub(in crate::services::discord) restored_injected_prompt_message_id: Option<u64>,
@@ -29,7 +29,7 @@ pub struct TurnStreamCollectorContext {
     pub(in crate::services::discord) watcher_instance_id: u64,
 }
 
-pub(in crate::services::discord) struct TurnStreamCollectorIo {
+pub struct TurnStreamCollectorIo {
     pub(in crate::services::discord) data: Vec<u8>,
     pub(in crate::services::discord) data_start_offset: u64,
     pub(in crate::services::discord) epoch_snapshot: u64,
@@ -66,7 +66,7 @@ pub struct SupervisorRelayState<'a> {
 }
 
 #[derive(Default)]
-pub(in crate::services::discord) struct MonitorAutoTurnState {
+pub struct MonitorAutoTurnState {
     pub(in crate::services::discord) monitor_auto_turn_claimed: bool,
     pub(in crate::services::discord) monitor_auto_turn_deferred: bool,
     pub(in crate::services::discord) monitor_auto_turn_finished: bool,
@@ -75,7 +75,7 @@ pub(in crate::services::discord) struct MonitorAutoTurnState {
 }
 
 #[derive(Default)]
-pub(in crate::services::discord) struct RenderSeedState {
+pub struct RenderSeedState {
     pub(in crate::services::discord) placeholder_msg_id: Option<serenity::MessageId>,
     pub(in crate::services::discord) placeholder_from_restored_inflight: bool,
     pub(in crate::services::discord) status_panel_msg_id: Option<serenity::MessageId>,

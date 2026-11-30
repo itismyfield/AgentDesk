@@ -12,8 +12,8 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, SeedStopAuthority
 
 /// One attempt's input as the actor prepared it; the frame may carry several sources.
 pub struct PreparedPayload {
-    pub(crate) frame: String,
-    pub(crate) sources: Vec<String>,
+    pub frame: String,
+    pub sources: Vec<String>,
     pub attempt: serde_json::Value,
 }
 

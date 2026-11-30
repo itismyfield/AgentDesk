@@ -60,7 +60,7 @@ pub struct SessionBoundRelayAckTarget {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct SupervisorRelayForward {
+pub struct SupervisorRelayForward {
     pub(super) mirrored: bool,
     pub(super) ack_target: Option<SessionBoundRelayAckTarget>,
     pub(super) evicted_frames: Vec<RelayDroppedFrame>,

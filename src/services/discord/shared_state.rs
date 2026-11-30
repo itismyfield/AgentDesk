@@ -39,17 +39,17 @@ type CatchUpRetrySweep = for<'a> fn(
 
 /// Catch-up and restart operations installed by the runtime bootstrap.
 pub struct RuntimePorts {
-    pub(in crate::services::discord) catch_up_retry_sweep: CatchUpRetrySweep,
-    pub(in crate::services::discord) announce_restart:
+    pub catch_up_retry_sweep: CatchUpRetrySweep,
+    pub announce_restart:
         fn(&RestartReportContext) -> Result<RestartAttempt, String>,
-    pub(in crate::services::discord) clear_restart_report: fn(&ProviderKind, u64, &RestartAttempt),
-    pub(in crate::services::discord) clear_restart_report_for_orphan: fn(&ProviderKind, u64),
-    pub(in crate::services::discord) load_restart_report:
+    pub clear_restart_report: fn(&ProviderKind, u64, &RestartAttempt),
+    pub clear_restart_report_for_orphan: fn(&ProviderKind, u64),
+    pub load_restart_report:
         fn(&ProviderKind, u64) -> Option<RestartCompletionReport>,
-    pub(in crate::services::discord) clear_loaded_restart_report:
+    pub clear_loaded_restart_report:
         fn(Option<&RestartCompletionReport>),
     #[cfg(unix)]
-    pub(in crate::services::discord) consent_endpoint:
+    pub consent_endpoint:
         fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
 }
 
@@ -143,7 +143,7 @@ pub struct QueuedPlaceholderState {
     /// Queue-exit placeholder cards removed from `queued_placeholders` while
     /// `cached_serenity_ctx` was not ready. Mirrored to a sidecar so ready-time
     /// drain can delete the stale `📬` cards once the HTTP client exists.
-    pub(in crate::services::discord) queue_exit_placeholder_clears:
+    pub queue_exit_placeholder_clears:
         dashmap::DashMap<(ChannelId, MessageId), MessageId>,
     /// Per-channel mutex guarding `queued_placeholders` snapshot writes and
     /// any Discord PATCH asserting queued ownership, so a stale snapshot can
@@ -155,7 +155,7 @@ pub struct QueuedPlaceholderState {
     /// and the persistence write that follows. Only ownership-coupled
     /// mutations are serialized — the map fast-path stays lock-free. Async
     /// so it can be held across `.await` points.
-    pub(in crate::services::discord) queued_placeholders_persist_locks:
+    pub queued_placeholders_persist_locks:
         dashmap::DashMap<ChannelId, Arc<tokio::sync::Mutex<()>>>,
 }
 

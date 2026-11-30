@@ -106,13 +106,13 @@ pub(super) mod test_override {
     }
 
     impl<T: Copy + 'static> TestOverrideGuard<T> {
-        pub(in crate::services::discord) fn current(
+        pub fn current(
             cell: &std::sync::Mutex<Option<T>>,
         ) -> Option<T> {
             *cell.lock().unwrap_or_else(|poison| poison.into_inner())
         }
 
-        pub(in crate::services::discord) fn replace(
+        pub fn replace(
             cell: &'static std::sync::Mutex<Option<T>>,
             value: T,
         ) -> Self {

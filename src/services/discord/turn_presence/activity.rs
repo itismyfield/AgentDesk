@@ -88,10 +88,10 @@ pub enum Outcome {
 }
 
 pub struct Watch {
-    pub(in crate::services::discord) key: Option<Key>,
+    pub key: Option<Key>,
     pub generation: u64,
     /// Moves whenever an effect-point poll reads new records, halts or finds bytes left unread.
-    pub(in crate::services::discord) revision: u64,
+    pub revision: u64,
     pub outcome: Outcome,
     notice: NoticeObservation,
     through: u64,
@@ -186,7 +186,7 @@ pub use closed_boundary::{ClosedBoundary, NoBoundary};
 pub struct Reading {
     pub observed: Observed,
     notice: NoticeObservation,
-    pub(in crate::services::discord) stamp: Option<Stamp>,
+    pub stamp: Option<Stamp>,
     pub watch: Option<Arc<Mutex<Watch>>>,
     #[cfg(unix)]
     pub unbound: Option<unbound::live::Stamp>,

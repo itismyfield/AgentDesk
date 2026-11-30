@@ -23,7 +23,7 @@ pub async fn after_files(channel: u64) {
         }
     }
 }
-pub struct PauseGuard(pub(in crate::services::discord) u64);
+pub struct PauseGuard(pub u64);
 impl Drop for PauseGuard {
     fn drop(&mut self) {
         lock(&PAUSES).remove(&self.0);

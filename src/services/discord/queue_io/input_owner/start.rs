@@ -82,12 +82,12 @@ pub async fn admit_synthetic(
 
 /// What a headless start's caller resolved before it, kept with the original it admits.
 pub struct HeadlessProvenance<'a> {
-    pub(crate) owner: (u64, &'a str),
-    pub(crate) source: Option<&'a str>,
-    pub(crate) metadata: Option<serde_json::Value>,
-    pub(crate) channel_hint: Option<&'a str>,
-    pub(crate) label: Option<&'a str>,
-    pub(crate) dm: Option<bool>,
+    pub owner: (u64, &'a str),
+    pub source: Option<&'a str>,
+    pub metadata: Option<serde_json::Value>,
+    pub channel_hint: Option<&'a str>,
+    pub label: Option<&'a str>,
+    pub dm: Option<bool>,
 }
 
 impl HeadlessProvenance<'_> {

@@ -533,7 +533,7 @@ pub fn original(
 
 /// The common queue seam: Pending keeps the [`OwnerPending`] text as its error and sets
 /// `owner_pending`; every caller keeps its custody on it and re-enters the same ticket.
-pub(crate) async fn enqueue(
+pub async fn enqueue(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

@@ -592,53 +592,53 @@ pub struct TurnOutputCtx<
     L: DeliveryLease + ?Sized = DeliveryLeaseCell,
 > {
     #[allow(dead_code)] // Transport/finalizer metadata; lease identity is `lease_key`.
-    pub(in crate::services::discord) turn: TurnKey,
+    pub turn: TurnKey,
     /// Canonical delivery-lease identity for real lease owners. `None` is reserved
     /// for transport-only / markerless paths such as [`NoLease`].
-    pub(in crate::services::discord) lease_key: Option<DeliveryLeaseKey>,
+    pub lease_key: Option<DeliveryLeaseKey>,
     /// Durable relay-owner identity carried for the durable-lease join (Phase
     /// B) and owner-scoped routing at cutover (A2); not read by the A1
     /// skeleton itself.
     #[allow(dead_code)] // #3089 A1: read by owner routing / durable lease from A2/B.
-    pub(in crate::services::discord) owner: RelayOwnerKind,
-    pub(in crate::services::discord) holder: LeaseHolder,
-    pub(in crate::services::discord) lease: &'a L,
-    pub(in crate::services::discord) channel_id: ChannelId,
+    pub owner: RelayOwnerKind,
+    pub holder: LeaseHolder,
+    pub lease: &'a L,
+    pub channel_id: ChannelId,
     /// The shared placeholder lifecycle controller (#1255). The turn-output
     /// controller drives a live placeholder card to its terminal state through
     /// `PlaceholderController.transition` (design §5 A1: "Wires
     /// `PlaceholderController.transition`"), so A2+ owners reuse the same FSM /
     /// edit-coalescer instead of raw-editing the card.
-    pub(in crate::services::discord) placeholder_controller: &'a PlaceholderController,
-    pub(in crate::services::discord) placeholder: PlaceholderSlot,
-    pub(in crate::services::discord) body: &'a str,
-    pub(in crate::services::discord) send_range: (u64, u64),
-    pub(in crate::services::discord) plan: OutputPlan,
+    pub placeholder_controller: &'a PlaceholderController,
+    pub placeholder: PlaceholderSlot,
+    pub body: &'a str,
+    pub send_range: (u64, u64),
+    pub plan: OutputPlan,
     /// Explicit per-owner edit-fail fallback policy; NO default (#2757 fence).
-    pub(in crate::services::discord) edit_fail_policy: EditFailPlaceholderPolicy,
+    pub edit_fail_policy: EditFailPlaceholderPolicy,
     /// Explicit per-owner advance policy for `SentFallbackAfterEditFailure`; NO
     /// default. The sink/standby advance on fallback POST; turn_bridge does not
     /// (see [`FallbackCommitPolicy`]). The controller must not hard-code one.
-    pub(in crate::services::discord) fallback_commit_policy: FallbackCommitPolicy,
+    pub fallback_commit_policy: FallbackCommitPolicy,
     /// A2a capability 1: what to do when the lease acquire FAILS. NO default —
     /// the sink (`ProceedMarkerless`) and watcher/bridge (`Transient`) diverge.
-    pub(in crate::services::discord) acquire_failure_mode: AcquireFailureMode,
+    pub acquire_failure_mode: AcquireFailureMode,
     /// A2a capability 2: owner-provided, identity-gated advance callback. `Some`
     /// → the controller delegates the advance decision (and commits
     /// `Delivered`/`NotDelivered` accordingly); `None` → A1 semantics
     /// (unconditional `Delivered` advance, for owners with no identity gate).
     /// Invoked INLINE before any post-send await (I1), only on confirmed
     /// transport (never on Transient/Unknown — I2).
-    pub(in crate::services::discord) advance: Option<ConfirmedAdvance<'a>>,
+    pub advance: Option<ConfirmedAdvance<'a>>,
     /// A2a capability 3: owner-provided POST-duration heartbeat. `Some` → the
     /// controller renews the lease deadline while the POST is in flight and stops
     /// the heartbeat before the inline commit (#3151); `None` → A1 behaviour (the
     /// single acquire deadline is the only liveness signal). Only the held-lease
     /// path renews; a `ProceedMarkerless` send holds no lease.
-    pub(in crate::services::discord) heartbeat: Option<&'a dyn PostHeartbeat>,
+    pub heartbeat: Option<&'a dyn PostHeartbeat>,
     /// The pending O adoption this body ends, claimed only just before its transport; an
     /// O-owned channel sends nothing and returns `Transient`. `None` sends without a claim.
-    pub(in crate::services::discord) body_claim: Option<BodyClaim<'a>>,
+    pub body_claim: Option<BodyClaim<'a>>,
 }
 
 /// Deliver one turn's output through the single controller path.

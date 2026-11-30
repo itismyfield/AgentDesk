@@ -10,7 +10,7 @@ use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 /// Judges the delay clock of a start that waits before any reserve by the read that held it: a
 /// live turn (`Blocked`) ends the original's episode, any other read keeps it on a recorded hold.
-pub(crate) async fn start_clock(
+pub async fn start_clock(
     mailbox: &ChannelMailboxHandle,
     channel: u64,
     front: &Front,
@@ -36,7 +36,7 @@ pub(crate) async fn start_clock(
 }
 
 /// The same judgement for a claimed start's late read, made from its blocking turn thread.
-pub(crate) fn start_clock_blocking(
+pub fn start_clock_blocking(
     mailbox: &ChannelMailboxHandle,
     channel: u64,
     front: &Front,

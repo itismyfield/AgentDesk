@@ -36,7 +36,7 @@ pub(crate) type Sender = Arc<
 >;
 
 #[derive(Clone)]
-pub(crate) struct DelayNotice {
+pub struct DelayNotice {
     send: Sender,
 }
 
@@ -46,7 +46,7 @@ impl DelayNotice {
     }
 
     /// Posts and edits through Discord HTTP only; no database is needed.
-    pub(crate) fn discord(shared: Arc<SharedData>) -> Self {
+    pub fn discord(shared: Arc<SharedData>) -> Self {
         Self::new(Arc::new(move |request| {
             let shared = shared.clone();
             Box::pin(async move { discord(shared, request).await })

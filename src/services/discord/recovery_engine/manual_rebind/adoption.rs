@@ -89,7 +89,7 @@ pub(crate) fn claude_tui_force_initial_offset_for_adopted_transcript(
 }
 /// Why a TUI-direct row's saved offsets cannot be kept on the live transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AdoptFenceForwardCause {
+pub enum AdoptFenceForwardCause {
     TranscriptRotated,
     CoordinateSpaceMismatch,
     NewerTurnMixed,
@@ -223,7 +223,7 @@ pub(crate) fn claude_transcript_committed_offset(
 
 pub(crate) const ADOPT_FENCE_FORWARD_INVARIANT: &str = "tui_direct_adopt_keeps_its_turn_offsets";
 
-pub(crate) struct AdoptFenceForward<'a> {
+pub struct AdoptFenceForward<'a> {
     pub cause: AdoptFenceForwardCause,
     /// The row as it was before adoption, in its own coordinate space.
     pub existing: &'a inflight::InflightTurnState,
@@ -299,7 +299,7 @@ fn snapshot_unread_range(old_path: Option<&str>, range_start: u64) -> Result<Unr
 }
 
 /// Proof that the unread range is in dead-letter custody; only this lets a rebind fence past it.
-pub(crate) struct AdoptFenceForwardCustody {
+pub struct AdoptFenceForwardCustody {
     /// The kept range's end when the fence lands in the same file, so the fence skips exactly it.
     pub(crate) fenced_at: Option<u64>,
     cause: AdoptFenceForwardCause,
@@ -328,7 +328,7 @@ async fn insert_custody(
 /// Puts the row's unread range `[turn_start_offset, old EOF)` in dead-letter custody before the
 /// caller overwrites the only cursor into it: its raw bytes when readable, else the range and why.
 /// `Err` means nothing was recorded, so the caller must keep the row's offsets.
-pub(crate) async fn take_adopt_fence_forward_custody(
+pub async fn take_adopt_fence_forward_custody(
     pool: Option<&sqlx::PgPool>,
     channel_id: u64,
     facts: &AdoptFenceForward<'_>,
@@ -399,7 +399,7 @@ pub(crate) async fn take_adopt_fence_forward_custody(
 
 /// After the fence landed: the loss to the invariant log and one line to the channel. Both are
 /// best-effort because the range is already in custody.
-pub(crate) fn announce_adopt_fence_forward(
+pub fn announce_adopt_fence_forward(
     shared: &crate::services::discord::SharedData,
     provider: &crate::services::provider::ProviderKind,
     channel_id: u64,

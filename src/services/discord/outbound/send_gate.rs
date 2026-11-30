@@ -128,7 +128,7 @@ pub struct ManualOutboundOptions {
     pub body_census: Option<serde_json::Value>,
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-    pub(crate) allow_unbound_internal_channel: bool,
+    pub allow_unbound_internal_channel: bool,
     /// Grants the durable message-outbox producer access to its reserved
     /// delivery-id namespace and inline Discord nonce rollout. This is
     /// intentionally independent from unbound-channel authorization.
@@ -136,8 +136,8 @@ pub struct ManualOutboundOptions {
     pub channel_owner_provider: Option<ProviderKind>,
     pub image_attachment:
         Option<std::sync::Arc<crate::services::message_outbox::StoredOutboxAttachment>>,
-    pub(crate) record_transcript: bool,
-    pub(crate) transcript_source_label: Option<String>,
+    pub record_transcript: bool,
+    pub transcript_source_label: Option<String>,
 }
 
 /// Provider-owned notices use the same channel runtime credentials as tool cards.

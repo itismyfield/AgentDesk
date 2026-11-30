@@ -10,7 +10,7 @@ use crate::services::discord::outbound::o_delivery_evidence;
 /// An O lookup that spent the shared deadline still leaves the outbox read this long.
 const HEADLESS_OUTBOX_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 
-pub(in crate::services::discord) struct TerminalRelayPlanContext<'a> {
+pub struct TerminalRelayPlanContext<'a> {
     pub(in crate::services::discord) http: &'a Arc<serenity::Http>,
     pub(in crate::services::discord) shared: &'a Arc<SharedData>,
     pub(in crate::services::discord) channel_id: serenity::ChannelId,
@@ -31,7 +31,7 @@ pub(in crate::services::discord) struct TerminalRelayPlanContext<'a> {
     pub(in crate::services::discord) startup_soft_terminal_authority: WatcherSoftTerminalAuthority,
 }
 
-pub(in crate::services::discord) struct TerminalRelayPlanLocals<'a> {
+pub struct TerminalRelayPlanLocals<'a> {
     pub(in crate::services::discord) current_offset: u64,
     pub(in crate::services::discord) data_start_offset: u64,
     /// Where `full_response` began; a leftover-buffer turn starts before its read batch.
@@ -50,7 +50,7 @@ pub(in crate::services::discord) struct TerminalRelayPlanLocals<'a> {
     pub(in crate::services::discord) status_panel_msg_id: Option<serenity::MessageId>,
 }
 
-pub(in crate::services::discord) struct TerminalRelayPlanState<'a> {
+pub struct TerminalRelayPlanState<'a> {
     pub(in crate::services::discord) all_data_session_bound_relay_ack:
         &'a mut Option<SessionBoundRelayAckTarget>,
     pub(in crate::services::discord) monitor_auto_turn_claimed: &'a mut bool,
@@ -60,16 +60,16 @@ pub(in crate::services::discord) struct TerminalRelayPlanState<'a> {
     pub(in crate::services::discord) monitor_auto_turn_ledger_generation: &'a mut Option<u64>,
 }
 
-pub(in crate::services::discord) enum TerminalRelayPlanOutcome<'a> {
+pub enum TerminalRelayPlanOutcome<'a> {
     ContinueWatcherLoop,
     Proceed(TerminalRelayPlan<'a>),
 }
 
-pub(in crate::services::discord) struct TerminalRelayPlan<'a> {
+pub struct TerminalRelayPlan<'a> {
     pub(super) relay_coord: Arc<TmuxRelayCoord>,
     pub(super) slot_guard: RelaySlotGuard,
     pub(super) relay_decision: TerminalRelayDecision,
-    pub(in crate::services::discord) session_bound_relay_owns_terminal_delivery: bool,
+    pub session_bound_relay_owns_terminal_delivery: bool,
     pub(super) ssh_direct_pending: bool,
     pub(super) watcher_direct_fallback_requested: bool,
     pub(super) watcher_direct_fallback_authorized: bool,
@@ -132,7 +132,7 @@ fn write_terminal_relay_plan_state(
     *state.monitor_auto_turn_ledger_generation = monitor_auto_turn_ledger_generation;
 }
 
-pub(in crate::services::discord) async fn run_terminal_relay_plan<'a>(
+pub async fn run_terminal_relay_plan<'a>(
     context: &TerminalRelayPlanContext<'a>,
     locals: TerminalRelayPlanLocals<'a>,
     state: &mut TerminalRelayPlanState<'a>,

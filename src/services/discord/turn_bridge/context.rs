@@ -28,8 +28,8 @@ pub enum BridgeCompletionSignal {
 }
 
 pub struct TurnBridgeContext {
-    pub(in crate::services::discord) provider: ProviderKind,
-    pub(in crate::services::discord) gateway: Arc<dyn TurnGateway>,
+    pub provider: ProviderKind,
+    pub gateway: Arc<dyn TurnGateway>,
     pub(in crate::services::discord) channel_id: ChannelId,
     /// `None` for a recovery turn with no anchored Discord user message
     /// (user_msg_id == 0, e.g. a TUI-direct turn). All Discord-message side
@@ -50,7 +50,7 @@ pub struct TurnBridgeContext {
     /// `None` for a recovery turn that never anchored a Discord placeholder
     /// (current_msg_id == 0, e.g. a TUI-direct turn). The bridge then creates a
     /// fresh placeholder on first output instead of editing a nonexistent one.
-    pub(in crate::services::discord) current_msg_id: Option<MessageId>,
+    pub current_msg_id: Option<MessageId>,
     pub response_sent_offset: usize,
     pub full_response: String,
     pub(in crate::services::discord) tmux_last_offset: Option<u64>,
@@ -65,6 +65,6 @@ pub struct TurnBridgeContext {
     /// `true` ONLY at the two TUI external-input idle callers. Default `false`
     /// for every other bridge caller; used by footer/chrome decisions that need
     /// the origin without a `request_owner_name` string compare.
-    pub(in crate::services::discord) is_external_input_tui_direct: bool,
+    pub is_external_input_tui_direct: bool,
     pub inflight_state: InflightTurnState,
 }

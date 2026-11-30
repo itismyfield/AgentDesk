@@ -33,8 +33,8 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 pub struct OperatorTerminate {
-    pub(crate) session_key: String,
-    pub(crate) execution_nonce: String,
+    pub session_key: String,
+    pub execution_nonce: String,
 }
 
 type Postlude = Box<
@@ -209,7 +209,7 @@ async fn read_end(target: HerdrTarget, record: HostedExecution) -> Result<(), Te
 }
 /// What a fresh read of a stored execution shows; nothing is closed or written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExecutionEnd {
+pub enum ExecutionEnd {
     /// The pane is gone or left to a lone shell the execution ended under; its provider is gone.
     Ended,
     /// The pane no longer runs it, but the provider process lives.
@@ -219,7 +219,7 @@ pub(super) enum ExecutionEnd {
 }
 
 /// `read_end` for a caller that sent no close.
-pub(super) async fn execution_end(target: HerdrTarget, record: HostedExecution) -> ExecutionEnd {
+pub async fn execution_end(target: HerdrTarget, record: HostedExecution) -> ExecutionEnd {
     match read_end(target, record).await {
         Ok(()) => ExecutionEnd::Ended,
         Err(TerminationResult::ProviderSurvivedClose) => ExecutionEnd::ProviderAlive,

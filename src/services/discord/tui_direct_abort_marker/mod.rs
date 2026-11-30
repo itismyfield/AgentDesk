@@ -74,7 +74,7 @@ use super::SharedData;
 /// input to TTL + sweeper initial delay (180s) + pass interval (30s). Gates
 /// ONLY the sweep's `⚠` fallback — the terminal-commit drain's `✅` cover is
 /// not TTL-bounded (see [`terminal_commit_covers_marker`]).
-pub(super) const ABORT_MARKER_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+pub const ABORT_MARKER_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Absolute bound on the sweep's live-inflight hold (codex r1 finding 2):
 /// once `aborted_at + TTL × THIS` (6 × 600s = 1 hour) elapses, an UNCOVERED
@@ -676,7 +676,7 @@ pub(super) fn inflight_defers_sweep(
 
 /// The reaction correction to apply to the marker's pinned anchor message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReactionOp {
+pub enum ReactionOp {
     /// `⏳` remove + `✅` add (anchor covered by the prior owner).
     Complete,
     /// `⏳` remove + `⚠` add (TTL'd genuine failure).
@@ -685,7 +685,7 @@ pub(super) enum ReactionOp {
 
 /// Outcome of one applier invocation, driving keep/delete of the marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReactionDelivery {
+pub enum ReactionDelivery {
     Delivered,
     /// Transient failure (5xx, rate limit, transport) — keep the marker; a
     /// later pass retries.
@@ -728,7 +728,7 @@ pub(super) type ReactionApplierFn = Box<
 /// created.
 /// Success is keyed on the `✅`/`⚠` create (the remove is best-effort,
 /// mirroring `complete_tui_direct_prompt_anchor_lifecycle_if_present`).
-pub(super) fn shared_reaction_applier(shared: Arc<SharedData>) -> ReactionApplierFn {
+pub fn shared_reaction_applier(shared: Arc<SharedData>) -> ReactionApplierFn {
     Box::new(move |marker, op| {
         let shared = shared.clone();
         let provider = marker.provider.clone();
@@ -788,7 +788,7 @@ pub(super) fn shared_reaction_applier(shared: Arc<SharedData>) -> ReactionApplie
 // Reconcilers
 // ---------------------------------------------------------------------------
 
-pub(super) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 

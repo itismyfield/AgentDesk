@@ -62,7 +62,7 @@ pub(in crate::services::discord) async fn sweep_expired(
 /// Abort-kind test closures keep their bare-bool form (`From<bool>` maps to a
 /// never-pinned probe) while the production sweep supplies the full #3303
 /// probe.
-pub(in crate::services::discord) async fn sweep_expired_with_applier<P: Into<LiveInflightProbe>>(
+pub async fn sweep_expired_with_applier<P: Into<LiveInflightProbe>>(
     provider: &str,
     now_ms: u64,
     http_available: bool,

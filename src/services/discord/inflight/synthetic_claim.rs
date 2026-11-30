@@ -133,9 +133,9 @@ pub fn bridge_adapter_owns_external_turn(
 
 #[cfg(unix)]
 pub struct DormantSyntheticClaim {
-    pub(in crate::services::discord) row: InflightTurnState,
-    pub(in crate::services::discord) actor: Arc<CancelToken>,
+    pub row: InflightTurnState,
+    pub actor: Arc<CancelToken>,
     pub lease: ExternalInputRelayLease,
-    pub(in crate::services::discord) _lease: Option<TuiDirectExternalInputLeaseGuard>,
-    pub(in crate::services::discord) _serial: tokio::sync::OwnedMutexGuard<()>,
+    pub _lease: Option<TuiDirectExternalInputLeaseGuard>,
+    pub _serial: tokio::sync::OwnedMutexGuard<()>,
 }

@@ -57,7 +57,7 @@ pub struct SharedData {
     /// flush can never permanently suppress the queued card. The gate is
     /// cleared by an RAII guard on every exit path (success, error, panic) so
     /// it never strands set.
-    pub(in crate::services::discord) answer_flush_barrier:
+    pub answer_flush_barrier:
         Arc<answer_flush_barrier::AnswerFlushBarrier>,
     /// #3038 cluster E — restart-lifecycle state (the per-channel recovery
     /// markers and reconcile bookkeeping for the current boot, the
@@ -99,9 +99,9 @@ pub struct SharedData {
     pub catch_up_scan_in_progress:
         dashmap::DashMap<ChannelId, (bool, Option<CatchUpRetryState>)>,
     /// This bot's non-preferred gateway tenure, which holds back history catch-up.
-    pub(in crate::services::discord) tenure_gate: super::gateway_tenure::TenureCell,
+    pub tenure_gate: super::gateway_tenure::TenureCell,
     /// Per-channel known speakers collected lazily from incoming messages.
-    pub(in crate::services) channel_rosters: dashmap::DashMap<ChannelId, Vec<UserRecord>>,
+    pub channel_rosters: dashmap::DashMap<ChannelId, Vec<UserRecord>>,
     /// #3038 cluster G — cached Discord HTTP runtime state: the gateway
     /// serenity context plus the bot-token fallback for standby REST sends.
     /// Field docs live on `shared_state::RuntimeHttpCache`; call sites use
@@ -133,9 +133,9 @@ pub struct SharedData {
     pub turn_completion_events:
         tokio::sync::broadcast::Sender<turn_completion_events::TurnCompletionEvent>,
     pub turn_view_reconciler: turn_view_reconciler::TurnViewReconciler,
-    pub(super) readopted_mailbox_ledger: readopted_mailbox_ledger::ReadoptedMailboxLedger, // #4370
+    pub readopted_mailbox_ledger: readopted_mailbox_ledger::ReadoptedMailboxLedger, // #4370
     pub router_ports: shared_state::RouterPorts,
-    pub(in crate::services::discord) runtime_ports: shared_state::RuntimePorts,
+    pub runtime_ports: shared_state::RuntimePorts,
 }
 
 impl std::ops::Deref for SharedData {

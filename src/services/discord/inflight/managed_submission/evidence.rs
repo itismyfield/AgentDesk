@@ -9,7 +9,7 @@ pub(super) struct Evidence {
 }
 
 impl InflightTurnState {
-    pub(in crate::services::discord) fn with_live_submission_from(
+    pub fn with_live_submission_from(
         mut self,
         creator: &Self,
     ) -> Self {

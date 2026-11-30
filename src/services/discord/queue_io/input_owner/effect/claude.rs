@@ -14,17 +14,17 @@ pub type ProbeGuard = Box<
 >;
 
 pub struct BusyClaude {
-    pub(crate) probe_guard: Option<ProbeGuard>,
-    pub(crate) operation: BusyOperation,
-    pub(crate) session: String,
-    pub(crate) transcript: PathBuf,
-    pub(crate) channel: u64,
-    pub(crate) source: String,
-    pub(crate) author: String,
-    pub(crate) name: String,
-    pub(crate) nonce: String,
-    pub(crate) text: String,
-    pub(crate) draft_notice: Option<DraftNotice>,
+    pub probe_guard: Option<ProbeGuard>,
+    pub operation: BusyOperation,
+    pub session: String,
+    pub transcript: PathBuf,
+    pub channel: u64,
+    pub source: String,
+    pub author: String,
+    pub name: String,
+    pub nonce: String,
+    pub text: String,
+    pub draft_notice: Option<DraftNotice>,
 }
 
 impl BusyClaude {
