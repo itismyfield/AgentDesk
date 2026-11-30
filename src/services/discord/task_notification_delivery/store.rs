@@ -16,11 +16,11 @@ mod response_identity;
 mod retention;
 mod terminal_footer;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{LazyLock, Mutex};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -557,7 +557,7 @@ fn exact_change(changed: u64, action: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{action} changed {changed} rows; exact lease ownership was lost"))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MemoryState {
     FooterOnly,
@@ -565,7 +565,7 @@ enum MemoryState {
     CardPosted,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug)]
 struct MemoryRow {
     state: MemoryState,
@@ -583,7 +583,7 @@ struct MemoryRow {
     last_error: Option<String>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static MEMORY_STORE: LazyLock<Mutex<HashMap<TaskCardScope, MemoryRow>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -817,7 +817,7 @@ fn mark_posted_memory(
     monitor::record_memory(claimed, message_id)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn mark_edited_memory(
     claimed: &ClaimedCard,
     message_id: u64,

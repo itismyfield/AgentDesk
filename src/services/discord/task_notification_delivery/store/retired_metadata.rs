@@ -3,7 +3,7 @@
 use super::super::{TaskCardPayload, content_hash};
 use super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
 struct Snapshot {
     scope: TaskCardScope,
@@ -151,7 +151,7 @@ fn claim_memory(
     claim_memory_snapshot(snapshot)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn claim_memory_snapshot(snapshot: Snapshot) -> Result<Option<(ClaimedCard, String)>, String> {
     let mut rows = MEMORY_STORE
         .lock()

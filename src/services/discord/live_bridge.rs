@@ -444,7 +444,7 @@ async fn fence_handback(
 }
 
 /// Stops one channel's handback between its claim release and its front requeue.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod handback_gap {
     use std::collections::{HashMap, HashSet};
     use std::sync::{Arc, Mutex};

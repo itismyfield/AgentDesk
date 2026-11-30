@@ -59,7 +59,7 @@ pub(in crate::services::discord) fn execution_identity_mode() -> ExecutionIdenti
 
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) type ExecutionIdentityModeGuard =
-    crate::services::discord::test_fixtures::TestOverrideGuard<ExecutionIdentityMode>;
+    test_override::TestOverrideGuard<ExecutionIdentityMode>;
 
 /// Override [`execution_identity_mode`] for the lifetime of the returned guard.
 /// Process-global, so callers must already hold whichever test lock serializes
@@ -96,4 +96,40 @@ pub(super) fn observe_identity(
     captured: Option<&str>,
 ) -> bool {
     destruction_permitted_under_identity(mode, site, session, captured)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_override {
+    pub(in crate::services::discord) struct TestOverrideGuard<T: Copy + 'static> {
+        cell: &'static std::sync::Mutex<Option<T>>,
+        previous: Option<T>,
+    }
+
+    impl<T: Copy + 'static> TestOverrideGuard<T> {
+        pub(in crate::services::discord) fn current(
+            cell: &std::sync::Mutex<Option<T>>,
+        ) -> Option<T> {
+            *cell.lock().unwrap_or_else(|poison| poison.into_inner())
+        }
+
+        pub(in crate::services::discord) fn replace(
+            cell: &'static std::sync::Mutex<Option<T>>,
+            value: T,
+        ) -> Self {
+            let previous = cell
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .replace(value);
+            Self { cell, previous }
+        }
+    }
+
+    impl<T: Copy + 'static> Drop for TestOverrideGuard<T> {
+        fn drop(&mut self) {
+            *self
+                .cell
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = self.previous.take();
+        }
+    }
 }

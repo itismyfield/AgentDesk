@@ -664,7 +664,7 @@ pub(in super::super) fn force_response_deliver_failures(
         .insert(memory_key(&claim.scope, &claim.response_turn_key), attempts);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn memory_key(scope: &TaskCardScope, response_turn_key: &str) -> MemoryResponseKey {
     (
         scope.channel_id,

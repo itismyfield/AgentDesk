@@ -159,7 +159,7 @@ pub(in crate::services::discord) async fn channel_session_seed(
 }
 
 /// Test seam: skips the late fallback settles, as a crash right after the early record would.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static SKIP_FALLBACK_SETTLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 #[cfg(any(test, feature = "test-support"))]

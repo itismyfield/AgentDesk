@@ -1,8 +1,8 @@
 //! Durable pre-POST journal for task-response chunks (#4055/#4446).
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{LazyLock, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -434,7 +434,7 @@ async fn mark_response_chunk_ambiguous_pg(
         .ok_or_else(|| format!("record ambiguous task response chunk changed {changed} rows"))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type MemoryChunkKey = (u64, String, String, String, i32, usize);
 
 #[cfg(any(test, feature = "test-support"))]
@@ -444,11 +444,11 @@ struct MemoryChunkRow {
     journal: ResponseChunkJournal,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static MEMORY_CHUNKS: LazyLock<Mutex<HashMap<MemoryChunkKey, MemoryChunkRow>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn memory_key(claim: &ResponseDeliveryClaim, chunk_index: usize) -> MemoryChunkKey {
     (
         claim.scope.channel_id,

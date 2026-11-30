@@ -27,6 +27,7 @@ pub(in crate::services::discord) use fences::{
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use fences::{
     set_delivery_fence_permitted_hook_for_tests, set_execution_identity_mode_for_tests,
+    test_override::TestOverrideGuard,
 };
 
 #[cfg(any(test, feature = "test-support"))]

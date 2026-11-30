@@ -2,10 +2,10 @@
 
 use super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type TerminalClaimRaceHook = Option<(String, std::sync::Arc<tokio::sync::Barrier>)>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static NEW_TERMINAL_CLAIM_RACE_HOOK: LazyLock<Mutex<TerminalClaimRaceHook>> =
     LazyLock::new(|| Mutex::new(None));
 

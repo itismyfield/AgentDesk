@@ -567,7 +567,7 @@ pub(crate) fn exercise_tail_switch_entry_order(expected: bool, supervisor_first:
         });
 }
 
-pub(crate) struct HandoffMutation(tail::tests::HandoffHook);
+pub(crate) struct HandoffMutation(tail::handoff::HandoffHook);
 
 impl HandoffMutation {
     pub(crate) fn new(
@@ -575,7 +575,7 @@ impl HandoffMutation {
         bootstrap: Option<Box<dyn FnOnce() + Send>>,
         resume: Option<Box<dyn FnOnce() + Send>>,
     ) -> Self {
-        Self(tail::tests::HandoffHook::new(channel, bootstrap, resume))
+        Self(tail::handoff::HandoffHook::new(channel, bootstrap, resume))
     }
     pub(crate) fn calls(&self) -> usize {
         self.0.calls()
