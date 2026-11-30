@@ -49,7 +49,7 @@ where
         }
         // Such a start keeps its typed refusal on a Herdr channel; its key is not the channel's.
         Standing::Apart => {
-            turn_host::refusal_before_turn(pool, provider, channel, key, false).await
+            turn_host::refusal_before_turn(pool, provider, channel, key, true).await
         }
     }
 }
