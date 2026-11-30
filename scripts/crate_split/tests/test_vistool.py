@@ -348,6 +348,26 @@ class RecordedDiagnostics(unittest.TestCase):
                 w.preload([edit("src/old/mod.rs")])
             self.assertEqual(err.exception.reason, "resume_mismatch")
 
+    def test_through_use_of_an_inline_module(self):
+        # VIS-KE round 8: `pub(in crate::services) use super::lease;` where `lease` is an inline
+        # `pub(in crate::services) mod lease { .. }` of the parent; module_at gives that line to `lease` itself.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/a").mkdir(parents=True)
+            (root / "src/a/mod.rs").write_text("pub(crate) mod lease {\n    pub struct L;\n}\npub(crate) mod inner;\n")
+            (root / "src/a/inner.rs").write_text("pub(crate) use super::lease;\n")
+            mods = {"src/a/mod.rs": ("a",), "src/a/inner.rs": ("a", "inner")}
+            module_at = lambda rel, line: ("a", "lease") if rel == "src/a/mod.rs" and line in (1, 2, 3) else mods[rel]
+            layout = SimpleNamespace(crate="LOW", x_files=set(mods), module_at=module_at,
+                                     side_of=lambda rel, line=None: "x",
+                                     locate=lambda m: next(((f, 1, 10 ** 9) for f, mm in mods.items() if mm == m), None))
+            w = vistool.Widener(layout, root, UPPER)
+            r = vistool.Resolver(root, UPPER, "src/probe_lower_lib.rs", "src/lib.rs")
+            diag = {"code": {"code": "E0603"}, "message": "module `lease` is private", "spans": [],
+                    "children": [{"message": "the module `lease` is defined here",
+                                  "spans": [{"file_name": str(root / "src/a/inner.rs"), "line_start": 1, "line_end": 1}]}]}
+            self.assertEqual(w.resolve(diag, r, UPPER), ({("src/a/mod.rs", 0): ("item",), ("src/a/inner.rs", 0): ("item",)}, "edit"))
+
     def test_lower_reexport_of_a_task_local_static(self):
         # VIS-KE round 2: `CONTROL_TEST_PAUSE` is declared inside `tokio::task_local! { pub(crate) static .. }`;
         # its visibility token sits in the macro body, which is not item level.

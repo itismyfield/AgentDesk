@@ -990,9 +990,14 @@ class Widener:
             if self._place(target, first):
                 return {}, self._place(target, first)
             tl, levels = self.lines(target), self._levels(target)
+            inline = re.compile(MOD_DECL.format(name=re.escape(orig)))
+            # An inline `mod orig {` line belongs to `orig` itself (module_at), yet it is declared in `module`.
+            at_module = lambda j: self.layout.module_at(target, j + 1) == module or (
+                self.layout.module_at(target, j + 1) == module + (orig,)
+                and (lambda m: bool(m) and m.group("end") == "{")(inline.match(tl[j])))
             cand = [j for j in range(max(first - 1, 0), min(last, len(tl)))
                     if j in levels and find_item_line(tl, j, j, orig, "item") == j
-                    and self.layout.module_at(target, j + 1) == module and (target, j) != (rel, index)]
+                    and at_module(j) and (target, j) != (rel, index)]
             is_use = lambda j: ITEM.match(tl[j]).group("kw") == "use"
             if not cand:
                 cand = local_statics(tl, levels, first, last, orig)
