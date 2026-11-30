@@ -191,7 +191,7 @@ async fn superseded_end(
 ) -> Option<EarlierExecution> {
     use EarlierExecution::{Ended, Held};
     let Ok(kept) = superseded_pg(pool, nonce).await else {
-        return Some(Held);
+        return Some(Ended);
     };
     for record in &kept {
         let HostedRecord::Known(stored) = record else {
