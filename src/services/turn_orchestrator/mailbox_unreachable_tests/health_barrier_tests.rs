@@ -16,7 +16,7 @@ use super::super::{
 const SIGNAL_WAIT: Duration = Duration::from_secs(6);
 
 /// The installed barrier. Dropping it ends the test actor and puts the live actor back.
-pub(crate) struct HealthBarrier {
+pub struct HealthBarrier {
     handles: Arc<DashMap<ChannelId, ChannelMailboxHandle>>,
     channel: ChannelId,
     actor: ChannelMailboxHandle,
@@ -29,7 +29,7 @@ pub(crate) struct HealthBarrier {
 
 impl ChannelMailboxRegistry {
     /// Puts a barrier in front of `channel`'s live actor; it must be called inside a runtime.
-    pub(crate) fn install_health_barrier_for_test(&self, channel: ChannelId) -> HealthBarrier {
+    pub fn install_health_barrier_for_test(&self, channel: ChannelId) -> HealthBarrier {
         let actor = self
             .peek(channel)
             .expect("a live actor to put the barrier in front of");
@@ -83,22 +83,22 @@ impl ChannelMailboxRegistry {
 
 impl HealthBarrier {
     /// The live actor itself, which the barrier does not hold.
-    pub(crate) fn actor(&self) -> &ChannelMailboxHandle {
+    pub fn actor(&self) -> &ChannelMailboxHandle {
         &self.actor
     }
 
     /// Waits until the first Snapshot has reached the test actor, before the live actor sees it.
-    pub(crate) async fn first_received(&mut self) {
+    pub async fn first_received(&mut self) {
         wait_for(self.received.take(), "the first Snapshot's arrival").await;
     }
 
     /// Waits until the test actor has answered its first Snapshot and stopped reading.
-    pub(crate) async fn first_answered(&mut self) {
+    pub async fn first_answered(&mut self) {
         wait_for(self.answered.take(), "its first answer").await;
     }
 
     /// Lets the test actor read again; every later message goes straight to the live actor.
-    pub(crate) fn release(&mut self) {
+    pub fn release(&mut self) {
         if let Some(release) = self.release.take() {
             let _ = release.send(());
         }
