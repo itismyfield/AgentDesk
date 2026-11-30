@@ -17,7 +17,11 @@ use std::path::PathBuf;
 const SEGMENT_COPY_CAP: u64 = 64 << 20;
 const HEAD_HASH_BYTES: u64 = 64 << 10;
 /// Transcript bytes one provider's boot pass may copy (tiny under test so tests reach it).
-const BOOT_COPY_BUDGET: u64 = if cfg!(test) { 32 } else { 512 << 20 };
+const BOOT_COPY_BUDGET: u64 = if cfg!(any(test, feature = "test-support")) {
+    32
+} else {
+    512 << 20
+};
 thread_local!(static BUDGET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
 
 /// Kind, source path, bytes or read error of one file seen this boot, the turn it names, and
@@ -215,7 +219,7 @@ pub(super) fn sha(bytes: &[u8]) -> String {
 
 /// `None` when the file vanished after listing; any other read failure is kept for the manifest.
 fn read_source(path: &Path) -> Option<Result<Vec<u8>, String>> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::super::store::boot_observation::attempt(
         path,
         super::super::store::boot_observation::Attempt::Read,
@@ -429,8 +433,8 @@ fn copy_segment(
     let left = BUDGET.get().checked_sub(len);
     let left = left.ok_or("boot copy budget exhausted");
     BUDGET.set(left.map_err(std::io::Error::other)?);
-    #[cfg(test)]
-    super::boot_custody_tests::before_segment_copy(source);
+    #[cfg(any(test, feature = "test-support"))]
+    before_segment_copy(source);
     file.seek(SeekFrom::Start(from))?;
     fs::create_dir_all(dir)?;
     let mut copy = fs::File::create(dir.join(name))?;
@@ -498,6 +502,20 @@ pub(super) fn inflight_age_secs_for_path(path: &Path) -> Option<u64> {
 #[cfg(unix)]
 #[path = "native_input_custody.rs"]
 mod native_input_custody;
+/// Truncates the named transcript to a length between the copier's stat and its read.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) static CUT_BEFORE_COPY: std::sync::Mutex<Option<(PathBuf, u64)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_segment_copy(source: &Path) {
+    let cut = CUT_BEFORE_COPY.lock().unwrap().clone();
+    if let Some((path, len)) = cut.filter(|(path, _)| path == source) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_len(len).unwrap();
+    }
+}
+
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use native_input_custody::persist_native_boot_record;
 #[cfg(unix)]

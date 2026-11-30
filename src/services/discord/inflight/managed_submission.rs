@@ -429,7 +429,7 @@ pub(in crate::services::discord) fn install_managed_submission_boundary(
 mod tests;
 
 /// Fault injection for the fence write, keyed by channel so parallel tests stay apart.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod fault {
     use std::sync::Mutex;
 

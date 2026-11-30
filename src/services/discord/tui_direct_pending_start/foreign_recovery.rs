@@ -96,8 +96,8 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
         );
         return ForeignRecovery::default();
     }
-    #[cfg(test)]
-    retirement_recheck_tests::pause("leaked_row_cancel_after_mailbox", channel_id.get()).await;
+    #[cfg(any(test, feature = "test-support"))]
+    barriers::pause("leaked_row_cancel_after_mailbox", channel_id.get()).await;
 
     // Bind the execution identity to the watcher incarnation before cancellation.
     let pinned = probe
@@ -151,7 +151,7 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
         );
         return ForeignRecovery::default();
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     run_destructive_cancel_post_gate_hook_for_tests(DestructiveCancelHookPoint::PreRegistryCas);
     // The flock is released before registry CAS; the two lock domains never overlap.
     if let Some((pinned, identity_fence)) = pinned {
@@ -279,8 +279,8 @@ async fn submit_committed_foreign_inflight_complete(
         return ForeignRecovery::default();
     }
 
-    #[cfg(test)]
-    retirement_recheck_tests::pause("leaked_row_complete_after_mailbox", channel_id.get()).await;
+    #[cfg(any(test, feature = "test-support"))]
+    barriers::pause("leaked_row_complete_after_mailbox", channel_id.get()).await;
 
     let committed_identity = super::super::inflight::InflightTurnIdentity::from_state(&current);
     let mut last_clear = None;
@@ -493,7 +493,7 @@ async fn demote_stale_foreign_inflight(
         return ForeignRecovery::default();
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     run_destructive_cancel_post_gate_hook_for_tests(DestructiveCancelHookPoint::PostGate);
     let recovery =
         submit_stale_foreign_inflight_cancel(shared, &provider, channel, &probe, source).await;
@@ -514,4 +514,28 @@ async fn demote_stale_foreign_inflight(
         );
     }
     recovery
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod barriers {
+    use super::*;
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    pub(in super::super) struct Barrier {
+        pub(in super::super) entered: Notify,
+        pub(in super::super) resume: Notify,
+    }
+
+    pub(in super::super) type BarrierKey = (&'static str, u64);
+    pub(in super::super) static BARRIERS: LazyLock<Mutex<HashMap<BarrierKey, Arc<Barrier>>>> =
+        LazyLock::new(Mutex::default);
+
+    pub(in crate::services::discord) async fn pause(site: &'static str, channel: u64) {
+        let barrier = BARRIERS.lock().unwrap().get(&(site, channel)).cloned();
+        if let Some(barrier) = barrier {
+            barrier.entered.notify_one();
+            barrier.resume.notified().await;
+        }
+    }
 }

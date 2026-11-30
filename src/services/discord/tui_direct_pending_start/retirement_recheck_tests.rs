@@ -1,26 +1,10 @@
+pub(in crate::services::discord) use super::foreign_recovery::barriers::pause;
+use super::foreign_recovery::barriers::{BARRIERS, Barrier, BarrierKey};
 use super::*;
 use crate::services::discord;
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::atomic::Ordering;
-use tokio::sync::Notify;
-
-#[derive(Default)]
-struct Barrier {
-    entered: Notify,
-    resume: Notify,
-}
-
-type BarrierKey = (&'static str, u64);
-static BARRIERS: LazyLock<Mutex<HashMap<BarrierKey, Arc<Barrier>>>> = LazyLock::new(Mutex::default);
-
-pub(in crate::services::discord) async fn pause(site: &'static str, channel: u64) {
-    let barrier = BARRIERS.lock().unwrap().get(&(site, channel)).cloned();
-    if let Some(barrier) = barrier {
-        barrier.entered.notify_one();
-        barrier.resume.notified().await;
-    }
-}
 
 struct InstalledBarrier(BarrierKey);
 impl Drop for InstalledBarrier {

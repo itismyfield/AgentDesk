@@ -1,17 +1,17 @@
 use super::super::{SharedData, TmuxRelayCoord};
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use crate::services::engine_runtime::relay_state::FrontierPublication;
 pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::RelayFrontierToken;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 thread_local! {
     static BEFORE_GENERATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 fn before_generation() {
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     BEFORE_GENERATION.with_borrow_mut(|hook| {
         if let Some(hook) = hook.take() {
             hook();
@@ -120,7 +120,7 @@ impl TmuxRelayCoord {
             &self.confirmed_end_generation_mtime_ns,
         )
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn reset_confirmed_frontier(
         &self,
         expected: u64,
@@ -148,7 +148,7 @@ impl TmuxRelayCoord {
             before_generation,
         )
     }
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     pub(crate) fn publish_confirmed_for_tests(
         &self,
         end: u64,
@@ -173,7 +173,7 @@ impl TmuxRelayCoord {
             &self.confirmed_end_generation_mtime_ns,
         )
     }
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     pub(crate) fn frontier_tuple_for_tests(&self) -> (u64, i64, u64, bool) {
         let state = self
             .reset_state
