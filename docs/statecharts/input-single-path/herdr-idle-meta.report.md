@@ -91,6 +91,10 @@
 | `HardUnlisted` | 없음 |
 | `HardUnlistedListedOnly` | `IdleInputEventuallyResolves` |
 
+괄호 안과 밖은 같은 `claude_meta.rs` `opens_turn`을 쓰고 `restored_reply.rs`·`compact/completion.rs`·`closed_turn.rs`도 그 위의 `passes`로 꼬리를 본다. 마지막 검사와 쓰기를 한 행동으로 묶고, `tail-unlisted`·`hard-unlisted`는 그 레코드가 턴을 열지 않는다는 전제를 값에 담는다. 재시작 floor를 푸는 `closed_turn`의 session marker 조건(`readiness/mod.rs`, `barrier <= max(floor, terminal)`)은 floor 값이 없는 이 모델의 범위 밖이며 Rust 시험이 지킨다.
+
+차트: [미지 꼬리](herdr-idle-meta.tail-unlisted.chart.mmd), [고치기 전](herdr-idle-meta.tail-listed-only.chart.mmd), [늦은 여는 레코드](herdr-idle-meta.tail-late-opener.chart.mmd), [늦은 여는 레코드 통과 뮤턴트](herdr-idle-meta.tail-pass-all.chart.mmd), [단단한 끝 뒤 늦은 여는 레코드](herdr-idle-meta.hard-late-opener.chart.mmd). view는 `herdr-idle-meta-tail.view.mjs`다.
+
 ## 반례와 차트
 
 [Before 차트](herdr-idle-meta.before.chart.mmd), [Fixed 차트](herdr-idle-meta.fixed.chart.mmd), [과잉 Idle mutant](herdr-idle-meta.unsafe-idle.chart.mmd).
