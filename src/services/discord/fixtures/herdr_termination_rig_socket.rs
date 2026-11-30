@@ -236,7 +236,9 @@ impl Server {
 }
 
 pub(super) fn join_for_cleanup(thread: JoinHandle<()>) {
-    let _ = std::panic::catch_unwind(|| join_within(thread, WAIT_CAP));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        join_within(thread, WAIT_CAP)
+    }));
 }
 
 impl Drop for Server {
