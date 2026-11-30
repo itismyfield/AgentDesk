@@ -131,3 +131,56 @@ fn read_cwd(pid: u32) -> io::Result<Option<PathBuf>> {
 pub(super) fn has_live_cwd(_candidate: &Path) -> io::Result<bool> {
     Err(io::ErrorKind::Unsupported.into())
 }
+
+#[cfg(test)]
+mod tests {
+    fn stat_proves_no_cwd(stat: &[u8]) -> bool {
+        const PF_KTHREAD: u32 = 0x0020_0000;
+        let stat = String::from_utf8_lossy(stat);
+        let Some((_, fields)) = stat.rsplit_once(") ") else {
+            return false;
+        };
+        let mut fields = fields.split_ascii_whitespace();
+        let dead = matches!(fields.next(), Some("Z" | "X"));
+        let flags = fields.nth(5).and_then(|flags| flags.parse::<u32>().ok());
+        let last_thread = fields.nth(10) == Some("1");
+        (dead && last_thread) || flags.is_some_and(|flags| flags & PF_KTHREAD != 0)
+    }
+
+    fn stat(state: &str, flags: u32, threads: u32) -> String {
+        format!("99 (worker ) task) {state} 1 99 99 0 -1 {flags} 0 0 0 0 0 0 0 0 20 0 {threads}")
+    }
+
+    #[test]
+    fn linux_missing_cwd_recognizes_last_thread_before_zombie_state() {
+        for state in ["R", "S", "D"] {
+            assert!(
+                stat_proves_no_cwd(stat(state, 4, 1).as_bytes()),
+                "{state} with PF_EXITING and one thread has finished with its cwd"
+            );
+        }
+    }
+
+    #[test]
+    fn linux_missing_cwd_preserves_on_unobserved_thread_count() {
+        for state in ["R", "Z", "X"] {
+            assert!(!stat_proves_no_cwd(stat(state, 4, 0).as_bytes()));
+        }
+    }
+
+    #[test]
+    fn linux_missing_cwd_preserves_if_siblings_may_be_alive() {
+        for state in ["R", "S", "D", "Z", "X"] {
+            assert!(!stat_proves_no_cwd(stat(state, 4, 2).as_bytes()));
+        }
+        assert!(stat_proves_no_cwd(stat("Z", 4, 1).as_bytes()));
+    }
+
+    #[test]
+    fn linux_missing_cwd_requires_exit_or_kernel_thread_evidence() {
+        assert!(!stat_proves_no_cwd(stat("R", 0, 1).as_bytes()));
+        assert!(!stat_proves_no_cwd(b"99 (truncated) R 1"));
+        assert!(stat_proves_no_cwd(stat("Z", 0, 1).as_bytes()));
+        assert!(stat_proves_no_cwd(stat("I", 0x0020_0000, 1).as_bytes()));
+    }
+}
