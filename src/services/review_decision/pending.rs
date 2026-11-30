@@ -32,8 +32,8 @@ use super::{DecisionInput, DecisionResponse};
 /// short-circuit the handler with the identical early-return body, or
 /// `Ok(DecisionInput)` to continue. Side-effect ordering (decision whitelist →
 /// commit normalization → card existence) is preserved exactly.
-pub(super) async fn decision_route_validate_input(
-    state: &AppState,
+pub(super) async fn decision_route_validate_input<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
 ) -> Result<DecisionInput, DecisionResponse> {
     let valid = ["accept", "dispute", "dismiss"];
@@ -76,8 +76,8 @@ pub(super) async fn decision_route_validate_input(
 /// resume. On success returns the (possibly updated) `pending_rd_id` together
 /// with `resume_side_effects_pending`; `Err(response)` short-circuits the
 /// handler with the identical early-return body.
-pub(super) async fn decision_route_resolve_pending(
-    state: &AppState,
+pub(super) async fn decision_route_resolve_pending<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     mut pending_rd_id: Option<String>,
 ) -> Result<(Option<String>, bool), DecisionResponse> {
@@ -129,8 +129,8 @@ pub(super) async fn decision_route_resolve_pending(
 /// honored dispatch id on `LiveAndCurrent`; every other variant either returns
 /// `Err` (propagated via `?`) or falls through with `Ok(())`. The caller only
 /// invokes this when `pending_rd_id.is_none()`, exactly as the inline guard did.
-async fn decision_route_resolve_pending_by_id_recovery(
-    state: &AppState,
+async fn decision_route_resolve_pending_by_id_recovery<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     pending_rd_id: &mut Option<String>,
 ) -> Result<(), DecisionResponse> {
@@ -195,8 +195,8 @@ async fn decision_route_resolve_pending_by_id_recovery(
 /// lookup → card-context/pipeline reads → lifecycle-generation guard →
 /// cancel-stale → transition → dismiss-cleanup → update_card_review_state →
 /// emit_card_updated) is preserved exactly.
-async fn decision_route_resolve_pending_scope_mismatch_resume(
-    state: &AppState,
+async fn decision_route_resolve_pending_scope_mismatch_resume<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
 ) -> Result<(), DecisionResponse> {
     if body.decision == "dispute" && body.out_of_scope == Some(true) {
@@ -455,8 +455,8 @@ async fn decision_route_resolve_pending_scope_mismatch_resume(
 /// pending-side-effects-decision branch with its staleness gate and
 /// claim_..._resume write → else proven-finalized idempotent branch → final
 /// `!resume_side_effects_pending` legacy-409 guard) is preserved exactly.
-async fn decision_route_resolve_pending_stale_state(
-    state: &AppState,
+async fn decision_route_resolve_pending_stale_state<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     pending_rd_id: &mut Option<String>,
     resume_side_effects_pending: &mut bool,

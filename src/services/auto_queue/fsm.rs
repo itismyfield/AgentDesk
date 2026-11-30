@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::auto_queue::transactions;
 use crate::services::engine_runtime::health_port::{
-    SlotRowGuard, SlotRuntimeHealth, slot_runtime_health,
+    ManagedResetPort, SlotRowGuard, SlotRuntimeHealth, slot_runtime_health,
 };
 
 pub(crate) fn attempt_restore_dispatch(
@@ -450,7 +450,7 @@ pub(crate) struct AutoQueueActivateDeps {
 }
 
 impl AutoQueueActivateDeps {
-    pub(super) fn from_state(state: &AppState) -> Self {
+    pub(super) fn from_state<R: ManagedResetPort>(state: &AppState<R>) -> Self {
         Self {
             pg_pool: state.pg_pool.clone(),
             engine: state.engine.clone(),

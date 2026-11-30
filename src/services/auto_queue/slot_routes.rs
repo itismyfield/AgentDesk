@@ -204,8 +204,8 @@ pub(crate) async fn rebind_slot_with_pg(
     ))
 }
 
-pub async fn rebind_slot(
-    State(state): State<AppState>,
+pub async fn rebind_slot<R>(
+    State(state): State<AppState<R>>,
     Path((agent_id, slot_index)): Path<(String, i64)>,
     Json(body): Json<RebindSlotBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
@@ -279,8 +279,8 @@ pub(super) async fn skip_entry_with_pg(
     Ok((StatusCode::OK, Json(json!({ "ok": true }))))
 }
 
-pub async fn skip_entry(
-    State(state): State<AppState>,
+pub async fn skip_entry<R>(
+    State(state): State<AppState<R>>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(pg_pool) = state.pg_pool.clone() else {
