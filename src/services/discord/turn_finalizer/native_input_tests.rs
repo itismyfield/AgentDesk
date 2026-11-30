@@ -1791,6 +1791,7 @@ async fn control_next_head(
     let (done, completion) = tokio::sync::oneshot::channel();
     let done = Arc::new(std::sync::Mutex::new(Some(done)));
     let drive = Arc::new(Drive {
+        notice: None,
         mailbox,
         channel,
         handoff: Arc::new(move |front: Front| {

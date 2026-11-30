@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::cold::v2_cold_observed;
 
 use crate::services::claude_tui::busy_inject;
+use crate::services::claude_tui::host_input::busy::BusyWait as Wait;
 use crate::services::claude_tui::owner_input;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, SeedStopAuthority};
 
@@ -39,24 +40,24 @@ pub(crate) enum Completion {
 /// The refusal of a pane showing a modal: the original is held at the front, not retained.
 pub(crate) const MODAL: &str = "Modal";
 
-/// A refusal before any key, held at the front when a later look may clear it and retained when
-/// none can.
-pub(crate) fn refused(reason: String, waits: bool) -> Completion {
+/// Classifies the leaf's no-key evidence before the owner commits custody.
+fn refused(reason: String, wait: Wait, pre_key_hold: bool) -> Completion {
     owner_input::vetoed(&reason);
-    match waits {
-        true => Completion::Held(reason),
-        false => Completion::NotSent(reason),
+    match wait {
+        Wait::Turn => Completion::Held(reason),
+        Wait::Unproven if pre_key_hold => Completion::ReadinessHeld(reason),
+        Wait::Unproven => Completion::Held(reason),
+        Wait::Never => Completion::NotSent(reason),
     }
 }
 
-/// Whether a later look may clear a Codex veto; an input the entry refuses never submits.
-pub(crate) fn codex_waits(veto: crate::services::codex_tui::busy_inject::Veto) -> bool {
+fn codex_waits(veto: crate::services::codex_tui::busy_inject::Veto) -> Wait {
     use crate::services::codex_tui::busy_inject::Veto::*;
     match veto {
-        InvalidInput => false,
+        InvalidInput => Wait::Never,
+        Modal => Wait::Turn,
         LockContended
         | PaneUnavailable
-        | Modal
         | ComposerUnread
         | DraftNavigationUnproven
         | DraftSelectionUnproven
@@ -72,7 +73,7 @@ pub(crate) fn codex_waits(veto: crate::services::codex_tui::busy_inject::Veto) -
         | TranscriptUnavailable
         | LoadFailed
         | LedgerFull
-        | AmbiguousIdenticalPending => true,
+        | AmbiguousIdenticalPending => Wait::Unproven,
     }
 }
 
@@ -112,7 +113,18 @@ pub(crate) async fn run(
         })?;
     let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
     if let Some(mut proof) = outcome.not_sent {
-        let readiness_held = matches!(&completion, Completion::ReadinessHeld(_));
+        let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
+        let readiness_held = matches!(&completion, Completion::ReadinessHeld(_))
+            || (pre_key_hold
+                && match &completion {
+                    Completion::Refused(_) => true,
+                    Completion::NotSent(_) => {
+                        !crate::services::turn_orchestrator::queued_head::v2::permanent_no_key(
+                            proof.reason(),
+                        )
+                    }
+                    _ => false,
+                });
         let held = readiness_held || matches!(&completion, Completion::Held(_));
         let refused = matches!(&completion, Completion::Refused(_));
         if !held {
@@ -125,8 +137,9 @@ pub(crate) async fn run(
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;
                 let key = parse(identity)?;
-                // Past its original's readiness due the leaf's own proof ends the input for good.
-                let ended = owner.leaf_outlived_due(&key, &*at);
+                // Past its original's readiness due the leaf's own proof ends the input for good;
+                // an uncapped hold has no such due, so its leaf's refusal only holds it again.
+                let ended = !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
                 match (held && !ended, refused || ended) {
                     // A restart greeting a Herdr stop closed is cancelled, never held to run later.
                     (true, _) if stopped && owner.seed_attempt(&key) => {
@@ -135,7 +148,10 @@ pub(crate) async fn run(
                         owner.cancel_seed_not_sent(stop)
                     }
                     (true, _) if readiness_held => owner.hold_readiness_not_sent(&key, proof, at()),
-                    (true, _) => owner.hold_not_sent(&key, proof),
+                    (true, _) => {
+                        let now = if pre_key_hold { at() } else { 0 };
+                        owner.hold_not_sent(&key, proof, now)
+                    }
                     (_, true) => owner.refuse_not_sent(&key, proof),
                     _ => owner.retain_not_sent(&key, proof),
                 }
@@ -217,6 +233,11 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completio
         Some(Unproven::Refused) => Completion::Refused(format!("unproven: {hold:?}")),
         Some(Unproven::Retained | Unproven::Lost) => {
             Completion::NotSent(format!("unproven: {hold:?}"))
+        }
+        None if hold.reason
+            == crate::services::claude_tui::input::PreparationHold::HERDR_SCREEN_UNPROVEN =>
+        {
+            Completion::ReadinessHeld(format!("held: {hold:?}"))
         }
         None => Completion::Held(format!("held: {hold:?}")),
     }

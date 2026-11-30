@@ -459,6 +459,7 @@ async fn held_canary_front_is_driven_again_once_only_when_the_turn_host_would_pl
     let driven = Arc::new(AtomicUsize::new(0));
     let count = driven.clone();
     let front = Arc::new(Drive {
+        notice: None,
         mailbox,
         channel: CANARY_CHANNEL,
         settled: None,

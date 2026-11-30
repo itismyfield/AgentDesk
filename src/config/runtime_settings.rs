@@ -71,6 +71,9 @@ pub struct RuntimeSettingsConfig {
     /// Claude additionally caps busy-turn waits at 900s; Codex does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub followup_prompt_ready_timeout_secs: Option<u64>,
+    /// Internal staged rollout gate for queue-owner pre-key holds; unset defaults off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_owner_pre_key_hold_enabled: Option<bool>,
     /// Buffered hook TTL; unset/zero uses 30s. Expired hooks are not replayed.
     /// Captured on first GLOBAL access; changes require a process restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,6 +136,7 @@ impl RuntimeSettingsConfig {
             && self.session_context_recent_pairs.is_none()
             && self.stream_json_startup_output_timeout_secs.is_none()
             && self.followup_prompt_ready_timeout_secs.is_none()
+            && self.queue_owner_pre_key_hold_enabled.is_none()
             && self.tui_hook_buffer_ttl_secs.is_none()
             && self.tui_unclaimed_stop_delay_ms.is_none()
             && self.dispatch_rate_limit_gate_enabled.is_none()

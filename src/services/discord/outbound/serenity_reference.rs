@@ -55,6 +55,34 @@ pub(in crate::services::discord) async fn send_referenced_lifecycle_notice(
     delivery_message_id(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)
 }
 
+/// A lifecycle notice for an input with no Discord message to reply to, under the same fixed
+/// nonce rule: a repeat of one request returns the message the first one made.
+pub(in crate::services::discord) async fn send_unreferenced_lifecycle_notice(
+    http: Arc<serenity::Http>,
+    shared: Arc<SharedData>,
+    channel_id: ChannelId,
+    content: &str,
+    correlation_id: String,
+    semantic_event_id: String,
+) -> Result<Option<MessageId>, String> {
+    let client = SerenityReferenceOutboundClient { http, shared };
+    let nonce = outbound_fingerprint(&[
+        "unreferenced-lifecycle-notice",
+        &channel_id.get().to_string(),
+        &correlation_id,
+        &semantic_event_id,
+    ]);
+    let msg = DiscordOutboundMessage::new(
+        correlation_id,
+        semantic_event_id,
+        content,
+        OutboundTarget::Channel(channel_id),
+        DiscordOutboundPolicy::preserve_inline_content(),
+    )
+    .with_create_nonce(nonce, true);
+    delivery_message_id(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)
+}
+
 fn referenced_lifecycle_notice_nonce(
     channel_id: ChannelId,
     reference_message_id: MessageId,
@@ -157,6 +185,27 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
             super::body_census::note_legacy_created(channel_id.get(), message.id.get())
         })
         .map(|message| message.id.get().to_string())
+        .map_err(dispatch_post_error)
+    }
+
+    async fn post_message_with_nonce(
+        &self,
+        target_channel: &str,
+        content: &str,
+        nonce: &str,
+        enforce_nonce: bool,
+    ) -> Result<String, DispatchMessagePostError> {
+        let channel_id = parse_channel_id(target_channel)?;
+        post_serenity_message_with_nonce(
+            &self.http,
+            &self.shared,
+            channel_id,
+            content,
+            None,
+            nonce,
+            enforce_nonce,
+        )
+        .await
         .map_err(dispatch_post_error)
     }
 

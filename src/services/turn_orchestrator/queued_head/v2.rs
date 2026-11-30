@@ -15,12 +15,16 @@ mod commit;
 pub(crate) mod control;
 pub(crate) mod decision;
 mod effort_continue;
+pub(crate) mod hold_notice;
 mod migration;
 pub(crate) mod origin;
 pub(crate) mod projection;
 mod readiness_hold;
 mod refused;
 mod retained;
+mod unkeyed;
+#[cfg(unix)]
+pub(crate) use retained::permanent_no_key;
 pub(crate) mod retry_wait;
 pub(crate) mod rotation;
 pub(crate) mod routine_settlement;
@@ -58,6 +62,8 @@ pub(crate) struct Owner {
     due_refused: Option<AttemptRef>,
     /// The attempt whose first key the owner approved before that due; never persisted.
     first_key_approved: Option<AttemptRef>,
+    /// The uncapped original a grant started timing and that start; never persisted.
+    granted: Option<(RefusedMember, u64)>,
     /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
@@ -198,6 +204,8 @@ impl Owner {
                 retained_inputs: vec![],
                 refused_inputs: vec![],
                 readiness_holds: vec![],
+                unkeyed_attempts: vec![],
+                hold_notices: vec![],
                 refused_fronts: vec![],
                 terminal_identities: vec![],
                 source_bindings: Vec::new(),
@@ -222,6 +230,7 @@ impl Owner {
             held: None,
             due_refused: None,
             first_key_approved: None,
+            granted: None,
             claim_number: 0,
             #[cfg(unix)]
             grant_number: 0,
@@ -313,6 +322,7 @@ impl Owner {
         {
             return Err("retry includes members outside its readiness hold".into());
         }
+        self.time_first_attempt(&mut next, &original, &payload.followers);
         let identity = sources::identity(&original);
         let key = AttemptRef {
             identity: identity.clone(),

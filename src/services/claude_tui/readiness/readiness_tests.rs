@@ -1533,3 +1533,61 @@ fn managed_stash_holds_when_the_final_composer_capture_is_unreadable() {
 
 #[path = "restored_reply_tests.rs"]
 mod restored_reply_tests;
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_ready_session_past_its_deadline_is_delivered_after_one_look() {
+    use crate::services::claude_tui::{
+        input::{PreparationHold, PromptReadinessKind},
+        owner_input::{capture_owner_scope, force_pre_key_hold_for_test},
+    };
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for (channel, enabled, ready) in [
+        (8_459_801, true, true),
+        (8_459_802, true, false),
+        (8_459_803, false, true),
+    ] {
+        let _switch = enabled.then(|| force_pre_key_hold_for_test(channel));
+        let rig = if ready {
+            Rig::for_channel(Some(channel))
+        } else {
+            Rig::launched(Some(channel), Utc::now())
+        };
+        assert_eq!(rig.ready(), ready);
+        let (result, _) = capture_owner_scope(
+            "claude".into(),
+            json!({"host":"herdr"}),
+            channel,
+            (
+                Arc::new(|_| panic!("readiness must not commit a key")),
+                Arc::new(|| panic!("readiness must not approve a key")),
+                Some(Instant::now() - Duration::from_secs(1)),
+            ),
+            Arc::new(|_, _| panic!("readiness must not pin a writer")),
+            Arc::new(|_| Ok(())),
+            || {
+                wait::prepare(
+                    &rig.session,
+                    Some(&rig.path),
+                    None,
+                    Duration::ZERO,
+                    PromptReadinessKind::ProvenWarmFollowup,
+                )
+            },
+        );
+        if enabled && ready {
+            assert!(
+                result.is_ok(),
+                "the first warm observation proves readiness"
+            );
+        } else {
+            assert_eq!(
+                result.err().map(|stopped| stopped.error).as_deref(),
+                Some(PreparationHold::OWNER_READINESS_DEADLINE)
+            );
+        }
+    }
+}
