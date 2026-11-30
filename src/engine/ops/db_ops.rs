@@ -105,24 +105,6 @@ fn db_query_raw_with_json_mode(
     )
 }
 
-#[cfg(test)]
-fn db_query_raw_pg(
-    pg_pool: &PgPool,
-    sql: &str,
-    params: &[serde_json::Value],
-    started: std::time::Instant,
-) -> String {
-    db_query_raw_pg_with_json_mode(
-        pg_pool,
-        sql,
-        params,
-        started,
-        JsonColumnMode::LegacyString,
-        "agentdesk.db.query",
-        Duration::ZERO,
-    )
-}
-
 fn db_query_raw_pg_with_json_mode(
     pg_pool: &PgPool,
     sql: &str,
@@ -1354,6 +1336,23 @@ mod tests {
     use sqlx::Row;
 
     mod policy_sql_schema_tests;
+
+    fn db_query_raw_pg(
+        pg_pool: &PgPool,
+        sql: &str,
+        params: &[serde_json::Value],
+        started: std::time::Instant,
+    ) -> String {
+        db_query_raw_pg_with_json_mode(
+            pg_pool,
+            sql,
+            params,
+            started,
+            JsonColumnMode::LegacyString,
+            "agentdesk.db.query",
+            Duration::ZERO,
+        )
+    }
 
     struct TestDatabase {
         admin_url: String,

@@ -66,9 +66,14 @@ impl TokenStore {
     pub(super) fn save(&self, _tokens: &StoredTokens) -> Result<(), KakaoError> {
         Err(KakaoError::CredentialPersistence)
     }
-    #[cfg(all(test, unix))]
-    pub(super) fn for_test(path: &std::path::Path, account: &str) -> Self {
-        // macOS temporary directories may be reached through the system /var symlink.
-        Self::open(&path.canonicalize().unwrap(), account).unwrap()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    impl super::TokenStore {
+        pub(in crate::services::kakao) fn for_test(path: &std::path::Path, account: &str) -> Self {
+            // macOS temporary directories may be reached through the system /var symlink.
+            Self::open(&path.canonicalize().unwrap(), account).unwrap()
+        }
     }
 }

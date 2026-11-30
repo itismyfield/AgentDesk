@@ -14,13 +14,6 @@ use super::read_bridge::{ReadBridge, ReadCommand, ReadError};
 // agentdesk.kv.delete(key) — delete a key
 // agentdesk.kv.deleteMany(keys) — delete exact keys with one array-bound query
 
-/// Registers kv ops with a reader of their own, for callers outside the full op registration.
-#[cfg(test)]
-pub(super) fn register_kv_ops<'js>(ctx: &Ctx<'js>, pg_pool: Option<PgPool>) -> JsResult<()> {
-    let reads = pg_pool.as_ref().map(|pool| Arc::new(ReadBridge::new(pool)));
-    register_kv_ops_with_reads(ctx, pg_pool, reads)
-}
-
 /// `reads` is the Context's reader and exists exactly when `pg_pool` does.
 pub(super) fn register_kv_ops_with_reads<'js>(
     ctx: &Ctx<'js>,
@@ -288,8 +281,19 @@ fn kv_delete_many_raw_pg(pool: &PgPool, keys_json: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::parse_delete_many_keys;
+pub(super) mod tests {
+    use super::{
+        Arc, Ctx, JsResult, PgPool, ReadBridge, parse_delete_many_keys, register_kv_ops_with_reads,
+    };
+
+    /// Registers kv ops with a reader of their own, for callers outside the full op registration.
+    pub(in crate::engine::ops) fn register_kv_ops<'js>(
+        ctx: &Ctx<'js>,
+        pg_pool: Option<PgPool>,
+    ) -> JsResult<()> {
+        let reads = pg_pool.as_ref().map(|pool| Arc::new(ReadBridge::new(pool)));
+        register_kv_ops_with_reads(ctx, pg_pool, reads)
+    }
 
     #[test]
     fn delete_many_payload_is_not_limited_by_scalar_bind_count() {

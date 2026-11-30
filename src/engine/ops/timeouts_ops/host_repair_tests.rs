@@ -655,7 +655,7 @@ fn run_policy_tick(
     let legacy_calls = context.with(|ctx| {
         ctx.globals().set("agentdesk", Object::new(ctx.clone()).unwrap()).unwrap();
         crate::engine::ops::log_ops::register_log_ops(&ctx).unwrap();
-        crate::engine::ops::kv_ops::register_kv_ops(&ctx, Some(pool.clone())).unwrap();
+        crate::engine::ops::kv_ops::tests::register_kv_ops(&ctx, Some(pool.clone())).unwrap();
         crate::engine::ops::exec_ops::register_exec_ops(&ctx).unwrap();
         super::super::register_timeouts_ops(&ctx, Some(pool.clone())).unwrap();
         let ad: Object = ctx.globals().get("agentdesk").unwrap();
