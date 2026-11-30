@@ -41,10 +41,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     /// The anchor the piece replies to, durable before it is returned; `Err` keeps it owed.
     pub(super) async fn reply_for(&mut self, piece: &PieceWork) -> Result<Option<u64>, Step> {
-        let coord = match &piece.reply {
-            Some(ReplyRef::At(coord)) => coord,
+        let (coord, can_reply) = match &piece.reply {
+            Some(ReplyRef::At(coord)) => (coord, true),
+            Some(ReplyRef::Thinking(Some(coord), _)) => (coord, false),
             Some(ReplyRef::Fixed(anchor)) => return Ok(Some(*anchor)),
-            None => return Ok(None),
+            _ => return Ok(None),
         };
         let Some(anchors) = &self.reply_anchors else {
             return Ok(None);
@@ -77,7 +78,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         }
         // Only the first body piece after each input, the opener included, replies to it; tool
         // cards, tail lines and later text post plain.
-        if piece.unit_key.kind != UnitKind::Body || piece.payload.trim().is_empty() {
+        if !can_reply || piece.unit_key.kind != UnitKind::Body || piece.payload.trim().is_empty() {
             return Ok(None);
         }
         let ledger = self.store.ledger();

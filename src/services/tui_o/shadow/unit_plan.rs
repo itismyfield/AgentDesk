@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 
 use super::PieceDigest;
-use super::identity::UnitContent;
+use super::identity::{THINKING_LABEL, UnitContent};
 use crate::domain::message_split::{DISCORD_MSG_LIMIT, split_for_shadow};
 
 /// A planned unit: the pieces O would post, or why it posts nothing.
@@ -15,15 +15,31 @@ pub enum UnitPlan {
 
 /// Plans one unit; `Err` carries the reason the unit must stay schema-blocked.
 pub fn plan(content: &UnitContent) -> Result<UnitPlan, String> {
-    let payload = match content {
-        UnitContent::Excluded(reason) => return Ok(UnitPlan::Excluded(reason)),
-        // Trimmed the way the writer codec records a payload.
-        UnitContent::Payload(text) => text.trim(),
-    };
-    if payload.is_empty() {
+    if let UnitContent::Excluded(reason) = content {
+        return Ok(UnitPlan::Excluded(reason));
+    }
+    let (pieces, _) = split_payload(content);
+    if pieces.is_empty() {
         return Ok(UnitPlan::Excluded("empty_payload"));
     }
-    digest_pieces(split_for_shadow(payload)).map(UnitPlan::Pieces)
+    digest_pieces(pieces).map(UnitPlan::Pieces)
+}
+
+pub(crate) fn split_payload(content: &UnitContent) -> (Vec<(String, usize)>, bool) {
+    let (UnitContent::Payload(text) | UnitContent::Thinking(text)) = content else {
+        return (Vec::new(), false);
+    };
+    let mut pieces = split_for_shadow(text.trim());
+    let label_units = THINKING_LABEL.encode_utf16().count();
+    if matches!(content, UnitContent::Thinking(_))
+        && let Some((first, units)) = pieces.first_mut()
+        && *units + label_units <= DISCORD_MSG_LIMIT
+    {
+        first.insert_str(0, THINKING_LABEL);
+        *units += label_units;
+        return (pieces, true);
+    }
+    (pieces, false)
 }
 
 /// Digests split pieces; a piece over the Discord unit limit blocks the whole unit.

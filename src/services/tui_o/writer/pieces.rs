@@ -1,14 +1,14 @@
 //! What the writer owes for each spooled record: the A0 identity, seal and split rules, with the
 //! split text kept so it can be posted.
 
+use super::reply_anchor::{Coord, ReplyRef};
 pub use super::tool_cards::ToolCardInputs;
 use super::tool_cards::{ToolCardRun, ToolMeta};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
-use crate::domain::message_split::split_for_shadow;
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify_with_version};
 use crate::services::tui_o::shadow::seal::{SealOutcome, SealRegistry};
-use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan};
+use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan, split_payload};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
 
 /// Ledger reason for a tool call left to Legacy's live panel.
@@ -127,13 +127,17 @@ impl UnitDeriver {
         logical_session: impl Fn() -> Option<String>,
     ) -> Vec<Derived> {
         let mut derived = self.derive_with_session(record, version, logical_session);
-        let coord = super::reply_anchor::Coord {
+        let coord = Coord {
             source: source.clone(),
             range: record.start..record.end,
         };
         for item in &mut derived {
             if let Derived::Piece(piece) = item {
-                piece.reply = Some(super::reply_anchor::ReplyRef::At(coord.clone()));
+                if let Some(ReplyRef::Thinking(at, _)) = &mut piece.reply {
+                    *at = Some(coord.clone());
+                } else {
+                    piece.reply = Some(ReplyRef::At(coord.clone()));
+                }
             }
         }
         if self.notices.enabled() {
@@ -412,32 +416,26 @@ impl UnitDeriver {
         {
             out.extend(cards.close());
         }
-        let work: Vec<_> = match (planned, content) {
-            (UnitPlan::Pieces(_), UnitContent::Payload(text)) => {
-                let pieces = split_for_shadow(text.trim()).into_iter().enumerate();
-                let piece = |(index, (payload, _)): (usize, (String, usize))| {
-                    let index = u32::try_from(index).unwrap_or(u32::MAX);
-                    Derived::Piece(PieceWork {
-                        output_origin: None,
-                        unit_key: unit_key.clone(),
-                        index,
-                        payload,
-                        notice_origin: None,
-                        reply: None,
-                    })
-                };
-                pieces.map(piece).collect()
-            }
-            (UnitPlan::Excluded(reason), _) => vec![Derived::Excluded {
+        if let UnitPlan::Excluded(reason) = planned {
+            out.push(Derived::Excluded {
                 unit_key,
                 reason: reason.into(),
-            }],
-            (UnitPlan::Pieces(_), UnitContent::Excluded(reason)) => vec![Derived::Excluded {
-                unit_key,
-                reason: reason.into(),
-            }],
+            });
+            return out;
+        }
+        let thinking = matches!(content, UnitContent::Thinking(_));
+        let (pieces, labelled) = split_payload(&content);
+        let piece = |(index, (payload, _))| {
+            Derived::Piece(PieceWork {
+                output_origin: None,
+                unit_key: unit_key.clone(),
+                index: u32::try_from(index).unwrap_or(u32::MAX),
+                payload,
+                notice_origin: None,
+                reply: thinking.then_some(ReplyRef::Thinking(None, labelled && index == 0)),
+            })
         };
-        out.extend(work);
+        out.extend(pieces.into_iter().enumerate().map(piece));
         out
     }
 }

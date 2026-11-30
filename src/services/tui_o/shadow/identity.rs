@@ -9,6 +9,8 @@ use crate::services::discord::response_sanitizer::is_standalone_tui_response_chr
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
 use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
 
+pub const THINKING_LABEL: &str = "-# 💭 생각\n";
+
 /// Visible assistant prose, preserving the block's text and excluding signatures and blank thinking.
 pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
     match block.get("type").and_then(serde_json::Value::as_str) {
@@ -25,6 +27,7 @@ pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnitContent {
     Payload(String),
+    Thinking(String),
     Excluded(&'static str),
 }
 
@@ -114,10 +117,10 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
         }
         let (kind, content) = match str_at(block, "type") {
             Some("thinking") if visible_assistant_block_text(block).is_some() => {
-                let content = if identity_version < 6 {
-                    UnitContent::Excluded("pre_v6_thinking")
-                } else {
-                    claude_body(resumed, block)
+                let content = match (identity_version, claude_body(resumed, block)) {
+                    (0..=5, _) => UnitContent::Excluded("pre_v6_thinking"),
+                    (9.., UnitContent::Payload(text)) => UnitContent::Thinking(text),
+                    (_, content) => content,
                 };
                 (UnitKind::Body, content)
             }

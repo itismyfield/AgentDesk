@@ -4,6 +4,7 @@ use super::{
     o_delivery_manifest::{self as manifest, Manifest},
     o_writer_io::GatewayPort,
 };
+use crate::services::tui_o::shadow::identity::THINKING_LABEL;
 use crate::services::tui_o::{
     repost::{o_piece_delivery::PieceKey, projection::delivery_candidates},
     store::{delivery_evidence, ledger::PieceOutcome},
@@ -163,52 +164,52 @@ async fn verify<P: DiscordPort>(
         .collect();
     let shared_reads = progress.shared.as_ref();
     let checks = pending.into_iter().map(|(position, piece)| async move {
+        let recorded = local.and_then(|local| local.latest_piece(&piece.key, piece.index));
+        let unlabelled = piece.payload.strip_prefix(THINKING_LABEL);
+        let payload = recorded
+            .map(|(_, record)| record.payload.as_str())
+            .filter(|raw| piece.thinking_label && Some(*raw) == unlabelled)
+            .unwrap_or(&piece.payload);
         let proof = async {
-            let mut ids = Vec::new();
             if let Some(local) = &local
-                && let Some((_, record)) = local.latest_piece(&piece.key, piece.index)
-                && record.payload == piece.payload
+                && let Some((_, record)) = recorded
+                && record.payload == payload
                 && let Some(PieceOutcome::Posted(id)) = record.outcome
             {
                 if local.confirmed_post(&piece.key, piece.index, port.bot_id()) == Some(id) {
                     return u64::try_from(MessageId::new(id).created_at().timestamp_millis()).ok();
                 }
-                ids.push(id);
-            }
-            for &id in &ids {
-                if let Some(time) = exact(port, channel, id, &piece.payload, deadline).await {
+                if let Some(time) = exact(port, channel, id, payload, deadline).await {
                     return Some(time);
                 }
             }
-            ids.clear();
-            if let (Some(pool), Some(key)) = (pool, PieceKey::new(piece.key.clone(), piece.index)) {
-                // A slow shared read must not hold the next local receipt snapshot behind it.
-                let shared = match shared_reads {
-                    Some(reads) => reads.candidates(
-                        pool,
-                        position,
-                        key,
-                        port.bot_id(),
-                        piece.payload.clone(),
-                        deadline,
-                    ),
-                    None => tokio::time::timeout_at(
-                        deadline,
-                        delivery_candidates(pool, &key, port.bot_id(), &piece.payload),
-                    )
-                    .await
-                    .ok()
-                    .and_then(Result::ok),
-                };
-                ids.extend(shared.unwrap_or_default());
-            }
+            let pool = pool?;
+            let key = PieceKey::new(piece.key.clone(), piece.index)?;
+            // A slow shared read must not hold the next local receipt snapshot behind it.
+            let mut ids = match shared_reads {
+                Some(reads) => reads.candidates(
+                    pool,
+                    position,
+                    key,
+                    port.bot_id(),
+                    payload.to_owned(),
+                    deadline,
+                ),
+                None => tokio::time::timeout_at(
+                    deadline,
+                    delivery_candidates(pool, &key, port.bot_id(), payload),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok),
+            }?;
             ids.sort_unstable();
             ids.dedup();
             for id in ids {
                 if Instant::now() >= deadline {
                     return None;
                 }
-                if let Some(time) = exact(port, channel, id, &piece.payload, deadline).await {
+                if let Some(time) = exact(port, channel, id, payload, deadline).await {
                     return Some(time);
                 }
             }
