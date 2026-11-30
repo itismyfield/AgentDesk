@@ -845,6 +845,18 @@ mod registry_membership_tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_shared_run_record_defers_only_leader_jobs() {
+        for (scope, runs) in [(WorkerLocal, 1), (LeaderOnly, 0)] {
+            let store = Arc::new(MemoryStore::default());
+            let last_run = datetime_to_millis(Utc::now()).to_string();
+            let key = "maintenance_job:probe:last_run_ms";
+            store.upsert(key, &last_run).await.unwrap();
+            let job = Arc::new(ProbeJob(scope, AtomicUsize::new(0)));
+            assert_eq!(boot(&job, scope, "node-a", &store).await, runs, "{scope:?}");
+        }
+    }
+
     #[test]
     fn only_node_local_file_sweeps_run_outside_the_leader() {
         let registry = MaintenanceJobRegistry::static_registry();
