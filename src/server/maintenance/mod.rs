@@ -109,9 +109,8 @@ impl MaintenanceJobRegistry {
             Arc::new(RelaySignalAlerterJob),
             Arc::new(CancelTombstonePruneJob),
             Arc::new(PromptManifestRetentionJob::new(prompt_manifest_retention)),
-            // #3231 — disk-GC / memory maintenance jobs. Their implementations
-            // live in `services::maintenance::jobs::*`; these wrappers register
-            // them on the live leader-only scheduler.
+            // Disk-GC and memory jobs implemented in `services::maintenance::jobs::*`;
+            // each wrapper's `scope()` picks the leader or the per-node scheduler.
             Arc::new(StorageTargetSweepJob),
             Arc::new(StorageWorktreeOrphanSweepJob),
             Arc::new(StorageTmpPipelineSweepJob),
@@ -128,9 +127,12 @@ impl MaintenanceJobRegistry {
     /// Jobs one scheduler loop runs; each keeps its full-registry index, which sets its boot stagger.
     fn jobs_in(
         &self,
-        _scope: WorkerExecutionScope,
+        scope: WorkerExecutionScope,
     ) -> impl Iterator<Item = (usize, &Arc<dyn MaintenanceJob>)> {
-        self.jobs.iter().enumerate()
+        self.jobs
+            .iter()
+            .enumerate()
+            .filter(move |(_, job)| job.scope() == scope)
     }
 }
 

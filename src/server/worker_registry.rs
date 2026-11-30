@@ -75,6 +75,7 @@ enum ServerWorkerId {
     RoutineRuntime,
     SessionDiscovery,
     WatcherSupervisor,
+    LocalMaintenance,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,7 +195,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -409,6 +410,21 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
                 runtimes without a HealthRegistry. LoopOwned terminal semantics: unexpected \
                 return/panic is recorded as a worker-local terminal supervision signal; registry \
                 does not auto-restart.",
+    },
+    WorkerSpec {
+        id: ServerWorkerId::LocalMaintenance,
+        name: "local_maintenance_scheduler_loop",
+        kind: WorkerKind::TokioTask,
+        target: "maintenance::scheduler_loop",
+        responsibility: "Run the worker-local maintenance jobs that clean this node's own files",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 68,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::WorkerLocal,
+        health_owner: "kv_meta maintenance_job:<job>:<host>:* keys and tracing logs",
+        notes: "Runs on each cluster node; run records are keyed by host so nodes never defer each other",
     },
     WorkerSpec {
         id: ServerWorkerId::WsBatchFlusher,
