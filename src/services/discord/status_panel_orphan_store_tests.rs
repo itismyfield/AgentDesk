@@ -597,3 +597,55 @@ fn checked_pending_bind_removal_proves_removal_and_never_queues_a_delete() {
     );
     assert!(load_pending_in_root(&orphan_root, &provider, "tok").is_empty());
 }
+
+// On an O channel the drain keeps a record whose inflight row is unreadable or names it after the
+// first read, and deletes it once the row is gone.
+#[tokio::test]
+async fn o_channel_drain_keeps_unreadable_or_late_owned_records_until_proven_absent() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::health::test_support::MockDiscord;
+    const CH: u64 = 848_401;
+    const PANEL: u64 = 848_402;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[(CH, ClaudeTui)]);
+    let (provider, shared) = (
+        ProviderKind::Claude,
+        crate::services::discord::make_shared_data_for_tests(),
+    );
+    let discord = MockDiscord::start().await;
+    let root = runtime_store::discord_inflight_root().unwrap();
+    let row_path = crate::services::discord::inflight::inflight_state_path(&root, &provider, CH);
+    std::fs::create_dir_all(row_path.parent().unwrap()).unwrap();
+    let row = serde_json::to_vec(&test_inflight(&provider, CH, 1, None, PANEL, None)).unwrap();
+    enqueue(&provider, "tok", CH, PANEL);
+    std::fs::write(&row_path, "{").unwrap();
+    assert_eq!(
+        drain(&discord.http, &shared, &provider, "tok").await,
+        0,
+        "unreadable row"
+    );
+    std::fs::remove_file(&row_path).unwrap();
+    let late = |_| std::fs::write(&row_path, &row).unwrap();
+    assert_eq!(
+        drain_with(&discord.http, &shared, &provider, "tok", late).await,
+        0,
+        "late owner"
+    );
+    let deletes = || {
+        discord
+            .calls_for(CH)
+            .into_iter()
+            .filter(|c| c.starts_with("DELETE"))
+            .count()
+    };
+    assert_eq!(
+        (deletes(), is_queued(&provider, "tok", CH, PANEL)),
+        (0, true)
+    );
+    std::fs::remove_file(&row_path).unwrap();
+    assert_eq!(drain(&discord.http, &shared, &provider, "tok").await, 1);
+    assert_eq!(
+        (deletes(), is_queued(&provider, "tok", CH, PANEL)),
+        (1, false)
+    );
+}

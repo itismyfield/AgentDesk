@@ -738,7 +738,18 @@ pub(crate) async fn finish_text_intake_admission(
             prepared_uploads, ..
         } => {
             submission.preloaded_uploads.extend(prepared_uploads);
-            defer_live_submission(deps, submission, false).await;
+            let request = &submission.request;
+            let ids = (request.channel_id, request.user_msg_id);
+            if let Some(outcome) = enqueue_live_submission(deps, submission, false).await {
+                let site = "open_route_deferred";
+                let (http, shared) = (deps.http, deps.shared);
+                let verdict =
+                    super::enqueue_loss::notify_if_lost(http, shared, ids, &outcome, site);
+                // A pending owner admission is not done: an Err keeps the checkpoint unread.
+                if verdict.await == super::enqueue_loss::EnqueueVerdict::Pending {
+                    return Err(format!("open-route input {} awaits owner admission", ids.1).into());
+                }
+            }
         }
         IntakeAdmission::DeferredTurnMode(prepared) => {
             let why = match prepared {
@@ -862,8 +873,27 @@ pub(in crate::services::discord::router) async fn defer_live_submission(
     submission: IntakeSubmission,
     all_sources: bool,
 ) -> bool {
+    let outcome = enqueue_live_submission(deps, submission, all_sources).await;
+    outcome.is_none_or(|outcome| {
+        let duplicate = matches!(
+            outcome.refusal_reason,
+            Some(
+                crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
+                    | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
+            )
+        );
+        (outcome.enqueued || outcome.merged || duplicate) && outcome.persistence_error.is_none()
+    })
+}
+
+/// The live enqueue behind [`defer_live_submission`]; `None` for a queued drain the queue holds.
+async fn enqueue_live_submission(
+    deps: &IntakeDeps<'_>,
+    submission: IntakeSubmission,
+    all_sources: bool,
+) -> Option<super::super::MailboxEnqueueOutcome> {
     if matches!(submission.origin, IntakeOrigin::QueuedDrain(_)) {
-        return true;
+        return None;
     }
     let request = submission.request;
     let channel_id = request.channel_id;
@@ -918,14 +948,7 @@ pub(in crate::services::discord::router) async fn defer_live_submission(
         "intake_open_route_deferred",
     )
     .await;
-    let duplicate = matches!(
-        outcome.refusal_reason,
-        Some(
-            crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
-                | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
-        )
-    );
-    (outcome.enqueued || outcome.merged || duplicate) && outcome.persistence_error.is_none()
+    Some(outcome)
 }
 
 /// A turn-mode wait whose Legacy turn ended unseen here (a restart or a clear took its completion)

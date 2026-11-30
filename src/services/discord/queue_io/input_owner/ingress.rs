@@ -531,8 +531,8 @@ pub(crate) fn original(
     Ok(Original::with_ticket(item, ticket))
 }
 
-/// The common queue seam. Its outcome type has no Pending case, so Pending is reported as the
-/// typed [`OwnerPending`] text; every caller keeps its custody on it and re-enters the same ticket.
+/// The common queue seam: Pending keeps the [`OwnerPending`] text as its error and sets
+/// `owner_pending`; every caller keeps its custody on it and re-enters the same ticket.
 pub(crate) async fn enqueue(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
@@ -540,6 +540,7 @@ pub(crate) async fn enqueue(
     intervention: &Intervention,
 ) -> Option<MailboxEnqueueOutcome> {
     let intake = admit_raw(shared, provider, channel, intervention, false).await?;
+    let owner_pending = matches!(intake, Intake::Pending(_));
     let (enqueued, persistence_error) = match intake {
         Intake::Accepted => (true, None),
         Intake::Pending(pending) => (false, Some(pending.to_string())),
@@ -550,5 +551,6 @@ pub(crate) async fn enqueue(
         merged: false,
         refusal_reason: None,
         persistence_error,
+        owner_pending,
     })
 }

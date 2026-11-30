@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "b6d272934ec6e4d7d0ae70ebae7f8cb46d592a64",
+  "measured_at_sha": "47f04026cf6f961f467550c081af3ab6e597b03a",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {

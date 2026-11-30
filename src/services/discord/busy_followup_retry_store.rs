@@ -9,6 +9,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::Intervention;
 use serenity::model::id::{ChannelId, MessageId};
 
+mod bound_notice_scan;
 pub mod draft_release_watch;
 #[cfg(test)]
 mod hold_release_tests;
@@ -16,6 +17,7 @@ mod inflight_row;
 pub mod policy;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sweep_test_support;
+pub(in crate::services::discord) use bound_notice_scan::notice_bound_in_channel_checked;
 pub use inflight_row::FollowupRetryRow;
 pub use policy::{BacklogLayers, LayerSnapshot, RetryClass, parked_only};
 use policy::{CheckedInputView, SourceRead, read_source_in_root};
