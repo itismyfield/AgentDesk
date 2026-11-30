@@ -128,7 +128,7 @@ pub struct FetchOptions {
 }
 
 impl FetchOptions {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn force() -> Self {
         Self {
             force_refresh: true,
