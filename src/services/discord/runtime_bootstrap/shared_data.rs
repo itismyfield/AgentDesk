@@ -11,7 +11,7 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     clear_loaded_restart_report:
         crate::services::discord::restart_report::clear_loaded_restart_report,
     #[cfg(unix)]
-    herdr_endpoint: crate::services::discord::router::herdr_consent::endpoint,
+    consent_endpoint: crate::services::discord::router::herdr_consent::endpoint,
 };
 
 /// #3479 Item 3: runtime services/handles/backends consumed by the SharedData

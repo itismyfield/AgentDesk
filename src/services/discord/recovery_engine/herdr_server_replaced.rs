@@ -28,7 +28,7 @@ pub(in crate::services::discord) fn local_endpoint(
     shared: &SharedData,
     channel: u64,
 ) -> Option<HerdrLaunchEndpoint> {
-    let launch = (shared.runtime_ports.herdr_endpoint)(channel)?;
+    let launch = (shared.runtime_ports.consent_endpoint)(channel)?;
     let local = crate::config::session_hosts::local_node();
     (local.as_deref() == Some(launch.execution_node.as_str())).then_some(launch)
 }

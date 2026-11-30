@@ -49,7 +49,7 @@ pub(in crate::services::discord) struct RuntimePorts {
     pub(in crate::services::discord) clear_loaded_restart_report:
         fn(Option<&RestartCompletionReport>),
     #[cfg(unix)]
-    pub(in crate::services::discord) herdr_endpoint:
+    pub(in crate::services::discord) consent_endpoint:
         fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
 }
 

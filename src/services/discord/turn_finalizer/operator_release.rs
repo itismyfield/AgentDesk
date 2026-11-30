@@ -33,7 +33,7 @@ pub(crate) struct LeaseIdentity {
     pub(crate) provider: String,
     pub(crate) channel_id: u64,
     pub(in crate::services::discord) generation: u64,
-    runtime: String,
+    pub(in crate::services::discord) runtime: String,
     pub(in crate::services::discord) user_message_id: u64,
     pub(in crate::services::discord) turn_nonce: String,
     started_at: DateTime<Utc>,
