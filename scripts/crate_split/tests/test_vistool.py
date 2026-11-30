@@ -550,6 +550,52 @@ class RecordedDiagnostics(unittest.TestCase):
             self.assertNotEqual(mismatches(), [])
 
 
+class PluralFieldDiagnostics(unittest.TestCase):
+    def round_edits(self, message, source, rel="src/core.rs"):
+        w, resolver = widener()
+        w.lines(rel).extend(source.splitlines())
+        probe = SimpleNamespace(upper=UPPER, lib_name="probe_lower")
+        d = {"level": "error", "code": {"code": "E0451"}, "message": message, "spans": []}
+        result = vistool.classify_round([], [d], w, resolver, probe, {})
+        after = [(path, vistool.apply_ops(w.lines(path)[index], ops))
+                 for (path, index), (ops, _, _) in sorted(result.edits.items())]
+        return after, result.unresolved
+
+    def test_e0451_two_fields_follow_the_struct_path(self):
+        edits, unresolved = self.round_edits(
+            "fields `x` and `y` of struct `probe_lower::core::Point` are private",
+            "struct Point {\n    x: u32,\n    y: u32,\n}", "src/core/util.rs")
+        self.assertEqual(edits, [("src/core.rs", "    pub x: u32,"), ("src/core.rs", "    pub y: u32,")])
+        self.assertEqual(unresolved, [])
+
+    def test_e0451_three_fields_merge_on_one_line(self):
+        edits, unresolved = self.round_edits(
+            "fields `0`, `1` and `2` of struct `Triple` are private",
+            "pub struct Triple(u8, pub(crate) u16, u32, u64);")
+        self.assertEqual(edits, [("src/core.rs", "pub struct Triple(pub u8, pub u16, pub u32, u64);")])
+        self.assertEqual(unresolved, [])
+
+    def test_e0451_missing_field_discards_all_edits(self):
+        # The second field name also names an unrelated struct with a `lo` field.
+        for owner, source in (
+            ("Partial", "struct Partial {\n    lo: u32,\n}"),
+            ("probe_lower::absent::Partial", "struct Partial {\n    lo: u32,\n    Span: u32,\n}"),
+        ):
+            with self.subTest(owner=owner):
+                edits, unresolved = self.round_edits(f"fields `lo` and `Span` of struct `{owner}` are private", source)
+                self.assertEqual(edits, [])
+                self.assertEqual(len(unresolved), 1)
+
+    def test_e0451_abbreviated_fields_stay_unresolved(self):
+        source = "struct Many {\n    lo: u32,\n    Span: u32,\n    more: u32,\n    last: u32,\n}"
+        for other in ("1 other field", "2 other fields"):
+            with self.subTest(other=other):
+                edits, unresolved = self.round_edits(
+                    f"fields `lo`, `Span` and {other} of struct `Many` are private", source)
+                self.assertEqual(edits, [])
+                self.assertEqual(len(unresolved), 1)
+
+
 class Patch(unittest.TestCase):
     def test_patch_applies_at_end_of_file(self):
         with tempfile.TemporaryDirectory() as tmp:
