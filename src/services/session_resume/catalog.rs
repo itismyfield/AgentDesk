@@ -815,5 +815,7 @@ pub fn discover_previous_claude_session_scoped(
     best.map(|(_, candidate)| candidate)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
 pub(crate) mod tests;
