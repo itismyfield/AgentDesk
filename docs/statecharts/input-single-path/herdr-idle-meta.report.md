@@ -36,6 +36,16 @@
 
 공식 checker 실제 결과 **11/11 cfg 기대집합 일치, GREEN9 / expected RED2, TLC 본검사27회, 오류·미검사0**. 독립 statechart 실행도 같은 11개 cfg에서 exit0 9개/예상 exit1 2개다. before 차트 5 states/4 arrows, fixed 차트 7 states/6 arrows다. 동작에 weak fairness를 두어 실행 가능한 재관측·owner 재개·전달이 영원히 스케줄되지 않는 실행을 제외한다. 벽시계 지연 상한을 증명하지 않는다.
 
+## 닫힌 유휴 압축 괄호 (H1, 2026-11-30)
+
+| 모델 값 | 코드 자리 | 계약 |
+|---|---|---|
+| `bracket-unlisted` | `claude_meta.rs` `IdleCompaction::step`의 `opens_turn` | 공지가 닫은 압축 괄호 안의 이름 모르는 부가 레코드는 넘어간다. 입력은 결국 전달된다. |
+| `bracket-talk` | 같은 자리 | 대화를 열거나 잇는 레코드(assistant·user·progress·result·새 boundary·permission-mode·Stop additionalContext)는 괄호를 깨서 Held다. |
+| `bracket-unclosed` | `idle_compaction_notice` | 공지가 없으면 괄호는 닫히지 않으며 Held다. |
+
+`ListedOnly`는 고치기 전의 동작(목록에 없는 이름이 괄호를 깨는 것)으로 `IdleInputEventuallyResolves`가 깨진다. 4개 cfg 추가(GREEN 3, 예상 RED 1).
+
 ## 반례와 차트
 
 [Before 차트](herdr-idle-meta.before.chart.mmd), [Fixed 차트](herdr-idle-meta.fixed.chart.mmd), [과잉 Idle mutant](herdr-idle-meta.unsafe-idle.chart.mmd).
