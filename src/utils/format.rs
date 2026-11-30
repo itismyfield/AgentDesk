@@ -2,7 +2,7 @@ use super::home_path::expand_user_path;
 
 pub fn normalize_line_separators(text: &str) -> String {
     text.replace("\r\n", "\n")
-        .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
+        .replace(['\r', '\u{2028}'], "\n")
 }
 
 // === UTF-8 safe string slicing utilities ===
