@@ -1473,6 +1473,21 @@ mod managed_root_recursion_tests {
         });
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn terminal_managed_worktree_is_preserved_without_cwd_inventory() {
+        with_managed_root_env(|repo, worktrees_root, _managed_root, wt| {
+            let cleanup = crate::services::git::cleanup_managed_worktree(
+                repo.to_str().unwrap(),
+                wt.to_str().unwrap(),
+            );
+            assert_eq!(cleanup.removed, 0);
+            assert_eq!(cleanup.preserved, Some("cwd_query_failed"));
+            assert!(wt.is_dir());
+            assert!(worktrees_root.is_dir());
+        });
+    }
+
     #[test]
     fn dirty_managed_worktree_is_preserved() {
         with_managed_root_env(|repo, _worktrees_root, _managed_root, wt| {
@@ -1519,9 +1534,21 @@ mod managed_root_recursion_tests {
 
 #[cfg(test)]
 mod git_pointer_fallback_tests {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     use super::remove_dir_all_plain;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use super::remove_orphan_worktree_blocking;
     use super::{GitPointerState, git_pointer_state};
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use crate::services::git::GitCommand;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use crate::services::process::reaping::CommandReapExt;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use std::os::unix::fs::symlink;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use std::path::{Path, PathBuf};
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use std::process::{Command, Stdio};
 
     #[test]
     fn missing_git_is_classified_missing() {
@@ -1565,6 +1592,126 @@ mod git_pointer_fallback_tests {
         remove_dir_all_plain(&dir).expect("plain remove succeeds");
         assert!(!dir.exists());
         assert!(remove_dir_all_plain(&dir).is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn plain_cleanup_preserves_directory_without_cwd_inventory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("leftover");
+        std::fs::create_dir(&dir).unwrap();
+        let marker = dir.join("file");
+        std::fs::write(&marker, b"keep").unwrap();
+
+        assert_eq!(remove_dir_all_plain(&dir), Err("cwd_query_failed"));
+        assert_eq!(std::fs::read(marker).unwrap(), b"keep");
+        assert_eq!(
+            remove_dir_all_plain(&tmp.path().join("missing")),
+            Err("path_unavailable")
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn git(cwd: &Path, args: &[&str]) -> String {
+        GitCommand::new()
+            .repo(cwd)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Cleaner test")
+            .env("GIT_AUTHOR_EMAIL", "cleaner@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Cleaner test")
+            .env("GIT_COMMITTER_EMAIL", "cleaner@example.invalid")
+            .run_text()
+            .unwrap()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn with_worktree(test: impl FnOnce(PathBuf)) {
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "--allow-empty", "-qm", "base"]);
+        let path = root.join("claude-cleanup");
+        git(
+            &repo,
+            &["worktree", "add", "-q", "--detach", path.to_str().unwrap()],
+        );
+        test(path);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_preserves_untracked_worktree() {
+        with_worktree(|path| {
+            let file = path.join("untracked");
+            std::fs::write(&file, b"user work").unwrap();
+            assert_eq!(
+                remove_orphan_worktree_blocking(&path),
+                Err("git_remove_failed")
+            );
+            assert_eq!(std::fs::read(file).unwrap(), b"user work");
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_preserves_live_process_cwd() {
+        with_worktree(|path| {
+            let nested = path.join("nested");
+            std::fs::create_dir(&nested).unwrap();
+            let child = Command::new("/bin/cat")
+                .current_dir(&nested)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn_reaping()
+                .unwrap();
+            assert_eq!(remove_orphan_worktree_blocking(&path), Err("live_cwd"));
+            assert!(nested.is_dir());
+
+            let alias = path.with_file_name("claude-alias");
+            symlink(&path, &alias).unwrap();
+            assert_eq!(remove_orphan_worktree_blocking(&alias), Err("live_cwd"));
+            assert!(alias.is_symlink());
+            assert!(nested.is_dir());
+            drop(child);
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_removes_clean_unowned_worktree() {
+        with_worktree(|path| {
+            remove_orphan_worktree_blocking(&path).unwrap();
+            assert!(!path.exists());
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_preserves_unreachable_head() {
+        with_worktree(|path| {
+            git(&path, &["commit", "--allow-empty", "-qm", "unreferenced"]);
+            assert!(git(&path, &["for-each-ref", "--contains=HEAD"]).is_empty());
+            assert_eq!(
+                remove_orphan_worktree_blocking(&path),
+                Err("unreachable_head")
+            );
+            assert!(path.is_dir());
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_real_pid_inventory_removes_unowned_worktree() {
+        with_worktree(|path| {
+            let alias = path.with_file_name("claude-alias");
+            symlink(&path, &alias).unwrap();
+            remove_orphan_worktree_blocking(&alias).unwrap();
+            assert!(!path.exists());
+        });
     }
 }
 
@@ -1685,6 +1832,3 @@ mod fresh_provision_toctou_tests {
         );
     }
 }
-
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-mod cleanup_tests;
