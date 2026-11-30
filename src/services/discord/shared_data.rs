@@ -146,6 +146,16 @@ impl std::ops::Deref for SharedData {
     }
 }
 
+impl crate::services::tui_prompt_dedupe::hosted_source::AdoptionRuntime for SharedData {
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        self.pg_pool.as_ref()
+    }
+
+    fn token_hash(&self) -> &str {
+        &self.token_hash
+    }
+}
+
 // Fixtures customize immutable inputs before sharing their sole runtime owner.
 #[cfg(any(test, feature = "test-support"))]
 impl std::ops::DerefMut for SharedData {
@@ -157,6 +167,10 @@ impl std::ops::DerefMut for SharedData {
 /// Test accessors for callers outside `services`.
 #[cfg(any(test, feature = "test-support"))]
 impl SharedData {
+    pub fn queue_fixture_parts(&self) -> (&ChannelMailboxRegistry, &str) {
+        (&self.mailboxes, &self.token_hash)
+    }
+
     pub fn set_token_hash_for_test(&mut self, hash: &str) {
         self.token_hash = hash.to_string();
     }
@@ -179,6 +193,11 @@ impl SharedData {
 
     pub fn mailbox(&self, channel_id: ChannelId) -> ChannelMailboxHandle {
         self.mailboxes.handle(channel_id)
+    }
+
+    /// Non-creating lookup for probes and operator recovery.
+    pub fn mailbox_peek(&self, channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
+        self.mailboxes.peek(channel_id)
     }
 
     pub fn health_registry(&self) -> Option<Arc<dyn RuntimeHealth>> {

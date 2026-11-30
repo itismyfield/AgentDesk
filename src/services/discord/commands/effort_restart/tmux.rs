@@ -6,6 +6,7 @@ use poise::serenity_prelude::ChannelId;
 use super::{notice, witness};
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
+use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::PendingQueueItem;
 use crate::services::turn_orchestrator::effort_intent::{Cut, EffortRestart, PROMPT, Request};
@@ -77,7 +78,7 @@ pub(in crate::services::discord) async fn restart(
     use super::super::tmux_recreate::{Relaunch, end_channel_tmux_keeping_session};
     use crate::services::discord::herdr_terminate::{capture_turn, settle_captured};
     // Declared before the guard: the owner is woken once the guard is released.
-    let _completion = shared.session_transition_completion(channel);
+    let _completion = SessionTransitionCompletion::new(shared, channel);
     let Ok(_transition) = shared.session_transition_locks.acquire(channel).await else {
         return Restart::Kept("다른 세션 전환이 진행 중입니다".into());
     };

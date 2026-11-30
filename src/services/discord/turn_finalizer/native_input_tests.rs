@@ -3748,7 +3748,7 @@ async fn native_8148_supply_late_offer_preserves_control_results_and_successors_
                 ));
             }
             "operator" => {
-                use crate::services::discord::turn_finalizer::terminal_handler::operator_release;
+                use crate::services::discord::turn_finalizer::operator_release;
                 let expected =
                     operator_release::identity(&shared, &ProviderKind::Claude, key.channel_id)
                         .await

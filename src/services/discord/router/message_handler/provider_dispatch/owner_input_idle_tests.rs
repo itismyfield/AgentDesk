@@ -7,6 +7,7 @@ use std::io::Write;
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 
 use crate::services::claude_tui::input::submission::tests::wait;
+use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::router::message_handler::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, ClaudeLegacyProbe,
 };
@@ -933,10 +934,7 @@ fn busy_hold_case(
         }));
     }
     let mut completion = match resume {
-        Some("resume") => Some(shared.session_transition_completion(id)),
-        Some("clear") => {
-            Some(crate::services::discord::router::SessionTransitionCompletion::new(&shared, id))
-        }
+        Some("resume" | "clear") => Some(SessionTransitionCompletion::new(&shared, id)),
         _ => None,
     };
     let mut intake_transition = (resume == Some("short_intake")).then(|| {

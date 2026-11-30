@@ -48,6 +48,7 @@ pub mod episode;
 pub mod finalize;
 mod finalize_context;
 mod guarded_finish_residue;
+pub mod operator_release;
 pub mod reconcile;
 pub mod terminal_handler;
 pub mod watcher_backstop;
@@ -70,8 +71,7 @@ pub use self::completion_signal::{
 };
 use self::episode::TerminalEvidence;
 pub use self::episode::{PolicyCloseIntent, claim_normal_episode};
-pub use self::guarded_finish_residue::GuardedFinishResidue;
-pub use self::guarded_finish_residue::handle_idle_queue_guard_skip;
+pub use self::guarded_finish_residue::{GuardedFinishResidue, handle_idle_queue_guard_skip};
 // #3479 r9: dormant delivery-lease handlers extracted to the child module; the
 // actor-loop call sites below reference them unqualified, byte-identical.
 #[allow(unused_imports)] // handlers are `#[cfg(unix)]`-conditional + dormant.
@@ -258,7 +258,7 @@ pub(in crate::services::discord) fn resolve_channel_only<'a>(
 #[derive(Clone, Debug)]
 pub enum TerminalEvent {
     /// Explicit lease recovery; not evidence that provider output was delivered.
-    OperatorRelease(Box<terminal_handler::operator_release::OperatorRelease>),
+    OperatorRelease(Box<operator_release::OperatorRelease>),
     /// Normal completion — bridge or watcher relayed (or intentionally
     /// suppressed) terminal output and the turn is done.
     Complete,

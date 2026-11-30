@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use poise::serenity_prelude::ChannelId;
 
 use super::tests::{clear_redrive_test_state, watcher_handle};
-use super::{HealthRegistry, stall_liveness};
+use super::{HealthRegistry, redrive_observation, stall_liveness};
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::relay_health::DurableFrontierObservation;
 use crate::services::provider::ProviderKind;
@@ -124,7 +124,12 @@ async fn redrive_entrypoint_counts_a_durable_zero_frontier_refusal_5986() {
 
     assert_eq!(
         shared
-            .redrive_attempt_decision(&provider, channel_id, &snapshot, base + 30)
+            .redrive_attempt_decision(
+                &provider,
+                channel_id,
+                redrive_observation(&snapshot),
+                base + 30,
+            )
             .attempt,
         Some(2),
         "the refusal dispatch arm must advance the bounded retry schedule"

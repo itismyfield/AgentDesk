@@ -12,6 +12,7 @@ use serenity::{ChannelId, MessageId};
 use crate::services::discord::health::{
     HumanInputRequest, InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input,
 };
+use crate::services::discord::health::turn_deliver::inject::has_inject_turn;
 use crate::services::discord::inject_disposition;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
 use crate::services::discord::{Data, SharedData};
@@ -322,7 +323,7 @@ async fn attempt(
     }
     let message = live.message.id;
     let guard = inject_disposition::claim_source(provider, message, Instant::now())?;
-    if !shared.has_inject_turn(provider, live.channel_id).await {
+    if !has_inject_turn(shared, provider, live.channel_id).await {
         return None;
     }
     let prepare = super::super::input_payload::prepare_busy_uploads;

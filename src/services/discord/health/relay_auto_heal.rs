@@ -5,10 +5,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use poise::serenity_prelude::ChannelId;
 
 use super::snapshot::WatcherStateSnapshot;
-use super::{HealthRegistry, relay_recovery_retry_delay_secs, stall_liveness};
-use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
+use super::{HealthRegistry, stall_liveness};
+use crate::services::discord::relay_health::redrive::{RedriveAttemptDecision, RedriveObservation};
 use crate::services::discord::relay_health::retry_delay::{
-    REDRIVE_BACKOFF_SECS, REDRIVE_CAPPED_REARM_SECS, REDRIVE_MAX_NO_PROGRESS_ATTEMPTS,
+    REDRIVE_CAPPED_REARM_SECS, REDRIVE_MAX_NO_PROGRESS_ATTEMPTS,
 };
 use crate::services::discord::relay_health::{DurableFrontierObservation, RelayStallState};
 use crate::services::discord::relay_recovery::{
@@ -18,304 +18,11 @@ use crate::services::discord::relay_recovery::{
 use crate::services::discord::{RelayFrontierToken, SharedData};
 use crate::services::provider::ProviderKind;
 
-type RedriveKey = (String, String, u64);
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct RedriveEpisode {
-    frontier: u64,
-    reset_incarnation: u64,
-    identity: Option<InflightTurnIdentity>,
-    turn_nonce: Option<String>,
-    reconnect_count: u64,
-}
-
-impl RedriveEpisode {
-    fn resets(&self, previous: &Self) -> bool {
-        self.reset_incarnation != previous.reset_incarnation
-            || self.frontier > previous.frontier
-            || (self.identity.is_some() && self.identity != previous.identity)
-            || (self.turn_nonce.is_some() && self.turn_nonce != previous.turn_nonce)
-            || self.reconnect_count != previous.reconnect_count
-    }
-
-    fn self_reattach_identity(
-        &self,
-        post: &InflightTurnState,
-    ) -> Option<(InflightTurnIdentity, Option<String>)> {
-        let previous = self.identity.as_ref()?;
-        let post_identity = InflightTurnIdentity::from_state(post);
-        let previous_nonce = self.turn_nonce.as_deref().filter(|nonce| !nonce.is_empty());
-        let post_nonce = post.turn_nonce.as_deref().filter(|nonce| !nonce.is_empty());
-        let same_nonce = previous_nonce.is_some() && previous_nonce == post_nonce;
-        let same_managed_turn = previous.user_msg_id != 0
-            && previous.user_msg_id == post_identity.user_msg_id
-            && previous.started_at == post_identity.started_at
-            && previous.tmux_session_name == post_identity.tmux_session_name;
-        let synthetic_rebind = post.rebind_origin
-            && post_identity.user_msg_id == 0
-            && previous.tmux_session_name == post_identity.tmux_session_name
-            && !matches!(
-                post.turn_source,
-                crate::services::discord::inflight::TurnSource::MonitorTriggered
-            );
-        (same_nonce || same_managed_turn || synthetic_rebind)
-            .then_some((post_identity, post_nonce.map(str::to_string)))
-    }
-}
-
-#[derive(Clone, Debug)]
-struct RedriveAttemptState {
-    episode: RedriveEpisode,
-    attempts: u8,
-    last_attempt_unix: i64,
-    capped_alarm_emitted: bool,
-    retry_not_before_unix: Option<i64>,
-    shield_started_at_millis: Option<i64>,
-}
-
-impl RedriveAttemptState {
-    fn new(episode: RedriveEpisode, now_unix: i64) -> Self {
-        Self {
-            episode,
-            attempts: 0,
-            last_attempt_unix: now_unix,
-            capped_alarm_emitted: false,
-            retry_not_before_unix: None,
-            shield_started_at_millis: None,
-        }
-    }
-
-    /// One attempt ran, nudge or refusal alike: backoff restarts, the cap counts it.
-    fn advance(&mut self, now_unix: i64) -> RedriveAttemptDecision {
-        self.attempts += 1;
-        self.last_attempt_unix = now_unix;
-        self.retry_not_before_unix = None;
-        let emit_capped_alarm =
-            self.attempts == REDRIVE_MAX_NO_PROGRESS_ATTEMPTS && !self.capped_alarm_emitted;
-        self.capped_alarm_emitted |= emit_capped_alarm;
-        RedriveAttemptDecision {
-            attempt: Some(self.attempts),
-            emit_capped_alarm,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RedriveAttemptDecision {
-    attempt: Option<u8>,
-    emit_capped_alarm: bool,
-}
-
-static REDRIVE_ATTEMPTS: LazyLock<dashmap::DashMap<RedriveKey, RedriveAttemptState>> =
-    LazyLock::new(dashmap::DashMap::new);
-static REDRIVE_PLACEHOLDER_SHIELDS: LazyLock<dashmap::DashMap<RedriveKey, (RedriveEpisode, i64)>> =
-    LazyLock::new(dashmap::DashMap::new);
-
-impl SharedData {
-    fn redrive_key(&self, provider: &ProviderKind, channel_id: ChannelId) -> RedriveKey {
-        (
-            self.token_hash.clone(),
-            provider.as_str().to_string(),
-            channel_id.get(),
-        )
-    }
-
-    fn redrive_episode(
-        &self,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-        snapshot: &WatcherStateSnapshot,
-    ) -> RedriveEpisode {
-        let turn_nonce =
-            crate::services::discord::inflight::load_inflight_state(provider, channel_id.get())
-                .filter(|state| {
-                    snapshot
-                        .inflight_identity
-                        .as_ref()
-                        .is_some_and(|identity| identity.matches_state(state))
-                })
-                .and_then(|state| state.turn_nonce.filter(|nonce| !nonce.is_empty()));
-        RedriveEpisode {
-            frontier: snapshot.last_relay_offset,
-            reset_incarnation: self.relay_frontier_token(channel_id).reset_incarnation,
-            identity: snapshot.inflight_identity.clone(),
-            turn_nonce,
-            reconnect_count: snapshot.reconnect_count,
-        }
-    }
-
-    fn redrive_attempt_decision(
-        &self,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-        snapshot: &WatcherStateSnapshot,
-        now_unix: i64,
-    ) -> RedriveAttemptDecision {
-        let key = self.redrive_key(provider, channel_id);
-        let episode = self.redrive_episode(provider, channel_id, snapshot);
-        let mut state = REDRIVE_ATTEMPTS
-            .entry(key)
-            .or_insert_with(|| RedriveAttemptState::new(episode.clone(), now_unix));
-        if episode.resets(&state.episode) {
-            *state = RedriveAttemptState::new(episode, now_unix);
-        }
-        if state.attempts >= REDRIVE_MAX_NO_PROGRESS_ATTEMPTS {
-            debug_assert_eq!(state.attempts, REDRIVE_MAX_NO_PROGRESS_ATTEMPTS);
-            debug_assert_eq!(REDRIVE_BACKOFF_SECS[REDRIVE_BACKOFF_SECS.len() - 1], 960);
-            let emit_capped_alarm = !state.capped_alarm_emitted;
-            state.capped_alarm_emitted = true;
-            if now_unix.saturating_sub(state.last_attempt_unix).max(0) < REDRIVE_CAPPED_REARM_SECS {
-                return RedriveAttemptDecision {
-                    attempt: None,
-                    emit_capped_alarm,
-                };
-            }
-            state.attempts = 0;
-            state.capped_alarm_emitted = false;
-            state.retry_not_before_unix = None;
-        }
-        if state
-            .retry_not_before_unix
-            .is_some_and(|not_before| now_unix < not_before)
-        {
-            return RedriveAttemptDecision {
-                attempt: None,
-                emit_capped_alarm: false,
-            };
-        }
-        if state.attempts > 0 {
-            let delay = relay_recovery_retry_delay_secs(u32::from(state.attempts));
-            if now_unix.saturating_sub(state.last_attempt_unix).max(0) < delay {
-                return RedriveAttemptDecision {
-                    attempt: None,
-                    emit_capped_alarm: false,
-                };
-            }
-        }
-        RedriveAttemptDecision {
-            attempt: Some(state.attempts + 1),
-            emit_capped_alarm: false,
-        }
-    }
-
-    fn commit_redrive_success(
-        &self,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-        shield_channel_id: ChannelId,
-        now_unix: i64,
-        reattached: bool,
-    ) -> RedriveAttemptDecision {
-        let now_millis = chrono::Utc::now().timestamp_millis();
-        let key = self.redrive_key(provider, channel_id);
-        let mut state = REDRIVE_ATTEMPTS
-            .get_mut(&key)
-            .expect("redrive success must follow an admitted attempt");
-        let decision = state.advance(now_unix);
-        let first_attempt_of_episode = state.attempts == 1;
-        let shield_started_at_millis = *state.shield_started_at_millis.get_or_insert(now_millis);
-        if reattached {
-            let current = self
-                .tmux_relay_coord(channel_id)
-                .reconnect_count
-                .load(Ordering::Acquire);
-            if current == state.episode.reconnect_count.saturating_add(1) {
-                state.episode.reconnect_count = current;
-            }
-            if let Some(post) =
-                crate::services::discord::inflight::load_inflight_state(provider, channel_id.get())
-                && let Some((identity, turn_nonce)) = state.episode.self_reattach_identity(&post)
-            {
-                state.episode.identity = Some(identity);
-                state.episode.turn_nonce = turn_nonce;
-            }
-        }
-        let episode = if shield_channel_id == channel_id {
-            state.episode.clone()
-        } else {
-            let owner_inflight = crate::services::discord::inflight::load_inflight_state(
-                provider,
-                shield_channel_id.get(),
-            );
-            let shield_token = self.relay_frontier_token(shield_channel_id);
-            RedriveEpisode {
-                frontier: shield_token.committed_offset,
-                reset_incarnation: shield_token.reset_incarnation,
-                identity: owner_inflight
-                    .as_ref()
-                    .map(InflightTurnIdentity::from_state),
-                turn_nonce: owner_inflight
-                    .and_then(|post| post.turn_nonce.filter(|nonce| !nonce.is_empty())),
-                reconnect_count: self
-                    .tmux_relay_coord(shield_channel_id)
-                    .reconnect_count
-                    .load(Ordering::Acquire),
-            }
-        };
-        drop(state);
-
-        let mut shield = REDRIVE_PLACEHOLDER_SHIELDS
-            .entry(self.redrive_key(provider, shield_channel_id))
-            .or_insert_with(|| (episode.clone(), shield_started_at_millis));
-        if first_attempt_of_episode {
-            shield.0 = episode;
-        } else if shield_channel_id == channel_id {
-            shield.0 = episode;
-        }
-        shield.1 = shield_started_at_millis;
-        decision
-    }
-
-    /// #5943 r3 (P1-1): a refusal is a no-progress attempt. No shield: nothing enqueued.
-    fn commit_redrive_refusal(
-        &self,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-        now_unix: i64,
-    ) -> RedriveAttemptDecision {
-        REDRIVE_ATTEMPTS
-            .get_mut(&self.redrive_key(provider, channel_id))
-            .expect("redrive refusal must follow an admitted attempt")
-            .advance(now_unix)
-    }
-
-    fn note_redrive_noop(
-        &self,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-        now_unix: i64,
-        cooldown_secs: i64,
-    ) {
-        if let Some(mut state) = REDRIVE_ATTEMPTS.get_mut(&self.redrive_key(provider, channel_id)) {
-            state.retry_not_before_unix = Some(now_unix.saturating_add(cooldown_secs.max(30)));
-        }
-    }
-
-    pub(in crate::services::discord) fn redrive_placeholder_shield_context(
-        &self,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-    ) -> Option<(
-        i64,
-        RelayFrontierToken,
-        Option<crate::services::discord::inflight::InflightTurnIdentity>,
-    )> {
-        REDRIVE_PLACEHOLDER_SHIELDS
-            .get(&self.redrive_key(provider, channel_id))
-            .filter(|shield| {
-                self.relay_frontier_token(channel_id).reset_incarnation
-                    == shield.0.reset_incarnation
-            })
-            .map(|shield| {
-                (
-                    shield.1,
-                    RelayFrontierToken {
-                        reset_incarnation: shield.0.reset_incarnation,
-                        committed_offset: shield.0.frontier,
-                    },
-                    shield.0.identity.clone(),
-                )
-            })
+fn redrive_observation(snapshot: &WatcherStateSnapshot) -> RedriveObservation<'_> {
+    RedriveObservation {
+        frontier: snapshot.last_relay_offset,
+        identity: snapshot.inflight_identity.as_ref(),
+        reconnect_count: snapshot.reconnect_count,
     }
 }
 
@@ -394,8 +101,12 @@ impl HealthRegistry {
         else {
             return Ok(false);
         };
-        let attempt =
-            shared.redrive_attempt_decision(provider, channel_id, &snapshot, now_unix_secs);
+        let attempt = shared.redrive_attempt_decision(
+            provider,
+            channel_id,
+            redrive_observation(&snapshot),
+            now_unix_secs,
+        );
         trace_redrive_cap_if_needed(provider, channel_id, &snapshot, &attempt);
         if attempt.attempt.is_none() {
             return Ok(false);
@@ -871,6 +582,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::services::discord::health::liveness_authority;
+    use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
+    use crate::services::discord::relay_health::redrive::test_support::{self, RedriveEpisode};
+    use crate::services::discord::relay_health::retry_delay::REDRIVE_BACKOFF_SECS;
     use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
     use tracing_subscriber::fmt::MakeWriter;
 
@@ -1740,9 +1454,7 @@ mod tests {
         channel_id: ChannelId,
         tmux_session: &str,
     ) {
-        let key = shared.redrive_key(provider, channel_id);
-        REDRIVE_ATTEMPTS.remove(&key);
-        REDRIVE_PLACEHOLDER_SHIELDS.remove(&key);
+        test_support::clear(shared, provider, channel_id);
         liveness_authority::clear_verdict_for_test(provider, channel_id);
         stall_liveness::clear_stall_watchdog_liveness_state(
             provider,
@@ -1766,7 +1478,12 @@ mod tests {
         {
             return (false, None);
         }
-        let decision = shared.redrive_attempt_decision(provider, channel_id, snapshot, now);
+        let decision = shared.redrive_attempt_decision(
+            provider,
+            channel_id,
+            redrive_observation(snapshot),
+            now,
+        );
         trace_redrive_cap_if_needed(provider, channel_id, snapshot, &decision);
         let Some(reserved_attempt) = decision.attempt else {
             return (false, None);
@@ -1943,14 +1660,24 @@ mod tests {
         // `note_redrive_noop`, reproduced by these two probes.
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base + 599)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base + 599,
+                )
                 .attempt,
             None,
             "the no-op cooldown must hold the lane off for the response's window"
         );
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base + 600)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base + 600,
+                )
                 .attempt,
             Some(1),
             "a no-op must leave the first bounded attempt unconsumed"
@@ -2152,14 +1879,24 @@ mod tests {
         // `note_redrive_noop`, reproduced by these two probes.
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base + 599)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base + 599,
+                )
                 .attempt,
             None,
             "the no-op cooldown must hold the lane off for the response's window"
         );
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base + 600)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base + 600,
+                )
                 .attempt,
             Some(1),
             "a no-op must leave the first bounded attempt unconsumed"
@@ -2595,8 +2332,12 @@ mod tests {
         base: i64,
     ) {
         for (expected, elapsed) in [0, 30, 90, 210, 450, 930].into_iter().enumerate() {
-            let reserved =
-                shared.redrive_attempt_decision(provider, channel_id, snapshot, base + elapsed);
+            let reserved = shared.redrive_attempt_decision(
+                provider,
+                channel_id,
+                redrive_observation(snapshot),
+                base + elapsed,
+            );
             assert_eq!(
                 reserved.attempt,
                 Some(expected as u8 + 1),
@@ -2635,7 +2376,12 @@ mod tests {
         drive_attempt_state_to_cap(&shared, &provider, channel_id, &snapshot, base);
         assert!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base + 2_000)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base + 2_000,
+                )
                 .attempt
                 .is_none()
         );
@@ -2645,7 +2391,12 @@ mod tests {
         low.last_relay_offset = 0;
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &low, base + 2_001)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&low),
+                    base + 2_001,
+                )
                 .attempt,
             Some(1),
             "a new reset incarnation must not inherit the stale-H attempt cap"
@@ -2666,19 +2417,18 @@ mod tests {
         coord
             .confirmed_end_offset
             .store(snapshot.last_relay_offset, Ordering::Release);
-        let key = shared.redrive_key(&provider, channel_id);
-        REDRIVE_PLACEHOLDER_SHIELDS.insert(
-            key,
-            (
-                RedriveEpisode {
-                    frontier: snapshot.last_relay_offset,
-                    reset_incarnation: 0,
-                    identity: snapshot.inflight_identity.clone(),
-                    turn_nonce: None,
-                    reconnect_count: snapshot.reconnect_count,
-                },
-                1_800_000_000,
-            ),
+        test_support::seed_shield(
+            &shared,
+            &provider,
+            channel_id,
+            RedriveEpisode {
+                frontier: snapshot.last_relay_offset,
+                reset_incarnation: 0,
+                identity: snapshot.inflight_identity.clone(),
+                turn_nonce: None,
+                reconnect_count: snapshot.reconnect_count,
+            },
+            1_800_000_000,
         );
         assert!(
             shared
@@ -2784,13 +2534,23 @@ mod tests {
         let base = 1_810_000_000;
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base - 20_000,)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base - 20_000,
+                )
                 .attempt,
             Some(1)
         );
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base - 10_000,)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base - 10_000,
+                )
                 .attempt,
             Some(1),
             "a TOCTOU-suppressed action must not consume its reservation"
@@ -2804,7 +2564,7 @@ mod tests {
             shared.redrive_attempt_decision(
                 &provider,
                 channel_id,
-                &snapshot,
+                redrive_observation(&snapshot),
                 base + 930 + REDRIVE_CAPPED_REARM_SECS - 1,
             ),
             RedriveAttemptDecision {
@@ -2817,7 +2577,7 @@ mod tests {
             shared.redrive_attempt_decision(
                 &provider,
                 channel_id,
-                &snapshot,
+                redrive_observation(&snapshot),
                 base + 930 + REDRIVE_CAPPED_REARM_SECS,
             ),
             RedriveAttemptDecision {
@@ -2835,7 +2595,7 @@ mod tests {
                 .redrive_attempt_decision(
                     &provider,
                     channel_id,
-                    &missing_identity,
+                    redrive_observation(&missing_identity),
                     base + 100_930 + REDRIVE_CAPPED_REARM_SECS - 1,
                 )
                 .attempt,
@@ -2870,14 +2630,16 @@ mod tests {
 
         let mut next_watcher = next_identity.clone();
         next_watcher.reconnect_count += 1;
-        let key = shared.redrive_key(&provider, channel_id);
-        REDRIVE_PLACEHOLDER_SHIELDS
-            .get_mut(&key)
-            .expect("the previous episode records a shield")
-            .1 = 1_234;
+        test_support::set_shield_start(&shared, &provider, channel_id, 1_234)
+            .expect("the previous episode records a shield");
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &next_watcher, base + 3_000_000,),
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&next_watcher),
+                    base + 3_000_000,
+                ),
             RedriveAttemptDecision {
                 attempt: Some(1),
                 emit_capped_alarm: false,
@@ -2907,8 +2669,12 @@ mod tests {
         );
         clear_redrive_test_state(&shared, &provider, channel_id, tmux_session);
 
-        let first =
-            shared.redrive_attempt_decision(&provider, channel_id, &snapshot, base + 4_000_000);
+        let first = shared.redrive_attempt_decision(
+            &provider,
+            channel_id,
+            redrive_observation(&snapshot),
+            base + 4_000_000,
+        );
         assert_eq!(first.attempt, Some(1));
         let mut rebound = synthetic_rebind_state(
             &provider,
@@ -2944,7 +2710,7 @@ mod tests {
         let second = shared.redrive_attempt_decision(
             &provider,
             channel_id,
-            &self_reattached,
+            redrive_observation(&self_reattached),
             base + 4_000_030,
         );
         assert_eq!(second.attempt, Some(2));
@@ -2988,7 +2754,7 @@ mod tests {
                 .redrive_attempt_decision(
                     &provider,
                     channel_id,
-                    &twice_reattached,
+                    redrive_observation(&twice_reattached),
                     base + 4_000_090,
                 )
                 .attempt,
@@ -3027,7 +2793,7 @@ mod tests {
                 .redrive_attempt_decision(
                     &provider,
                     channel_id,
-                    &successor_snapshot,
+                    redrive_observation(&successor_snapshot),
                     base + 4_000_091,
                 )
                 .attempt,
@@ -3039,21 +2805,36 @@ mod tests {
 
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base + 5_000_000,)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base + 5_000_000,
+                )
                 .attempt,
             Some(1)
         );
         shared.note_redrive_noop(&provider, channel_id, base + 5_000_000, 600);
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base + 5_000_599,)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base + 5_000_599,
+                )
                 .attempt,
             None,
             "no-op recovery calls must honor the response cooldown"
         );
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base + 5_000_600,)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base + 5_000_600,
+                )
                 .attempt,
             Some(1),
             "a no-op cooldown must not consume the first real attempt"
@@ -3086,7 +2867,7 @@ mod tests {
             ),
         );
         clear_redrive_test_state(&shared, &provider, channel_id, tmux_session);
-        REDRIVE_PLACEHOLDER_SHIELDS.remove(&shared.redrive_key(&provider, owner_channel_id));
+        test_support::remove_shield(&shared, &provider, owner_channel_id);
 
         let mut snapshot = backlog_snapshot(channel_id, tmux_session, output_path, 128, 301_613);
         shared
@@ -3119,33 +2900,31 @@ mod tests {
         crate::services::discord::inflight::save_inflight_state(&first_owner)
             .expect("persist first owner identity");
         let first_owner_identity = InflightTurnIdentity::from_state(&first_owner);
-        let owner_key = shared.redrive_key(&provider, owner_channel_id);
-        REDRIVE_PLACEHOLDER_SHIELDS.insert(
-            owner_key.clone(),
-            (
-                RedriveEpisode {
-                    frontier: 0,
-                    reset_incarnation: 0,
-                    identity: Some(first_owner_identity.clone()),
-                    turn_nonce: first_owner.turn_nonce.clone(),
-                    reconnect_count: 0,
-                },
-                1_234,
-            ),
+        test_support::seed_shield(
+            &shared,
+            &provider,
+            owner_channel_id,
+            RedriveEpisode {
+                frontier: 0,
+                reset_incarnation: 0,
+                identity: Some(first_owner_identity.clone()),
+                turn_nonce: first_owner.turn_nonce.clone(),
+                reconnect_count: 0,
+            },
+            1_234,
         );
-        let request_key = shared.redrive_key(&provider, channel_id);
-        REDRIVE_PLACEHOLDER_SHIELDS.insert(
-            request_key,
-            (
-                RedriveEpisode {
-                    frontier: snapshot.last_relay_offset,
-                    reset_incarnation: 0,
-                    identity: snapshot.inflight_identity.clone(),
-                    turn_nonce: None,
-                    reconnect_count: snapshot.reconnect_count,
-                },
-                5_678,
-            ),
+        test_support::seed_shield(
+            &shared,
+            &provider,
+            channel_id,
+            RedriveEpisode {
+                frontier: snapshot.last_relay_offset,
+                reset_incarnation: 0,
+                identity: snapshot.inflight_identity.clone(),
+                turn_nonce: None,
+                reconnect_count: snapshot.reconnect_count,
+            },
+            5_678,
         );
         let base = 1_820_000_000;
         assert_eq!(
@@ -3216,7 +2995,12 @@ mod tests {
 
         assert_eq!(
             shared
-                .redrive_attempt_decision(&provider, channel_id, &snapshot, base + 90)
+                .redrive_attempt_decision(
+                    &provider,
+                    channel_id,
+                    redrive_observation(&snapshot),
+                    base + 90,
+                )
                 .attempt,
             Some(3)
         );
@@ -3230,7 +3014,7 @@ mod tests {
             "a shield-key move must retain the first action's 900s anchor"
         );
 
-        REDRIVE_PLACEHOLDER_SHIELDS.remove(&owner_key);
+        test_support::remove_shield(&shared, &provider, owner_channel_id);
         if let Some((_, handle)) = shared.tmux_watchers.remove(&owner_channel_id) {
             handle.cancel.store(true, Ordering::Release);
         }

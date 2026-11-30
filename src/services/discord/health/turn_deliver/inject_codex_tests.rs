@@ -127,11 +127,7 @@ async fn expanded_contract_false_turn_logs_its_reason_without_pane_io() {
         .finish();
     crate::logging::test_capture::pin_callsite_interest();
     let guard = tracing::subscriber::set_default(subscriber);
-    assert!(
-        !shared
-            .has_inject_turn(&ProviderKind::Codex, ChannelId::new(channel))
-            .await
-    );
+    assert!(!inject::has_inject_turn(&shared, &ProviderKind::Codex, ChannelId::new(channel)).await);
     drop(guard);
     assert_eq!(pane.tmux_calls(), 0);
     let logs = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
@@ -1156,11 +1152,7 @@ async fn expanded_contract_counts_every_scan_through_the_real_owner_pg() {
     tracing::subscriber::set_global_default(subscriber)
         .expect("isolated metrics process subscriber");
     let began = std::time::Instant::now();
-    assert!(
-        shared
-            .has_inject_turn(&ProviderKind::Codex, ChannelId::new(channel))
-            .await
-    );
+    assert!(inject::has_inject_turn(&shared, &ProviderKind::Codex, ChannelId::new(channel)).await);
     assert_eq!(
         pane.attempt(&shared).await,
         InjectAttempt::Injected { turn_id: None }
