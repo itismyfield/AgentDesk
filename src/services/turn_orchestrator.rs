@@ -2592,7 +2592,7 @@ fn input_mailbox_step(
 // tests are mutually exclusive regardless of which module they live in.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "turn_orchestrator/test_support_tests.rs"]
-pub mod test_support;
+pub(crate) mod test_support;
 
 #[cfg(test)]
 mod guarded_finish_cutoff_tests {
