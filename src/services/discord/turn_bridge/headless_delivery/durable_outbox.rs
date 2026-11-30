@@ -222,9 +222,6 @@ pub(in crate::services::discord) async fn enqueue_headless_outbox_with_origin(
     let identity =
         identity.filter(|_| message.session_key.is_none() || bounded_session_key.is_some());
     let Some(identity) = identity else {
-        if require_exact {
-            return Ok(crate::services::message_outbox::OutboxEnqueueOutcome::NoRow);
-        }
         return crate::services::message_outbox::enqueue_outbox_pg_with_ttl_origin(
             pool,
             message,
