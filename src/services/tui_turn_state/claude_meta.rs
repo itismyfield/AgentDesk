@@ -171,7 +171,7 @@ fn opens_turn(record: &Value) -> bool {
         Some(kind) if kind.starts_with("api-request") => true,
         Some("system") => matches!(
             record["subtype"].as_str(),
-            Some("compact_boundary" | "scheduled_task_fire" | "api_error")
+            Some("compact_boundary")
         ),
         Some("attachment") => match attachment["type"].as_str() {
             Some("poll_events") => true,
