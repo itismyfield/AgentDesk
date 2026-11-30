@@ -70,6 +70,17 @@ impl Fixture {
         std::fs::write(path().unwrap(), serde_json::to_vec(&snapshot).unwrap()).unwrap();
     }
 
+    /// The first live registration as stored before the volume got another device number.
+    fn renumber(&self) {
+        self.edit(|s| {
+            let entry = &mut s["live"][0];
+            let dev = entry["file"][0].as_u64().unwrap() ^ 1;
+            entry["file"][0] = json!(dev);
+            entry["registration"]["source"]["file"][0] = json!(dev);
+            entry["registration"]["key"]["attempt"]["source"]["file"][0] = json!(dev);
+        });
+    }
+
     fn lookup(&self, primary: u64) -> Option<Consumed> {
         lookup(
             primary,
@@ -144,13 +155,7 @@ fn carried_historical_device_renumbering_is_accepted() {
     let f = Fixture::new();
     f.register(100);
     let range = f.append(&f.user("actual-a"));
-    f.edit(|s| {
-        let entry = &mut s["live"][0];
-        let dev = entry["file"][0].as_u64().unwrap() ^ 1;
-        entry["file"][0] = json!(dev);
-        entry["registration"]["source"]["file"][0] = json!(dev);
-        entry["registration"]["key"]["attempt"]["source"]["file"][0] = json!(dev);
-    });
+    f.renumber();
     let source: Source = serde_json::from_value(
         f.registry.json().unwrap()["live"][0]["registration"]["source"].clone(),
     )
@@ -158,9 +163,31 @@ fn carried_historical_device_renumbering_is_accepted() {
     assert!(read_native_row(&f.transcript, source.file, range.0, CAP, false).is_none());
     assert_eq!(
         super::super::super::attempt_row("claude", "carried-pane", "attempt-100"),
-        None
+        Some((range.0, true))
     );
     f.assert_user(100, "actual-a", range);
+}
+
+#[test]
+fn same_frame_rows_keep_their_owners_across_a_device_renumber() {
+    use super::super::super::{RowOwner, discord_owner_attempt, row_owner};
+    let f = Fixture::new();
+    f.register(100);
+    f.append(&f.user("actual-a"));
+    f.renumber();
+    f.register(200);
+    f.append(&f.user("actual-b"));
+    for (row, nonce) in [("actual-a", "attempt-100"), ("actual-b", "attempt-200")] {
+        let owner = row_owner(
+            "claude",
+            "carried-pane",
+            std::slice::from_ref(&f.frame),
+            row,
+        );
+        assert_eq!(owner, RowOwner::User(nonce.into()));
+        let ours = discord_owner_attempt("carried-pane", "native", &f.transcript, nonce);
+        assert_eq!(ours, Ok(true), "{nonce}");
+    }
 }
 
 #[test]
