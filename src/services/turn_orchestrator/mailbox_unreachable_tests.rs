@@ -2,13 +2,16 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
-use super::actor_hydrate_regression_tests::make_intervention;
-use super::test_support::closed_handle;
+use super::test_support::{closed_handle, make_intervention};
 use super::{
-    ChannelMailboxHandle, ChannelMailboxRegistry, EnqueueRefusalReason, GLOBAL_CHANNEL_MAILBOXES,
-    MailboxUnreachable, QueuePersistenceContext, RecoveryDoneSignal, save_channel_queue,
+    ChannelMailboxHandle, ChannelMailboxRegistry, GLOBAL_CHANNEL_MAILBOXES, RecoveryDoneSignal,
+};
+#[cfg(test)]
+use super::{
+    EnqueueRefusalReason, MailboxUnreachable, QueuePersistenceContext, save_channel_queue,
     spawn_channel_mailbox,
 };
+#[cfg(test)]
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 
@@ -16,11 +19,11 @@ use poise::serenity_prelude::ChannelId;
 mod health_barrier_tests;
 
 impl ChannelMailboxRegistry {
-    pub(crate) fn queued_for_test(message_id: u64) -> super::Intervention {
+    pub fn queued_for_test(message_id: u64) -> super::Intervention {
         make_intervention(message_id, "queued", std::time::Instant::now())
     }
 
-    pub(crate) fn insert_snapshot_only_for_test(
+    pub fn insert_snapshot_only_for_test(
         &self,
         channel: ChannelId,
         snapshot: super::ChannelMailboxSnapshot,
@@ -29,7 +32,7 @@ impl ChannelMailboxRegistry {
         self.insert_snapshot_fixture(channel, snapshot, refusal, false)
     }
 
-    pub(crate) fn insert_idle_snapshot_for_test(
+    pub fn insert_idle_snapshot_for_test(
         &self,
         channel: ChannelId,
         snapshot: super::ChannelMailboxSnapshot,
@@ -76,13 +79,13 @@ impl ChannelMailboxRegistry {
         attempts
     }
 
-    pub(crate) fn insert_unreachable_for_test(&self, channel_id: ChannelId) {
+    pub fn insert_unreachable_for_test(&self, channel_id: ChannelId) {
         let handle = closed_handle();
         self.handles.insert(channel_id, handle.clone());
         GLOBAL_CHANNEL_MAILBOXES.insert(channel_id, handle);
     }
 
-    pub(crate) fn insert_snapshot_until_finish_for_test(
+    pub fn insert_snapshot_until_finish_for_test(
         &self,
         channel: ChannelId,
         snapshot: super::ChannelMailboxSnapshot,
@@ -113,7 +116,7 @@ impl ChannelMailboxRegistry {
 
     /// An actor that keeps every request and answers none, so each read waits until it is cut.
     #[cfg(unix)]
-    pub(crate) fn insert_silent_for_test(&self, channel_id: ChannelId) {
+    pub fn insert_silent_for_test(&self, channel_id: ChannelId) {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             let mut held = Vec::new();
@@ -129,7 +132,7 @@ impl ChannelMailboxRegistry {
         GLOBAL_CHANNEL_MAILBOXES.insert(channel_id, handle);
     }
 
-    pub(crate) fn insert_reply_dropping_for_test(&self, channel_id: ChannelId) {
+    pub fn insert_reply_dropping_for_test(&self, channel_id: ChannelId) {
         let handle = reply_dropping_handle();
         self.handles.insert(channel_id, handle.clone());
         GLOBAL_CHANNEL_MAILBOXES.insert(channel_id, handle);
@@ -149,6 +152,7 @@ fn reply_dropping_handle() -> ChannelMailboxHandle {
     }
 }
 
+#[cfg(test)]
 async fn assert_turn_queries_unreachable(handle: &ChannelMailboxHandle) {
     assert_eq!(handle.has_active_turn().await, Err(MailboxUnreachable));
     assert_eq!(
@@ -210,6 +214,7 @@ async fn fallible_queue_requests_report_an_unreachable_actor_instead_of_defaults
     }
 }
 
+#[cfg(test)]
 fn live_mailbox(channel_id: u64) -> ChannelMailboxHandle {
     spawn_channel_mailbox(
         ChannelId::new(channel_id),
@@ -218,6 +223,7 @@ fn live_mailbox(channel_id: u64) -> ChannelMailboxHandle {
     )
 }
 
+#[cfg(test)]
 fn flat_queue_path(channel_id: u64) -> std::path::PathBuf {
     crate::services::discord::runtime_store::discord_pending_queue_root()
         .unwrap()
