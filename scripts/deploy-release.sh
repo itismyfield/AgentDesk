@@ -17,6 +17,7 @@ EOF
 done
 unset _adk_deploy_arg
 . "$(dirname "$0")/lib/deploy_allow_degraded.sh"
+. "$(dirname "$0")/lib/deploy_preexisting_degraded.sh"
 _deploy_allow_degraded_validate "$@" || exit 2
 # --strict-prompts: prompt 0건 = inspection unavailable(exit 2); release deploy stops.
 # Under a build-token holder, refuse before detach and the deploy lock: waiting for the lock
@@ -1185,6 +1186,7 @@ _wait_release_stopped() {
 _capture_deploy_preexisting_reader_alarms() {
     local health_body
     DEPLOY_PREEXISTING_READER_CHANNEL_IDS=""
+    DEPLOY_DEGRADED_BEFORE=""
     if health_body=$(curl -s --max-time 5 "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}/api/health" 2>/dev/null); then
         DEPLOY_PREEXISTING_READER_CHANNEL_IDS=$(printf '%s' "$health_body" | python3 -c '
 import json
@@ -1202,6 +1204,7 @@ for reason in reasons:
         ids.append(match[1])
 print("|".join(ids))
 ' 2>/dev/null) || DEPLOY_PREEXISTING_READER_CHANNEL_IDS=""
+        DEPLOY_DEGRADED_BEFORE=$(_deploy_degraded_before_blocking "$health_body" || true)
     fi
     echo "▸ Pre-existing reader-count alarms (non-blocking after deploy): ${DEPLOY_PREEXISTING_READER_CHANNEL_IDS:-none}"
 }
@@ -1741,6 +1744,8 @@ peer_binary_failure = ""
 # that port. Empty when the log has not reached its health stage yet, or names no
 # port at all, and that is fail-closed by construction below.
 health_port_from_log = ""
+peer_baseline = "none"
+peer_readers = ""
 try:
     with open(log_path, encoding="utf-8", errors="replace") as handle:
         for raw_line in handle:
@@ -1753,6 +1758,13 @@ try:
                 marker_detail = peer_binary_failure or line
             elif line.startswith("✗ DEPLOY_FAILED_PEER: "):
                 peer_binary_failure = line[len("✗ "):]
+            elif line.startswith("▸ [rollback-verdict] "):
+                # #8496: the peer keep-new baseline, from the log that carries its marker.
+                kept = re.fullmatch(r"▸ \\[rollback-verdict\\] keep-new blocking=<[^<>]*> before=<([A-Za-z0-9_:.,%~|-]+)> new=<none>", line)
+                peer_baseline = f"kept:{kept.group(1)}" if kept and kept.group(1) != "none" else "none"
+            elif line.startswith("▸ Pre-existing reader-count alarms (non-blocking after deploy): "):
+                ids = line.rsplit(": ", 1)[1]
+                peer_readers = ids if re.fullmatch(r"[0-9]+(?:[|][0-9]+)*", ids) else ""
             else:
                 port_match = re.fullmatch(
                     r"▸ Waiting for release health on :([0-9]+)\\.\\.\\.", line
@@ -1837,6 +1849,8 @@ fields = [
 # a command substitution, where a lone one unbalances the quote scan bash runs
 # over the text and the whole script stops parsing.)
 fields.append(health_body)
+fields.append(peer_baseline)
+fields.append(f"readers:{peer_readers}")
 print("\\t".join(fields))
 PY
 EOF
@@ -1911,15 +1925,15 @@ _wait_for_peer_deploy_verdict() {
     local health_detail="not probed"
     local health_body=""
     local health_ready="false"
-    local probe_output
+    local probe_output peer_baseline peer_readers
 
     while :; do
-        health_body=""
+        health_body="" peer_baseline="" peer_readers=""
         if probe_output="$(_probe_peer_deploy_state \
             "$peer" "$peer_log_path" "$peer_manifest_path" "$peer_health_port")"; then
             IFS=$'\t' read -r \
                 marker_status marker_detail observed_repo_head repo_detail health_status health_detail \
-                health_body \
+                health_body peer_baseline peer_readers \
                 <<<"$probe_output"
             PEER_VERDICT_MARKER="$marker_status"
         else
@@ -1964,6 +1978,8 @@ _wait_for_peer_deploy_verdict() {
         health_ready="false"
         if [ -n "$health_body" ] \
             && health_json_is_ready "$health_body" 1 1 1 1 >/dev/null 2>&1; then
+            health_ready="true"
+        elif [ -n "$health_body" ] && _deploy_peer_kept_preexisting "$health_body" "$peer_baseline" "$peer_readers"; then
             health_ready="true"
         fi
 
@@ -3929,6 +3945,8 @@ REL_HEALTHY=false
 # /api/health keeps reporting unhealthy for monitoring; only this gate relaxes.
 if _deploy_wait_with_allow_degraded "$PLIST_REL" "$REL_PORT" "$DEPLOY_HEALTH_RETRIES" "$DEPLOY_HEALTH_DELAY_SECS" 1 1 1 1; then
     REL_HEALTHY=true
+elif _deploy_keep_new_on_preexisting_degraded "${WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON:-}" "${DEPLOY_DEGRADED_BEFORE:-}"; then
+    REL_HEALTHY=true DEPLOY_KEPT_PREEXISTING_DEGRADED=1
 fi
 
 if [ "$REL_HEALTHY" != true ]; then
@@ -4028,6 +4046,8 @@ if _health_json_unhealthy_only_no_provider_runtimes "${WAIT_FOR_HTTP_SERVICE_LAS
     echo "✓ Release is serving on :${REL_PORT} (deploy-ready: no provider runtimes registered —"
     echo "  leader-only / no-agent-session node; runtime /api/health stays unhealthy for"
     echo "  monitoring, but the server, DB, and dashboard are up [#4348])"
+elif [ "${DEPLOY_KEPT_PREEXISTING_DEGRADED:-0}" = 1 ]; then
+    echo "⚠ Release is serving on :${REL_PORT} degraded only by causes present before the deploy (#8496)"
 elif _health_json_field_exists "${WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON:-}" "fully_recovered" \
   && ! _health_json_field_is_true "${WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON:-}" "fully_recovered"; then
     echo "✓ Release is serving on :${REL_PORT} (startup recovery still in progress)"
