@@ -769,6 +769,11 @@ fn judge_process_thread(
         return Err(IdentityError::ChildDeliveryHeld);
     }
     let _fence = matches!(usage, Use::Body).then(|| candidate.lock_thread_body());
+    if kind == RuntimeHandoffKind::ClaudeTui
+        && super::claude_thread::resume_fenced(channel, None, Some(parent))
+    {
+        return Err(IdentityError::ChildDeliveryHeld);
+    }
     let claimed = match usage {
         Use::Peek => candidate.process_body_reason(candidate.peek()).map(legacy),
         Use::Body => candidate
