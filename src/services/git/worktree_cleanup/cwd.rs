@@ -11,9 +11,15 @@ pub(super) fn has_live_cwd(candidate: &Path) -> io::Result<bool> {
             Ok(None) => continue,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => continue,
-            Err(error) => return Err(error),
+            Err(error) => {
+                let st = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+                let cm = std::fs::read_to_string(format!("/proc/{pid}/comm"));
+                eprintln!("CWD_DIAG pid={pid} err={error:?} raw={:?} comm={cm:?} stat={st:?}", error.raw_os_error());
+                return Err(error);
+            }
         };
         if !cwd.is_absolute() {
+            eprintln!("CWD_DIAG_NONABS pid={pid} cwd={cwd:?}");
             return Err(io::Error::other("process cwd is unavailable"));
         }
         if cwd.starts_with(candidate) {
