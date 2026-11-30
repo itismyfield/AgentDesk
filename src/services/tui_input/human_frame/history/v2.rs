@@ -28,7 +28,7 @@ impl Source {
             || attempt["target"] != self.target
             || self.session_id.is_empty()
             || self.file == [0, 0]
-            || file_id(&meta) != self.file
+            || !native::same_file_at_path(file_id(&meta), self.file)
             || meta.len() < self.offset
             || self.target["execution_nonce"]
                 .as_str()

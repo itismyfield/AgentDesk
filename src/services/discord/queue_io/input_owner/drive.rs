@@ -10,6 +10,10 @@ use std::time::Duration;
 
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
+#[cfg(test)]
+#[path = "drive/hold_episode_tests.rs"]
+mod hold_episode;
+
 /// The owner's granted front: its slot's ticket and the original.
 pub type Front = (Option<String>, PendingQueueItem);
 /// The right to reserve one front with the originals merged behind it when it was claimed, spent
@@ -57,8 +61,28 @@ pub type Settled = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Se
 pub struct Drive {
     pub mailbox: ChannelMailboxHandle,
     pub(crate) channel: u64,
-    pub handoff: Handoff,
-    pub settled: Option<Settled>,
+    pub(crate) handoff: Handoff,
+    pub(crate) settled: Option<Settled>,
+    /// Sends a held front's delay notices; without it the drive claims none.
+    pub(crate) notice: Option<super::delay_notice::DelayNotice>,
+}
+
+/// A failed tick is tried again this long after it, never at once for a due already past.
+const TICK_RETRY_MS: u64 = 5_000;
+
+/// Whether the staged pre-key hold policy governs this drive's channel.
+fn staged(drive: &Drive) -> bool {
+    crate::services::claude_tui::owner_input::pre_key_hold_enabled(drive.channel)
+}
+
+/// The owner's wall clock in milliseconds; a test pins it to its paused Tokio clock.
+fn wall_ms(channel: u64) -> u64 {
+    #[cfg(test)]
+    if let Some(now) = test_clock::now(channel) {
+        return now;
+    }
+    let _ = channel;
+    chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
 #[derive(Default)]
@@ -100,6 +124,10 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
         let mut stalled = false;
         while let Some(front) = grant(&drive, stalled).await {
             let message = front.1.message_id;
+            // The grant started the front's wait clock: its first notice is due during the handoff.
+            if staged(&drive) {
+                arm_deadline(drive.clone());
+            }
             let timing = crate::logging::intake_timing::span_for(message);
             crate::logging::intake_timing::mark_message(
                 message,
@@ -135,37 +163,60 @@ pub(crate) fn arm_deadline(drive: Arc<Drive>) {
     settle_at_deadline(lane(drive.channel), drive);
 }
 
-/// The owner's next deadline (a head's confirmation window or a held front's readiness due) is
-/// awaited once: the owner settles it there, then the drive looks again. Nothing polls before it.
+/// The owner's next deadline (head window, readiness due, delay notice) is awaited once, never
+/// polled; under the staged policy a tick, failed or not, arms the next one.
 fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
     tokio::spawn(async move {
-        let now = || chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let Ok(Some(due)) = super::recovery::settle_due(&drive.mailbox).await else {
+        let staged = staged(&drive);
+        let notices = staged && drive.notice.is_some();
+        let now = || wall_ms(drive.channel);
+        let Ok(Some(mut due)) = super::recovery::settle_due(&drive.mailbox, notices).await else {
             return;
         };
         let armed = |lane: &Lane| *lane.armed.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let mut armed = lane.armed.lock().unwrap_or_else(|e| e.into_inner());
-            if armed.is_some_and(|at| at <= due) {
+        loop {
+            {
+                let mut armed = lane.armed.lock().unwrap_or_else(|e| e.into_inner());
+                if armed.is_some_and(|at| at <= due) {
+                    return;
+                }
+                *armed = Some(due);
+            }
+            tokio::time::sleep(Duration::from_millis(due.saturating_sub(now()))).await;
+            // An earlier deadline replaced this one; its tick and wake re-arm whatever is due next.
+            if armed(&lane) != Some(due) {
                 return;
             }
-            *armed = Some(due);
-        }
-        tokio::time::sleep(Duration::from_millis(due.saturating_sub(now()))).await;
-        // An earlier deadline replaced this one; its tick and wake re-arm whatever is due next.
-        if armed(&lane) != Some(due) {
-            return;
-        }
-        let at = now();
-        let ticked = drive
-            .mailbox
-            .v2_request(move |slot| slot.as_mut().ok_or("V2 not adopted")?.tick(at));
-        let ticked = ticked.await;
-        *lane.armed.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        match ticked {
-            Ok(()) => wake(drive),
-            Err(error) => {
-                tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled")
+            let at = now();
+            let ticked = drive.mailbox.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                owner.tick(at)?;
+                match notices {
+                    true => owner.claim_hold_notice(at),
+                    false => Ok(None),
+                }
+            });
+            let ticked = ticked.await;
+            *lane.armed.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            match ticked {
+                Ok(claimed) => {
+                    if let Some(claimed) = claimed {
+                        super::delay_notice::spawn(drive.clone(), claimed);
+                    }
+                    // A pass waiting on its handoff only takes `again`; the next due is armed here.
+                    if staged {
+                        arm_deadline(drive.clone());
+                    }
+                    wake(drive);
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
+                    if !staged {
+                        return;
+                    }
+                    due = at.saturating_add(TICK_RETRY_MS);
+                }
             }
         }
     });
@@ -183,6 +234,8 @@ async fn held(drive: &Drive, message: u64) -> bool {
 /// The owner's unattempted front, granted in the same actor turn that read it. After a failed
 /// handoff whose right the queue neither spent nor revoked the front has not moved: none is.
 async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
+    // The staged pre-key hold policy times a front's wait from its grant; off, no clock is read.
+    let episode = staged(drive).then(|| wall_ms(drive.channel));
     let granted = drive
         .mailbox
         .v2_request(move |slot| {
@@ -196,6 +249,9 @@ async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
                 && !owner.grant_front(front)?
             {
                 return Ok(None);
+            }
+            if let (Some(front), Some(now)) = (&front, episode) {
+                owner.open_episode(front, now);
             }
             Ok(front)
         })
@@ -221,8 +277,33 @@ pub async fn grant_stalled_for_tests(
             channel,
             handoff: Arc::new(|_| Box::pin(async { Ok(()) })),
             settled: None,
+            notice: None,
         },
         true,
     )
     .await
+}
+
+/// Pins a test channel's owner wall clock to the paused Tokio clock, from `start_ms`.
+#[cfg(test)]
+pub(crate) mod test_clock {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    static CLOCKS: LazyLock<Mutex<HashMap<u64, (u64, tokio::time::Instant)>>> =
+        LazyLock::new(Mutex::default);
+
+    pub(crate) fn pin(channel: u64, start_ms: u64) {
+        let at = (start_ms, tokio::time::Instant::now());
+        CLOCKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(channel, at);
+    }
+
+    pub(super) fn now(channel: u64) -> Option<u64> {
+        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let (start, at) = clocks.get(&channel)?;
+        Some(start + at.elapsed().as_millis() as u64)
+    }
 }

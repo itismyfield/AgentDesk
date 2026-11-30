@@ -10,6 +10,7 @@ use std::time::Duration;
 use sqlx::Row;
 use sqlx::postgres::PgPool;
 use tokio::time::Instant;
+use tracing::Instrument as _;
 
 use super::admission::{
     Admitter, AdoptError, ApprovedRejected, Candidate, OriginalGate, PriorBudget, classify,
@@ -568,7 +569,10 @@ where
     W: TurnWriter,
 {
     fn turn<'a>(&'a mut self, writer: &'a mut W) -> Turned<'a, ()> {
-        Box::pin(self.run(writer))
+        Box::pin(
+            self.run(writer)
+                .instrument(crate::logging::pg_census::path("tui_o.repost")),
+        )
     }
 
     fn original(&mut self, serial: u64, record: PieceRecord) -> Turned<'_, OriginalGate> {

@@ -4,9 +4,10 @@ pub mod admission;
 pub mod claude_handoff;
 pub mod closed;
 #[cfg(unix)]
-pub mod cold;
-pub mod drive;
-pub mod effect;
+pub(crate) mod cold;
+pub(crate) mod delay_notice;
+pub(crate) mod drive;
+pub(crate) mod effect;
 pub(crate) mod effort_continue;
 pub mod held_watch;
 pub mod ingress;

@@ -94,7 +94,12 @@ pub fn v2_queue(
 /// Whether the queue file at `path` still holds the owner's proof that the exact attempt `key` sent
 /// no key, retained to resend or refused for good; an unreadable file proves nothing.
 #[cfg(unix)]
-pub fn proves_not_sent(path: &std::path::Path, namespace: &str, key: &serde_json::Value) -> bool {
+pub fn proves_not_sent(
+    path: &std::path::Path,
+    namespace: &str,
+    key: &serde_json::Value,
+    include_rolled_back: bool,
+) -> bool {
     let (Ok(raw), Ok(key)) = (
         std::fs::read_to_string(path),
         serde_json::from_value::<AttemptRef>(key.clone()),
@@ -110,5 +115,10 @@ pub fn proves_not_sent(path: &std::path::Path, namespace: &str, key: &serde_json
             .refused_inputs
             .iter()
             .any(|entry| entry.input == key)
+            || (include_rolled_back
+                && snapshot
+                    .unkeyed_attempts
+                    .iter()
+                    .any(|entry| entry.key == key))
     })
 }

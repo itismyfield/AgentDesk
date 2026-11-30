@@ -1,23 +1,23 @@
 //! Native evidence has its own ticket reader, never a Watch lock or tail cursor.
 use super::InputFacts;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 use crate::services::tui_input::human_frame::history::v2::Registry;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 use crate::services::tui_o::{
     shadow::SourceBinding,
     writer::input_facts::native::{Observation, registrations_fingerprint},
 };
 use std::time::{Instant, SystemTime};
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub struct Reader {
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub(in crate::services::discord) struct Reader {
     binding: SourceBinding,
     history: Registry,
     facts: Option<InputFacts>,
     revision: u64,
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 impl Reader {
     pub fn new(binding: SourceBinding, history: Registry) -> Self {
         Self {

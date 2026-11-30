@@ -18,6 +18,7 @@ mod completion_footer_metadata;
 pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
+mod delete_ownership;
 mod delivery_lease_cell;
 mod delivery_lease_key;
 mod destructive_cancel_gate;

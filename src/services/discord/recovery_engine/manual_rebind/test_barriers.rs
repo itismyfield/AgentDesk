@@ -1,17 +1,4 @@
-//! Test-only synchronization barriers for the manual-rebind race seams
-//! (#4712 de-giant split from `manual_rebind/mod.rs`).
-//!
-//! Pure move — zero logic change: the `PostAdoptionClaimBarrier` /
-//! `EpisodeAuthorityHeldBarrier` pair, their process-global install slots,
-//! restore-on-drop guards, and the `await_*` seam hooks that
-//! `rebind_inflight_for_channel_inner` / `episode_handoff` call in test and
-//! `test-support` builds. Every item carries its own gate, so this file stays a plain
-//! (ungated) submodule and introduces no new logical test module. The two `await_*` hooks were private
-//! to the parent module and are elevated to `pub(super)` — the minimum surface
-//! for the parent and its `episode_handoff` sibling to keep calling them; the
-//! barrier types and `install_*` fns keep their original `pub(crate)`
-//! visibility (re-exported by the parent for the `recovery_engine` root and
-//! `post_adoption_guard_tests`).
+//! Synchronization barriers for manual-rebind races in test and `test-support` builds.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::{Mutex, OnceLock};

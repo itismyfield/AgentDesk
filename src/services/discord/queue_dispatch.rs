@@ -118,8 +118,10 @@ pub struct MailboxEnqueueOutcome {
     /// #2728: present iff `enqueued == false`. Identifies which guard
     /// (source-id dedup / last-item dedup / actor unreachable) produced the
     /// refusal so callers can surface it in producer-exit diagnostics.
-    pub refusal_reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
-    pub persistence_error: Option<String>,
+    pub(super) refusal_reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
+    pub(super) persistence_error: Option<String>,
+    /// The V2 owner holds the original and its ticket unconfirmed; `persistence_error` names it.
+    pub(super) owner_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -547,6 +549,7 @@ where
         merged: false,
         refusal_reason: result.refusal_reason,
         persistence_error: result.persistence_error,
+        owner_pending: false,
     }
 }
 

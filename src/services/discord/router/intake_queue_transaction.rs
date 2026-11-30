@@ -714,6 +714,7 @@ pub(super) mod tests {
                     refusal_reason: (!enqueued)
                         .then_some(EnqueueRefusalReason::SourceIdAlreadyQueued),
                     persistence_error: None,
+                    owner_pending: false,
                 },
                 repair_reaction: Some('📬'),
                 ..Default::default()
@@ -766,6 +767,7 @@ pub(super) mod tests {
                 merged: false,
                 refusal_reason: None,
                 persistence_error: None,
+                owner_pending: false,
             },
             ..FakeEffects::default()
         };
@@ -812,6 +814,7 @@ pub(super) mod tests {
                 merged: false,
                 refusal_reason: None,
                 persistence_error: None,
+                owner_pending: false,
             },
             reaction_delivery: false,
             ..FakeEffects::default()
@@ -848,6 +851,7 @@ pub(super) mod tests {
                 merged: false,
                 refusal_reason: None,
                 persistence_error: None,
+                owner_pending: false,
             },
             ..FakeEffects::default()
         };
@@ -889,6 +893,7 @@ pub(super) mod tests {
                 merged: false,
                 refusal_reason: None,
                 persistence_error: None,
+                owner_pending: false,
             },
             reaction_delivery: false,
             ..FakeEffects::default()
@@ -928,6 +933,7 @@ pub(super) mod tests {
                 merged: false,
                 refusal_reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
                 persistence_error: None,
+                owner_pending: false,
             },
             repair_reaction: Some('📬'),
             ..FakeEffects::default()
@@ -972,6 +978,7 @@ pub(super) mod tests {
                 merged: false,
                 refusal_reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
                 persistence_error: None,
+                owner_pending: false,
             },
             repair_reaction: Some('📬'),
             repair_delivery: false,
@@ -1007,6 +1014,7 @@ pub(super) mod tests {
                 merged: false,
                 refusal_reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
                 persistence_error: None,
+                owner_pending: false,
             },
             repair_reaction: Some('📬'),
             ..FakeEffects::default()
@@ -1043,6 +1051,7 @@ pub(super) mod tests {
                 merged: false,
                 refusal_reason: None,
                 persistence_error: Some("disk unavailable".to_string()),
+                owner_pending: false,
             },
             ..FakeEffects::default()
         };
@@ -1071,6 +1080,7 @@ pub(super) mod tests {
                 merged: true,
                 refusal_reason: None,
                 persistence_error: None,
+                owner_pending: false,
             },
             ..FakeEffects::default()
         };
@@ -1101,6 +1111,7 @@ pub(super) mod tests {
                 merged: false,
                 refusal_reason: Some(EnqueueRefusalReason::LastItemDedup),
                 persistence_error: None,
+                owner_pending: false,
             },
             ..FakeEffects::default()
         };

@@ -641,7 +641,8 @@ src/
 │   ├── auto_queue_tests.rs
 │   ├── intake_stage.rs
 │   ├── intake_timing.rs
-│   └── intake_timing_tests.rs
+│   ├── intake_timing_tests.rs
+│   └── pg_census.rs
 ├── reconcile/
 │   └── boot_lease_tests.rs
 ├── runtime_layout/
@@ -1263,6 +1264,8 @@ src/
 │   │   │   └── same_session_source_tests.rs
 │   │   ├── host_input/
 │   │   │   ├── busy/
+│   │   │   │   ├── herdr/
+│   │   │   │   │   └── observation.rs
 │   │   │   │   ├── herdr.rs
 │   │   │   │   ├── herdr_tests.rs
 │   │   │   │   ├── idle_compaction_tests.rs
@@ -1621,6 +1624,7 @@ src/
 │   │   │   ├── accepted_tests.rs
 │   │   │   └── js_handoff.rs
 │   │   ├── busy_followup_retry_store/
+│   │   │   ├── bound_notice_scan.rs
 │   │   │   ├── draft_release_watch.rs
 │   │   │   ├── hold_release_tests.rs
 │   │   │   ├── inflight_row.rs
@@ -1662,6 +1666,7 @@ src/
 │   │   │   ├── settled_frontier.rs
 │   │   │   ├── settled_ledger_consult.rs
 │   │   │   ├── slash_message_tests.rs
+│   │   │   ├── tenure_gate.rs
 │   │   │   └── too_old_drop_pg_tests.rs
 │   │   ├── codex_absence/
 │   │   │   ├── observation_tests.rs
@@ -1995,6 +2000,7 @@ src/
 │   │   │   ├── relay_auto_heal.rs
 │   │   │   ├── relay_dead_reattach.rs
 │   │   │   ├── relay_progress.rs
+│   │   │   ├── role_expected.rs
 │   │   │   ├── routine_ports.rs
 │   │   │   ├── routine_process.rs
 │   │   │   ├── routine_reset.rs
@@ -2367,6 +2373,8 @@ src/
 │   │   │   │   │       ├── actual_close_tests.rs
 │   │   │   │   │       ├── custody_tests.rs
 │   │   │   │   │       └── left_herdr_tests.rs
+│   │   │   │   ├── drive/
+│   │   │   │   │   └── hold_episode_tests.rs
 │   │   │   │   ├── drive_tests/
 │   │   │   │   │   ├── claimed_followers_tests.rs
 │   │   │   │   │   └── retry_wait_tests.rs
@@ -2386,6 +2394,7 @@ src/
 │   │   │   │   ├── closed.rs
 │   │   │   │   ├── closed_tests.rs
 │   │   │   │   ├── cold.rs
+│   │   │   │   ├── delay_notice.rs
 │   │   │   │   ├── drive.rs
 │   │   │   │   ├── drive_tests.rs
 │   │   │   │   ├── effect.rs
@@ -2759,6 +2768,8 @@ src/
 │   │   │   │   │   │   │   └── review_tests.rs
 │   │   │   │   │   │   ├── metadata_hold.rs
 │   │   │   │   │   │   └── restart_gate_tests.rs
+│   │   │   │   │   ├── start_failure/
+│   │   │   │   │   │   └── herdr_unsent_unwind.rs
 │   │   │   │   │   ├── stream_json_turn/
 │   │   │   │   │   │   └── admission_tests.rs
 │   │   │   │   │   ├── handoff_retry_tests.rs
@@ -2897,6 +2908,7 @@ src/
 │   │   │   │   └── retry_prompt_context.rs
 │   │   │   ├── authorization.rs
 │   │   │   ├── dispatch_trigger.rs
+│   │   │   ├── enqueue_loss.rs
 │   │   │   ├── herdr_consent.rs
 │   │   │   ├── intake_dispatch.rs
 │   │   │   ├── intake_gate.rs
@@ -3927,6 +3939,7 @@ src/
 │   │   ├── decision_forums.rs
 │   │   ├── decision_forums_tests.rs
 │   │   ├── delegation_card.rs
+│   │   ├── delete_ownership.rs
 │   │   ├── delivery_lease_cell.rs
 │   │   ├── delivery_lease_key.rs
 │   │   ├── destructive_cancel_capture.rs
@@ -4586,6 +4599,7 @@ src/
 │   │   └── terminal_usage.rs
 │   ├── session_forwarding/
 │   │   ├── probe/
+│   │   │   ├── build_witness.rs
 │   │   │   ├── fixture_tests.rs
 │   │   │   └── tests.rs
 │   │   ├── trusted_target/
@@ -4887,6 +4901,7 @@ src/
 │   │   │   └── tests.rs
 │   │   ├── cutover/
 │   │   │   ├── channel_gate/
+│   │   │   │   ├── cleanup_reach.rs
 │   │   │   │   └── tests.rs
 │   │   │   ├── intake_route/
 │   │   │   │   └── input.rs
@@ -5505,6 +5520,7 @@ src/
 │   │   │   │   ├── control_tests.rs
 │   │   │   │   ├── decision.rs
 │   │   │   │   ├── effort_continue.rs
+│   │   │   │   ├── hold_notice.rs
 │   │   │   │   ├── migration.rs
 │   │   │   │   ├── migration_tests.rs
 │   │   │   │   ├── origin.rs
@@ -5526,7 +5542,8 @@ src/
 │   │   │   │   ├── sources.rs
 │   │   │   │   ├── start_failure.rs
 │   │   │   │   ├── start_failure_tests.rs
-│   │   │   │   └── unit_tests.rs
+│   │   │   │   ├── unit_tests.rs
+│   │   │   │   └── unkeyed.rs
 │   │   │   ├── v2_types/
 │   │   │   │   ├── cold_source.rs
 │   │   │   │   ├── effort_restart.rs
@@ -5543,8 +5560,10 @@ src/
 │   │   │   └── v2_types.rs
 │   │   ├── registry_purge/
 │   │   │   ├── closed_gate_tests.rs
-│   │   │   └── current_entry_tests.rs
+│   │   │   ├── current_entry_tests.rs
+│   │   │   └── idle_verdict.rs
 │   │   ├── active_source_dedup.rs
+│   │   ├── actor_lifetime.rs
 │   │   ├── captured_ready_delivery.rs
 │   │   ├── checked_purge.rs
 │   │   ├── claim_observation.rs
@@ -5754,6 +5773,7 @@ src/
 │   ├── observed_task.rs
 │   ├── parsed_bytes.rs
 │   ├── redact.rs
+│   ├── retention_days.rs
 │   ├── secret_file.rs
 │   └── wip_detect.rs
 ├── adk_base_lib.rs

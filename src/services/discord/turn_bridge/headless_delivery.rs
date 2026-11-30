@@ -465,9 +465,9 @@ pub async fn enqueue_headless_delivery(
             .health_registry()
             .filter(|_| headless_direct_fallback_prefers_notify_http(delivery_bot))
         {
-            Some(registry) => match super::health::resolve_utility_bot_http(
-                registry.as_ref(),
+            Some(registry) => match super::super::outbound::bot_http::resolve_utility_bot_http(
                 crate::domain::bot_role::UtilityBotRole::Notify,
+                registry.utility_bot_http_clone(crate::domain::bot_role::UtilityBotRole::Notify),
             )
             .await
             {

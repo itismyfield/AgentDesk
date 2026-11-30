@@ -331,5 +331,6 @@ pub async fn mailbox_enqueue_observed_intervention(
         merged: result.merged,
         refusal_reason: result.refusal_reason,
         persistence_error: result.persistence_error,
+        owner_pending: false,
     }
 }

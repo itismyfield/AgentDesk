@@ -218,5 +218,7 @@ pub async fn probe_target_for_test(
     probe_target(context, target).await
 }
 
+pub mod build_witness;
+
 #[cfg(test)]
 pub(crate) mod fixture_tests;

@@ -936,6 +936,7 @@ fn cancel_queued_t12_clear_keeps_active_token_and_held_watch_cannot_restart() {
         let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls = seen.clone();
         let drive = Arc::new(input_owner::drive::Drive {
+            notice: None,
             mailbox: handle.clone(),
             channel: channel().get(),
             settled: None,

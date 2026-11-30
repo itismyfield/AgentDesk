@@ -454,6 +454,7 @@ fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
             })
         });
         let drive = Arc::new(Drive {
+            notice: None,
             mailbox: mailbox.clone(),
             channel: pane.channel,
             handoff,

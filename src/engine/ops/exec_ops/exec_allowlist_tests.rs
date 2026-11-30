@@ -157,7 +157,11 @@ mod engine_probes {
         use serde_json::{Value, json};
 
         let root = crate::config::runtime_root().unwrap();
-        let row = root.join("runtime/discord_inflight/claude/901.json");
+        // Joined piece by piece as the op joins it, so the reported path matches on Windows too.
+        let row = root
+            .join("runtime/discord_inflight")
+            .join("claude")
+            .join("901.json");
         let bytes = br#"{"channel_id":901,"user_msg_id":7}"#;
         std::fs::create_dir_all(row.parent().unwrap()).unwrap();
         std::fs::write(&row, bytes).unwrap();

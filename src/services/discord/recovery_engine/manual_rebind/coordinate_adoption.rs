@@ -107,9 +107,10 @@ pub(super) async fn adopt_coordinates(
 /// Stops one channel's blocking adoption before it takes the episode lock.
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod adoption_gap {
+    use crate::test_support::wait::WAIT_CAP;
     use std::collections::HashMap;
     use std::sync::Mutex;
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
     type Gap = (Sender<()>, Receiver<()>);
     static GAPS: Mutex<Option<HashMap<u64, Gap>>> = Mutex::new(None);
@@ -131,7 +132,11 @@ pub(super) mod adoption_gap {
         };
         if let Some((reached, resume)) = gap {
             let _ = reached.send(());
-            let _ = resume.recv();
+            assert_ne!(
+                resume.recv_timeout(WAIT_CAP),
+                Err(RecvTimeoutError::Timeout),
+                "the adoption did not receive its resume signal"
+            );
         }
     }
 }

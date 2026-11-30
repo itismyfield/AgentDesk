@@ -49,6 +49,23 @@ pub(super) fn tui_output_gateway_channels(json: &serde_json::Value) -> Vec<serde
         .collect()
 }
 
+/// The configured-role standby marker the deploy readiness predicate reads, and the reasons it
+/// made normal through the same sanitizer as `degraded_reasons`; each only when present.
+fn role_expected_projection(json: &serde_json::Value) -> Vec<(&'static str, serde_json::Value)> {
+    use crate::services::discord::health::role_expected::{
+        ROLE_EXPECTED_REASONS_FIELD, STANDBY_EXPECTED_FIELD,
+    };
+    let mut fields = Vec::new();
+    if json.get(STANDBY_EXPECTED_FIELD) == Some(&serde_json::Value::Bool(true)) {
+        fields.push((STANDBY_EXPECTED_FIELD, serde_json::Value::Bool(true)));
+    }
+    if let Some(reasons) = json.get(ROLE_EXPECTED_REASONS_FIELD) {
+        let reasons = sanitize_public_degraded_reasons(reasons.clone());
+        fields.push((ROLE_EXPECTED_REASONS_FIELD, reasons));
+    }
+    fields
+}
+
 /// Bare (argument-less) provider degraded-reason classifications emitted by
 /// `provider_probe::classify_provider`. Keep in sync with that producer: a reason
 /// missing here is flattened to `provider:unsupported` by the fail-closed sanitizer.
@@ -195,6 +212,7 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     );
     let expired_relay_ledgers = expired_relay_ledgers(&json);
     let tui_output_gateway_channels = tui_output_gateway_channels(&json);
+    let role_expected = role_expected_projection(&json);
     let mut public = serde_json::json!({
         "ok": !degraded,
         "status": status,
@@ -237,6 +255,9 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     }
     if !tui_output_gateway_channels.is_empty() {
         public["tui_output_gateway_channels"] = tui_output_gateway_channels.into();
+    }
+    for (field, value) in role_expected {
+        public[field] = value;
     }
     if let Some(witness) = project_test_instance(
         &json,
