@@ -551,13 +551,14 @@ def definition_span(diag, marks=DEF_MARKS):
 
 
 def message_target(diag):
-    """(kind, name, owner) parsed from the message: kind in item/method/field/ctor/reexport/interface."""
+    """(kind, name, owner) from the message. For field diagnostics, name is a tuple and owner is a path."""
     code, msg = code_of(diag), diag.get("message", "")
+    if code in ("E0616", "E0451"):
+        import vistool_fields
+        fields, owner = vistool_fields.message_target(code, msg)
+        return "field", fields, owner
     # `session_probe::SessionProbe`, `Foo<T>`: the declaration carries the last segment only.
     names = [re.sub(r"<.*", "", n).split("::")[-1] for n in NAME_IN_MSG.findall(msg)]
-    if code == "E0616" or code == "E0451":
-        owner = names[1] if len(names) > 1 else ""
-        return "field", names[0] if names else "", owner
     if code in CTOR_CODES:
         return "ctor", "", ""
     if code == "E0624":
@@ -764,6 +765,8 @@ def apply_op(line, op):
     """One widening on one line; ops on the same line commute (prefix vs. tuple fields vs. field)."""
     if op[0] == "line":
         return op[1]  # a resumed edit (--resume): the line a previous run of the tool wrote
+    if op[0] == "fields":
+        return apply_ops(line, op[1])
     if op[0] == "item":
         new = widen_line(line)
     elif op[0] == "crate":
@@ -808,19 +811,6 @@ class Widener:
                     hits.append((rel, i))
         return hits
 
-    def _struct_at_path(self, diag, hits, side, lib):
-        """Same-named structs narrowed to the module of the message's type path. Lower reports its own
-        types as `a::b::Name`; upper names a lower type `<lib>::a::b::Name`, and any other path is not ours."""
-        names = NAME_IN_MSG.findall(diag.get("message", ""))
-        segs = re.sub(r"<.*", "", names[1] if len(names) > 1 else "").split("::")[:-1]
-        if side == "lower" and segs:
-            module = segs[1:] if segs[0] == "crate" else segs
-        elif side == "upper" and lib and segs[:1] == [lib]:
-            module = segs[1:]
-        else:
-            return []
-        return [(rel, i) for rel, i in hits if self.layout.module_at(rel, i + 1) == tuple(module)]
-
     def _edit(self, rel, index, op, what):
         if apply_op(self.lines(rel)[index], op) == self.lines(rel)[index]:
             return {}, ("unresolved", f"{what} already pub: {rel}:{index + 1}")
@@ -844,19 +834,12 @@ class Widener:
         if code_of(diag) in ("E0364", "E0365"):
             return self._reexport(diag, name, resolver, run_root)
         span = definition_span(diag)
-        if span is None and kind == "field":
-            hits = self.unique_struct(owner)
-            if len(hits) > 1:
-                hits = self._struct_at_path(diag, hits, side, lib) or hits
-            if len(hits) > 1:  # same-named structs: each one that has the field widens it
-                many = f"struct `{owner}` defined {len(hits)} times in {self.layout.crate}"
-                hits = [h for h in hits if name.isdigit() or struct_body_field(self.lines(h[0]), h[1], name) is not None]
-                got = [self._field(*h, name, owner) for h in hits]
-                edits = {k: v for e, o in got if o == "edit" for k, v in e.items()}
-                return (edits, "edit") if edits else (got[0] if got else ({}, ("unresolved", many)))
-            if not hits:
-                return {}, ("unresolved", f"struct `{owner}` defined 0 times in {self.layout.crate}")
-            return self._field(*hits[0], name, owner)
+        if kind == "field":
+            import vistool_fields
+            if not name or not owner:
+                return {}, ("unresolved", "incomplete private field list")
+            if span is None:
+                return vistool_fields.resolve_without_span(self, name, owner, side, lib)
         if span is None:
             return {}, ("unresolved", "no definition span")
         side, rel = resolver.rel(span["file_name"], run_root)
@@ -874,10 +857,7 @@ class Widener:
         lines = self.lines(rel)
         start, end = span["line_start"] - 1, span["line_end"] - 1
         if kind == "field":
-            sline = find_item_line(lines, start, end, owner, "item")
-            if sline is None:
-                return {}, ("unresolved", f"struct `{owner}` not at {rel}:{start + 1}")
-            return self._field(rel, sline, name, owner)
+            return vistool_fields.resolve_at_span(self, rel, start, end, name, owner)
         if kind == "ctor":
             tuple_line = next((i for i in range(start, end + 1)
                                if widen_tuple_fields(lines[i], name or None, probe=True)), None)
