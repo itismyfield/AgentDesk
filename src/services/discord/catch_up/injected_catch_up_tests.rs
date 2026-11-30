@@ -351,3 +351,165 @@ impl std::io::Write for CaptureWriter {
         Ok(())
     }
 }
+
+/// One unanswered human message after the checkpoint, swept through the tenure gate.
+pub(in crate::services::discord) async fn history_sweep_for_tests(
+    root: &std::path::Path,
+    shared: &Arc<discord::SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> (MessageId, Vec<MessageId>) {
+    authorize(shared).await;
+    let message = message_id_with_age(1, Duration::from_secs(60));
+    write_checkpoint(root, provider, channel_id, message.get() - 1);
+    let text = "missed while the preferred node restarted";
+    let api = TestCatchUpApi::new(vec![discord_message(
+        channel_id, message, HUMAN_ID, false, text,
+    )]);
+    crate::services::discord::catch_up::catch_up_missed_messages_with_api(&api, shared, provider)
+        .await;
+    (message, queued_sources(shared, channel_id).await)
+}
+
+pub(in crate::services::discord) fn live_intervention_for_tests(id: MessageId) -> Intervention {
+    queued_intervention(id, 0)
+}
+
+async fn preferred_node_pg() -> (
+    crate::db::auto_queue::test_support::TestPostgresDb,
+    sqlx::PgPool,
+) {
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('tenure-preferred','online',NOW()-INTERVAL '10 seconds','{}')")
+        .execute(&pool).await.unwrap();
+    (fixture, pool)
+}
+
+/// A provisional tenure (P online, not waiting, under T) sweeps nothing; once P's last heartbeat
+/// is older than T the same tenure settles and recovers the missed message.
+#[tokio::test(flavor = "current_thread")]
+async fn provisional_tenure_defers_catch_up_until_the_preferred_node_is_offline_pg() {
+    let root = scoped_runtime_root();
+    let (fixture, pool) = preferred_node_pg().await;
+    let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let (provider, channel_id) = (ProviderKind::Claude, ChannelId::new(8_518_001));
+    super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
+    let (_, held) = history_sweep_for_tests(root.path(), &shared, &provider, channel_id).await;
+    sqlx::query("UPDATE worker_nodes SET last_heartbeat_at = NOW() - INTERVAL '200 seconds'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (message, after) =
+        history_sweep_for_tests(root.path(), &shared, &provider, channel_id).await;
+    pool.close().await;
+    fixture.drop().await;
+    assert_eq!((held, after), (Vec::new(), vec![message]));
+}
+
+/// Preferred and unpreferred tenures keep the sweep as it was, without a worker_nodes read.
+#[tokio::test(flavor = "current_thread")]
+async fn primary_tenures_run_catch_up_unchanged() {
+    let root = scoped_runtime_root();
+    let provider = ProviderKind::Claude;
+    let mut queued = Vec::new();
+    for (n, preferred) in [true, false].into_iter().enumerate() {
+        let shared = discord::make_shared_data_for_tests();
+        if preferred {
+            super::super::tenure_gate::begin(&shared, None);
+        }
+        let channel_id = ChannelId::new(8_518_011 + n as u64);
+        let (message, sources) =
+            history_sweep_for_tests(root.path(), &shared, &provider, channel_id).await;
+        queued.push(sources == vec![message]);
+    }
+    assert_eq!(queued, [true, true]);
+}
+
+async fn drain_retry(
+    shared: &Arc<discord::SharedData>,
+    provider: &ProviderKind,
+) -> (bool, bool, bool) {
+    let channel_id = ChannelId::new(8_518_021);
+    let (_log, _rest) = discord::shared_state::test_rest::recording_mock(1, channel_id.get()).await;
+    let retry = crate::services::discord::catch_up::CatchUpRetryState::new_at(
+        message_id_with_age(1, Duration::from_secs(60)).get(),
+        std::time::Instant::now(),
+    );
+    shared.catch_up_retry_pending.insert(channel_id, retry);
+    let took =
+        discord::maybe_schedule_catch_up_retry_after_queue_drain(shared, provider, channel_id, 0);
+    (
+        took,
+        shared.catch_up_retry_pending.contains_key(&channel_id),
+        shared.catch_up_scan_in_progress.contains_key(&channel_id),
+    )
+}
+
+/// With HTTP at hand and a pending retry, a provisional tenure leaves the retry where it was.
+#[tokio::test(flavor = "current_thread")]
+async fn queue_drain_retry_stays_pending_while_the_tenure_is_provisional() {
+    let _root = scoped_runtime_root();
+    let shared = discord::make_shared_data_for_tests();
+    super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
+    let observed = drain_retry(&shared, &ProviderKind::Claude).await;
+    assert_eq!(observed, (false, true, false));
+}
+
+/// A runtime that never took a lease (gate never acquired) takes the retry as before.
+#[tokio::test(flavor = "current_thread")]
+async fn leaseless_runtime_takes_the_queue_drain_retry_as_before() {
+    let _root = scoped_runtime_root();
+    let shared = discord::make_shared_data_for_tests();
+    let provider = ProviderKind::Unsupported("tenure-leaseless".into());
+    assert_eq!(drain_retry(&shared, &provider).await.0, true);
+    assert!(
+        !shared
+            .catch_up_retry_pending
+            .contains_key(&ChannelId::new(8_518_021))
+    );
+}
+
+struct SweepAt(chrono::DateTime<chrono::Utc>, std::time::Instant);
+
+impl crate::services::discord::catch_up::clock::CatchUpClock for SweepAt {
+    fn sample(&self) -> (chrono::DateTime<chrono::Utc>, std::time::Instant) {
+        (self.0, self.1)
+    }
+}
+
+/// One message, swept when the tenure first refuses and again 150 s later when it settles: 240 s
+/// old at the refusal it is recovered, 310 s old it still ages out.
+#[tokio::test(flavor = "current_thread")]
+async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
+    let root = scoped_runtime_root();
+    let (fixture, pool) = preferred_node_pg().await;
+    let provider = ProviderKind::Claude;
+    let mut observed = Vec::new();
+    for (n, age) in [240, 310].into_iter().enumerate() {
+        let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        authorize(&shared).await;
+        super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
+        let channel_id = ChannelId::new(8_518_031 + n as u64);
+        let message = message_id_with_age(1, Duration::from_secs(age));
+        write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
+        let text = "sent while the preferred node was down";
+        let api = TestCatchUpApi::new(vec![discord_message(
+            channel_id, message, HUMAN_ID, false, text,
+        )]);
+        let (wall, instant) = (chrono::Utc::now(), std::time::Instant::now());
+        let mut queued = Vec::new();
+        for later in [0, 150] {
+            let at = SweepAt(
+                wall + chrono::Duration::seconds(later),
+                instant + Duration::from_secs(later as u64),
+            );
+            run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&at)).await;
+            queued.push(queued_sources(&shared, channel_id).await == vec![message]);
+        }
+        observed.push(queued);
+    }
+    pool.close().await;
+    fixture.drop().await;
+    assert_eq!(observed, [[false, true], [false, false]]);
+}

@@ -98,6 +98,8 @@ pub(crate) struct SharedData {
     /// Serializes sweeps and retains retries handed to a busy channel.
     pub(in crate::services) catch_up_scan_in_progress:
         dashmap::DashMap<ChannelId, (bool, Option<CatchUpRetryState>)>,
+    /// This bot's non-preferred gateway tenure, which holds back history catch-up.
+    pub(in crate::services::discord) tenure_gate: super::catch_up::tenure_gate::TenureCell,
     /// Per-channel known speakers collected lazily from incoming messages.
     pub(in crate::services) channel_rosters: dashmap::DashMap<ChannelId, Vec<UserRecord>>,
     /// #3038 cluster G — cached Discord HTTP runtime state: the gateway
@@ -450,6 +452,7 @@ pub(in crate::services) fn make_shared_data_for_tests_with_barrier(
         last_message_ids: dashmap::DashMap::new(),
         catch_up_retry_pending: dashmap::DashMap::new(),
         catch_up_scan_in_progress: dashmap::DashMap::new(),
+        tenure_gate: Default::default(),
         channel_rosters: dashmap::DashMap::new(),
         http: RuntimeHttpCache {
             cached_serenity_ctx: tokio::sync::OnceCell::new(),

@@ -1,0 +1,64 @@
+---
+title: "A standby node briefly holds the gateway: what it queues and what it leaves"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Queued again or left behind
+    lg1: Clean
+    lg2: Breaks NoCatchUpResidue or NoDuplicateRun or NoHandledRequeue or NoSilentRerun in some cases
+    lg3: Path to the NoCatchUpResidue or NoDuplicateRun or NoHandledRequeue or NoSilentRerun bug
+  }
+  class lg0 yellow
+  class lg1 teal
+  class lg2 mayBreak
+  class lg3 bugPath
+  s0: standby node waits#59; its queue is empty#59; main node serves
+  s1: standby node waits#59; its queue is empty#59; main node restarts
+  s2: standby node holds the gateway for now#59; its queue is empty#59; main node restarts
+  s3: standby node waits#59; its queue is empty#59; main node boots
+  s4: standby node holds the gateway for now#59; an input is in its queue#59; main node restarts
+  s5: standby node holds the gateway for now#59; its queue is empty#59; main node boots
+  s6: standby node holds the gateway for now#59; its queue is empty#59; main node asks for the gateway
+  s7: standby node waits#59; an input is left on its disk#59; main node restarts
+  s8: standby node holds the gateway for now#59; an input is in its queue#59; main node asks for the gateway
+  s9: standby node waits#59; an input is left on its disk#59; main node asks for the gateway
+  s10: standby node waits#59; an input is left on its disk#59; main node serves
+  [*] --> s0
+  s0 --> s1: the main node restarts
+  s1 --> s2: the standby node takes the free gateway and restores its disk queue
+  s1 --> s3: the main node process comes back
+  s2 --> s4: the standby node queues an input from channel history
+  s3 --> s5: the standby node takes the free gateway and restores its disk queue
+  s4 --> s2: the standby node starts a queued input
+  s4 --> s7: the standby node dies without a hand-back
+  s5 --> s6: the main node asks for the gateway
+  s6 --> s8: the standby node queues an input from channel history
+  s8 --> s9: the standby node hands the gateway back and restarts
+  s9 --> s10: the main node takes the gateway
+  s10 --> s7: the main node restarts
+  s7 --> s4: the standby node takes the free gateway and restores its disk queue
+  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
+  class s0 teal
+  class s0 bugPath
+  class s1 teal
+  class s1 bugPath
+  class s2 mayBreak
+  class s2 bugPath
+  class s3 teal
+  class s3 bugPath
+  class s4 yellow
+  class s4 mayBreak
+  class s4 bugPath
+  class s5 teal
+  class s5 bugPath
+  class s6 teal
+  class s6 bugPath
+  class s7 yellow
+  class s7 mayBreak
+  class s7 bugPath
+  class s8 yellow
+  class s8 bugPath
+  class s9 yellow
+  class s9 bugPath
+  class s10 yellow
+  class s10 bugPath
