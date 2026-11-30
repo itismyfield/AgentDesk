@@ -421,8 +421,8 @@ fn u_candidate_conflicts() {
     }
 }
 
-/// A host session outside AgentDesk's namespace, or one a routine ran in another channel, is not
-/// this channel's; the same name still holds once this channel's own evidence names or owns it.
+/// A host session outside this provider's AgentDesk namespace, or one a routine ran in another
+/// channel, is not this channel's; the same name still holds once its own evidence names or owns it.
 #[test]
 fn u_outside_or_elsewhere_sessions_never_hide_own_evidence() {
     let routine = "AgentDesk-claude-routine-brief---counsel";
@@ -455,7 +455,7 @@ fn u_outside_or_elsewhere_sessions_never_hide_own_evidence() {
             Verdict::Absent(Absence::LocalInventory),
             Verdict::Absent(Absence::LocalInventory),
             Verdict::Hold("owner_unresolved"),
-            Verdict::Hold("owner_unresolved"),
+            Verdict::Absent(Absence::LocalInventory),
             Verdict::Hold("watcher_unbound"),
             Verdict::Hold("watcher_unbound"),
             Verdict::Hold("candidate_inflight"),
