@@ -4,55 +4,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use poise::serenity_prelude::{ChannelId, HttpBuilder, MessageId, UserId};
 use tokio::sync::Notify;
 
+use super::retirement_await::{HELD, HeldAwait};
 use crate::services::discord;
 use crate::services::provider::ProviderKind;
 use discord::health::test_support::{MockDiscord, fingerprint, message_json};
 use discord::inflight::InflightTurnState;
 use discord::turn_finalizer::tests::with_isolated_runtime_root;
-
-#[derive(Clone)]
-struct HeldAwait {
-    site: &'static str,
-    entered: Arc<Notify>,
-    release: Arc<Notify>,
-    dispatch_failures: Arc<AtomicUsize>,
-}
-
-impl HeldAwait {
-    fn new(site: &'static str) -> Self {
-        Self {
-            site,
-            entered: Arc::default(),
-            release: Arc::default(),
-            dispatch_failures: Arc::default(),
-        }
-    }
-
-    async fn hold(&self) {
-        self.entered.notify_one();
-        self.release.notified().await;
-    }
-}
-
-tokio::task_local! {
-    static HELD: HeldAwait;
-}
-
-pub(super) async fn checkpoint(site: &'static str) {
-    if let Ok(held) = HELD.try_with(Clone::clone)
-        && held.site == site
-    {
-        held.hold().await;
-    }
-}
-
-// The dispatch reducer is replaced only inside this task-local fixture; no live DB is used.
-pub(super) fn record_dispatch_failure() -> bool {
-    HELD.try_with(|held| {
-        held.dispatch_failures.fetch_add(1, Ordering::Relaxed);
-    })
-    .is_ok()
-}
 
 fn row(channel: u64, with_dispatch: bool, with_notice: bool) -> InflightTurnState {
     let mut state = InflightTurnState::new(

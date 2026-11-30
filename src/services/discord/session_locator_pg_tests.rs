@@ -251,7 +251,7 @@ with os.fdopen(fd) as stream:
             .await
             .unwrap()
     }
-    pub(crate) fn app_state(&self) -> crate::app_state::AppState {
+    pub(crate) fn app_state(&self) -> crate::app_state::AppState<HealthRegistry> {
         let mut config = crate::config::Config::default();
         config.policies.hot_reload = false;
         config.policies.dir = self.root.path().join("policies");

@@ -123,7 +123,7 @@ async fn collect(
 }
 
 impl Snapshot {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn inflight_session(
         &self,
         shared: &SharedData,

@@ -406,7 +406,7 @@ pub(in crate::services::discord) fn response_chunk_nonce_for_generation(
     format!("adktr{}", &digest[..20])
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::services::discord) async fn claim_task_response_delivery(
     pool: Option<&PgPool>,
@@ -436,7 +436,7 @@ pub(in crate::services::discord) async fn claim_task_response_delivery(
     .await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::services::discord) async fn claim_task_response_delivery_with_recovery_key(
     pool: Option<&PgPool>,

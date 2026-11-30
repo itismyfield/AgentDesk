@@ -205,7 +205,7 @@ fn persist_terminal_range(
         &fresh,
         can_deliver_directly,
     );
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     crate::services::discord::turn_bridge::record_stream_test_event(
         fresh.channel_id,
         format!("admission-peek={body_ownership:?}"),
@@ -270,7 +270,7 @@ fn persist_terminal_range(
     local.tui_terminal_generation_mtime_ns = persisted.tui_terminal_generation_mtime_ns;
     local.last_offset = persisted.last_offset;
     local.save_generation = persisted.save_generation;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     crate::services::discord::turn_bridge::record_stream_test_event(
         persisted.channel_id,
         format!(
@@ -1385,12 +1385,12 @@ impl InflightTurnState {
                 .admit_herdr_terminal(baseline, expected, can_deliver_directly, captured, frame)
                 .await;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let hook = crate::services::discord::turn_bridge::TERMINAL_PREPARE_TEST_HOOK
             .lock()
             .unwrap()
             .clone();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = hook
             && hook.channel_id == self.channel_id
             && hook.before_admission
@@ -1454,11 +1454,11 @@ impl InflightTurnState {
             result: frame.result.clone(),
             session_id: frame.session_id.clone(),
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let binding_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
         // The marker, binding log and transcript reads and the lock-held commit stay off the scheduler.
         let (admitted, local, persisted) = tokio::task::spawn_blocking(move || {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(
                 binding_root.as_deref(),
             );

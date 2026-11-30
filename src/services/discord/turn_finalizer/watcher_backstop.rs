@@ -231,7 +231,7 @@ impl From<TurnKey> for BackstopTurn {
 }
 
 /// A channel-only check names no ledger turn, so no Herdr abort can end it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl From<ChannelId> for BackstopTurn {
     fn from(channel_id: ChannelId) -> Self {
         Self {
@@ -298,10 +298,9 @@ fn watcher_backstop_produced_terminal_end(
         .filter(|offset| *offset > 0);
 
     if let Some(state) = inflight_state {
-        let expected_key = DeliveryLeaseKey::from_inflight_state_for_site(
+        let expected_key = state.delivery_lease_key(
             channel_id,
             shared.restart.current_generation,
-            state,
             "watcher_backstop_produced_terminal_end",
         );
         // #5071 relay-tail S4: the `Leased | Committed` + `key == expected_key`

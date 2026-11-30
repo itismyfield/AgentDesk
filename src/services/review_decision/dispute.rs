@@ -40,8 +40,8 @@ use super::worktree_stale::{
 /// #491 fail-closed re-review-target verification). Pure extraction of the
 /// original `"dispute" =>` match arm; every path returns a `DecisionResponse`
 /// exactly as before, with identical ordering and logging.
-pub(super) async fn decision_route_dispute(
-    state: &AppState,
+pub(super) async fn decision_route_dispute<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     pending_rd_id: &Option<String>,
     resume_side_effects_pending: bool,
@@ -74,8 +74,8 @@ pub(super) async fn decision_route_dispute(
 /// `return` from this helper; the parent dispatches to it unconditionally
 /// inside the same `if`, so control flow, side-effect ordering, and error
 /// paths are identical.
-async fn decision_route_dispute_scope_mismatch_close(
-    state: &AppState,
+async fn decision_route_dispute_scope_mismatch_close<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     pending_rd_id: &Option<String>,
 ) -> DecisionResponse {
@@ -461,8 +461,8 @@ async fn decision_route_dispute_scope_mismatch_close(
 /// verbatim; the trailing value (originally the function tail) becomes this
 /// helper's tail and is returned by the parent. Control flow, side-effect
 /// ordering, and error paths are identical.
-async fn decision_route_dispute_re_review(
-    state: &AppState,
+async fn decision_route_dispute_re_review<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     pending_rd_id: &Option<String>,
     resume_side_effects_pending: bool,

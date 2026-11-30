@@ -4,7 +4,7 @@ use poise::serenity_prelude as serenity;
 
 use crate::services::discord::SharedData;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_REPLY_DELIVERIES: std::cell::RefCell<Vec<ReactionControlReplyReason>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -66,16 +66,16 @@ pub(in crate::services::discord) async fn send_reaction_control_reply_http(
     reason: ReactionControlReplyReason,
     content: &str,
 ) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let _ = (http, channel_id, shared, message_id, content);
         TEST_REPLY_DELIVERIES.with(|deliveries| deliveries.borrow_mut().push(reason));
         return;
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let (correlation_id, semantic_event_id) =
         reaction_control_reply_delivery_ids(channel_id, message_id, reason);
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     if let Err(error) = super::serenity_reference::send_referenced_lifecycle_notice(
         http.clone(),
         shared.clone(),
@@ -97,7 +97,7 @@ pub(in crate::services::discord) async fn send_reaction_control_reply_http(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn take_test_reply_deliveries() -> Vec<ReactionControlReplyReason>
 {
     TEST_REPLY_DELIVERIES.with(|deliveries| std::mem::take(&mut *deliveries.borrow_mut()))

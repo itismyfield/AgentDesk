@@ -33,7 +33,7 @@ impl PanelChannelKind {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn suppression(self) -> Option<PanelSuppression> {
         match self {
             Self::Guild => None,
@@ -43,7 +43,7 @@ impl PanelChannelKind {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum PanelSuppression {
     Dm,

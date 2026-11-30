@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 use super::tmux;
+pub(in crate::services::discord) use super::tmux_watcher_registry::TestOverrideGuard;
 use super::{Arc, ChannelId, SharedData, TmuxWatcherHandle, tmux_watcher_now_ms};
 #[cfg(unix)]
 use super::{ProviderKind, queue_dispatch, serenity, shared_state};
@@ -228,35 +229,4 @@ pub(in crate::services::discord) fn fingerprint(
 ) -> Option<(Vec<u8>, std::time::SystemTime)> {
     let bytes = std::fs::read(path).ok()?;
     Some((bytes, std::fs::metadata(path).ok()?.modified().ok()?))
-}
-
-pub(in crate::services::discord) struct TestOverrideGuard<T: Copy + 'static> {
-    cell: &'static std::sync::Mutex<Option<T>>,
-    previous: Option<T>,
-}
-
-impl<T: Copy + 'static> TestOverrideGuard<T> {
-    pub(in crate::services::discord) fn current(cell: &std::sync::Mutex<Option<T>>) -> Option<T> {
-        *cell.lock().unwrap_or_else(|poison| poison.into_inner())
-    }
-
-    pub(in crate::services::discord) fn replace(
-        cell: &'static std::sync::Mutex<Option<T>>,
-        value: T,
-    ) -> Self {
-        let previous = cell
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .replace(value);
-        Self { cell, previous }
-    }
-}
-
-impl<T: Copy + 'static> Drop for TestOverrideGuard<T> {
-    fn drop(&mut self) {
-        *self
-            .cell
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = self.previous.take();
-    }
 }

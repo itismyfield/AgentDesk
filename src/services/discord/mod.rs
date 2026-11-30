@@ -279,7 +279,7 @@ pub(in crate::services::discord) use tmux_watcher_registry::{
     TmuxWatcherRegistryGuard, lock_tmux_watcher_registry, tmux_watcher_now_ms,
 };
 pub(in crate::services::discord) use {
-    delivery_lease_key::DeliveryLeaseKey,
+    crate::services::engine_runtime::relay_state::lease::DeliveryLeaseKey,
     relay_health::{RelayFrontierMutationGuard, RelayFrontierToken},
 };
 // Bootstrap uses this entry point for the startup sweep.
@@ -683,7 +683,7 @@ pub(crate) use shared_data::SharedData;
 pub(crate) use shared_data::make_shared_data_for_tests;
 #[cfg(test)]
 pub(super) use shared_data::make_shared_data_for_tests_with_barrier;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use shared_data::make_shared_data_for_tests_with_storage;
 
 use queue_dispatch::persistence_context as queue_persistence_context;
@@ -1805,7 +1805,7 @@ mod queued_placeholder_cluster_characterization_tests {
         use serenity::model::id::ChannelId;
 
         fn turn() -> DeliveryLeaseKey {
-            DeliveryLeaseKey::from_turn_key(TurnKey::new(ChannelId::new(7), 11, 0))
+            DeliveryLeaseKey::from(TurnKey::new(ChannelId::new(7), 11, 0))
         }
 
         #[test]

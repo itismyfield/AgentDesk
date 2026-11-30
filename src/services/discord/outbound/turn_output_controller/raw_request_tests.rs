@@ -197,7 +197,7 @@ async fn output_origin_real_gateway_seventy_paced_chunks_commit_pg() {
                 gateway.as_ref(),
                 TurnOutputCtx {
                     turn,
-                    lease_key: Some(DeliveryLeaseKey::from_turn_key(turn)),
+                    lease_key: Some(DeliveryLeaseKey::from(turn)),
                     owner: RelayOwnerKind::Watcher,
                     holder: LeaseHolder::Watcher { instance_id: 1 },
                     lease: &lease,

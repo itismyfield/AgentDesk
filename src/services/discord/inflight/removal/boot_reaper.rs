@@ -45,7 +45,7 @@ impl BootReapOnce {
             match passes.entry(provider.as_str().to_string()) {
                 std::collections::hash_map::Entry::Occupied(pass) => (pass.get().clone(), true),
                 std::collections::hash_map::Entry::Vacant(slot) => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     super::super::store::boot_observation::reserved();
                     let (done, pass) = tokio::sync::watch::channel(None);
                     tokio::task::spawn_blocking(move || done.send_replace(Some(reap())));
@@ -73,7 +73,7 @@ pub(super) enum BootPreparation {
 }
 
 async fn prepare_before_reap(provider: &ProviderKind) -> BootPreparation {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(latch) = super::super::store::boot_observation::preparing() {
         let _ = latch.await;
     }
@@ -233,7 +233,7 @@ pub(super) fn reap_inflight_rows_at_boot_in_root(
             locked.as_ref(),
             generation,
         );
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         super::super::store::boot_observation::attempt(
             &path,
             super::super::store::boot_observation::Attempt::Unlink,

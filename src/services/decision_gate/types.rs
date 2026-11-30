@@ -37,22 +37,22 @@ pub enum NoAnswerReason {
 
 #[derive(Debug, PartialEq)]
 pub enum DecisionValue {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Noul {
         answer: bool,
         p_yes: f64,
     },
     Choice(String),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Score(f64),
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum Feature {
     IssueDuplicate,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     HostAssignment,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     RoutinePrecheck,
 }
 
@@ -64,7 +64,7 @@ pub struct Scope {
 
 #[derive(Debug, Clone)]
 pub enum Question {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Noul {
         instructions: String,
         true_description: Option<String>,
@@ -74,7 +74,7 @@ pub enum Question {
         instructions: String,
         options: Vec<(String, String)>,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Score {
         instructions: String,
         levels: Vec<String>,

@@ -153,7 +153,7 @@ impl TurnBind {
         matches!(self, Self::Armed(_))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn settled(&self) -> bool {
         matches!(self, Self::Settled(_))
     }

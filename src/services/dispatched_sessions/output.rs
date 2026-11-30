@@ -87,8 +87,8 @@ pub(crate) type SessionKeyRefusal = for<'a> fn(
     &'a str,
 ) -> futures::future::BoxFuture<'a, Option<String>>;
 
-pub async fn tmux_output(
-    State(state): State<AppState>,
+pub async fn tmux_output<R>(
+    State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(id): Path<i64>,
     Query(params): Query<TmuxOutputQuery>,

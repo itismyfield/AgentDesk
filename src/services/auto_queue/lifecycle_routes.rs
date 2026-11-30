@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::engine_runtime::health_port::slot_runtime_health;
+use crate::services::engine_runtime::health_port::{ManagedResetPort, slot_runtime_health};
 
 #[derive(Clone, Copy)]
 enum LifecycleAction {
@@ -44,8 +44,8 @@ pub(super) fn validate_patch_status(body: &UpdateRunBody) -> AppResult<()> {
     Ok(())
 }
 
-async fn run_lifecycle_command(
-    state: State<AppState>,
+async fn run_lifecycle_command<R: ManagedResetPort>(
+    state: State<AppState<R>>,
     run_id: String,
     action: LifecycleAction,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
@@ -146,24 +146,24 @@ async fn run_lifecycle_command(
 }
 
 /// POST /api/queue/runs/{id}/pause
-pub async fn pause_run(
-    state: State<AppState>,
+pub async fn pause_run<R: ManagedResetPort>(
+    state: State<AppState<R>>,
     Path(run_id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     run_lifecycle_command(state, run_id, LifecycleAction::Pause).await
 }
 
 /// POST /api/queue/runs/{id}/resume
-pub async fn resume_run_scoped(
-    state: State<AppState>,
+pub async fn resume_run_scoped<R: ManagedResetPort>(
+    state: State<AppState<R>>,
     Path(run_id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     run_lifecycle_command(state, run_id, LifecycleAction::Resume).await
 }
 
 /// POST /api/queue/runs/{id}/end
-pub async fn end_run(
-    state: State<AppState>,
+pub async fn end_run<R: ManagedResetPort>(
+    state: State<AppState<R>>,
     Path(run_id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     run_lifecycle_command(state, run_id, LifecycleAction::End).await

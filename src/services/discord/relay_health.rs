@@ -407,7 +407,7 @@ pub(in crate::services::discord) struct RelayHealthSnapshot {
 }
 
 impl RelayHealthSnapshot {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn test_snapshot() -> Self {
         Self {
             provider: "codex".to_string(),

@@ -2,6 +2,11 @@
 //! forward fence, then either the Herdr arm or the lifecycle kill with its dispatch failure or retry.
 
 use super::*;
+use crate::services::queue::CancelRegistry;
+
+/// What a force-kill drives: the queue cancel's registry and the auto-queue slot reset.
+pub(crate) trait ForceKillRegistry: CancelRegistry + ManagedResetPort {}
+impl<T: CancelRegistry + ManagedResetPort> ForceKillRegistry for T {}
 
 pub(super) const FORCE_KILL_RETRY_LIMIT: i64 = 5;
 
@@ -43,8 +48,8 @@ fn reads_hosted(entry: Entry) -> bool {
     return false;
 }
 
-pub(super) async fn force_kill_session_impl_with_reason_and_forwarding(
-    state: &AppState,
+pub(super) async fn force_kill_session_impl_with_reason_and_forwarding<R: ForceKillRegistry>(
+    state: &AppState<R>,
     headers: &HeaderMap,
     session_key: &str,
     retry: bool,
@@ -64,8 +69,8 @@ pub(super) async fn force_kill_session_impl_with_reason_and_forwarding(
     legacy_force_kill(state, prepared, retry, reason).await
 }
 
-async fn prepare<'a>(
-    state: &'a AppState,
+async fn prepare<'a, R>(
+    state: &'a AppState<R>,
     headers: &HeaderMap,
     session_key: &'a str,
     retry: bool,
@@ -183,8 +188,8 @@ async fn prepare<'a>(
     })
 }
 
-async fn legacy_force_kill(
-    state: &AppState,
+async fn legacy_force_kill<R: ForceKillRegistry>(
+    state: &AppState<R>,
     prepared: Prepared<'_>,
     retry: bool,
     reason: &str,

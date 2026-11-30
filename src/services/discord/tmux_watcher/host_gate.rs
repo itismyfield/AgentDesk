@@ -36,7 +36,7 @@ pub(in crate::services::discord::tmux::tmux_watcher) async fn tmux_alive_for_wat
     channel_id: ChannelId,
     host: &HostSnapshot,
 ) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     crate::services::discord::inflight::o_seed_observation::record_event(
         &watcher_provider(name),
         channel_id.get(),

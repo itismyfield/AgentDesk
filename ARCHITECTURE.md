@@ -2297,7 +2297,7 @@ src/
 │   │   │   │   └── derived_status.rs
 │   │   │   ├── background_task_events.rs
 │   │   │   ├── channel_visibility.rs
-│   │   │   ├── clock_tests.rs
+│   │   │   ├── clock_hook_test_support.rs
 │   │   │   ├── common.rs
 │   │   │   ├── completion_footer.rs
 │   │   │   ├── context_panel.rs
@@ -3479,6 +3479,7 @@ src/
 │   │   │   │   ├── completion_postgres_snapshot_tests.rs
 │   │   │   │   ├── completion_postgres_terminal_sync_tests.rs
 │   │   │   │   ├── replay_hold_tests.rs
+│   │   │   │   ├── runtime_database_test_support.rs
 │   │   │   │   └── span_tests.rs
 │   │   │   ├── completion_postlude/
 │   │   │   │   ├── prelude_lifecycle/
@@ -3516,8 +3517,9 @@ src/
 │   │   │   │   ├── codex_replacement_tests.rs
 │   │   │   │   ├── gateway_ready_hook_test_support.rs
 │   │   │   │   ├── guarded_save.rs
+│   │   │   │   ├── handoff_fixture_test_support.rs
 │   │   │   │   ├── herdr_owner_tests.rs
-│   │   │   │   ├── read_error_fallback_tests.rs
+│   │   │   │   ├── read_error_fallback_test_support.rs
 │   │   │   │   ├── tests.rs
 │   │   │   │   └── watcher_handoff.rs
 │   │   │   ├── status_panel/
@@ -3734,6 +3736,7 @@ src/
 │   │   │   ├── guarded_finish_residue.rs
 │   │   │   ├── native_abstain.rs
 │   │   │   ├── native_binding.rs
+│   │   │   ├── native_binding_hook_test_support.rs
 │   │   │   ├── native_binding_tests.rs
 │   │   │   ├── native_completion.rs
 │   │   │   ├── native_completion_hook_test_support.rs
@@ -4170,7 +4173,6 @@ src/
 │   │   └── wait_queue.rs
 │   ├── engine_runtime/
 │   │   ├── health_port/
-│   │   │   ├── app_health.rs
 │   │   │   ├── headless_turn.rs
 │   │   │   ├── owner_input.rs
 │   │   │   ├── queue_cancel.rs

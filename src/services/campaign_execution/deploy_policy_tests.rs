@@ -5,6 +5,7 @@ use super::*;
 use crate::domain::campaign::{
     decision_item::{ApprovalTarget, ForumApproval},
     definition::validate_definition,
+    deployment::DeployWitness,
     landing::{
         LandingPreflight, LandingTarget, MergeJob, MergeReceipt, PreflightMode, TlcEvidence,
         TlcOutcome,

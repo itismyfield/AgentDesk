@@ -69,7 +69,27 @@ pub(crate) mod message_outbox_recovery_support;
 mod message_outbox_recovery_tests;
 pub use adk_runtime::services::monitoring_store;
 pub mod observability {
-    pub use adk_runtime::services::observability::*;
+    // Named instead of a glob so the layer audit can follow each path to its owner.
+    #[allow(unused_imports)]
+    pub use adk_runtime::services::observability::{
+        AgentQualityEvent, AnalyticsCounterSnapshot, AnalyticsFilters, InvariantAnalyticsFilters,
+        InvariantSeverity, InvariantViolation, LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT, emit,
+        emit_agent_quality_event, emit_bridge_latency_spans, emit_dispatch_result,
+        emit_guard_fired, emit_inflight_lifecycle_event, emit_intake_latency_spans,
+        emit_intake_placeholder_post_failed, emit_recovery_fired, emit_relay_delete,
+        emit_relay_delete_result, emit_relay_delivery, emit_turn_cancelled,
+        emit_turn_finished_with_dispatch_kind, emit_turn_started, emit_watcher_replaced, events,
+        init_observability, metrics, record_idle_cleanup_preserved, record_invariant_check,
+        record_invariant_check_with_severity, recovery_audit,
+        report_relay_signal_threshold_crossings_pg, retention, session_inventory, turn_lifecycle,
+        watcher_latency,
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(unused_imports)]
+    pub use adk_runtime::services::observability::{
+        emit_fixtures, idle_cleanup_preserved_count, lock_env_then_runtime, reset_for_tests,
+        test_runtime_lock,
+    };
 
     #[cfg(test)]
     #[path = "env_runtime_lock_tests.rs"]

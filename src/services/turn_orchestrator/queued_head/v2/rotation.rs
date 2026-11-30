@@ -173,7 +173,7 @@ impl Owner {
         self.path == path && self.snapshot.namespace.as_deref() == Some(namespace)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn reserve_rotation<'a>(
         &mut self,
         soft_bytes: Option<u64>,

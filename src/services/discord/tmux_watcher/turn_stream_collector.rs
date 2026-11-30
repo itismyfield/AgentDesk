@@ -16,7 +16,7 @@ pub(in crate::services::discord) use state::*;
 
 #[path = "turn_stream_collector/entry.rs"]
 mod entry;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "turn_stream_collector/observations_tests.rs"]
 mod o_test;
 pub(in crate::services::discord) use entry::collect_turn_stream_until_terminal;
@@ -305,7 +305,7 @@ async fn collect_turn_stream_body(
     // await sites from duplicating the nine-argument call verbatim.
     macro_rules! ensure_monitor_auto_turn_inflight_now {
         () => {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             o_test::upsert(watcher_provider.clone(), channel_id);
             let _ = ensure_monitor_auto_turn_inflight(
                 &shared,
@@ -339,7 +339,7 @@ async fn collect_turn_stream_body(
         Some(initial_buffer_start_offset),
         Some(turn_terminal_start_offset),
     );
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     o_test::response_outer(watcher_provider.clone(), channel_id, full_response.clone());
     let initial_chunk_forward = forwarded_chunk(
         &decoded_data.text,
@@ -443,7 +443,7 @@ async fn collect_turn_stream_body(
             "  [{ts}] 👁 post-terminal-success continuation: flushing relayed output for {tmux_session_name} immediately (offset {data_start_offset} -> {current_offset})"
         );
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     o_test::initial(watcher_provider.clone(), channel_id, task_notification_kind);
     if !monitor_auto_turn_claimed
         && !cancel.load(Ordering::Acquire)
@@ -452,7 +452,7 @@ async fn collect_turn_stream_body(
             Some(TaskNotificationKind::MonitorAutoTurn)
         )
     {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         o_test::start(watcher_provider.clone(), channel_id);
         let start = start_monitor_auto_turn_when_available(
             &shared,
@@ -623,7 +623,7 @@ async fn collect_turn_stream_body(
                         Some(TaskNotificationKind::MonitorAutoTurn)
                     ) {
                         if !monitor_auto_turn_claimed {
-                            #[cfg(test)]
+                            #[cfg(any(test, feature = "test-support"))]
                             o_test::start(watcher_provider.clone(), channel_id);
                             let start = start_monitor_auto_turn_when_available(
                                 &shared,

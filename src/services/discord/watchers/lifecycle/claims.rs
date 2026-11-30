@@ -18,7 +18,7 @@ pub(in crate::services::discord) use crate::services::discord::tmux_watcher_regi
 // binds it as `let _guard = evict_claim_before_adoption_for_test(..)` and never
 // names the type, matching the guard-type policy stated in
 // `tmux_watcher_registry.rs`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use crate::services::discord::tmux_watcher_registry::evict_claim_before_adoption_for_test;
 
 #[derive(Debug, Clone)]
@@ -207,7 +207,7 @@ fn admit_claim(
     let herdr_host = host == WatchHost::Herdr;
     let admission =
         crate::services::tui_prompt_dedupe::herdr_claim_admission(tmux_session_name, herdr_host);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     CLAIM_PAUSE.with_borrow(|pause| {
         pause
             .as_ref()
@@ -223,7 +223,7 @@ fn admit_claim(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Parks this thread's claim after its admission read until the test resumes it.
     pub(crate) static CLAIM_PAUSE: std::cell::RefCell<
@@ -234,7 +234,7 @@ thread_local! {
 /// #226/#1170: Atomically claim a tmux session for watcher creation.
 /// Returns true if the claim succeeded (caller should spawn the watcher).
 /// Returns false if a watcher already exists (caller should skip).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn try_claim_watcher(
     watchers: &TmuxWatcherRegistry,
     channel_id: ChannelId,
@@ -328,7 +328,7 @@ pub(in crate::services::discord) fn try_claim_watcher_for_host(
 /// Same channel but a different tmux session still replaces the incumbent. That
 /// preserves the existing new-turn recovery behavior without allowing two
 /// owners for one tmux session.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn claim_or_reuse_watcher(
     watchers: &TmuxWatcherRegistry,
     channel_id: ChannelId,
@@ -356,7 +356,7 @@ pub(in crate::services::discord) fn claim_or_reuse_watcher_for_host(
 /// incumbent watches the same output path. Recovery uses this only after it
 /// proves that the persisted Codex render seed belongs to an earlier provider
 /// turn: reusing that incumbent would keep the stale Discord anchor alive.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn claim_or_replace_watcher(
     watchers: &TmuxWatcherRegistry,
     channel_id: ChannelId,
@@ -380,7 +380,7 @@ pub(in crate::services::discord) fn claim_or_replace_watcher_for_host(
     claim_watcher_for_host(watchers, channel_id, handle, provider, claim)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn claim_watcher(
     watchers: &TmuxWatcherRegistry,
     channel_id: ChannelId,
@@ -623,7 +623,7 @@ fn claim_watcher_for_host(
     Ok(outcome)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn claim_cross_channel_tmux_watcher_for_test(
     requested_channel_id: ChannelId,
     existing_channel_id: ChannelId,

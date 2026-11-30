@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::campaign::landing::TlcOutcome;
 use crate::services::campaign_execution::adk_observe::ci::{
     CheckResult, CiMode, RequiredSet, TestProvenance, VerifiedTests, WorkerAdoption,
     WorkflowIdentity,

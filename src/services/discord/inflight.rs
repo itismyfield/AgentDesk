@@ -20,10 +20,6 @@ pub(in crate::services::discord) use herdr_turn_evidence::{
 mod host_locator;
 pub(in crate::services::discord) use host_locator::PersistedHostLocator;
 mod host_recovery_guard;
-#[cfg(test)]
-pub(in crate::services::discord) use host_recovery_guard::keyed_tests::{
-    seed_session_row, seed_session_row_hashed, seed_session_row_keyed,
-};
 pub(in crate::services::discord) use host_recovery_guard::{
     KeyedTeardown, clear_channel_session, keyed_is_legacy_tmux, keyed_teardown, teardown_for_lookup,
 };
@@ -31,7 +27,11 @@ pub(in crate::services::discord) use host_recovery_guard::{
 pub(in crate::services::discord) use host_recovery_guard::{
     marker_witness, mirror_host_for_lookup, with_inflight_row,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord) use stale_read_test_support::{
+    seed_session_row, seed_session_row_hashed, seed_session_row_keyed,
+};
+#[cfg(any(test, feature = "test-support"))]
 mod invariant_test_capture;
 mod model;
 mod native_stop_pin;
@@ -53,7 +53,7 @@ mod native_stop_pin_serde_tests;
 #[cfg(all(test, unix))]
 #[path = "inflight/native_stop_pin/tests.rs"]
 mod native_stop_pin_tests;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use native_stop_pin::{
     native_pin_observation_count, wait_native_pin_observations,
 };
@@ -114,10 +114,10 @@ pub(in crate::services::discord) use episode_guard::{
 pub(in crate::services::discord) use managed_submission::{
     ManagedSubmission, SubmissionFailure, install_managed_submission_boundary,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use managed_submission::{SubmissionPhase, fault};
 pub(in crate::services::discord) use store::InflightDeliveryRewindReason;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use store::boot_observation::Probe as SidecarAttemptProbe;
 use store::inflight_provider_dir;
 pub(in crate::services::discord) use store::inflight_state_path;
@@ -160,7 +160,7 @@ use removal::persist_native_boot_record;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/removal/stale_read_test_support.rs"]
 pub(in crate::services::discord) mod stale_read_test_support;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use removal::{
     invalidate_stale_generation_scoped, load_inflight_probe_scoped,
 };
@@ -185,7 +185,7 @@ use self::removal::{load_inflight_probe_from_root_excluding, load_inflight_state
 pub(in crate::services::discord) use self::save_store::save_inflight_state_in_root;
 
 pub(super) use self::removal::{log_inflight_remove, log_inflight_remove_for_path};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::restart_mark::short_pass_event_for_test;
 pub(in crate::services::discord) use self::restart_mark::{
     ShortPass, mark_restart_mode_blocking, short_passes,
@@ -234,7 +234,7 @@ pub(in crate::services::discord) use self::orphan_relay_reclaim::{
 // (incl. the #3016 core hot files) stay byte-identical. Public API is not
 // widened. The shared persist/validate primitives moved to `store.rs`.
 mod clear_store;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use clear_store::inject_archive_read_error;
 #[allow(unused_imports)]
 pub(in crate::services::discord) use clear_store::operator_disposition_remove_pinned;
@@ -444,8 +444,8 @@ pub(super) fn delete_inflight_state_file<'a>(
 }
 
 fn now_string() -> String {
-    #[cfg(all(test, unix))]
-    if let Some(now) = receipt_boundary_tests::fixed_now() {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    if let Some(now) = stale_read_test_support::fixed_now() {
         return now.into();
     }
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
@@ -456,8 +456,8 @@ fn now_string() -> String {
 mod receipt_boundary_tests;
 
 pub(in crate::services::discord) fn raw_before_start_receipt(content: &str) -> bool {
-    #[cfg(all(test, unix))]
-    receipt_boundary_tests::note_guard_read();
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    stale_read_test_support::note_guard_read();
     match serde_json::from_str::<serde_json::Value>(content) {
         Ok(value) => value
             .as_object()
@@ -580,7 +580,7 @@ pub(crate) fn remove_inflight_row_for_policy_op(path: &Path) -> PolicyOpRemoveOu
     if let Err(detail) = handoff_before_discard_locked(&_lock) {
         return Outcome::Io(detail);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     policy_op_unlink_hook::before(path);
     match crate::services::discord::inflight::row_removed::unlink(path, || fs::remove_file(path)) {
         Ok(()) => Outcome::Removed,
@@ -588,7 +588,7 @@ pub(crate) fn remove_inflight_row_for_policy_op(path: &Path) -> PolicyOpRemoveOu
         Err(error) => Outcome::Io(error.to_string()),
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod policy_op_unlink_hook {
     use std::cell::RefCell;
     use std::path::Path;
@@ -617,7 +617,7 @@ pub(crate) mod policy_op_unlink_hook {
 }
 /// The one path the JS policy op names from outside this store.
 pub(crate) mod policy_op {
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     pub(crate) use super::PolicyOpRemoveOutcome as RemoveOutcome;
     #[cfg(test)]
     pub(crate) use super::policy_op_unlink_hook as unlink_hook;
@@ -713,7 +713,7 @@ fn record_inflight_invariant_with_severity(
     // subscriber while tracing callsite/subscriber state changed in parallel.
     // Expose the already-selected typed severity to a thread-local TEST-ONLY
     // witness instead; production logging/event behavior remains byte-identical.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if !condition {
         invariant_test_capture::record(invariant, severity);
     }
@@ -762,7 +762,7 @@ pub(super) fn inflight_state_file_exists(provider: &ProviderKind, channel_id: u6
     inflight_state_path(&root, provider, channel_id).exists()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn mark_all_inflight_states_restart_mode(
     provider: &ProviderKind,
     restart_mode: InflightRestartMode,
@@ -770,7 +770,7 @@ pub(super) fn mark_all_inflight_states_restart_mode(
     mark_all_inflight_states_restart_mode_checked(provider, restart_mode).unwrap_or(0)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn mark_all_inflight_states_restart_mode_checked(
     provider: &ProviderKind,
     restart_mode: InflightRestartMode,
@@ -805,7 +805,7 @@ fn set_inflight_restart_mode_under_lock(
     if receipt_protected_path(path) {
         return SkippedPolicyReceipt;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if restart_mark::write_fault_for_test(path) {
         return Failed;
     }
@@ -906,14 +906,14 @@ pub(super) fn load_inflight_state(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> Option<InflightTurnState> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     o_seed_observation::writable_load(provider, channel_id);
     let root = inflight_runtime_root()?;
     let path = inflight_state_path(&root, provider, channel_id);
     let data = fs::read_to_string(&path).ok()?;
     let (state, backfilled) = parse_inflight_state_content_with_finalizer_backfill(&data).ok()?;
     if backfilled {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         o_seed_observation::backfill_attempt(provider, channel_id);
         backfill_finalizer_turn_id_under_lock(&root, &path, provider).or(Some(state))
     } else {
@@ -938,7 +938,7 @@ pub(in crate::services::discord) fn load_inflight_state_read_only_result(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> Result<Option<InflightTurnState>, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     o_seed_observation::read_only_load(provider, channel_id);
     let root = inflight_runtime_root().ok_or("inflight root unavailable")?;
     let path = inflight_state_path(&root, provider, channel_id);
@@ -951,7 +951,7 @@ pub(in crate::services::discord) fn load_inflight_state_read_only_result(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/o_seed_observation.rs"]
 pub(in crate::services::discord) mod o_seed_observation;
 

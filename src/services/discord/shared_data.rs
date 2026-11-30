@@ -10,7 +10,7 @@ use super::{
     readopted_mailbox_ledger, shared_state, turn_completion_events, turn_finalizer,
     turn_view_reconciler,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::{
     ChannelMailboxRegistry, CoreState, PolicyRuntime, ProviderKind, placeholder_cleanup,
     placeholder_controller, placeholder_live_events, router,
@@ -145,7 +145,7 @@ impl std::ops::Deref for SharedData {
 }
 
 // Fixtures customize immutable inputs before sharing their sole runtime owner.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl std::ops::DerefMut for SharedData {
     fn deref_mut(&mut self) -> &mut Self::Target {
         Arc::get_mut(&mut self.engine).expect("fixture runtime must have a single owner")
@@ -153,7 +153,7 @@ impl std::ops::DerefMut for SharedData {
 }
 
 /// Test accessors for callers outside `services`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl SharedData {
     pub(crate) fn set_token_hash_for_test(&mut self, hash: &str) {
         self.token_hash = hash.to_string();
@@ -332,12 +332,12 @@ impl SharedData {
     // `shared_state` sibling module alongside `QueuedPlaceholderState`.
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
     make_shared_data_for_tests_with_storage(None)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn make_shared_data_for_tests_with_storage(
     pg_pool: Option<sqlx::PgPool>,
 ) -> Arc<SharedData> {
@@ -348,7 +348,7 @@ pub(crate) fn make_shared_data_for_tests_with_storage(
 }
 
 /// One process's providers share `shutdown_remaining`; a test of that barrier injects it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services) fn make_shared_data_for_tests_with_barrier(
     pg_pool: Option<sqlx::PgPool>,
     shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,

@@ -7,7 +7,7 @@ use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
 /// Judges a runtime reset without writes. `None` means there is no runtime to clear.
-pub trait ManagedResetPort: Send + Sync {
+pub trait ManagedResetPort: Send + Sync + 'static {
     fn managed_reset_verdict<'a>(
         &'a self,
         provider_name: &'a str,
@@ -27,7 +27,7 @@ pub type SlotResetOutcome = Result<Option<String>, String>;
 
 pub type SlotRuntimeHealth = Arc<dyn ManagedResetPort>;
 
-pub fn slot_runtime_health<R: ManagedResetPort + 'static>(
+pub fn slot_runtime_health<R: ManagedResetPort>(
     registry: Option<Arc<R>>,
 ) -> Option<SlotRuntimeHealth> {
     registry.map(|registry| registry as SlotRuntimeHealth)
@@ -42,3 +42,16 @@ pub type SlotRowGuard = for<'a> fn(
     tmux_name: &'a str,
     caller: &'a str,
 ) -> BoxFuture<'a, Option<String>>;
+
+/// Tests that carry no runtime registry take `()` for it.
+#[cfg(any(test, feature = "test-support"))]
+impl ManagedResetPort for () {
+    fn managed_reset_verdict<'a>(
+        &'a self,
+        _provider_name: &'a str,
+        _channel_id: ChannelId,
+        _session_key: Option<&'a str>,
+    ) -> BoxFuture<'a, Option<Box<dyn SlotResetVerdict>>> {
+        Box::pin(async { None })
+    }
+}

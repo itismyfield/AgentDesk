@@ -1,19 +1,10 @@
-use super::production_nonce_tests::discord_message_json;
 use super::*;
 use crate::services::discord::outbound::outbound_fingerprint;
-use axum::{
-    Json, Router,
-    body::Body,
-    extract::State,
-    http::{Request, StatusCode},
-    response::{IntoResponse, Response},
-    routing::any,
+use crate::services::discord::outbound::send_gate::wire_support::{
+    WirePayload, client, deliver_options_on_wire,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-
-type WirePayload = (Value, Vec<u8>);
+use std::sync::Arc;
 
 const MENTION_CONTENT: &str = "<@1234> @everyone @here <@&5678> 한국어";
 
@@ -145,89 +136,6 @@ async fn image_wire_allowed_mentions_preserve_users_and_scheduled_nonce() {
     assert_eq!(payload["attachments"].as_array().unwrap().len(), 1);
     assert!(String::from_utf8_lossy(body).contains("name=\"payload_json\""));
     assert_user_only_mentions(payload);
-}
-
-#[derive(Clone, Default)]
-struct Wire {
-    payloads: Arc<Mutex<Vec<WirePayload>>>,
-    messages: Arc<Mutex<BTreeMap<String, u64>>>,
-    lose_next_receipt: Arc<std::sync::atomic::AtomicBool>,
-}
-
-async fn rest(State(state): State<Wire>, req: Request<Body>) -> Response {
-    if req.method() != axum::http::Method::POST
-        || req.uri().path() != "/api/v10/channels/7001/messages"
-    {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let content_type = req
-        .headers()
-        .get("content-type")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
-    let body = axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024)
-        .await
-        .unwrap()
-        .to_vec();
-    let payload = if content_type.starts_with("multipart/") {
-        let text = String::from_utf8_lossy(&body);
-        let part = text
-            .find("name=\"payload_json\"")
-            .expect("multipart payload JSON part");
-        let start = part + text[part..].find("\r\n\r\n").unwrap() + 4;
-        let end = start + text[start..].find("\r\n--").unwrap();
-        serde_json::from_str::<Value>(&text[start..end]).unwrap()
-    } else {
-        serde_json::from_slice(&body).unwrap()
-    };
-    let nonce = payload
-        .get("nonce")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let content = payload["content"].as_str().unwrap_or("").to_owned();
-    let id = {
-        let mut messages = state.messages.lock().unwrap();
-        let next = 9000 + messages.len() as u64;
-        let key = if payload["enforce_nonce"] == true {
-            nonce.unwrap()
-        } else {
-            format!("unprotected-{next}")
-        };
-        *messages.entry(key).or_insert(next)
-    };
-    state.payloads.lock().unwrap().push((payload, body));
-    if state
-        .lose_next_receipt
-        .swap(false, std::sync::atomic::Ordering::SeqCst)
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"code":50013,"message":"receipt lost after acceptance"})),
-        )
-            .into_response();
-    }
-    (StatusCode::OK, Json(discord_message_json(id, &content))).into_response()
-}
-
-async fn client() -> (
-    Wire,
-    SerenityManualOutboundClient,
-    tokio::task::JoinHandle<()>,
-) {
-    let state = Wire::default();
-    let app = Router::new().fallback(any(rest)).with_state(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let http = Arc::new(
-        serenity::all::HttpBuilder::new("test-token")
-            .proxy(proxy)
-            .ratelimiter_disabled(true)
-            .build(),
-    );
-    (state, SerenityManualOutboundClient { http }, task)
 }
 
 async fn send_image(
@@ -469,44 +377,6 @@ async fn lost_binary_receipt_retries_with_same_nonce_and_reservation() {
         "Discord nonce must reuse the accepted message after a lost receipt"
     );
     task.abort();
-}
-
-pub(crate) async fn deliver_options_on_wire(
-    options: super::super::send_gate::ManualOutboundOptions,
-    content: &str,
-    correlation: &str,
-    semantic: &str,
-) -> (&'static str, String, Vec<(Value, Vec<u8>)>) {
-    let (wire, client, task) = client().await;
-    let (status, body) = send_authorized_manual_message(
-        &client,
-        &OutboundDeduper::new(),
-        ResolvedManualMessage {
-            channel_id_raw: 7001,
-            target: "channel:7001",
-            pg_pool: None,
-            record_transcript: false,
-            transcript_source_label: None,
-            notification: ManualNotification {
-                channel_id: "7001",
-                content,
-                bot: "notify",
-                source: "scheduled_message",
-                summary: None,
-                delivery_id: Some(ManualOutboundDeliveryId {
-                    correlation_id: correlation,
-                    semantic_event_id: semantic,
-                }),
-                headless_nonce_enabled: false,
-                attachment: None,
-            },
-        },
-        &options,
-    )
-    .await;
-    let payloads = wire.payloads.lock().unwrap().clone();
-    task.abort();
-    (status, body, payloads)
 }
 
 #[tokio::test]

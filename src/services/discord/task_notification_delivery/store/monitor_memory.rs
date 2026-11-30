@@ -1,8 +1,8 @@
 //! Test counterpart of the PostgreSQL observation receipt contract.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
 struct Receipt {
     scope: TaskCardScope,
@@ -10,10 +10,10 @@ struct Receipt {
     message: u64,
     bot: String,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static RECEIPTS: LazyLock<Mutex<Vec<Receipt>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::task_notification_delivery::store) fn record(
     claimed: &ClaimedCard,
     message: u64,
@@ -37,7 +37,7 @@ pub(in crate::services::discord::task_notification_delivery::store) fn record(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::task_notification_delivery::store) fn claim(
     event: &TaskCardEvent,
     bot: &str,

@@ -271,7 +271,7 @@ pub(in crate::services::discord) fn herdr_marked(name: &str) -> bool {
 }
 
 /// The eligibility check and the intent write in one call, for executor tests without a mailbox.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn admit_herdr_command(
     token: &Arc<CancelToken>,
     current: Option<&Arc<CancelToken>>,
@@ -590,7 +590,7 @@ impl LateRun {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn interrupt_herdr(
     pool: &sqlx::PgPool,
     token: &Arc<CancelToken>,

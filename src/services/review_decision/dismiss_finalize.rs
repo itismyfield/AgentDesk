@@ -29,8 +29,8 @@ use super::tuning_aggregate::record_decision_tuning;
 /// the shared finalize phase, or `Err(response)` to short-circuit with the
 /// identical early-return body. Side-effect ordering (transition before
 /// cleanup) is preserved exactly.
-pub(super) async fn decision_route_dismiss(
-    state: &AppState,
+pub(super) async fn decision_route_dismiss<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     pending_rd_id: &Option<String>,
     resume_side_effects_pending: bool,
@@ -106,8 +106,8 @@ pub(super) async fn decision_route_dismiss(
 /// complete for the dismiss path, emits the card-updated event, and returns the
 /// generic 200 body. Pure extraction; ordering and early-return bodies are
 /// identical to the original tail of the function.
-pub(super) async fn decision_route_finalize(
-    state: &AppState,
+pub(super) async fn decision_route_finalize<R>(
+    state: &AppState<R>,
     body: &ReviewDecisionBody,
     pending_rd_id: &Option<String>,
     resume_side_effects_pending: bool,

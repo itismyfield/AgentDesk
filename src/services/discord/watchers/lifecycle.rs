@@ -91,7 +91,7 @@ pub(super) use self::output_policy::*;
 #[path = "lifecycle/claims.rs"]
 mod claims;
 #[rustfmt::skip]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::claims::{CLAIM_PAUSE, claim_cross_channel_tmux_watcher_for_test, claim_or_replace_watcher, claim_or_reuse_watcher, evict_claim_before_adoption_for_test};
 pub(super) use self::claims::*;
 pub(in crate::services::discord) use self::claims::{
@@ -103,7 +103,7 @@ pub(in crate::services::discord) use self::claims::{
 #[cfg(test)]
 #[path = "lifecycle/n4d2_boundary_tests.rs"]
 mod n4d2_boundary_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "lifecycle/watcher_install_process_test_support.rs"]
 pub(in crate::services::discord) mod watcher_install_fixture;
 

@@ -1,4 +1,4 @@
-use super::*;
+use crate::domain::campaign::execution_pin::*;
 use crate::domain::campaign::{
     definition::{DefinitionHashes, WORKFLOW_VERSION},
     model::Repository,

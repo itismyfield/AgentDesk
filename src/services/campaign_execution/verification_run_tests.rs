@@ -1,5 +1,5 @@
 use super::test_support::{at, environment, input, receipt, result, spec, spec_with_audit};
-use super::*;
+use crate::domain::campaign::verification_run::*;
 use crate::domain::campaign::{
     definition::{self, PROFILE_VERSION, WORKFLOW_VERSION},
     model::{

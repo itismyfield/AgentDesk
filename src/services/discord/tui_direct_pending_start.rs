@@ -65,11 +65,11 @@ pub(super) use state::{
 pub(super) use state::{
     RESTART_ORPHAN_COMMITTED_GRACE_SECS, clear_abandoned_synthetic_start_presence,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use state::{pending_synthetic_start_abandoned, reset_present_for_tests};
 
 pub(in crate::services::discord) use state::inflight_generation_precedes_current;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use state::{
     ActiveWorkerGuard, claude_tui_output_path_missing, mark_absent, mark_present,
     records_for_channel, restart_orphan_independent_pane_ready, root,
@@ -123,7 +123,7 @@ pub(super) fn holds_for_retention(
     Ok(false)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::services::discord) enum DestructiveCancelHookPoint {
     /// The death/identity gate has allowed, before any pin is captured.
@@ -134,14 +134,14 @@ pub(in crate::services::discord) enum DestructiveCancelHookPoint {
     /// still guaranteed unset.
     PreRegistryCas,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) type DestructiveCancelPostGateHook =
     Arc<dyn Fn(DestructiveCancelHookPoint) + Send + Sync + 'static>;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static DESTRUCTIVE_CANCEL_POST_GATE_HOOK: LazyLock<Mutex<Option<DestructiveCancelPostGateHook>>> =
     LazyLock::new(|| Mutex::new(None));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn run_destructive_cancel_post_gate_hook_for_tests(point: DestructiveCancelHookPoint) {
     let hook = DESTRUCTIVE_CANCEL_POST_GATE_HOOK
         .lock()
@@ -152,10 +152,10 @@ fn run_destructive_cancel_post_gate_hook_for_tests(point: DestructiveCancelHookP
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) struct DestructiveCancelPostGateHookGuard;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for DestructiveCancelPostGateHookGuard {
     fn drop(&mut self) {
         *DESTRUCTIVE_CANCEL_POST_GATE_HOOK
@@ -164,7 +164,7 @@ impl Drop for DestructiveCancelPostGateHookGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn set_destructive_cancel_post_gate_hook_for_tests(
     hook: DestructiveCancelPostGateHook,
 ) -> DestructiveCancelPostGateHookGuard {
@@ -625,7 +625,7 @@ fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDi
         anchor_message_id = record.anchor_message_id,
         "tui_direct_pending_start: post-abort queue promote — kicking the existing mailbox dispatch once so a queued follow-up is not parked until the ⏳ sweep; NO inflight is cleared/reset/deleted (#3540 B′)"
     );
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         // Test seam: record that the promote fired exactly once without spawning
         // the real detached kickoff task (which would leak past the test and, with
@@ -635,7 +635,7 @@ fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDi
         let _ = (shared, channel_id, &provider);
         return;
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     super::schedule_deferred_idle_queue_kickoff(
         shared.clone(),
         provider,
@@ -648,7 +648,7 @@ fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDi
 /// the ABORT-path regression test can assert it ran EXACTLY ONCE while the claim
 /// (inflight write) NEVER ran — proving the queue is promoted without evicting or
 /// clearing any inflight row.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static POST_ABORT_PROMOTE_CALLS: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
 

@@ -57,7 +57,7 @@ impl BusyClaude {
                 text: &text,
             };
             let host = operation.host_tag();
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             capture_gate(channel);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 operation.submit(&request)
@@ -116,17 +116,17 @@ impl BusyClaude {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type CaptureGate = (
     tokio::sync::oneshot::Sender<()>,
     std::sync::mpsc::Receiver<()>,
 );
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static CAPTURE_GATES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<u64, CaptureGate>>,
 > = std::sync::LazyLock::new(Default::default);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_capture(
     channel: u64,
 ) -> (
@@ -145,7 +145,7 @@ pub(crate) fn pause_capture(
     (observed, release)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn capture_gate(channel: u64) {
     let gate = CAPTURE_GATES.lock().unwrap().remove(&channel);
     if let Some((entered, resumed)) = gate {

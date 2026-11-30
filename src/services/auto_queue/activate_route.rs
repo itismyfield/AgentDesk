@@ -1,9 +1,10 @@
 use super::*;
+use crate::services::engine_runtime::health_port::ManagedResetPort;
 
 /// POST /api/queue/dispatch-next (formerly /api/queue/activate, removed in #1064)
 /// Dispatches the next pending entry in the active run.
-pub async fn activate(
-    State(state): State<AppState>,
+pub async fn activate<R: ManagedResetPort>(
+    State(state): State<AppState<R>>,
     Json(body): Json<ActivateBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(pool) = state.pg_pool_ref() else {
