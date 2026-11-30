@@ -88,7 +88,7 @@ fn completed_tail(window: &JsonlTailWindow) -> bool {
         if completed_reply(&record) {
             return metadata;
         }
-        if !passes(&record) {
+        if !idle_metadata(&record) {
             return false;
         }
         metadata = true;
