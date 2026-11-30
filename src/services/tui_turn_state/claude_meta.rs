@@ -52,7 +52,7 @@ fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTa
         let mut closed = closed.into_iter();
         window.lines.retain(|_| closed.next() != Some(true));
         // What a torn or compacting tail answers stands; older records cannot settle it.
-        let settled = torn || open || window.window_covers_file || decides(&window);
+        let settled = window.window_covers_file || decides(&window);
         (settled && window.lines.is_empty() == records.is_empty()).then_some((window, open))
     })
 }
@@ -61,8 +61,8 @@ fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTa
 fn decides(window: &JsonlTailWindow) -> bool {
     let state = walk(
         window,
-        |json| claude_envelope_turn_state(json).and(Some(TuiTurnState::Streaming)),
-        |line| claude_partial_turn_state(line).and(Some(TuiTurnState::Streaming)),
+        claude_envelope_turn_state,
+        claude_partial_turn_state,
     );
     state != TuiTurnState::Unknown
 }
