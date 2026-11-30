@@ -176,7 +176,7 @@ fn force_kill_ends_a_process_backend_wrapper_and_its_cli_group_pg() {
             runtime.block_on(async {
                 let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
                 let pool = db.connect_and_migrate().await;
-                let shared = crate::services::discord::host_teardown_gate::test_support::shared_on;
+                let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on;
                 let shared = shared(&pool).await;
                 shared.settings.write().await.provider = ProviderKind::Codex;
                 let registry = HealthRegistry::new();

@@ -134,11 +134,7 @@ pub struct WarnDecision {
 
 /// Pure rate-limiter core (time injected) so the suppression policy is unit
 /// testable without wall-clock dependence. Mutates `state` in place.
-pub fn decide_drift_warn(
-    state: &mut DriftState,
-    now: Instant,
-    interval: Duration,
-) -> WarnDecision {
+pub fn decide_drift_warn(state: &mut DriftState, now: Instant, interval: Duration) -> WarnDecision {
     state.last_touched_at = now;
     let drift_age_secs = now.saturating_duration_since(state.first_seen_at).as_secs();
     let elapsed = now.saturating_duration_since(state.last_warn_at.unwrap_or(now));
@@ -975,7 +971,8 @@ mod tests {
     #[tokio::test]
     async fn drift_repair_counts_loss_only_for_what_the_host_guard_admits_pg() {
         use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux};
-        use crate::services::discord::host_teardown_gate::test_support::{channel_key, shared_on};
+        use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+        use crate::services::discord::host_teardown_gate::test_support::channel_key;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _drift = DRIFT_TEST_LOCK.lock().await;
         let tmux = ScriptedTmux::install();

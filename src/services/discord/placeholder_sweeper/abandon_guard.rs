@@ -780,8 +780,9 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn destructive_finalize_records_only_mailbox_edge_for_strict_plan_4888_pg() {
+        use crate::services::discord::host_teardown_fixture_test_host::shared_on;
         use crate::services::discord::host_teardown_gate::test_support::{
-            Stored, channel_key, seed, shared_on,
+            Stored, channel_key, seed,
         };
         use crate::services::session_host::test_support::InjectedLivenessGuard;
         use crate::services::session_host::{HostLiveness, HostSessionRef};
@@ -871,8 +872,9 @@ mod tests {
     // the row: only a found legacy row, or no row with no other-host trace, loses its turn.
     #[tokio::test]
     async fn owner_death_cleanup_runs_only_after_the_host_guard_admits_a_dead_pane_pg() {
+        use crate::services::discord::host_teardown_fixture_test_host::shared_on;
         use crate::services::discord::host_teardown_gate::test_support::{
-            Stored, busy_turn, channel_key, seed, shared_on, turn_kept,
+            Stored, busy_turn, channel_key, seed, turn_kept,
         };
         use crate::services::session_host::test_support::InjectedLivenessGuard;
         use crate::services::session_host::{HostLiveness, HostSessionRef};
@@ -988,9 +990,8 @@ mod tests {
         #[cfg(unix)]
         crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE
             .set(false);
-        use crate::services::discord::host_teardown_gate::test_support::{
-            busy_turn, shared_on, turn_kept,
-        };
+        use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+        use crate::services::discord::host_teardown_gate::test_support::{busy_turn, turn_kept};
         use std::sync::atomic::Ordering;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;

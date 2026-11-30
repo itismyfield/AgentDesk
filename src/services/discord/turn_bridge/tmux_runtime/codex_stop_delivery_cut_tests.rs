@@ -284,7 +284,7 @@ async fn restore_cuts(root: &Path, pool: &sqlx::PgPool) {
     let reference = std::env::var_os(REFERENCE).is_some();
     crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE
         .set(!reference);
-    let shared = crate::services::discord::host_teardown_gate::test_support::shared_on(pool).await;
+    let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(pool).await;
     let mut guards = Vec::new();
     for (_, n) in CUTS {
         let name = format!("AgentDesk-claude-p10-stop-{n}");

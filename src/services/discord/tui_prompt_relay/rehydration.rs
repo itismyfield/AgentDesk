@@ -1516,9 +1516,8 @@ mod tests {
         use crate::db::dispatched_sessions::hosted_execution::test_support::{
             future_schema, owner, record, wire,
         };
-        use crate::services::discord::host_defer_gate::tests::{
-            Case, ScriptedTmux, postgres, with_second_bot,
-        };
+        use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
+        use crate::services::discord::host_teardown_fixture_test_host::with_second_bot;
         use crate::services::discord::host_teardown_gate::test_support::Stored;
         use crate::services::tui_prompt_dedupe as dedupe;
 
@@ -1586,7 +1585,7 @@ mod tests {
                                         }
                                         _ => None,
                                     };
-                                    let seed = crate::services::discord::host_key_derivation::tests::seed_row;
+                                    let seed = crate::services::discord::host_key_derivation::test_support::seed_row;
                                     seed(&pool, provider.as_str(), Some(&shared.token_hash), &key, channel, raw).await;
                                     if case == Case::Stored(Stored::LegacyHerdrMarker) {
                                         Case::Stored(Stored::MissingHerdrMarker)
@@ -1627,7 +1626,7 @@ mod tests {
                         Stored::Future => Some(future_schema(&row_owner)),
                         _ => None,
                     };
-                    let seed = crate::services::discord::host_key_derivation::tests::seed_row;
+                    let seed = crate::services::discord::host_key_derivation::test_support::seed_row;
                     seed(&pool, "claude", Some(bot_b), &key, channel, raw).await;
                     let tui = binding(RuntimeHandoffKind::ClaudeTui);
                     dedupe::register_tmux_runtime_binding(&name, tui);
@@ -1771,7 +1770,7 @@ mod tests {
                 let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
                 let pool = db.connect_and_migrate_with_max_connections(1).await;
                 let shared =
-                    crate::services::discord::host_teardown_gate::test_support::shared_on(&pool)
+                    crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool)
                         .await;
                 let name = "AgentDesk-claude-mirror-timeout-fixture";
                 let register = || {

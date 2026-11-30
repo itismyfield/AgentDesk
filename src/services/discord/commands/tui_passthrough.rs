@@ -462,7 +462,8 @@ mod tests {
 mod host_guard_tests {
     use super::*;
     use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
-    use crate::services::discord::host_teardown_gate::test_support::{channel_key, shared_on};
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::discord::host_teardown_gate::test_support::channel_key;
 
     // A passthrough to a kept session is refused before any tmux probe by its name; a
     // legacy row, or no row yet, probes the pane as in main.

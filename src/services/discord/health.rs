@@ -60,7 +60,6 @@ pub(crate) async fn run_orphan_token_auto_heal_pass_for_tests(
     let tick = tick_mailboxes::TickMailboxes::enumerate(provider, runtimes.to_vec()).await;
     relay_auto_heal::run_orphan_token_auto_heal_pass(registry, provider, &tick).await
 }
-pub(in crate::services::discord) use super::relay_health::retry_delay::relay_recovery_retry_delay_secs;
 mod relay_dead_reattach;
 mod relay_progress;
 pub(crate) mod role_expected;

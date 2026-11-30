@@ -619,7 +619,7 @@ mod continuation_marker {
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared =
-            crate::services::discord::host_teardown_gate::test_support::shared_on(&pool).await;
+            crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
         let channel = serenity::ChannelId::new(1_479_671_301_387_183_000);
         let _active =
             crate::services::discord::replay_policy::activation::test_activation::activate(

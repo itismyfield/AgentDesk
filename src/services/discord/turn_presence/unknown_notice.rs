@@ -437,6 +437,10 @@ const HERDR_CONFIG: &str = "herdr_config";
 #[path = "operator_notice.rs"]
 pub(super) mod operator;
 
+#[cfg(any(test, feature = "test-support"))]
+#[path = "unknown_notice_settle_test_support.rs"]
+mod settle_test_support;
+
 #[cfg(test)]
 #[path = "unknown_notice_tests.rs"]
 mod tests;

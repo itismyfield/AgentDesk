@@ -1,11 +1,5 @@
 use super::*;
 
-impl SharedData {
-    pub(crate) fn queue_fixture_parts(&self) -> (&ChannelMailboxRegistry, &str) {
-        (&self.mailboxes, &self.token_hash)
-    }
-}
-
 struct ScopedRuntimeRoot {
     _lock: std::sync::MutexGuard<'static, ()>,
     _temp: tempfile::TempDir,
