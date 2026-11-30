@@ -11,7 +11,7 @@ for name, origin in [("types", "types.rs"), ("parser", "runtime/parser.rs")]:
     original = here.parents[1] / "src/services/decision_gate" / origin
     lines = []
     for line in original.read_text().splitlines():
-        if line.strip() == "#[cfg(test)]":
+        if line.strip() in ("#[cfg(test)]", '#[cfg(any(test, feature = "test-support"))]'):
             continue
         if name == "types" and line.lstrip().startswith("pub(crate) "):
             line = line.replace("pub(crate)", "pub", 1)
