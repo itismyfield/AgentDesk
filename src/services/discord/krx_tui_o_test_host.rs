@@ -36,9 +36,15 @@ mod notice_work;
 #[cfg(test)]
 #[path = "outbound/o_writer_repost_io_tests.rs"]
 pub(crate) mod repost_io;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "outbound/o_writer_repost_io_test_support.rs"]
+pub mod repost_io_support;
 #[cfg(test)]
 #[path = "../tui_o/repost/probe_tests.rs"]
 pub(crate) mod repost_probe;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../tui_o/repost/probe_test_support.rs"]
+pub mod repost_probe_support;
 #[cfg(test)]
 #[cfg(unix)]
 #[path = "../tui_o/writer/repost_turn_tests.rs"]

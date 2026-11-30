@@ -24,7 +24,7 @@ async fn tui_no_direct_enqueue_keeps_source_until_real_worker_delivery_pg() {
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::cluster::intake_router_hook::owner_record::output;
-    use crate::services::discord::outbound::raw_output::tests as recording;
+    use crate::services::discord::outbound::raw_output::test_support as recording;
     if recording::isolated(
         concat!(
             module_path!(),
