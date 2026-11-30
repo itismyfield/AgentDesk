@@ -15,7 +15,7 @@ pub(in crate::services::discord::health) fn quiescent(
     executor: ExecutorWitness,
     relay_health: &RelayHealthSnapshot,
 ) -> bool {
-    if !(session.inflight_absence_confirmed && session.owned_executors_absent) {
+    if !session.inflight_absence_confirmed {
         return false;
     }
     let no_input = !mailbox.holds_input() && mailbox.pending_user_dispatch.is_none();
