@@ -273,11 +273,10 @@ fn a_decided_or_unreachable_tail_stays_unknown() {
     let far = filler("mode", 4 << 20);
     let meta = filler("file-history-snapshot", 70_000);
     let boundary = r#"{"type":"system","subtype":"compact_boundary"}"#;
-    let cases: [(&str, &[&str]); 8] = [
+    let cases: [(&str, &[&str]); 7] = [
         ("over 4 MiB back", &[TURN_DURATION, &far, META[0]]),
         ("cut at 4 MiB", &[TURN_DURATION, &huge, META[0]]),
         ("marker over a reply", &[END_TURN, &meta, PERMISSION_MODE]),
-        ("marker over a tool", &[TOOL_USE, &meta, PERMISSION_MODE]),
         (
             "marker further back",
             &[TURN_DURATION, PERMISSION_MODE, &meta, META[0]],
@@ -292,6 +291,27 @@ fn a_decided_or_unreachable_tail_stays_unknown() {
     for (name, records) in cases {
         let unknown = (TuiTurnState::Unknown, TuiTurnState::Unknown);
         assert_eq!(read_both(records), unknown, "{name}");
+    }
+}
+
+// Claude writes its markers again after a large record; only a busy writer reads past them.
+#[test]
+fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
+    use TuiTurnState::{Streaming, Unknown, UserSubmitted};
+    let large = TOOL_RESULT.replace("done", &"x".repeat(40_000));
+    let rest = filler("api-request-shape", 30_000);
+    let meta = filler("file-history-snapshot", 240_000);
+    let cases: [(&str, &[&str], TuiTurnState); 5] = [
+        ("tool result", &[TOOL_USE, &large, &rest], UserSubmitted),
+        ("prompt", &[TURN_DURATION, PROMPT, &meta], UserSubmitted),
+        ("running tool", &[PROMPT, TOOL_USE, &meta], Streaming),
+        ("finished", &[END_TURN, TURN_DURATION, &meta], Unknown),
+        ("local command", &[RESULT, LOCAL_COMMAND, &meta], Unknown),
+    ];
+    for (name, records, running) in cases {
+        let file = transcript(&[records, &META]);
+        assert_eq!(observe_running(file.path()), running, "{name}");
+        assert_eq!(observe(file.path()), Unknown, "{name}");
     }
 }
 
