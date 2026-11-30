@@ -470,6 +470,7 @@ fn helper() {}
         branch = ('cfg_if::cfg_if! { if #[cfg(any(test, feature = "test-support"))] {} else { fn NAME() {} } } ' + probe)
         macro = 'extern "C" fn f() { log!(probe); } trait T { fn probe(); } #[cfg(unix)] mod g { use real::*; } thread_local! { static NAME: u8 = 0; } tokio::task_local!(static B: u8;); ' + probe
         sources = [f"mod m{n} {{ {text} }}" for n, text in enumerate((pair, branch, macro))]
+        sources.append(f"mod m3 {{ pub use {{self::a::NAME, b::{{C, D as E}}}}; {probe} }}")
         self.assert_each_rejected("d", [text.replace("NAME", "probe") for text in sources])
         self.assertEqual(self.cut("\n".join(sources).replace("NAME", "other")).returncode, 0)
 

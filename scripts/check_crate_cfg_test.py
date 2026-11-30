@@ -71,6 +71,7 @@ ODD_INCLUDE = re.compile(r"\binclude\b(?!\s*!\s*\()")
 ANY_ATTRIBUTE = re.compile(r"\s*#\s*!?\s*\[")
 SPACE = re.compile(r"[\s;]*")
 FOREIGN = re.compile(r"\s*(?:unsafe\s+)?extern\s*\{")
+GROUPED_USE = re.compile(r"\s*" + VISIBILITY + r"use\b(?=\s*\{)")
 EXTERN_FN = re.compile(rf"\s*fn\s+({IDENT})")
 CFG_IF_GLOB = re.compile(r"[:{,]\s*\*\s*[;,}]")
 FOREIGN_NAME = re.compile(rf"\b(?:fn|static|type)\s+(?:mut\s+)?({IDENT})")
@@ -261,8 +262,8 @@ def baseline_rows(text: str) -> set[str]:
 
 def defined_names(code: str, start: int) -> set[str]:
     """Names the target at start can define; `*` and `_` mark a glob and an unnamed definition."""
-    item = ITEM.match(code, start)
-    head = item["head"] if item else None
+    item = GROUPED_USE.match(code, start) or ITEM.match(code, start)
+    head = item and ("use" if item.re is GROUPED_USE else item["head"])
     group = item or NAMING_GROUP.match(code, start)
     names = []
     if head == "use":
@@ -342,6 +343,7 @@ class AttachSource:
             test_only = bool(cfgs) and requires_test(f"all({', '.join(cfgs)})", dependency_test=False)
             item, call = ITEM.match(self.code, start), CALL.match(self.code, start)
             head = item["head"] if item else "extern" if FOREIGN.match(self.code, start) else None
+            head = "use" if GROUPED_USE.match(self.code, start) else head
             macro = "".join(call[1].split()).replace("r#", "") if call and not item else None
             stop = self.item_end(start, end, head, call)
             if stop is None:
