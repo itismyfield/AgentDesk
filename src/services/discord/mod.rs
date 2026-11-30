@@ -150,30 +150,18 @@ mod synthetic_headless_message_id;
 mod task_notification_delivery;
 pub(in crate::services::discord) mod task_supervisor;
 mod terminal_coordinate;
-#[cfg(test)]
-mod test_fixtures;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_fixtures;
 #[cfg(unix)]
 mod tmux;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::RestGuardForTest;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::claim_cross_channel_tmux_watcher_for_high_risk_test;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::gateway_context_for_test;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::input_mailbox_for_test;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::input_queue_path_for_test;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::ready_gateway_for_test;
-#[cfg(test)]
-pub(crate) use test_fixtures::register_resume_watcher_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::rest_for_test;
-#[cfg(test)]
-pub(crate) use test_fixtures::resume_owner_channel_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::revoke_notice_author_for_test;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub(crate) use test_fixtures::{
+    RestGuardForTest, claim_cross_channel_tmux_watcher_for_high_risk_test, gateway_context_for_test,
+    input_mailbox_for_test, input_queue_path_for_test, ready_gateway_for_test, rest_for_test,
+    revoke_notice_author_for_test,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use test_fixtures::{register_resume_watcher_for_tests, resume_owner_channel_for_tests};
 
 #[cfg(unix)]
 use adk_engine::services::discord::tmux_error_detect;

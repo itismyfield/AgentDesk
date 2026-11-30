@@ -2,13 +2,13 @@
 
 #[cfg(unix)]
 use super::tmux;
-pub(in crate::services::discord) use super::tmux_watcher_registry::TestOverrideGuard;
+pub use super::tmux_watcher_registry::TestOverrideGuard;
 use super::{Arc, ChannelId, SharedData, TmuxWatcherHandle, tmux_watcher_now_ms};
 #[cfg(unix)]
 use super::{ProviderKind, queue_dispatch, serenity, shared_state};
 
-#[cfg(all(test, unix))]
-pub(crate) fn claim_cross_channel_tmux_watcher_for_high_risk_test(
+#[cfg(unix)]
+pub fn claim_cross_channel_tmux_watcher_for_high_risk_test(
     requested_channel_id: ChannelId,
     existing_channel_id: ChannelId,
     thread_parent_channel_id: Option<ChannelId>,
@@ -20,8 +20,8 @@ pub(crate) fn claim_cross_channel_tmux_watcher_for_high_risk_test(
     );
 }
 
-#[cfg(all(test, unix))]
-pub(crate) fn input_mailbox_for_test(
+#[cfg(unix)]
+pub fn input_mailbox_for_test(
     shared: &SharedData,
     channel: u64,
 ) -> crate::services::turn_orchestrator::ChannelMailboxHandle {
@@ -29,10 +29,10 @@ pub(crate) fn input_mailbox_for_test(
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) const BOT_ID: u64 = 940_487_400_000_003;
+pub const BOT_ID: u64 = 940_487_400_000_003;
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn discord_user_json(
+pub fn discord_user_json(
     id: u64,
     name: &str,
     bot: bool,
@@ -71,8 +71,8 @@ impl serenity::framework::Framework for NoopFramework {
 }
 
 /// A real context whose REST calls go through `http` and whose shard dials `gateway_url`.
-#[cfg(all(test, unix))]
-pub(crate) async fn gateway_context_for_test(
+#[cfg(unix)]
+pub async fn gateway_context_for_test(
     http: Arc<serenity::Http>,
     gateway_url: String,
 ) -> serenity::Context {
@@ -140,8 +140,8 @@ pub(crate) async fn gateway_context_for_test(
     }
 }
 
-#[cfg(all(test, unix))]
-pub(crate) fn ready_gateway_for_test(shared: &SharedData, context: serenity::Context) {
+#[cfg(unix)]
+pub fn ready_gateway_for_test(shared: &SharedData, context: serenity::Context) {
     shared.http.cached_serenity_ctx.set(context).unwrap();
     shared
         .http
@@ -150,23 +150,23 @@ pub(crate) fn ready_gateway_for_test(shared: &SharedData, context: serenity::Con
         .unwrap();
 }
 
-#[cfg(all(test, unix))]
-pub(crate) struct RestGuardForTest(pub(super) Option<shared_state::test_rest::Guard>);
+#[cfg(unix)]
+pub struct RestGuardForTest(pub(super) Option<shared_state::test_rest::Guard>);
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
 impl Drop for RestGuardForTest {
     fn drop(&mut self) {
         drop(self.0.take());
     }
 }
 
-#[cfg(all(test, unix))]
-pub(crate) fn rest_for_test(http: Arc<serenity::Http>) -> RestGuardForTest {
+#[cfg(unix)]
+pub fn rest_for_test(http: Arc<serenity::Http>) -> RestGuardForTest {
     RestGuardForTest(Some(shared_state::test_rest::install(http)))
 }
 
-#[cfg(all(test, unix))]
-pub(crate) fn input_queue_path_for_test(shared: &SharedData, channel: u64) -> std::path::PathBuf {
+#[cfg(unix)]
+pub fn input_queue_path_for_test(shared: &SharedData, channel: u64) -> std::path::PathBuf {
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(channel);
     let context = queue_dispatch::persistence_context(shared, &provider, channel);
@@ -175,8 +175,7 @@ pub(crate) fn input_queue_path_for_test(shared: &SharedData, channel: u64) -> st
         .0
 }
 
-#[cfg(test)]
-pub(crate) fn register_resume_watcher_for_tests(
+pub fn register_resume_watcher_for_tests(
     shared: &SharedData,
     channel_id: ChannelId,
     tmux_session_name: &str,
@@ -198,8 +197,7 @@ pub(crate) fn register_resume_watcher_for_tests(
     );
 }
 
-#[cfg(test)]
-pub(crate) fn resume_owner_channel_for_tests(
+pub fn resume_owner_channel_for_tests(
     shared: &SharedData,
     tmux_session_name: &str,
 ) -> Option<ChannelId> {
@@ -208,8 +206,8 @@ pub(crate) fn resume_owner_channel_for_tests(
         .owner_channel_for_tmux_session(tmux_session_name)
 }
 
-#[cfg(all(test, unix))]
-pub(crate) async fn revoke_notice_author_for_test(shared: &SharedData) {
+#[cfg(unix)]
+pub async fn revoke_notice_author_for_test(shared: &SharedData) {
     shared.settings.write().await.allowed_user_ids.clear();
 }
 
@@ -218,13 +216,13 @@ pub(crate) async fn revoke_notice_author_for_test(shared: &SharedData) {
 const _: fn(&SharedData, &str) -> Option<ChannelId> = super::resume_owner_channel_for_tests;
 
 /// Moves a file's mtime into the past so any rewrite is visible as an mtime change.
-pub(in crate::services::discord) fn age_file(path: &std::path::Path, secs: i64) {
+pub fn age_file(path: &std::path::Path, secs: i64) {
     let at = chrono::Utc::now().timestamp() - secs;
     filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(at, 0)).unwrap();
 }
 
 /// Bytes and mtime of a durable record; `None` when it does not exist.
-pub(in crate::services::discord) fn fingerprint(
+pub fn fingerprint(
     path: &std::path::Path,
 ) -> Option<(Vec<u8>, std::time::SystemTime)> {
     let bytes = std::fs::read(path).ok()?;
