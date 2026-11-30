@@ -621,6 +621,38 @@ def item_level_lines(lines):
     return out
 
 
+TRAIT_HEAD = re.compile(r"^\s*(?:(?:" + VIS + r")\s+)?(?:unsafe\s+)?(?:auto\s+)?trait\s+\w")
+IMPL_HEAD = re.compile(r"^\s*(?:unsafe\s+)?impl\b")
+
+
+def trait_body_owner(lines, index):
+    """('trait' | 'impl', header line) when lines[index] sits directly in a `trait .. {` or `impl .. {`
+    body, else None (module level, a fn body, a struct ...)."""
+    stack, toks = [], rts.rust_tokens("\n".join(lines))
+    for t in toks:
+        if t.line - 1 >= index:
+            break  # a `{` on the item's own line opens its body, not the block it sits in
+        if t.kind != "punct":
+            continue
+        if t.value == "{":
+            stack.append(t.line - 1)
+        elif t.value == "}" and stack:
+            stack.pop()
+    if not stack:
+        return None
+    opener = stack[-1]
+    for j in range(opener, max(opener - 8, -1), -1):
+        if TRAIT_HEAD.match(lines[j]):
+            return "trait", j
+        if IMPL_HEAD.match(lines[j]):
+            # Only `impl Trait for T` items take no visibility; an inherent `impl T` item keeps its own.
+            head = " ".join(lines[j:opener + 1]).split("{")[0]
+            return ("impl", j) if re.search(r"\bfor\b", re.sub(r"<[^<>]*>", "", head)) else None
+        if j < opener and lines[j].rstrip().endswith((";", "}", "{")):
+            break
+    return None
+
+
 LOCAL_MACRO = re.compile(r"^\s*(?:[\w:]+::)?\w+_local!\s*\{\s*$")
 
 
@@ -850,6 +882,15 @@ class Widener:
             # A re-export (often an already-`pub` `pub use inner::*;`): the blocker may be behind it, and
             # a `use` of an above item must stay restricted (P1-2), so resolve it before widening.
             return self._through_use(rel, index, name)
+        if code_of(diag) in VIS_LINTS:
+            # `associated type Trait::X is more private`: X takes its trait's visibility and a trait item
+            # cannot carry one (E0449), so the trait line widens; an item of `impl Trait for T` is not edited.
+            owner = trait_body_owner(lines, index)
+            if owner is not None:
+                kind_, at = owner
+                if kind_ == "impl":
+                    return {}, ("unresolved", f"`{name}` is an item of the trait impl at {rel}:{at + 1}")
+                index = at
         return self._edit(rel, index, self._notch(diag, rel, index), name)
 
     def _notch(self, diag, rel, index):

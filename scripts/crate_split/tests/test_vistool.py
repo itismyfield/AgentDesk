@@ -259,6 +259,42 @@ class RecordedDiagnostics(unittest.TestCase):
                                     sides={"src/b/inner.rs": "above"})
         self.assertEqual((above[0], above[1][0]), ({}, "cut_residue"))
 
+    def test_private_interface_of_an_associated_type_widens_its_trait(self):
+        # VIS-KE round 5 iter 3: `associated type TurnStopPort::Shared is more private than ..` points at
+        # `type Shared: ..;` inside the trait body. A trait item takes no visibility (E0449): the trait widens.
+        src = ("pub(crate) trait Port: Send {\n    type Shared: Send;\n    fn go(&self);\n}\n"
+               "pub(crate) struct Real;\nimpl Port for Real {\n    type Shared = u32;\n    fn go(&self) {}\n}\n"
+               "impl Real {\n    pub(crate) fn own(&self) -> u32 {\n        0\n    }\n}\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/a").mkdir(parents=True)
+            (root / "src/a/mod.rs").write_text(src)
+            layout = SimpleNamespace(crate="LOW", x_files={"src/a/mod.rs"}, module_at=lambda rel, line: ("a",),
+                                     side_of=lambda rel, line=None: "x",
+                                     locate=lambda m: ("src/a/mod.rs", 1, 10 ** 9) if m == ("a",) else None)
+            w = vistool.Widener(layout, root, UPPER)
+            r = vistool.Resolver(root, UPPER, "src/probe_lower_lib.rs", "src/lib.rs")
+
+            def lint(what, line):
+                return {"level": "warning", "code": {"code": "private_interfaces"},
+                        "message": f"{what} is more private than the item `run`",
+                        "spans": [{"is_primary": True, "file_name": str(root / "src/a/mod.rs"), "line_start": 1,
+                                   "line_end": 1, "label": "function `run` is reachable at visibility `pub`"}],
+                        "children": [{"message": f"but {what} is only usable at visibility `pub(crate)`",
+                                      "spans": [{"file_name": str(root / "src/a/mod.rs"), "line_start": line,
+                                                 "line_end": line}]}]}
+
+            got = w.resolve(lint("associated type `Port::Shared`", 2), r, root, "lower", "probe_lower")
+            self.assertEqual(got, ({("src/a/mod.rs", 0): ("item",)}, "edit"))
+            # The trait's own lint still edits the trait line, and an impl's item line is never edited.
+            self.assertEqual(w.resolve(lint("trait `Port`", 1), r, root, "lower", "probe_lower"),
+                             ({("src/a/mod.rs", 0): ("item",)}, "edit"))
+            impl = w.resolve(lint("associated type `Real::Shared`", 7), r, root, "lower", "probe_lower")
+            self.assertEqual((impl[0], impl[1][0]), ({}, "unresolved"))
+            # An inherent `impl Real` item carries its own visibility, so it is edited where it stands.
+            self.assertEqual(w.resolve(lint("method `Real::own`", 11), r, root, "lower", "probe_lower"),
+                             ({("src/a/mod.rs", 10): ("item",)}, "edit"))
+
     def test_lower_reexport_of_a_task_local_static(self):
         # VIS-KE round 2: `CONTROL_TEST_PAUSE` is declared inside `tokio::task_local! { pub(crate) static .. }`;
         # its visibility token sits in the macro body, which is not item level.
