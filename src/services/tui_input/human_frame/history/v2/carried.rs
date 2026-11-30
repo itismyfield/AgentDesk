@@ -79,7 +79,7 @@ pub fn lookup(
             && e.provider == "claude"
             && e.session == owner
             && e.path == transcript
-            && native::same_file_at_path(e.file, source.file)
+            && e.file[1] == source.file[1]
             && e.class_hash == entry.class_hash
     }) {
         let r = r?;
@@ -205,7 +205,14 @@ fn checked_source(
     {
         return None;
     }
-    source.validate(&r.key).ok()?;
+    let mut view = source.clone();
+    view.file[0] = file_id(&std::fs::symlink_metadata(path).ok()?)[0];
+    let mut key = r.key.clone();
+    if key["attempt"]["source"]["kind"] == "existing" {
+        (key["attempt"]["source"]["file"] == json!(source.file)).then_some(())?;
+        key["attempt"]["source"]["file"] = json!(view.file);
+    }
+    view.validate(&key).ok()?;
     Some(source.clone())
 }
 
@@ -228,7 +235,7 @@ fn selection(state: &Snapshot, key: &Value, source: &Source, class: &str) -> Opt
                 && e.provider == "claude"
                 && source.target["owner"] == e.session
                 && e.path == source.transcript
-                && native::same_file_at_path(e.file, source.file)
+                && e.file[1] == source.file[1]
                 && e.class_hash == class
         })
     };
