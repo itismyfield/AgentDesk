@@ -1154,6 +1154,12 @@ input-single-path/NativeForeignTypedRunsBefore.cfg	NativeInputPreparation	NoFore
 input-single-path/NativeForeignTypedRunsFixed.cfg	NativeInputPreparation	-	-
 input-single-path/NativeNoKeyCustodyBefore.cfg	NativeNoKeyCustody	RetainedReclaimed	NextInputStarts,SourcePinReleased
 input-single-path/NativeNoKeyCustodyBeforeBrief.cfg	NativeNoKeyCustody	RetainedReclaimed	NextInputStarts,SourcePinReleased
+input-single-path/NativeNoKeyCustodyBootClose.cfg	NativeNoKeyCustody	-	-
+input-single-path/NativeNoKeyCustodyBootCloseKeyed.cfg	NativeNoKeyCustody	-	-
+input-single-path/NativeNoKeyCustodyBootCloseRetained.cfg	NativeNoKeyCustody	-	-
+input-single-path/NativeNoKeyCustodyCloseForget.cfg	NativeNoKeyCustody	CloseToldOnce	-
+input-single-path/NativeNoKeyCustodyCloseLive.cfg	NativeNoKeyCustody	LiveRecordKept	-
+input-single-path/NativeNoKeyCustodyCloseResend.cfg	NativeNoKeyCustody	InputRunsOnce	-
 input-single-path/NativeNoKeyCustodyDropAnyKey.cfg	NativeNoKeyCustody	NoKeyOnlyUnkeyed	-
 input-single-path/NativeNoKeyCustodyFixed.cfg	NativeNoKeyCustody	-	-
 input-single-path/NativeNoKeyCustodyFixedAnyKeyLost.cfg	NativeNoKeyCustody	-	-
@@ -1161,6 +1167,8 @@ input-single-path/NativeNoKeyCustodyFixedBrief.cfg	NativeNoKeyCustody	-	-
 input-single-path/NativeNoKeyCustodyFixedKeyed.cfg	NativeNoKeyCustody	-	-
 input-single-path/NativeNoKeyCustodyFixedLate.cfg	NativeNoKeyCustody	-	-
 input-single-path/NativeNoKeyCustodyFixedRefused.cfg	NativeNoKeyCustody	-	-
+input-single-path/NativeNoKeyCustodyOrphanBefore.cfg	NativeNoKeyCustody	-	OrphanInputStarts
+input-single-path/NativeNoKeyCustodyOrphanBeforeKeyed.cfg	NativeNoKeyCustody	-	OrphanInputStarts
 input-single-path/NativeNoKeyCustodyRefusedBefore.cfg	NativeNoKeyCustody	-	NextInputStarts,SourcePinReleased
 input-single-path/NativeNoKeyCustodyRestartBefore.cfg	NativeNoKeyCustody	-	NextInputStarts,SourcePinReleased
 input-single-path/NativeNoKeyCustodyToldPinBefore.cfg	NativeNoKeyCustody	-	SourcePinReleased
