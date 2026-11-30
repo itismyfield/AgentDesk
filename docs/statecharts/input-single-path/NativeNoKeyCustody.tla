@@ -16,12 +16,15 @@ Patience == 2
 \* DropAnyKey: boot settles any record lacking key evidence (the rejected shortcut).
 \* Gate*: a record left with no outcome holds the boot gate. Today (GateBefore) for good; Gate reads
 \* its execution again at each query and lets an ended one through. GateLiveAsEnded, GateUnreadAsEnded
-\* and GateGoneAsEnded (a missing pane alone) misread it; GateBootOnly keeps what boot read.
+\* and GateGoneAsEnded (a missing pane alone) misread it; GateTrustsRetired takes the row's word; GateBootOnly keeps
+\* what boot read.
 Gates == Mode \in {"GateBefore", "Gate", "GateLiveAsEnded",
-                  "GateUnreadAsEnded", "GateGoneAsEnded", "GateBootOnly"}
+                  "GateUnreadAsEnded", "GateGoneAsEnded", "GateTrustsRetired", "GateBootOnly"}
 \* A missing pane alone says nothing of its provider: execution_end reads that process too.
 Gone == {"GoneAlive", "GoneUnconfirmed", "GoneEnded"}
-Over == {"Ended", "GoneEnded"}
+\* A Retired row is read again: RetiredEnd proves it, its provider lives, or the read does not say.
+Retired == {"RetiredProven", "RetiredLive", "RetiredUnread"}
+Over == {"Ended", "GoneEnded", "RetiredProven"}
 FixedLike == Mode = "Fixed" \/ Gates
 Reclaims == Mode \in {"Reclaim", "RetainedOnly", "DropAnyKey"} \/ FixedLike
 Defers == Mode = "RetainedOnly" \/ FixedLike
@@ -80,20 +83,21 @@ Restart == /\ pc = "Settled" /\ ~crashed /\ (keySent \/ notSent \/ retained)
               IN /\ notSent' = (notSent \/ settles)
                  /\ bootReady' = (notSent \/ settles \/ (anyKey /\ ~Gates))
            /\ crashed' = TRUE /\ custody' = FALSE /\ token' = FALSE /\ lock' = FALSE
-           /\ life' \in (IF Gates THEN {"Live", "Ended", "Unread"} \union Gone ELSE {"Live"})
+           /\ life' \in (IF Gates THEN {"Live", "Ended", "Unread"} \union Gone \union Retired ELSE {"Live"})
            /\ judged' = life'
            /\ UNCHANGED <<past, pc, anyKey, keySent, tries, retained, proof, next, pin, told>>
 \* Owner recovery of an adopted channel ACKs a pin whose history proves no key.
 Recover == /\ crashed /\ pin /\ notSent /\ Census /\ pin' = FALSE
            /\ UNCHANGED <<life, judged, past, pc, custody, token, notSent, anyKey, keySent, tries, lock, retained, proof, crashed, bootReady, next, told>>
-\* A clear retires the execution: the row ends, the record keeps no outcome. It may come or not.
-Clear == /\ Gates /\ crashed /\ life \notin Over /\ life' = "Ended"
+\* A clear retires an execution whose end it proved; the record keeps no outcome. It may come or not.
+Clear == /\ Gates /\ crashed /\ life \notin Over /\ life' = "RetiredProven"
          /\ UNCHANGED <<judged, past, pc, custody, token, notSent, anyKey, keySent, tries, lock, retained, proof, crashed, bootReady, next, pin, told>>
 \* The gate takes an unsettled record's execution as ended; nothing is written either way.
 Passes == CASE Mode = "Gate" -> life \in Over
             [] Mode = "GateLiveAsEnded" -> life \in Over \union {"Live"}
             [] Mode = "GateUnreadAsEnded" -> life \in Over \union {"Unread"}
             [] Mode = "GateGoneAsEnded" -> life \in Over \union Gone
+            [] Mode = "GateTrustsRetired" -> life \in Over \union Retired
             [] Mode = "GateBootOnly" -> judged \in Over
             [] OTHER -> FALSE
 \* Decision, HTTP and routine starts wait on boot readiness after a restart.
