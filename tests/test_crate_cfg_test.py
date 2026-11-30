@@ -493,7 +493,8 @@ fn helper() {}
         moved = 'include!("moved.rs");'
         self.write("src/real.rs", real)
         for base_dep in (real, 'include!("real.rs");\n'):
-            self.assert_rejected("d", [1], probe, dep=base_dep + moved, base_dep=base_dep)
+            with self.subTest(base_dep=base_dep):
+                self.assert_rejected("d", [1], probe, dep=base_dep + moved, base_dep=base_dep)
         self.assert_rejected("d", [1], probe, dep="mod moved;\n#[cfg(unix)] mod moved { pub use real::*; }")
         base_dep = "mod real {\n" + real + "}\n"
         self.assertEqual(self.cut(probe, dep=base_dep + moved, base_dep=base_dep).returncode, 0)
