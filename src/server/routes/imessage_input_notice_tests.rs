@@ -113,7 +113,7 @@ impl Fixture {
         )
         .await;
         crate::services::discord::ready_gateway_for_test(&shared, context);
-        let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = super::AppState {
             pg_pool: Some(pool.clone()),

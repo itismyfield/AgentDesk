@@ -559,7 +559,7 @@ mod tests {
                     hot_reload: false,
                     ..crate::config::PoliciesConfig::default()
                 };
-                crate::engine::PolicyEngine::new(&config).unwrap()
+                crate::ke_engine_test_host::policy_engine(&config).unwrap()
             });
             let witness = policy.as_ref().map(crate::engine::PolicyEngine::downgrade);
             if let Some(policy) = &policy {
