@@ -112,10 +112,7 @@ impl Owner {
 
     /// Claims the notice request due at `now`, in one commit: a due retry of the open request, or
     /// the latest stage whose time came. `None` when nothing is due; a clock gone back skips.
-    pub fn claim_hold_notice(
-        &mut self,
-        now: u64,
-    ) -> Result<Option<HoldNoticeRequest>, String> {
+    pub fn claim_hold_notice(&mut self, now: u64) -> Result<Option<HoldNoticeRequest>, String> {
         let Some(target) = self.notice_target() else {
             return Ok(None);
         };
