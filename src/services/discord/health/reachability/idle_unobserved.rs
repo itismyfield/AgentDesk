@@ -18,7 +18,7 @@ pub(in crate::services::discord::health) fn quiescent(
     if !(session.inflight_absence_confirmed && session.owned_executors_absent) {
         return false;
     }
-    let no_input = !mailbox.holds_input() && mailbox.pending_user_dispatch.is_none();
+    let no_input = mailbox.pending_user_dispatch.is_none();
     let no_turn = mailbox.cancel_token.is_none()
         && mailbox.active_request_owner.is_none()
         && mailbox.recovery_started_at.is_none()
