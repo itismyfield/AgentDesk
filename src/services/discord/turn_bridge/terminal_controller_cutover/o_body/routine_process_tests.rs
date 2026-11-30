@@ -186,3 +186,35 @@ async fn i8372_process_claim_rechecks_o_adoption_and_counts_legacy_transport() {
     })
     .await;
 }
+
+// The gate leaves a pinned process result to Legacy, yet its row stays unknown to cleanup: a drain
+// that read the row as Legacy would delete the message only the row names.
+#[tokio::test]
+async fn i8372_process_row_is_unknown_to_cleanup_and_keeps_its_message() {
+    use crate::services::discord::delete_ownership::reach_for_target;
+    use crate::services::discord::recovery_engine::o_cut_recorder;
+    use crate::services::discord::{inflight, status_panel_orphan_store as orphans};
+    with_isolated_runtime_root(|| async {
+        let (parent, channel, panel) = (9_837_221, 9_837_222, 9_837_223);
+        let provider = ProviderKind::Claude;
+        let _boot = test_override::force_channels(&[(parent, ClaudeTui)]);
+        assert_eq!(thread(channel, parent, false).peek(), Adoption::Deferred);
+        let mut state: InflightTurnState = serde_json::from_value(row(channel, parent)).unwrap();
+        state.injected_prompt_message_id = Some(panel);
+        inflight::save_inflight_state(&state).unwrap();
+        let saved = inflight::load_inflight_state_read_only(&provider, channel).unwrap();
+        let decision = bridge_o_body_peek_decision(ChannelId::new(channel), &saved, false);
+        assert_eq!(decision, Ok(false));
+
+        let reach = reach_for_target(&provider, channel);
+        assert_eq!(reach, cutover::CleanupReach::Unknown);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let discord = o_cut_recorder::start(channel).await;
+        orphans::enqueue(&provider, "hash", channel, panel);
+        let cleared = orphans::drain(&discord.http, &shared, &provider, "hash").await;
+        assert_eq!((cleared, discord.calls().len()), (0, 0), "deleted");
+        let kept = orphans::is_queued(&provider, "hash", channel, panel);
+        assert!(kept, "the kept panel stays queued");
+    })
+    .await;
+}
