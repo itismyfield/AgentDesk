@@ -1183,10 +1183,14 @@ pub(in crate::services::discord) async fn handle_event(
 
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 if !commit.accepted() {
-                    tracing::info!(
-                        "  [{ts}] ⏸ DRAIN: message from [{user_name}] in channel {} was not accepted into restart queue",
-                        channel_id
-                    );
+                    super::enqueue_loss::notify_if_lost(
+                        &ctx.http,
+                        &data.shared,
+                        (channel_id, new_message.id),
+                        &commit.mailbox_outcome,
+                        "drain_mode",
+                    )
+                    .await;
                     return Ok(());
                 }
                 tracing::info!(
@@ -1266,10 +1270,14 @@ pub(in crate::services::discord) async fn handle_event(
                         channel_id
                     );
                 } else {
-                    tracing::info!(
-                        "  [{ts}] ↪ IDLE-QUEUE: message from [{user_name}] was not accepted into channel {} backlog",
-                        channel_id
-                    );
+                    super::enqueue_loss::notify_if_lost(
+                        &ctx.http,
+                        &data.shared,
+                        (channel_id, new_message.id),
+                        &commit.mailbox_outcome,
+                        "idle_backlog",
+                    )
+                    .await;
                 }
                 return Ok(());
             }
