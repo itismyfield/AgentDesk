@@ -1,5 +1,5 @@
 //! The existing bound Herdr transaction, with no fallback to another host.
-use super::{BusyObservation, BusyOutcome, BusyReport, BusyState};
+use super::{BusyObservation, BusyOutcome, BusyReport, BusyState, HeldReason};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::busy_inject::{self, Request, Screen, Veto};
 use crate::services::claude_tui::composer_lock::DraftSighting;
@@ -193,10 +193,11 @@ pub(crate) use context::{Context, Source};
 pub use context::{Context, Source};
 
 mod reading {
-    use super::{BusyState, Source};
+    use super::{BusyState, HeldReason, Source};
 
     pub struct Reading {
         pub(in super::super) state: BusyState,
+        pub(in super::super) held_reason: Option<HeldReason>,
         pub(in super::super) source: Option<Source>,
         pub(in super::super) idle_verified: bool,
     }
@@ -281,14 +282,16 @@ impl Reading {
     fn idle() -> Self {
         Self {
             state: BusyState::Idle,
+            held_reason: None,
             source: None,
             idle_verified: true,
         }
     }
 
-    fn held() -> Self {
+    fn held(reason: HeldReason) -> Self {
         Self {
             state: BusyState::Held,
+            held_reason: Some(reason),
             source: None,
             idle_verified: false,
         }
@@ -313,6 +316,7 @@ pub fn observe(
     BusyObservation {
         context: Some(context),
         state: read.state,
+        held_reason: read.held_reason,
         source: read.source,
     }
 }
@@ -320,22 +324,29 @@ pub fn observe(
 impl Context {
     pub(super) fn read(&self) -> Reading {
         if !self.target.execution_alive() {
-            return Reading::held();
+            return Reading::held(HeldReason::ExecutionDead);
         }
         if self.cleared() || self.idle_ready() {
             return Reading::idle();
         }
-        if !(self.output_ready)(self.channel)
-            || !matches!(self.target.capture_ansi(-80), Some(capture) if !busy_inject::modal(&capture))
-        {
-            return Reading::held();
+        if !(self.output_ready)(self.channel) {
+            return Reading::held(HeldReason::OutputNotReady);
+        }
+        match self.target.capture_ansi(-80) {
+            None => return Reading::held(HeldReason::CaptureUnreadable),
+            Some(capture) if busy_inject::modal(&capture) => {
+                return Reading::held(HeldReason::Modal);
+            }
+            Some(_) => {}
         }
         crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
             // A clear delegates before a new file exists; no pane socket is read under this lock.
             if self.cleared() {
-                return Some(Reading::idle());
+                return Reading::idle();
             }
-            let source = self.current_source(authority)?;
+            let Some(source) = self.current_source(authority) else {
+                return Reading::held(HeldReason::SourceMissing);
+            };
             let state = crate::services::tui_turn_state::observe_claude_jsonl_running_turn_state(
                 &source.id.path,
             );
@@ -343,21 +354,21 @@ impl Context {
                 .current_source(authority)
                 .is_none_or(|again| again.id != source.id)
             {
-                return None;
+                return Reading::held(HeldReason::SourceChanged);
             }
-            let state = match state {
-                crate::services::tui_turn_state::TuiTurnState::Idle => BusyState::Idle,
-                state if state.is_busy() => BusyState::Busy,
-                _ => BusyState::Held,
+            let (state, held_reason) = match state {
+                crate::services::tui_turn_state::TuiTurnState::Idle => (BusyState::Idle, None),
+                state if state.is_busy() => (BusyState::Busy, None),
+                _ => (BusyState::Held, Some(HeldReason::JsonlUnknown)),
             };
-            Some(Reading {
+            Reading {
                 state,
+                held_reason,
                 source: Some(source),
                 idle_verified: false,
-            })
+            }
         })
-        .flatten()
-        .unwrap_or_else(Reading::held)
+        .unwrap_or_else(|| Reading::held(HeldReason::SourceAuthorityBusy))
     }
 
     // This only delegates; the Idle driver reserves and checks again before its first key.

@@ -506,6 +506,7 @@ fn decided(channel: ChannelId, decision: &str, reason: &str, observation: &BusyO
         decision,
         reason,
         screen = ?observation.state(),
+        held_reason = observation.held_reason(),
         "herdr busy entry decision"
     );
 }
