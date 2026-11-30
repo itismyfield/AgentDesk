@@ -220,6 +220,54 @@ class RecordedDiagnostics(unittest.TestCase):
                                   "spans": [{"file_name": str(root / "src/a/mod.rs"), "line_start": 1, "line_end": 1}]}]}
             return w.resolve(diag, r, UPPER)
 
+    def lower_reexport(self, sources, name, line, sides=None):
+        """resolve() of lower's E0364 `name is only public within the crate` at src/a/mod.rs:`line`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {}
+            for rel, text in sources.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+                files[rel] = tuple(Path(rel).with_suffix("").parts[1:])
+                if files[rel][-1] == "mod":
+                    files[rel] = files[rel][:-1]
+            by_module = {m: f for f, m in files.items()}
+            layout = SimpleNamespace(
+                crate="LOW", x_files=set(files), module_at=lambda rel, line: files[rel],
+                side_of=lambda rel, line=None: (sides or {}).get(rel, "x"),
+                locate=lambda m: (by_module[m], 1, 10 ** 9) if m in by_module else None)
+            w = vistool.Widener(layout, root, UPPER)
+            r = vistool.Resolver(root, UPPER, "src/probe_lower_lib.rs", "src/lib.rs")
+            diag = {"level": "error", "code": {"code": "E0364"},
+                    "message": f"`{name}` is only public within the crate, and cannot be re-exported outside",
+                    "children": [], "spans": [{"is_primary": True, "file_name": str(root / "src/a/mod.rs"),
+                                               "line_start": line, "line_end": line}]}
+            return w.resolve(diag, r, root, "lower", "probe_lower")
+
+    def test_lower_reexport_through_an_imported_module_name(self):
+        # VIS-KE round 2: `use crate::services::dispatches::notify_recovery;` then the widened
+        # `pub use notify_recovery::{..};` (reconcile.rs). `notify_recovery` is this module's import, not
+        # another crate: the `pub(crate) fn` behind it widens, and lower's E0364 is an edit, not a lower error.
+        got = self.lower_reexport({"src/a/mod.rs": "use crate::b::inner;\n\npub use inner::{Deep, Other};\n",
+                                   "src/b/mod.rs": "pub(crate) mod inner;\n",
+                                   "src/b/inner.rs": "pub(crate) fn Other() {}\npub(crate) async fn Deep() {}\n"},
+                                  "Deep", 3)
+        self.assertEqual(got, ({("src/b/inner.rs", 1): ("item",)}, "edit"))
+        # The imported module in an above file is still cut residue: no `pub use` of an above item.
+        above = self.lower_reexport({"src/a/mod.rs": "use crate::b::inner;\npub use inner::Deep;\n",
+                                     "src/b/inner.rs": "pub(crate) fn Deep() {}\n"}, "Deep", 2,
+                                    sides={"src/b/inner.rs": "above"})
+        self.assertEqual((above[0], above[1][0]), ({}, "cut_residue"))
+
+    def test_lower_reexport_of_a_task_local_static(self):
+        # VIS-KE round 2: `CONTROL_TEST_PAUSE` is declared inside `tokio::task_local! { pub(crate) static .. }`;
+        # its visibility token sits in the macro body, which is not item level.
+        got = self.lower_reexport({"src/a/mod.rs": "pub use self::inner::{PAUSE, Pause};\nmod inner;\n",
+                                   "src/a/inner.rs": "pub enum Pause {}\n\ntokio::task_local! {\n"
+                                                     "    pub(crate) static PAUSE: (Pause, u32);\n}\n"},
+                                  "PAUSE", 1)
+        self.assertEqual(got, ({("src/a/inner.rs", 3): ("item",)}, "edit"))
+
     def test_already_pub_glob_reexport_is_followed(self):
         # `pub use inner::*;` re-exports only what is visible; the note points at the glob line.
         got = self.glob_follow({"src/a/mod.rs": "pub use inner::*;\nmod inner;\n",
@@ -708,6 +756,60 @@ class LoopGuard(unittest.TestCase):
                            "text": [{"text": "pub use probe_lower::core;"}]}]}
         ok, line, *_ = self.scripted([([], [gone])])
         self.assertEqual((ok, line.split(" crate=")[0]), (False, "VISTOOL_FAIL upper_probe_broken"))
+
+    def test_patch_and_apply_start_from_head_not_the_probe_text(self):
+        # VIS-KE: transform_lower opens `pub(crate) mod store;` in lower's services/mod.rs. An edit in that same
+        # file must not carry the probe's `pub mod store;` into the patch or trip --apply's dirty check.
+        def leaked(repo):
+            mod = repo / "src/services/mod.rs"
+            mod.write_text(mod.read_text() + "\npub(crate) struct Leaked;\n")
+            split(["core", "services", "services::store"], ["(root)", "app", "services::web"], path=repo / "partition.json")
+
+        ok, line, calls, status, patched, manifest = self.scripted(
+            [([leak("crate-private", "Leaked", "src/services/mod.rs", 8)], []), ([], [])], leaked)
+        self.assertTrue(ok, (line, manifest.get("fail")))
+        self.assertEqual((status, patched), (" M src/services/mod.rs\n", True))
+        self.assertEqual([e["after"] for e in manifest["final_edits"]], ["pub struct Leaked;"])
+
+    def test_resume_starts_from_a_previous_runs_edits(self):
+        # --resume: the edits a stopped run found go into both copies before round 1; a stale manifest stops.
+        leaked = leak("crate-private", "Leaked", "src/services/mod.rs", 8)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, git = fixture_repo(Path(tmp))
+            mod = repo / "src/services/mod.rs"
+            mod.write_text(mod.read_text() + "\npub(crate) struct Leaked;\n")
+            split(["core", "services", "services::store"], ["(root)", "app", "services::web"], path=repo / "partition.json")
+            subprocess.run(git + ["commit", "-qam", "leak"], check=True)
+            calls = []
+
+            def fake(rounds):
+                def run(cargo, cwd, args, target_dir, own_root, manifest=None):
+                    calls.append(cwd.name)
+                    got = rounds[calls.count("lower") - 1][cwd.name == "upper"]
+                    return [{"_test": False, **d, "_root": str(cwd)} for d in got], 0.1
+                return run
+
+            def run(rounds, out, **more):
+                calls.clear()
+                with mock.patch.object(vistool, "run_check", fake(rounds)):
+                    return vistool.vistool(repo, repo / "partition.json", "LOW", out_dir=Path(tmp) / out,
+                                           log=lambda *a, **k: None, **more)
+
+            # The first run stops after round 1 (max_iters=1) with its edit in the manifest only.
+            ok, line, first = run([([leaked], []), ([], [])], "one", max_iters=1)
+            self.assertEqual((ok, line.split(" crate=")[0], len(first["final_edits"])), (False, "VISTOOL_FAIL max_iters", 1))
+            saved = Path(tmp) / "one" / "vistool-LOW-manifest.json"
+            ok, line, second = run([([], [])], "two", apply=True, resume=saved)
+            self.assertTrue(ok, (line, second.get("fail")))
+            self.assertEqual((calls, second["resumed"]["edits"]), (["lower", "upper"], 1))
+            self.assertIn("pub struct Leaked;", mod.read_text())
+            self.assertIn("pub(crate) mod store;", mod.read_text())
+            subprocess.run(git[:3] + ["checkout", "-q", "--", "."], check=True)
+            stale = json.loads(saved.read_text())
+            stale["final_edits"][0]["before"] = "pub(crate) struct Other;"
+            saved.write_text(json.dumps(stale))
+            ok, line, third = run([([], [])], "three", apply=True, resume=saved)
+            self.assertEqual((ok, third["fail"]["reason"]), (False, "resume_mismatch"))
 
     def test_lower_edit_leaves_the_upper_reexport_in_place(self):
         # LOW's services/mod.rs holds a leaked type next to `mod store;`, which upper replaced by a re-export

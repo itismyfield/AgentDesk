@@ -23,6 +23,8 @@ items, foreign impls and macro paths are classified and reported, not fixed.
 
 stdout line 1 is `VISTOOL_OK ...` or `VISTOOL_FAIL <reason> ...` (exit 2). `--apply` writes the patch into the
 worktree only on success; the manifest and the (partial) patch go to `--out-dir` and are never committed.
+The patch and `--apply` start from HEAD's text (only widened lines change); `--resume <manifest>` re-applies a
+stopped run's `final_edits` (same crate, its files unchanged since its head, every `before` checked) before round 1.
 `--out-dir` also gets `vistool-<X>-test-cfg.json` (vistool_testcfg.py): every upper test use of a lower
 `#[cfg(test)]` item. `--real <workspace> --lower <member>` runs the same rounds on an existing member crate
 (vistool_real.py) and fails unless no residue is left.
@@ -619,6 +621,22 @@ def item_level_lines(lines):
     return out
 
 
+LOCAL_MACRO = re.compile(r"^\s*(?:[\w:]+::)?\w+_local!\s*\{\s*$")
+
+
+def local_statics(lines, levels, first, last, name):
+    """`static name` lines inside a module-level `thread_local! {` / `tokio::task_local! {` block in
+    [first - 1, last): the macro body holds the declaration and its visibility token."""
+    out, opener = [], None
+    for j in range(max(first - 1, 0), min(last, len(lines))):
+        if j in levels:
+            opener = j if LOCAL_MACRO.match(lines[j]) else None
+            continue
+        if opener is not None and re.match(r"^\s*(?:(?:" + VIS + r")\s+)?static\s+" + re.escape(name) + r"\b", lines[j]):
+            out.append(j)
+    return out
+
+
 def widen_line(line, to="pub"):
     """`to` (`pub`, or the `pub(crate)` notch) for the item on this line; None if it is already that wide or
     not an item."""
@@ -704,6 +722,8 @@ def widen_field(line):
 
 def apply_op(line, op):
     """One widening on one line; ops on the same line commute (prefix vs. tuple fields vs. field)."""
+    if op[0] == "line":
+        return op[1]  # a resumed edit (--resume): the line a previous run of the tool wrote
     if op[0] == "item":
         new = widen_line(line)
     elif op[0] == "crate":
@@ -882,6 +902,13 @@ class Widener:
             segs = list(segs)
             module = module_path(segs, base)
             found = self.layout.locate(module)
+            alias = self._binding(rel, base, segs[0], index) if found is None and segs else None
+            if alias is not None:
+                # `use crate::x::inner;` then `pub(crate) use inner::{a, b};`: the first segment is a name this
+                # module imported, not another crate (reconcile.rs over dispatches::notify_recovery).
+                segs = alias + segs[1:]
+                module = module_path(segs, base)
+                found = self.layout.locate(module)
             if found is None:
                 if named and segs and segs[0] not in ("crate", "self", "super") and \
                         self.layout.locate(base + (segs[0],)) is None:
@@ -909,6 +936,8 @@ class Widener:
                     if j in levels and find_item_line(tl, j, j, orig, "item") == j
                     and self.layout.module_at(target, j + 1) == module and (target, j) != (rel, index)]
             is_use = lambda j: ITEM.match(tl[j]).group("kw") == "use"
+            if not cand:
+                cand = local_statics(tl, levels, first, last, orig)
             direct = [j for j in cand if not is_use(j) or orig in use_leaf_names(use_text(tl, j))]
             globs = [j for j in cand if j not in direct and ITEM.match(tl[j]).group("vis")]
             for j in direct or globs:
@@ -935,6 +964,20 @@ class Widener:
         if not edits:
             return {}, ("unresolved", f"`{name}` behind {rel}:{index + 1} {ALREADY_PUB}")
         return edits, "edit"
+
+    def _binding(self, rel, module, name, skip):
+        """Path segments a module-level `use` of `module` in `rel` binds to `name` (not a glob), else None."""
+        if name in ("crate", "self", "super"):
+            return None
+        lines, levels = self.lines(rel), self._levels(rel)
+        for j in sorted(levels):
+            m = ITEM.match(lines[j])
+            if j == skip or not m or m.group("kw") != "use" or self.layout.module_at(rel, j + 1) != module:
+                continue
+            hit = [list(p) + [o] for p, o, b in use_entries(use_text(lines, j)) if b == name and o != "*"]
+            if hit:
+                return hit[0]
+        return None
 
     def _resolve_module(self, module, hops):
         """(module that locates, or None when it lives in another crate; ops widening the `use` lines that
@@ -983,6 +1026,20 @@ class Widener:
         if index is None:
             return {}, ("unresolved", f"field {owner}.{field} not found from {rel}:{sline + 1}")
         return self._edit(rel, index, ("field",), f"{owner}.{field}")
+
+    def preload(self, edits):
+        """--resume: re-apply a previous run's `final_edits` ({file, line, before, after}) to both copies.
+        Every `before` must still be the line here, so a stale manifest stops the run before round 1."""
+        ops = {}
+        for e in edits:
+            rel, index = e["file"], e["line"] - 1
+            if self._place(rel, index + 1):
+                raise VisFail("resume_mismatch", f"{rel}:{index + 1} {self._place(rel, index + 1)[1]}")
+            lines = self.lines(rel)
+            if index >= len(lines) or lines[index] != e["before"]:
+                raise VisFail("resume_mismatch", f"{rel}:{index + 1} is not `{e['before'].strip()}`")
+            ops[(rel, index)] = {("line", e["after"])}
+        return self.apply(ops)
 
     def apply(self, ops):
         """Apply {(rel, idx): {op, ...}} to the text and both probe copies; returns {(rel, idx): new line}.
@@ -1281,6 +1338,15 @@ def unified_patch(original, final):
     return "".join(chunks)
 
 
+def head_texts(repo, head, rels, fallback):
+    """{rel: lines} of each file at `head` (git show); a file git cannot show keeps `fallback[rel]`."""
+    out = {}
+    for rel in rels:
+        proc = subprocess.run(["git", "-C", str(repo), "show", f"{head}:{rel}"], capture_output=True)
+        out[rel] = proc.stdout.decode("utf-8").split("\n") if proc.returncode == 0 else list(fallback[rel])
+    return out
+
+
 def changed_pairs(original, final):
     pairs = []
     for rel in sorted(final):
@@ -1340,13 +1406,14 @@ class ShadowProbe:
 
 
 def vistool(repo, partition_path, crate, *, out_dir, max_iters=10, apply=False, keep_probe=False,
-            cargo="cargo", log=print):
+            cargo="cargo", log=print, resume=None):
     repo = Path(repo).resolve()
     return run_probe(ShadowProbe(repo, partition_path, crate), repo, out_dir=out_dir, max_iters=max_iters,
-                     apply=apply, keep_probe=keep_probe, cargo=cargo, log=log)
+                     apply=apply, keep_probe=keep_probe, cargo=cargo, log=log, resume=resume)
 
 
-def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=False, cargo="cargo", log=print):
+def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=False, cargo="cargo", log=print,
+              resume=None):
     """The widening rounds shared by shadow and real mode; `probe` owns the copies and the cargo calls."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1358,6 +1425,17 @@ def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=Fal
     try:
         layout, resolver = probe.prepare(manifest)
         widener = Widener(layout, probe.lower, probe.upper)
+        if resume:
+            # A previous run's edits (same head) go in before round 1, so its rounds are not paid again.
+            prior = json.loads(Path(resume).read_text("utf-8"))
+            files = sorted({e["file"] for e in prior.get("final_edits", [])})
+            moved = prior.get("head") != head and (not prior.get("head") or subprocess.run(
+                ["git", "-C", str(repo), "diff", "--quiet", prior["head"], head, "--", *files]).returncode != 0)
+            if prior.get("crate") != probe.crate or moved:
+                # Another head is fine only when none of the files its edits touch changed in between.
+                raise VisFail("resume_mismatch", f"{resume}: head {prior.get('head')} crate {prior.get('crate')}")
+            manifest["resumed"] = {"from": str(resume), "edits": len(widener.preload(prior.get("final_edits", [])))}
+            log(f"vistool: resumed {manifest['resumed']['edits']} edits from {resume}", file=sys.stderr)
         restricted = restricted_defs(layout, widener.lines)
         while True:
             iters += 1
@@ -1429,7 +1507,8 @@ def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=Fal
             if low_err:
                 manifest["lower_errors"] = [f"{code_of(d)} {where(d, resolver)} {d.get('message')}"
                                             for d in low_err[:20]]
-                raise VisFail("lower_probe_broken" if iters == 1 and not manifest["edits"] else "lower_broken",
+                raise VisFail("lower_probe_broken" if iters == 1 and not manifest["edits"] and not resume
+                              else "lower_broken",
                               manifest["lower_errors"][0])
             if outside:
                 manifest["outside"] = outside[:50]
@@ -1472,7 +1551,16 @@ def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=Fal
             out_dir / f"vistool-{label}-test-cfg.json", test_cfg, resolver, layout, read_original,
             {"tool": VERSION, "mode": probe.mode, "crate": probe.crate, "head": head})
     pairs = changed_pairs(original, final)
-    patch = unified_patch(original, final)
+    # `original` is lower's probe text, where transform_lower already opened `mod` lines; the patch and
+    # --apply start from HEAD's text with only the widened lines replaced (same line count either way).
+    base, on_head = head_texts(repo, head, sorted({p[0] for p in pairs}), original), {}
+    for rel, n, before, after in pairs:
+        if len(base[rel]) != len(original[rel]) or base[rel][n - 1] != before:
+            if status == "ok":
+                status, reason = "fail", VisFail("probe_line_conflict", f"{rel}:{n}")
+            continue
+        on_head.setdefault(rel, list(base[rel]))[n - 1] = after
+    patch = unified_patch(base, {rel: on_head.get(rel, base[rel]) for rel in base})
     bad = self_classify(pairs)
     edits_final = []
     for rel, n, before, after in pairs:
@@ -1500,14 +1588,13 @@ def run_probe(probe, repo, *, out_dir, max_iters=10, apply=False, keep_probe=Fal
     if status == "ok":
         (out_dir / f"vistool-{label}.patch").write_text(patch, "utf-8")
         if apply:
-            for rel in sorted(final):
-                if read_lines(repo / rel) != original[rel]:
+            for rel in sorted(on_head):
+                if read_lines(repo / rel) != base[rel]:
                     status, reason = "fail", VisFail("dirty_worktree", rel)
                     break
             else:
-                for rel in sorted(final):
-                    if final[rel] != original[rel]:
-                        write_lines(repo / rel, final[rel])
+                for rel in sorted(on_head):
+                    write_lines(repo / rel, on_head[rel])
                 manifest["applied"] = True
     if status != "ok":
         manifest.setdefault("fail", {"reason": reason.reason, "detail": reason.detail})
@@ -1535,6 +1622,8 @@ def main(argv=None):
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--keep-probe", action="store_true")
     ap.add_argument("--cargo", default="cargo")
+    ap.add_argument("--resume", metavar="MANIFEST",
+                    help="shadow mode: start from a previous run's final_edits (same head and crate)")
     args = ap.parse_args(argv)
     common = dict(out_dir=args.out_dir, max_iters=args.max_iters, apply=args.apply, keep_probe=args.keep_probe,
                   cargo=args.cargo)
@@ -1552,7 +1641,7 @@ def main(argv=None):
         if not args.crate:
             ap.error("--crate is required (or --real WORKSPACE --lower DIR)")
         try:
-            ok, line, manifest = vistool(args.repo, args.partition, args.crate, **common)
+            ok, line, manifest = vistool(args.repo, args.partition, args.crate, resume=args.resume, **common)
         except VisFail as exc:
             print(f"VISTOOL_FAIL {exc.reason} crate={args.crate} iters=0")
             print(exc.detail, file=sys.stderr)
