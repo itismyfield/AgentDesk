@@ -1,0 +1,519 @@
+# Verbatim excerpts of b2178c58d9 (` `/`-`) and of the 2,000-edit visibility patch on it (` `/`+`).
+@@ owner_input_owner src/services/scheduled_messages/owner_input.rs:188-189
+ #[cfg(any(test, feature = "test-support"))]
+-tokio::task_local! { pub(crate) static OWNER: ChannelMailboxHandle; }
++tokio::task_local! { pub static OWNER: ChannelMailboxHandle; }
+@@ owner_input_rejection src/services/scheduled_messages/owner_input.rs:402-403
+ #[cfg(any(test, feature = "test-support"))]
+-tokio::task_local! { pub(crate) static REJECTION_TEST: (PgPool,tokio::sync::mpsc::UnboundedSender<bool>); }
++tokio::task_local! { pub static REJECTION_TEST: (PgPool,tokio::sync::mpsc::UnboundedSender<bool>); }
+@@ persistent_target_pause src/services/routines/session_control/persistent_target.rs:14-17
+ #[cfg(any(test, feature = "test-support"))]
+ tokio::task_local! {
+-    pub(crate) static CONTROL_TEST_PAUSE: (ControlPause, Arc<tokio::sync::Barrier>);
++    pub static CONTROL_TEST_PAUSE: (ControlPause, Arc<tokio::sync::Barrier>);
+ }
+@@ registry_purge_methods src/services/turn_orchestrator/registry_purge.rs:231-317
+-pub(crate) async fn retry_while_closed<R: RefusedClosed, Fut: Future<Output = R>>(
++pub async fn retry_while_closed<R: RefusedClosed, Fut: Future<Output = R>>(
+     channel_id: ChannelId,
+     mut resolve: impl FnMut() -> Option<ChannelMailboxHandle>,
+     mut op: impl FnMut(ChannelMailboxHandle) -> Fut,
+ ) -> Option<(ChannelMailboxHandle, R)> {
+     for attempt in 1..=CLOSED_RETRY_ATTEMPTS {
+         let handle = resolve()?;
+         let reply = op(handle.clone()).await;
+         if !reply.refused_closed() {
+             return Some((handle, reply));
+         }
+         if attempt == CLOSED_RETRY_ATTEMPTS {
+             tracing::error!(
+                 channel = channel_id.get(),
+                 "request still refused by a purge-tombstoned mailbox after retries"
+             );
+             return Some((handle, reply));
+         }
+         tokio::task::yield_now().await;
+     }
+     unreachable!("loop always returns by the final attempt");
+ }
+
+ impl ChannelMailboxRegistry {
+     /// #3297 r3 — enqueue that survives a purge-tombstone race: on a
+     /// [`EnqueueRefusalReason::MailboxClosed`] refusal, re-resolve the channel
+     /// through the registry (minting a fresh actor once the purge unlink
+     /// lands) and replay. Any other outcome — success, dedup refusal,
+     /// persistence error, actor-unreachable — is returned unchanged, so
+     /// callers keep their existing semantics.
+-    pub(crate) async fn enqueue_with_closed_retry(
++    pub async fn enqueue_with_closed_retry(
+         &self,
+         channel_id: ChannelId,
+         intervention: Intervention,
+         persistence: QueuePersistenceContext,
+         observed: Option<ClaimObservation>,
+     ) -> EnqueueInterventionResult {
+         for attempt in 1..=CLOSED_RETRY_ATTEMPTS {
+             let result = self
+                 .handle(channel_id)
+                 .enqueue_observed(intervention.clone(), persistence.clone(), observed)
+                 .await;
+             if result.refusal_reason != Some(EnqueueRefusalReason::MailboxClosed) {
+                 return result;
+             }
+             if attempt == CLOSED_RETRY_ATTEMPTS {
+                 tracing::error!(
+                     channel = channel_id.get(),
+                     "enqueue still refused by a purge-tombstoned mailbox after retries"
+                 );
+                 return result;
+             }
+             tokio::task::yield_now().await;
+         }
+         unreachable!("loop always returns by the final attempt");
+     }
+
+     /// #3297 r3 — recovery kickoff with the same tombstone-refusal retry as
+     /// [`Self::enqueue_with_closed_retry`], keyed on
+     /// `RecoveryKickoffResult::refused_closed`.
+-    pub(crate) async fn recovery_kickoff_with_closed_retry(
++    pub async fn recovery_kickoff_with_closed_retry(
+         &self,
+         channel_id: ChannelId,
+         cancel_token: Arc<CancelToken>,
+         request_owner: UserId,
+         user_message_id: Option<MessageId>,
+     ) -> RecoveryKickoffResult {
+         for attempt in 1..=CLOSED_RETRY_ATTEMPTS {
+             let result = self
+                 .handle(channel_id)
+                 .recovery_kickoff(cancel_token.clone(), request_owner, user_message_id)
+                 .await;
+             if !result.refused_closed() {
+                 return result;
+             }
+             if attempt == CLOSED_RETRY_ATTEMPTS {
+                 tracing::error!(
+                     channel = channel_id.get(),
+                     "recovery kickoff still refused by a purge-tombstoned mailbox after retries"
+                 );
+                 return result;
+             }
+             tokio::task::yield_now().await;
+         }
+         unreachable!("loop always returns by the final attempt");
+     }
+ }
+@@ registry_purge_fields src/services/turn_orchestrator/registry_purge.rs:231-252,319-339
+-pub(crate) async fn retry_while_closed<R: RefusedClosed, Fut: Future<Output = R>>(
++pub async fn retry_while_closed<R: RefusedClosed, Fut: Future<Output = R>>(
+     channel_id: ChannelId,
+     mut resolve: impl FnMut() -> Option<ChannelMailboxHandle>,
+     mut op: impl FnMut(ChannelMailboxHandle) -> Fut,
+ ) -> Option<(ChannelMailboxHandle, R)> {
+     for attempt in 1..=CLOSED_RETRY_ATTEMPTS {
+         let handle = resolve()?;
+         let reply = op(handle.clone()).await;
+         if !reply.refused_closed() {
+             return Some((handle, reply));
+         }
+         if attempt == CLOSED_RETRY_ATTEMPTS {
+             tracing::error!(
+                 channel = channel_id.get(),
+                 "request still refused by a purge-tombstoned mailbox after retries"
+             );
+             return Some((handle, reply));
+         }
+         tokio::task::yield_now().await;
+     }
+     unreachable!("loop always returns by the final attempt");
+ }
+ /// #3029(D): outcome of a `PurgeQueue` request.
+ #[derive(Debug, Default, Clone, Eq, PartialEq)]
+-pub(crate) struct PurgeQueueResult {
++pub struct PurgeQueueResult {
+     /// The protected queued head refused the purge; queue and files are left untouched.
+-    pub(crate) queued_head_refused: bool,
++    pub queued_head_refused: bool,
+     /// Number of intervention-queue entries drained.
+-    pub(crate) drained: usize,
++    pub drained: usize,
+     /// Number of persisted pending-queue/dispatch files removed across token
+     /// namespaces for this channel.
+     pub(crate) disk_files_removed: usize,
+     /// Whether the request also released a *cancelled* active-turn anchor
+     /// (only possible when `clear_cancelled_active_anchor` was requested and
+     /// the anchored token was already cancelled).
+     pub(crate) cleared_active_anchor: bool,
+     /// Own queue/marker entries the empty save and marker delete could unlink; `None` = unknown.
+     #[allow(dead_code)]
+     pub(crate) own_files_removed: Option<usize>,
+     /// In-memory queue length when the purge replied, after any rollback.
+     #[allow(dead_code)]
+-    pub(crate) queue_len_after: usize,
++    pub queue_len_after: usize,
+ }
+@@ dispatch_create src/dispatch/dispatch_create.rs:533-571
+ fn block_on_dispatch_pg<F, T>(
+     pool: &PgPool,
+     future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
+ ) -> Result<T>
+ where
+     F: std::future::Future<Output = Result<T>> + Send + 'static,
+     T: Send + 'static,
+ {
+     crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| {
+         anyhow::anyhow!("{error}")
+     })
+ }
+
+ fn normalize_required_capabilities(required: serde_json::Value) -> Option<serde_json::Value> {
+     match &required {
+         serde_json::Value::Null => None,
+         serde_json::Value::Object(map) if map.is_empty() => None,
+         _ => Some(required),
+     }
+ }
+
+-pub(crate) fn dispatch_required_capabilities_from_routing(
++pub fn dispatch_required_capabilities_from_routing(
+     context: &serde_json::Value,
+     dispatch_type: &str,
+     routing: &crate::config::ClusterDispatchRoutingConfig,
+ ) -> Option<serde_json::Value> {
+     if let Some(required) = context.get("required_capabilities") {
+         return normalize_required_capabilities(required.clone());
+     }
+     if routing.is_opted_out(dispatch_type) || routing.default_preferred_labels.is_empty() {
+         return None;
+     }
+
+     Some(json!({
+         "preferred": {
+             "labels": routing.default_preferred_labels.clone(),
+         }
+     }))
+ }
+@@ dispatch_status src/dispatch/dispatch_status.rs:225-236,911-937
+ pub(super) fn block_on_dispatch_pg<F, T>(
+     pool: &PgPool,
+     future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
+ ) -> Result<T>
+ where
+     F: std::future::Future<Output = Result<T>> + Send + 'static,
+     T: Send + 'static,
+ {
+     crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| {
+         anyhow::anyhow!("{error}")
+     })
+ }
+ #[allow(clippy::too_many_arguments)]
+-pub(crate) async fn set_dispatch_status_on_pg_tx_async(
++pub async fn set_dispatch_status_on_pg_tx_async(
+     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+     dispatch_id: &str,
+     to_status: &str,
+     result: Option<&serde_json::Value>,
+     transition_source: &str,
+     allowed_from: Option<&[&str]>,
+     touch_completed_at: bool,
+     suppress_auto_queue_finalize: bool,
+     deferred_observability: Option<&mut Vec<DeferredDispatchObservability>>,
+ ) -> Result<usize> {
+     set_dispatch_status_on_pg_tx_with_sync(
+         tx,
+         dispatch_id,
+         to_status,
+         result,
+         transition_source,
+         allowed_from,
+         touch_completed_at,
+         true,
+         false,
+         suppress_auto_queue_finalize,
+         deferred_observability,
+     )
+     .await
+ }
+@@ control_cancelable src/services/turn_orchestrator/queued_head/v2/control.rs:300-315,325-341,427-427
+ impl Owner {
+     fn cancelable_items(&self) -> impl Iterator<Item = (&PendingQueueItem, bool)> {
+         let queued = self
+             .snapshot
+             .items
+             .iter()
+             .skip(untried(self))
+             .map(|item| (item, false));
+         let retained = self
+             .snapshot
+             .retained_inputs
+             .iter()
+             .filter(|entry| super::retained::requeueable(entry, &self.snapshot.terminal_identities))
+             .flat_map(|entry| entry.input.members().map(|item| (item, true)));
+         queued.chain(retained)
+     }
+     /// Counts all cancelable originals before text search can hide an ID collision.
+-    pub(crate) fn cancelable(&self) -> Vec<(u64, u64, Option<u64>, String, bool)> {
++    pub fn cancelable(&self) -> Vec<(u64, u64, Option<u64>, String, bool)> {
+         let counts = self.cancelable_primary_counts();
+         self.cancelable_items()
+             .filter(|(item, _)| counts.get(&item.message_id) == Some(&1))
+             .map(|(item, retained)| {
+                 (
+                     item.author_id,
+                     item.message_id,
+                     item.created_at_wall_time_ms,
+                     item.text.clone(),
+                     retained,
+                 )
+             })
+             .collect()
+     }
+
+ }
+@@ control_claimed src/services/turn_orchestrator/queued_head/v2/control.rs:300-315,343-361,427-427
+ impl Owner {
+     fn cancelable_items(&self) -> impl Iterator<Item = (&PendingQueueItem, bool)> {
+         let queued = self
+             .snapshot
+             .items
+             .iter()
+             .skip(untried(self))
+             .map(|item| (item, false));
+         let retained = self
+             .snapshot
+             .retained_inputs
+             .iter()
+             .filter(|entry| super::retained::requeueable(entry, &self.snapshot.terminal_identities))
+             .flat_map(|entry| entry.input.members().map(|item| (item, true)));
+         queued.chain(retained)
+     }
+     /// without a provider turn; an origin waiting on them is owed `Completed`.
+-    pub(crate) fn complete_claimed_locally(
++    pub fn complete_claimed_locally(
+         &mut self,
+         claimed: (&Front, u64),
+         followers: usize,
+     ) -> Result<(), String> {
+         self.take_claimed(claimed, followers, TerminalOutcome::Completed)
+     }
+
+     /// Takes the same claimed input when it was refused before any provider write; an origin
+     /// waiting on it is owed `Failed`, never a completion.
+-    pub(crate) fn fail_claimed_locally(
++    pub fn fail_claimed_locally(
+         &mut self,
+         claimed: (&Front, u64),
+         followers: usize,
+     ) -> Result<(), String> {
+         self.take_claimed(claimed, followers, TerminalOutcome::Failed)
+     }
+
+ }
+@@ admission src/services/imsg_reply/admission.rs:135-247
+ /// Authorize before reserving an origin; only the INSERT winner can enter the backend.
+-pub(crate) async fn deliver_once<A, AF, D, DF, S>(
++pub async fn deliver_once<A, AF, D, DF, S>(
+     pool: &PgPool,
+     input: &AdmissionInput<'_>,
+     source: &str,
+     authorize: A,
+     deliver: D,
+     serialize: S,
+ ) -> AdmissionResponse
+ where
+     A: FnOnce() -> AF,
+     AF: Future<Output = Result<(), HumanInputError>>,
+     D: FnOnce() -> DF,
+     DF: Future<Output = Result<HumanInputDelivery, HumanInputError>>,
+     S: FnOnce(Result<HumanInputDelivery, HumanInputError>) -> AdmissionResponse,
+ {
+     let hash = request_hash(input);
+     deliver_with_hash(pool, (input, source, &hash), authorize, deliver, serialize).await
+ }
+
+-pub(crate) async fn deliver_with_hash<A, AF, D, DF, S>(
++pub async fn deliver_with_hash<A, AF, D, DF, S>(
+     pool: &PgPool,
+     (input, source, request_hash): (&AdmissionInput<'_>, &str, &str),
+     authorize: A,
+     deliver: D,
+     serialize: S,
+ ) -> AdmissionResponse
+ where
+     A: FnOnce() -> AF,
+     AF: Future<Output = Result<(), HumanInputError>>,
+     D: FnOnce() -> DF,
+     DF: Future<Output = Result<HumanInputDelivery, HumanInputError>>,
+     S: FnOnce(Result<HumanInputDelivery, HumanInputError>) -> AdmissionResponse,
+ {
+     if let Err(error) = authorize().await {
+         return serialize(Err(error));
+     }
+     let Ok(person_id) = i64::try_from(input.author_id) else {
+         return failure(StatusCode::UNPROCESSABLE_ENTITY, "invalid_author_id");
+     };
+     let channel_id = input.channel_id.to_string();
+     let identity = AdmissionIdentity {
+         origin_id: input.origin_id,
+         agent_id: input.agent_id,
+         channel_id: &channel_id,
+         person_id,
+         request_hash,
+     };
+     let reserved = if source == "imessage" {
+         reserve_admission(pool, &identity).await
+     } else {
+         reserve_admission_for_source(pool, &identity, source).await
+     };
+     match reserved {
+         Ok(true) => {}
+         Ok(false) => {
+             // Read after the INSERT completes: its conflict snapshot may predate the winning row.
+             return match read_obligation(pool, input.origin_id).await {
+                 Ok(Some(row)) => replay(&row, &identity, source, &legacy_request_hash(input)),
+                 _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
+             };
+         }
+         Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
+     }
+
+     let result = deliver().await;
+     let (admission, kind, confirmed, turn_id) = match &result {
+         Ok(HumanInputDelivery::Started { turn_id }) => (
+             "admitted",
+             Some("started"),
+             Some(true),
+             Some(turn_id.clone()),
+         ),
+         Ok(HumanInputDelivery::Queued { turn_id, .. }) => (
+             "admitted",
+             Some("queued"),
+             Some(true),
+             Some(turn_id.clone()),
+         ),
+         Ok(HumanInputDelivery::Injected { turn_id }) => {
+             ("admitted", Some("injected"), Some(true), turn_id.clone())
+         }
+         Ok(HumanInputDelivery::Unconfirmed { turn_id, .. }) => (
+             "admitted",
+             Some("unconfirmed"),
+             Some(false),
+             turn_id.clone(),
+         ),
+         Err(HumanInputError::AuthorNotAllowed) => ("refused", None, None, None),
+         // Delivery errors can follow pane or handback effects; absence of evidence is not refusal.
+         Err(_) => ("unknown", None, None, None),
+     };
+     let response = serialize(result);
+     let stored = json!({"status": response.0.as_u16(), "body": response.1.0});
+     let settlement = AdmissionSettlement {
+         admission,
+         kind,
+         result: &stored,
+         delivery_confirmed: confirmed,
+         turn_id: turn_id.as_deref(),
+     };
+     if matches!(
+         settle_admission(pool, input.origin_id, &settlement).await,
+         Ok(true)
+     ) {
+         response
+     } else {
+         failure(
+             StatusCode::SERVICE_UNAVAILABLE,
+             "admission_settlement_failed",
+         )
+     }
+ }
+@@ thread_gc src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:38-125
+ #[cfg(any(test, feature = "test-support"))]
+-pub(crate) async fn gc_stale_thread_sessions_with_probe_pg<F, Fut>(
++pub async fn gc_stale_thread_sessions_with_probe_pg<F, Fut>(
+     pool: &PgPool,
+     probe: F,
+ ) -> Vec<String>
+ where
+     F: Fn(String) -> Fut,
+     Fut: std::future::Future<Output = SessionPresence>,
+ {
+     gc_stale_thread_sessions_retiring_pg(pool, probe, &()).await
+ }
+
+-pub(crate) async fn gc_stale_thread_sessions_retiring_pg<F, Fut>(
++pub async fn gc_stale_thread_sessions_retiring_pg<F, Fut>(
+     pool: &PgPool,
+     probe: F,
+     children: &impl ChildStore,
+ ) -> Vec<String>
+ where
+     F: Fn(String) -> Fut,
+     Fut: std::future::Future<Output = SessionPresence>,
+ {
+     let candidates = match load_stale_thread_cleanup_rows_pg(pool).await {
+         Ok(rows) => rows,
+         Err(error) => {
+             tracing::warn!(
+                 "[dispatched-sessions] gc_stale_thread_sessions_pg: failed to delete stale sessions: {error}"
+             );
+             Vec::new()
+         }
+     };
+     let mut deleted = Vec::new();
+     for row in candidates {
+         let Some(key) = row.session_key.clone() else {
+             continue;
+         };
+         if !crate::services::tmux_turn_liveness::cleanup_row_is_unoccupied_pg(pool, &key, &row)
+             .await
+         {
+             continue;
+         }
+         if probe(key.clone()).await != SessionPresence::Missing {
+             continue;
+         }
+         // Pinned before the delete, so an input that arrives after it stales the request.
+         let thread = parse_thread_channel_id_from_session_key(&key);
+         let pinned = thread
+             .as_deref()
+             .and_then(|thread| thread.parse().ok())
+             .and_then(|thread| children.pin(thread));
+         // Recheck occupancy, the idle deadline and the judged row after the external probe.
+         if delete_stale_thread_cleanup_row_pg(pool, &row)
+             .await
+             .unwrap_or(false)
+         {
+             if let (Some(thread), Some(pinned)) = (thread, pinned) {
+                 retire_child_store(pool, children, &thread, pinned).await;
+             }
+             deleted.push(key);
+         }
+     }
+     deleted
+ }
+
+ /// Only this row's exact delete asks O to retire the thread's child store; a refusal keeps the
+ /// store active and is logged, never retried here.
+ async fn retire_child_store<C: ChildStore>(
+     pool: &PgPool,
+     children: &C,
+     thread: &str,
+     pinned: C::Pinned,
+ ) {
+     let successor = Box::pin(async {
+         thread_session_exists_pg(pool, thread)
+             .await
+             .map_err(|error| format!("successor read failed: {error}"))
+     });
+     match children.retire(pinned, successor).await {
+         Ok(()) => tracing::info!(
+             thread_channel_id = thread,
+             "[dispatched-sessions] thread child store retired after its row delete"
+         ),
+         Err(reason) => tracing::warn!(
+             thread_channel_id = thread,
+             %reason,
+             "[dispatched-sessions] thread child store retirement refused; the store stays active"
+         ),
+     }
+ }

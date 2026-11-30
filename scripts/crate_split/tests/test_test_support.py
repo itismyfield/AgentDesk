@@ -942,6 +942,115 @@ class Equivalence(unittest.TestCase):
                          tokens('#[cfg(any(test, feature = "other"))]'))
 
 
+def vis_units():
+    """{name: (base, head)} of the excerpts in fixtures/equiv_vis/units.diff."""
+    out = {}
+    for chunk in (HERE / "fixtures" / "equiv_vis" / "units.diff").read_text().split("\n@@ ")[1:]:
+        head, *lines = chunk.splitlines()
+        out[head.split()[0]] = tuple("\n".join(ln[1:] for ln in lines if ln[:1] != other) + "\n" for other in "+-")
+    return out
+
+
+# The generic head ends the item scanner's unit at `Output =`; what follows up to `;` is one `other` unit.
+TAIL = "fn cut<F: Future<Output = u8>>() {}\n"
+LOCAL = "tokio::task_local! { pub(crate) static A: u8; }\n"
+
+
+class VisibilityOnly(unittest.TestCase):
+    def classify(self, before, after):
+        modules = {("-", "src/a.rs"): ("fx", "a"), ("+", "src/a.rs"): ("fx", "a")}
+        return equiv_class.classify({"src/a.rs": before}, {"src/a.rs": after}, modules, {"fx", "std"})
+
+    def test_real_units_that_differ_in_visibility_tokens_are_vis(self):
+        units = vis_units()
+        self.assertEqual(len(units), 11)
+        for name, (before, after) in units.items():
+            with self.subTest(name):
+                v = self.classify(before, after)
+                self.assertEqual((v.klass, v.reasons, v.moved, v.paths, v.cfg), ("vis", [], 0, 0, 0))
+
+    def test_real_units_with_one_other_token_changed_stay_c(self):
+        edits = {"owner_input_owner": ("ChannelMailboxHandle;", "ChannelMailboxRegistry;"),  # type
+                 "owner_input_rejection": ("static REJECTION_TEST", "static REJECTED_TEST"),  # name
+                 "persistent_target_pause": ('"test-support"', '"test-supports"'),  # string literal
+                 "registry_purge_methods": ("R: RefusedClosed", "R: ReplyClosed"),  # bound
+                 "registry_purge_fields": ("in 1..=", "in 2..="),  # number literal
+                 "dispatch_create": ("T: Send + 'static", "T: Send + 'a"),  # lifetime
+                 "dispatch_status": ("T: Send + 'static", "T: Sync + 'static"),  # where bound
+                 "control_cancelable": ("Vec<(u64,", "Vec<(u32,"),  # return type
+                 "control_claimed": ("TerminalOutcome::Failed", "TerminalOutcome::Refused"),  # path end
+                 "admission": ("D: FnOnce() -> DF", "D: FnMut() -> DF"),  # where condition
+                 "thread_gc": ("Output = SessionPresence", "Output = bool")}  # associated type
+        units = vis_units()
+        self.assertEqual(set(edits), set(units))
+        for name, (old, new) in edits.items():
+            with self.subTest(name):
+                before, after = units[name]
+                self.assertIn(old, after)
+                self.assertEqual(self.classify(before, after.replace(old, new, 1)).klass, "C")
+
+    def test_wider_visibility_is_vis_wherever_the_item_scanner_stops(self):
+        for before, after in (
+                (LOCAL, LOCAL.replace("pub(crate) ", "pub ")),
+                ("tokio::task_local! { #[a] pub(self) static A: u8; static B: u8; }\n",
+                 "tokio::task_local! { #[a] pub(super) static A: u8; pub(in crate::x) static B: u8; }\n"),
+                ("tokio::task_local!(static A: u8;);\n", "tokio::task_local!(pub(crate) static A: u8;);\n"),
+                (TAIL + "struct S { a: u8 }\nstruct T(u8, pub(super) u8);\nimpl S { fn f(&self) {} }\n",
+                 TAIL + "pub struct S { pub a: u8 }\npub struct T(pub u8, pub(crate) u8);\n"
+                        "impl S { pub(crate) fn f(&self) {} }\n"),
+                (TAIL + "#[cfg(x)]\npub(in crate::x) fn f() { pick!(pub A); }\n",
+                 TAIL + "#[cfg(x)]\npub fn f() { pick!(pub A); }\n"),
+                ("struct D(Box<dyn Fn() -> u8>, u8);\n", "struct D(pub Box<dyn Fn() -> u8>, pub u8);\n")):
+            with self.subTest(after):
+                v = self.classify(before, after)
+                self.assertEqual((v.klass, v.reasons), ("vis", []))
+
+    def test_everything_else_stays_c(self):
+        in_tail = [  # (token text before, after) inside a widened `other` unit
+            ('"pub x"', '"x"'), ("'p'", "'q'"), ("public", "lic"), ("r#pub", "r#in"), ("<'pub>", "<'b>"),
+            ("a + b", "b + a"), ("#[inline]", ""), ("#[cfg(unix)]", ""), ("#[deny(pub x)]", "#[deny(x)]"),
+            ("fn f", "#[inline]\nfn f"), ("fn f", "#[cfg(unix)]\nfn f"), ("pick!(pub A)", "pick!(A)"),
+            ("pick!(pub A)", "pick![pub A]"), ("default!(pub A)", "default!(A)"),
+            ("r#try!{ pub A }", "r#try!{ A }"), ("macro_rules! m { () => { pub", "macro_rules! m { () => { "),
+            ("task_local!{ pub static L", "task_local!{ static L"), ("fn f", "pub pub fn f")]
+        body = TAIL + ("#[inline]\n#[cfg(unix)]\n#[deny(pub x)]\nfn f<'pub>(public: u8, r#pub: u8) {\n"
+                       "    macro_rules! m { () => { pub struct Z; } }\n    task_local!{ pub static L: u8; }\n"
+                       "    let _ = (\"pub x\", 'p', a + b);\n    pick!(pub A); default!(pub A); r#try!{ pub A }\n}\n"
+                       "pub(crate) struct W;\n")
+        cases = [(body, body.replace("pub(crate) struct W", "pub struct W").replace(old, new, 1), old)
+                 for old, new in in_tail]
+        # Narrower, or not comparable: what is C today stays C at the positions this definition opens.
+        for old, new in (("pub ", "pub(crate) "), ("pub ", ""), ("pub(crate) ", ""), ("pub(crate) ", "pub(super) "),
+                         ("pub(super) ", "pub(in crate::x) "), ("pub(in crate::x) ", "pub(in crate::y) "),
+                         ("pub(super) ", "pub(self) "), ("pub(self) ", ""), ("pub(crate) ", "pub(in crate) ")):
+            for item in ("tokio::task_local! { @static A: u8; }\n", TAIL + "@struct S;\n",
+                         TAIL + "struct S { @a: u8 }\n"):
+                cases.append((item.replace("@", old), item.replace("@", new), "narrow"))
+        cases += [
+            (TAIL + "pub struct S;\nstruct T { a: u8 }\n", TAIL + "struct S;\nstruct T { pub a: u8 }\n", "mixed"),
+            (LOCAL, "tokio::task_local!(pub static A: u8;);\n", "delimiter"),
+            (LOCAL, "std::thread_local! { pub static A: u8; }\n", "macro name"),
+            (LOCAL, "", "no counterpart"),
+            (LOCAL + "fn f() {}\n", "fn f() {}\n" + LOCAL.replace("pub(crate)", "pub"), "unit order"),
+            ("tokio::task_local! { pub(crate) static A: u8; static B: u8; }\n",
+             "tokio::task_local! { static B: u8; pub static A: u8; }\n", "static order")]
+        for local in ("crate::" + LOCAL, "::" + LOCAL, "mod tokio {}\n" + LOCAL, "use x as tokio;\n" + LOCAL,
+                      LOCAL.replace("static A: u8", "A: u8"), LOCAL.replace("pub(crate) static", "x!(pub(crate) static)"),
+                      LOCAL.replace("pub(crate) static", "#[a(pub(crate) static)] static"), LOCAL[7:],
+                      LOCAL.replace("task_local", "pick"), "std" + LOCAL[5:], TAIL + "macro_rules! m { " + LOCAL + " }\n"):
+            cases.append((local, local.replace("pub(crate)", "pub"), "macro input"))
+        # `pub (crate::Old)` is `pub` and a parenthesized type, not a visibility group.
+        cases += [(f"{t}struct S(pub (crate::Old));\n", f"{t}struct S(pub (crate::New));\n", "type") for t in ("", TAIL)]
+        for before, after, why in cases:
+            with self.subTest(why, after=after):
+                self.assertNotEqual(before, after)
+                self.assertEqual(self.classify(before, after).klass, "C")
+
+    def test_positions_the_item_scanner_marks_keep_accepting_a_narrower_group(self):
+        v = self.classify("pub fn f() {}\npub struct S { pub a: u8 }\n", "fn f() {}\npub(crate) struct S { a: u8 }\n")
+        self.assertEqual((v.klass, v.reasons), ("vis", []))
+
+
 class SourceLosses(unittest.TestCase):
     def test_a_test_moving_binaries_matches_across_the_spellings(self):
         # The same test file leaves the root lib for crate k, whose `mod` gate reads the test-support spelling.
