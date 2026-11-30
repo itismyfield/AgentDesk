@@ -989,7 +989,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
             let session = started.session.clone();
             let pool = fx.pool.clone();
             let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            discord::recovery_engine::herdr_row_end::tests::on_while("live_after_end", move || {
+            discord::recovery_engine::herdr_row_end::row_end_hook_tests::on_while("live_after_end", move || {
                 let first = !once.swap(true, Ordering::SeqCst);
                 let (path, session, pool) = (path.clone(), session.clone(), pool.clone());
                 Box::pin(async move {
