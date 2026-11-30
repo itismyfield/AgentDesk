@@ -408,7 +408,8 @@ impl Candidate {
             Adoption::Committed => true,
             Adoption::Deferred => self.late_adopt_origin(),
             Adoption::Released => self.child_parked_in(state),
-            Adoption::Pending | Adoption::Held => false,
+            Adoption::Pending => false,
+            Adoption::Held => true,
         };
         open.then(|| state.claim_reason())
     }
