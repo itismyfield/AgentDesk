@@ -254,6 +254,30 @@ fn a_record_no_reader_names_keeps_the_hard_terminal() {
     }
 }
 
+// The closed turn a restart trusts reads past a kind no reader names after the duration, before
+// it and before the summary; a request or an unnamed Stop output in those places keeps the floor.
+#[test]
+fn a_restart_trusts_a_closed_turn_past_a_record_no_reader_names() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let unnamed = (r#"{"type":"future-record"}"#, true);
+    let request = (r#"{"type":"api-request"}"#, false);
+    let stop = r#"{"type":"attachment","attachment":{"type":"hook_success","hookEvent":"Stop"}}"#;
+    for (at, (extra, closed)) in [1, 3, 4]
+        .into_iter()
+        .flat_map(|at| [(at, unnamed), (at, request), (at, (stop, false))])
+    {
+        let r = Rig::new();
+        ended_turn(&r, Utc::now(), &[(relay(&r), QUIET)], quiet_summary());
+        r.terminal();
+        let text = fs::read_to_string(&r.path).unwrap();
+        let mut rows: Vec<&str> = text.lines().collect();
+        rows.insert(at, extra);
+        fs::write(&r.path, rows.join("\n") + "\n").unwrap();
+        daemon_restart(&r.session);
+        assert_eq!(r.ready(), closed, "{extra} at {at}");
+    }
+}
+
 #[test]
 fn turn_records_after_the_metadata_still_run() {
     let _root = crate::config::TestRuntimeRootGuard::new();

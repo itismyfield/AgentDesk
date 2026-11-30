@@ -2,6 +2,8 @@ use super::*;
 use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view};
 #[cfg(test)]
 use crate::services::claude_tui::readiness::compact::{Outcome, Pending};
+#[cfg(test)]
+use crate::services::tui_turn_state::idle_compaction_tests::{openers, unlisted};
 
 #[cfg(test)]
 fn poll(pending: &mut Pending, session: &str) -> Outcome {
@@ -353,6 +355,26 @@ fn compact_completion_reads_past_idle_metadata_after_its_output() {
     r.append(json!({"type":"system","subtype":"informational"}));
     assert_eq!(poll(&mut pending, &r.session), Outcome::Completed);
     assert!(r.ready());
+}
+
+// After the output the control is finished either way; the pane is ready past a kind no reader
+// names and not past a record that opens a turn, an attachment included.
+#[test]
+fn compact_completion_tells_an_opener_from_a_record_no_reader_names_after_its_output() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let bookkeeping = unlisted().into_iter().map(|record| (record, true));
+    for (record, ready) in bookkeeping.chain(openers().into_iter().map(|record| (record, false))) {
+        let r = Rig::new();
+        r.assistant("done");
+        r.terminal();
+        let _tmux = pane();
+        let mut pending = Pending::capture(&r.session).unwrap();
+        assert_eq!(poll(&mut pending, &r.session), Outcome::Submitted);
+        compact_records(&r, false);
+        r.append(record.clone());
+        assert_eq!(poll(&mut pending, &r.session), Outcome::Completed);
+        assert_eq!(r.ready(), ready, "{record}");
+    }
 }
 
 #[test]

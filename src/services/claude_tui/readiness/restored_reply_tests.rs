@@ -6,7 +6,7 @@ use crate::services::tui_prompt_dedupe::binding_events::{
     BindingCause, CauseSource, HookSignal, Proposal, SourceId,
 };
 #[cfg(test)]
-use crate::services::tui_turn_state::idle_compaction_tests::{end_turn, tail};
+use crate::services::tui_turn_state::idle_compaction_tests::{end_turn, openers, tail, unlisted};
 #[cfg(test)]
 use std::os::unix::fs::MetadataExt;
 
@@ -267,11 +267,21 @@ fn restored_reply_refuses_new_prompts_tools_stop_context_and_unreadable_history(
         json!({"type":"attachment","attachment":{"type":"hook_success","hookName":"PreToolUse"}}),
         json!({"type":"attachment","attachment":{"type":"hook_success","hookName":"PostToolUse"}}),
         json!({"type":"attachment","attachment":{"type":"hook_success","stdout":"{\"decision\":\"block\",\"reason\":\"continue\"}"}}),
-        json!({"type":"future-record"}),
-    ] {
+    ]
+    .into_iter()
+    .chain(openers())
+    {
         let r = pinned();
         r.append(next.clone());
         assert!(candidate(&r).is_none(), "{next}");
+        // Nor once a later terminal makes the transcript read Idle again.
+        r.terminal();
+        assert!(candidate(&r).is_none(), "{next}, then a terminal");
+    }
+    for bookkeeping in unlisted() {
+        let r = pinned();
+        r.append(bookkeeping.clone());
+        assert!(candidate(&r).is_some(), "{bookkeeping}");
     }
     let r = pinned();
     write!(
