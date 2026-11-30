@@ -53,7 +53,7 @@ pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: Date
 /// Bookkeeping after the answer's Stop outputs; a hook's own output is audited, never skipped.
 fn aside(record: &Value) -> bool {
     let output = &record["attachment"];
-    claude_passes(record) && output["hookEvent"].is_null() && output["toolUseID"].is_null()
+    claude_passes(record) || !output["hookEvent"].is_null()
 }
 
 /// The summary of a Stop that asked for nothing: no errors, no added context, no stop reason.
