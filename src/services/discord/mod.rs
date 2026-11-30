@@ -32,6 +32,7 @@ mod footer_view_reconciler;
 pub(crate) mod formatting;
 mod gateway;
 mod gateway_queue_owner;
+pub mod gateway_tenure;
 pub(crate) mod health;
 pub(crate) mod host_defer_gate;
 pub(crate) mod host_key_derivation;

@@ -99,7 +99,7 @@ pub struct SharedData {
     pub catch_up_scan_in_progress:
         dashmap::DashMap<ChannelId, (bool, Option<CatchUpRetryState>)>,
     /// This bot's non-preferred gateway tenure, which holds back history catch-up.
-    pub(in crate::services::discord) tenure_gate: super::catch_up::tenure_gate::TenureCell,
+    pub(in crate::services::discord) tenure_gate: super::gateway_tenure::TenureCell,
     /// Per-channel known speakers collected lazily from incoming messages.
     pub(in crate::services) channel_rosters: dashmap::DashMap<ChannelId, Vec<UserRecord>>,
     /// #3038 cluster G — cached Discord HTTP runtime state: the gateway
