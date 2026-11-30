@@ -503,6 +503,18 @@ pub mod handback_gap {
 #[path = "live_bridge/guard_tests.rs"]
 mod tests;
 
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub async fn registered_original_for_test(
+    channel: u64,
+) -> (Arc<CancelToken>, Arc<OriginalRegistration>) {
+    let token = Arc::new(CancelToken::new());
+    let original = register_original(&ProviderKind::Codex, channel, &token)
+        .await
+        .unwrap()
+        .unwrap();
+    (token, original)
+}
+
 #[cfg(all(test, unix))]
 #[path = "live_bridge/log_flood_tests.rs"]
 pub(super) mod log_flood_tests;

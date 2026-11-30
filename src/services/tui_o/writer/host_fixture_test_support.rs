@@ -439,6 +439,35 @@ pub struct ProducerPane {
 
 #[cfg(unix)]
 impl ProducerPane {
+    /// Sends hook `event` through the receiver's binding judgment, published `secs` after launch.
+    pub fn http(
+        &self,
+        event: &str,
+        source: Option<&str>,
+        command: &str,
+        session: &str,
+        path: &Path,
+        secs: i64,
+    ) -> crate::services::claude_tui::hook_server::observation_ingress::IngressOutcome {
+        use crate::services::claude_tui::hook_server::{
+            observation_ingress::observe_binding_hook, relay_receipts::RELAY_PUBLISHED_AT_HEADER,
+        };
+
+        let payload = serde_json::json!({ "source": source, "transcript_path": path });
+        let at = self.base + TimeDelta::seconds(secs);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(RELAY_PUBLISHED_AT_HEADER, at.to_rfc3339().parse().unwrap());
+        crate::services::tui_prompt_dedupe::clear_claude_session_rotation(self.tmux);
+        observe_binding_hook(
+            "claude",
+            event,
+            Some(command),
+            Some(session),
+            &payload,
+            &headers,
+        )
+    }
+
     pub fn launch(a: &str, a_path: &Path) -> Self {
         use crate::services::tui_prompt_dedupe as dedupe;
         let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();

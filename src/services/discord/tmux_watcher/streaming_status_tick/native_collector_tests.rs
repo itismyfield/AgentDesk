@@ -359,7 +359,7 @@ fn native_collector_case(test_name: &str, mode: u8) {
                 assert_eq!(turn.full_response, format!("0: {TRAILING_BODY}"));
             } else {
                 assert!(turn.full_response.is_empty());
-                assert!(parser.utf8_decoder.has_pending());
+                assert!(parser.has_pending_utf8());
                 assert!(!parser.all_data.is_empty());
             }
             // Complete the original source BEFORE successor admission. There is

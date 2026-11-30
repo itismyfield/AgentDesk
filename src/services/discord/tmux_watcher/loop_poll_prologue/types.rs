@@ -5,7 +5,7 @@ pub struct WatcherSourceAuthority {
     pub source_file: crate::services::cluster::stream_relay::SourceFileIdentity,
     pub generation_mtime_ns: i64,
     pub reset_incarnation: u64,
-    pub(in crate::services::discord) source_stamp:
+    pub source_stamp:
         Option<crate::services::cluster::stream_relay::SourceStamp>,
 }
 

@@ -8,61 +8,68 @@ pub enum CollectOutcome {
 }
 
 pub struct TurnStreamCollectorContext {
-    pub(in crate::services::discord) http: Arc<serenity::Http>,
-    pub(in crate::services::discord) shared: Arc<SharedData>,
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) watcher_provider: ProviderKind,
-    pub(in crate::services::discord) tmux_session_name: String,
-    pub(in crate::services::discord) output_path: String,
-    pub(in crate::services::discord) input_fifo_path: String,
-    pub(in crate::services::discord) watcher_thread_channel_id: Option<u64>,
+    pub http: Arc<serenity::Http>,
+    pub shared: Arc<SharedData>,
+    pub channel_id: ChannelId,
+    pub watcher_provider: ProviderKind,
+    pub tmux_session_name: String,
+    pub output_path: String,
+    pub input_fifo_path: String,
+    pub watcher_thread_channel_id: Option<u64>,
     pub cancel: Arc<AtomicBool>,
     pub paused: Arc<AtomicBool>,
     pub pause_epoch: Arc<AtomicU64>,
     pub turn_delivered: Arc<AtomicBool>,
     pub last_heartbeat_ts_ms: Arc<AtomicI64>,
     pub jsonl_notify: Arc<tokio::sync::Notify>,
-    pub(in crate::services::discord) dead_marker_notify: Arc<tokio::sync::Notify>,
-    pub(in crate::services::discord) turn_result_relayed: bool,
-    pub(in crate::services::discord) restored_injected_prompt_message_id: Option<u64>,
-    pub(in crate::services::discord) host: Arc<HostSnapshot>,
-    pub(in crate::services::discord) watcher_instance_id: u64,
+    pub dead_marker_notify: Arc<tokio::sync::Notify>,
+    pub turn_result_relayed: bool,
+    pub restored_injected_prompt_message_id: Option<u64>,
+    pub host: Arc<HostSnapshot>,
+    pub watcher_instance_id: u64,
 }
 
 pub struct TurnStreamCollectorIo {
-    pub(in crate::services::discord) data: Vec<u8>,
-    pub(in crate::services::discord) data_start_offset: u64,
-    pub(in crate::services::discord) epoch_snapshot: u64,
-    pub(in crate::services::discord) source_authority: WatcherSourceAuthority,
+    pub data: Vec<u8>,
+    pub data_start_offset: u64,
+    pub epoch_snapshot: u64,
+    pub source_authority: WatcherSourceAuthority,
 }
 
 pub struct TurnParseState<'a> {
-    pub(in crate::services::discord) retained_source: &'a Option<Arc<std::fs::File>>,
-    pub(in crate::services::discord) continuation: &'a mut Option<CollectedTurnStream>,
-    pub(in crate::services::discord) current_offset: &'a mut u64,
-    pub(in crate::services::discord) all_data: &'a mut String,
-    pub(in crate::services::discord) all_data_start_offset: &'a mut u64,
-    pub(in crate::services::discord) utf8_decoder: &'a mut Utf8ChunkDecoder,
-    pub(in crate::services::discord) pending_terminal_rewind_seed:
+    pub retained_source: &'a Option<Arc<std::fs::File>>,
+    pub continuation: &'a mut Option<CollectedTurnStream>,
+    pub current_offset: &'a mut u64,
+    pub all_data: &'a mut String,
+    pub all_data_start_offset: &'a mut u64,
+    pub utf8_decoder: &'a mut Utf8ChunkDecoder,
+    pub pending_terminal_rewind_seed:
         &'a mut Option<RestoredWatcherTurn>,
-    pub(in crate::services::discord) restored_turn: &'a mut Option<RestoredWatcherTurn>,
-    pub(in crate::services::discord) terminal_rewind_attempt_key:
+    pub restored_turn: &'a mut Option<RestoredWatcherTurn>,
+    pub terminal_rewind_attempt_key:
         &'a mut Option<WatcherRewindAttemptKey>,
-    pub(in crate::services::discord) terminal_rewind_attempts: &'a mut u8,
-    pub(in crate::services::discord) watcher_turn_nonce: &'a Option<String>,
-    pub(in crate::services::discord) watcher_turn_identity:
+    pub terminal_rewind_attempts: &'a mut u8,
+    pub watcher_turn_nonce: &'a Option<String>,
+    pub watcher_turn_identity:
         &'a Option<crate::services::discord::inflight::InflightTurnIdentity>,
-    pub(in crate::services::discord) last_activity_heartbeat_at: &'a mut Option<std::time::Instant>,
-    pub(in crate::services::discord) active_stream_inflight_reacquire_logged: &'a mut bool,
+    pub last_activity_heartbeat_at: &'a mut Option<std::time::Instant>,
+    pub active_stream_inflight_reacquire_logged: &'a mut bool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TurnParseState<'_> {
+    pub fn has_pending_utf8(&self) -> bool {
+        self.utf8_decoder.has_pending()
+    }
 }
 
 pub struct SupervisorRelayState<'a> {
-    pub(in crate::services::discord) producer_registry: &'a Arc<RelayProducerRegistry>,
-    pub(in crate::services::discord) cached_relay_producer: &'a mut Option<RelayProducer>,
-    pub(in crate::services::discord) all_data_fully_mirrored_to_session_relay: &'a mut bool,
-    pub(in crate::services::discord) all_data_session_bound_relay_ack:
+    pub producer_registry: &'a Arc<RelayProducerRegistry>,
+    pub cached_relay_producer: &'a mut Option<RelayProducer>,
+    pub all_data_fully_mirrored_to_session_relay: &'a mut bool,
+    pub all_data_session_bound_relay_ack:
         &'a mut Option<SessionBoundRelayAckTarget>,
-    pub(in crate::services::discord) all_data_first_forwarded_relay_sequence: &'a mut Option<u64>,
+    pub all_data_first_forwarded_relay_sequence: &'a mut Option<u64>,
 }
 
 #[derive(Default)]
@@ -103,7 +110,7 @@ pub struct ActiveReadState {
 
 /// A body restored from an inflight row, with the producer read that wrote it when known.
 #[derive(Clone, Debug, Default)]
-pub(in crate::services::discord) struct RestoredResponseSeed {
+pub struct RestoredResponseSeed {
     pub(in crate::services::discord) body: String,
     pub(in crate::services::discord) source: Option<SeedBodySource>,
     /// Turn of the restored row that started this collection; kept even while `body` is empty.
@@ -112,20 +119,20 @@ pub(in crate::services::discord) struct RestoredResponseSeed {
 
 #[derive(Clone)]
 pub struct CollectedTurnStream {
-    pub(in crate::services::discord) turn_data_start_offset: u64,
+    pub turn_data_start_offset: u64,
     pub(in crate::services::discord::tmux::tmux_watcher) source_authority: WatcherSourceAuthority,
     pub(in crate::services::discord::tmux::tmux_watcher) mixed_read_provenance: bool,
-    pub(in crate::services::discord) split_trailing_turn_follows: bool,
+    pub split_trailing_turn_follows: bool,
     pub(in crate::services::discord::tmux::tmux_watcher) state: StreamLineState,
-    pub(in crate::services::discord) restored_response_seed: RestoredResponseSeed,
-    pub(in crate::services::discord) full_response: String,
-    pub(in crate::services::discord) tool_state: WatcherToolState,
-    pub(in crate::services::discord) placeholder_msg_id: Option<serenity::MessageId>,
-    pub(in crate::services::discord) placeholder_from_restored_inflight: bool,
-    pub(in crate::services::discord) status_panel_msg_id: Option<serenity::MessageId>,
+    pub restored_response_seed: RestoredResponseSeed,
+    pub full_response: String,
+    pub tool_state: WatcherToolState,
+    pub placeholder_msg_id: Option<serenity::MessageId>,
+    pub placeholder_from_restored_inflight: bool,
+    pub status_panel_msg_id: Option<serenity::MessageId>,
     pub(in crate::services::discord::tmux::tmux_watcher) single_message_panel_footer_mode: bool,
-    pub(in crate::services::discord) startup_inflight_snapshot: Option<InflightTurnState>,
-    pub(in crate::services::discord) completion_actor:
+    pub startup_inflight_snapshot: Option<InflightTurnState>,
+    pub completion_actor:
         Option<std::sync::Weak<crate::services::provider::CancelToken>>,
     pub(in crate::services::discord::tmux::tmux_watcher) summary_actor:
         Option<std::sync::Weak<crate::services::provider::CancelToken>>,
@@ -142,30 +149,30 @@ pub struct CollectedTurnStream {
         Option<crate::services::discord::inflight::InflightTurnIdentity>,
     pub(in crate::services::discord::tmux::tmux_watcher) status_panel_started_at: i64,
     pub(in crate::services::discord::tmux::tmux_watcher) last_status_panel_text: String,
-    pub(in crate::services::discord) last_edit_text: String,
-    pub(in crate::services::discord) response_sent_offset: usize,
-    pub(in crate::services::discord) watcher_streaming_rollover_frozen_msg_ids:
+    pub last_edit_text: String,
+    pub response_sent_offset: usize,
+    pub watcher_streaming_rollover_frozen_msg_ids:
         Vec<serenity::MessageId>,
     pub(in crate::services::discord::tmux::tmux_watcher) finish_mailbox_on_completion: bool,
-    pub(in crate::services::discord) monitor_auto_turn_claimed: bool,
-    pub(in crate::services::discord) monitor_auto_turn_deferred: bool,
-    pub(in crate::services::discord) monitor_auto_turn_finished: bool,
-    pub(in crate::services::discord) monitor_auto_turn_synthetic_msg_id: Option<MessageId>,
-    pub(in crate::services::discord) monitor_auto_turn_ledger_generation: Option<u64>,
+    pub monitor_auto_turn_claimed: bool,
+    pub monitor_auto_turn_deferred: bool,
+    pub monitor_auto_turn_finished: bool,
+    pub monitor_auto_turn_synthetic_msg_id: Option<MessageId>,
+    pub monitor_auto_turn_ledger_generation: Option<u64>,
     pub(in crate::services::discord::tmux::tmux_watcher) completion_footer_terminal_target:
         Option<WatcherCompletionFooterTerminalTarget>,
-    pub(in crate::services::discord) session_bound_relay_turn_fully_mirrored: bool,
-    pub(in crate::services::discord) session_bound_relay_turn_first_forwarded_sequence: Option<u64>,
-    pub(in crate::services::discord) found_result: bool,
-    pub(in crate::services::discord) terminal_kind: Option<WatcherTerminalKind>,
+    pub session_bound_relay_turn_fully_mirrored: bool,
+    pub session_bound_relay_turn_first_forwarded_sequence: Option<u64>,
+    pub found_result: bool,
+    pub terminal_kind: Option<WatcherTerminalKind>,
     pub(in crate::services::discord::tmux::tmux_watcher) terminal_evidence_offset: Option<u64>,
     pub(in crate::services::discord::tmux::tmux_watcher) is_prompt_too_long: bool,
-    pub(in crate::services::discord) stale_resume_detected: bool,
-    pub(in crate::services::discord) task_notification_kind: Option<TaskNotificationKind>,
+    pub stale_resume_detected: bool,
+    pub task_notification_kind: Option<TaskNotificationKind>,
     pub(in crate::services::discord::tmux::tmux_watcher) task_notification_context:
         Option<crate::services::discord::task_notification_delivery::TaskNotificationContext>,
-    pub(in crate::services::discord) assistant_text_seen: bool,
-    pub(in crate::services::discord) fresh_assistant_text_seen: bool,
+    pub assistant_text_seen: bool,
+    pub fresh_assistant_text_seen: bool,
     pub(in crate::services::discord::tmux::tmux_watcher) was_paused: bool,
     pub active_read_state: Option<ActiveReadState>,
     pub(in crate::services::discord::tmux::tmux_watcher) soft_terminal_seen_at:

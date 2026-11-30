@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 use serde_json::{Value, json};
 
 pub(super) const PANE: &str = "w1-1";
@@ -84,7 +85,7 @@ pub(super) fn serve() -> Server {
             index += 1;
         }
         for handler in handlers {
-            let _ = handler.join();
+            join_for_cleanup(handler);
         }
     });
     Server {
@@ -234,11 +235,15 @@ impl Server {
     }
 }
 
+pub(super) fn join_for_cleanup(thread: JoinHandle<()>) {
+    let _ = std::panic::catch_unwind(|| join_within(thread, WAIT_CAP));
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            join_for_cleanup(thread);
         }
         let _ = std::fs::remove_file(&self.path);
     }

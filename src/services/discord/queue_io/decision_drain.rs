@@ -466,3 +466,23 @@ fn global_mailbox(channel: u64) -> Option<ChannelMailboxHandle> {
     let channel = poise::serenity_prelude::ChannelId::new(channel.max(1));
     ChannelMailboxRegistry::global_handle(channel)
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn fail_for_test(
+    pool: &PgPool,
+    mailbox: Option<&ChannelMailboxHandle>,
+    row: &Unsettled,
+    reason: &str,
+) -> Result<(), String> {
+    fail(pool, mailbox, row, reason).await
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn settle_for_test(
+    pool: &PgPool,
+    mailbox: Option<&ChannelMailboxHandle>,
+    row: &Unsettled,
+    written: Option<&Result<(), String>>,
+) -> Result<(), String> {
+    settle(pool, mailbox, row, written).await
+}

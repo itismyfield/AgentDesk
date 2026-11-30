@@ -30,7 +30,7 @@ async fn recover_candidate(
     };
 
     #[cfg(test)]
-    tui_direct_pending_start::retirement_recheck_tests::pause(
+    tui_direct_pending_start::pause_retirement_recheck_for_tests(
         "leaked_row_after_runtime",
         channel_id,
     )

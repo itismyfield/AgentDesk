@@ -79,7 +79,7 @@ async fn a_worker_leaves_o_rows_to_their_ready_gateway_and_drains_the_rest_pg() 
             "claude",
             "o",
             &not_cancelled,
-            crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT,
+            crate::krx_services_tests::intake_worker_executor_tests::PORT,
         )
     };
 
@@ -165,7 +165,7 @@ async fn readiness_lost_after_runtime_and_uploads_resolve_holds_the_row_at_the_l
         "claude",
         "o",
         &not_cancelled,
-        crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT,
+        crate::krx_services_tests::intake_worker_executor_tests::PORT,
     );
     assert!(matches!(outcome.await, Ok(TickOutcome::Held)));
     let (status, owner, error): (String, Option<String>, Option<String>) = state(&pool, row).await;
@@ -302,7 +302,7 @@ async fn canary_topology(commit: bool) {
             "claude",
             "o",
             &not_cancelled,
-            crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT,
+            crate::krx_services_tests::intake_worker_executor_tests::PORT,
         )
     };
     let ran = |outcome: Result<TickOutcome, sqlx::Error>| match commit {

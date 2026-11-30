@@ -5,6 +5,7 @@ use std::future::Future;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 use tokio::time::{Duration, Instant};
 
 use crate::services::tui_o::repost::io::probe::evidence::{
@@ -118,7 +119,7 @@ impl ProbeRead for Fake {
 
 /// Runs both passes of `scope` over a channel holding only the proof message, on a paused clock.
 pub fn absent_evidence(scope: EvidenceScope, run: RunScope) -> NotFoundEvidence {
-    std::thread::spawn(move || {
+    let probe = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .start_paused(true)
@@ -140,7 +141,6 @@ pub fn absent_evidence(scope: EvidenceScope, run: RunScope) -> NotFoundEvidence 
                 }
             }
         })
-    })
-    .join()
-    .unwrap()
+    });
+    join_within(probe, WAIT_CAP)
 }

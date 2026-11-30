@@ -13,7 +13,10 @@ use chunk_forward::{forward_turn_chunk_to_supervisor_relay, forwarded_chunk};
 #[path = "turn_stream_collector/state.rs"]
 mod state;
 #[cfg(any(test, feature = "test-support"))]
-pub use state::{CollectedTurnStream, TurnStreamCollectorContext};
+pub use state::{
+    CollectOutcome, CollectedTurnStream, MonitorAutoTurnState, RenderSeedState,
+    SupervisorRelayState, TurnParseState, TurnStreamCollectorContext, TurnStreamCollectorIo,
+};
 pub(in crate::services::discord) use state::*;
 
 #[path = "turn_stream_collector/entry.rs"]
@@ -21,6 +24,9 @@ mod entry;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "turn_stream_collector/observations_tests.rs"]
 mod o_test;
+#[cfg(any(test, feature = "test-support"))]
+pub use entry::collect_turn_stream_until_terminal;
+#[cfg(not(any(test, feature = "test-support")))]
 pub(in crate::services::discord) use entry::collect_turn_stream_until_terminal;
 
 #[path = "turn_stream_collector/stream_seed.rs"]

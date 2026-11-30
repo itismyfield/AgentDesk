@@ -341,8 +341,13 @@ fn terminal_progress_no_false_authority() {
 #[test]
 #[rustfmt::skip]
 fn progress_short_body_and_ioerror_stay_nonterminal() {
-    let (_lock, guard) = isolate_root();
-    let fx = seed_row(guard.root.path(), 5, true, false);
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let runtime = tempfile::tempdir().expect("runtime root");
+    let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        runtime.path(),
+    );
+    let fx = seed_row(runtime.path(), 5, true, false);
     assert_eq!(
         persist_watcher_stream_progress(
             &fx.provider, fx.channel, &fx.tmux, Some(&fx.identity), None, "짧", 9_999,
@@ -350,11 +355,15 @@ fn progress_short_body_and_ioerror_stay_nonterminal() {
         ),
         WatcherProgressOutcome::CoordinateMismatch
     );
-    let blocked = guard.root.path().join("blocked-root");
+    let blocked = runtime.path().join("blocked-root");
     std::fs::write(&blocked, b"not-a-dir").expect("blocking file");
-    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", &blocked) };
-    let outcome = wrapper_patch(&fx, Some(&fx.identity), None, TRAILING_BODY);
-    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", guard.root.path()) };
+    let outcome = {
+        let _blocked_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            &blocked,
+        );
+        wrapper_patch(&fx, Some(&fx.identity), None, TRAILING_BODY)
+    };
     assert_eq!(outcome, WatcherProgressOutcome::IoError);
 }
 

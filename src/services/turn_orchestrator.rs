@@ -30,12 +30,11 @@ mod incarnation;
 mod injected_inputs;
 mod intervention;
 mod lease_release;
-#[cfg(any(test, feature = "test-support"))]
-#[path = "turn_orchestrator/mailbox_unreachable_tests.rs"]
-mod mailbox_fixture;
-mod mailbox_observation;
 #[cfg(test)]
-#[path = "turn_orchestrator/mailbox_unreachable_case_tests.rs"]
+#[path = "turn_orchestrator/mailbox_unreachable_test_support.rs"]
+mod mailbox_case_support;
+mod mailbox_observation;
+#[cfg(any(test, feature = "test-support"))]
 mod mailbox_unreachable_tests;
 #[cfg(unix)]
 pub use http_terminate::{Expected, HttpTerminate, Released};
@@ -2594,7 +2593,10 @@ fn input_mailbox_step(
 // test in module B (e.g. `purge_queue_tests`) relied on → spurious failures.
 // All env-touching test modules below now share THIS one lock, so any two such
 // tests are mutually exclusive regardless of which module they live in.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
+#[path = "turn_orchestrator/test_support_tests.rs"]
+pub(crate) mod test_support;
+#[cfg(all(not(test), feature = "test-support"))]
 #[path = "turn_orchestrator/test_support_tests.rs"]
 pub mod test_support;
 

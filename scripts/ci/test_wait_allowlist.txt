@@ -203,7 +203,6 @@ src/services/tui_o/channel_policy/tests.rs
 src/services/tui_o/cutover/channel_gate/tests.rs
 src/services/tui_o/ownership.rs
 src/services/tui_o/ownership/execution/tests/mod.rs
-src/services/tui_o/repost/probe_tests.rs
 src/services/tui_o/shadow/capture/observation/observation_tests.rs
 src/services/tui_o/store/codex_end_tests.rs
 src/services/tui_o/turn_mode.rs

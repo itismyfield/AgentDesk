@@ -11,53 +11,53 @@ use crate::services::discord::outbound::o_delivery_evidence;
 const HEADLESS_OUTBOX_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub struct TerminalRelayPlanContext<'a> {
-    pub(in crate::services::discord) http: &'a Arc<serenity::Http>,
-    pub(in crate::services::discord) shared: &'a Arc<SharedData>,
-    pub(in crate::services::discord) channel_id: serenity::ChannelId,
-    pub(in crate::services::discord) watcher_provider: &'a ProviderKind,
-    pub(in crate::services::discord) tmux_session_name: &'a String,
-    pub(in crate::services::discord) evidence_source: Option<(u64, u64)>,
-    pub(in crate::services::discord) output_path: &'a String,
-    pub(in crate::services::discord) inflight_before_relay: &'a Option<InflightTurnState>,
-    pub(in crate::services::discord) cached_relay_producer: &'a Option<RelayProducer>,
-    pub(in crate::services::discord) prompt_anchor_present_before_relay: bool,
-    pub(in crate::services::discord) external_input_lease_before_relay: bool,
-    pub(in crate::services::discord) session_bound_relay_turn_fully_mirrored: bool,
-    pub(in crate::services::discord) session_bound_relay_turn_first_forwarded_sequence: Option<u64>,
-    pub(in crate::services::discord) split_trailing_turn_follows: bool,
+    pub http: &'a Arc<serenity::Http>,
+    pub shared: &'a Arc<SharedData>,
+    pub channel_id: serenity::ChannelId,
+    pub watcher_provider: &'a ProviderKind,
+    pub tmux_session_name: &'a String,
+    pub evidence_source: Option<(u64, u64)>,
+    pub output_path: &'a String,
+    pub inflight_before_relay: &'a Option<InflightTurnState>,
+    pub cached_relay_producer: &'a Option<RelayProducer>,
+    pub prompt_anchor_present_before_relay: bool,
+    pub external_input_lease_before_relay: bool,
+    pub session_bound_relay_turn_fully_mirrored: bool,
+    pub session_bound_relay_turn_first_forwarded_sequence: Option<u64>,
+    pub split_trailing_turn_follows: bool,
     /// #5175: the watcher's turn-identity binding captured at turn-stream exit.
     /// Soft-terminal authority is re-decided HERE against `inflight_before_relay`
     /// instead of the pre-turn snapshot verdict this field used to carry.
-    pub(in crate::services::discord) startup_soft_terminal_authority: WatcherSoftTerminalAuthority,
+    pub startup_soft_terminal_authority: WatcherSoftTerminalAuthority,
 }
 
 pub struct TerminalRelayPlanLocals<'a> {
-    pub(in crate::services::discord) current_offset: u64,
-    pub(in crate::services::discord) data_start_offset: u64,
+    pub current_offset: u64,
+    pub data_start_offset: u64,
     /// Where `full_response` began; a leftover-buffer turn starts before its read batch.
-    pub(in crate::services::discord) turn_data_start_offset: u64,
-    pub(in crate::services::discord) all_data: &'a String,
-    pub(in crate::services::discord) full_response: &'a String,
-    pub(in crate::services::discord) restored_response_seed: &'a RestoredResponseSeed,
-    pub(in crate::services::discord) response_sent_offset: usize,
-    pub(in crate::services::discord) has_assistant_response: bool,
-    pub(in crate::services::discord) terminal_kind: Option<WatcherTerminalKind>,
-    pub(in crate::services::discord) task_notification_kind: Option<TaskNotificationKind>,
-    pub(in crate::services::discord) assistant_text_seen: bool,
-    pub(in crate::services::discord) fresh_assistant_text_seen: bool,
-    pub(in crate::services::discord) tool_state: &'a WatcherToolState,
-    pub(in crate::services::discord) placeholder_msg_id: Option<serenity::MessageId>,
-    pub(in crate::services::discord) status_panel_msg_id: Option<serenity::MessageId>,
+    pub turn_data_start_offset: u64,
+    pub all_data: &'a String,
+    pub full_response: &'a String,
+    pub restored_response_seed: &'a RestoredResponseSeed,
+    pub response_sent_offset: usize,
+    pub has_assistant_response: bool,
+    pub terminal_kind: Option<WatcherTerminalKind>,
+    pub task_notification_kind: Option<TaskNotificationKind>,
+    pub assistant_text_seen: bool,
+    pub fresh_assistant_text_seen: bool,
+    pub tool_state: &'a WatcherToolState,
+    pub placeholder_msg_id: Option<serenity::MessageId>,
+    pub status_panel_msg_id: Option<serenity::MessageId>,
 }
 
 pub struct TerminalRelayPlanState<'a> {
-    pub(in crate::services::discord) all_data_session_bound_relay_ack:
+    pub all_data_session_bound_relay_ack:
         &'a mut Option<SessionBoundRelayAckTarget>,
-    pub(in crate::services::discord) monitor_auto_turn_claimed: &'a mut bool,
-    pub(in crate::services::discord) monitor_auto_turn_finished: &'a mut bool,
-    pub(in crate::services::discord) monitor_auto_turn_synthetic_msg_id:
+    pub monitor_auto_turn_claimed: &'a mut bool,
+    pub monitor_auto_turn_finished: &'a mut bool,
+    pub monitor_auto_turn_synthetic_msg_id:
         &'a mut Option<serenity::MessageId>,
-    pub(in crate::services::discord) monitor_auto_turn_ledger_generation: &'a mut Option<u64>,
+    pub monitor_auto_turn_ledger_generation: &'a mut Option<u64>,
 }
 
 pub enum TerminalRelayPlanOutcome<'a> {

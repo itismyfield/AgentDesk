@@ -195,6 +195,10 @@ pub fn channel_lock(provider: &str, channel_id: u64) -> Arc<tokio::sync::Mutex<(
 }
 
 mod foreign_recovery;
+#[cfg(any(test, feature = "test-support"))]
+pub async fn pause_retirement_recheck_for_tests(site: &'static str, channel: u64) {
+    foreign_recovery::barriers::pause(site, channel).await;
+}
 #[cfg(test)]
 use foreign_recovery::{ForeignRecoverySource, submit_stale_foreign_inflight_cancel};
 pub use foreign_recovery::{

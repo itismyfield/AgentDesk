@@ -1,7 +1,9 @@
 //! A request's own claim of the Decision source is refused at every entry that takes a source,
 //! and an approved event settles once: after its write, after a failure and after a restart.
 use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
-use crate::services::discord::queue_io::decision_drain::*;
+use crate::services::discord::queue_io::decision_drain::{
+    *, fail_for_test as fail, settle_for_test as settle,
+};
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;

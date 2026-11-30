@@ -30,36 +30,36 @@ pub enum BridgeCompletionSignal {
 pub struct TurnBridgeContext {
     pub provider: ProviderKind,
     pub gateway: Arc<dyn TurnGateway>,
-    pub(in crate::services::discord) channel_id: ChannelId,
+    pub channel_id: ChannelId,
     /// `None` for a recovery turn with no anchored Discord user message
     /// (user_msg_id == 0, e.g. a TUI-direct turn). All Discord-message side
     /// effects keyed on it (reactions, analytics row) are skipped.
     pub user_msg_id: Option<MessageId>,
     pub user_text_owned: String,
-    pub(in crate::services::discord) request_owner_name: String,
-    pub(in crate::services::discord) role_binding: Option<RoleBinding>,
+    pub request_owner_name: String,
+    pub role_binding: Option<RoleBinding>,
     pub adk_session_key: Option<String>,
-    pub(in crate::services::discord) adk_session_name: Option<String>,
-    pub(in crate::services::discord) adk_session_info: Option<String>,
-    pub(in crate::services::discord) adk_cwd: Option<String>,
-    pub(in crate::services::discord) dispatch_id: Option<String>,
-    pub(in crate::services::discord) dispatch_kind: Option<String>,
-    pub(in crate::services::discord) memory_recall_usage: TokenUsage,
-    pub(in crate::services::discord) context_window_tokens: u64,
-    pub(in crate::services::discord) context_compact_percent: u64,
+    pub adk_session_name: Option<String>,
+    pub adk_session_info: Option<String>,
+    pub adk_cwd: Option<String>,
+    pub dispatch_id: Option<String>,
+    pub dispatch_kind: Option<String>,
+    pub memory_recall_usage: TokenUsage,
+    pub context_window_tokens: u64,
+    pub context_compact_percent: u64,
     /// `None` for a recovery turn that never anchored a Discord placeholder
     /// (current_msg_id == 0, e.g. a TUI-direct turn). The bridge then creates a
     /// fresh placeholder on first output instead of editing a nonexistent one.
     pub current_msg_id: Option<MessageId>,
     pub response_sent_offset: usize,
     pub full_response: String,
-    pub(in crate::services::discord) tmux_last_offset: Option<u64>,
-    pub(in crate::services::discord) new_session_id: Option<String>,
-    pub(in crate::services::discord) defer_watcher_resume: bool,
+    pub tmux_last_offset: Option<u64>,
+    pub new_session_id: Option<String>,
+    pub defer_watcher_resume: bool,
     /// Reuse the persisted V2 status panel only when resuming the same
     /// in-flight turn. Fresh turns must allocate a new panel near the new
     /// response instead of editing an old panel buried in scrollback.
-    pub(in crate::services::discord) reuse_status_panel_message: bool,
+    pub reuse_status_panel_message: bool,
     pub completion_tx:
         Option<tokio::sync::oneshot::Sender<BridgeCompletionSignal>>,
     /// `true` ONLY at the two TUI external-input idle callers. Default `false`

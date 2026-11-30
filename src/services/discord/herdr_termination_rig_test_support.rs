@@ -32,7 +32,7 @@ use crate::services::session_host::herdr_registry_for_test::{
 };
 
 pub use super::herdr_termination_rig_socket::{LAUNCHED_PANE, SINGLE_PANE_TERMINATION};
-use super::herdr_termination_rig_socket::{PANE, PROVIDER, SHELL, Server, serve};
+use super::herdr_termination_rig_socket::{PANE, PROVIDER, SHELL, Server, join_for_cleanup, serve};
 
 pub const NODE: &str = "mac-mini";
 pub const EXECUTION: &str = NONCE;
@@ -559,7 +559,7 @@ impl Drop for WriteHold {
             std::sync::mpsc::channel().0,
         ));
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            join_for_cleanup(thread);
         }
         let _ = std::fs::rename(&self.real, &self.path);
     }
