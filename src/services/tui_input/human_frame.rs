@@ -1,6 +1,8 @@
 //! Injected input uses the idle user header plus its attempt's nonce, ` · <nonce>]`; the durable
 //! ledger identifies injected frames, tagged or untagged.
 
+use crate::utils::format::normalize_line_separators;
+
 pub mod history;
 
 const USER: &str = "[User: ";
@@ -57,7 +59,7 @@ pub fn idle(name: &str, author: &str, body: &str) -> String {
 
 fn framed(name: &str, author: &str, tag: &str, body: &str) -> String {
     let prefix = format!("[User: {} (ID: {author}){tag}]", author_name(name, author));
-    let body = body.replace("\r\n", "\n").replace('\r', "\n");
+    let body = normalize_line_separators(body);
     if body.is_empty() {
         prefix
     } else if body.contains('\n') {

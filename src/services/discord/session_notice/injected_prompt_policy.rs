@@ -9,6 +9,7 @@
 
 use super::super::response_sanitizer::subagent_notification_card;
 use super::super::tui_task_card::strip_terminal_controls;
+use crate::utils::format::normalize_line_separators;
 
 const LOCAL_COMMAND_STDOUT_OPEN: &str = "<local-command-stdout>";
 const LOCAL_COMMAND_STDOUT_CLOSE: &str = "</local-command-stdout>";
@@ -317,9 +318,7 @@ pub fn format_ssh_direct_prompt_notification(
 }
 
 fn raw_prompt_notice(header: &str, prompt: &str) -> String {
-    let prompt = strip_terminal_controls(prompt)
-        .replace("\r\n", "\n")
-        .replace(['\r', '\u{2028}', '\u{2029}'], "\n");
+    let prompt = normalize_line_separators(&strip_terminal_controls(prompt));
     crate::domain::message_split::bounded_raw_code_block_notice(header, &prompt)
 }
 
