@@ -1,6 +1,8 @@
 //! A pane that outlived the daemon restart, a turn's trailing session metadata, and a resumed run
 //! proving its own turn.
 use super::*;
+#[cfg(test)]
+use crate::services::tui_turn_state::idle_compaction_tests::{openers, unlisted};
 
 #[cfg(test)]
 fn finished(r: &Rig) {
@@ -92,7 +94,7 @@ type After = fn(&Rig);
 #[test]
 fn anything_after_the_terminal_or_an_open_fence_keeps_the_floor() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let cases: [(&str, After); 5] = [
+    let cases: [(&str, After); 7] = [
         ("an answer streaming", |r| r.assistant("still running")),
         ("a prompt", |r| {
             r.append(json!({"type":"user","timestamp":Utc::now(),
@@ -104,6 +106,10 @@ fn anything_after_the_terminal_or_an_open_fence_keeps_the_floor() {
         }),
         ("a permission marker after the restart", |r| {
             r.append(json!({"type":"permission-mode","permissionMode":"default"}))
+        }),
+        ("a request", |r| r.append(json!({"type":"api-request"}))),
+        ("a torn record", |r| {
+            write!(OpenOptions::new().append(true).open(&r.path).unwrap(), "{{").unwrap()
         }),
         ("a continuing Stop", |r| {
             note_hook(
@@ -226,9 +232,32 @@ fn trailing_data_flow_records_keep_the_hard_terminal() {
     }
 }
 
+// A kind no reader names after the turn is bookkeeping: the turn stays ended, and a restart
+// still rests on its hard terminal through the restored reading only.
+#[test]
+fn a_record_no_reader_names_keeps_the_hard_terminal() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let bare = json!({"type":"attachment","timestamp":Utc::now()});
+    for record in unlisted().into_iter().chain([bare]) {
+        let r = Rig::new();
+        finished(&r);
+        metadata(&r, &ADK_CC_TAIL);
+        recap(&r);
+        r.append(record.clone());
+        assert!(r.ready(), "{record}");
+        let r = old_launch();
+        finished(&r);
+        r.append(record.clone());
+        daemon_restart(&r.session);
+        assert!(!r.ready(), "the shared observe keeps the restart floor");
+        assert_eq!(restored(&r), Some(true), "{record}");
+    }
+}
+
 #[test]
 fn turn_records_after_the_metadata_still_run() {
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let openers = openers().into_iter().map(|record| ("an opener", record));
     for (name, record) in [
         (
             "an answer",
@@ -241,23 +270,13 @@ fn turn_records_after_the_metadata_still_run() {
             "message":{"role":"user","content":"next"}}),
         ),
         (
-            "an attachment",
-            json!({"type":"attachment","timestamp":Utc::now()}),
-        ),
-        (
-            "an api request",
-            json!({"type":"api-request","timestamp":Utc::now()}),
-        ),
-        ("an unknown record", json!({"type":"something-new"})),
-        (
-            "a task",
-            json!({"type":"system","subtype":"scheduled_task_fire"}),
-        ),
-        (
             "a compaction",
             json!({"type":"system","subtype":"compact_boundary"}),
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(openers)
+    {
         let r = Rig::new();
         finished(&r);
         metadata(&r, &ADK_CC_TAIL);

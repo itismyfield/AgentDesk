@@ -146,7 +146,7 @@ fn strict_terminal_rejects_running_soft_partial_unknown_and_moved_source() {
     assert!(!r.ready());
     r.terminal();
     assert!(r.ready());
-    r.append(json!({"type":"future-terminal"}));
+    r.append(json!({"type":"api-request"}));
     assert!(!r.ready());
     r.terminal();
     let proof = observe(&r.session, None).unwrap();
