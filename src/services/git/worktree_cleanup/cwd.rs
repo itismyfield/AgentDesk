@@ -5,18 +5,19 @@ use std::path::PathBuf;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn has_live_cwd(candidate: &Path) -> io::Result<bool> {
-    // SAFETY: geteuid only reads the calling process's effective credentials.
-    let uid = unsafe { libc::geteuid() };
     for pid in process_ids()? {
-        if read_uid(pid)?.is_none_or(|owner| owner != uid) {
-            continue;
+        let cwd = match read_cwd(pid) {
+            Ok(Some(cwd)) => cwd,
+            Ok(None) => continue,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => continue,
+            Err(error) => return Err(error),
+        };
+        if !cwd.is_absolute() {
+            return Err(io::Error::other("process cwd is unavailable"));
         }
-        match read_cwd(pid)? {
-            Some(cwd) if cwd.starts_with(candidate) => return Ok(true),
-            Some(cwd) if !cwd.is_absolute() => {
-                return Err(io::Error::other("process cwd is unavailable"));
-            }
-            _ => {}
+        if cwd.starts_with(candidate) {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -36,20 +37,6 @@ fn process_ids() -> io::Result<Vec<u32>> {
 }
 
 #[cfg(target_os = "linux")]
-fn read_uid(pid: u32) -> io::Result<Option<u32>> {
-    let status = match std::fs::read(format!("/proc/{pid}/status")) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        status => status?,
-    };
-    String::from_utf8_lossy(&status)
-        .lines()
-        .find_map(|line| line.strip_prefix("Uid:"))
-        .and_then(|uids| uids.split_ascii_whitespace().nth(1)?.parse().ok())
-        .map(Some)
-        .ok_or_else(|| io::Error::other("process effective UID is unavailable"))
-}
-
-#[cfg(target_os = "linux")]
 fn read_cwd(pid: u32) -> io::Result<Option<PathBuf>> {
     const PF_KTHREAD: u32 = 0x0020_0000;
     let proc = PathBuf::from(format!("/proc/{pid}"));
@@ -60,8 +47,13 @@ fn read_cwd(pid: u32) -> io::Result<Option<PathBuf>> {
     };
     let stat = match std::fs::read(proc.join("stat")) {
         Ok(stat) => stat,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+        Err(stat_error)
+            if stat_error.kind() == io::ErrorKind::NotFound
+                || stat_error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            return Ok(None);
+        }
+        Err(_) => return Err(error),
     };
     let stat = String::from_utf8_lossy(&stat);
     let Some((_, fields)) = stat.rsplit_once(") ") else {
@@ -70,7 +62,9 @@ fn read_cwd(pid: u32) -> io::Result<Option<PathBuf>> {
     let mut fields = fields.split_ascii_whitespace();
     let dead = matches!(fields.next(), Some("Z" | "X"));
     let flags = fields.nth(5).and_then(|flags| flags.parse::<u32>().ok());
-    match dead || flags.is_some_and(|flags| flags & PF_KTHREAD != 0) {
+    // A zombie thread-group leader can still have live siblings.
+    let last_thread = fields.nth(10) == Some("1");
+    match (dead && last_thread) || flags.is_some_and(|flags| flags & PF_KTHREAD != 0) {
         true => Ok(None),
         false => Err(error),
     }
@@ -97,40 +91,35 @@ fn process_ids() -> io::Result<Vec<u32>> {
 }
 
 #[cfg(target_os = "macos")]
-unsafe fn proc_info<T>(pid: u32, flavor: i32) -> io::Result<Option<T>> {
-    let mut info = std::mem::MaybeUninit::<T>::uninit();
-    let size = std::mem::size_of::<T>() as i32;
-    // SAFETY: the caller matches T to the flavor. The buffer is writable for size bytes.
-    let count =
-        unsafe { libc::proc_pidinfo(pid as i32, flavor, 0, info.as_mut_ptr().cast(), size) };
-    if count != size {
-        let error = io::Error::last_os_error();
-        return match (count, error.raw_os_error()) {
-            (0, Some(libc::ESRCH)) => Ok(None),
-            _ => Err(error),
-        };
-    }
-    // SAFETY: the exact-size response initialized the structure for this flavor.
-    Ok(Some(unsafe { info.assume_init() }))
-}
-
-#[cfg(target_os = "macos")]
-fn read_uid(pid: u32) -> io::Result<Option<u32>> {
-    // SAFETY: PROC_PIDT_SHORTBSDINFO writes proc_bsdshortinfo and reports the effective UID.
-    let info = unsafe { proc_info::<libc::proc_bsdshortinfo>(pid, libc::PROC_PIDT_SHORTBSDINFO) }?;
-    Ok(info
-        .filter(|info| info.pbsi_status != libc::SZOMB)
-        .map(|info| info.pbsi_uid))
-}
-
-#[cfg(target_os = "macos")]
 fn read_cwd(pid: u32) -> io::Result<Option<PathBuf>> {
     use std::ffi::{CStr, OsStr};
     use std::os::unix::ffi::OsStrExt;
 
-    // SAFETY: PROC_PIDVNODEPATHINFO writes proc_vnodepathinfo.
-    let info = unsafe { proc_info::<libc::proc_vnodepathinfo>(pid, libc::PROC_PIDVNODEPATHINFO) }?;
-    let Some(info) = info else { return Ok(None) };
+    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
+    // SAFETY: the writable buffer matches PROC_PIDVNODEPATHINFO and holds size bytes.
+    let count = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if count <= 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::NotFound {
+            Ok(None)
+        } else {
+            Err(error)
+        };
+    }
+    if count != size {
+        return Err(io::Error::other("process cwd response is incomplete"));
+    }
+    // SAFETY: the exact-size response initialized the structure.
+    let info = unsafe { info.assume_init() };
     let name = info.pvi_cdir.vip_path.as_flattened();
     // SAFETY: the byte slice aliases the initialized path array for its exact length.
     let name = unsafe { std::slice::from_raw_parts(name.as_ptr().cast(), name.len()) };
