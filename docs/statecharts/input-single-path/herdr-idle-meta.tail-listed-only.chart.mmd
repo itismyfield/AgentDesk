@@ -1,0 +1,25 @@
+---
+title: "끝난 답 뒤 괄호 밖 꼬리와 늦게 도착하는 여는 레코드"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Path to the IdleInputEventuallyResolves bug
+    lg1: Repeats forever, so IdleInputEventuallyResolves breaks
+  }
+  class lg0 bugPath
+  class lg1 repeats
+  s0: 끝답변 end_turn 기록
+  s1: 끝답변 뒤 괄호 밖 꼬리 기록
+  s2: 같은 owner front의 입력 도착
+  s3: Idle 제출 거절, watch 보존
+  s4: 재관측 Unknown, Keep
+  [*] --> s0
+  s0 --> s1: 끝답변 뒤 꼬리 레코드 기록
+  s1 --> s2: owner 입력 도착
+  s2 --> s3: 현재 source와 턴 재독
+  s3 --> s4: 같은 probe로 Keep 또는 Wake
+  class s0 bugPath
+  class s1 bugPath
+  class s2 bugPath
+  class s3 bugPath
+  class s4 repeats

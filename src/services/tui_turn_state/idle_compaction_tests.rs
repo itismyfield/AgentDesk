@@ -108,6 +108,31 @@ pub fn measured_compaction_tail(native: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Records that open or continue a turn without being conversation records.
+pub fn openers() -> Vec<Value> {
+    let stop =
+        |kind: &str| json!({"type":"attachment","attachment":{"type":kind,"hookEvent":"Stop"}});
+    vec![
+        json!({"type":"api-request"}),
+        json!({"type":"api-request-blob"}),
+        json!({"type":"api-request-shape"}),
+        json!({"type":"system","subtype":"scheduled_task_fire"}),
+        json!({"type":"system","subtype":"api_error"}),
+        json!({"type":"attachment","attachment":{"type":"poll_events"}}),
+        stop("hook_additional_context"),
+        stop("hook_blocking_error"),
+    ]
+}
+
+/// Kinds no reader names, one of each record shape.
+pub fn unlisted() -> Vec<Value> {
+    vec![
+        json!({"type":"future-record"}),
+        json!({"type":"system","subtype":"future-subtype"}),
+        json!({"type":"attachment","attachment":{"type":"future-attachment"}}),
+    ]
+}
+
 #[cfg(test)]
 fn observe(records: Vec<Value>) -> TuiTurnState {
     let file = tempfile::NamedTempFile::new().unwrap();
@@ -126,6 +151,13 @@ fn idle_compaction_tail_preserves_the_completed_reply() {
     let mut records = vec![end_turn()];
     records.extend(tail());
     assert_eq!(observe(records), TuiTurnState::Idle);
+    // A kind no reader names is bookkeeping too, alone or ahead of the known tail.
+    for extra in unlisted() {
+        let alone = vec![end_turn(), extra.clone()];
+        for records in [alone.clone(), [alone, tail()].concat()] {
+            assert_eq!(observe(records), TuiTurnState::Idle, "{extra}");
+        }
+    }
 }
 
 #[test]
@@ -140,7 +172,10 @@ fn idle_compaction_metadata_does_not_finish_running_or_compacting_turns() {
         json!({"type":"user","isCompactSummary":true,"message":{"content":"summary"}}),
         json!({"type":"user","isMeta":true,"origin":{"kind":"task-notification"},"message":{"content":"new task"}}),
         json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"tool_use","id":"tool","name":"Read","input":{}}]}}),
-    ] {
+    ]
+    .into_iter()
+    .chain(openers())
+    {
         for records in [
             [vec![end_turn(), active.clone()], tail()].concat(),
             [vec![end_turn(), active.clone()], compacted_tail()].concat(),
@@ -152,13 +187,11 @@ fn idle_compaction_metadata_does_not_finish_running_or_compacting_turns() {
 }
 
 #[test]
-fn idle_compaction_tail_does_not_cross_an_old_terminal_or_unknown_record() {
+fn idle_compaction_tail_does_not_cross_an_old_terminal_or_torn_record() {
     for barrier in [
         json!({"type":"result","result":"old result"}),
         json!({"type":"system","subtype":"turn_duration"}),
         json!({"type":"system","subtype":"stop_hook_summary"}),
-        json!({"type":"future-record"}),
-        json!({"type":"attachment","attachment":{"type":"future-attachment"}}),
     ] {
         let mut records = vec![end_turn(), barrier.clone()];
         records.extend(tail());
@@ -241,9 +274,11 @@ fn a_conversation_record_inside_a_compaction_still_breaks_it() {
         json!({"type":"result","result":"old result"}),
         json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}),
         json!({"type":"permission-mode"}),
-        json!({"type":"system","subtype":"scheduled_task_fire"}),
         json!({"type":"attachment","attachment":{"type":"hook_success","hookEvent":"Stop","stdout":added}}),
-    ] {
+    ]
+    .into_iter()
+    .chain(openers())
+    {
         let mut before_summary = bracketed(extra.clone());
         before_summary.swap(2, 3);
         for records in [bracketed(extra.clone()), before_summary] {

@@ -46,6 +46,55 @@
 
 `ListedOnly`는 고치기 전의 동작(목록에 없는 이름이 괄호를 깨는 것)으로 `IdleInputEventuallyResolves`가 깨진다. 4개 cfg 추가(GREEN 3, 예상 RED 1).
 
+## 괄호 밖 꼬리와 'Idle 미증명' (H2, 2026-11-30)
+
+`tail-*`는 끝난 답 뒤 괄호 밖의 꼬리다. `hard-*`는 단단한 끝(`turn_duration`·interrupt) 뒤의 꼬리이며, 여는 레코드만 보이고 대화가 아직 없으면 `IdleUnproven`(상태는 Idle, 증명 없음)이다.
+
+| 모델 | 코드 자리 | 뜻 |
+|---|---|---|
+| `IdleUnproven` | `claude_meta.rs` `observe_running`은 Idle, `evidence.rs` `read`는 `End::None`; `busy/herdr.rs` `Context::read`가 Idle·`idle_verified=false` | 완료 답으로 증명된 `Idle`과 다른 값 |
+| `UnprovenEntry` | `owned_busy.rs` `early`·`late` → idle driver, `running` → 보류 | 진입 |
+| `DriverProves`·`DriverRefuses`·`DriverRetains`·`DriverWatch` | `composer.rs` `when_idle`, `watched.rs` `expired`, `first_input.rs` `write`의 준비 watch | idle driver는 증명이 있어야 예약한다 |
+| `Admitted`·`BusyFrame`·`RevalidateBusy` | `busy.rs` `admits`, `busy/herdr.rs` `submit`의 두 호출 | 먼저 잡은 Busy 조작의 재검사는 참 |
+| `HeldWatch` | `busy.rs` `probe`, `held_watch.rs` `verdict` | Unknown → Keep |
+| `StartEntry`·`StartWatch` | `owner_input_start_wait.rs` `observe`·`wait` | 실행 중 턴에 합류하지 않는 시작은 두 Idle을 모두 Ready로 읽는다. 막는 것은 idle driver다 |
+| `BoundaryWake` | `drive.rs` `wake` | 턴 경계·새 입력이 보류를 다시 진입시킨다 |
+
+규칙 추가: `NoIdlePasteAfterTailOpener`, `NoWakeOnUnprovenIdle`(busy probe는 Keep), `CapturedBusyAdmitsUnprovenIdle`(재검사는 참). liveness는 열린 턴이 결국 말하고 끝난다는 공정성을 가정한다.
+
+범위: 완료 답 기반 증명에서 마지막 재검증까지 관측된 여는 레코드는 Idle 제출을 거절한다. Resume 증명(`quiet_from`), 마지막 검사와 실제 쓰기 사이의 경합, ledger가 막는 at-rest Idle은 범위 밖이다.
+
+| cfg | 깨지는 규칙(기대) |
+|---|---|
+| `TailLateOpener` | 없음 |
+| `TailLateOpenerPassAll` | `NoIdlePasteAfterTailOpener` |
+| `TailListedOnly` | `IdleInputEventuallyResolves` |
+| `TailOpener` | 없음 |
+| `TailPassAll` | `IdleNeedsClosedReply`, `NoIdlePasteOnRunningTurn`, `NoRunningIdleDelegation` |
+| `TailTorn` | 없음 |
+| `TailTornPass` | `IdleNeedsClosedReply`, `NoIdlePasteOnRunningTurn`, `NoRunningIdleDelegation` |
+| `TailUnlisted` | 없음 |
+| `HardOpener` | 없음 |
+| `HardOpenerAsIdle` | `IdleNeedsClosedReply`, `NoIdlePasteOnRunningTurn`, `NoRunningIdleDelegation`, `NoWakeOnUnprovenIdle` |
+| `HardOpenerSkipsProof` | `NoIdlePasteOnRunningTurn` |
+| `HardLateOpener` | 없음 |
+| `HardLateOpenerAsIdle` | `NoIdlePasteAfterTailOpener`, `NoWakeOnUnprovenIdle` |
+| `HardLateOpenerSkipsFirstKeyCheck` | `NoIdlePasteAfterTailOpener` |
+| `HardLateOpenerNoDriverWatch` | `IdleInputEventuallyResolves` |
+| `HardLateOpenerWakes` | `NoWakeOnUnprovenIdle` |
+| `HardBusyOpener` | 없음 |
+| `HardBusyOpenerAsIdle` | `CapturedBusyAdmitsUnprovenIdle`, `NoIdlePasteAfterTailOpener`, `NoWakeOnUnprovenIdle` |
+| `HardBusyOpenerAsHeld` | `CapturedBusyAdmitsUnprovenIdle` |
+| `HardBusyOpenerRefuses` | `CapturedBusyAdmitsUnprovenIdle` |
+| `HardStartOpener` | 없음 |
+| `HardStartOpenerSkipsProof` | `NoIdlePasteAfterTailOpener` |
+| `HardUnlisted` | 없음 |
+| `HardUnlistedListedOnly` | `IdleInputEventuallyResolves` |
+
+괄호 안과 밖은 같은 `claude_meta.rs` `opens_turn`을 쓰고 `restored_reply.rs`·`compact/completion.rs`·`closed_turn.rs`도 그 위의 `passes`로 꼬리를 본다. 마지막 검사와 쓰기를 한 행동으로 묶고, `tail-unlisted`·`hard-unlisted`는 그 레코드가 턴을 열지 않는다는 전제를 값에 담는다. 재시작 floor를 푸는 `closed_turn`의 session marker 조건(`readiness/mod.rs`, `barrier <= max(floor, terminal)`)은 floor 값이 없는 이 모델의 범위 밖이며 Rust 시험이 지킨다.
+
+차트: [미지 꼬리](herdr-idle-meta.tail-unlisted.chart.mmd), [고치기 전](herdr-idle-meta.tail-listed-only.chart.mmd), [늦은 여는 레코드](herdr-idle-meta.tail-late-opener.chart.mmd), [늦은 여는 레코드 통과 뮤턴트](herdr-idle-meta.tail-pass-all.chart.mmd), [단단한 끝 뒤 늦은 여는 레코드](herdr-idle-meta.hard-late-opener.chart.mmd). view는 `herdr-idle-meta-tail.view.mjs`다.
+
 ## 반례와 차트
 
 [Before 차트](herdr-idle-meta.before.chart.mmd), [Fixed 차트](herdr-idle-meta.fixed.chart.mmd), [과잉 Idle mutant](herdr-idle-meta.unsafe-idle.chart.mmd).
@@ -60,7 +109,7 @@ Before의 `IdleInputEventuallyResolves` 반례: 0 마지막 대화 보존 → 1 
 | tool/streaming/compact 장벽 뒤 메타 | `tui_turn_state::idle_compaction_tests::idle_compaction_metadata_does_not_finish_running_or_compacting_turns` |
 | 같은 정본을 사용한 readiness 증명 | `readiness::tests::idle_compaction_tests::idle_compaction_proves_readiness_without_a_later_stop_hook` |
 | 끝답변 뒤 새 activity를 readiness로 승격 금지 | `readiness::tests::idle_compaction_tests::idle_compaction_readiness_refuses_activity_after_the_completed_reply` |
-| 옛 terminal·unknown·torn 장벽 보존 | `tui_turn_state::idle_compaction_tests::idle_compaction_tail_does_not_cross_an_old_terminal_or_unknown_record` |
+| 옛 terminal·unknown·torn 장벽 보존 | `tui_turn_state::idle_compaction_tests::idle_compaction_tail_does_not_cross_an_old_terminal_or_torn_record` |
 | 기존 source snapshot의 실제 admits 재독 | `observation_tests::idle_compaction_tests::a_captured_busy_source_admits_after_idle_compaction_metadata` |
 | 실제 held front → probe Ready → held_watch Wake → 전달 | `idle_compaction_tests::an_idle_compaction_tail_wakes_and_delivers_the_actual_held_front_pg` |
 

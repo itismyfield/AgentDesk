@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tui_turn_state::idle_compaction_tests::{end_turn, tail};
+use crate::services::tui_turn_state::idle_compaction_tests::{end_turn, openers, tail, unlisted};
 
 #[cfg(unix)]
 #[path = "idle_compaction_safety_tests.rs"]
@@ -77,7 +77,12 @@ fn idle_compaction_readiness_refuses_activity_after_the_completed_reply() {
         json!({"type":"progress","data":{"type":"hook_progress"}}),
         json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}),
         json!({"type":"user","isCompactSummary":true,"message":{"content":"summary"}}),
-    ] {
+        json!({"type":"user","isMeta":true,"message":{"content":"meta"}}),
+        json!({"note":"a record with no type"}),
+    ]
+    .into_iter()
+    .chain(openers())
+    {
         let r = Rig::new();
         r.append(end_turn());
         r.append(active.clone());
@@ -86,4 +91,72 @@ fn idle_compaction_readiness_refuses_activity_after_the_completed_reply() {
         }
         assert!(!r.ready(), "{active}");
     }
+}
+
+#[test]
+fn a_record_no_reader_names_keeps_the_completed_reply_ready() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let kind = |kind: &str| json!({"type":kind});
+    let duration = json!({"type":"system","subtype":"turn_duration"});
+    let snapshot = json!({"type":"attachment","attachment":{"type":"prompt_snapshot"}});
+    // Kinds measured after the reply of sessions that held their input, then the invented ones.
+    let measured = [
+        vec![snapshot, kind("last-prompt"), kind("cost-state")],
+        vec![
+            duration.clone(),
+            kind("derived-from"),
+            kind("data-flow-incomplete"),
+        ],
+        vec![duration, kind("artifact-comment-monitor")],
+    ];
+    let invented = unlisted().into_iter().map(|record| vec![record]);
+    for tail in measured.into_iter().chain(invented) {
+        let r = Rig::new();
+        r.append(end_turn());
+        tail.iter().for_each(|record| r.append(record.clone()));
+        let proof = observe(&r.session, Some(&r.path)).unwrap_or_else(|| panic!("{tail:?}"));
+        let reservation = reserve(proof).expect("the same tail can be reserved");
+        // A request landing after the reservation withdraws it before the first key.
+        r.append(kind("api-request"));
+        assert!(!reservation.current(), "{tail:?}");
+        reservation.not_sent();
+        assert!(!r.ready(), "{tail:?}");
+    }
+}
+
+// The reply survives the unnamed record; a file still awaiting its first input, or an input
+// already reserved, gains nothing from one.
+#[test]
+fn a_record_no_reader_names_proves_no_first_input_and_releases_no_reservation() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let init = json!({"type":"system","subtype":"init"});
+    let (unnamed, request) = (
+        json!({"type":"future-record"}),
+        json!({"type":"api-request"}),
+    );
+    let started = |records: &[&Value]| {
+        let r = Rig::new();
+        records
+            .iter()
+            .for_each(|record| r.append((*record).clone()));
+        r.ready()
+    };
+    assert!(
+        started(&[&init]),
+        "the accepted start admits its first input"
+    );
+    for start in [
+        vec![&unnamed],
+        vec![&init, &unnamed],
+        vec![&init, &request, &unnamed],
+    ] {
+        assert!(!started(&start), "{start:?}");
+    }
+    let r = Rig::new();
+    r.assistant("done");
+    r.terminal();
+    let proof = observe(&r.session, Some(&r.path)).unwrap();
+    reserve(proof).unwrap().sent();
+    r.append(unnamed);
+    assert!(!r.ready(), "the reserved input still awaits its own turn");
 }

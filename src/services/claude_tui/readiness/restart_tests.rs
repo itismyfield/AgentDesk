@@ -1,6 +1,8 @@
 //! A pane that outlived the daemon restart, a turn's trailing session metadata, and a resumed run
 //! proving its own turn.
 use super::*;
+#[cfg(test)]
+use crate::services::tui_turn_state::idle_compaction_tests::{openers, unlisted};
 
 #[cfg(test)]
 fn finished(r: &Rig) {
@@ -92,7 +94,7 @@ type After = fn(&Rig);
 #[test]
 fn anything_after_the_terminal_or_an_open_fence_keeps_the_floor() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let cases: [(&str, After); 5] = [
+    let cases: [(&str, After); 7] = [
         ("an answer streaming", |r| r.assistant("still running")),
         ("a prompt", |r| {
             r.append(json!({"type":"user","timestamp":Utc::now(),
@@ -104,6 +106,10 @@ fn anything_after_the_terminal_or_an_open_fence_keeps_the_floor() {
         }),
         ("a permission marker after the restart", |r| {
             r.append(json!({"type":"permission-mode","permissionMode":"default"}))
+        }),
+        ("a request", |r| r.append(json!({"type":"api-request"}))),
+        ("a torn record", |r| {
+            write!(OpenOptions::new().append(true).open(&r.path).unwrap(), "{{").unwrap()
         }),
         ("a continuing Stop", |r| {
             note_hook(
@@ -226,9 +232,97 @@ fn trailing_data_flow_records_keep_the_hard_terminal() {
     }
 }
 
+// A kind no reader names after the turn is bookkeeping: the turn stays ended, and a restart
+// still rests on its hard terminal through the restored reading only.
+#[test]
+fn a_record_no_reader_names_keeps_the_hard_terminal() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let bare = json!({"type":"attachment","timestamp":Utc::now()});
+    for record in unlisted().into_iter().chain([bare]) {
+        let r = Rig::new();
+        finished(&r);
+        metadata(&r, &ADK_CC_TAIL);
+        recap(&r);
+        r.append(record.clone());
+        assert!(r.ready(), "{record}");
+        let r = old_launch();
+        finished(&r);
+        r.append(record.clone());
+        daemon_restart(&r.session);
+        assert!(!r.ready(), "the shared observe keeps the restart floor");
+        assert_eq!(restored(&r), Some(true), "{record}");
+    }
+}
+
+// The closed turn a restart trusts reads past a kind no reader names after the duration, before
+// it and before the summary; a request or an unnamed Stop output in those places keeps the floor.
+#[test]
+fn a_restart_trusts_a_closed_turn_past_a_record_no_reader_names() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let unnamed = (r#"{"type":"future-record"}"#, true);
+    let request = (r#"{"type":"api-request"}"#, false);
+    let stop = r#"{"type":"attachment","attachment":{"type":"hook_success","hookEvent":"Stop"}}"#;
+    for (at, (extra, closed)) in [1, 3, 4]
+        .into_iter()
+        .flat_map(|at| [(at, unnamed), (at, request), (at, (stop, false))])
+    {
+        let r = Rig::new();
+        ended_turn(&r, Utc::now(), &[(relay(&r), QUIET)], quiet_summary());
+        r.terminal();
+        let text = fs::read_to_string(&r.path).unwrap();
+        let mut rows: Vec<&str> = text.lines().collect();
+        rows.insert(at, extra);
+        fs::write(&r.path, rows.join("\n") + "\n").unwrap();
+        daemon_restart(&r.session);
+        assert_eq!(r.ready(), closed, "{extra} at {at}");
+    }
+}
+
+// A session marker before the restart's first look or before the turn's end is part of that turn;
+// one past both is the block Claude writes ahead of a new prompt, and the floor stands.
+#[test]
+fn a_restart_trusts_a_closed_turn_unless_a_session_marker_follows_both_it_and_the_floor() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    // The closed turn's rows are the reply, its Stop output, the summary and the duration.
+    for (name, seen, later, closed) in [
+        ("floor, marker, end", "0p", "m123", true),
+        ("end, marker, floor", "0123m", "", true),
+        ("floor, end, marker", "0p", "123m", false),
+    ] {
+        let r = Rig::new();
+        ended_turn(&r, Utc::now(), &[(relay(&r), QUIET)], quiet_summary());
+        r.terminal();
+        let text = fs::read_to_string(&r.path).unwrap();
+        // A finished reply, so that the first look reads Idle and sets the floor.
+        let text = text.replace(
+            r#""role":"assistant""#,
+            r#""role":"assistant","stop_reason":"end_turn""#,
+        );
+        let rows: Vec<&str> = text.lines().collect();
+        fs::write(&r.path, "").unwrap();
+        let write = |shape: &str| {
+            for step in shape.chars() {
+                match step {
+                    'p' => metadata(&r, &["last-prompt"]),
+                    'm' => metadata(&r, &["mode", "permission-mode"]),
+                    row => {
+                        r.append(serde_json::from_str(rows[row as usize - '0' as usize]).unwrap())
+                    }
+                }
+            }
+        };
+        write(seen);
+        daemon_restart(&r.session);
+        assert_eq!(r.ready(), later.is_empty(), "{name}: the first look");
+        write(later);
+        assert_eq!(r.ready(), closed, "{name}");
+    }
+}
+
 #[test]
 fn turn_records_after_the_metadata_still_run() {
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let openers = openers().into_iter().map(|record| ("an opener", record));
     for (name, record) in [
         (
             "an answer",
@@ -241,23 +335,13 @@ fn turn_records_after_the_metadata_still_run() {
             "message":{"role":"user","content":"next"}}),
         ),
         (
-            "an attachment",
-            json!({"type":"attachment","timestamp":Utc::now()}),
-        ),
-        (
-            "an api request",
-            json!({"type":"api-request","timestamp":Utc::now()}),
-        ),
-        ("an unknown record", json!({"type":"something-new"})),
-        (
-            "a task",
-            json!({"type":"system","subtype":"scheduled_task_fire"}),
-        ),
-        (
             "a compaction",
             json!({"type":"system","subtype":"compact_boundary"}),
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(openers)
+    {
         let r = Rig::new();
         finished(&r);
         metadata(&r, &ADK_CC_TAIL);

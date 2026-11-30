@@ -258,10 +258,13 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
         entry.high_water = tail.stamp.len;
     }
     // The restart forgot this turn's Stop; the file still shows this execution's quiet Stop closed it.
+    // A session marker past both the floor and that end is ahead of a new turn, so the floor stands.
     if native_idle
         && blocked.is_none()
         && entry.restart_floor()
         && let (Some(tail), Some(nonce)) = (&tail, source.nonce.as_deref())
+        && let Some((floor, _)) = entry.recovery
+        && tail.barrier <= floor.max(tail.terminal)
         && let Ok(ctx) =
             crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", nonce)
         && closed_turn::closed_since(&source.path, &tail.stamp, &source.native, ctx.created_at)

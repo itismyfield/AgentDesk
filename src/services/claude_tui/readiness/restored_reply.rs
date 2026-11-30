@@ -2,7 +2,7 @@
 mod source;
 use super::{closed_turn, evidence::Stamp, source::Source};
 use crate::services::tui_turn_state::{
-    claude_closed_compactions, claude_completed_reply, claude_idle_metadata,
+    claude_closed_compactions, claude_completed_reply, claude_passes,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -79,7 +79,7 @@ fn checked(source: &Source, stamp: &Stamp) -> Option<()> {
         } else if record["type"] == "system" && record["subtype"] == "stop_hook_summary" {
             summaries.insert(closed_turn::quiet_summary(record)?);
         } else if !(record["type"] == "system" && record["subtype"] == "turn_duration")
-            && !claude_idle_metadata(record)
+            && !claude_passes(record)
         {
             return None;
         }
