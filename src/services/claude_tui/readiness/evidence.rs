@@ -74,7 +74,7 @@ impl Tail {
         if !claude_passes(record) {
             self.end = End::None;
         }
-        self.empty &= claude_idle_metadata(record);
+        self.empty &= claude_passes(record) || claude_idle_metadata(record);
     }
 }
 pub(super) fn read(path: &Path) -> Option<Tail> {
