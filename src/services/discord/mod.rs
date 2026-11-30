@@ -483,6 +483,7 @@ pub(in crate::services::discord) use recovery_known_ids::{
 };
 
 #[cfg(test)]
+#[path = "mod_tests/last_message_checkpoint_tests.rs"]
 mod last_message_checkpoint_tests;
 
 #[cfg(test)]
@@ -500,6 +501,7 @@ pub(crate) use session_runtime::resume_launch_state_for_tests;
 pub(crate) use tui_prompt_relay::rehydration::rehydrate_codex_tui_binding_for_tests;
 
 #[cfg(test)]
+#[path = "mod_tests/global_active_counter_tests.rs"]
 mod global_active_counter_tests;
 
 use session_runtime::{
@@ -573,12 +575,14 @@ pub(in crate::services::discord) use queue_exit::queue_exit_feedback_emoji;
 use queue_exit::QueueExitPendingPlaceholderDeleter;
 
 #[cfg(test)]
+#[path = "mod_tests/queue_exit_feedback_reconciler_tests.rs"]
 mod queue_exit_feedback_reconciler_tests;
 
 #[cfg(test)]
 pub(in crate::services::discord) use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
 
 #[cfg(test)]
+#[path = "mod_tests/followup_retry_requeue_tests.rs"]
 mod followup_retry_requeue_tests;
 
 use queue_dispatch::kickoff::{
@@ -590,6 +594,7 @@ use discord_io::{check_auth, check_owner, rate_limit_wait, try_handle_pending_dm
 // ─── Event handler ───────────────────────────────────────────────────────────
 
 #[cfg(test)]
+#[path = "mod_tests/idle_cleanup_selector_tests.rs"]
 mod idle_cleanup_selector_tests;
 
 // ─── Slash commands (extracted to commands/ module) ──────────────────────────
@@ -606,6 +611,7 @@ mod idle_cleanup_selector_tests;
 // active-turn slot, and the dequeue gate must cancel the background token so
 // the slot is released and the user turn can claim it.
 #[cfg(test)]
+#[path = "mod_tests/idle_queue_background_supersede_tests.rs"]
 mod idle_queue_background_supersede_tests;
 
 // #3038 S0 — characterization tests for the queued-placeholder cluster (cluster
@@ -615,6 +621,7 @@ mod idle_queue_background_supersede_tests;
 // so the same tests passing unchanged after the move is the equivalence proof.
 // The tests call only the method surface (never the fields directly).
 #[cfg(test)]
+#[path = "mod_tests/queued_placeholder_cluster_characterization_tests.rs"]
 mod queued_placeholder_cluster_characterization_tests;
 
 #[cfg(test)]
