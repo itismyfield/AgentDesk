@@ -206,15 +206,77 @@ def declares_test_support(tree: Tree, path: str) -> bool:
     return bool(text) and "test-support" in manifest_table(text, "features")
 
 
+def plain_tokio(value) -> bool:
+    """Whether a manifest names `tokio` only as the plain crates.io dependency (no rename, path, git or patch)."""
+    if isinstance(value, list):
+        return all(map(plain_tokio, value))
+    if not isinstance(value, dict):
+        return True
+    if value.get("package") == "tokio" or value.get("name") == "tokio":
+        return False
+    for key, inner in value.items():
+        if key.split(":")[0].split("@")[0] == "tokio" and isinstance(inner, dict) and \
+                not inner.keys() <= {"version", "features", "default-features", "optional", "workspace"}:
+            return False
+        if not plain_tokio(inner):
+            return False
+    return True
+
+
+NAMES = {}  # blob -> equiv_class.FileNames
+
+
+def tokio_dependency(tree: Tree):
+    """path -> whether `tokio` in that file is proved to be the tokio crate (equiv_class.tokio_is_dependency)."""
+    rows = [(*meta.split(), path) for meta, path in (
+        row.split("\t", 1) for row in git(tree.repo, "ls-tree", "-r", "-z", tree.sha).split("\0") if row)]
+    manifests = {path for *_, path in rows if path.rpartition("/")[2] == "Cargo.toml"}
+    configs = [path for *_, path in rows if re.search(r"(?:^|/)\.cargo/config(?:\.toml)?$", path)]
+    sources = {path: blob for mode, _, blob, path in rows if path.endswith(".rs")}
+    # Without a TOML reader, or with a linked source or an override of sources, nothing is proved.
+    if tomllib is None or any(mode == "120000" for mode, *_, path in rows if path.endswith(".rs")) or \
+            any(re.search(r"tokio|^\s*(?:paths\s*=|\[(?:patch|source)\b)", tree.text(p), re.M) for p in configs) or \
+            not all(plain_tokio(tomllib.loads(tree.text(p))) for p in manifests):
+        return lambda path: False
+    blobs = sorted(set(sources.values()) - set(NAMES))
+    out = subprocess.run(["git", "-C", tree.repo, "cat-file", "--batch"], input="\n".join(blobs).encode(),
+                         capture_output=True).stdout
+    for blob in blobs:
+        head, _, out = out.partition(b"\n")
+        size = int(head.split()[2])
+        NAMES[blob], out = equiv_class.file_names(out[:size].decode("utf-8", "replace")), out[size + 1:]
+    modules = {}
+    for path in sources:
+        parts = path.split("/")
+        root = next(("/".join(parts[:n]) for n in range(len(parts) - 1, -1, -1)
+                     if "/".join([*parts[:n], "Cargo.toml"]) in manifests), None)
+        under = path[len(root) + 1 if root else 0:]
+        if root is not None and under.startswith("src/") and not under.startswith("src/bin/"):
+            modules[path] = tuple(module_of(tree, path).split("::"))
+    names = {path: NAMES[blob] for path, blob in sources.items()}
+
+    def proved(path):
+        manifest = nearest_manifest(tree, path)
+        return bool(manifest) and "tokio" in manifest_table(tree.text(manifest), "dependencies") and \
+            equiv_class.tokio_is_dependency(path, modules, names)
+    return proved
+
+
 def classify(repo, files, base: Tree, head: Tree) -> "equiv_class.Verdict":
     """The allow-list class (equiv_class.py) of the Rust files, and C for any manifest or other file."""
     rust = [p for _, p in files if p.endswith(".rs")]
     modules = {(side, p): tuple(module_of(tree, p).split("::")) for side, tree in (("-", base), ("+", head))
                for p in rust}
     crates = known_crates(base, rust) | known_crates(head, rust)
+    proofs = {}
+
+    def tokio(side, path):
+        if side not in proofs:
+            proofs[side] = tokio_dependency(base if side == "-" else head)
+        return proofs[side](path)
     verdict = equiv_class.classify({p: base.text(p) for p in rust}, {p: head.text(p) for p in rust}, modules, crates,
                                    {p for p in rust if not declares_test_support(base, p)
-                                    and not declares_test_support(head, p)})
+                                    and not declares_test_support(head, p)}, tokio)
     for status, path in files:
         if path.endswith(".rs") or matches(path, GENERATED):
             continue

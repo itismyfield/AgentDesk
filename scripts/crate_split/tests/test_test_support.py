@@ -960,7 +960,8 @@ LOCAL = "tokio::task_local! { pub(crate) static A: u8; }\n"
 class VisibilityOnly(unittest.TestCase):
     def classify(self, before, after):
         modules = {("-", "src/a.rs"): ("fx", "a"), ("+", "src/a.rs"): ("fx", "a")}
-        return equiv_class.classify({"src/a.rs": before}, {"src/a.rs": after}, modules, {"fx", "std"})
+        return equiv_class.classify({"src/a.rs": before}, {"src/a.rs": after}, modules, {"fx", "std"},
+                                    tokio=lambda side, path: True)
 
     def test_real_units_that_differ_in_visibility_tokens_are_vis(self):
         units = vis_units()
@@ -1043,7 +1044,7 @@ class VisibilityOnly(unittest.TestCase):
             (LOCAL + "fn f() {}\n", "fn f() {}\n" + LOCAL.replace("pub(crate)", "pub"), "unit order"),
             ("tokio::task_local! { pub(crate) static A: u8; static B: u8; }\n",
              "tokio::task_local! { static B: u8; pub static A: u8; }\n", "static order")]
-        for local in ("crate::" + LOCAL, "::" + LOCAL, "mod tokio {}\n" + LOCAL, "use x as tokio;\n" + LOCAL,
+        for local in ("crate::" + LOCAL, "::" + LOCAL, "fn f() { " + LOCAL + " }\n",
                       LOCAL.replace("static A: u8", "A: u8"), LOCAL.replace("pub(crate) static", "x!(pub(crate) static)"),
                       LOCAL.replace("pub(crate) static", "#[a(pub(crate) static)] static"), LOCAL[7:],
                       LOCAL.replace("task_local", "pick"), "std" + LOCAL[5:], TAIL + "macro_rules! m { " + LOCAL + " }\n"):

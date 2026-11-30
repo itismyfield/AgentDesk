@@ -9,7 +9,8 @@ chars and lifetimes are single tokens; comments, doc comments included, are drop
         Nothing else in the file changes. Combined with vis or move edits the class is that of the others.
   vis   two units at the same place hold exactly the same Rust tokens once their visibility groups (`pub`,
         `pub(crate|self|super|in ..)`) are removed. Attribute arguments and macro input keep theirs (a macro may
-        match on them), except `static` in `tokio::task_local!`, which only passes it on. The group leading an
+        match on them) and their spelling, except a `static`'s in a module-level `tokio::task_local!` proved to be
+        the dependency's (`tokio_is_dependency`), which only passes it on. The group leading an
         item, a braced struct/union field or a top-level tuple field where the item scanner marks it may be
         added, dropped or changed; anywhere else it may only get wider. Nothing else in the file changes.
   move  module-level units (items, inline `mod` heads, `use` statements) leave one module and arrive in
@@ -64,6 +65,7 @@ class Tok:
     kind: str  # id lit life p
     text: str
     line: int
+    pos: int = 0
 
 
 def lex(text: str) -> list:
@@ -91,7 +93,7 @@ def lex(text: str) -> list:
         if kind not in ("ws", "line"):
             k = {"raw": "lit", "str": "lit", "chr": "lit", "num": "lit", "life": "life", "rawid": "id",
                  "id": "id", "path": "p", "p": "p"}[kind]
-            out.append(Tok(k, m.group(0), line))
+            out.append(Tok(k, m.group(0), line, i))
         line += m.group(0).count("\n")
         i = m.end()
     return out
@@ -127,6 +129,7 @@ class Unit:
     index: int = 0      # position among the file's units
     vistok: tuple = ()  # texts, every visibility group removed
     visat: dict = field(default_factory=dict)  # position in vistok -> text of the group removed there
+    odd: bool = False   # has an identifier this lexer splits (not ASCII)
 
 
 @dataclass
@@ -352,38 +355,52 @@ def test_equivalent_atoms(toks, close) -> set:
     return drop
 
 
-def visibility_groups(toks, close) -> dict:
-    """{start: end} of every visibility group outside attribute arguments and macro input (`vis` in the header)."""
-    out, i = {}, 0
-    # A file that declares or imports its own `tokio` may hold another `task_local!`.
-    own_tokio = any(t.text == "tokio" and not (is_p(after, "::") and not is_p(before, "::"))
-                    for before, t, after in zip([Tok("p", "", 0), *toks], toks, [*toks[1:], Tok("p", "", 0)]))
+def macro_open(toks, close, i):
+    """Index of the group a `!` at i takes as macro input (`name!(..)`, `m! name {..}`), or None. Whatever precedes
+    the `!` counts as a name, so `!(a)` does too."""
+    k = i + 1
+    while k < len(toks) and (toks[k].kind == "id" or not toks[k].text.isascii()):
+        k += 1
+    return k if k in close else None
+
+
+def module_level(toks, close, i) -> bool:
+    """Whether every group around token i is the body of an inline `mod`."""
+    return all(toks[k].text == "{" and k >= 2 and toks[k - 2].text == "mod" for k, end in close.items() if k < i < end)
+
+
+def visibility_groups(toks, close, tokio):
+    """({start: end} of every visibility group outside attribute arguments and macro input, {open: close} of those
+    trees); a `tokio::task_local!` at module level maps to a list of its `static`s' groups, empty ones included."""
+    groups, trees, i = {}, {}, 0
     while i < len(toks):
         k = None
         if is_p(toks[i], "#"):
             k = i + 2 if i + 1 < len(toks) and is_p(toks[i + 1], "!") else i + 1
-        elif toks[i].kind == "id" and i + 1 < len(toks) and is_p(toks[i + 1], "!"):
-            k = i + 3 if i + 2 < len(toks) and toks[i + 2].kind == "id" else i + 2
+        elif is_p(toks[i], "!"):
+            k = macro_open(toks, close, i)
         if k in close:
-            if [t.text for t in toks[max(i - 2, 0):k]] == ["tokio", "::", "task_local", "!"] and not own_tokio:
-                out.update(local_statics(toks, close, k))
+            path = [t.text for t in toks[max(i - 4, 0):i]]
+            local = tokio and path[-3:] == ["tokio", "::", "task_local"] and path[:-3][-1:] != ["::"] and \
+                k == i + 1 and module_level(toks, close, i)
+            trees[k] = local_statics(toks, close, k) if local else []
             i = close[k] + 1
             continue
         end = vis_end(toks, i, close)
         if end > i:
-            out[i] = end
+            groups[i] = end
         i += 1
-    return out
+    return groups, trees
 
 
-def local_statics(toks, close, k) -> dict:
-    """{start: end} of the visibility groups leading a `static` directly inside the group opening at k."""
-    out, i = {}, k + 1
+def local_statics(toks, close, k) -> list:
+    """[(start, index of `static`)] of the visibility (maybe empty) of each `static` directly inside group k."""
+    out, i = [], k + 1
     while i < close[k]:
         end = vis_end(toks, i, close)
-        if end > i and toks[end].text == "static":
-            out[i] = end
-        i = max(end, close[i] + 1 if i in close else i + 1)
+        if toks[end].text == "static":
+            out.append((i, end))
+        i = max(end + 1, close[i] + 1 if i in close else i + 1)
     return out
 
 
@@ -396,18 +413,31 @@ def only_wider(old: dict, new: dict) -> bool:
                for at, text in old.items())
 
 
-def finish(shape: FileShape, close: dict):
-    groups = visibility_groups(shape.toks, close)
+def finish(shape: FileShape, close: dict, text: str, tokio: bool):
+    groups, trees = visibility_groups(shape.toks, close, tokio)
+    toks = shape.toks
     for index, u in enumerate(shape.units):
         u.index, kept, k = index, [], u.start
         while k < u.end:
+            if k in trees:  # as written, less the visibilities it may widen
+                at = toks[k].pos
+                for start, end in trees[k]:
+                    kept.append(text[at:toks[start].pos])
+                    u.visat[len(kept)] = "".join(t.text for t in toks[start:end])
+                    at = toks[end].pos
+                kept.append(text[at:toks[close[k]].pos + 1])
+                k = close[k] + 1
             # A second group at one place is not Rust; it stays as tokens.
-            if k in groups and len(kept) not in u.visat:
-                u.visat[len(kept)] = "".join(t.text for t in shape.toks[k:groups[k]])
+            elif k in groups and len(kept) not in u.visat:
+                u.visat[len(kept)] = "".join(t.text for t in toks[k:groups[k]])
                 k = groups[k]
             else:
-                kept.append(shape.toks[k].text)
+                # `&&` and `& &` are the same tokens here; what follows without a space is part of the text.
+                joined = k + 1 < len(toks) and toks[k].kind == toks[k + 1].kind == "p" and \
+                    toks[k + 1].pos == toks[k].pos + len(toks[k].text)
+                kept.append(toks[k].text + " " * (not joined))
                 k += 1
+        u.odd = any(t.kind == "p" and not t.text.isascii() for t in toks[u.start:u.end])
         u.vistok = tuple(kept)
         span = list(enumerate(shape.toks[u.start:u.end], u.start))
         u.raw = tuple(t.text for t in shape.toks[u.start:u.end])
@@ -417,12 +447,122 @@ def finish(shape: FileShape, close: dict):
     return shape
 
 
-def shape_file(path, module, text, cfg_equiv=False) -> FileShape:
+def shape_file(path, module, text, cfg_equiv=False, tokio=False) -> FileShape:
     shaper = Shaper(path, module, text)
     shape = shaper.run()
     if cfg_equiv:
         shape.cfgeq = test_equivalent_atoms(shape.toks, shaper.close)
-    return finish(shape, shaper.close)
+    return finish(shape, shaper.close, text, tokio)
+
+
+# ------------------------------------------------------------------------------------------ which `tokio`
+
+# Attributes and derives known to add no name to the module of the item they are on.
+PLAIN_ATTRS = {"cfg", "allow", "doc", "inline", "must_use", "test", "serde", "async_trait"}
+PLAIN_DERIVES = {"Debug", "Clone", "Copy", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Default", "Serialize",
+                 "Deserialize", "derive", "(", ")", ",", "]"}
+
+
+@dataclass
+class FileNames:
+    """What one file could add to its modules' names; module paths are the inline ones below the file's own."""
+    tainted: bool = False                           # binds `tokio`, or cannot be read
+    globs: list = field(default_factory=list)       # (module, path segments)
+    unknown: set = field(default_factory=set)       # modules holding something that may add any name
+    modules: set = field(default_factory=lambda: {()})
+    declared: set = field(default_factory=set)      # names of `mod x;`
+    mounted: set = field(default_factory=set)       # file names in `#[path]` and `include!`
+
+
+def file_names(text: str) -> FileNames:
+    out = FileNames()
+    try:
+        toks = lex(text)
+        close = match_groups(toks)
+    except LexError:
+        out.tainted = True
+        return out
+    plain = lambda name: name.removeprefix("r#")
+    at = lambda n: toks[n].text if 0 <= n < len(toks) else ""
+    mount = lambda a, b: out.mounted.update(t.text.strip('r#"').split("/")[-1] for t in toks[a:b] if t.kind == "lit")
+    stack, macro_end = [], -1  # stack: (close, module, whether it is a module body)
+    for i, t in enumerate(toks):
+        while stack and i > stack[-1][0]:
+            stack.pop()
+        here, item = stack[-1][1:] if stack else ((), True)
+        if i in close:
+            inner = t.text == "{" and at(i - 2) == "mod"
+            stack.append((close[i], here + (plain(at(i - 1)),) if inner else here, inner))
+            out.modules.add(stack[-1][1])
+        elif not t.text.isascii() and t.kind != "lit":
+            out.unknown.add(here)
+        elif is_p(t, "#") and (at(i + 1) == "[" or at(i + 1) == "!" and at(i + 2) == "["):
+            k = i + 1 if at(i + 1) == "[" else i + 2
+            args = {x.text for x in toks[k + 1:close[k]]}
+            if at(k + 1) in ("path", "cfg_attr") and "path" in args:
+                mount(k, close[k])
+                # A path that is no literal, or a directory, moves files this scan does not follow.
+                out.tainted |= not any(x.kind == "lit" and x.text.strip('r#"').endswith(".rs") for x in toks[k:close[k]])
+            elif at(k + 1) not in PLAIN_ATTRS and not (at(k + 1) == "derive" and args <= PLAIN_DERIVES):
+                out.unknown.add(here)
+        elif is_p(t, "!") and macro_open(toks, close, i) is not None and at(i - 1) != "#":
+            k = macro_open(toks, close, i)
+            macro_end = max(macro_end, close[k])
+            if item and at(i - 1) != "macro_rules" and [at(i - 3), at(i - 2), at(i - 1)] != ["tokio", "::", "task_local"]:
+                out.unknown.add(here)
+            if at(i - 1) == "include":
+                mount(k, close[k])
+        elif t.text == "use" and at(i + 1) != "<":
+            j = next((n for n in range(i, len(toks)) if is_p(toks[n], ";")), len(toks))
+            for path, bound in use_entries(tuple(x.text for x in toks[i:j])):
+                if bound == "*":
+                    path = ("",) * (at(i + 1) == "::") + tuple(plain(p) for p in path)
+                    out.globs.append((here, path))
+                    # A macro may put its `use` in any module; only a local one is sure to bring no outside name.
+                    out.tainted |= i < macro_end and path[:1] not in (("crate",), ("self",), ("super",))
+        elif t.text == "mod" and at(i + 2) == ";":
+            out.declared.add(plain(at(i + 1)))
+        elif t.kind == "id" and plain(t.text) == "tokio":
+            group = {x.text for x in toks[i + 2:close.get(i + 2, i + 3)]}
+            out.tainted |= t.text != "tokio" or at(i + 1) != "::" or at(i - 1) == "::" or "self" in group
+    return out
+
+
+def tokio_is_dependency(path: str, modules: dict, names: dict) -> bool:
+    """Whether nothing in the tree can make `tokio` in `path` other than the dependency: no file binds the name, and
+    the modules its globs reach hold no outside glob and nothing unknown. modules: {path: module} of the files under
+    a package's src; names: {path: FileNames} of every file."""
+    if path not in modules or any(n.tainted for n in names.values()):
+        return False
+    places = collections.defaultdict(list)
+    for file, module in modules.items():
+        for inner in names[file].modules:
+            places[module + inner].append((file, inner))
+    mounted = set().union(*(n.mounted for n in names.values()))
+    todo, seen = {modules[path] + inner for inner in names[path].modules}, set()
+    while todo:
+        module = todo.pop()
+        seen.add(module)
+        if module not in places:
+            return False
+        for file, inner in places[module]:
+            parts = file.split("/")
+            stem = parts[-2] if parts[-1] == "mod.rs" and len(parts) > 1 else parts[-1].removesuffix(".rs")
+            # A `mod x;` above the file that is not its parent module's may mount it a second time.
+            again = any(stem in n.declared and modules.get(other) != modules[file][:-1]
+                        and file.startswith(other.rpartition("/")[0] + "/") for other, n in names.items())
+            if inner in names[file].unknown or parts[-1] in mounted or again:
+                return False
+            for where, segs in names[file].globs:
+                if where != inner:
+                    continue
+                up = next((n for n, s in enumerate(segs) if s != "super"), len(segs))
+                target = module[:1] + segs[1:] if segs[:1] == ("crate",) else \
+                    module + segs[1:] if segs[:1] == ("self",) else \
+                    module[:-up] + segs[up:] if 0 < up < len(module) else module + segs
+                if target not in seen:
+                    todo.add(target)
+    return True
 
 
 # ---------------------------------------------------------------------------------------------- scopes
@@ -608,12 +748,16 @@ def mapped(old, new, moves: dict) -> bool:
     return False
 
 
+DEFINES = {"macro_rules", "macro_use", "include"}  # what may define a textually scoped macro
+
+
 class Classifier:
     def __init__(self, base_shapes, head_shapes, crates):
         self.base, self.head = base_shapes, head_shapes
         self.rb = Resolver(scopes_of(base_shapes), crates)
         self.rh = Resolver(scopes_of(head_shapes), crates)
         self.v = Verdict()
+        self.kept = []  # (base unit, head unit) paired in place
 
     def run(self) -> Verdict:
         removed = [u for s in self.base for u in s.units]
@@ -666,9 +810,10 @@ class Classifier:
         at_place = {(a.path, a.module, a.index): a for a in rest_a}
         for r in list(rest_r):
             a = at_place.get((r.path, r.module, r.index))
-            if a is not None and r.vistok == a.vistok and only_wider(r.visat, a.visat):
+            if a is not None and r.vistok == a.vistok and only_wider(r.visat, a.visat) and not r.odd:
                 rest_r.remove(r)
                 rest_a.remove(a)
+                self.kept.append((r, a))
                 self.v.vis += 1
                 self.v.inplace += 1
         self.macro_order()
@@ -688,19 +833,25 @@ class Classifier:
 
     def in_place(self, r, a):
         """A unit that stayed and changed only in allowed visibility and `test`-equivalent cfg atoms."""
+        self.kept.append((r, a))
         self.v.vis += r.nocfg != a.nocfg
         self.v.cfg += r.novis != a.novis
 
     def macro_order(self):
-        """`macro_rules!` is textually scoped: a file holding one keeps the order of the units it keeps."""
+        """`macro_rules!` is textually scoped: a file that may define one keeps the order of the units it keeps,
+        those that changed only in visibility or cfg atoms included."""
         heads = {s.path: s for s in self.head}
+        label = {}
+        for n, (r, a) in enumerate(self.kept):
+            label[id(r)] = label[id(a)] = n
         for shape in self.base:
             other = heads.get(shape.path)
-            if other is None or not any(u.name.startswith("macro_rules!") for u in shape.units + other.units):
+            if other is None or not any(u.name.startswith("macro_rules!") or u.kind != "fn" and DEFINES.intersection(
+                    u.raw) for u in shape.units + other.units):
                 continue
-            common = collections.Counter(u.raw for u in shape.units) & collections.Counter(u.raw for u in other.units)
-            order = lambda units: [u.raw for u in units if common[u.raw]]
-            if order(shape.units) != order(other.units):
+            names = [[label.get(id(u), u.raw) for u in s.units] for s in (shape, other)]
+            common = collections.Counter(names[0]) & collections.Counter(names[1])
+            if [n for n in names[0] if common[n]] != [n for n in names[1] if common[n]]:
                 self.v.c(shape.path, 1, "units reordered in a file with `macro_rules!`")
 
     def key(self, u, with_module):
@@ -816,9 +967,11 @@ class Classifier:
                 self.v.uses += 1
 
 
-def classify(base_files: dict, head_files: dict, modules: dict, crates: set, cfg_equiv=frozenset()) -> Verdict:
+def classify(base_files: dict, head_files: dict, modules: dict, crates: set, cfg_equiv=frozenset(),
+             tokio=lambda side, path: False) -> Verdict:
     """base_files/head_files: {path: text or None} of the changed .rs files; modules: {(side, path): module};
-    cfg_equiv: paths whose package declares no `test-support` feature on either side (the `cfg` class)."""
+    cfg_equiv: paths whose package declares no `test-support` feature on either side (the `cfg` class);
+    tokio(side, path): whether `tokio` in that file is proved to be the dependency (`task_local` of `vis`)."""
     shapes = {"-": [], "+": []}
     verdict = Verdict()
     for side, files in (("-", base_files), ("+", head_files)):
@@ -826,7 +979,8 @@ def classify(base_files: dict, head_files: dict, modules: dict, crates: set, cfg
             if text is None:
                 continue
             try:
-                shapes[side].append(shape_file(path, modules[(side, path)], text, path in cfg_equiv))
+                shapes[side].append(shape_file(path, modules[(side, path)], text, path in cfg_equiv,
+                                               "task_local" in text and tokio(side, path)))
             except LexError as err:
                 verdict.c(path, 0, f"cannot tokenize ({err})")
     if verdict.reasons:
