@@ -591,6 +591,7 @@ fn scope(
         exact,
         canonical,
         legacy_absence: false,
+        herdr_legacy_vacant: false,
         evidence,
         marker,
         inflight: row,
@@ -1016,6 +1017,89 @@ async fn u_host_scope_matrix_pg() {
         ),
         Scope::Hold(_)
     ));
+}
+
+// A vacant Legacy row reads as no row: every trace, record or divergence that holds a Herdr
+// channel still holds it, and a tmux channel's answer does not depend on it.
+#[test]
+fn u_vacant_legacy_row_first_creates_only_on_a_clean_herdr_channel() {
+    let owner = test_owner(CHANNEL);
+    let key =
+        adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, &owner.logical_key);
+    let row = |id, raw| HostedLookup::Found(HostedObservation::for_test(id, raw));
+    let (legacy, other) = (row(1, None), row(2, None));
+    let known = |state| row(1, Some(wire(&record(&owner, "n1", state))));
+    let (pending, bound) = (known(HostedState::Pending), known(HostedState::Bound));
+    let absent = HostKindMarker::Absent;
+    let herdr = HostKindMarker::Known(HostKind::Herdr);
+    let held = || Scope::Hold("hosted_active_or_unknown");
+    let split = Scope::Hold("exact_canonical_mismatch");
+    let (create, local) = (Scope::HerdrFirstCreate, Scope::LocalInventory);
+    let cases = [
+        (&legacy, &legacy, true, &absent, true, create),
+        (&legacy, &legacy, true, &absent, false, held()),
+        (&legacy, &legacy, true, &herdr, true, held()),
+        (&pending, &pending, true, &absent, true, held()),
+        (&bound, &bound, true, &absent, true, held()),
+        (&legacy, &other, true, &absent, true, split),
+        (&legacy, &legacy, false, &absent, true, local),
+    ];
+    for (exact, canonical, hosted, marker, vacant, expected) in cases {
+        let config = config(CHANNEL, hosted);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let mut found = evidence(exact, &key, &owner.logical_key);
+        found.host_marker = marker_witness(marker.clone());
+        let read = host_scope(HostReads {
+            channel: CHANNEL,
+            provider: &ProviderKind::Claude,
+            token_hash: TOKEN,
+            name: &owner.logical_key,
+            config: &config,
+            expected_owner: &owner,
+            exact_key: &key,
+            exact,
+            canonical,
+            legacy_absence: false,
+            herdr_legacy_vacant: vacant,
+            evidence: Ok(found),
+            marker: marker.clone(),
+            inflight: &Ok(None),
+        });
+        let case = format!("{exact:?} {hosted} {marker:?} {vacant}");
+        assert_eq!(read.result, expected, "{case}");
+    }
+}
+
+// The last turn's nonce stays on a row after it disconnects, so only its status, dispatch and
+// thread say whether something may still run there.
+#[tokio::test]
+async fn u_herdr_vacancy_reads_only_a_disconnected_legacy_row_pg() {
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let key = adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, "vacancy");
+    let bound = wire(&record(&test_owner(CHANNEL), "n1", HostedState::Bound));
+    let cases = [
+        ("disconnected", None, None, Some(bound), None),
+        ("disconnected", None, None, None, Some(true)),
+        ("idle", None, None, None, Some(false)),
+        ("aborted", None, None, None, Some(false)),
+        ("turn_active", None, None, None, Some(false)),
+        ("disconnected", Some("dispatch"), None, None, Some(false)),
+        ("disconnected", None, Some("1"), None, Some(false)),
+    ];
+    for (status, dispatch, thread, hosted, expected) in cases {
+        inflight::seed_session_row_keyed(&pool, &key, CHANNEL, hosted).await;
+        sqlx::query("UPDATE sessions SET status = $2, active_dispatch_id = $3, thread_channel_id = $4, active_turn_nonce = 'ended-turn' WHERE session_key = $1")
+            .bind(&key).bind(status).bind(dispatch).bind(thread)
+            .execute(&pool).await.unwrap();
+        let found = lookup(&pool, &key).await;
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config(CHANNEL, true));
+        let read = herdr_vacancy::collect(&pool, &ProviderKind::Claude, CHANNEL, &found).await;
+        let read = read.map(|row| row.is_ok());
+        assert_eq!(read, expected, "{status} {dispatch:?} {thread:?}");
+    }
+    pool.close().await;
+    db.drop().await;
 }
 
 // A thread has no agent binding, so its scope ends before the boot entry read whatever its

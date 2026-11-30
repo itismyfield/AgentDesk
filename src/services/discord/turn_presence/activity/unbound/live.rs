@@ -339,6 +339,7 @@ pub(in crate::services::discord) struct Snapshot {
     pub(in crate::services::discord) canonical: HostedLookup,
     legacy_absence: Option<Result<Box<legacy_divergence::Proof>, String>>,
     canonical_target: Option<Result<canonical_target::CanonicalTarget, String>>,
+    herdr_vacancy: Option<Result<Box<herdr_vacancy::Vacancy>, String>>,
     pub(in crate::services::discord) owners: BTreeMap<String, Option<u64>>,
     pub(in crate::services::discord) ownership: Option<ownership::OwnerInputs>,
     ports: Arc<LivePorts>,
@@ -433,6 +434,7 @@ impl Snapshot {
         if let Some(Ok(proof)) = &legacy_absence {
             files.include_legacy(proof)?;
         }
+        let herdr_vacancy = herdr_vacancy::collect(pool, provider, channel.get(), &exact).await;
         Ok(Self {
             shared: Arc::downgrade(shared),
             provider: provider.clone(),
@@ -446,6 +448,7 @@ impl Snapshot {
             canonical,
             legacy_absence,
             canonical_target,
+            herdr_vacancy,
             owners: BTreeMap::new(),
             ownership: None,
             ports,
@@ -504,6 +507,7 @@ impl Snapshot {
             && self.canonical == other.canonical
             && self.legacy_absence == other.legacy_absence
             && self.canonical_target == other.canonical_target
+            && self.herdr_vacancy == other.herdr_vacancy
             && match (&self.ownership, &other.ownership) {
                 (Some(old), Some(new)) => old.same(new),
                 (None, None) => true,
@@ -902,6 +906,7 @@ impl Snapshot {
             exact: &self.exact,
             canonical: &self.canonical,
             legacy_absence: matches!(self.legacy_absence, Some(Ok(_))),
+            herdr_legacy_vacant: matches!(self.herdr_vacancy, Some(Ok(_))),
             evidence: Ok(raw_evidence(
                 Some(key.clone()),
                 Some(name.into()),
