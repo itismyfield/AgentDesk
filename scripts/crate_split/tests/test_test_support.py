@@ -1038,6 +1038,7 @@ class VisibilityOnly(unittest.TestCase):
             (TAIL + "struct T { a: u8 }\npub struct S;\n", TAIL + "struct T { pub a: u8 }\nstruct S;\n", "mixed"),
             (f"mod x {{\n{LOCAL}}}\nmod y {{}}\n",
              f"mod y {{\n{LOCAL}}}\nmod x {{}}\n".replace("pub(crate)", "pub"), "other module"),
+            (f"mod x {{\n{TAIL}struct S;\n}}\nmod y {{}}\n", f"mod y {{\n{TAIL}pub struct S;\n}}\nmod x {{}}\n", "other module"),
             (LOCAL, "tokio::task_local!(pub static A: u8;);\n", "delimiter"),
             (LOCAL, "std::thread_local! { pub static A: u8; }\n", "macro name"),
             (LOCAL, "", "no counterpart"),
@@ -1047,7 +1048,7 @@ class VisibilityOnly(unittest.TestCase):
         for local in ("crate::" + LOCAL, "::" + LOCAL, "fn f() { " + LOCAL + " }\n",
                       LOCAL.replace("static A: u8", "A: u8"), LOCAL.replace("pub(crate) static", "x!(pub(crate) static)"),
                       LOCAL.replace("pub(crate) static", "#[a(pub(crate) static)] static"), LOCAL[7:],
-                      LOCAL.replace("task_local", "pick"), "std" + LOCAL[5:], TAIL + "macro_rules! m { " + LOCAL + " }\n"):
+                      "// task_local\n" + LOCAL.replace("task_local", "pick"), LOCAL.replace("! {", "! x {"), "std" + LOCAL[5:], TAIL + "macro_rules! m { " + LOCAL + " }\n"):
             cases.append((local, local.replace("pub(crate)", "pub"), "macro input"))
         # `pub (crate::Old)` is `pub` and a parenthesized type, not a visibility group.
         cases += [(f"{t}struct S(pub (crate::Old));\n", f"{t}struct S(pub (crate::New));\n", "type") for t in ("", TAIL)]
@@ -1056,10 +1057,32 @@ class VisibilityOnly(unittest.TestCase):
                 self.assertNotEqual(before, after)
                 self.assertEqual(self.classify(before, after).klass, "C")
 
+    def test_operators_and_identifiers_keep_their_spelling(self):
+        for old, new in (("a && b", "a & &b"), ("a & &b", "a && b"), ("a || b", "a | |b"), ("선pub", "선"), ("선", "선pub"),
+                         ("x<<y", "x< <y"), ("pick!(a)", "pick!(a )"), ("if !(a)", "if !( a)"), ("!(a)", "!( a)")):
+            body = TAIL + f"fn f() {{\n    let v = {old};\n}}\npub(crate) struct W;\n"
+            with self.subTest(old):
+                self.assertEqual(self.classify(body, body.replace("pub(crate)", "pub").replace(old, new)).klass, "C")
+        local = "tokio::task_local! { pub(crate) static A: Vec<Vec<u8>>; static B: u8; }\n"
+        for old, new in ((">>", "> >"), ("A: V", "A : V"), ("; static", ";  static"), ("; }", ";}")):
+            with self.subTest(old):
+                self.assertEqual(self.classify(local, local.replace("pub(crate)", "pub").replace(old, new)).klass, "C")
+        for before, after in ((TAIL + "struct S(&'static u8, (u8,));\n", TAIL + "struct S(pub &'static u8, pub (u8,));\n"),
+                              (TAIL + "fn f() { a && b }\n" + "struct S;\n", TAIL + "fn f() { a &&\n b }\npub struct S;\n"),
+                              (TAIL + "fn f() { f(a) }\nstruct S;\n", TAIL + "fn f() { f( a ) }\npub struct S;\n"),
+                              (TAIL + "fn f() { \"선\" }\nstruct S;\n", TAIL + "fn f() { \"선\" }\npub struct S;\n")):
+            with self.subTest(after):
+                self.assertEqual(self.classify(before, after).klass, "vis")
+
     def test_a_unit_in_another_file_of_the_module_is_not_at_its_place(self):
         modules = {("-", "src/a.rs"): ("fx", "a"), ("+", "src/a/mod.rs"): ("fx", "a")}
         v = equiv_class.classify({"src/a.rs": LOCAL, "src/a/mod.rs": None},
-                                 {"src/a.rs": None, "src/a/mod.rs": LOCAL.replace("pub(crate)", "pub")}, modules, {"fx"})
+                                 {"src/a.rs": None, "src/a/mod.rs": LOCAL.replace("pub(crate)", "pub")}, modules, {"fx"},
+                                 tokio=lambda side, path: True)
+        self.assertEqual(v.klass, "C")
+        # Without a proof that `tokio` is the dependency, its macro is like any other.
+        modules = {(side, "src/a.rs"): ("fx", "a") for side in "-+"}
+        v = equiv_class.classify({"src/a.rs": LOCAL}, {"src/a.rs": WIDE}, modules, {"fx"})
         self.assertEqual(v.klass, "C")
 
     def test_positions_the_item_scanner_marks_keep_accepting_a_narrower_group(self):
@@ -1082,7 +1105,10 @@ class VisibilityOnlyInARepository(unittest.TestCase):
             for files in ({"Cargo.toml": TOKIO_TOML, **base}, head):
                 for path, text in files.items():
                     (Path(repo) / path).parent.mkdir(parents=True, exist_ok=True)
-                    (Path(repo) / path).write_text(text)
+                    if text.startswith("-> "):
+                        (Path(repo) / path).symlink_to(text[3:])
+                    else:
+                        (Path(repo) / path).write_text(text)
                 git("add", "-A")
                 git("commit", "-q", "-m", "c")
                 shas.append(git("rev-parse", "HEAD").stdout.strip())
@@ -1116,6 +1142,68 @@ class VisibilityOnlyInARepository(unittest.TestCase):
         base = {"src/lib.rs": "mod a;\n", "src/a.rs": "use super::*;\n" + LOCAL}
         v = self.verdict(base, {"src/a.rs": "use super::*;\n" + WIDE})
         self.assertEqual((v.klass, v.vis, v.reasons), ("vis", 1, []))
+        for files in ({"Cargo.toml": TOKIO_TOML.replace('{ version = "1", features = ["full"] }', '"1"')},
+                      {"Cargo.toml": TOKIO_TOML.replace('{ version = "1", features = ["full"] }', "{ workspace = true }")},
+                      {"Cargo.toml": TOKIO_TOML + '[features]\ntokio = []\n[[bin]]\nname = "x"\npath = "src/bin/x.rs"\n'},
+                      {".cargo/config.toml": '[build]\nrustc-wrapper = ""\n'},
+                      {"src/lib.rs": "mod a;\n#[derive(Debug)]\nstruct S;\nfn f() { info!(); }\nmod t { use x::*; }\n"},
+                      {"src/lib.rs": "mod a;\nmod b;\n", "src/b.rs": "use x::*;\nuse tokio::{sync, task};\n"},
+                      {"src/b.rs": '#[path = "z.rs"]\nmod z;\nfn f(path: u8) { let path = "x"; include!("y.rs") }\n'},
+                      {"src/b/c.rs": "mod a;\n"}, {"tests/t.rs": "mod a;\n"},
+                      {"src/main.rs": "mod a;\nfn main() {}\n"}):
+            with self.subTest(files):
+                v = self.verdict({**base, **files}, {"src/a.rs": "use super::*;\n" + WIDE})
+                self.assertEqual((v.klass, v.reasons), ("vis", []))
+        text = 'const K: &str = "선";\nfn f() { info!(); }\n' + LOCAL
+        self.assertEqual(self.verdict({**base, "src/a.rs": text}, {"src/a.rs": text.replace("pub(crate)", "pub")}).klass, "vis")
+        skip = {"src/lib.rs": "mod a;\nuse x::*;\n", "src/a.rs": "mod b;\n", "src/a/b.rs": "use super::super::*;\n" + LOCAL}
+        self.assert_c(skip, {"src/a/b.rs": "use super::super::*;\n" + WIDE})
+        twice = {"src/lib.rs": "mod a;\n", "src/a/mod.rs": LOCAL, "src/b.rs": "mod a;\n"}
+        self.assert_c(twice, {"src/a/mod.rs": WIDE})
+        # Through two `super` modules, and from an inline one.
+        for path, text in (("src/a/b.rs", "use super::super::*;\nuse super::*;\n" + LOCAL),
+                           ("src/a/b/mod.rs", "use super::*;\nmod i {\n    use super::*;\n" + LOCAL + "}\n")):
+            files = {"src/lib.rs": "mod a;\n", "src/a.rs": "use super::*;\nmod b;\n", path: text}
+            self.assertEqual(self.verdict(files, {path: text.replace("pub(crate)", "pub")}).klass, "vis")
+            self.assert_c({**files, "src/lib.rs": "mod a;\nuse x::*;\n"}, {path: text.replace("pub(crate)", "pub")})
+
+    def test_task_local_whose_tokio_is_not_proved_is_c(self):
+        in_file = ["use x::*;", "use ::x::*;", "use ::super::*;", "use tokio::*;", "use crate::*;", "use self::m::*;",
+                   "use super::m::*;", "use super::super::*;", "use x::{a, b::*};", "choose! {}", 'include!("c.rs");',
+                   "#[ext]\nfn f() {}", "#[derive(Ext)]\nstruct S;", "#[cfg_attr(x, ext)]\nfn f() {}", "#![ext]",
+                   "fn 선() {}", "mod i {\n    use x::*;\n}"]
+        files = [{"src/a.rs": f"{text}\n{LOCAL}"} for text in in_file]
+        files += [{"src/lib.rs": f"mod a;\n{text}\n"} for text in
+                  ("use x::*;", "choose! {}", "fn f() {}\nchoose! {}", "#[ext]\nfn f() {}", "use tokio::*;", "fn 선() {}")]
+        files += [{"src/main.rs": "mod a;\nuse x::*;\n"}]
+        # Nothing names `src/b.rs`: what it binds may still reach the file.
+        files += [{"src/b.rs": text + "\n"} for text in (
+            "mod tokio {}", "use x as tokio;", "use x::tokio;", "use x::{tokio};", "use tokio;", "use x::{tokio::{self}};",
+            "use x::{tokio::self};", "make!(tokio);", "extern crate x as tokio;", "use x::tokio::sync;", "fn f() { (",
+            '#[path = "a.rs"]\nmod z;', '#[path = "../src/a.rs"]\nmod z;', '#[r#path = "a.rs"]\nmod z;',
+            '#[cfg_attr(x, path = "a.rs")]\nmod z;', '#[path = concat!("a", ".rs")]\nmod z;', '#[path = "d"]\nmod z;',
+            '#[path = "\\x61.rs"]\nmod z;', 'fn f() { include!(concat!("x", "/a.rs")) }', "mod a;", "mod r#a;",
+            '#![path = "d"]', "macro_rules! d { ($x:ident) => { mod $x; } }")]
+        files += [{"src/b.rs": "-> a.rs"}]
+        files += [{"Cargo.toml": text} for text in (
+            TOKIO_TOML.split("[dep")[0], TOKIO_TOML.replace("[dep", "[dev-dep"),
+            *(TOKIO_TOML.replace("features", key) for key in ("git", "path", "package", "registry", "rev")),
+            TOKIO_TOML + '[patch.crates-io]\ntokio = { path = "x" }\n', TOKIO_TOML + '[lib]\nname = "tokio"\n',
+            TOKIO_TOML + '[patch.crates-io]\nt = { path = "x", package = "tokio" }\n',
+            TOKIO_TOML + '[replace]\n"tokio:1.0.0" = { path = "x" }\n', TOKIO_TOML + '[lib]\npath = "src/root.rs"\n',
+            TOKIO_TOML + '[[patch.x]]\ntokio = { path = "x" }\n',
+            TOKIO_TOML + '[[bin]]\nname = "x"\npath = "src/x.rs"\n', TOKIO_TOML + '[[test]]\nname = "x"\npath = "./src/x.rs"\n')]
+        files += [{"k/Cargo.toml": text} for text in (TOKIO_TOML.replace("features", "package"), TOKIO_TOML + "[")]
+        files += [{".cargo/config.toml": text} for text in ('paths = ["x"]\n', '[patch.crates-io]\nx = "1"\n', "[source.x]\n", "# c\n[source.x]\n",
+                                                            '[build]\nrustflags = ["--extern", "tokio=x"]\n')]
+        files += [{".cargo/config": 'paths = ["x"]\n'}, {"k/.cargo/config.toml": 'paths = ["x"]\n'}]
+        for extra in files:
+            base = {"src/lib.rs": "mod a;\nmod m {}\n", "src/a.rs": "use super::*;\n" + LOCAL, **extra}
+            with self.subTest(extra):
+                self.assert_c(base, {"src/a.rs": base["src/a.rs"].replace("pub(crate)", "pub")})
+        for path in ("src/bin/a.rs", "tests/a.rs", "a.rs", "src/bin/b/mod.rs"):
+            with self.subTest(path):
+                self.assert_c({"src/lib.rs": "mod bin;\n", path: LOCAL}, {path: WIDE})
 
     def test_a_widened_unit_that_changes_side_of_a_macro_definition_is_c(self):
         rules = "macro_rules! choose { () => { 2 }; }\n"
@@ -1128,6 +1216,21 @@ class VisibilityOnlyInARepository(unittest.TestCase):
             v = self.verdict({"src/lib.rs": base}, {"src/lib.rs": "mod m {\n" + rules + unit("affected", "pub ")
                                                     + unit("filler", "pub ") + "}\n"})
             self.assertEqual((v.klass, v.vis), ("vis", 2))
+
+    def test_any_textual_macro_definition_fixes_the_order_of_its_file(self):
+        for define in ("macro_rules! 선 { () => {}; }\n", "#[macro_use]\nmod d {}\n", 'include!("d.rs");\n',
+                       "define! {}\n", "#[macro_use]\nmod d;\n", TAIL + 'include!("d.rs");\n', TAIL + "macro_rules! d { () => {}; }\nconst K: u8 = 1;\n"):
+            base = define + "fn affected() {}\nuse x::Y;\n"
+            head = "pub fn affected() {}\npub use x::Y;\n" + define
+            with self.subTest(define):
+                self.assert_c({"src/lib.rs": base}, {"src/lib.rs": head})
+        # The unit that keeps its index while the definition passes it is paired by its place.
+        rules = "macro_rules! d { () => {}; }\n"
+        self.assert_c({"src/lib.rs": rules + "fn f() { struct S; d!() }\nmod z;\n"},
+                      {"src/lib.rs": "mod y;\nfn f() { pub struct S; d!() }\n" + rules})
+        plain = "fn holder() { macro_rules! d { () => {}; } }\n"
+        v = self.verdict({"src/lib.rs": plain + "fn f() {}\n"}, {"src/lib.rs": "pub fn f() {}\n" + plain})
+        self.assertEqual(v.klass, "vis")
 
 
 class SourceLosses(unittest.TestCase):

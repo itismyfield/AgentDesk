@@ -235,19 +235,28 @@ def tokio_dependency(tree: Tree):
     sources = {path: blob for mode, _, blob, path in rows if path.endswith(".rs")}
     # Without a TOML reader, or with a linked source or an override of sources, nothing is proved.
     if tomllib is None or any(mode == "120000" for mode, *_, path in rows if path.endswith(".rs")) or \
-            any(re.search(r"tokio|^\s*(?:paths\s*=|\[(?:patch|source)\b)", tree.text(p), re.M) for p in configs) or \
-            not all(plain_tokio(tomllib.loads(tree.text(p))) for p in manifests):
+            any(re.search(r"tokio|^\s*(?:paths\s*=|\[(?:patch|source)\b)", tree.text(p), re.M) for p in configs):
+        return lambda path: False
+    try:
+        if not all(plain_tokio(tomllib.loads(tree.text(p))) for p in manifests):
+            return lambda path: False
+    except tomllib.TOMLDecodeError:
         return lambda path: False
     blobs = sorted(set(sources.values()) - set(NAMES))
     out = subprocess.run(["git", "-C", tree.repo, "cat-file", "--batch"], input="\n".join(blobs).encode(),
                          capture_output=True).stdout
+    start = 0
     for blob in blobs:
-        head, _, out = out.partition(b"\n")
-        size = int(head.split()[2])
-        NAMES[blob], out = equiv_class.file_names(out[:size].decode("utf-8", "replace")), out[size + 1:]
+        line = out.index(b"\n", start)
+        start = line + 2 + int(out[start:line].split()[2])
+        NAMES[blob] = equiv_class.file_names(out[line + 1:start - 1].decode("utf-8", "replace"))
     modules = {}
     for path in sources:
         parts = path.split("/")
+        for n in range(len(parts)):  # spare nearest_manifest a git call per directory
+            manifest = "/".join([*parts[:n], "Cargo.toml"])
+            if manifest not in manifests:
+                tree.cache[manifest] = None
         root = next(("/".join(parts[:n]) for n in range(len(parts) - 1, -1, -1)
                      if "/".join([*parts[:n], "Cargo.toml"]) in manifests), None)
         under = path[len(root) + 1 if root else 0:]
@@ -256,8 +265,12 @@ def tokio_dependency(tree: Tree):
     names = {path: NAMES[blob] for path, blob in sources.items()}
 
     def proved(path):
-        manifest = nearest_manifest(tree, path)
-        return bool(manifest) and "tokio" in manifest_table(tree.text(manifest), "dependencies") and \
+        manifest = tomllib.loads(tree.text(nearest_manifest(tree, path) or "") or "")
+        targets = [manifest.get("lib", {}), *(t for kind in ("bin", "test", "example", "bench")
+                                              for t in manifest.get(kind, []))]
+        # Another crate root under src would give its files other parents.
+        return "tokio" in manifest.get("dependencies", {}) and \
+            all(re.fullmatch(r"src/(?:lib|main)\.rs|src/bin/.*|(?!src/|\.).*", t.get("path", "")) for t in targets) and \
             equiv_class.tokio_is_dependency(path, modules, names)
     return proved
 

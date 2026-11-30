@@ -357,9 +357,9 @@ def test_equivalent_atoms(toks, close) -> set:
 
 def macro_open(toks, close, i):
     """Index of the group a `!` at i takes as macro input (`name!(..)`, `m! name {..}`), or None. Whatever precedes
-    the `!` counts as a name, so `!(a)` does too."""
+    the `!` counts as a name, so `!(a)` and `#![a]` do too."""
     k = i + 1
-    while k < len(toks) and (toks[k].kind == "id" or not toks[k].text.isascii()):
+    while k < len(toks) and toks[k].kind == "id":
         k += 1
     return k if k in close else None
 
@@ -376,7 +376,7 @@ def visibility_groups(toks, close, tokio):
     while i < len(toks):
         k = None
         if is_p(toks[i], "#"):
-            k = i + 2 if i + 1 < len(toks) and is_p(toks[i + 1], "!") else i + 1
+            k = i + 1
         elif is_p(toks[i], "!"):
             k = macro_open(toks, close, i)
         if k in close:
@@ -384,8 +384,6 @@ def visibility_groups(toks, close, tokio):
             local = tokio and path[-3:] == ["tokio", "::", "task_local"] and path[:-3][-1:] != ["::"] and \
                 k == i + 1 and module_level(toks, close, i)
             trees[k] = local_statics(toks, close, k) if local else []
-            i = close[k] + 1
-            continue
         end = vis_end(toks, i, close)
         if end > i:
             groups[i] = end
@@ -404,6 +402,7 @@ def local_statics(toks, close, k) -> list:
     return out
 
 
+OPERATORS = set("&|<>=+-*/%^!.:")
 WIDTH = {"": 0, "pub(self)": 0, "pub(super)": 1, "pub(crate)": 2, "pub": 3}  # any `pub(in ..)` is 1
 
 
@@ -432,8 +431,8 @@ def finish(shape: FileShape, close: dict, text: str, tokio: bool):
                 u.visat[len(kept)] = "".join(t.text for t in toks[k:groups[k]])
                 k = groups[k]
             else:
-                # `&&` and `& &` are the same tokens here; what follows without a space is part of the text.
-                joined = k + 1 < len(toks) and toks[k].kind == toks[k + 1].kind == "p" and \
+                # `&&` and `& &` are the same tokens here; the text says which.
+                joined = k + 1 < len(toks) and {toks[k].text, toks[k + 1].text} <= OPERATORS and \
                     toks[k + 1].pos == toks[k].pos + len(toks[k].text)
                 kept.append(toks[k].text + " " * (not joined))
                 k += 1
@@ -484,8 +483,13 @@ def file_names(text: str) -> FileNames:
         return out
     plain = lambda name: name.removeprefix("r#")
     at = lambda n: toks[n].text if 0 <= n < len(toks) else ""
-    mount = lambda a, b: out.mounted.update(t.text.strip('r#"').split("/")[-1] for t in toks[a:b] if t.kind == "lit")
-    stack, macro_end = [], -1  # stack: (close, module, whether it is a module body)
+
+    def mount(a, b):
+        texts = [t.text for t in toks[a:b] if t.kind == "lit" and '"' in t.text]
+        out.mounted.update(text.split('"')[1].split("/")[-1] for text in texts)
+        out.tainted |= any("\\" in text for text in texts)
+
+    stack = []  # (close, module, whether it is a module body)
     for i, t in enumerate(toks):
         while stack and i > stack[-1][0]:
             stack.pop()
@@ -499,15 +503,16 @@ def file_names(text: str) -> FileNames:
         elif is_p(t, "#") and (at(i + 1) == "[" or at(i + 1) == "!" and at(i + 2) == "["):
             k = i + 1 if at(i + 1) == "[" else i + 2
             args = {x.text for x in toks[k + 1:close[k]]}
-            if at(k + 1) in ("path", "cfg_attr") and "path" in args:
+            head = plain(at(k + 1))
+            if head in ("path", "cfg_attr"):
                 mount(k, close[k])
                 # A path that is no literal, or a directory, moves files this scan does not follow.
-                out.tainted |= not any(x.kind == "lit" and x.text.strip('r#"').endswith(".rs") for x in toks[k:close[k]])
-            elif at(k + 1) not in PLAIN_ATTRS and not (at(k + 1) == "derive" and args <= PLAIN_DERIVES):
+                out.tainted |= any(plain(at(n)) == "path" and not (at(n + 1) == "=" and at(n + 2).endswith('.rs"'))
+                                   for n in range(k, close[k]))
+            if head not in PLAIN_ATTRS and not (head == "derive" and args <= PLAIN_DERIVES):
                 out.unknown.add(here)
         elif is_p(t, "!") and macro_open(toks, close, i) is not None and at(i - 1) != "#":
             k = macro_open(toks, close, i)
-            macro_end = max(macro_end, close[k])
             if item and at(i - 1) != "macro_rules" and [at(i - 3), at(i - 2), at(i - 1)] != ["tokio", "::", "task_local"]:
                 out.unknown.add(here)
             if at(i - 1) == "include":
@@ -516,15 +521,14 @@ def file_names(text: str) -> FileNames:
             j = next((n for n in range(i, len(toks)) if is_p(toks[n], ";")), len(toks))
             for path, bound in use_entries(tuple(x.text for x in toks[i:j])):
                 if bound == "*":
-                    path = ("",) * (at(i + 1) == "::") + tuple(plain(p) for p in path)
-                    out.globs.append((here, path))
-                    # A macro may put its `use` in any module; only a local one is sure to bring no outside name.
-                    out.tainted |= i < macro_end and path[:1] not in (("crate",), ("self",), ("super",))
+                    out.globs.append((here, ("",) * (at(i + 1) == "::") + path))
         elif t.text == "mod" and at(i + 2) == ";":
             out.declared.add(plain(at(i + 1)))
+        elif t.text == "mod" and at(i + 1) == "$":
+            out.tainted = True
         elif t.kind == "id" and plain(t.text) == "tokio":
             group = {x.text for x in toks[i + 2:close.get(i + 2, i + 3)]}
-            out.tainted |= t.text != "tokio" or at(i + 1) != "::" or at(i - 1) == "::" or "self" in group
+            out.tainted |= at(i + 1) != "::" or at(i - 1) == "::" or "self" in group
     return out
 
 
@@ -545,23 +549,22 @@ def tokio_is_dependency(path: str, modules: dict, names: dict) -> bool:
         seen.add(module)
         if module not in places:
             return False
-        for file, inner in places[module]:
+        for file, inner in places[module]:  # both `lib.rs` and `main.rs` for the crate root
             parts = file.split("/")
             stem = parts[-2] if parts[-1] == "mod.rs" and len(parts) > 1 else parts[-1].removesuffix(".rs")
             # A `mod x;` above the file that is not its parent module's may mount it a second time.
             again = any(stem in n.declared and modules.get(other) != modules[file][:-1]
-                        and file.startswith(other.rpartition("/")[0] + "/") for other, n in names.items())
+                        and file.startswith("".join(other.rpartition("/")[:2])) for other, n in names.items())
             if inner in names[file].unknown or parts[-1] in mounted or again:
                 return False
             for where, segs in names[file].globs:
                 if where != inner:
                     continue
-                up = next((n for n, s in enumerate(segs) if s != "super"), len(segs))
-                target = module[:1] + segs[1:] if segs[:1] == ("crate",) else \
-                    module + segs[1:] if segs[:1] == ("self",) else \
-                    module[:-up] + segs[up:] if 0 < up < len(module) else module + segs
-                if target not in seen:
-                    todo.add(target)
+                # A named module may be an alias of an outside one; `super` is the module that declares this file.
+                if set(segs) != {"super"}:
+                    return False
+                if module[:-len(segs)] not in seen:
+                    todo.add(module[:-len(segs)])
     return True
 
 
@@ -846,8 +849,8 @@ class Classifier:
             label[id(r)] = label[id(a)] = n
         for shape in self.base:
             other = heads.get(shape.path)
-            if other is None or not any(u.name.startswith("macro_rules!") or u.kind != "fn" and DEFINES.intersection(
-                    u.raw) for u in shape.units + other.units):
+            if other is None or not any(u.kind == "macro" or u.kind != "fn" and DEFINES.intersection(u.raw)
+                                        for u in shape.units + other.units):
                 continue
             names = [[label.get(id(u), u.raw) for u in s.units] for s in (shape, other)]
             common = collections.Counter(names[0]) & collections.Counter(names[1])
