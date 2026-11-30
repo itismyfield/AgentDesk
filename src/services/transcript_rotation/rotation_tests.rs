@@ -104,7 +104,7 @@ async fn rotation_latch_insert_before_owner_commit_pg() {
         owner
             .reserve_rotation(
                 Some(42),
-                &eligibility(&Undelivered::default()),
+                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
                 intent,
                 || false,
                 || Some((&pool, "claude", "7".into()))
@@ -126,7 +126,7 @@ async fn rotation_latch_insert_before_owner_commit_pg() {
         !owner
             .reserve_rotation(
                 Some(42),
-                &eligibility(&Undelivered::default()),
+                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
                 request(native).0,
                 || false,
                 || Some((&pool, "claude", "7".into()))
@@ -150,7 +150,7 @@ async fn rotation_latch_survives_reselect_pg() {
             relocated
                 .reserve_rotation(
                     Some(42),
-                    &eligibility(&Undelivered::default()),
+                    |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
                     request(native).0,
                     || false,
                     || Some((&pool, "claude", index.to_string()))
@@ -252,7 +252,7 @@ async fn rotation_ineligible_never_touches_latch() {
             !owner
                 .reserve_rotation(
                     Some(42),
-                    &evidence,
+                    |bytes| eligible(bytes, &evidence),
                     request(Uuid::new_v4()).0,
                     || panic!("ineligible request read a transcript"),
                     || panic!("ineligible request opened PG")
@@ -289,7 +289,7 @@ async fn rotation_pending_schedule_blocks() {
         !owner
             .reserve_rotation(
                 Some(42),
-                &eligibility(&Undelivered::default()),
+                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
                 request(native).0,
                 || pending_schedule(Cursor::new(before), native),
                 || panic!("pending schedule opened PG")
@@ -312,9 +312,12 @@ async fn rotation_seed_turn_never_triggers() {
             !owner
                 .reserve_rotation(
                     Some(42),
-                    &Eligibility {
-                        origin,
-                        ..eligibility(&zero)
+                    |bytes| {
+                        let evidence = Eligibility {
+                            origin,
+                            ..eligibility(&zero)
+                        };
+                        eligible(bytes, &evidence)
                     },
                     request(Uuid::new_v4()).0,
                     || panic!("rotation turn opened the transcript"),
@@ -345,7 +348,7 @@ async fn rotation_disabled_by_default_spends_nothing() {
         !owner
             .reserve_rotation(
                 config.transcript_rotation_soft_bytes,
-                &eligibility(&Undelivered::default()),
+                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
                 request(Uuid::new_v4()).0,
                 || panic!("off opened the transcript"),
                 || panic!("off opened PG")

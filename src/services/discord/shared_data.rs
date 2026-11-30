@@ -13,7 +13,7 @@ use super::{
 #[cfg(any(test, feature = "test-support"))]
 use super::{
     ChannelMailboxRegistry, CoreState, PolicyRuntime, ProviderKind, placeholder_cleanup,
-    placeholder_controller, placeholder_live_events, router,
+    placeholder_controller, placeholder_live_events,
 };
 
 /// Shared state for the Discord bot — split into independently-lockable groups.
@@ -332,26 +332,13 @@ impl SharedData {
     // `shared_state` sibling module alongside `QueuedPlaceholderState`.
 }
 
+/// The layer above owns the ports, so a fixture's caller passes them in.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
-    make_shared_data_for_tests_with_storage(None)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn make_shared_data_for_tests_with_storage(
-    pg_pool: Option<sqlx::PgPool>,
-) -> Arc<SharedData> {
-    make_shared_data_for_tests_with_barrier(
-        pg_pool,
-        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-    )
-}
-
-/// One process's providers share `shutdown_remaining`; a test of that barrier injects it.
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services) fn make_shared_data_for_tests_with_barrier(
+pub(in crate::services::discord) fn make_shared_data_for_tests_with_ports(
     pg_pool: Option<sqlx::PgPool>,
     shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
+    router_ports: shared_state::RouterPorts,
+    runtime_ports: shared_state::RuntimePorts,
 ) -> Arc<SharedData> {
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
@@ -462,7 +449,7 @@ pub(in crate::services) fn make_shared_data_for_tests_with_barrier(
         turn_completion_events: turn_completion_events::turn_completion_event_bus(),
         turn_view_reconciler: turn_view_reconciler::TurnViewReconciler::default(),
         readopted_mailbox_ledger: readopted_mailbox_ledger::ReadoptedMailboxLedger::default(),
-        router_ports: router::ROUTER_PORTS,
-        runtime_ports: super::runtime_bootstrap::RUNTIME_PORTS,
+        router_ports,
+        runtime_ports,
     })
 }

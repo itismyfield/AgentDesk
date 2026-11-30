@@ -888,13 +888,13 @@ pub(crate) mod test_turn {
         shared: &SharedData,
         channel: ChannelId,
     ) -> Option<Arc<CancelToken>> {
-        let mailbox = shared.mailbox_peek(channel)?;
+        let mailbox = shared.mailboxes.peek(channel)?;
         mailbox.cancel_token().await.expect("mailbox answers")
     }
 
     /// Whether the channel's registered mailbox actor still answers a read.
     pub(crate) async fn answers(shared: &SharedData, channel: ChannelId) -> bool {
-        let Some(mailbox) = shared.mailbox_peek(channel) else {
+        let Some(mailbox) = shared.mailboxes.peek(channel) else {
             return false;
         };
         mailbox.try_snapshot().await.is_ok()

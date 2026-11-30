@@ -678,13 +678,13 @@ pub(super) use bot_settings_state::UserRecord;
 pub(super) use crate::services::engine_runtime::session::CoreState;
 
 mod shared_data;
+#[cfg(test)]
+pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests;
+#[cfg(test)]
+pub(super) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_barrier;
+#[cfg(test)]
+pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_storage;
 pub(crate) use shared_data::SharedData;
-#[cfg(test)]
-pub(crate) use shared_data::make_shared_data_for_tests;
-#[cfg(test)]
-pub(super) use shared_data::make_shared_data_for_tests_with_barrier;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use shared_data::make_shared_data_for_tests_with_storage;
 
 use queue_dispatch::persistence_context as queue_persistence_context;
 
