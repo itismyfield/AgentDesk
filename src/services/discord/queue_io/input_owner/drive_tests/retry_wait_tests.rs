@@ -88,16 +88,18 @@ async fn the_first_attempt_is_told_at_thirty_seconds_from_its_grant() {
     let looks = Arc::new(AtomicUsize::new(0));
     let first = looks.clone();
     let before = move |_: &Front| {
+        // The 30 s tick's wake looks again right after the rollback; that look waits past the read.
         let cold = first.fetch_add(1, Ordering::SeqCst) == 0;
         Box::pin(async move {
-            if cold {
-                tokio::time::sleep(Duration::from_secs(50)).await;
-            }
+            tokio::time::sleep(Duration::from_secs(if cold { 50 } else { 2 })).await;
         }) as Pin<Box<dyn Future<Output = ()> + Send>>
     };
     let answers = AtomicUsize::new(0);
     let answer = move |_: &str| match answers.fetch_add(1, Ordering::SeqCst) {
-        0 => Completion::ReadinessHeld("cold_window".into()),
+        0 => {
+            owner_input::vetoed("cold_window");
+            Completion::ReadinessHeld("cold_window".into())
+        }
         _ => Completion::Submitted,
     };
     let drive = Arc::new(Drive {
