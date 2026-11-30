@@ -15,6 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parents[1] / "ci"))
+import equiv_check  # noqa: E402
 import equiv_class  # noqa: E402
 import rust_test_sources as rts  # noqa: E402
 import test_support_codemod as codemod  # noqa: E402
@@ -973,14 +974,14 @@ class VisibilityOnly(unittest.TestCase):
         edits = {"owner_input_owner": ("ChannelMailboxHandle;", "ChannelMailboxRegistry;"),  # type
                  "owner_input_rejection": ("static REJECTION_TEST", "static REJECTED_TEST"),  # name
                  "persistent_target_pause": ('"test-support"', '"test-supports"'),  # string literal
-                 "registry_purge_methods": ("R: RefusedClosed", "R: ReplyClosed"),  # bound
+                 "registry_purge_methods": (".enqueue_observed(", ".enqueue_unobserved("),  # call after the head
                  "registry_purge_fields": ("in 1..=", "in 2..="),  # number literal
                  "dispatch_create": ("T: Send + 'static", "T: Send + 'a"),  # lifetime
                  "dispatch_status": ("T: Send + 'static", "T: Sync + 'static"),  # where bound
                  "control_cancelable": ("Vec<(u64,", "Vec<(u32,"),  # return type
                  "control_claimed": ("TerminalOutcome::Failed", "TerminalOutcome::Refused"),  # path end
                  "admission": ("D: FnOnce() -> DF", "D: FnMut() -> DF"),  # where condition
-                 "thread_gc": ("Output = SessionPresence", "Output = bool")}  # associated type
+                 "thread_gc": ("load_stale_thread_cleanup_rows_pg(pool)", "load_rows_pg(pool)")}  # call in the body
         units = vis_units()
         self.assertEqual(set(edits), set(units))
         for name, (old, new) in edits.items():
@@ -1063,6 +1064,69 @@ class VisibilityOnly(unittest.TestCase):
     def test_positions_the_item_scanner_marks_keep_accepting_a_narrower_group(self):
         v = self.classify("pub fn f() {}\npub struct S { pub a: u8 }\n", "fn f() {}\npub(crate) struct S { a: u8 }\n")
         self.assertEqual((v.klass, v.reasons), ("vis", []))
+
+
+TOKIO_TOML = '[package]\nname = "fx"\n\n[dependencies]\ntokio = { version = "1", features = ["full"] }\n'
+WIDE = LOCAL.replace("pub(crate)", "pub")
+
+
+class VisibilityOnlyInARepository(unittest.TestCase):
+    def verdict(self, base, head):
+        """equiv_check's verdict on a throwaway repository; `head` holds only the files that change."""
+        with tempfile.TemporaryDirectory() as repo:
+            git = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                                             "core.hooksPath=/dev/null", *a], check=True, capture_output=True, text=True)
+            shas = []
+            git("init", "-q")
+            for files in ({"Cargo.toml": TOKIO_TOML, **base}, head):
+                for path, text in files.items():
+                    (Path(repo) / path).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(repo) / path).write_text(text)
+                git("add", "-A")
+                git("commit", "-q", "-m", "c")
+                shas.append(git("rev-parse", "HEAD").stdout.strip())
+            files = equiv_check.changed_files(repo, *shas, [])
+            return equiv_check.classify(repo, files, *(equiv_check.Tree(repo, sha) for sha in shas))
+
+    def assert_c(self, base, head):
+        self.assertEqual(self.verdict(base, head).klass, "C", (base, head))
+
+    def test_macro_input_seen_through_a_unicode_alias_is_c(self):
+        base = "macro_rules! choose { () => {}; }\nuse choose as 선택;\n" + TAIL + "선택!(pub(crate) static A: u8;);\n"
+        self.assert_c({"src/lib.rs": base}, {"src/lib.rs": base.replace("pub(crate)", "pub")})
+
+    def test_token_joining_inside_macro_input_is_c(self):
+        for old, new in ((">>", "> >"), ("> >", ">>"), ("a b", "a  b"), ("a b", "a /* */ b")):
+            base = TAIL + f"fn f() {{\n    struct S;\n    pick!({old});\n}}\n"
+            self.assert_c({"src/lib.rs": base},
+                          {"src/lib.rs": base.replace("struct S", "pub struct S").replace(f"({old})", f"({new})")})
+
+    def test_task_local_of_a_module_named_r_tokio_is_c(self):
+        own = "mod r#tokio {\n    macro_rules! task_local { ($($t:tt)*) => {} }\n    pub(crate) use task_local;\n}\n"
+        self.assert_c({"src/lib.rs": own + LOCAL}, {"src/lib.rs": own + WIDE})
+
+    def test_task_local_reached_through_a_glob_re_export_in_an_unchanged_file_is_c(self):
+        base = {"src/lib.rs": "mod compat;\nmod a;\n", "src/a.rs": "use crate::compat::*;\n" + LOCAL,
+                "src/compat.rs": "pub mod tokio {\n    macro_rules! task_local { ($($t:tt)*) => {} }\n"
+                                 "    pub(crate) use task_local;\n}\n"}
+        self.assert_c(base, {"src/a.rs": "use crate::compat::*;\n" + WIDE})
+
+    def test_task_local_of_the_tokio_dependency_is_vis(self):
+        base = {"src/lib.rs": "mod a;\n", "src/a.rs": "use super::*;\n" + LOCAL}
+        v = self.verdict(base, {"src/a.rs": "use super::*;\n" + WIDE})
+        self.assertEqual((v.klass, v.vis, v.reasons), ("vis", 1, []))
+
+    def test_a_widened_unit_that_changes_side_of_a_macro_definition_is_c(self):
+        rules = "macro_rules! choose { () => { 2 }; }\n"
+        for body in ("fn {}() {{ {}struct S; choose!(); }}\n", "{}fn {}() {{ choose!(); }}\n"):
+            unit = (lambda name, vis: body.format(name, vis)) if body.startswith("fn") else \
+                (lambda name, vis: body.format(vis, name))
+            base = "mod m {\n" + rules + unit("affected", "") + unit("filler", "") + "}\n"
+            head = "mod m {\n" + unit("filler", "pub ") + unit("affected", "pub ") + rules + "}\n"
+            self.assert_c({"src/lib.rs": base}, {"src/lib.rs": head})
+            v = self.verdict({"src/lib.rs": base}, {"src/lib.rs": "mod m {\n" + rules + unit("affected", "pub ")
+                                                    + unit("filler", "pub ") + "}\n"})
+            self.assertEqual((v.klass, v.vis), ("vis", 2))
 
 
 class SourceLosses(unittest.TestCase):
