@@ -31,16 +31,9 @@ pub struct EvidenceRegistration {
     pub barrier: Option<barrier::Barrier>,
 }
 
-/// Whether two identities read at one path name one file: a reboot may renumber the volume's
-/// device, never the inode.
-pub(in super::super) fn same_file_at_path(a: [u64; 2], b: [u64; 2]) -> bool {
-    a[1] == b[1]
-}
-
 #[cfg(unix)]
 pub(crate) fn same_registered_file(a: [u64; 2], b: [u64; 2], devices: &[u64]) -> bool {
-    same_file_at_path(a, b)
-        && (a[0] == b[0] || (devices.contains(&a[0]) && devices.contains(&b[0])))
+    a[1] == b[1] && (a[0] == b[0] || (devices.contains(&a[0]) && devices.contains(&b[0])))
 }
 
 #[cfg(unix)]
