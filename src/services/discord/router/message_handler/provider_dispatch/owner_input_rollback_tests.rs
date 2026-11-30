@@ -910,7 +910,11 @@ async fn terminal_waiting_status_keeps_a_successor_active_pg() {
     let router = axum::Router::new()
         .route(
             "/api/dispatched-sessions/webhook",
-            axum::routing::post(crate::services::dispatched_sessions::hook_session_with_query),
+            axum::routing::post(
+                crate::services::dispatched_sessions::hook_session_with_query::<
+                    discord::health::HealthRegistry,
+                >,
+            ),
         )
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

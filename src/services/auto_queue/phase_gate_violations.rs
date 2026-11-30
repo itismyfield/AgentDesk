@@ -188,8 +188,8 @@ pub async fn scan_violations_pg(pool: &PgPool) -> Result<PhaseGateSnapshot, Stri
 /// unavailable so callers can disambiguate "no violations" from "couldn't
 /// check". On scanner DB error returns 500 with an `error` body — empty
 /// `violations` vector is the success-and-clean signal.
-pub async fn violations_route(
-    State(state): State<AppState>,
+pub async fn violations_route<R>(
+    State(state): State<AppState<R>>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err(AppError::new(

@@ -4,16 +4,15 @@
 //! dependency graph — so service-layer handler helpers that operate on the
 //! shared state can reference `crate::app_state::AppState` without reaching up
 //! into `crate::server` (#3037 service→server backflow removal). The struct is
-//! re-exported from `crate::server::routes` so existing
-//! `crate::server::routes::AppState` call sites resolve unchanged.
+//! generic over its runtime registry; `crate::server::routes::AppState` names it
+//! with the registry the server carries.
 
 use std::sync::Arc;
 
 use crate::engine::PolicyEngine;
-use crate::services::engine_runtime::health_port::AppHealthRegistry;
 
 /// Shared application state passed to all route handlers; `R` is the runtime health registry.
-pub struct AppState<R = AppHealthRegistry> {
+pub struct AppState<R> {
     pub pg_pool: Option<sqlx::PgPool>,
     pub engine: PolicyEngine,
     pub config: Arc<crate::config::Config>,

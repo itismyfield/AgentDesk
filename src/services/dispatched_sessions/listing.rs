@@ -10,8 +10,8 @@ use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::session_activity::SessionActivityResolver;
 
 /// GET /api/dispatched-sessions
-pub async fn list_dispatched_sessions(
-    State(state): State<AppState>,
+pub async fn list_dispatched_sessions<R>(
+    State(state): State<AppState<R>>,
     Query(params): Query<ListDispatchedSessionsQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let include_all = params.include_merged.as_deref() == Some("1");

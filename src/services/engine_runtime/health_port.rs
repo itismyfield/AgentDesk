@@ -7,7 +7,6 @@ pub use turn_stop::{
 };
 pub(crate) use turn_stop::{PendingQueueView, TurnStopJudgement, TurnStopPort};
 
-mod app_health;
 mod headless_turn;
 pub(crate) mod owner_input;
 mod queue_cancel;
@@ -16,7 +15,6 @@ mod resume_runtime;
 mod routine_process;
 mod slot_reset;
 mod stale_sweep;
-pub use app_health::{AppHealth, AppHealthBinding, AppHealthRegistry};
 pub(crate) use headless_turn::{
     HeadlessDmTurnStart, HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
 };
