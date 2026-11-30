@@ -173,6 +173,7 @@ pub(crate) fn when_idle(
     send: impl FnOnce() -> InputRun,
 ) -> InputRun {
     use crate::services::claude_tui::readiness::{self, Expiry};
+    let pre_key_hold = crate::services::claude_tui::owner_input::scope_pre_key_hold_enabled();
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
     let (dialog, mut first) = (std::cell::Cell::new(false), true);
@@ -228,7 +229,7 @@ pub(crate) fn when_idle(
         }
         match watched.expired(&mut capture) {
             Expiry::Requiet => budget = budget.min(readiness::WINDOW),
-            Expiry::Unproven(end) if own_turn(end, &mut capture) => {
+            Expiry::Unproven(end) if own_turn(end, &mut capture, pre_key_hold) => {
                 let cause = readiness::WaitCause::OwnTurn;
                 tracing::info!(session, ?end, ?cause, "herdr composer readiness wait held");
                 return InputRun::Refused(InputRefusal::Waits(cause));
@@ -272,10 +273,11 @@ pub(crate) fn when_idle(
 fn own_turn(
     end: crate::services::claude_tui::readiness::Unproven,
     capture: impl FnOnce() -> Option<String>,
+    pre_key_hold: bool,
 ) -> bool {
     use crate::services::claude_tui::readiness::Unproven;
     match end {
-        Unproven::Refused => true,
+        Unproven::Refused => !pre_key_hold,
         Unproven::Retained => capture().is_some_and(|pane| {
             let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&pane);
             crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&plain)

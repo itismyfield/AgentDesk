@@ -132,6 +132,18 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
         None,
     );
     let rig = rig.await;
+    // The staged policy judges a start's delay clock by its read: unread keeps it, a live turn stops it.
+    let clock = match (by, case) {
+        (By::Http, Rollout::NoStart) => Some(true),
+        (By::Http, Rollout::Foreign | Rollout::Late) => Some(false),
+        _ => None,
+    };
+    let _switch =
+        clock.map(|_| crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(id));
+    let held_causes = |state: &Value| -> Vec<Value> {
+        let holds = state["readiness_holds"].as_array().into_iter().flatten();
+        holds.map(|hold| hold["cause"].clone()).collect()
+    };
     let key = discord::adk_session::build_adk_session_key(&rig.shared, rig.channel, &codex, None);
     let key = key.await.expect("channel session key");
     discord::inflight::seed_session_row_keyed(&pool, &key, rig.channel.get(), None).await;
@@ -241,6 +253,11 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
     );
     let expected = (Err(START_WAITS.to_string()), vec![], vec![]);
     assert_eq!(waits, expected, "{}", rig.trace.text());
+    if let Some(timed) = clock {
+        let state = rig.state().await;
+        let kept: Vec<Value> = timed.then(|| json!("start_unproven")).into_iter().collect();
+        assert_eq!(held_causes(&state), kept, "{state}");
+    }
     let headless = format!("[session-strategy] channel={id}");
     if case == Rollout::Late {
         assert!(!shim.dir.join("busy-armed").exists(), "no claimed read");
@@ -286,6 +303,10 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
     restore();
     append(&end);
     codex_runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+    if clock.is_some() {
+        let state = rig.state().await;
+        assert!(held_causes(&state).is_empty(), "delivered: {state}");
+    }
     drop(rig);
     pool.close().await;
     db.drop().await;
@@ -404,7 +425,7 @@ async fn label_pane_reads(id: u64) {
     let context = json!({"origin":"headless","synthetic_label":label});
     let waits = super::super::super::super::start_waits;
     let read = waits(&rig.shared, rig.channel, &context).await;
-    let watched = matches!(read, super::super::super::super::Wait::Watch(_));
+    let watched = matches!(read, super::super::super::super::Wait::Watch(..));
     assert!(watched, "the label pane went on by the channel's session");
     bind(&pane, &rig.transcript, &sid);
     let read = waits(&rig.shared, rig.channel, &context).await;

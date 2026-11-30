@@ -255,3 +255,258 @@ fn a_legacy_readiness_hold_without_members_can_only_refuse_its_front() {
     assert_eq!(recovered.front().unwrap().1.message_id, 9);
     assert_eq!(recovered.snapshot.refused_fronts[0].members.len(), 1);
 }
+
+// Under the staged policy no tick, boot, first key or payload takes a held front out at its due,
+// and the hold leaves with its delivered original; off, the 10 s due still refuses the front.
+#[test]
+fn the_owner_never_takes_a_held_front_out_by_its_due() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for (channel, on) in [(8_459_241_u64, true), (8_459_242, false)] {
+        let _switch = on.then(|| force_pre_key_hold_for_test(channel));
+        let dir = queue_dir();
+        let mut owner = owner(&dir, &[]);
+        let mut original = item(41, 7);
+        original.channel_id = Some(channel);
+        owner.enqueue_fixture(&original).unwrap();
+        let front = owner.front().unwrap();
+        let hold = owner.hold_readiness(&front, "missing_launch", 1_000);
+        assert_eq!(hold.unwrap().due_at_ms, if on { 601_000 } else { 11_000 });
+        if on {
+            let identity = owner.hold_identity(&front, "identity", 5_000).unwrap();
+            let clock = (identity.started_at_ms, identity.identity_held_at_ms);
+            assert_eq!(clock, (1_000, Some(5_000)), "one clock for the original");
+            owner.finish_identity_hold(&front).unwrap();
+        }
+        for now in [11_000, 32_000, 121_000] {
+            owner.tick(now).unwrap();
+        }
+        drop(owner);
+        let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+        owner.tick(661_000).unwrap();
+        let kept = &owner.snapshot;
+        let left = (
+            kept.items.len(),
+            kept.refused_fronts.len(),
+            kept.retained_inputs.len(),
+        );
+        assert_eq!(left, if on { (1, 0, 0) } else { (0, 1, 0) }, "on={on}");
+        if !on {
+            continue;
+        }
+        let started = owner.front_hold().map(|hold| hold.started_at_ms);
+        // No deadline takes it out; only its first delay notice, 30 s from the start, is due.
+        let due = (owner.deadline_due(), owner.settle_due());
+        assert_eq!((started, due), (Some(1_000), (None, Some(31_000))));
+        let claimed = claim(&mut owner);
+        let key = reserve(&mut owner, &claimed).unwrap();
+        drop(owner.arm_bootstrap(&key, 661_000).unwrap());
+        owner.payload_started(&key, 661_000).unwrap();
+        owner.approve_first_key(&key, &|| 661_000).unwrap();
+        owner.settle(&key, true, 661_001).unwrap();
+        assert!(owner.snapshot.readiness_holds.is_empty(), "left with it");
+    }
+}
+
+fn held_owner(dir: &tempfile::TempDir, channel: u64, id: u64) -> (Owner, Front) {
+    let mut owner = owner(dir, &[]);
+    let mut original = item(id, 7);
+    original.channel_id = Some(channel);
+    owner.enqueue_fixture(&original).unwrap();
+    let front = owner.front().unwrap();
+    owner
+        .hold_readiness(&front, "idle_evidence_pending", 1_000)
+        .unwrap();
+    (owner, front)
+}
+
+fn notice_of(owner: &Owner) -> HoldNotice {
+    owner.snapshot.hold_notices[0].clone()
+}
+
+// The due walks 30 s, claim + 15 s, 2 min, none; an open request retries under one nonce,
+// a finished stage leaving a past one is due at once, and a re-adopt resends the same one.
+#[test]
+fn the_owner_due_names_the_pending_retry_or_the_next_unclaimed_stage() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_251;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let (mut owner, _) = held_owner(&dir, channel, 51);
+    assert_eq!(owner.settle_due(), Some(31_000), "30 s, not the 10 s due");
+    assert_eq!(owner.claim_hold_notice(30_999).unwrap(), None);
+    assert_eq!(
+        owner.claim_hold_notice(500).unwrap(),
+        None,
+        "clock gone back"
+    );
+
+    let first = owner.claim_hold_notice(31_000).unwrap().unwrap();
+    assert_eq!(
+        (first.stage, first.edit, first.reply_to),
+        (1, None, Some(51))
+    );
+    assert_eq!(first.semantic_id(), "1000:1");
+    assert_eq!(
+        owner.settle_due(),
+        Some(46_000),
+        "claim + 15 s, never the claim time"
+    );
+    assert_eq!(
+        owner.claim_hold_notice(31_000).unwrap(),
+        None,
+        "claimed once"
+    );
+    owner.tick(31_000).unwrap();
+    assert_eq!(owner.claim_hold_notice(45_999).unwrap(), None);
+
+    // Re-adopted after the claim: the same request, under the same nonce, at its retry due.
+    drop(owner);
+    let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+    assert_eq!(owner.settle_due(), Some(46_000));
+    let again = owner.claim_hold_notice(46_000).unwrap().unwrap();
+    assert_eq!(again, first, "same stage, episode and message");
+    assert_eq!(again.correlation_id(), first.correlation_id());
+    assert_eq!(
+        (notice_of(&owner).tries, owner.settle_due()),
+        (1, Some(61_000))
+    );
+
+    // A request still open at 2 min keeps stage 2 waiting: its retry is the due.
+    assert_eq!(
+        owner.claim_hold_notice(125_000).unwrap(),
+        Some(first.clone())
+    );
+    assert_eq!(notice_of(&owner).stage, 1);
+    assert_eq!(owner.settle_due(), Some(145_000));
+    // The answer ends the stage; stage 2, already past, is due at once and edits the message.
+    assert!(owner.finish_hold_notice(&first, Some(900)).unwrap());
+    assert!(
+        !owner.finish_hold_notice(&first, Some(901)).unwrap(),
+        "late answer"
+    );
+    assert_eq!(owner.settle_due(), Some(121_000));
+    let second = owner.claim_hold_notice(125_000).unwrap().unwrap();
+    assert_eq!((second.stage, second.edit), (2, Some(900)));
+    assert_eq!(owner.settle_due(), Some(140_000));
+    assert!(owner.finish_hold_notice(&second, None).unwrap());
+    assert_eq!(owner.settle_due(), None, "both stages told");
+    for now in [200_000, 661_000] {
+        assert_eq!(owner.claim_hold_notice(now).unwrap(), None);
+    }
+    let kept = notice_of(&owner);
+    assert_eq!(
+        (kept.stage, kept.pending, kept.message_id),
+        (2, None, Some(900))
+    );
+
+    // Backoff after repeats: 15 s floor, doubling from 5 s, 60 s cap.
+    let dir = queue_dir();
+    let (mut owner, _) = held_owner(&dir, channel, 52);
+    owner.claim_hold_notice(31_000).unwrap().unwrap();
+    let mut at = 46_000;
+    for wait in [15_000, 20_000, 40_000, 60_000, 60_000] {
+        owner.claim_hold_notice(at).unwrap().unwrap();
+        assert_eq!(owner.settle_due(), Some(at + wait));
+        at += wait;
+    }
+}
+
+// The grant's start times a first attempt before any hold exists, and its reserve keeps it; an
+// armed head, a machine's original and a delivered one owe no notice.
+#[test]
+fn the_owner_due_times_a_first_attempt_from_its_grant() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_252;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let mut owner = owner(&dir, &[]);
+    let mut original = item(53, 7);
+    original.channel_id = Some(channel);
+    owner.enqueue_fixture(&original).unwrap();
+    assert_eq!(owner.settle_due(), None, "no grant, no hold");
+    let claimed = claim(&mut owner);
+    owner.open_episode(&claimed.0, 2_000);
+    assert_eq!(owner.settle_due(), Some(32_000));
+    let key = reserve(&mut owner, &claimed).unwrap();
+    assert_eq!(owner.front_hold(), None);
+    assert_eq!(
+        owner.settle_due(),
+        Some(32_000),
+        "the reserved head keeps its grant's clock"
+    );
+    let told = owner.claim_hold_notice(32_000).unwrap().unwrap();
+    assert_eq!((told.stage, told.cause.as_str()), (1, "first_attempt"));
+    drop(owner.arm_bootstrap(&key, 33_000).unwrap());
+    assert_eq!(
+        owner.claim_hold_notice(200_000).unwrap(),
+        None,
+        "armed: past any key"
+    );
+    owner.payload_started(&key, 33_000).unwrap();
+    owner.approve_first_key(&key, &|| 33_000).unwrap();
+    owner.settle(&key, true, 33_001).unwrap();
+    let left = (
+        owner.snapshot.readiness_holds.len(),
+        owner.snapshot.hold_notices.len(),
+    );
+    assert_eq!(left, (0, 0), "both leave with the delivered original");
+
+    let dir = queue_dir();
+    let (mut owner, _) = held_owner(&dir, channel, 54);
+    let digest = owner.snapshot.queued_digest(0).unwrap();
+    let routine = json!({"origin":"headless","source":"routine","metadata":{"routine_id":"r"}});
+    owner.snapshot.admission_binds.push(AdmissionBind {
+        receipt: "routine".into(),
+        at: BindAt::Queued {
+            index: 0,
+            item: digest,
+        },
+        context: Some(AdmissionContext {
+            original: None,
+            execution: Some(routine),
+        }),
+    });
+    assert_eq!(owner.settle_due(), None, "a machine's original");
+    assert_eq!(owner.claim_hold_notice(200_000).unwrap(), None);
+}
+
+// Off, the default, no notice is due or claimed and the snapshot keeps no notice state.
+#[test]
+fn delay_notices_stay_off_by_default() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dir = queue_dir();
+    let (mut owner, _) = held_owner(&dir, 8_459_253, 55);
+    assert_eq!(owner.settle_due(), Some(11_000));
+    for now in [31_000, 121_000] {
+        assert_eq!(owner.claim_hold_notice(now).unwrap(), None);
+    }
+    assert!(owner.json().unwrap()["hold_notices"].is_null());
+}
+
+// An older binary reads a snapshot with notice state and drops it; this one reads its file as none.
+#[test]
+fn a_previous_reader_ignores_hold_notices() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    use crate::services::turn_orchestrator::queued_head::v2_types::previous_v2;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_254;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let (mut owner, _) = held_owner(&dir, channel, 56);
+    owner.claim_hold_notice(31_000).unwrap().unwrap();
+    let written = std::fs::read(dir.path().join("q.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(kept["hold_notices"][0]["pending"], 1);
+    let old: previous_v2::SnapshotV2 = serde_json::from_slice(&written).unwrap();
+    let mut rewritten = serde_json::to_value(&old).unwrap();
+    assert!(
+        rewritten["hold_notices"].is_null(),
+        "the older binary drops it"
+    );
+    rewritten["items"] = kept["items"].clone();
+    let read: SnapshotV2 = serde_json::from_value(rewritten).unwrap();
+    assert!(read.hold_notices.is_empty());
+}

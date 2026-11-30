@@ -593,6 +593,7 @@ pub fn capture_owner_scope<R>(
         .then(|| scope.target.get("_attempt").cloned())
         .flatten()
         .map(|attempt| NotSentProof {
+            channel: scope.channel,
             preparation_watch: scope
                 .preparation_watch
                 .lock()
@@ -724,10 +725,19 @@ pub struct NotSentProof {
     #[cfg(unix)]
     preparation_watch: Option<(u64, PreparationWatch)>,
     attempt: serde_json::Value,
+    channel: u64,
     herdr_stop: bool,
     reason: String,
 }
 impl NotSentProof {
+    pub fn channel(&self) -> u64 {
+        self.channel
+    }
+
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+
     /// Whether a Herdr user stop, not a refusal, kept every key back.
     pub fn herdr_user_stop(&self) -> bool {
         self.herdr_stop
@@ -742,4 +752,55 @@ impl NotSentProof {
         }
         Ok(self.reason)
     }
+}
+
+/// Reads the staged policy before an input entry can change custody.
+pub fn pre_key_hold_enabled(channel: u64) -> bool {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    if let Some(enabled) = PRE_KEY_HOLD_TEST_SETTINGS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&channel)
+        .and_then(|settings| settings.queue_owner_pre_key_hold_enabled)
+    {
+        return enabled;
+    }
+    let _ = channel;
+    crate::config::snapshot()
+        .and_then(|config| config.runtime.queue_owner_pre_key_hold_enabled)
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+pub fn scope_pre_key_hold_enabled() -> bool {
+    current().is_some_and(|scope| pre_key_hold_enabled(scope.channel))
+}
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+static PRE_KEY_HOLD_TEST_SETTINGS: std::sync::LazyLock<
+    Mutex<std::collections::HashMap<u64, crate::config::RuntimeSettingsConfig>>,
+> = std::sync::LazyLock::new(Mutex::default);
+
+/// Enables the staged policy for one test channel, including its actor and leaf threads.
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub fn force_pre_key_hold_for_test(channel: u64) -> impl Drop {
+    struct Reset(u64);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PRE_KEY_HOLD_TEST_SETTINGS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&self.0);
+        }
+    }
+    let settings = crate::config::RuntimeSettingsConfig {
+        queue_owner_pre_key_hold_enabled: Some(true),
+        ..Default::default()
+    };
+    let previous = PRE_KEY_HOLD_TEST_SETTINGS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(channel, settings);
+    assert!(previous.is_none());
+    Reset(channel)
 }

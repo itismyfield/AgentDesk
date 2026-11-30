@@ -319,6 +319,7 @@ fn dispatch_drive(
     woken: Arc<AtomicBool>,
 ) -> crate::services::discord::queue_io::input_owner::drive::Drive {
     crate::services::discord::queue_io::input_owner::drive::Drive {
+        notice: None,
         mailbox: intake.mailbox.clone(),
         channel: CHANNEL,
         handoff: Arc::new(move |_| {
