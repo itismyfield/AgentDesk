@@ -22,19 +22,19 @@ use std::{fs, io};
 // here, never the process-global `AGENTDESK_ROOT_DIR` env: env mutation races
 // lock-free root readers in other tests, while a thread-local needs no lock
 // (the tests' current-thread `block_on` runtimes stay on this thread).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_ROOT_OVERRIDE: std::cell::RefCell<Option<std::path::PathBuf>> =
         const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn set_test_root_override(path: Option<std::path::PathBuf>) {
     TEST_ROOT_OVERRIDE.with(|cell| *cell.borrow_mut() = path);
 }
 
 pub(in crate::services::discord) fn root() -> Option<std::path::PathBuf> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(base) = TEST_ROOT_OVERRIDE.with(|cell| cell.borrow().clone()) {
         return Some(base.join("discord_tui_direct_abort_marker"));
     }
@@ -42,7 +42,7 @@ pub(in crate::services::discord) fn root() -> Option<std::path::PathBuf> {
 }
 
 pub(super) fn tombstone_root() -> Option<std::path::PathBuf> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(base) = TEST_ROOT_OVERRIDE.with(|cell| cell.borrow().clone()) {
         return Some(base.join("discord_tui_direct_commit_tombstone"));
     }
@@ -282,7 +282,7 @@ pub(in crate::services::discord) fn record_commit_tombstone_at(
     );
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn record_commit_tombstone_at_with_offset(
     now_ms: u64,
     provider: &str,

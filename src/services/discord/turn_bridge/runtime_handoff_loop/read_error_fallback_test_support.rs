@@ -1,6 +1,8 @@
 //! A follow-up read that fails mid-run hands the live run back through the actual TmuxReady arm.
 
+use super::handoff_fixture_test_support::dispatch_process_handoff;
 use super::*;
+use crate::services::discord::inflight::GuardedSaveOutcome;
 use crate::services::provider::FollowupResult;
 use crate::services::session_backend::ReadOutputFailure;
 use std::sync::atomic::Ordering;

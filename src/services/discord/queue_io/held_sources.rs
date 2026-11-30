@@ -9,7 +9,7 @@ pub(in crate::services::discord) async fn merge_v2_held_sources(
     ids: &mut std::collections::HashSet<u64>,
 ) {
     // An input owner holding the file admits by ticket instead.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if shared
         .mailbox(channel)
         .v2_request(|slot| Ok(slot.is_some()))

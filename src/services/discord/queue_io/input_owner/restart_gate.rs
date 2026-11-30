@@ -31,7 +31,7 @@ pub(crate) fn remember(operation: &Operation, response: String) {
 }
 
 /// A new process remembers nothing: only the owner's durable ticket still names the operation.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn forget_for_tests(operation: &Operation) {
     COMPLETED
         .lock()

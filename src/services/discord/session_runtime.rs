@@ -100,7 +100,7 @@ pub(in crate::services::discord) async fn rebind_channel_session(
     (previous_path, previous_session_id)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn resume_launch_state_for_tests(
     shared: &SharedData,
     channel_id: ChannelId,

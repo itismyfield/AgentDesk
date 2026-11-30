@@ -313,7 +313,7 @@ mod codex;
 #[cfg(test)]
 #[path = "effect/herdr_fixture_tests.rs"]
 mod herdr;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use claude::pause_capture as pause_claude_capture;
 pub(crate) use claude::{BusyClaude, ProbeGuard};
 pub(crate) use codex::{BusyCodex, BusyCodexHerdr, CodexInput, idle_codex};
