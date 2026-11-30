@@ -622,7 +622,7 @@ async fn monitor_auto_turn_stream_context_uses_provider_inline_once_pg() {
     use crate::services::agent_protocol::TaskNotificationKind;
     use crate::services::discord::task_notification_delivery::{
         TaskNotificationContext,
-        inline_contract_tests::{
+        inline_contract_test_support::{
             CHANNEL, Transport, assert_inline, clients, database, deliver, snapshot,
         },
     };

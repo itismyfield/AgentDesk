@@ -177,7 +177,7 @@ async fn prompt_audit_docs_publish_both_response_contracts() {
 }
 
 fn app(pool: sqlx::PgPool, config: crate::config::Config) -> Router {
-    let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+    let engine = crate::policy_engine_for_test(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
     let state = AppState {
         pg_pool: Some(pool),

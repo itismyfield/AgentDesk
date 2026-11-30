@@ -26,7 +26,7 @@ const DEADLINE: Duration = Duration::from_secs(5);
 fn test_router(pool: PgPool) -> Router {
     let mut config = crate::config::Config::default();
     config.server.auth_token = Some(AUTH_TOKEN.to_string());
-    let engine = crate::engine::PolicyEngine::new(&config).expect("construct policy engine");
+    let engine = crate::policy_engine_for_test(&config).expect("construct policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     let state = AppState {

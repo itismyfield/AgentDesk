@@ -20,7 +20,7 @@ fn app(pool: Option<sqlx::PgPool>) -> (axum::Router, tempfile::TempDir) {
     config.server.auth_token = Some("server-campaign-test-token".into());
     std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = AppState {
-        engine: crate::engine::PolicyEngine::new(&config).unwrap(),
+        engine: crate::policy_engine_for_test(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: pool,
         broadcast_tx: crate::eventbus::new_broadcast(),

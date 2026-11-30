@@ -17,7 +17,7 @@ fn app(root: &std::path::Path, pool: sqlx::PgPool, token: Option<&str>, host: &s
     config.data.dir = root.join("data");
     std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = AppState {
-        engine: PolicyEngine::new(&config).unwrap(),
+        engine: crate::policy_engine_for_test(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: Some(pool),
         broadcast_tx: crate::eventbus::new_broadcast(),

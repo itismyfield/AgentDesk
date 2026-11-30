@@ -738,7 +738,7 @@ mod guild_tests {
             let mut config = crate::config::Config::default();
             config.discord.guild_id = discord.map(str::to_string);
             config.onboarding.guild_id = Some("222".into());
-            let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+            let engine = crate::policy_engine_for_test(&config).unwrap();
             let broadcast_tx = crate::eventbus::new_broadcast();
             let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
             let mut state = AppState {

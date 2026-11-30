@@ -344,7 +344,7 @@ mod tests {
         pg_pool: Option<sqlx::PgPool>,
     ) -> axum::Router {
         config.policies.hot_reload = false;
-        let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+        let engine = crate::policy_engine_for_test(&config).unwrap();
         let tx = crate::eventbus::new_broadcast();
         let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
         crate::server::routes::api_router_with_pg(engine, config, tx, buffer, None, pg_pool)

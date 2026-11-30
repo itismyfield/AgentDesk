@@ -19,6 +19,8 @@ pub mod background_child_completion;
 
 #[cfg(test)]
 mod footer_retirement_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod inline_contract_test_support;
 #[cfg(test)]
 pub(super) mod inline_contract_tests;
 #[cfg(test)]
