@@ -211,7 +211,8 @@ HistoryInitAt(initial) ==
     /\ \E status \in (IF initial = "legacy" THEN {"disconnected", "other"} ELSE {"none"}),
           host \in (IF initial = "legacy" THEN {"absent", "herdr"}
                     ELSE IF initial = "empty" THEN {"absent"} ELSE {"herdr"}),
-          inflight \in (IF initial = "legacy" THEN BOOLEAN ELSE {FALSE}):
+          inflight \in (IF initial = "legacy" THEN BOOLEAN ELSE {FALSE}),
+          probe \in (IF initial = "legacy" THEN {"missing", "present", "failed"} ELSE {"missing"}):
        history = [stage |-> IF initial = "empty" THEN "empty"
                             ELSE IF initial = "legacy" THEN "legacy" ELSE "retired",
                    row |-> IF initial = "empty" THEN "missing"
@@ -222,7 +223,7 @@ HistoryInitAt(initial) ==
                    host |-> host,
                    rowNonce |-> IF initial \in {"empty", "legacy"} THEN 0 ELSE 1,
                    diskNonce |-> IF initial \in {"empty", "legacy"} THEN 0 ELSE 1,
-                   tmuxProbe |-> "missing", liveProcess |-> FALSE, inflight |-> inflight,
+                   tmuxProbe |-> probe, liveProcess |-> FALSE, inflight |-> inflight,
                    settled |-> FALSE, up |-> TRUE, reconciled |-> TRUE,
                    restarted |-> FALSE, evaluated |-> FALSE, activity |-> "unknown",
                    input |-> FALSE, started |-> FALSE, markerChanged |-> FALSE,
@@ -244,7 +245,8 @@ HistoryAbsent == history.row = "retired" /\ history.settled /\ HistoryQuiet
     /\ history.host \in {"absent", "herdr"}
     /\ history.runtime = "none" /\ history.legacyRuntime = "none"
 
-\* unbound.rs Herdr branch: a marker-free channel whose Legacy row is disconnected reads as Missing.
+\* unbound.rs Herdr branch: a marker-free channel whose Legacy row is disconnected has no
+\* session once the tmux inventory was read without one; a failed read ("failed") is not that proof.
 \* Status "other" is every Err of herdr_vacancy::collect: a live or other terminal status, a dispatch
 \* or a thread. A leftover turn nonce is not activity; the pair comparison covers its change.
 LegacyVacant == history.row = "legacy" /\ history.legacyStatus = "disconnected"
@@ -332,12 +334,17 @@ PresenceEvaluate ==
     /\ history' = [history EXCEPT !.evaluated = TRUE,
                      !.activity = IF HistoryAbsent THEN "idle" ELSE "unknown"]
     /\ UNCHANGED coreVars
-\* "before" is the hosted_active_or_unknown hold; "any-status" drops the status guard (mutant).
+\* "before" is the hosted_active_or_unknown hold; "any-status" drops the status guard and
+\* "probe-ignored" takes a failed inventory read for absence (mutants).
 PresenceEvaluateLegacy(mode) ==
     /\ history.row = "legacy" /\ history.up /\ history.reconciled /\ ~history.started
     /\ LET vacant == CASE mode = "fixed" -> LegacyVacant
                        [] mode = "any-status" -> HistoryQuiet /\ MarkerAbsent
                                                  /\ history.host = "absent"
+                       [] mode = "probe-ignored" -> history.legacyStatus = "disconnected"
+                                                    /\ history.tmuxProbe # "present"
+                                                    /\ ~history.liveProcess /\ ~history.inflight
+                                                    /\ MarkerAbsent /\ history.host = "absent"
                        [] OTHER -> FALSE
        IN history' = [history EXCEPT !.evaluated = TRUE,
                         !.activity = IF vacant THEN "idle" ELSE "unknown"]
@@ -433,6 +440,9 @@ LegacyPresenceFixedSpec == HistoryInitAt("legacy")
 LegacyPresenceAnyStatusSpec == HistoryInitAt("legacy")
     /\ [][HistoryNext("cleanup") \/ PresenceEvaluateLegacy("any-status")]_vars
     /\ HistoryFair("cleanup") /\ WF_vars(PresenceEvaluateLegacy("any-status"))
+LegacyPresenceProbeIgnoredSpec == HistoryInitAt("legacy")
+    /\ [][HistoryNext("cleanup") \/ PresenceEvaluateLegacy("probe-ignored")]_vars
+    /\ HistoryFair("cleanup") /\ WF_vars(PresenceEvaluateLegacy("probe-ignored"))
 LegacyOnlyVacantIdle ==
     (history.activity = "idle" /\ history.row = "legacy")
     => (history.legacyStatus = "disconnected" /\ HistoryQuiet)

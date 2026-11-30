@@ -27,18 +27,44 @@ In the shared Main/M1 abstraction, repeating the failed two-pair cycle reaches t
 
 ## Legacy rows of quiet Herdr channels
 
-Code reference: `f55b6ee9d9` (before) and `unbound.rs` `host_scope_result` with `unbound/herdr_vacancy.rs` (after). A configured Herdr channel whose sessions row has no hosted record read `hosted_active_or_unknown` forever. The fix reads a disconnected row with no dispatch and no thread as Missing, while the channel keeps no local trace and no host marker. It writes and deletes no row: the next launch overwrites it as Pending.
+Code reference: `f55b6ee9d9` (before) and `unbound.rs` `host_scope_result` with `unbound/herdr_vacancy.rs` (after). A configured Herdr channel whose sessions row has no hosted record read `hosted_active_or_unknown` forever. The fix reads a disconnected row with no dispatch and no thread as no session, while the channel keeps no local trace and no host marker and a tmux inventory was read without its session. A failed inventory read holds: `disconnected` does not prove an end (`session_idle_cleanup.rs:129-140,229-236` writes it while an idle tmux session lives), and two equal failures are still no proof. Missing and Retired rows keep their contract on a failed read. It writes and deletes no row: the next launch overwrites it as Pending.
 
-`history.row = "legacy"` starts at rest. `legacyStatus` is `"disconnected"`, or `"other"` for every refusal of `herdr_vacancy::collect`: a live status such as `turn_active`, another terminal status, a dispatch or a thread. A turn nonce left on the row is not activity, because nothing clears it when a turn ends; the row witness keeps it, so a new turn between two reads supersedes the reading. The initial host marker (absent or Herdr) and an in-flight row also vary. `NewInput` is enabled for a Legacy row only while it is vacant: a channel whose row stays `"other"` is held by design and promised no progress.
+`history.row = "legacy"` starts at rest. `legacyStatus` is `"disconnected"`, or `"other"` for every refusal of `herdr_vacancy::collect`: a live status such as `turn_active`, another terminal status, a dispatch or a thread. A turn nonce left on the row is not activity, because nothing clears it when a turn ends; the row witness keeps it, so a new turn between two reads supersedes the reading. The initial host marker (absent or Herdr), an in-flight row and the tmux inventory (`missing`, `present` or `failed`) also vary. `NewInput` is enabled for a Legacy row only while it is vacant: a channel whose row stays `"other"` is held by design and promised no progress.
 
 | Config | Expected violations |
 |---|---|
 | LegacyBefore | LegacyVacantNotUnknown, NewInputEventuallyStarts |
 | LegacyFixed | none |
 | LegacyAnyStatus (status guard removed) | LegacyOnlyVacantIdle |
+| LegacyProbeIgnored (inventory guard removed) | LegacyOnlyVacantIdle |
 
 - LegacyBefore: a disconnected row, no marker, quiet -> PresenceEvaluateLegacy answers unknown. NewInput then waits forever.
 - LegacyAnyStatus: an `"other"` row, no marker, quiet -> PresenceEvaluateLegacy answers idle.
-- LegacyFixed: 89 generated / 56 distinct states, empty queue, exit 0.
+- LegacyProbeIgnored: a disconnected row, no marker, in-flight row or process, inventory `failed` -> PresenceEvaluateLegacy answers idle.
+- LegacyFixed: 24 initial states, 233 generated / 152 distinct states, empty queue, exit 0.
+
+Transitions and their code (`activity` = `src/services/discord/turn_presence/activity`):
+
+| Model | Code |
+|---|---|
+| `legacyStatus` | `activity/unbound/herdr_vacancy.rs:19-25,53-56` |
+| `host`, `runtime`, `legacyRuntime`, `inflight`, `liveProcess` (`clean`) | `activity/unbound.rs:290-296` |
+| `tmuxProbe` `present` | `activity/unbound.rs:471-476` |
+| `tmuxProbe` `failed` | `activity/unbound.rs:450,460-469` |
+| PresenceEvaluateLegacy | `activity/unbound.rs:322-326`, `activity/unbound/live.rs:437,909,1048-1054` |
+| nonce change between two reads (outside this scenario) | `activity/unbound/live.rs:501-516` |
+| StartNewInput | `owner_input.rs:775-786`, `queue_dispatch.rs:262-283`, launch `herdr_launch.rs:495,552` |
+| HistoryRestart, HistoryBoot, RestartReconcileOther | the row and files survive; `host_reconcile.rs:52` leaves a Legacy row |
+
+Entry points that consume the answer (Idle or Unknown); none of them reads the row itself:
+
+| Entry point | Code |
+|---|---|
+| presence tick, busy-inject clear and queue wake | `supervisor.rs:442-457,665-668` |
+| Unknown notice and health reason | `unknown_notice.rs:388-417`, `health/presence_unknown.rs:14,41-43` |
+| automatic dequeue | `queue_dispatch.rs:262-283` |
+| human input start | `owner_input.rs:775-786`, `owner_input_start_wait.rs:80` |
+| external turn start | `health/turn_deliver.rs:148` |
+| writer producer presence | `o_writer_host.rs:169-172` |
 
 These are model results, not Rust test results.
