@@ -277,7 +277,7 @@ pub struct PolicyInfo {
 }
 
 impl PolicyEngine {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn new_without_pg_for_tests(config: &Config) -> Result<Self> {
         Self::new_with_pg(config, None, |_, _, _, _, _, _| {
             Box::pin(std::future::ready(Some(

@@ -861,7 +861,7 @@ impl ChannelMailboxHandle {
         .unwrap_or(RecoveryKickoffResult::Unavailable)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn clear_recovery_marker(&self) {
         let _ = self.clear_recovery_marker_or_refused().await;
     }
