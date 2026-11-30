@@ -2708,15 +2708,25 @@ def _queue_v2_waiting(payload: Any) -> bool | None:
     return bool(payload["items"] or payload.get("owed_drop_receipts")
                 or any(_owed_to_owner(entry) for entry in payload["retained_inputs"])
                 or payload["head_injection"] is not None
-                or not all(_refusal_told(entry) for key in ("refused_inputs", "refused_fronts") for entry in payload.get(key, []))
+                or not all(_refusal_told(key, entry) for key in ("refused_inputs", "refused_fronts") for entry in payload.get(key, []))
                 or any(b["at"].get("kind") not in ("settled", "queued") and not _bind_closed_by_retained(b, payload["retained_inputs"])
                        for b in binds))
 
 
-def _refusal_told(entry: Any) -> bool:
-    """A refused input whose notice went out stays only as history (runtime `owes_input`)."""
-    notice = entry.get("notice") if isinstance(entry, dict) else None
-    return isinstance(notice, dict) and notice.get("enqueued") is True
+def _refusal_told(key: str, entry: Any) -> bool:
+    """A refused input whose notice went out stays only as history (runtime `owes_input`); a record the
+    runtime could not decode (`RefusedInput`, `RefusedFront`) is not one."""
+    def shaped(value: Any, **fields: type) -> bool:
+        return isinstance(value, dict) and all(type(value.get(name)) is kind for name, kind in fields.items())
+
+    def named(value: Any) -> bool:
+        return shaped(value, primary=int, queued_generation=int, sources=list)
+
+    return (shaped(entry, input=dict, members=list, reason=str, notice=dict, refused_at_ms=int)
+            and named(entry["input"].get("identity"))
+            and (key == "refused_fronts" or shaped(entry["input"].get("attempt"), nonce=str, provider=str, target=dict, source=dict))
+            and all(shaped(member, fingerprint=str) and named(member.get("identity")) for member in entry["members"])
+            and shaped(entry["notice"], kind=str) and entry["notice"].get("enqueued") is True)
 
 
 def _bind_closed_by_retained(bind: dict, retained: list) -> bool:

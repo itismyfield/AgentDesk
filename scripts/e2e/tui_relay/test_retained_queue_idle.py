@@ -131,15 +131,25 @@ class RetainedQueueIdle(unittest.TestCase):
     def test_told_refusals_are_history_and_untold_ones_are_waiting(self):
         # The 11-29 E-50 queue kept one front refused as readiness_unproven; four deploys skipped the cell on it.
         identity = {"primary": 2, "queued_generation": 656, "sources": [{"message_id": 2, "queued_generation": 656}]}
-        told = {"input": {"identity": identity}, "members": [{"identity": identity, "fingerprint": "f"}],
-                "reason": "readiness_unproven", "notice": {"kind": "readiness_unproven", "enqueued": True},
-                "refused_at_ms": 1795960034823}
-        untold = [{**told, "notice": {**told["notice"], "enqueued": value}} for value in (False, 1, None)]
-        for key in ("refused_inputs", "refused_fronts"):
+        front = {"input": {"identity": identity}, "members": [{"identity": identity, "fingerprint": "f"}],
+                 "reason": "readiness_unproven", "notice": {"kind": "readiness_unproven", "enqueued": True},
+                 "refused_at_ms": 1795960034823}
+        attempt = {"nonce": "n", "provider": "claude", "target": {}, "source": {}}
+        refusals = {"refused_fronts": front, "refused_inputs": {**front, "input": {"identity": identity, "attempt": attempt}}}
+        for key, told in refusals.items():
+            notice, member = told["notice"], told["members"][0]
+            waiting = [None, {}, *({k: v for k, v in told.items() if k != name} for name in told),
+                       *({**told, "notice": {**notice, "enqueued": value}} for value in (False, 1, None)),
+                       {**told, "notice": {"enqueued": True}}, {**told, "refused_at_ms": True}, {**told, "reason": None},
+                       {**told, "input": {}}, {**told, "input": {"identity": {}}}, {**told, "members": [None]},
+                       {**told, "members": [{**member, "fingerprint": 1}]}, {**told, "members": [{**member, "identity": {}}]}]
+            if key == "refused_inputs":
+                waiting += [front, {**told, "input": {**told["input"], "attempt": {}}}]
             with self.subTest(key=key):
                 self.assert_busy({**self.snapshot, key: [told]}, False)
-                for value in (*untold, {**told, "notice": None}, None):
-                    self.assert_busy({**self.snapshot, key: [told, value]}, True)
+                for value in waiting:
+                    with self.subTest(value=value):
+                        self.assert_busy({**self.snapshot, key: [told, value]}, True)
                 self.assert_busy({**self.snapshot, key: [told], "items": [{"message_id": 3}]}, True)
                 self.assert_busy({**self.snapshot, key: told}, True)
 
