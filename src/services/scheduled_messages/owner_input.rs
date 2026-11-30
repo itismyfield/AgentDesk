@@ -404,16 +404,16 @@ tokio::task_local! { pub(crate) static REJECTION_TEST: (PgPool,tokio::sync::mpsc
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_access {
-    pub(crate) use super::disposition::AgentTurnStartDisposition;
+    pub use super::disposition::AgentTurnStartDisposition;
     #[cfg(unix)]
     use super::{ChannelMailboxHandle, ClaimedFire, PgPool, RunningAgentDelivery};
     #[cfg(unix)]
-    pub(crate) use super::{OWNER, REJECTION_TEST};
+    pub use super::{OWNER, REJECTION_TEST};
     #[cfg(unix)]
     use crate::services::turn_orchestrator::PendingQueueItem;
 
     #[cfg(unix)]
-    pub(crate) async fn start_owned(
+    pub async fn start_owned(
         pool: &PgPool,
         fire: &ClaimedFire,
         handle: &ChannelMailboxHandle,
@@ -424,7 +424,7 @@ pub(crate) mod test_access {
     }
 
     #[cfg(unix)]
-    pub(crate) async fn bind_observer(
+    pub async fn bind_observer(
         connection: &mut sqlx::PgConnection,
         delivery: &RunningAgentDelivery,
         handle: &ChannelMailboxHandle,
@@ -435,7 +435,7 @@ pub(crate) mod test_access {
     }
 
     #[cfg(unix)]
-    pub(crate) async fn close_start_rejected(
+    pub async fn close_start_rejected(
         pool: &PgPool,
         delivery: &RunningAgentDelivery,
         reason: &str,

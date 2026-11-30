@@ -719,7 +719,7 @@ pub(in crate::services) mod lease {
         }
     }
 
-    pub(in crate::services) fn lease_now_ms() -> u64 {
+    pub fn lease_now_ms() -> u64 {
         use std::sync::OnceLock;
         static START: OnceLock<std::time::Instant> = OnceLock::new();
         START
@@ -728,7 +728,7 @@ pub(in crate::services) mod lease {
             .as_millis() as u64
     }
 
-    pub(in crate::services) fn assert_payload_not_held() {
+    pub fn assert_payload_not_held() {
         debug_assert!(
             PAYLOAD_LOCK_DEPTH.with(|depth| depth.get() == 0),
             "tmux relay coord accessed while DeliveryLeaseCell payload is held"
