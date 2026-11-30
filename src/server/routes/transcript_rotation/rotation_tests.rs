@@ -26,7 +26,7 @@ use crate::{
 fn app(soft_bytes: Option<u64>, pool: Option<sqlx::PgPool>) -> Router {
     let mut config = Config::default();
     config.runtime.transcript_rotation_soft_bytes = soft_bytes;
-    let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+    let engine = crate::policy_engine_for_test(&config).unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     let state = AppState {

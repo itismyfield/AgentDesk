@@ -13,7 +13,7 @@ use tower::ServiceExt;
 use super::super::{AppState, domains};
 
 fn router_with(config: crate::config::Config, pg_pool: Option<sqlx::PgPool>) -> Router {
-    let engine = crate::engine::PolicyEngine::new(&config).expect("policy engine");
+    let engine = crate::policy_engine_for_test(&config).expect("policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     let state = AppState {

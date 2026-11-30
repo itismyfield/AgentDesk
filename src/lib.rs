@@ -338,6 +338,8 @@ mod krx_tui_o_tests;
 mod krx_tui_o_unix_tests;
 #[cfg(test)]
 use crate::config::test_env::panic_probe as test_env_panic_probe;
+#[cfg(test)]
+use crate::ke_engine_test_host::test_support::policy_engine_for_test;
 #[cfg(any(test, feature = "test-support"))]
 use adk_test_support::test_support;
 

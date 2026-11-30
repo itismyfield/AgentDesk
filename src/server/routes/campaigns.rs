@@ -330,7 +330,7 @@ mod tests {
     fn router_with_pool(pool: Option<sqlx::PgPool>) -> Router {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("campaign-test-token".into());
-        let engine = crate::engine::PolicyEngine::new(&config).expect("test engine");
+        let engine = crate::policy_engine_for_test(&config).expect("test engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: pool,
@@ -369,7 +369,7 @@ mod tests {
     fn app(pool: sqlx::PgPool) -> Router {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("campaign-test-token".into());
-        let engine = crate::engine::PolicyEngine::new(&config).expect("test engine");
+        let engine = crate::policy_engine_for_test(&config).expect("test engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: Some(pool),

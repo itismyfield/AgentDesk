@@ -348,7 +348,7 @@ else:
         let broadcast = crate::eventbus::new_broadcast();
         let state = crate::app_state::AppState {
             pg_pool: Some(pool.clone()),
-            engine: crate::engine::PolicyEngine::new(&config).unwrap(),
+            engine: crate::policy_engine_for_test(&config).unwrap(),
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast.clone()),
             broadcast_tx: broadcast,

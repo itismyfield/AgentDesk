@@ -58,7 +58,7 @@ fn doctor_dispatch_outbox_missing_block_is_unmeasured() {
         engine_config.policies.hot_reload = false;
         let tx = crate::eventbus::new_broadcast();
         let app = crate::server::routes::api_router_with_pg(
-            crate::engine::PolicyEngine::new(&engine_config).unwrap(),
+            crate::policy_engine_for_test(&engine_config).unwrap(),
             crate::config::Config::default(),
             tx.clone(),
             crate::eventbus::spawn_batch_flusher(tx),

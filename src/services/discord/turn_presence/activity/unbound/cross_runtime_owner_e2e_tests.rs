@@ -299,7 +299,7 @@ impl Fixture {
             .unwrap();
         let pool = rig.shared.pg_pool.clone().unwrap();
         let api_config = crate::config::Config::default();
-        let engine = crate::engine::PolicyEngine::new(&api_config).unwrap();
+        let engine = crate::policy_engine_for_test(&api_config).unwrap();
         let broadcast = crate::eventbus::new_broadcast();
         let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
         let app = crate::server::routes::api_router_with_pg(

@@ -7,4 +7,4 @@ mod epoch_tests;
 #[path = "engine/ops/exec_ops/exec_allowlist_tests.rs"]
 mod exec_allowlist_tests;
 #[path = "ke_engine_test_support.rs"]
-mod test_support;
+pub(crate) mod test_support;

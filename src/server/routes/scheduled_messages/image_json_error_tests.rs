@@ -15,7 +15,7 @@ async fn send_raw(method: &str, uri: &str, body: &str) -> (StatusCode, String) {
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::server::routes::AppState {
         pg_pool: None,
-        engine: crate::engine::PolicyEngine::new(&config).unwrap(),
+        engine: crate::policy_engine_for_test(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

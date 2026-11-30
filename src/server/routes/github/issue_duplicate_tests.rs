@@ -29,7 +29,7 @@ fn state() -> crate::server::routes::AppState {
     let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
     crate::server::routes::AppState {
         pg_pool: None,
-        engine: crate::engine::PolicyEngine::new(&config).unwrap(),
+        engine: crate::policy_engine_for_test(&config).unwrap(),
         config: Arc::new(config),
         broadcast_tx: tx,
         batch_buffer: buf,

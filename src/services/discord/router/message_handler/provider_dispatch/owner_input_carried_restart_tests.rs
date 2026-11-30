@@ -404,7 +404,7 @@ async fn post_b(pool: &sqlx::PgPool, registry: Arc<HealthRegistry>, rig: &Intake
     let broadcast_tx = crate::eventbus::new_broadcast();
     let app_state = crate::app_state::AppState {
         pg_pool: Some(pool.clone()),
-        engine: crate::engine::PolicyEngine::new(&config).unwrap(),
+        engine: crate::policy_engine_for_test(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

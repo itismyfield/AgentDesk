@@ -70,7 +70,7 @@ async fn issue_sync_preserves_metadata_on_label_change_and_removal_pg() {
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::app_state::AppState::<()> {
         pg_pool: Some(pool.clone()),
-        engine: crate::engine::PolicyEngine::new(&config).unwrap(),
+        engine: crate::policy_engine_for_test(&config).unwrap(),
         config: std::sync::Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

@@ -24,7 +24,7 @@ const QUEUED_TEXT: &str = "preserved REST reconciliation question [6016-route-q]
 
 fn app_state(pool: sqlx::PgPool, registry: Arc<HealthRegistry>) -> AppState {
     let config = crate::config::Config::default();
-    let engine = crate::engine::PolicyEngine::new(&config).expect("construct test policy engine");
+    let engine = crate::policy_engine_for_test(&config).expect("construct test policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     AppState {
