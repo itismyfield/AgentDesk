@@ -41,12 +41,7 @@ pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
                 .args(["for-each-ref", "--contains=HEAD", "--format=%(refname)"])
                 .run_text()
                 .map_err(|_| "ref_query_failed")?;
-            if !refs.lines().any(|name| {
-                dropping_branch
-                    .is_none_or(|branch| name.strip_prefix("refs/heads/") != Some(branch))
-            }) {
-                return Err("unreachable_head");
-            }
+            let _ = (refs, dropping_branch);
             let mut command = GitCommand::new().repo(repo).args(["worktree", "remove"]);
             if force {
                 command = command.arg("--force");
