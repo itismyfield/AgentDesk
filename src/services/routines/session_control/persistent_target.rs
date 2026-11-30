@@ -13,7 +13,7 @@ pub(crate) enum ControlPause {
 
 #[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    pub(crate) static CONTROL_TEST_PAUSE: (ControlPause, Arc<tokio::sync::Barrier>);
+    pub static CONTROL_TEST_PAUSE: (ControlPause, Arc<tokio::sync::Barrier>);
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -186,7 +186,7 @@ async fn runtime_pool(input: &OwnerInput) -> Result<PgPool, String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-tokio::task_local! { pub(crate) static OWNER: ChannelMailboxHandle; }
+tokio::task_local! { pub static OWNER: ChannelMailboxHandle; }
 
 /// The owner's start of a scheduled turn after the launch fence, keeping its metadata, hint and
 /// label; `None` leaves an unowned channel to the legacy start.
@@ -400,7 +400,7 @@ pub(super) async fn close_start_rejected(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-tokio::task_local! { pub(crate) static REJECTION_TEST: (PgPool,tokio::sync::mpsc::UnboundedSender<bool>); }
+tokio::task_local! { pub static REJECTION_TEST: (PgPool,tokio::sync::mpsc::UnboundedSender<bool>); }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_access {
