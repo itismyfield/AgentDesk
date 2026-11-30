@@ -1,5 +1,6 @@
 //! A turn this execution finished with a non-continuing AgentDesk Stop, read back from the transcript.
 use super::evidence::Stamp;
+use crate::services::tui_turn_state::claude_passes;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -9,16 +10,17 @@ const WINDOW: u64 = 256 * 1024;
 const QUIET_STOP: &str = r#"{"suppressOutput":true}"#;
 
 /// Whether `path` ends on a turn closed at or after `since` by the relay's quiet Stop, the only Stop
-/// output and the one its summary names, then `turn_duration`; any other shape proves nothing.
+/// output and the one its summary names, then `turn_duration`, with only bookkeeping among them.
 pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: DateTime<Utc>) -> bool {
     let Some(records) = tail(path, stamp) else {
         return false;
     };
-    let mut rest = records
-        .iter()
-        .rev()
-        .skip_while(|record| matches!(kind(record), Some("file-history-snapshot" | "last-prompt")));
-    let (Some(duration), Some(summary)) = (rest.next(), rest.next()) else {
+    let mut rest = records.iter().rev().skip_while(|record| aside(record));
+    let Some(duration) = rest.next() else {
+        return false;
+    };
+    let mut rest = rest.skip_while(|record| aside(record));
+    let Some(summary) = rest.next() else {
         return false;
     };
     let Some(stop) = quiet_summary(summary) else {
@@ -34,9 +36,6 @@ pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: Date
                 && at(record).is_some_and(|seen| seen >= since)
                 && at(summary) >= Some(since);
         }
-        if kind(record) != Some("attachment") {
-            return false;
-        }
         let output = &record["attachment"];
         if output["toolUseID"].as_str() == Some(stop) || output["hookEvent"] == "Stop" {
             // A Stop output the summary does not name belongs to no turn this proves closed.
@@ -44,9 +43,17 @@ pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: Date
                 return false;
             }
             relay += 1;
+        } else if !claude_passes(record) {
+            return false;
         }
     }
     false
+}
+
+/// Bookkeeping after the answer's Stop outputs; a hook's own output is audited, never skipped.
+fn aside(record: &Value) -> bool {
+    let output = &record["attachment"];
+    claude_passes(record) && output["hookEvent"].is_null() && output["toolUseID"].is_null()
 }
 
 /// The summary of a Stop that asked for nothing: no errors, no added context, no stop reason.
