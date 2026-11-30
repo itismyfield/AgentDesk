@@ -5,7 +5,7 @@ use super::*;
 /// A completed reply survives a non-conversation tail or finished idle compaction; old terminals
 /// across a session marker still cannot prove Idle, while a pending tool call remains Streaming.
 pub(super) fn observe(path: &Path) -> TuiTurnState {
-    let Some((window, open)) = window(path) else {
+    let Some((window, open)) = window(path, decides) else {
         return TuiTurnState::Unknown;
     };
     let state = match walk(
@@ -38,7 +38,7 @@ const MAX_DECIDING_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The recent records with each idle compaction its notice closed taken out, and whether one is
 /// still open, read further back while nothing decides; `None` when nothing in reach does.
-fn window(path: &Path) -> Option<(JsonlTailWindow, bool)> {
+fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTailWindow, bool)> {
     tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |mut window| {
         window.lines.retain(|line| !line.trim().is_empty());
         let records: Vec<Value> = window
@@ -63,6 +63,16 @@ fn decides(window: &JsonlTailWindow) -> bool {
         window,
         |json| claude_envelope_turn_state(json).and(Some(TuiTurnState::Streaming)),
         |line| claude_partial_turn_state(line).and(Some(TuiTurnState::Streaming)),
+    );
+    state != TuiTurnState::Unknown
+}
+
+/// As `decides` for the busy writer, whose walk past the markers can only answer busy.
+fn decides_running(window: &JsonlTailWindow) -> bool {
+    let state = walk(
+        window,
+        |json| past_marker_running(json).and(Some(TuiTurnState::Streaming)),
+        |line| past_marker_partial(line).and(Some(TuiTurnState::Streaming)),
     );
     state != TuiTurnState::Unknown
 }
@@ -227,7 +237,7 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
 /// For a writer that adds input to a running turn: past the markers Claude writes after each
 /// prompt, a typed prompt or tool result is also still running. Never a new Idle.
 pub(super) fn observe_running(path: &Path) -> TuiTurnState {
-    let Some((window, open)) = window(path) else {
+    let Some((window, open)) = window(path, decides_running) else {
         return TuiTurnState::Unknown;
     };
     let state = match walk(
