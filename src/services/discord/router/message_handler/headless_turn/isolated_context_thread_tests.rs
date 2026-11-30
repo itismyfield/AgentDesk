@@ -317,11 +317,12 @@ async fn unusable_result_thread_moves_its_pin_pg() {
         assert!(clear(&ProviderKind::Claude, THREAD.get()));
     }
 
-    // The store fails the save, or saves nothing.
+    // The store fails the save, or saves nothing; the claim's own pin is not refused.
     for refuse in ["RAISE EXCEPTION 'pin store down';", "RETURN NULL;"] {
         let trigger = format!(
             "CREATE OR REPLACE FUNCTION refuse_pin() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-                 IF NEW.run_spec IS DISTINCT FROM OLD.run_spec THEN {refuse} END IF;
+                 IF OLD.run_spec ->> 'discord_thread_id' <> NEW.run_spec ->> 'discord_thread_id'
+                 THEN {refuse} END IF;
                  RETURN NEW;
              END $$;
              CREATE OR REPLACE TRIGGER refuse_pin BEFORE UPDATE ON routine_runs

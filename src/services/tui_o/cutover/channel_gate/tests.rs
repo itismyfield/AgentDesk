@@ -353,7 +353,7 @@ async fn a_routine_process_result_posts_on_a_retiring_child() {
     assert!(candidate.confirm_store_for_test());
     let ticket = boot.child_retirement_ticket(channel).unwrap();
     assert!(boot.begin_child_retirement(&ticket));
-    let claim = BodyClaim::process_thread(channel, Ok((parent, ClaudeTui)));
+    let claim = BodyClaim::process_thread(channel, Ok((parent, ClaudeTui))).direct(false);
     let sent = claim_then_send_at(BodySite::BridgeHeadless, Some(claim), || async {}).await;
     assert_eq!(sent, Ok(BodySend::Sent(())));
     assert_eq!(candidate.sends(), (1, 1));
