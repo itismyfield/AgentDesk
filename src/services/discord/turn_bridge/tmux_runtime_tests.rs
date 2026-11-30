@@ -1,13 +1,11 @@
 use super::*;
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 const RAW_SUBAGENT: &str = r#"<subagent_notification>
 {"agent_path":"/tmp/private-agent","status":{"completed":"Read-only review complete.\n\n1. Check relay path."}}
 </subagent_notification>"#;
 const CHROME_RAW_SUBAGENT: &str = "No response requested.\n<subagent_notification>{\"agent_path\":\"/tmp/private-agent\",\"status\":{\"completed\":\"Read-only review complete.\"}}</subagent_notification>";
-pub(in crate::services::discord) static SIGINT_TEST_LOCK: LazyLock<Mutex<()>> =
-    LazyLock::new(|| Mutex::new(()));
 
 #[cfg(unix)]
 #[test]

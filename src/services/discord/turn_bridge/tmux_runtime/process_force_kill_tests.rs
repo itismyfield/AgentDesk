@@ -162,8 +162,7 @@ fn force_kill_ends_a_process_backend_wrapper_and_its_cli_group_pg() {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let sigint =
-        crate::services::discord::turn_bridge::tmux_runtime::tests::SIGINT_TEST_LOCK.lock();
+    let sigint = crate::services::discord::turn_bridge::tmux_runtime::SIGINT_TEST_LOCK.lock();
     let _sigint = sigint.unwrap_or_else(|poison| poison.into_inner());
     let dir = tempfile::TempDir::new().unwrap();
     let mut spawned = Spawned(Vec::new());
