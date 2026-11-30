@@ -529,12 +529,12 @@ def file_names(text: str) -> FileNames:
         elif t.kind == "id" and plain(t.text) == "include":
             # One plain string, written outside any macro, names the file; everything else may name any file.
             args = [x.text for x in toks[i + 3:close.get(i + 2, 0)]] if at(i + 1) == "!" and i > macro_end else []
-            path = re.fullmatch(r'(?:r(#*))?"([^"\\]*)"(?(1)\1)', args[0]) if len(args) == 1 else None
+            path = re.fullmatch(r'r?#*"([^"\\]*)"#*', args[0]) if len(args) == 1 else None
             if path is None:
                 out.tainted = True
             else:
-                out.included.add(path.group(2))
-                out.mounted.add(path.group(2).split("/")[-1])
+                out.included.add(path.group(1))
+                out.mounted.add(path.group(1).split("/")[-1])
         elif t.kind == "id" and plain(t.text) == "tokio":
             group = {x.text for x in toks[i + 2:close.get(i + 2, i + 3)]}
             out.tainted |= at(i + 1) != "::" or at(i - 1) == "::" or "self" in group
