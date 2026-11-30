@@ -555,3 +555,75 @@ async fn thinking_label_piece_is_readable_by_older_and_newer_manifests() {
     assert_eq!(newer.pieces[0].payload, piece.payload);
     assert_eq!(newer.pieces[0].body_end, piece.body_end);
 }
+
+#[tokio::test]
+async fn persisted_v8_pending_manifest_settles_after_v9_upgrade() {
+    const THOUGHT: &str = "short thought";
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let fixture = recorded_v8_thinking(854908, THOUGHT, true).await;
+    let channel = fixture.row.channel_id;
+    let provider = ProviderKind::Claude;
+    let (_http, _guard) = bounded("pending manifest Discord fixture", fixture.http()).await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let _o = cutover::test_override::force_channels(&[(
+        channel,
+        crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+    )]);
+    bounded("capture pending manifest", capture(&provider, &fixture.row)).await;
+    let pending_path = path(&provider, channel).unwrap();
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();
+    let manifest = &mut stored[0]["manifest"];
+    assert!(
+        manifest["pieces"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("thinking_label")
+            .is_some()
+    );
+    std::fs::remove_file(&fixture.source.path).unwrap();
+    let receipt = fixture.port.messages.lock().unwrap()[0].clone();
+    assert_eq!(receipt.content, THOUGHT);
+    let posted_ms = u64::try_from(
+        serenity::MessageId::new(receipt.id)
+            .created_at()
+            .timestamp_millis(),
+    )
+    .unwrap();
+
+    for (version, payload, settles) in [
+        (7, THOUGHT, false),
+        (8, "other thought", false),
+        (8, THOUGHT, true),
+    ] {
+        let manifest = &mut stored[0]["manifest"];
+        manifest["version"] = json!(version);
+        manifest["body"] = json!(payload);
+        manifest["pieces"][0]["payload"] = json!(payload);
+        manifest["pieces"][0]["body_end"] = json!(payload.len());
+        std::fs::write(&pending_path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let pending = read(&pending_path).unwrap();
+        assert_eq!(pending.len(), 1);
+        bounded(
+            "project persisted manifest",
+            project(&shared, &provider, channel),
+        )
+        .await;
+        let ledger = read_ledger(&provider, channel);
+        if settles {
+            let ledger = ledger.unwrap();
+            assert_eq!(ledger.entries.len(), 1);
+            let entry = &ledger.entries[0];
+            assert_eq!(entry.user_msg_id, fixture.row.user_msg_id);
+            assert_eq!(entry.turn_nonce, fixture.row.turn_nonce);
+            assert_eq!(entry.committed_at_epoch_ms, posted_ms);
+            assert!(read(&pending_path).unwrap().is_empty());
+        } else {
+            assert!(ledger.is_none(), "version {version}, payload {payload}");
+            assert!(read(&pending_path).unwrap() == pending);
+        }
+        assert_eq!(fixture.sends.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(fixture.port.messages.lock().unwrap().len(), 1);
+    }
+}
