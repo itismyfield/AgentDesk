@@ -103,7 +103,7 @@ pub struct RuntimeHandoffLoopState<'a> {
 
 mod guarded_save;
 #[cfg(any(test, feature = "test-support"))]
-mod handoff_fixture_test_support;
+pub mod handoff_fixture_test_support;
 #[cfg(test)]
 pub(in crate::services::discord) mod tests;
 
