@@ -9,7 +9,6 @@ pub(super) struct Vacancy {
     provider: Option<String>,
     channel_id: Option<String>,
     status: Option<String>,
-    active_turn_nonce: Option<String>,
     active_dispatch_id: Option<String>,
     thread_channel_id: Option<String>,
     hosted_execution: Option<serde_json::Value>,
@@ -42,7 +41,7 @@ pub(super) async fn collect(
         return None;
     }
     let row = sqlx::query_as::<_, Vacancy>(
-        "SELECT id, provider, channel_id, status, active_turn_nonce, active_dispatch_id,
+        "SELECT id, provider, channel_id, status, active_dispatch_id,
                 thread_channel_id, hosted_execution
            FROM sessions WHERE id = $1",
     )
