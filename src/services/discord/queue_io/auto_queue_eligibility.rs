@@ -50,7 +50,7 @@ pub(in crate::services::discord) async fn queued_reach(
     channel_id: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
 ) -> QueuedReach {
-    if !health::InjectOrigin::queued_head_ready(provider, channel_id) {
+    if !(shared.router_ports.queued_head_ready)(provider, channel_id) {
         return QueuedReach::Closed;
     }
     if snapshot.intervention_queue.is_empty() || held(shared, provider, channel_id, snapshot) {
@@ -72,7 +72,7 @@ pub(in crate::services::discord) async fn queued_reach(
         return QueuedReach::Wait;
     };
     let gate = shared.router_ports.queued_head_inject_covers;
-    if !health::InjectOrigin::queued_head_gate_enabled(provider, channel_id, parent, gate) {
+    if !(shared.router_ports.queued_head_ready)(provider, channel_id) || !gate(channel_id, parent) {
         return QueuedReach::Closed;
     }
     let class = |item: &Intervention| input_class(provider, channel_id, item);
