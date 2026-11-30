@@ -164,7 +164,7 @@ mod tests {
         let ch = ChannelId::new(42);
         let with_a = DeliveryLeaseKey::new(ch, 9, 123, Some("started-a"), Some(1));
         let with_b = DeliveryLeaseKey::new(ch, 9, 123, Some("started-b"), Some(2));
-        let from_turn = DeliveryLeaseKey::from_turn_key(
+        let from_turn = DeliveryLeaseKey::from(
             crate::services::discord::turn_finalizer::TurnKey::new(ch, 123, 9),
         );
 

@@ -1805,7 +1805,7 @@ mod queued_placeholder_cluster_characterization_tests {
         use serenity::model::id::ChannelId;
 
         fn turn() -> DeliveryLeaseKey {
-            DeliveryLeaseKey::from_turn_key(TurnKey::new(ChannelId::new(7), 11, 0))
+            DeliveryLeaseKey::from(TurnKey::new(ChannelId::new(7), 11, 0))
         }
 
         #[test]

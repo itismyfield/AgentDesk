@@ -102,8 +102,7 @@ fn terminal_ordering_fixture(
             let row_path = crate::services::discord::inflight::inflight_state_path(
                 &crate::services::discord::inflight::inflight_runtime_root().unwrap(), &provider, channel.get());
             let lock_path = row_path.with_extension("json.lock");
-            let holder_key = crate::services::discord::DeliveryLeaseKey::from_inflight_state_for_site(
-                channel, shared.restart.current_generation, &original_row, "bridge");
+            let holder_key = original_row.delivery_lease_key(channel, shared.restart.current_generation, "bridge");
             let holder = crate::services::discord::LeaseHolder::Watcher { instance_id: 5833 };
             let cell = shared.delivery_lease(channel);
             let gateway = Arc::new(S3Gateway {

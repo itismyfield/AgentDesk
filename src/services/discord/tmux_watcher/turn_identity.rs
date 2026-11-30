@@ -258,9 +258,7 @@ pub(in crate::services::discord) fn pinned_delivery_lease_key(
         state.tmux_session_name.as_deref().map(str::trim) == Some(tmux_session_name.trim())
             && state.turn_start_offset.unwrap_or(state.last_offset) < current_offset
     }) {
-        crate::services::discord::DeliveryLeaseKey::from_inflight_state_for_site(
-            channel_id, generation, state, "watcher",
-        )
+        state.delivery_lease_key(channel_id, generation, "watcher")
     } else {
         crate::services::discord::DeliveryLeaseKey::new_for_site_with_fallback_offset(
             channel_id,

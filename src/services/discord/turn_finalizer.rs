@@ -3223,7 +3223,7 @@ pub(super) mod tests {
         }
 
         fn lease_key(ch: ChannelId, user_msg_id: u64) -> DeliveryLeaseKey {
-            DeliveryLeaseKey::from_turn_key(TurnKey::new(ch, user_msg_id, 0))
+            DeliveryLeaseKey::from(TurnKey::new(ch, user_msg_id, 0))
         }
 
         /// Watcher/Delivered advances `confirmed_end_offset` to the leased `end`
@@ -4166,10 +4166,9 @@ pub(super) mod tests {
             );
             state.turn_start_offset = Some(0);
             super::super::inflight::save_inflight_state(&state).unwrap();
-            let lease_key = DeliveryLeaseKey::from_inflight_state_for_site(
+            let lease_key = state.delivery_lease_key(
                 ch,
                 shared.restart.current_generation,
-                &state,
                 "test:watcher_backstop_done_uses_matching_delivery_lease_end",
             );
             assert!(

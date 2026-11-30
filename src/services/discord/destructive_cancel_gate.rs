@@ -105,10 +105,9 @@ impl DestructiveCancelProbeSnapshot {
             watcher_owner_channel,
             pin.tmux_session_name.as_deref(),
         );
-        let delivery_lease_key = DeliveryLeaseKey::from_inflight_state_for_site(
+        let delivery_lease_key = state.delivery_lease_key(
             watcher_owner_channel,
             shared.restart.current_generation,
-            state,
             DESTRUCTIVE_FENCE_LEASE_SITE,
         );
         Self {
