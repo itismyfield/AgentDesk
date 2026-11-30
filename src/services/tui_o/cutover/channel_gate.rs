@@ -762,6 +762,7 @@ fn judge_process_thread(
         .ok_or(IdentityError::ChildDeliveryHeld)?;
     let candidate = &child.candidate;
     if !selected_process_parent(snapshot, parent, kind)
+        || snapshot.child_dormant(channel)
         || snapshot
             .execution(channel)
             .is_some_and(|execution| execution.permit.is_err())
