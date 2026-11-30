@@ -1,8 +1,8 @@
+use super::tmux_watcher_registry::{TerminalDeliveryFence, capture_watcher_identity_fence};
 use super::{
     Arc, ChannelId, DeliveryLeaseCell, DeliveryLeaseKey, TmuxWatcherHandle, TmuxWatcherRegistry,
     tmux_watcher_now_ms,
 };
-use super::tmux_watcher_registry::{TerminalDeliveryFence, capture_watcher_identity_fence};
 
 /// #5071 relay-tail S4 r2 (P1-2 ②): the delivery conjunct is no longer optional
 /// on the fenced view, so every identity-fence test has to supply one. These
@@ -38,7 +38,8 @@ fn live_watcher_handle(tmux_session_name: &str) -> TmuxWatcherHandle {
 // authoritative on lookup and does NOT depend on the dedupe mirror.
 #[test]
 fn restored_owner_makes_missing_registry_resolve_for_live_session() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-claude-adk-cc-t1504468805772902471";
     let channel = ChannelId::new(1_504_468_805_772_902_471);
 
@@ -65,14 +66,19 @@ fn restored_owner_makes_missing_registry_resolve_for_live_session() {
 
 #[test]
 fn session_rebind_retains_owner_when_called_after_watcher_teardown() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-claude-adk-cc";
     let channel = ChannelId::new(4794);
 
     let handle = live_watcher_handle(tmux);
     let cancel = handle.cancel.clone();
     registry.insert(channel, handle);
-    assert!(registry.remove_tmux_session_if_current(tmux, &cancel).is_some());
+    assert!(
+        registry
+            .remove_tmux_session_if_current(tmux, &cancel)
+            .is_some()
+    );
     assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(registry.owner_channel_for_tmux_session(tmux), None);
 
@@ -89,7 +95,8 @@ fn session_rebind_retains_owner_when_called_after_watcher_teardown() {
 // or contradict live truth.
 #[test]
 fn live_watcher_handle_overrides_and_evicts_restored_owner() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-claude-adk-cc-t1504468805772902471";
     let restored_channel = ChannelId::new(111_000_000_000_000);
     let live_channel = ChannelId::new(222_000_000_000_000);
@@ -121,7 +128,8 @@ fn live_watcher_handle_overrides_and_evicts_restored_owner() {
 // no-op (and clear any leftover restored entry) — never override live truth.
 #[test]
 fn restore_is_noop_when_live_watcher_owns_session() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-claude-adk-cc";
     let live_channel = ChannelId::new(333_000_000_000_000);
 
@@ -142,7 +150,8 @@ fn restore_is_noop_when_live_watcher_owns_session() {
 // exact key (the relay resolves the channel from the suffixed name).
 #[test]
 fn base_and_thread_suffixed_names_resolve_independently() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let base = "AgentDesk-claude-adk-cc";
     let suffixed = "AgentDesk-claude-adk-cc-t1504468805772902471";
     let channel = ChannelId::new(1_504_468_805_772_902_471);
@@ -163,7 +172,8 @@ fn base_and_thread_suffixed_names_resolve_independently() {
 // the binding so a dead session can never resolve.
 #[test]
 fn clear_restored_owner_drops_binding() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-claude-adk-cc-t1504468805772902471";
     let channel = ChannelId::new(1_504_468_805_772_902_471);
 
@@ -174,7 +184,8 @@ fn clear_restored_owner_drops_binding() {
 
 #[test]
 fn cancel_and_remove_channel_if_current_only_rolls_back_matching_claim() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-codex-adk-cdx";
     let channel = ChannelId::new(1_504_468_805_772_902_471);
     let handle = live_watcher_handle(tmux);
@@ -206,7 +217,8 @@ fn cancel_and_remove_channel_if_current_only_rolls_back_matching_claim() {
 
 #[test]
 fn tmux_session_is_stale_does_not_fold_cancel_flag_into_heartbeat() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-codex-adk-cdx-fresh-cancel";
     let channel = ChannelId::new(1_504_468_805_772_902_472);
     let handle = live_watcher_handle(tmux);
@@ -254,7 +266,8 @@ fn value_cas_declared_non_guarantee_readmitted_identical_row_passes_enforce() {
     let root = tempfile::tempdir().expect("isolated runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
 
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-5071-t3a1-readmitted-row";
     let owner = ChannelId::new(5_071_000_000_000_000_001);
     let usurper = ChannelId::new(5_071_000_000_000_000_002);
@@ -354,7 +367,8 @@ fn legacy_decision_reads_no_spawn_nonce_marker_and_still_removes() {
             2,
         ),
     ] {
-        let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+        let registry =
+            TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
         let owner = ChannelId::new(5_399_000_000_000_000_001);
 
         let handle = live_watcher_handle(tmux);
@@ -397,7 +411,8 @@ fn legacy_decision_reads_no_spawn_nonce_marker_and_still_removes() {
 // path the handle no longer has, fails here.
 #[test]
 fn channel_binding_exposes_the_live_watcher_output_path() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-5071-t4b0-binding-path";
     let channel = ChannelId::new(5_071_000_000_000_000_040);
 
@@ -427,7 +442,8 @@ fn channel_binding_exposes_the_live_watcher_output_path() {
 // path would keep reporting the wrapper file after the watcher left it.
 #[test]
 fn channel_binding_output_path_follows_the_native_transcript_handoff() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let tmux = "AgentDesk-5071-t4b0-binding-handoff";
     let channel = ChannelId::new(5_071_000_000_000_000_041);
 
@@ -497,7 +513,9 @@ fn delivery_fence_judgment_and_destruction_are_atomic_against_a_racing_acquire()
     // by accident.
     const HELD_OPEN: std::time::Duration = std::time::Duration::from_millis(300);
 
-    let registry = Arc::new(TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new())));
+    let registry = Arc::new(TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(
+        dashmap::DashMap::new(),
+    )));
     let tmux = "AgentDesk-5071-s4r2-toctou";
     let owner = ChannelId::new(5_071_000_000_000_000_042);
 
@@ -572,7 +590,7 @@ fn delivery_fence_judgment_and_destruction_are_atomic_against_a_racing_acquire()
 
 #[test]
 fn watcher_reservation_fresh_pair_and_terminal_lease_are_independent() {
-    use super::{LeaseHolder, LeaseOutcome, lease_now_ms, DELIVERY_LEASE_DEADLINE_MS};
+    use super::{DELIVERY_LEASE_DEADLINE_MS, LeaseHolder, LeaseOutcome, lease_now_ms};
 
     let coords = Arc::new(dashmap::DashMap::new());
     let registry = TmuxWatcherRegistry::new_with_coords(Arc::clone(&coords));
@@ -637,13 +655,12 @@ fn watcher_reservation_hidden_displacements_clear_both_prior_owners() {
     };
     assert!(!cell_a.watcher_reservation_matches(&old_a_cancel));
     assert!(!cell_b.watcher_reservation_matches(&old_b_cancel));
-    assert!(registry.paired_reservation_matches_for_test(
-        tmux_b,
-        channel_a,
-        &replacement_cancel,
-    ));
+    assert!(registry.paired_reservation_matches_for_test(tmux_b, channel_a, &replacement_cancel,));
     assert!(registry.owner_channel_for_tmux_session(tmux_a).is_none());
-    assert_eq!(registry.owner_channel_for_tmux_session(tmux_b), Some(channel_a));
+    assert_eq!(
+        registry.owner_channel_for_tmux_session(tmux_b),
+        Some(channel_a)
+    );
 }
 
 #[test]
@@ -665,18 +682,15 @@ fn watcher_reservation_stale_teardown_preserves_successor_identity() {
     registry.insert(channel, successor);
     assert!(!registry.clear_reservation_for_test(predecessor_record));
     assert!(!Arc::ptr_eq(&predecessor_cancel, &successor_cancel));
-    assert!(registry.paired_reservation_matches_for_test(
-        tmux,
-        channel,
-        &successor_cancel,
-    ));
+    assert!(registry.paired_reservation_matches_for_test(tmux, channel, &successor_cancel,));
 }
 
 #[test]
 fn watcher_reservation_unpair_is_payload_free_and_outer_clear_is_once() {
     use super::delivery_lease_cell::payload_lock_entries_for_test;
 
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let channel = ChannelId::new(5_191_000_000_000_000_031);
     let tmux = "AgentDesk-5191-payload-free-unpair";
     let handle = live_watcher_handle(tmux);
@@ -697,11 +711,7 @@ fn watcher_reservation_unpair_is_payload_free_and_outer_clear_is_once() {
     let before_remove = payload_lock_entries_for_test();
     assert!(registry.remove(&channel).is_some());
     assert_eq!(payload_lock_entries_for_test(), before_remove + 1);
-    assert!(!registry.paired_reservation_matches_for_test(
-        tmux,
-        channel,
-        &replacement_cancel,
-    ));
+    assert!(!registry.paired_reservation_matches_for_test(tmux, channel, &replacement_cancel,));
     assert!(!Arc::ptr_eq(&cancel, &replacement_cancel));
 }
 
@@ -729,11 +739,13 @@ fn watcher_reservation_wrong_requester_fenced_removal_preserves_requester() {
     registry.insert(requester, requester_handle);
 
     let fence = capture_watcher_identity_fence(ExecutionIdentityMode::Legacy, SITE, owner_tmux);
-    assert!(registry
-        .under_identity_fence(fence)
-        .with_terminal_delivery_fence(permissive_delivery_fence(requester, SITE))
-        .remove_tmux_session_if_current(owner_tmux, &owner_cancel)
-        .is_some());
+    assert!(
+        registry
+            .under_identity_fence(fence)
+            .with_terminal_delivery_fence(permissive_delivery_fence(requester, SITE))
+            .remove_tmux_session_if_current(owner_tmux, &owner_cancel)
+            .is_some()
+    );
     assert!(registry.paired_reservation_matches_for_test(
         requester_tmux,
         requester,
@@ -745,7 +757,8 @@ fn watcher_reservation_wrong_requester_fenced_removal_preserves_requester() {
 
 #[test]
 fn watcher_reservation_all_central_removal_spellings_clear_pair() {
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let cases = [
         (5_191_000_000_000_000_051, "AgentDesk-5191-remove-channel"),
         (5_191_000_000_000_000_052, "AgentDesk-5191-remove-session"),
@@ -764,11 +777,17 @@ fn watcher_reservation_all_central_removal_spellings_clear_pair() {
 
     assert!(registry.remove(&identities[0].0).is_some());
     let guard = super::lock_tmux_watcher_registry();
-    assert!(registry.remove_tmux_session_locked(&guard, identities[1].1).is_some());
+    assert!(
+        registry
+            .remove_tmux_session_locked(&guard, identities[1].1)
+            .is_some()
+    );
     drop(guard);
-    assert!(registry
-        .remove_tmux_session_if_current(identities[2].1, &identities[2].3)
-        .is_some());
+    assert!(
+        registry
+            .remove_tmux_session_if_current(identities[2].1, &identities[2].3)
+            .is_some()
+    );
     assert!(registry.cancel_and_remove_channel_if_current(
         &identities[3].0,
         identities[3].1,
@@ -783,11 +802,15 @@ fn watcher_reservation_all_central_removal_spellings_clear_pair() {
 #[test]
 fn watcher_reservation_coord_access_under_payload_is_rejected() {
     let channel = ChannelId::new(5_191_000_000_000_000_061);
-    let registry = TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
+    let registry =
+        TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let cell = DeliveryLeaseCell::new(channel);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         cell.with_state_locked(|_| {
-            registry.insert(channel, live_watcher_handle("AgentDesk-5191-coord-under-payload"));
+            registry.insert(
+                channel,
+                live_watcher_handle("AgentDesk-5191-coord-under-payload"),
+            );
         });
     }));
     assert!(result.is_err(), "payload-held coord access must panic");
