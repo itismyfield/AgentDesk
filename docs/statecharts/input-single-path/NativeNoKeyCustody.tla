@@ -17,14 +17,19 @@ Patience == 2
 \* Gate*: a record left with no outcome holds the boot gate. Today (GateBefore) for good; Gate reads
 \* its execution again at each query and lets an ended one through. GateLiveAsEnded, GateUnreadAsEnded
 \* and GateGoneAsEnded (a missing pane alone) misread it; GateTrustsRetired takes the row's word; GateBootOnly keeps
-\* what boot read.
+\* what boot read. GateTrustsSuperseded takes a successor's nonce as the end (before the repair),
+\* GateUnkeptAsEnded a superseded record that is not kept or not read; GateHoldsSuperseded takes none.
 Gates == Mode \in {"GateBefore", "Gate", "GateLiveAsEnded",
-                  "GateUnreadAsEnded", "GateGoneAsEnded", "GateTrustsRetired", "GateBootOnly"}
+                  "GateUnreadAsEnded", "GateGoneAsEnded", "GateTrustsRetired", "GateBootOnly",
+                  "GateTrustsSuperseded", "GateUnkeptAsEnded", "GateHoldsSuperseded"}
 \* A missing pane alone says nothing of its provider: execution_end reads that process too.
 Gone == {"GoneAlive", "GoneUnconfirmed", "GoneEnded"}
 \* A Retired row is read again: RetiredEnd proves it, its provider lives, or the read does not say.
 Retired == {"RetiredProven", "RetiredLive", "RetiredUnread"}
-Over == {"Ended", "GoneEnded", "RetiredProven"}
+\* A Retired record that left its row (successor, return, deletion) is kept, and reads again as
+\* RetiredEnd says: ended, alive, or not kept or not read.
+Superseded == {"SupersededEnded", "SupersededAlive", "SupersededUnread"}
+Over == {"Ended", "GoneEnded", "RetiredProven", "SupersededEnded"}
 FixedLike == Mode = "Fixed" \/ Gates
 Reclaims == Mode \in {"Reclaim", "RetainedOnly", "DropAnyKey"} \/ FixedLike
 Defers == Mode = "RetainedOnly" \/ FixedLike
@@ -83,21 +88,34 @@ Restart == /\ pc = "Settled" /\ ~crashed /\ (keySent \/ notSent \/ retained)
               IN /\ notSent' = (notSent \/ settles)
                  /\ bootReady' = (notSent \/ settles \/ (anyKey /\ ~Gates))
            /\ crashed' = TRUE /\ custody' = FALSE /\ token' = FALSE /\ lock' = FALSE
-           /\ life' \in (IF Gates THEN {"Live", "Ended", "Unread"} \union Gone \union Retired ELSE {"Live"})
+           /\ life' \in (IF Gates THEN {"Live", "Ended", "Unread"} \union Gone \union Retired \union Superseded ELSE {"Live"})
            /\ judged' = life'
            /\ UNCHANGED <<past, pc, anyKey, keySent, tries, retained, proof, next, pin, told>>
 \* Owner recovery of an adopted channel ACKs a pin whose history proves no key.
 Recover == /\ crashed /\ pin /\ notSent /\ Census /\ pin' = FALSE
            /\ UNCHANGED <<life, judged, past, pc, custody, token, notSent, anyKey, keySent, tries, lock, retained, proof, crashed, bootReady, next, told>>
 \* A clear retires an execution whose end it proved; the record keeps no outcome. It may come or not.
-Clear == /\ Gates /\ crashed /\ life \notin Over /\ life' = "RetiredProven"
+Clear == /\ Gates /\ crashed /\ life \notin Over \union Superseded /\ life' = "RetiredProven"
          /\ UNCHANGED <<judged, past, pc, custody, token, notSent, anyKey, keySent, tries, lock, retained, proof, crashed, bootReady, next, pin, told>>
+\* A person's input starts a successor: install_pending_pg replaces the Retired record whatever its
+\* provider does (herdr_launch.rs launch_herdr_session, hosted_execution.rs plan_install).
+Supersede == /\ Gates /\ crashed /\ life \in Retired
+             /\ life' = CASE life = "RetiredProven" -> "SupersededEnded"
+                          [] life = "RetiredLive" -> "SupersededAlive"
+                          [] OTHER -> "SupersededUnread"
+             /\ UNCHANGED <<judged, past, pc, custody, token, notSent, anyKey, keySent, tries, lock, retained, proof, crashed, bootReady, next, pin, told>>
+\* A superseded provider exits by itself, or its record reads again (RetiredEnd::from_reads).
+Finish == /\ Gates /\ crashed /\ life \in Superseded \ Over /\ life' = "SupersededEnded"
+          /\ UNCHANGED <<judged, past, pc, custody, token, notSent, anyKey, keySent, tries, lock, retained, proof, crashed, bootReady, next, pin, told>>
 \* The gate takes an unsettled record's execution as ended; nothing is written either way.
 Passes == CASE Mode = "Gate" -> life \in Over
             [] Mode = "GateLiveAsEnded" -> life \in Over \union {"Live"}
             [] Mode = "GateUnreadAsEnded" -> life \in Over \union {"Unread"}
             [] Mode = "GateGoneAsEnded" -> life \in Over \union Gone
             [] Mode = "GateTrustsRetired" -> life \in Over \union Retired
+            [] Mode = "GateTrustsSuperseded" -> life \in Over \union Superseded
+            [] Mode = "GateUnkeptAsEnded" -> life \in Over \union {"SupersededUnread"}
+            [] Mode = "GateHoldsSuperseded" -> life \in Over \ Superseded
             [] Mode = "GateBootOnly" -> judged \in Over
             [] OTHER -> FALSE
 \* Decision, HTTP and routine starts wait on boot readiness after a restart.
@@ -106,7 +124,7 @@ StartNext == /\ pc = "Settled" /\ ~token /\ ~next /\ (crashed => bootReady \/ Pa
              /\ UNCHANGED <<life, judged, pc, custody, token, notSent, anyKey, keySent, tries, lock, retained, proof, crashed, bootReady, pin, told>>
 
 Next == Leaf \/ Unlock \/ WitnessKeyed \/ WitnessNoKey \/ WitnessRetry \/ WitnessBusy
-        \/ Unwind \/ Settle \/ Tell \/ Deferred \/ Close \/ Restart \/ Recover \/ StartNext \/ Clear
+        \/ Unwind \/ Settle \/ Tell \/ Deferred \/ Close \/ Restart \/ Recover \/ StartNext \/ Clear \/ Supersede \/ Finish
 \* A restart may or may not happen, and a notice may or may not go first: neither is fair.
 Spec == Init /\ [][Next]_vars /\ WF_vars(Leaf) /\ WF_vars(Unlock) /\ WF_vars(WitnessKeyed)
         /\ WF_vars(WitnessNoKey) /\ WF_vars(WitnessRetry) /\ WF_vars(WitnessBusy)

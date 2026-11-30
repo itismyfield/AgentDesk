@@ -1166,10 +1166,13 @@ input-single-path/NativeNoKeyCustodyGateBefore.cfg	NativeNoKeyCustody	-	EndedInp
 input-single-path/NativeNoKeyCustodyGateBeforeKeyed.cfg	NativeNoKeyCustody	-	EndedInputStarts
 input-single-path/NativeNoKeyCustodyGateBootOnly.cfg	NativeNoKeyCustody	-	EndedInputStarts
 input-single-path/NativeNoKeyCustodyGateGoneAsEnded.cfg	NativeNoKeyCustody	UnendedGateHolds	-
+input-single-path/NativeNoKeyCustodyGateHoldsSuperseded.cfg	NativeNoKeyCustody	-	EndedInputStarts
 input-single-path/NativeNoKeyCustodyGateKeyed.cfg	NativeNoKeyCustody	-	-
 input-single-path/NativeNoKeyCustodyGateLiveAsEnded.cfg	NativeNoKeyCustody	UnendedGateHolds	-
 input-single-path/NativeNoKeyCustodyGateRetained.cfg	NativeNoKeyCustody	-	-
 input-single-path/NativeNoKeyCustodyGateTrustsRetired.cfg	NativeNoKeyCustody	UnendedGateHolds	-
+input-single-path/NativeNoKeyCustodyGateTrustsSuperseded.cfg	NativeNoKeyCustody	UnendedGateHolds	-
+input-single-path/NativeNoKeyCustodyGateUnkeptAsEnded.cfg	NativeNoKeyCustody	UnendedGateHolds	-
 input-single-path/NativeNoKeyCustodyGateUnreadAsEnded.cfg	NativeNoKeyCustody	UnendedGateHolds	-
 input-single-path/NativeNoKeyCustodyRefusedBefore.cfg	NativeNoKeyCustody	-	NextInputStarts,SourcePinReleased
 input-single-path/NativeNoKeyCustodyRestartBefore.cfg	NativeNoKeyCustody	-	NextInputStarts,SourcePinReleased
