@@ -26,6 +26,38 @@ pub fn publish_routing_owner(provider: &str, rest_ready: bool) {
     }
 }
 
+/// Verified source of the running executable, published once by the parent at server start.
+static RUNNING_BUILD: RwLock<Option<(String, String)>> = RwLock::new(None);
+const RUNNING_BUILD_KEY: &str = "running_build";
+
+pub fn publish_running_build(source_sha: &str, target: &str) {
+    *RUNNING_BUILD.write().unwrap_or_else(|e| e.into_inner()) =
+        Some((source_sha.to_owned(), target.to_owned()));
+}
+
+/// Capabilities for the registration upsert: the build and boot travel with that row's pid and
+/// start time, so a capability refresh never pairs a new build with the previous boot.
+pub fn registration_capabilities(capabilities: &Value) -> Value {
+    let mut capabilities = capabilities.clone();
+    let build = RUNNING_BUILD
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let boot = crate::services::process_boot::initialize();
+    if let Some(object) = capabilities.as_object_mut() {
+        object.insert(
+            RUNNING_BUILD_KEY.to_string(),
+            json!({
+                "source_sha": build.as_ref().map(|(sha, _)| sha),
+                "target": build.as_ref().map(|(_, target)| target),
+                "boot_id": boot.id,
+                "boot_started_at_ms": boot.started_at_ms,
+            }),
+        );
+    }
+    capabilities
+}
+
 // Count live gateway owners so one bot stopping does not hide another bot's intent.
 static GATEWAY_WAITER_PROVIDERS: LazyLock<RwLock<BTreeMap<String, usize>>> =
     LazyLock::new(|| RwLock::new(BTreeMap::new()));
@@ -148,6 +180,8 @@ pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
 
 pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     let mut capabilities = base.as_object().cloned().unwrap_or_default();
+    // Only the registration upsert writes this key; a copied config value must not stand in for it.
+    capabilities.remove(RUNNING_BUILD_KEY);
     super::readiness::publish(&mut capabilities);
     super::machine_resources::publish(&mut capabilities);
     super::execution_capacity::publish(&mut capabilities);
@@ -342,7 +376,12 @@ pub async fn refresh_worker_node_runtime_capabilities(
         });
     let capabilities = capabilities_with_runtime_state(&base);
     sqlx::query(
-        "UPDATE worker_nodes SET capabilities = $2, updated_at = NOW() WHERE instance_id = $1",
+        "UPDATE worker_nodes
+            SET capabilities = $2 || CASE WHEN worker_nodes.capabilities ? 'running_build'
+                    THEN jsonb_build_object('running_build', worker_nodes.capabilities->'running_build')
+                    ELSE '{}'::jsonb END,
+                updated_at = NOW()
+          WHERE instance_id = $1",
     )
     .bind(instance_id)
     .bind(capabilities)
