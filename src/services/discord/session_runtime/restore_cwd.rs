@@ -308,7 +308,8 @@ pub(super) fn restore_thread_worktree_path_from_db(
 #[cfg(all(test, unix))]
 #[tokio::test]
 async fn key_promotion_cwd_restore_uses_canonical_actual_locator_pg() {
-    let rig = crate::services::discord::session_locator::tests::PromotionRig::new(81190308).await;
+    use crate::services::discord::session_locator_fixture_test_support::PromotionRig;
+    let rig = PromotionRig::new(81190308).await;
     sqlx::query("UPDATE sessions SET cwd=$1 WHERE id=$2")
         .bind(rig.root.path().to_string_lossy().as_ref())
         .bind(rig.id)
