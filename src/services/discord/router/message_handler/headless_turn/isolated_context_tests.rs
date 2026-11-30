@@ -1192,6 +1192,3 @@ async fn people_who_write_while_a_headless_run_holds_the_primary_wait_once_and_o
 mod thread_tests;
 #[path = "unverified_thread_tests.rs"]
 mod unverified_thread_tests;
-
-#[path = "routine_result_process_tests.rs"]
-mod routine_result_process_tests;
