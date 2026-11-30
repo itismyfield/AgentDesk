@@ -278,6 +278,47 @@ fn a_restart_trusts_a_closed_turn_past_a_record_no_reader_names() {
     }
 }
 
+// A session marker before the restart's first look or before the turn's end is part of that turn;
+// one past both is the block Claude writes ahead of a new prompt, and the floor stands.
+#[test]
+fn a_restart_trusts_a_closed_turn_unless_a_session_marker_follows_both_it_and_the_floor() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    // The closed turn's rows are the reply, its Stop output, the summary and the duration.
+    for (name, seen, later, closed) in [
+        ("floor, marker, end", "0p", "m123", true),
+        ("end, marker, floor", "0123m", "", true),
+        ("floor, end, marker", "0p", "123m", false),
+    ] {
+        let r = Rig::new();
+        ended_turn(&r, Utc::now(), &[(relay(&r), QUIET)], quiet_summary());
+        r.terminal();
+        let text = fs::read_to_string(&r.path).unwrap();
+        // A finished reply, so that the first look reads Idle and sets the floor.
+        let text = text.replace(
+            r#""role":"assistant""#,
+            r#""role":"assistant","stop_reason":"end_turn""#,
+        );
+        let rows: Vec<&str> = text.lines().collect();
+        fs::write(&r.path, "").unwrap();
+        let write = |shape: &str| {
+            for step in shape.chars() {
+                match step {
+                    'p' => metadata(&r, &["last-prompt"]),
+                    'm' => metadata(&r, &["mode", "permission-mode"]),
+                    row => {
+                        r.append(serde_json::from_str(rows[row as usize - '0' as usize]).unwrap())
+                    }
+                }
+            }
+        };
+        write(seen);
+        daemon_restart(&r.session);
+        assert_eq!(r.ready(), later.is_empty(), "{name}: the first look");
+        write(later);
+        assert_eq!(r.ready(), closed, "{name}");
+    }
+}
+
 #[test]
 fn turn_records_after_the_metadata_still_run() {
     let _root = crate::config::TestRuntimeRootGuard::new();

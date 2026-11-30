@@ -263,6 +263,7 @@ fn restored_reply_refuses_new_prompts_tools_stop_context_and_unreadable_history(
         json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"done"}]}}),
         json!({"type":"attachment","attachment":{"type":"hook_success","hookEvent":"Stop","stdout":"{\"hookSpecificOutput\":{\"hookEventName\":\"Stop\",\"additionalContext\":\"continue\"}}"}}),
         json!({"type":"system","subtype":"stop_hook_summary","preventedContinuation":true,"hookAdditionalContext":["continue"]}),
+        json!({"type":"system","subtype":"init"}),
         json!({"type":"attachment","attachment":{"type":"hook_success","hookEvent":"UserPromptSubmit"}}),
         json!({"type":"attachment","attachment":{"type":"hook_success","hookName":"PreToolUse"}}),
         json!({"type":"attachment","attachment":{"type":"hook_success","hookName":"PostToolUse"}}),
