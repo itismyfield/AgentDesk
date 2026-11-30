@@ -405,7 +405,7 @@ impl Candidate {
         state: Adoption,
     ) -> Option<ClaimReason> {
         let open = match state {
-            Adoption::Committed => true,
+            Adoption::Committed => false,
             Adoption::Deferred => self.late_adopt_origin(),
             Adoption::Released => self.child_parked_in(state),
             Adoption::Pending | Adoption::Held => false,
