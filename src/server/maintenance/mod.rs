@@ -721,9 +721,8 @@ mod registry_membership_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, PoisonError};
 
-    /// #3231 — the disk-GC / memory maintenance implementations live in
-    /// `services::maintenance::jobs::*`; the wrapper structs below keep them
-    /// registered on the live leader-only scheduler.
+    /// The disk-GC / memory maintenance implementations live in
+    /// `services::maintenance::jobs::*`; the wrapper structs keep them registered.
     #[test]
     fn static_registry_includes_disk_gc_jobs() {
         let registry = MaintenanceJobRegistry::static_registry();
@@ -739,8 +738,8 @@ mod registry_membership_tests {
             assert!(
                 names.contains(&expected),
                 "{expected} must be registered on the production \
-                 MaintenanceJobRegistry so the disk-GC maintenance jobs from \
-                 #3231 actually run on the leader scheduler. present jobs: {names:?}"
+                 MaintenanceJobRegistry so the disk-GC maintenance jobs \
+                 actually run on a scheduler. present jobs: {names:?}"
             );
         }
     }
