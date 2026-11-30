@@ -77,7 +77,7 @@ mod stall_liveness;
 mod stall_verdict;
 pub(in crate::services::discord) mod tail_evidence;
 #[cfg(test)]
-pub(in crate::services::discord) mod test_support;
+pub(crate) mod test_support;
 #[path = "health/recovery/tick_mailboxes.rs"]
 mod tick_mailboxes;
 pub(in crate::services::discord) use tail_evidence::TailObservation;

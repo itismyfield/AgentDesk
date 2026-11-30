@@ -13,7 +13,7 @@ use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_external_hold_deliver_is_admitted_pg() {
-    use crate::services::discord::health::register_inject_runtime;
+    use crate::services::discord::health::{register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
@@ -28,7 +28,7 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
     .await;
     let registry = Arc::new(HealthRegistry::new());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
-    let _gateway = shared.gateway_ready_for_tests(&[channel]).await;
+    let _gateway = test_support::gateway_ready_for_tests(&shared, &[channel]).await;
     let generation = crate::services::discord::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "1").unwrap();
@@ -594,7 +594,7 @@ mod s1a {
     use crate::services::discord::SharedData;
     use crate::services::discord::health::{
         HealthRegistry, InjectPane, inject_hook, queue_texts, register_inject_runtime,
-        seed_external_turn_row_for_tests, set_human_input_auth_for_tests,
+        seed_external_turn_row_for_tests, set_human_input_auth_for_tests, test_support,
     };
     use crate::services::provider::ProviderKind;
 
@@ -1584,7 +1584,7 @@ mod s1a {
             );
             assert_eq!(f.row(guid).await.episode_key, Some(episode));
             end_turn(&f.shared, f.channel).await;
-            let _gateway = f.shared.gateway_ready_for_tests(&[f.channel]).await;
+            let _gateway = test_support::gateway_ready_for_tests(&f.shared, &[f.channel]).await;
             let off = f
                 .call(false, input(Some("p:0/START-OFF"), "status?", 200))
                 .await;
