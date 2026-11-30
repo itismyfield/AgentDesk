@@ -1145,7 +1145,9 @@ mod tests {
         ReachabilityUnknownReason, ReachabilityVerdict,
     };
     #[cfg(unix)]
-    use crate::services::discord::health::session_enrichment::ExecutorWitness;
+    use crate::services::discord::health::session_enrichment::{
+        ExecutorWitness, TmuxObservationBudget,
+    };
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
     use crate::services::provider::{CancelToken, ProviderKind};
@@ -1382,6 +1384,78 @@ mod tests {
                 let shown = &detail.mailboxes[0].reachability;
                 assert_eq!(shown.health_polarity_abstained, !turn);
             }
+        });
+    }
+
+    /// Whether `channel`'s verdict votes on the detail and public builds, tmux answering `presence`.
+    #[cfg(unix)]
+    async fn votes(
+        registry: &HealthRegistry,
+        channel: ChannelId,
+        presence: crate::services::platform::tmux::SessionPresence,
+    ) -> [bool; 2] {
+        let mut votes = [false; 2];
+        for (vote, include_mailbox_details) in votes.iter_mut().zip([true, false]) {
+            let options = super::HealthSnapshotOptions {
+                include_mailbox_details,
+                tmux: TmuxObservationBudget::answering(presence),
+            };
+            let built = super::build_health_snapshot_with_options(registry, options).await;
+            let entry = format!("relay_verdict_unknown_claude_{channel}");
+            *vote = built.degraded_reasons.contains(&entry);
+            assert_eq!(built.idle_unobserved_relays.contains(&entry), !*vote);
+        }
+        votes
+    }
+
+    /// An owner binding outlives its watcher, so an idle channel keeps its vote until the session
+    /// is witnessed absent.
+    #[cfg(unix)]
+    #[test]
+    fn an_owner_only_executor_keeps_an_idle_unobserved_channels_vote() {
+        use crate::services::platform::tmux::SessionPresence::{Missing, Present, ProbeFailed};
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry.register("claude".into(), shared.clone()).await;
+            let idle = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(idle);
+            let name = format!("AgentDesk-claude-owner-only-{idle}");
+            let owners = &shared.tmux_watchers;
+            assert!(owners.retain_owner_during_session_rebind(&name, idle));
+            assert_eq!(votes(&registry, idle, Present).await, [true; 2]);
+            assert_eq!(votes(&registry, idle, ProbeFailed).await, [true; 2]);
+            assert_eq!(votes(&registry, idle, Missing).await, [false; 2]);
+        });
+    }
+
+    /// An in-flight row that cannot be read is not an absent one.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_inflight_row_keeps_an_idle_unobserved_channels_vote() {
+        use crate::services::discord::inflight::{inflight_runtime_root, inflight_state_path};
+        use crate::services::platform::tmux::SessionPresence::Missing;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry.register("claude".into(), shared.clone()).await;
+            let idle = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(idle);
+            let root = inflight_runtime_root().expect("inflight runtime root");
+            let path = inflight_state_path(&root, &ProviderKind::Claude, idle.get());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "{").unwrap();
+            assert_eq!(votes(&registry, idle, Missing).await, [true; 2]);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(votes(&registry, idle, Missing).await, [false; 2]);
         });
     }
 
