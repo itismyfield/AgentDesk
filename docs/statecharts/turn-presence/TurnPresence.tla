@@ -207,18 +207,26 @@ PublicationContinues == (<>[] HealthyOpen) => []<> published
 \* durable marker history that the Unbound Herdr absence branch consumes after retirement.
 HistoryInitAt(initial) ==
     /\ CoreInit
-    /\ history = [stage |-> IF initial = "empty" THEN "empty" ELSE "retired",
-                   row |-> IF initial = "empty" THEN "missing" ELSE "retired",
+    \* A Legacy row (SQL NULL record) is at rest; only its status and the local traces vary.
+    /\ \E status \in (IF initial = "legacy" THEN {"disconnected", "other"} ELSE {"none"}),
+          host \in (IF initial = "legacy" THEN {"absent", "herdr"}
+                    ELSE IF initial = "empty" THEN {"absent"} ELSE {"herdr"}),
+          inflight \in (IF initial = "legacy" THEN BOOLEAN ELSE {FALSE}):
+       history = [stage |-> IF initial = "empty" THEN "empty"
+                            ELSE IF initial = "legacy" THEN "legacy" ELSE "retired",
+                   row |-> IF initial = "empty" THEN "missing"
+                           ELSE IF initial = "legacy" THEN "legacy" ELSE "retired",
+                   legacyStatus |-> status,
                    runtime |-> IF initial = "retired" THEN "codex_tui" ELSE "none",
                    legacyRuntime |-> IF initial = "fallback" THEN "codex_tui" ELSE "none",
-                   host |-> IF initial = "empty" THEN "absent" ELSE "herdr",
-                   rowNonce |-> IF initial = "empty" THEN 0 ELSE 1,
-                   diskNonce |-> IF initial = "empty" THEN 0 ELSE 1,
-                   tmuxProbe |-> "missing", liveProcess |-> FALSE, inflight |-> FALSE,
+                   host |-> host,
+                   rowNonce |-> IF initial \in {"empty", "legacy"} THEN 0 ELSE 1,
+                   diskNonce |-> IF initial \in {"empty", "legacy"} THEN 0 ELSE 1,
+                   tmuxProbe |-> "missing", liveProcess |-> FALSE, inflight |-> inflight,
                    settled |-> FALSE, up |-> TRUE, reconciled |-> TRUE,
                    restarted |-> FALSE, evaluated |-> FALSE, activity |-> "unknown",
                    input |-> FALSE, started |-> FALSE, markerChanged |-> FALSE,
-                   cleanupNonce |-> IF initial = "empty" THEN 0 ELSE 1, removedLive |-> FALSE, removedForeign |-> FALSE,
+                   cleanupNonce |-> IF initial \in {"empty", "legacy"} THEN 0 ELSE 1, removedLive |-> FALSE, removedForeign |-> FALSE,
                    sweepEligible |-> FALSE]
 HistoryInit == HistoryInitAt("empty")
 HistoryQuiet == history.tmuxProbe = "missing" /\ ~history.liveProcess /\ ~history.inflight
@@ -235,6 +243,12 @@ MarkerAbsent == history.runtime = "none" /\ history.legacyRuntime = "none"
 HistoryAbsent == history.row = "retired" /\ history.settled /\ HistoryQuiet
     /\ history.host \in {"absent", "herdr"}
     /\ history.runtime = "none" /\ history.legacyRuntime = "none"
+
+\* unbound.rs Herdr branch: a marker-free channel whose Legacy row is disconnected reads as Missing.
+\* Status "other" is every Err of herdr_vacancy::collect: a live or other terminal status, a dispatch
+\* or a thread. A leftover turn nonce is not activity; the pair comparison covers its change.
+LegacyVacant == history.row = "legacy" /\ history.legacyStatus = "disconnected"
+    /\ HistoryQuiet /\ MarkerAbsent /\ history.host = "absent"
 
 \* first_input.rs:220-224 writes codex_tui for the earlier TUI incarnation.
 TUILaunch ==
@@ -309,7 +323,7 @@ RestartReconcileOther ==
     /\ history' = [history EXCEPT !.reconciled = TRUE]
     /\ UNCHANGED coreVars
 NewInput ==
-    /\ history.row \in {"bound", "retired"} /\ ~history.input /\ history.up
+    /\ (history.row \in {"bound", "retired"} \/ LegacyVacant) /\ ~history.input /\ history.up
     /\ history' = [history EXCEPT !.input = TRUE]
     /\ UNCHANGED coreVars
 PresenceEvaluate ==
@@ -317,6 +331,16 @@ PresenceEvaluate ==
     /\ ~history.started
     /\ history' = [history EXCEPT !.evaluated = TRUE,
                      !.activity = IF HistoryAbsent THEN "idle" ELSE "unknown"]
+    /\ UNCHANGED coreVars
+\* "before" is the hosted_active_or_unknown hold; "any-status" drops the status guard (mutant).
+PresenceEvaluateLegacy(mode) ==
+    /\ history.row = "legacy" /\ history.up /\ history.reconciled /\ ~history.started
+    /\ LET vacant == CASE mode = "fixed" -> LegacyVacant
+                       [] mode = "any-status" -> HistoryQuiet /\ MarkerAbsent
+                                                 /\ history.host = "absent"
+                       [] OTHER -> FALSE
+       IN history' = [history EXCEPT !.evaluated = TRUE,
+                        !.activity = IF vacant THEN "idle" ELSE "unknown"]
     /\ UNCHANGED coreVars
 \* owner_input.rs:670-686 and queue_dispatch.rs:244-268 require Idle before start.
 StartNewInput ==
@@ -400,6 +424,19 @@ RetiredPresenceUnsafeSpec == HistoryInitAt("retired")
 RetiredPresenceSweepSpec == HistoryInit
     /\ [][HistoryNext("legacy") \/ SweepBecomesEligible \/ ExistingOrphanSweep]_vars
     /\ HistoryFair("legacy")
+LegacyPresenceBeforeSpec == HistoryInitAt("legacy")
+    /\ [][HistoryNext("cleanup") \/ PresenceEvaluateLegacy("before")]_vars
+    /\ HistoryFair("cleanup") /\ WF_vars(PresenceEvaluateLegacy("before"))
+LegacyPresenceFixedSpec == HistoryInitAt("legacy")
+    /\ [][HistoryNext("cleanup") \/ PresenceEvaluateLegacy("fixed")]_vars
+    /\ HistoryFair("cleanup") /\ WF_vars(PresenceEvaluateLegacy("fixed"))
+LegacyPresenceAnyStatusSpec == HistoryInitAt("legacy")
+    /\ [][HistoryNext("cleanup") \/ PresenceEvaluateLegacy("any-status")]_vars
+    /\ HistoryFair("cleanup") /\ WF_vars(PresenceEvaluateLegacy("any-status"))
+LegacyOnlyVacantIdle ==
+    (history.activity = "idle" /\ history.row = "legacy")
+    => (history.legacyStatus = "disconnected" /\ HistoryQuiet)
+LegacyVacantNotUnknown == (history.evaluated /\ LegacyVacant) => history.activity = "idle"
 RetiredOnlyQuietNotUnknown ==
     (history.row = "retired" /\ history.settled /\ HistoryQuiet
      /\ history.host = "herdr" /\ history.runtime \in {"none", "codex_tui"}

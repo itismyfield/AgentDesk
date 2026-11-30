@@ -2380,6 +2380,9 @@ turn-mailbox/RecoveryKickoffIdentityBeforeReal.cfg	RecoveryKickoffIdentity	-	-
 turn-mailbox/RecoveryKickoffIdentityBeforeZero.cfg	RecoveryKickoffIdentity	-	MailboxEventuallyReleased
 turn-mailbox/RecoveryKickoffIdentityWeakZero.cfg	RecoveryKickoffIdentity	NoWrongRelease	-
 turn-presence/TurnPresence.cfg	TurnPresence	-	-
+turn-presence/TurnPresenceLegacyAnyStatus.cfg	TurnPresence	LegacyOnlyVacantIdle	-
+turn-presence/TurnPresenceLegacyBefore.cfg	TurnPresence	LegacyVacantNotUnknown	NewInputEventuallyStarts
+turn-presence/TurnPresenceLegacyFixed.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceM1.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgressIdentityNotice	EventuallyStableBusy,PublicationContinues
 turn-presence/TurnPresenceM2.cfg	TurnPresence	-	PublicationContinues
 turn-presence/TurnPresenceM3.cfg	TurnPresence	NoOldProofAfterObservedBoundary,NoWrongAdmission,NoWrongPublication	-

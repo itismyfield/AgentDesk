@@ -24,3 +24,21 @@ FinalCheckAndPublish checks a publication event against its sampled inputs, incl
 - Current Main configuration: reproduces the strict admission/final-files comparison defects, but shares S1 recollection and the projected publication-pair control flow.
 
 In the shared Main/M1 abstraction, repeating the failed two-pair cycle reaches the notice threshold and defeats stable Busy. M2: admit the same execution, read open, pass publication pair, then Progress before FinalCheckAndPublish; the strict final compare at base live.rs:606 can fail every cycle. M3: change a non-session identity between collections or after pinning; name equality accepts a different turn, matching the need for turn_nonce and owner/source axes in both comparison paths.
+
+## Legacy rows of quiet Herdr channels
+
+Code reference: `f55b6ee9d9` (before) and `unbound.rs` `host_scope_result` with `unbound/herdr_vacancy.rs` (after). A configured Herdr channel whose sessions row has no hosted record read `hosted_active_or_unknown` forever. The fix reads a disconnected row with no dispatch and no thread as Missing, while the channel keeps no local trace and no host marker. It writes and deletes no row: the next launch overwrites it as Pending.
+
+`history.row = "legacy"` starts at rest. `legacyStatus` is `"disconnected"`, or `"other"` for every refusal of `herdr_vacancy::collect`: a live status such as `turn_active`, another terminal status, a dispatch or a thread. A turn nonce left on the row is not activity, because nothing clears it when a turn ends; the row witness keeps it, so a new turn between two reads supersedes the reading. The initial host marker (absent or Herdr) and an in-flight row also vary. `NewInput` is enabled for a Legacy row only while it is vacant: a channel whose row stays `"other"` is held by design and promised no progress.
+
+| Config | Expected violations |
+|---|---|
+| LegacyBefore | LegacyVacantNotUnknown, NewInputEventuallyStarts |
+| LegacyFixed | none |
+| LegacyAnyStatus (status guard removed) | LegacyOnlyVacantIdle |
+
+- LegacyBefore: a disconnected row, no marker, quiet -> PresenceEvaluateLegacy answers unknown. NewInput then waits forever.
+- LegacyAnyStatus: an `"other"` row, no marker, quiet -> PresenceEvaluateLegacy answers idle.
+- LegacyFixed: 89 generated / 56 distinct states, empty queue, exit 0.
+
+These are model results, not Rust test results.
