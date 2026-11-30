@@ -303,9 +303,10 @@ fn helper() {}
         self.assertIn("attach_rejected=a src/moved.rs:10\n", later.stdout)
 
     def test_attach_needs_an_explicit_base_ref(self):
-        self.write(gate.BASELINE, "")
+        self.cut("#[cfg(test)] fn probe() {}")
         self.commit_base()
-        result = self.cut("#[cfg(test)] fn probe() {}", ref=None)
+        self.assertEqual(self.run_gate("HEAD^1").returncode, 0)
+        result = self.run_gate(None)
         row = next(iter(gate.scan(self.root)))
         self.assertEqual((result.returncode, result.stderr), (1, ""))
         self.assertEqual(result.stdout, f"CFG_TEST_BASELINE_FAIL added row {row}\n"
@@ -493,7 +494,7 @@ fn helper() {}
         self.write("src/real.rs", real)
         for base_dep in (real, 'include!("real.rs");\n'):
             self.assert_rejected("d", [1], probe, dep=base_dep + moved, base_dep=base_dep)
-        self.assert_rejected("d", [1], probe, dep="mod moved;\n#[cfg(unix)] mod moved { fn probe() {} }")
+        self.assert_rejected("d", [1], probe, dep="mod moved;\n#[cfg(unix)] mod moved { pub use real::*; }")
         base_dep = "mod real {\n" + real + "}\n"
         self.assertEqual(self.cut(probe, dep=base_dep + moved, base_dep=base_dep).returncode, 0)
         self.write("src/real.rs", "")
