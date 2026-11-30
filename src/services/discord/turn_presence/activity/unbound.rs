@@ -199,7 +199,6 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     #[cfg(any(test, feature = "test-support"))]
     dormancy_hook_test_support::reached(reads.channel, dormancy_hook_test_support::Site::Scope);
     let hold = Scope::Hold;
-    let _ = reads.herdr_legacy_vacant;
     let (Ok(mut evidence), Ok(row)) = (reads.evidence, reads.inflight.as_ref()) else {
         return hold("probe_failed");
     };
@@ -318,6 +317,11 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         }
         return match reads.exact {
             HostedLookup::Missing if clean => Scope::HerdrFirstCreate,
+            HostedLookup::Found(found)
+                if clean && reads.herdr_legacy_vacant && found.record == HostedRecord::Legacy =>
+            {
+                Scope::HerdrFirstCreate
+            }
             HostedLookup::Found(found)
                 if quiet
                     && retired_marker
