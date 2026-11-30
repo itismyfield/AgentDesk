@@ -849,8 +849,13 @@ class Classifier:
             label[id(r)] = label[id(a)] = n
         for shape in self.base:
             other = heads.get(shape.path)
-            if other is None or not any(u.kind == "macro" or u.kind != "fn" and DEFINES.intersection(u.raw)
-                                        for u in shape.units + other.units):
+            if other is None:
+                continue
+            units = shape.units + other.units
+            # Next to a unit paired in place, whatever may define a macro counts.
+            paired = any(id(u) in label for u in units)
+            if not any(u.name.startswith("macro_rules!") or paired and (
+                    u.kind == "macro" or u.kind != "fn" and DEFINES.intersection(u.raw)) for u in units):
                 continue
             names = [[label.get(id(u), u.raw) for u in s.units] for s in (shape, other)]
             common = collections.Counter(names[0]) & collections.Counter(names[1])

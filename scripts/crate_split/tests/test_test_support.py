@@ -1228,6 +1228,10 @@ class VisibilityOnlyInARepository(unittest.TestCase):
         rules = "macro_rules! d { () => {}; }\n"
         self.assert_c({"src/lib.rs": rules + "fn f() { struct S; d!() }\nmod z;\n"},
                       {"src/lib.rs": "mod y;\nfn f() { pub struct S; d!() }\n" + rules})
+        # A file with no such pair is judged as before, by its `macro_rules!` items alone.
+        v = self.verdict({"src/lib.rs": "define! {}\nfn f() {}\n"}, {"src/lib.rs": "fn f() {}\ndefine! {}\n"})
+        self.assertEqual((v.klass, v.reasons), ("move", []))
+        self.assert_c({"src/lib.rs": rules + "fn f() {}\n"}, {"src/lib.rs": "fn f() {}\n" + rules})
         plain = "fn holder() { macro_rules! d { () => {}; } }\n"
         v = self.verdict({"src/lib.rs": plain + "fn f() {}\n"}, {"src/lib.rs": "pub fn f() {}\n" + plain})
         self.assertEqual(v.klass, "vis")
