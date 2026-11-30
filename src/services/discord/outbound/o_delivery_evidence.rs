@@ -22,6 +22,8 @@ use tokio::time::Instant;
 
 pub(in crate::services::discord) use super::o_delivery_manifest::BodyProducer;
 
+const V8_MANIFEST_VERSION: u32 = 8;
+
 #[derive(Debug)]
 pub(in crate::services::discord) struct TailCovered {
     _private: (),
@@ -139,7 +141,8 @@ async fn verify<P: DiscordPort>(
     local: Option<&delivery_evidence::LocalEvidence>,
     progress: &mut Verification,
 ) -> Option<u64> {
-    if plan.version != crate::services::tui_o::shadow::IDENTITY_VERSION
+    let current_version = plan.version == crate::services::tui_o::shadow::IDENTITY_VERSION;
+    if !(current_version || plan.version == V8_MANIFEST_VERSION)
         || !plan.body.is_char_boundary(sent)
         || sent >= plan.body.len()
     {
@@ -165,10 +168,14 @@ async fn verify<P: DiscordPort>(
     let shared_reads = progress.shared.as_ref();
     let checks = pending.into_iter().map(|(position, piece)| async move {
         let recorded = local.and_then(|local| local.latest_piece(&piece.key, piece.index));
-        let unlabelled = piece.payload.strip_prefix(THINKING_LABEL);
+        let unlabelled = if current_version && piece.thinking_label {
+            piece.payload.strip_prefix(THINKING_LABEL)
+        } else {
+            None
+        };
         let payload = recorded
             .map(|(_, record)| record.payload.as_str())
-            .filter(|raw| piece.thinking_label && Some(*raw) == unlabelled)
+            .filter(|raw| Some(*raw) == unlabelled)
             .unwrap_or(&piece.payload);
         let proof = async {
             if let Some(local) = &local
