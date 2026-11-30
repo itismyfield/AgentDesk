@@ -89,6 +89,11 @@ impl RoutinePresentation {
         self.isolation == Isolation::PerRun
     }
 
+    /// A per-run result shown on its own thread stays in that conversation; any other stays out.
+    pub(super) fn out_of_conversation(&self) -> bool {
+        self.isolated_run() && self.process_thread.is_none()
+    }
+
     pub(super) fn at_start(
         provider: &ProviderKind,
         source: Option<&str>,
