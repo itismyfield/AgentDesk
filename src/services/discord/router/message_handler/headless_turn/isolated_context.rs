@@ -92,7 +92,7 @@ impl IsolatedRoutineProcess {
         }
         // A thread's session keeps its folder; the run works there and changes nothing of it.
         let core = shared.core.lock().await;
-        let session = core.sessions.get(&channel_id).filter(|_| visible);
+        let session = core.sessions.get(&channel_id).filter(|_| false);
         let folder = session.and_then(|session| session.current_path.clone());
         let folder = folder.filter(|path| std::path::Path::new(path).is_dir());
         drop(core);
