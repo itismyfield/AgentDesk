@@ -49,7 +49,7 @@ fn startup_cutoff(root: &Path, cutoff: SystemTime) -> Option<SystemTime> {
     match crate::services::legacy_body_census::coverage_start(root) {
         Ok(None) => Some(cutoff),
         // The cutoff is inclusive and the window start is millisecond-precise.
-        Ok(Some(start)) => Some(cutoff.min(start.checked_sub(Duration::from_millis(1))?)),
+        Ok(Some(_)) => Some(cutoff),
         Err(error) => {
             tracing::warn!(%error, "census window unknown; keeping every boot record");
             None
