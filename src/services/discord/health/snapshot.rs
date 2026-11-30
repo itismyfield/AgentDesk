@@ -1458,7 +1458,7 @@ mod tests {
             });
     }
 
-    /// An O-owned channel with nothing left behind raises no reason naming it on either build.
+    /// An O-owned channel raises no reason naming it on either build, its Legacy ledger unreadable.
     #[cfg(unix)]
     #[test]
     fn a_ledger_open_channel_raises_no_legacy_reason() {
@@ -1493,6 +1493,7 @@ mod tests {
                     .register(provider.to_string(), shared.clone())
                     .await;
                 shared.mailboxes.handle(ChannelId::new(owned));
+                write_unreadable_ledger(&ProviderKind::Claude, owned);
 
                 let detail = build_health_snapshot(&registry).await;
                 let public = build_public_health_snapshot(&registry).await;
