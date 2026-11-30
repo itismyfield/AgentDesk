@@ -24,6 +24,8 @@ use super::reachability::composite::{
     observe_relay_verdict, relay_verdict_source,
 };
 #[cfg(unix)]
+use super::reachability::idle_unobserved;
+#[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
 use super::redaction;
 #[cfg(unix)]
@@ -37,6 +39,8 @@ use crate::services::discord::relay_health::{
 };
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
+#[cfg(unix)]
+use health_observation::PolaritySinks;
 #[cfg(unix)]
 use relay_probe::{
     detail_executor_witness, o_owned_output_channels, reachability_ledger_operand_exists,
@@ -232,6 +236,8 @@ pub struct DiscordHealthSnapshot {
     /// `routes::health_api::public_health_json`. How to read it — count the
     /// entries, never test emptiness — is in `relay_probe`'s module doc.
     expired_relay_ledgers: Vec<String>,
+    /// Never-observed channels with nothing to relay, named here instead of voting.
+    idle_unobserved_relays: Vec<String>,
     /// Providers whose latest restart-marking pass left rows unmarked; beside `degraded_reasons`,
     /// never inside it, because marking runs during every deploy.
     restart_marking_short_passes: Vec<discord::inflight::ShortPass>,
@@ -745,6 +751,7 @@ struct ChannelVerdictInput<'a> {
     provider_kind: Option<&'a ProviderKind>,
     channel: ChannelId,
     session: &'a SessionEnrichment,
+    mailbox: &'a crate::services::turn_orchestrator::ChannelMailboxSnapshot,
     relay_health: &'a RelayHealthSnapshot,
     executor_witness: ExecutorWitness,
     governs: bool,
@@ -754,23 +761,20 @@ struct ChannelVerdictInput<'a> {
 #[cfg(unix)]
 struct ChannelRelayVerdict {
     verdict: RelayVerdict,
+    idle: bool,
     governs: bool,
 }
 
 #[cfg(unix)]
 impl ChannelRelayVerdict {
-    fn compose(
-        input: ChannelVerdictInput<'_>,
-        degraded_reasons: &mut Vec<String>,
-        expired_relay_ledgers: &mut Vec<String>,
-        status: &mut HealthStatus,
-    ) -> Self {
+    fn compose(input: ChannelVerdictInput<'_>, sinks: &mut PolaritySinks<'_>) -> Self {
         let ChannelVerdictInput {
             registry,
             provider,
             provider_kind,
             channel,
             session,
+            mailbox,
             relay_health,
             executor_witness,
             governs,
@@ -809,20 +813,17 @@ impl ChannelRelayVerdict {
             now_epoch_ms: operands.now_epoch_ms,
             process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
         });
-        apply_relay_verdict_polarity(
+        let idle = idle_unobserved::quiescent(session, mailbox, executor_witness, relay_health);
+        apply_relay_verdict_polarity(governs, idle, &verdict, provider, channel.get(), sinks);
+        Self {
+            verdict,
+            idle,
             governs,
-            &verdict,
-            provider,
-            channel.get(),
-            degraded_reasons,
-            expired_relay_ledgers,
-            status,
-        );
-        Self { verdict, governs }
+        }
     }
 
     fn report(&self) -> RelayVerdictReport {
-        RelayVerdictReport::of(&self.verdict, self.governs)
+        idle_unobserved::report(&self.verdict, self.governs, self.idle)
     }
 }
 
@@ -856,7 +857,7 @@ pub(super) async fn build_health_snapshot_with_options(
     // names the channel whose ledger outlived its producer, which is what an
     // operator needs to see the set growing.
     #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut expired_relay_ledgers: Vec<String> = Vec::new();
+    let (mut expired_relay_ledgers, mut idle_unobserved_relays) = (Vec::new(), Vec::new());
     let mut status = HealthStatus::Healthy;
     let mut fully_recovered = !providers.is_empty();
     let mut deferred_hooks = 0usize;
@@ -917,11 +918,12 @@ pub(super) async fn build_health_snapshot_with_options(
             &mut tmux,
             health_observation::Sinks {
                 #[cfg(unix)]
-                degraded_reasons: &mut degraded_reasons,
-                #[cfg(unix)]
-                expired_relay_ledgers: &mut expired_relay_ledgers,
-                #[cfg(unix)]
-                status: &mut status,
+                polarity: PolaritySinks {
+                    degraded_reasons: &mut degraded_reasons,
+                    expired_relay_ledgers: &mut expired_relay_ledgers,
+                    idle_unobserved_relays: &mut idle_unobserved_relays,
+                    status: &mut status,
+                },
                 mailbox_entries: &mut mailbox_entries,
                 read_failures: &mut read_failures,
             },
@@ -997,6 +999,7 @@ pub(super) async fn build_health_snapshot_with_options(
         bot_token_reload_scopes: bot_token_reload_scopes(),
         degraded_reasons,
         expired_relay_ledgers,
+        idle_unobserved_relays,
         restart_marking_short_passes: discord::inflight::short_passes(),
         providers: provider_entries,
         mailboxes: tmux.with_process_presence(mailbox_entries).await,
@@ -1121,7 +1124,9 @@ mod tests {
     // tree, so they are gated with the seam they exercise. `HealthStatus` rides
     // the same gate because those tests are its only readers here.
     #[cfg(unix)]
-    use super::{HealthStatus, detail_executor_witness, relay_verdict_probe_operands};
+    use super::{
+        HealthStatus, PolaritySinks, detail_executor_witness, relay_verdict_probe_operands,
+    };
     #[cfg(unix)]
     use crate::config::RelayVerdictSource;
     use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -1244,6 +1249,16 @@ mod tests {
         }
     }
 
+    /// A ledger that exists and does not parse: an idle channel's verdict stays a voting `Unknown`.
+    #[cfg(unix)]
+    fn write_unreadable_ledger(provider: &ProviderKind, channel: u64) {
+        use crate::services::discord::health::reachability::ledger::ledger_path;
+
+        let path = ledger_path(provider, channel).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "{").unwrap();
+    }
+
     /// #5736: the summary build answers the relay-verdict axis instead of
     /// skipping it.
     ///
@@ -1297,11 +1312,11 @@ mod tests {
                 .register(ProviderKind::Codex.as_str().to_string(), shared.clone())
                 .await;
             // A mailbox with no cancel token is what puts the channel into
-            // `provider_probe`'s snapshots, so the per-channel loop runs for it. No
-            // ledger exists under this runtime root, so the composed verdict cannot
-            // reach `Reachable` and the polarity pass must fire on both builds.
+            // `provider_probe`'s snapshots, so the per-channel loop runs for it. Its
+            // unreadable ledger keeps the composed verdict a voting `Unknown`.
             let channel = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
             shared.mailboxes.handle(channel);
+            write_unreadable_ledger(&ProviderKind::Codex, channel.get());
 
             let detail = build_health_snapshot(&registry).await;
             let public = build_public_health_snapshot(&registry).await;
@@ -1334,6 +1349,39 @@ mod tests {
                 public_json.get("axis_b_observation").is_none(),
                 "the retired axis_b_observation block must never resurface"
             );
+        });
+    }
+
+    /// An idle channel nothing ever observed leaves both builds' degraded reasons and is named
+    /// beside them; a turn on it brings its vote back.
+    #[cfg(unix)]
+    #[test]
+    fn an_idle_unobserved_channel_is_named_beside_the_degraded_reasons() {
+        use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry.register("claude".into(), shared.clone()).await;
+            let idle = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(idle);
+            let entry = format!("relay_verdict_unknown_claude_{idle}");
+            for turn in [false, true] {
+                if turn {
+                    nameless_turn(&shared, idle).await;
+                }
+                let detail = build_health_snapshot(&registry).await;
+                let public = build_public_health_snapshot(&registry).await;
+                for built in [&detail, &public] {
+                    assert_eq!(built.degraded_reasons.contains(&entry), turn);
+                    assert_eq!(built.idle_unobserved_relays.contains(&entry), !turn);
+                }
+                let shown = &detail.mailboxes[0].reachability;
+                assert_eq!(shown.health_polarity_abstained, !turn);
+            }
         });
     }
 
@@ -1375,6 +1423,9 @@ mod tests {
                     .await;
                 shared.mailboxes.handle(ChannelId::new(owned));
                 shared.mailboxes.handle(ChannelId::new(released));
+                for channel in [owned, released] {
+                    write_unreadable_ledger(&ProviderKind::Claude, channel);
+                }
 
                 let detail = build_health_snapshot(&registry).await;
                 let public = build_public_health_snapshot(&registry).await;
@@ -1589,12 +1640,16 @@ mod tests {
         let mut composite_status = HealthStatus::Healthy;
         apply_relay_verdict_polarity(
             true,
+            false,
             &verdict,
             POLARITY_PROVIDER,
             POLARITY_CHANNEL,
-            &mut composite_reasons,
-            &mut Vec::new(),
-            &mut composite_status,
+            &mut PolaritySinks::for_test(
+                &mut composite_reasons,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut composite_status,
+            ),
         );
         assert_eq!(
             composite_reasons,
@@ -1609,12 +1664,16 @@ mod tests {
         let mut shadow_status = HealthStatus::Healthy;
         apply_relay_verdict_polarity(
             false,
+            false,
             &verdict,
             POLARITY_PROVIDER,
             POLARITY_CHANNEL,
-            &mut shadow_reasons,
-            &mut Vec::new(),
-            &mut shadow_status,
+            &mut PolaritySinks::for_test(
+                &mut shadow_reasons,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut shadow_status,
+            ),
         );
         assert!(
             shadow_reasons.is_empty(),
@@ -1639,12 +1698,16 @@ mod tests {
             let mut status = HealthStatus::Healthy;
             apply_relay_verdict_polarity(
                 composite_governs_polarity,
+                false,
                 &green,
                 POLARITY_PROVIDER,
                 POLARITY_CHANNEL,
-                &mut reasons,
-                &mut Vec::new(),
-                &mut status,
+                &mut PolaritySinks::for_test(
+                    &mut reasons,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut status,
+                ),
             );
             assert!(
                 reasons.is_empty(),
@@ -1674,12 +1737,16 @@ mod tests {
             let mut status = HealthStatus::Healthy;
             apply_relay_verdict_polarity(
                 composite_governs_polarity,
+                false,
                 &unreachable,
                 POLARITY_PROVIDER,
                 POLARITY_CHANNEL,
-                &mut reasons,
-                &mut Vec::new(),
-                &mut status,
+                &mut PolaritySinks::for_test(
+                    &mut reasons,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut status,
+                ),
             );
             assert_eq!(status, expected_status);
             assert_eq!(reasons.is_empty(), !composite_governs_polarity);
@@ -1709,12 +1776,16 @@ mod tests {
         let mut status = HealthStatus::Healthy;
         apply_relay_verdict_polarity(
             true,
+            false,
             &expired,
             POLARITY_PROVIDER,
             POLARITY_CHANNEL,
-            &mut reasons,
-            &mut expired_ledgers,
-            &mut status,
+            &mut PolaritySinks::for_test(
+                &mut reasons,
+                &mut expired_ledgers,
+                &mut Vec::new(),
+                &mut status,
+            ),
         );
         assert!(
             reasons.is_empty(),
@@ -1736,12 +1807,16 @@ mod tests {
         let mut shadow_status = HealthStatus::Healthy;
         apply_relay_verdict_polarity(
             false,
+            false,
             &expired,
             POLARITY_PROVIDER,
             POLARITY_CHANNEL,
-            &mut shadow_reasons,
-            &mut shadow_expired,
-            &mut shadow_status,
+            &mut PolaritySinks::for_test(
+                &mut shadow_reasons,
+                &mut shadow_expired,
+                &mut Vec::new(),
+                &mut shadow_status,
+            ),
         );
         assert!(shadow_reasons.is_empty());
         assert!(shadow_expired.is_empty());
@@ -1961,12 +2036,16 @@ mod tests {
         let mut status = HealthStatus::Unhealthy;
         apply_relay_verdict_polarity(
             true,
+            false,
             &not_green(),
             POLARITY_PROVIDER,
             POLARITY_CHANNEL,
-            &mut reasons,
-            &mut Vec::new(),
-            &mut status,
+            &mut PolaritySinks::for_test(
+                &mut reasons,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut status,
+            ),
         );
         assert_eq!(status, HealthStatus::Unhealthy);
         assert_eq!(

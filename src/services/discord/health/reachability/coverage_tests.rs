@@ -407,12 +407,16 @@ fn structural_and_composite_switches_keep_coverage_when_external_wins() {
         let mut status = HealthStatus::Healthy;
         apply_relay_verdict_polarity(
             governs,
+            false,
             &verdict,
             "claude",
             6300,
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut status,
+            &mut PolaritySinks::for_test(
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut status,
+            ),
         );
         assert_eq!(
             status,
