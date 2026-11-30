@@ -39,7 +39,7 @@ pub struct ManagedWorktreeCleanup {
     pub skipped_unmerged: usize,
     pub skipped_unmanaged: usize,
     pub failed: usize,
-    pub(crate) preserved: Option<Preservation>,
+    pub preserved: Option<Preservation>,
 }
 
 /// Parse `git worktree list --porcelain` output into a flat list of worktrees.

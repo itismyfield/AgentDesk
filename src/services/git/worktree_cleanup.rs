@@ -5,26 +5,26 @@ use std::path::Path;
 use super::GitCommand;
 mod cwd;
 
-pub(crate) enum Removal<'a> {
+pub enum Removal<'a> {
     Git(&'a Path, bool, Option<&'a str>),
     Plain,
     Prune,
 }
 
-pub(crate) type Preservation = &'static str;
-pub(crate) type RemovalResult = Result<(), Preservation>;
-pub(crate) type PreservedCounts = BTreeMap<Preservation, u64>;
+pub type Preservation = &'static str;
+pub type RemovalResult = Result<(), Preservation>;
+pub type PreservedCounts = BTreeMap<Preservation, u64>;
 
-pub(crate) fn log_preserved(path: &Path, reason: Preservation) {
+pub fn log_preserved(path: &Path, reason: Preservation) {
     tracing::info!(path = %path.display(), reason, "worktree preserved");
 }
 
-pub(crate) fn record_preserved(counts: &mut PreservedCounts, path: &Path, reason: Preservation) {
+pub fn record_preserved(counts: &mut PreservedCounts, path: &Path, reason: Preservation) {
     log_preserved(path, reason);
     *counts.entry(reason).or_default() += 1;
 }
 
-pub(crate) fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
+pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
     let result = (|| {
         if matches!(removal, Removal::Prune) {
             return GitCommand::new()
