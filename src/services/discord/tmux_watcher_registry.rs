@@ -12,13 +12,9 @@ mod owner_observation;
 mod session_binding;
 
 use owner_observation::bump_owner_observation_epoch;
-pub use owner_observation::{
-    owner_observation_epoch, with_owner_publication,
-};
+pub use owner_observation::{owner_observation_epoch, with_owner_publication};
 
-pub use session_binding::{
-    AuthoritativeSessionBinding, TmuxWatcherBinding,
-};
+pub use session_binding::{AuthoritativeSessionBinding, TmuxWatcherBinding};
 
 pub use fences::{
     TerminalDeliveryFence, WatcherIdentityFence, capture_watcher_identity_fence,
@@ -212,7 +208,7 @@ impl TmuxWatcherRegistry {
         }
     }
 
-    pub(in crate::services::discord) fn insert_locked(
+    pub fn insert_locked(
         &self,
         guard: &TmuxWatcherRegistryGuard,
         channel_id: ChannelId,
@@ -223,14 +219,11 @@ impl TmuxWatcherRegistry {
                 self.resolve_delivery_cell(channel)
             })
     }
-    pub fn remove(
-        &self,
-        channel: &ChannelId,
-    ) -> Option<(ChannelId, TmuxWatcherHandle)> {
+    pub fn remove(&self, channel: &ChannelId) -> Option<(ChannelId, TmuxWatcherHandle)> {
         let guard = lock_tmux_watcher_registry();
         self.remove_locked(&guard, channel)
     }
-    pub(in crate::services::discord) fn remove_locked(
+    pub fn remove_locked(
         &self,
         guard: &TmuxWatcherRegistryGuard,
         channel: &ChannelId,
@@ -238,7 +231,7 @@ impl TmuxWatcherRegistry {
         self.storage
             .remove_locked(Self::observers(), guard, channel)
     }
-    pub(in crate::services::discord) fn remove_tmux_session_locked(
+    pub fn remove_tmux_session_locked(
         &self,
         guard: &TmuxWatcherRegistryGuard,
         session: &str,
@@ -246,7 +239,7 @@ impl TmuxWatcherRegistry {
         self.storage
             .remove_tmux_session_locked(Self::observers(), guard, session)
     }
-    pub(in crate::services::discord) fn remove_tmux_session_if_current(
+    pub fn remove_tmux_session_if_current(
         &self,
         tmux_session_name: &str,
         expected_cancel: &Arc<std::sync::atomic::AtomicBool>,
@@ -260,7 +253,7 @@ impl TmuxWatcherRegistry {
             None,
         )
     }
-    pub(in crate::services::discord) fn cancel_and_remove_channel_if_current(
+    pub fn cancel_and_remove_channel_if_current(
         &self,
         channel_id: &ChannelId,
         expected_tmux_session_name: &str,
@@ -316,7 +309,7 @@ impl TmuxWatcherRegistry {
             (Self::observers(), fences.0, fences.1),
         )
     }
-    pub(in crate::services::discord) fn restore_owner_channel_for_tmux_session(
+    pub fn restore_owner_channel_for_tmux_session(
         &self,
         session: &str,
         channel: ChannelId,
@@ -329,32 +322,21 @@ impl TmuxWatcherRegistry {
             channel,
         )
     }
-    pub fn clear_restored_owner_for_tmux_session(
-        &self,
-        session: &str,
-    ) {
+    pub fn clear_restored_owner_for_tmux_session(&self, session: &str) {
         let guard = lock_tmux_watcher_registry();
         self.clear_restored_owner_locked(&guard, session);
     }
-    pub(in crate::services::discord) fn clear_restored_owner_locked(
-        &self,
-        guard: &TmuxWatcherRegistryGuard,
-        session: &str,
-    ) {
+    pub fn clear_restored_owner_locked(&self, guard: &TmuxWatcherRegistryGuard, session: &str) {
         self.storage
             .clear_restored_owner_locked(Self::observers(), guard, session);
     }
-    pub(in crate::services::discord) fn retain_owner_during_session_rebind(
-        &self,
-        session: &str,
-        channel: ChannelId,
-    ) -> bool {
+    pub fn retain_owner_during_session_rebind(&self, session: &str, channel: ChannelId) -> bool {
         let guard = lock_tmux_watcher_registry();
         self.storage
             .retain_owner_during_session_rebind(Self::observers(), &guard, session, channel)
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn replace_paired_cancel_for_test(
+    pub fn replace_paired_cancel_for_test(
         &self,
         session: &str,
         cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -364,19 +346,13 @@ impl TmuxWatcherRegistry {
         drop(guard);
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn remove_pair_without_payload_for_test(
-        &self,
-        session: &str,
-    ) -> Option<ReservationRecord> {
+    pub fn remove_pair_without_payload_for_test(&self, session: &str) -> Option<ReservationRecord> {
         let guard = lock_tmux_watcher_registry();
         self.storage
             .remove_pair_without_payload_for_test(Self::observers(), &guard, session)
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn clear_reservation_for_test(
-        &self,
-        record: ReservationRecord,
-    ) -> bool {
+    pub fn clear_reservation_for_test(&self, record: ReservationRecord) -> bool {
         let guard = lock_tmux_watcher_registry();
         self.storage.clear_reservation_for_test(&guard, record)
     }

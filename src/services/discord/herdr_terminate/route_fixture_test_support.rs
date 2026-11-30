@@ -104,9 +104,7 @@ pub fn refusal(status: StatusCode, result: &str, detail: &str) -> (StatusCode, V
 
 /// Result records the terminate target wrote on this thread, field by field.
 #[derive(Clone, Default)]
-pub struct Results(
-    pub(in crate::services::discord) Arc<Mutex<Vec<BTreeMap<String, String>>>>,
-);
+pub struct Results(pub Arc<Mutex<Vec<BTreeMap<String, String>>>>);
 
 impl Results {
     pub fn take(&self) -> Vec<BTreeMap<String, String>> {
@@ -143,11 +141,7 @@ pub fn capture() -> (Results, tracing::subscriber::DefaultGuard) {
 }
 
 /// Each record's result, after checking it names the request and its reason.
-pub fn results_of(
-    records: Vec<BTreeMap<String, String>>,
-    key: &str,
-    nonce: &str,
-) -> Vec<String> {
+pub fn results_of(records: Vec<BTreeMap<String, String>>, key: &str, nonce: &str) -> Vec<String> {
     records
         .into_iter()
         .map(|record| {
