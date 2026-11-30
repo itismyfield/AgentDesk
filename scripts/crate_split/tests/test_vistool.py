@@ -263,6 +263,15 @@ class RecordedDiagnostics(unittest.TestCase):
                                     sides={"src/b/inner.rs": "above"})
         self.assertEqual((above[0], above[1][0]), ({}, "cut_residue"))
 
+    def test_task_local_statics_behind_a_private_glob_of_their_module(self):
+        # VIS-KE round 9: owner_input.rs has a private `use ..::*;`, which the candidate scan takes, so the
+        # one-line `tokio::task_local! { pub(crate) static OWNER .. }` behind `use super::{OWNER, ..}` was missed.
+        src = {"src/a/mod.rs": "pub use self::b::{OWNER, REJECTION};\nmod b;\n",
+               "src/a/b.rs": "use std::cell::*;\ntokio::task_local! { pub(crate) static OWNER: u32; }\n"
+                             "tokio::task_local! { pub(crate) static REJECTION: u32; }\n"}
+        for name, line in (("OWNER", 1), ("REJECTION", 2)):
+            self.assertEqual(self.lower_reexport(src, name, 1), ({("src/a/b.rs", line): ("item",)}, "edit"))
+
     def test_private_interface_of_an_associated_type_widens_its_trait(self):
         # VIS-KE round 5 iter 3: `associated type TurnStopPort::Shared is more private than ..` points at
         # `type Shared: ..;` inside the trait body. A trait item takes no visibility (E0449): the trait widens.
