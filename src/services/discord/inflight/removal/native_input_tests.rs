@@ -1142,5 +1142,72 @@ async fn native_8148_review_saved_control_proof_boot_and_custody_only() {
     }
 }
 
+/// A settled barrier record in history and in custody; every stored copy of its file becomes `stored`.
+fn barred_boot(env: &Env, channel: u64, stored: fn([u64; 2]) -> [u64; 2]) -> (PathBuf, String) {
+    let ns = "native-fixture";
+    let root = env.dir().parent().unwrap().to_path_buf();
+    let path = root.join("injected_frames.json");
+    let f = Fixture::at(path.clone(), channel, true);
+    let source = f.ticket.source.as_ref().unwrap();
+    let frame = f.input["payload"]["frame"].as_str().unwrap();
+    let receipt = (source.transcript.as_path(), 0, "user", Some("own"), frame);
+    assert_eq!(f.history.receipt(ns, &f.ticket.key, receipt), Some(true));
+    f.history.note_native_any_key(ns, &f.ticket).unwrap();
+    let seen = f.history.native_classification_registrations().unwrap();
+    let barrier = serde_json::from_value(json!({"namespace":ns,"ticket":f.ticket,
+        "membership_range":[0,4],"membership_row":"own","foreign_range":[4,8],"foreign_row":"stop",
+        "foreign_hashes":["foreign"],"through":8,
+        "registrations_fingerprint":native::registrations_fingerprint(&seen).unwrap()}));
+    assert!(f.history.record_native_barrier(&barrier.unwrap()).unwrap());
+    let released = native::Disposition::OperatorReleased;
+    f.history
+        .try_native_control(ns, &f.ticket, released, None)
+        .unwrap();
+    let settled = f.history.native_settlement(ns, &f.ticket).unwrap();
+    f.history
+        .try_ack_native_cleanup(ns, &f.ticket, &settled.outcome.unwrap())
+        .unwrap();
+    let record = f.history.native_boot_record(ns, &f.ticket).unwrap();
+    let file = json!(stored(source.file)).to_string();
+    let restamp = |raw: String| raw.replace(&json!(source.file).to_string(), &file);
+    let record = restamp(serde_json::to_string(&record).unwrap());
+    let record = serde_json::from_str(&record).unwrap();
+    super::super::persist_native_boot_record(&root, &record).unwrap();
+    fs::write(&path, restamp(fs::read_to_string(&path).unwrap())).unwrap();
+    (root, file)
+}
+
+#[tokio::test]
+async fn barrier_record_under_another_device_number_boots_ready() {
+    use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
+    let env = Env::new();
+    let channel = 85360001;
+    let (root, file) = barred_boot(&env, channel, |[dev, ino]| [dev + 1, ino]);
+    let shared = boot_shared(None);
+    let plan = BootInputs::prepare(&root, 2).map(drop);
+    assert_eq!(plan, Ok(()), "a volume renumber must not refuse the boot");
+    assert_eq!(native_boot_records(&root, &CLAUDE).unwrap().len(), 1);
+    let plan = BootInputs::prepare(&root, 2).unwrap();
+    plan.restore(&shared).await.unwrap();
+    let ready = shared
+        .turn_finalizer
+        .native_boot_ready(ChannelId::new(channel));
+    assert!(ready.await);
+    let kept = fs::read_to_string(root.join("injected_frames.json")).unwrap();
+    assert!(kept.contains(&file), "the stored identity is not rewritten");
+}
+
+#[test]
+fn barrier_record_of_another_inode_still_refuses_the_boot() {
+    use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
+    let env = Env::new();
+    let (root, _) = barred_boot(&env, 85360002, |[dev, ino]| [dev, ino + 1]);
+    let before = fs::read(root.join("injected_frames.json")).unwrap();
+    assert!(native_boot_records(&root, &CLAUDE).is_err());
+    assert!(BootInputs::prepare(&root, 2).is_err());
+    let after = fs::read(root.join("injected_frames.json")).unwrap();
+    assert_eq!(after, before);
+}
+
 #[path = "native_custody_wait_tests.rs"]
 mod custody_wait_tests;
