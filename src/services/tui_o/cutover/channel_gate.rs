@@ -770,7 +770,8 @@ fn judge_process_thread(
     }
     let _fence = matches!(usage, Use::Body).then(|| candidate.lock_thread_body());
     let claimed = match usage {
-        Use::Peek => candidate.process_body_reason(candidate.peek()).map(legacy),
+        Use::Peek => (candidate.peek() == channel_policy::Adoption::Deferred && candidate.late_adopt_origin())
+                .then(|| legacy(ClaimReason::Deferred)),
         Use::Body => candidate
             .claim_process_body(channel, origin.unwrap_or_else(std::panic::Location::caller)),
     };
