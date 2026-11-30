@@ -26,12 +26,13 @@ pub fn record_preserved(counts: &mut PreservedCounts, path: &Path, reason: Prese
 
 pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
     let result = (|| {
+        let mut metadata = ("n/a".to_owned(), "n/a".to_owned());
         if matches!(removal, Removal::Prune) {
             return GitCommand::new()
                 .repo(path)
                 .args(["worktree", "prune"])
                 .run_output()
-                .map(|_| "pruned_metadata")
+                .map(|_| ("pruned_metadata", metadata))
                 .map_err(|_| "prune_failed");
         }
         let target = path.canonicalize().map_err(|_| "path_unavailable")?;
@@ -47,6 +48,18 @@ pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
             }) {
                 return Err("unreachable_head");
             }
+            let rev = GitCommand::new()
+                .repo(&target)
+                .args(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])
+                .run_output()
+                .map_err(|_| "ref_query_failed")?;
+            let rev = std::str::from_utf8(&rev.stdout).map_err(|_| "ref_query_failed")?;
+            let (head, branch) = rev.trim_end().split_once('\n').ok_or("ref_query_failed")?;
+            let branch = branch
+                .strip_prefix("refs/heads/")
+                .or((branch == "HEAD").then_some("detached"))
+                .ok_or("ref_query_failed")?;
+            metadata = (branch.to_owned(), head.to_owned());
             let mut command = GitCommand::new().repo(repo).args(["worktree", "remove"]);
             if force {
                 command = command.arg("--force");
@@ -67,10 +80,12 @@ pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
         } else {
             std::fs::remove_dir_all(path).map_err(|_| "plain_remove_failed")?;
         }
-        Ok("removed_unowned")
+        Ok(("removed_unowned", metadata))
     })();
-    match result {
-        Ok(reason) => tracing::info!(path = %path.display(), reason, "worktree cleanup completed"),
+    match &result {
+        Ok((reason, (branch, head))) => {
+            tracing::info!(path = %path.display(), reason, branch, head, "worktree cleanup completed");
+        }
         Err(reason) => log_preserved(path, reason),
     }
     result.map(|_| ())
