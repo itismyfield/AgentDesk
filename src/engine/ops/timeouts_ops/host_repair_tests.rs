@@ -643,7 +643,7 @@ fn run_policy_tick(
     watch_legacy: bool,
 ) -> (Vec<String>, i32) {
     let read = |path: &str| {
-        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+        std::fs::read_to_string(std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(path))
             .unwrap()
     };
     let helpers = read("policies/lib/timeouts-helpers.js");
