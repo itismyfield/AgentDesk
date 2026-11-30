@@ -471,7 +471,7 @@ def run_check(cargo, cwd, args, target_dir, own_root, manifest=None):
         if manifest is not None and Path(msg.get("manifest_path", "")).resolve() != Path(manifest).resolve():
             continue
         diag = msg["message"]
-        diag["_test"] = bool(msg.get("target", {}).get("test")) or msg.get("profile", {}).get("test", False)
+        diag["_test"] = bool(msg.get("profile", {}).get("test", False))  # target.test is true on every lib
         primary = next((s for s in diag.get("spans", []) if s.get("is_primary")), None)
         key = (diag.get("level"), (diag.get("code") or {}).get("code"), diag.get("message"),
                primary and (primary["file_name"], primary["line_start"], primary["column_start"]))

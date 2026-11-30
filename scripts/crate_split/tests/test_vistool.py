@@ -368,6 +368,21 @@ class RecordedDiagnostics(unittest.TestCase):
                                   "spans": [{"file_name": str(root / "src/a/inner.rs"), "line_start": 1, "line_end": 1}]}]}
             self.assertEqual(w.resolve(diag, r, UPPER), ({("src/a/mod.rs", 0): ("item",), ("src/a/inner.rs", 0): ("item",)}, "edit"))
 
+    def test_test_flag_comes_from_the_profile_and_the_plain_build_wins(self):
+        # `target.test` is true for every lib target; only `profile.test` marks the cfg(test) build. The same
+        # error from both builds keeps the plain one (_test false) in either order; a test-only one stays true.
+        def msg(test):
+            return json.dumps({"reason": "compiler-message", "target": {"src_path": "/w/src/lib.rs", "test": True},
+                               "profile": {"test": test}, "message": {"level": "error", "code": {"code": "E0425"},
+                               "message": "cannot find value `x`", "spans": [{"is_primary": True, "file_name": "src/a.rs",
+                               "line_start": 1, "column_start": 1}]}})
+        only_test = json.dumps({**json.loads(msg(True)), "message": {**json.loads(msg(True))["message"], "message": "t"}})
+        for order in ((False, True), (True, False)):
+            out = SimpleNamespace(stdout="\n".join([msg(t) for t in order] + [only_test]), stderr="", returncode=101)
+            with mock.patch.object(vistool.subprocess, "run", return_value=out):
+                got, _ = vistool.run_check("cargo", Path("/w"), [], Path("/t"), Path("/w"))
+            self.assertEqual([(d["message"], d["_test"]) for d in got], [("cannot find value `x`", False), ("t", True)])
+
     def test_lower_reexport_of_a_task_local_static(self):
         # VIS-KE round 2: `CONTROL_TEST_PAUSE` is declared inside `tokio::task_local! { pub(crate) static .. }`;
         # its visibility token sits in the macro body, which is not item level.
