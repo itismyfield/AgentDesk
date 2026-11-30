@@ -149,7 +149,7 @@ impl IdleCompaction {
             }
             // Its own summary stays inside; a session marker breaks it as an opener does.
             open if (record["type"] == "user" && record["isCompactSummary"] == true)
-                || !(record["type"] == "permission-mode" || opens_turn(record)) =>
+                || !opens_turn(record) =>
             {
                 note_unlisted(record);
                 (open, CompactionStep::Inside)
