@@ -71,7 +71,7 @@ impl Tail {
     /// A record with no arm of its own: one that opens a turn clears the end and bookkeeping
     /// keeps it, but only a named kind leaves a file still awaiting its first input empty.
     fn other(&mut self, record: &Value) {
-        if !claude_passes(record) {
+        if !(claude_idle_metadata(record) && claude_passes(record)) {
             self.end = End::None;
         }
         self.empty &= claude_idle_metadata(record);
