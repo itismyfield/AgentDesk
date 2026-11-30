@@ -404,7 +404,7 @@ impl Candidate {
         origin: &'static std::panic::Location<'static>,
     ) -> Option<BodyClaimed> {
         let state = self.lock();
-        if *state != Adoption::Deferred || !self.late_adopt_origin() {
+        if !self.late_adopt_origin() {
             return None;
         }
         #[cfg(any(test, feature = "test-support"))]
