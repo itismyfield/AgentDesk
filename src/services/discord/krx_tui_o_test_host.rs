@@ -15,10 +15,16 @@ mod canary_policy;
 #[cfg(unix)]
 #[path = "../tui_o/writer/executed_resume_tests.rs"]
 mod executed_resume;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[path = "../tui_o/writer/deferred_fixture_test_support.rs"]
+pub mod host_deferred_support;
 #[cfg(test)]
 #[cfg(unix)]
 #[path = "../tui_o/writer/host_tests.rs"]
 pub(crate) mod host_start;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[path = "../tui_o/writer/host_fixture_test_support.rs"]
+pub mod host_start_support;
 #[cfg(test)]
 #[cfg(unix)]
 #[path = "../tui_o/writer/input_notice_transport_tests.rs"]
