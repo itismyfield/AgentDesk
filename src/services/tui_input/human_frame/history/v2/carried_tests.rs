@@ -64,10 +64,12 @@ impl Fixture {
         (start, self.len())
     }
 
+    /// Written by the production encoder: readers outside a scope know V2 by its leading bytes.
     fn edit(&self, apply: impl FnOnce(&mut Value)) {
-        let mut snapshot = self.registry.json().unwrap();
-        apply(&mut snapshot);
-        std::fs::write(path().unwrap(), serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        let mut value = self.registry.json().unwrap();
+        apply(&mut value);
+        let mut snapshot: Snapshot = serde_json::from_value(value).unwrap();
+        std::fs::write(path().unwrap(), snapshot.encode().unwrap()).unwrap();
     }
 
     /// The first live registration as stored before the volume got another device number.
@@ -155,16 +157,16 @@ fn carried_historical_device_renumbering_is_accepted() {
     let f = Fixture::new();
     f.register(100);
     let range = f.append(&f.user("actual-a"));
+    let row = || super::super::super::attempt_row("claude", "carried-pane", "attempt-100");
+    f.edit(|_| {});
+    assert_eq!(row(), Some((range.0, true)), "the rewrite alone");
     f.renumber();
     let source: Source = serde_json::from_value(
         f.registry.json().unwrap()["live"][0]["registration"]["source"].clone(),
     )
     .unwrap();
     assert!(read_native_row(&f.transcript, source.file, range.0, CAP, false).is_none());
-    assert_eq!(
-        super::super::super::attempt_row("claude", "carried-pane", "attempt-100"),
-        Some((range.0, true))
-    );
+    assert_eq!(row(), Some((range.0, true)), "the renumbered file");
     f.assert_user(100, "actual-a", range);
 }
 
