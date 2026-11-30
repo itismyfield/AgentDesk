@@ -2716,17 +2716,43 @@ def _queue_v2_waiting(payload: Any) -> bool | None:
 def _refusal_told(key: str, entry: Any) -> bool:
     """A refused input whose notice went out stays only as history (runtime `owes_input`); a record the
     runtime could not decode (`RefusedInput`, `RefusedFront`) is not one."""
-    def shaped(value: Any, **fields: type) -> bool:
-        return isinstance(value, dict) and all(type(value.get(name)) is kind for name, kind in fields.items())
+    def shaped(value: Any, **fields: Any) -> bool:
+        return isinstance(value, dict) and all(check(value.get(name)) for name, check in fields.items())
+
+    def u64(value: Any) -> bool:
+        return type(value) is int and 0 <= value < 2 ** 64
+
+    def text(value: Any) -> bool:
+        return type(value) is str
+
+    def optional(value: Any) -> bool:
+        return value is None or text(value)
+
+    def many(check: Any, size: int | None = None) -> Any:
+        return lambda value: type(value) is list and (size is None or len(value) == size) and all(map(check, value))
 
     def named(value: Any) -> bool:
-        return shaped(value, primary=int, queued_generation=int, sources=list)
+        return shaped(value, primary=u64, queued_generation=u64,
+                      sources=many(lambda source: shaped(source, message_id=u64, queued_generation=u64)))
 
-    return (shaped(entry, input=dict, members=list, reason=str, notice=dict, refused_at_ms=int)
-            and named(entry["input"].get("identity"))
-            and (key == "refused_fronts" or shaped(entry["input"].get("attempt"), nonce=str, provider=str, target=dict, source=dict))
-            and all(shaped(member, fingerprint=str) and named(member.get("identity")) for member in entry["members"])
-            and shaped(entry["notice"], kind=str) and entry["notice"].get("enqueued") is True)
+    def origin(value: Any) -> bool:
+        kind = value.get("kind") if isinstance(value, dict) else None
+        if kind == "existing":
+            return shaped(value, session_id=text, transcript=text, file=many(u64, 2), offset=u64)
+        return kind == "pre_source" and shaped(
+            value, expected_session_id=optional, expected_transcript=optional, binding_watermark=optional)
+
+    def attempted(value: Any) -> bool:
+        return shaped(value, nonce=text, provider=text, source=origin, target=lambda target: shaped(
+            target, host=text, owner=text, root=text, execution_nonce=text))
+
+    def refused(value: Any) -> bool:
+        return (isinstance(value, dict) and named(value.get("identity"))
+                and (key == "refused_fronts" or attempted(value.get("attempt"))))
+
+    return (shaped(entry, input=refused, members=many(lambda member: shaped(member, identity=named, fingerprint=text)),
+                   reason=text, refused_at_ms=u64, notice=lambda notice: shaped(notice, kind=text))
+            and entry["notice"].get("enqueued") is True)
 
 
 def _bind_closed_by_retained(bind: dict, retained: list) -> bool:

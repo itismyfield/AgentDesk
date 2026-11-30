@@ -134,7 +134,10 @@ class RetainedQueueIdle(unittest.TestCase):
         front = {"input": {"identity": identity}, "members": [{"identity": identity, "fingerprint": "f"}],
                  "reason": "readiness_unproven", "notice": {"kind": "readiness_unproven", "enqueued": True},
                  "refused_at_ms": 1795960034823}
-        attempt = {"nonce": "n", "provider": "claude", "target": {}, "source": {}}
+        attempt = {"nonce": "n", "provider": "claude",
+                   "target": {"host": "h", "owner": "o", "root": "r", "execution_nonce": "e"},
+                   "source": {"kind": "existing", "session_id": "s", "transcript": "t", "file": [1, 2], "offset": 3}}
+        pre_source = {"kind": "pre_source", "expected_session_id": None, "expected_transcript": "t"}
         refusals = {"refused_fronts": front, "refused_inputs": {**front, "input": {"identity": identity, "attempt": attempt}}}
         for key, told in refusals.items():
             notice, member = told["notice"], told["members"][0]
@@ -143,10 +146,23 @@ class RetainedQueueIdle(unittest.TestCase):
                        {**told, "notice": {"enqueued": True}}, {**told, "refused_at_ms": True}, {**told, "reason": None},
                        {**told, "input": {}}, {**told, "input": {"identity": {}}}, {**told, "members": [None]},
                        {**told, "members": [{**member, "fingerprint": 1}]}, {**told, "members": [{**member, "identity": {}}]}]
+            waiting += [{**told, "refused_at_ms": -1}, {**told, "refused_at_ms": 2 ** 64}]
+            for bad in (None, {}, {"message_id": 2}, {"message_id": -1, "queued_generation": 1}):
+                for shape in ({"sources": [bad]}, {"primary": bad}, {"primary": -1}, {"queued_generation": 2 ** 64}):
+                    broken = {**identity, **shape}
+                    waiting += [{**told, "input": {**told["input"], "identity": broken}},
+                                {**told, "members": [{**member, "identity": broken}]}]
             if key == "refused_inputs":
                 waiting += [front, {**told, "input": {**told["input"], "attempt": {}}}]
+                for name, value in (("nonce", 1), ("provider", None), ("target", {}), ("source", {}), ("source", {"kind": "other"}),
+                                    ("target", {**attempt["target"], "root": 1}), ("source", {**attempt["source"], "file": [1]}),
+                                    ("source", {**attempt["source"], "offset": -1}), ("source", {**pre_source, "expected_transcript": 1})):
+                    waiting.append({**told, "input": {**told["input"], "attempt": {**attempt, name: value}}})
             with self.subTest(key=key):
                 self.assert_busy({**self.snapshot, key: [told]}, False)
+                if key == "refused_inputs":
+                    pre = {**told, "input": {**told["input"], "attempt": {**attempt, "source": pre_source}}}
+                    self.assert_busy({**self.snapshot, key: [pre]}, False)
                 for value in waiting:
                     with self.subTest(value=value):
                         self.assert_busy({**self.snapshot, key: [told, value]}, True)
