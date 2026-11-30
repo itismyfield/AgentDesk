@@ -327,18 +327,23 @@ mod inner { #[cfg(test)] fn nested() {} }
         self.assert_rejected("b", [2], probe * 2, probe)
 
     def test_attach_rejects_a_renamed_file(self):
-        probe = "#[cfg(test)] fn probe() {}\n"
-        self.write("src/lib.rs", "mod old;")
-        self.write("src/old.rs", probe)
-        self.write(gate.BASELINE, "")
-        self.commit_base()
-        (self.root / "src/old.rs").rename(self.root / "src/moved.rs")
-        self.write("src/lib.rs", "")
-        self.write("src/dep.rs", "mod moved;")
-        self.snapshot()
-        result = self.run_gate()
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("attach_rejected=b src/moved.rs:1\n", result.stdout)
+        old, moved = self.root / "src/old.rs", self.root / "src/moved.rs"
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                self.write("src/old.rs", "#[cfg(test)] fn probe() {}\n")
+                if linked:
+                    moved.symlink_to("old.rs")
+                self.write("src/lib.rs", "mod old;")
+                self.write("src/dep.rs", "")
+                self.write(gate.BASELINE, "")
+                self.commit_base()
+                old.replace(moved)
+                self.write("src/dep.rs", "mod moved;")
+                self.snapshot()
+                result = self.run_gate()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("attach_rejected=b src/moved.rs:1\n", result.stdout)
+                moved.unlink()
 
     def test_attach_rejects_allowance_rows(self):
         self.assert_rejected("b", [1], "#[cfg(test)] // cfg-test-in-crate: allow unit only\nfn probe() {}\n")

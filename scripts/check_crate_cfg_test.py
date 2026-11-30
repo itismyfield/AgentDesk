@@ -292,32 +292,35 @@ class AttachSource:
         return None
 
 
-def base_crate_sources(root: Path, base: str) -> set[str]:
+def base_sites(root: Path, base: str, paths: set[str]) -> tuple[set[str], set[str]]:
+    """Files the base tree's crates own, and the keys of the given files there; a symlink is not the same file."""
     with tempfile.TemporaryDirectory() as scratch:
         archive, tree = Path(scratch, "base.tar"), Path(scratch, "base").resolve()
         git(root, "archive", f"--output={archive}", base, "--", "*.rs", "*.toml")
         shutil.unpack_archive(archive, tree, filter="data")
-        return {path.relative_to(tree).as_posix() for path in crate_sources(tree)}
+        same = [path for path in paths if (tree / path).is_file() and (tree / path).resolve() == tree / path]
+        keys = keyed(site for path in same for site in file_findings(path, (tree / path).read_text("utf-8")))
+        return {path.relative_to(tree).as_posix() for path in crate_sources(tree)}, set(keys)
 
 
 def attach_rejections(root: Path, growth: set[str], found: dict[str, Finding], base: str) -> dict[str, str]:
     """Why each added row may not join the baseline; a row left out names a site the cut only brought along."""
     try:
-        owned = base_crate_sources(root, base)
+        owned, base_keys = base_sites(root, base, {found[row].path for row in growth & found.keys()})
     except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as exc:
         print(f"CFG_TEST_SCAN_FAIL base {getattr(exc, 'stderr', None) or exc}", file=sys.stderr)
         return dict.fromkeys(growth, "base")
-    rejected, sources, base_keys = {}, {}, {}
+    rejected, sources = {}, {}
     for row in growth:
         site = found.get(row)
         if site is None or site.path in owned:
-            rejected[row] = "a"
-            continue
-        if site.path not in sources:
-            sources[site.path] = AttachSource((root / site.path).read_text("utf-8"))
-            before = git(root, "show", f"{base}:{site.path}") if git(root, "ls-tree", base, "--", site.path) else ""
-            base_keys[site.path] = keyed(file_findings(site.path, before))
-        reason = "b" if site.allowed or row not in base_keys[site.path] else sources[site.path].rejection(site)
+            reason = "a"
+        elif site.allowed or row not in base_keys:
+            reason = "b"
+        else:
+            if site.path not in sources:
+                sources[site.path] = AttachSource((root / site.path).read_text("utf-8"))
+            reason = sources[site.path].rejection(site)
         if reason:
             rejected[row] = reason
     return rejected
