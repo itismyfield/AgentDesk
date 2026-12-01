@@ -4,7 +4,6 @@
 use crate::test_support::wait::poll_within;
 use std::time::Duration;
 
-use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::db::auto_queue::phase_gates::{PhaseGateStateWrite, save_phase_gate_state_on_pg};
@@ -577,75 +576,5 @@ async fn grace_writer_skips_run_completed_meanwhile_pg() {
     );
     // Like the other policy-engine PG tests, drop the database without closing the pool.
     drop(engine);
-    pg_db.drop().await;
-}
-
-/// Contract: a CLI-created run becomes visible only together with its first entry, so an
-/// empty-run completion can never finish it before the entry lands.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn new_cli_run_is_published_with_its_first_entry_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = setup_pool(&pg_db, "active").await;
-    seed_card(&pool, "card-cli").await;
-    let mut card_holder = pool.begin().await.expect("begin card holder");
-    sqlx::query("SELECT id FROM kanban_cards WHERE id = 'card-cli' FOR UPDATE")
-        .execute(&mut *card_holder)
-        .await
-        .expect("hold card row");
-    let writer_pool = pool.clone();
-    let writer = tokio::spawn(async move {
-        crate::cli::direct::auto_queue_add::add_card_to_new_run_pg(
-            &writer_pool,
-            &crate::cli::direct::auto_queue_add::NewRunEntry {
-                repo_id: Some("repo-1"),
-                agent_id: "agent-1",
-                card_id: "card-cli",
-                card_status: "ready",
-                priority: None,
-                thread_group: None,
-                phase: None,
-            },
-        )
-        .await
-    });
-    assert!(
-        poll_within(
-            async || lock_waiter_sample(&pool, &writer).await,
-            DEADLINE,
-            "PostgreSQL lock waiter"
-        )
-        .await
-        .unwrap()
-    );
-
-    let visible = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM auto_queue_runs WHERE ai_model = 'manual-cli'",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("list visible CLI runs");
-    for run_id in &visible {
-        finalize_run_if_ready_pg(&pool, run_id)
-            .await
-            .expect("empty-run completion attempt");
-    }
-    card_holder.rollback().await.expect("release card row");
-    let added: Value = join(writer).await.expect("CLI add commits");
-    let run_id = added["run_id"].as_str().expect("new run id").to_string();
-    assert_eq!(run_status(&pool, &run_id).await, "pending");
-    assert_eq!(
-        scalar_i64(
-            &pool,
-            "SELECT COUNT(*)::BIGINT FROM auto_queue_entries
-             WHERE kanban_card_id = 'card-cli' AND status = 'pending'",
-        )
-        .await,
-        1
-    );
-    assert!(
-        visible.is_empty(),
-        "run {visible:?} was visible before its entry"
-    );
-    pool.close().await;
     pg_db.drop().await;
 }

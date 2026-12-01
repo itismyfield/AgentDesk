@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 49
-- Commands including nested subcommands: 96
+- Top-level commands: 48
+- Commands including nested subcommands: 92
 
 ## Global options
 
@@ -41,10 +41,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk review-verdict`](#agentdesk-review-verdict) | Submit a review verdict without HTTP server dependency |  |
 | [`agentdesk review-decision`](#agentdesk-review-decision) | Submit a review decision without HTTP server dependency |  |
 | [`agentdesk docs`](#agentdesk-docs) | Read API documentation without HTTP server dependency |  |
-| [`agentdesk auto-queue`](#agentdesk-auto-queue) | Auto-queue operations without HTTP server dependency |  |
-| [`agentdesk auto-queue activate`](#agentdesk-auto-queue-activate) | Activate an auto-queue run |  |
-| [`agentdesk auto-queue add`](#agentdesk-auto-queue-add) | Add a card to an auto-queue run |  |
-| [`agentdesk auto-queue config`](#agentdesk-auto-queue-config) | Update auto-queue runtime config |  |
 | [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
 | [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
 | [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
@@ -308,59 +304,6 @@ Usage: `agentdesk docs [OPTIONS] [CATEGORY]`
 |---|---|---|---|
 | `[CATEGORY]` | `String` |  | Optional docs category |
 | `--flat` | flag |  | Emit flat endpoint list |
-
-## `agentdesk auto-queue`
-
-Auto-queue operations without HTTP server dependency
-
-Usage: `agentdesk auto-queue <COMMAND>`
-
-Subcommands:
-
-- `activate` — Activate an auto-queue run
-- `add` — Add a card to an auto-queue run
-- `config` — Update auto-queue runtime config
-
-### `agentdesk auto-queue activate`
-
-Activate an auto-queue run
-
-Usage: `agentdesk auto-queue activate [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--run <RUN_ID>` | `String` |  | Auto-queue run ID |
-| `--agent <AGENT_ID>` | `String` |  | Target agent ID |
-| `--repo <REPO>` | `String` |  | Repository in owner/repo form |
-| `--active-only` | flag |  | Restrict activation to already-live entries |
-
-### `agentdesk auto-queue add`
-
-Add a card to an auto-queue run
-
-Usage: `agentdesk auto-queue add [OPTIONS] <CARD_ID>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<CARD_ID>` | `String` |  | Card ID or issue number |
-| `--run <RUN_ID>` | `String` |  | Auto-queue run ID |
-| `--priority <PRIORITY>` | `i64` |  | Explicit priority rank |
-| `--phase <PHASE>` | `i64` |  | Batch phase |
-| `--thread-group <THREAD_GROUP>` | `i64` |  | Thread group |
-| `--agent <AGENT_ID>` | `String` |  | Agent override |
-
-### `agentdesk auto-queue config`
-
-Update auto-queue runtime config
-
-Usage: `agentdesk auto-queue config [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--run <RUN_ID>` | `String` |  | Auto-queue run ID |
-| `--repo <REPO>` | `String` |  | Repository in owner/repo form |
-| `--agent <AGENT_ID>` | `String` |  | Target agent ID |
-| `--max-concurrent <MAX_CONCURRENT_THREADS>` (required) | `i64` |  | Max concurrently active threads |
 
 ## `agentdesk turn-lease`
 

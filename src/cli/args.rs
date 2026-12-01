@@ -56,11 +56,6 @@ pub(crate) enum Commands {
     ReviewDecision(ReviewDecisionArgs),
     /// Read API documentation without HTTP server dependency
     Docs(DocsArgs),
-    /// Auto-queue operations without HTTP server dependency
-    AutoQueue {
-        #[command(subcommand)]
-        action: AutoQueueAction,
-    },
     /// Inspect or explicitly release one turn lease while preserving its session
     TurnLease(super::turn_lease::TurnLeaseArgs),
     /// Force-kill a session without HTTP server dependency
@@ -285,60 +280,6 @@ pub(crate) enum IntakeOutboxAction {
         /// Operator's reason text recorded in `last_error`.
         #[arg(long, default_value = "operator force-fail via CLI")]
         reason: String,
-    },
-}
-
-#[derive(Subcommand)]
-pub(crate) enum AutoQueueAction {
-    /// Activate an auto-queue run
-    Activate {
-        /// Auto-queue run ID
-        #[arg(long = "run")]
-        run_id: Option<String>,
-        /// Target agent ID
-        #[arg(long = "agent")]
-        agent_id: Option<String>,
-        /// Repository in owner/repo form
-        #[arg(long)]
-        repo: Option<String>,
-        /// Restrict activation to already-live entries
-        #[arg(long)]
-        active_only: bool,
-    },
-    /// Add a card to an auto-queue run
-    Add {
-        /// Card ID or issue number
-        card_id: String,
-        /// Auto-queue run ID
-        #[arg(long = "run")]
-        run_id: Option<String>,
-        /// Explicit priority rank
-        #[arg(long)]
-        priority: Option<i64>,
-        /// Batch phase
-        #[arg(long)]
-        phase: Option<i64>,
-        /// Thread group
-        #[arg(long = "thread-group")]
-        thread_group: Option<i64>,
-        /// Agent override
-        #[arg(long = "agent")]
-        agent_id: Option<String>,
-    },
-    /// Update auto-queue runtime config
-    Config {
-        /// Auto-queue run ID
-        #[arg(long = "run")]
-        run_id: Option<String>,
-        /// Repository in owner/repo form
-        #[arg(long)]
-        repo: Option<String>,
-        /// Target agent ID
-        #[arg(long = "agent")]
-        agent_id: Option<String>,
-        /// Max concurrently active threads
-        #[arg(long = "max-concurrent")]
-        max_concurrent_threads: i64,
     },
 }
 
@@ -688,6 +629,7 @@ mod tests {
             "phase",
             "terminations",
             "github-sync",
+            "auto-queue",
         ] {
             match Cli::try_parse_from(["agentdesk", name]) {
                 Err(error) if error.kind() == ErrorKind::InvalidSubcommand => {}
@@ -720,7 +662,6 @@ mod tests {
             "review-verdict",
             "review-decision",
             "docs",
-            "auto-queue",
             "turn-lease",
             "force-kill",
             "monitoring",

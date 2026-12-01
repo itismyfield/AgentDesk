@@ -1,13 +1,13 @@
 use anyhow::Result;
 
 use super::args::{
-    ActivityArgs, AddmcptoolArgs, AdvanceArgs, AgentHandoffChannelKindArg, ApiArgs,
-    AutoQueueAction, CardAction, CherryMergeArgs, ClaudeHookRelayArgs, CodexHookRelayArgs,
-    CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs,
-    DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs,
-    DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs, MonitoringAction,
-    QueryAction, QueryArgs, QwenTmuxWrapperArgs, ReportProvider, RestartDcserverArgs,
-    ReviewDecisionArgs, ReviewVerdictArgs, SendArgs, SendToAgentArgs, ShowAction, TmuxWrapperArgs,
+    ActivityArgs, AddmcptoolArgs, AdvanceArgs, AgentHandoffChannelKindArg, ApiArgs, CardAction,
+    CherryMergeArgs, ClaudeHookRelayArgs, CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands,
+    ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs,
+    DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs,
+    IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, QueryAction, QueryArgs,
+    QwenTmuxWrapperArgs, ReportProvider, RestartDcserverArgs, ReviewDecisionArgs,
+    ReviewVerdictArgs, SendArgs, SendToAgentArgs, ShowAction, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -68,7 +68,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::ReviewVerdict(_)
         | Commands::ReviewDecision(_)
         | Commands::Docs(_)
-        | Commands::AutoQueue { .. }
         | Commands::Decision(_)
         | Commands::ForceKill(_)
         | Commands::TurnLease(..)
@@ -237,45 +236,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
             super::direct::cmd_docs(category.as_deref(), flat),
         )),
-        Commands::AutoQueue { action } => exit_for_cli(match action {
-            AutoQueueAction::Activate {
-                run_id,
-                agent_id,
-                repo,
-                active_only,
-            } => super::direct::run_async(super::direct::cmd_auto_queue_activate(
-                run_id.as_deref(),
-                agent_id.as_deref(),
-                repo.as_deref(),
-                active_only,
-            )),
-            AutoQueueAction::Add {
-                card_id,
-                run_id,
-                priority,
-                phase,
-                thread_group,
-                agent_id,
-            } => super::direct::run_async(super::direct::cmd_auto_queue_add(
-                &card_id,
-                run_id.as_deref(),
-                priority,
-                phase,
-                thread_group,
-                agent_id.as_deref(),
-            )),
-            AutoQueueAction::Config {
-                run_id,
-                repo,
-                agent_id,
-                max_concurrent_threads,
-            } => super::direct::run_async(super::direct::cmd_auto_queue_config(
-                run_id.as_deref(),
-                repo.as_deref(),
-                agent_id.as_deref(),
-                max_concurrent_threads,
-            )),
-        }),
         Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
         Commands::ForceKill(ForceKillArgs { session_key, retry }) => exit_for_cli(
             super::direct::run_async(super::direct::cmd_force_kill(&session_key, retry)),
