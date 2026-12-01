@@ -165,56 +165,72 @@ impl PromotionFixture {
 #[tokio::test]
 async fn committed_existing_handoff_returns_true_and_preserves_every_runtime_fence_pg() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::SeqCst);
-    let fixture = PromotionFixture::new("committed existing promotion handoff pg").await;
-    let existing_nonce = "deploy-existing";
-    std::fs::write(
-        fixture.root.path().join("restart_pending"),
-        format!("nonce={existing_nonce}\nsource=deploy\n"),
-    )
-    .expect("existing restart owner marker");
-    std::fs::write(
-        fixture
-            .root
-            .path()
-            .join(format!("restart_persisted.{existing_nonce}")),
-        format!("nonce={existing_nonce}\nsource=deploy\n"),
-    )
-    .expect("identity-bound persisted acknowledgement");
-
-    let promoted = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        attempt_clean_standby_promotion(
-            &fixture.shared(),
-            &ProviderKind::Claude,
-            fixture
-                .lease("committed existing promotion handoff pg")
-                .await,
+    for (committed, existing_nonce, artifact, label) in [
+        (
+            true,
+            "deploy-existing",
+            "restart_persisted",
+            "committed existing promotion handoff pg",
         ),
-    )
-    .await
-    .expect("existing promotion handoff resolves");
+        (
+            false,
+            "deploy-cancelled",
+            "restart_cancelled",
+            "missing existing persisted artifact pg",
+        ),
+    ] {
+        STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::SeqCst);
+        let fixture = PromotionFixture::new(label).await;
+        let marker = format!("nonce={existing_nonce}\nsource=deploy\n");
+        std::fs::write(fixture.root.path().join("restart_pending"), &marker)
+            .expect("existing restart owner marker");
+        std::fs::write(
+            fixture
+                .root
+                .path()
+                .join(format!("{artifact}.{existing_nonce}")),
+            &marker,
+        )
+        .expect("identity-bound terminal acknowledgement");
 
-    assert!(promoted, "identity-bound Committed handoff returns true");
-    fixture.assert_fenced();
-    assert_eq!(
-        restart_file_nonce(fixture.root.path(), "restart_pending").as_deref(),
-        Some(existing_nonce)
-    );
-    assert!(
-        std::fs::read_dir(fixture.root.path())
-            .expect("list promotion runtime root")
-            .filter_map(Result::ok)
-            .all(|entry| !entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("restart_pending.")),
-        "refused promotion removes its own identity marker"
-    );
-    assert!(!STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire));
-    fixture
-        .close("committed existing promotion handoff pg")
-        .await;
+        let promoted = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            attempt_clean_standby_promotion(
+                &fixture.shared(),
+                &ProviderKind::Claude,
+                fixture.lease(label).await,
+            ),
+        )
+        .await
+        .expect("existing promotion handoff resolves");
+
+        assert_eq!(promoted, committed, "{label}");
+        if committed {
+            fixture.assert_fenced();
+            assert_eq!(
+                restart_file_nonce(fixture.root.path(), "restart_pending").as_deref(),
+                Some(existing_nonce)
+            );
+            assert!(
+                std::fs::read_dir(fixture.root.path())
+                    .expect("list promotion runtime root")
+                    .filter_map(Result::ok)
+                    .all(|entry| !entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("restart_pending.")),
+                "refused promotion removes its own identity marker"
+            );
+        } else {
+            assert_eq!(
+                terminal_proof(fixture.root.path(), existing_nonce),
+                TerminalProof::Absent
+            );
+            fixture.assert_recovered();
+        }
+        assert!(!STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire));
+        fixture.close(label).await;
+    }
 }
 
 #[tokio::test]
@@ -275,54 +291,6 @@ async fn committed_owned_handoff_returns_true_and_preserves_every_runtime_fence_
     assert!(STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire));
     STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
     fixture.close("committed owned promotion handoff pg").await;
-}
-
-#[tokio::test]
-async fn missing_existing_persisted_artifact_returns_false_and_reopens_every_runtime_fence_pg() {
-    let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::SeqCst);
-    let fixture = PromotionFixture::new("missing existing persisted artifact pg").await;
-    let existing_nonce = "deploy-cancelled";
-    std::fs::write(
-        fixture.root.path().join("restart_pending"),
-        format!("nonce={existing_nonce}\nsource=deploy\n"),
-    )
-    .expect("existing restart owner marker");
-    std::fs::write(
-        fixture
-            .root
-            .path()
-            .join(format!("restart_cancelled.{existing_nonce}")),
-        format!("nonce={existing_nonce}\nsource=deploy\n"),
-    )
-    .expect("identity-bound cancellation acknowledgement");
-
-    let promoted = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        attempt_clean_standby_promotion(
-            &fixture.shared(),
-            &ProviderKind::Claude,
-            fixture
-                .lease("missing existing persisted artifact pg")
-                .await,
-        ),
-    )
-    .await
-    .expect("cancelled promotion handoff resolves");
-
-    assert!(
-        !promoted,
-        "missing persisted artifact keeps the cancelled handoff on the retry path"
-    );
-    assert_eq!(
-        terminal_proof(fixture.root.path(), existing_nonce),
-        TerminalProof::Absent
-    );
-    fixture.assert_recovered();
-    assert!(!STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire));
-    fixture
-        .close("missing existing persisted artifact pg")
-        .await;
 }
 
 #[tokio::test]
