@@ -152,6 +152,30 @@ mod tests {
         assert_eq!(host_alias.tmux_name, "codex-1234");
     }
 
+    /// An old key keeps naming its removed provider; it never becomes another provider's session.
+    #[test]
+    fn retired_provider_names_and_keys_read_as_unsupported() {
+        use super::naming::{parse_provider_and_channel_from_tmux_name, recorded_provider};
+        use crate::domain::provider::ProviderKind;
+
+        for id in ["gemini", "opencode"] {
+            let retired = ProviderKind::Unsupported(id.to_string());
+            let tmux = format!("AgentDesk-{id}-dev");
+            let key = format!("{id}/hash123/mac-mini:{tmux}");
+            assert_eq!(
+                parse_provider_and_channel_from_tmux_name(&tmux),
+                Some((retired.clone(), "dev".to_string()))
+            );
+            let identity = SessionIdentity::parse(&key).unwrap();
+            assert!(identity.namespaced);
+            assert_eq!(identity.provider_from_key.as_deref(), Some(id));
+            assert!(!identity.records_provider(&ProviderKind::Claude));
+            assert_eq!(recorded_provider(Some(id), None), Some(retired.clone()));
+            assert_eq!(recorded_provider(None, Some(&key)), Some(retired));
+        }
+        assert_eq!(recorded_provider(Some("future-cli"), None), None);
+    }
+
     #[test]
     fn rejects_missing_or_empty_parts() {
         assert!(SessionIdentity::parse("").is_none());

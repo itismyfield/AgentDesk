@@ -55,6 +55,25 @@ impl Write for CapturedLogs {
     }
 }
 
+/// A removed provider's saved queue stays readable and stays its own.
+#[test]
+fn retired_provider_queue_reads_as_unsupported_and_leaves_other_queues_alone() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for (index, id) in ["gemini", "opencode"].into_iter().enumerate() {
+        let retired = ProviderKind::from_str_or_unsupported(id);
+        assert!(!retired.is_supported(), "{id}");
+        let channel = 6_846_601 + index as u64;
+        let (path, bytes) = seed(&namespace(&retired), channel);
+        super::super::cleanup_stale_pending_queue_tmp_files_all_tokens();
+        let loaded = load_pending_queues_checked(&retired, TOKEN);
+        assert!(loaded.scan_errors.is_empty() && loaded.quarantined.is_empty());
+        assert_eq!(loaded.queues[&ChannelId::new(channel)].len(), 1);
+        let other = load_pending_queues_checked(&ProviderKind::Claude, TOKEN);
+        assert!(other.queues.is_empty() && other.scan_errors.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
 #[test]
 fn permission_denied_is_returned_and_logged_without_changing_the_queue() {
     let _root = crate::config::TestRuntimeRootGuard::new();

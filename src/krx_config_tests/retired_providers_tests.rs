@@ -7,7 +7,7 @@ const CASE: &str = "ADK_TEST_RETIRED_PROVIDER_BOOT_CASE";
 fn boot_config(provider: &str) -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
         "server": {},
-        "cluster": {"instance_id": "test-node"},
+        "cluster": {"instance_id": "test-node", "capabilities": {"providers": [provider]}},
         "providers": {provider: {}},
         "agents": [{
             "id": "fixture-agent",
@@ -42,7 +42,7 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
             "::retired_provider_config_boots_with_one_warning_and_no_retired_bot"
         )
         .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::"));
-        for provider in ["gemini", "claude"] {
+        for provider in ["gemini", "opencode", "qwen", "claude"] {
             let root = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", test, "--nocapture"])
@@ -67,14 +67,21 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
     let result =
         crate::bootstrap::prepare_and_install_boot_snapshots(&boot_config(&provider), None).await;
     assert!(result.is_ok(), "{result:?}");
-    assert_eq!(*warnings.lock().unwrap(), usize::from(provider == "gemini"));
+    let refs = crate::config::retired_providers::retired_provider_refs(&boot_config(&provider));
+    let retired = !matches!(provider.as_str(), "qwen" | "claude");
+    assert_eq!(*warnings.lock().unwrap(), usize::from(retired));
+    assert_eq!(
+        refs.contains(&format!("cluster.capabilities.providers.{provider}")),
+        retired
+    );
     let launched: Vec<_> = crate::services::discord::load_discord_bot_launch_configs()
         .into_iter()
         .map(|bot| bot.provider)
         .collect();
     let expected = match provider.as_str() {
-        "gemini" => Vec::new(),
-        _ => vec![crate::services::provider::ProviderKind::Claude],
+        "qwen" => vec![crate::services::provider::ProviderKind::Qwen],
+        "claude" => vec![crate::services::provider::ProviderKind::Claude],
+        _ => Vec::new(),
     };
     assert_eq!(
         launched, expected,
