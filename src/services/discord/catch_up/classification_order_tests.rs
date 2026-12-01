@@ -2802,7 +2802,7 @@ mod handled_command_tests;
 mod consumed_commands_tests;
 
 #[path = "injected_catch_up_tests.rs"]
-mod injected_catch_up_tests;
+pub(in crate::services::discord) mod injected_catch_up_tests;
 
 #[path = "slash_message_tests.rs"]
 mod slash_message_tests;

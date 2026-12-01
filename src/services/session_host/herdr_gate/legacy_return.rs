@@ -88,6 +88,11 @@ impl RetiredProbe {
                 .map_err(RetiredProbeRefusal::Observation)?;
         Ok((held, proof))
     }
+
+    /// `confirm`'s reads alone: no fence is held and nothing is written.
+    pub fn observe(self) -> Result<RetiredEnd, ReturnEndRefusal> {
+        RetiredEnd::observe_with_os(&self.endpoint, self.transport, &self.record, self.os)
+    }
 }
 
 impl RetiredEnd {
