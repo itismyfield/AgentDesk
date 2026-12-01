@@ -1,13 +1,13 @@
 //! Isolated real watcher entry cases, retaining raw observations through task completion.
 use crate::services::discord::InflightTurnState;
 use crate::services::discord::dl_tmux_watcher_test_host::watcher_install_fixture::InstallFixture;
-use crate::services::discord::health::test_support::{
-    MockDiscord, seed_backfill_row, tree_fingerprint,
-};
+use crate::services::discord::health::test_support::tree_fingerprint;
 use crate::services::discord::inflight::o_seed_observation::{Guard, Snapshot};
 use crate::services::discord::outbound::delivery_record as dr;
 use crate::services::discord::task_supervisor::watcher_spawn_observation::Scope;
 use crate::services::discord::task_supervisor::{spawn_observed_tmux_watcher, watcher_completion};
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::services::discord::test_fixtures::seed_backfill_row;
 use crate::services::discord::tmux::tmux_watcher::fixture_test_support::streaming_harness_tests::{
     CLAUDE, cancel_for_test, isolated_in_module, said,
 };

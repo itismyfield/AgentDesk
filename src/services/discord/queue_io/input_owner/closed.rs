@@ -51,7 +51,3 @@ pub async fn repair_cleared_row(
         closed(&shared, provider, channel, "stale_mailbox_repair");
     }
 }
-
-#[cfg(test)]
-#[path = "closed_tests.rs"]
-mod tests;

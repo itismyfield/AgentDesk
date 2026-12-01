@@ -26,7 +26,7 @@ fn between_owner_probes() {
 }
 
 /// A stable sidecar serializes boot preservation and retirement without moving the lock inode.
-pub(in super::super) fn lock(custody: &Path, blocking: bool) -> io::Result<File> {
+pub fn lock(custody: &Path, blocking: bool) -> io::Result<File> {
     let parent = custody.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
     directory(parent)?;

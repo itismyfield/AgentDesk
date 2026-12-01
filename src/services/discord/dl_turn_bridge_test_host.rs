@@ -42,3 +42,10 @@ mod o_stream_regression_tests;
 #[cfg(unix)]
 #[path = "turn_bridge/tmux_runtime/herdr_stop_pane_tests.rs"]
 mod herdr_stop_pane_tests;
+
+#[cfg(unix)]
+#[path = "turn_bridge/followup_requeue/draft_kickoff_tests.rs"]
+mod followup_draft_kickoff_tests;
+
+#[path = "turn_bridge/finalize_epilogue/r1_transition_busy_tests.rs"]
+mod r1_transition_busy_tests;

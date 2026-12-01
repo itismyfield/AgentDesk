@@ -11,9 +11,10 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use super::tests::{clear_redrive_test_state, watcher_handle};
 use super::{HealthRegistry, stall_liveness};
 use crate::services::discord::SharedData;
-use crate::services::discord::health::test_support::{MockDiscord, tree_fingerprint};
+use crate::services::discord::health::test_support::tree_fingerprint;
 use crate::services::discord::inflight::{self, InflightTurnIdentity, InflightTurnState};
 use crate::services::discord::relay_health::redrive::test_support::{self, RedriveEpisode};
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::platform::tmux;
 use crate::services::provider::ProviderKind;
 

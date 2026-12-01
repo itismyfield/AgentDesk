@@ -248,7 +248,7 @@ pub mod test_hooks {
     }
 
     /// The crash rig's stop: the process ends with the ack durable and the row not yet cleared.
-    pub(in crate::services::discord) const STOP_AFTER_ACK: &str = "ADK_RESTART_KIND_STOP_AFTER_ACK";
+    pub const STOP_AFTER_ACK: &str = "ADK_RESTART_KIND_STOP_AFTER_ACK";
 
     type Kind = Option<crate::services::agent_protocol::NativeTerminalKind>;
     type PersistStop = Box<dyn FnOnce(Kind) + Send>;

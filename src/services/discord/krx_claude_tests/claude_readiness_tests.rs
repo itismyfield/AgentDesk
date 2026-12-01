@@ -4,7 +4,7 @@
 use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view, wait};
 use crate::services::claude_tui::readiness::tests::compact_tests::{compact_records, pane};
 use crate::services::claude_tui::readiness::tests::{Rig, after_first_look, daemon_restart};
-use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
+use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::io::Write;

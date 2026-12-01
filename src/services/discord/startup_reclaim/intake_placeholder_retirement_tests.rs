@@ -42,7 +42,7 @@ fn intake_retirement_does_not_turn_prose_or_other_spinners_into_orphan_candidate
 
 #[tokio::test]
 async fn runtime_hygiene_startup_reclaim_keeps_uncertain_pending_start_owners() {
-    use crate::services::discord::health::test_support::{MockDiscord, message_json};
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
     use crate::services::discord::{inflight, runtime_store, tui_direct_pending_start};
     use axum::http::Method;
     use std::fs;
@@ -202,7 +202,7 @@ async fn runtime_hygiene_startup_reclaim_keeps_uncertain_pending_start_owners() 
 #[tokio::test]
 async fn orphan_reclaim_keeps_o_owned_cards_anchors_and_notices_only_on_o_channels() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::discord::health::test_support::{MockDiscord, message_json};
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
     use crate::services::discord::{busy_followup_retry_store, inflight, runtime_store as rs};
     use crate::services::tui_o::cutover::test_override;
     use crate::services::tui_prompt_dedupe::{

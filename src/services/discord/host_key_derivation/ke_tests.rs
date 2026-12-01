@@ -5,5 +5,3 @@ mod busy_retry_policy;
 mod exec_ops_circuit_evidence;
 #[path = "../../../engine/ops/exec_ops/inflight_remove_tests.rs"]
 mod exec_ops_inflight_remove;
-#[path = "../../../engine/ops/timeouts_ops/key_promotion_tests.rs"]
-mod timeouts_key_promotion;

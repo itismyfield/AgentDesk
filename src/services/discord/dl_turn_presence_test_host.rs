@@ -34,3 +34,7 @@ mod live_review_tests;
 #[cfg(unix)]
 #[path = "turn_presence/activity/unbound/inflight_bound_tests.rs"]
 mod inflight_bound_tests;
+
+#[cfg(unix)]
+#[path = "turn_presence/activity/unbound/herdr_bound_tests.rs"]
+mod herdr_bound_tests;

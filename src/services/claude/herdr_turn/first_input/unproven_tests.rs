@@ -3,8 +3,8 @@
 use crate::services::claude::herdr_turn::{Attached, composer, write_for_test};
 use crate::services::claude_tui::guarded_outcome;
 use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
-use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
 use crate::services::discord::queue_io::retained_notice;
+use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use crate::services::discord::{
     owner_effect_for_test as effect, owner_held_watch_for_test as held_watch,
 };

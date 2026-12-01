@@ -1,10 +1,13 @@
 #[cfg(unix)]
 #[tokio::test]
 async fn t5_real_gateway_busy_never_arms_finalize_error_kick() {
-    use super::*;
     use crate::services::discord::gateway::{DiscordGateway, LiveDiscordTurnContext};
+    use crate::services::discord::turn_bridge::finalize_epilogue::finalize_and_drain_queued_turns;
     use crate::services::discord::{self as discord, DiscordSession};
+    use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+    use poise::serenity_prelude as serenity;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -82,11 +85,9 @@ async fn t5_real_gateway_busy_never_arms_finalize_error_kick() {
             .build(),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let ctx = discord::tui_prompt_relay::relay_e2e::discord_mock::serenity_context(
-        proxy,
-        format!("ws://127.0.0.1:{port}/gateway"),
-    )
-    .await;
+    let ctx =
+        discord::test_fixtures::serenity_context(proxy, format!("ws://127.0.0.1:{port}/gateway"))
+            .await;
     let gateway = Arc::new(DiscordGateway::new(
         http,
         shared.clone(),

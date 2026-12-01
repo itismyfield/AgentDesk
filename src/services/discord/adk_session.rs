@@ -147,7 +147,7 @@ pub fn build_namespaced_session_key(
     )
 }
 
-pub(in crate::services::discord) fn build_legacy_session_key(tmux_name: &str) -> String {
+pub fn build_legacy_session_key(tmux_name: &str) -> String {
     let hostname = crate::services::platform::session_host_label();
     format!("{}:{}", hostname, tmux_name)
 }

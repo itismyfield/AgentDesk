@@ -13,12 +13,12 @@ use serde_json::{Value, json};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::session_matcher::MatchedChannel;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::health::test_support::{MockDiscord, message_json};
 use crate::services::discord::inflight::{self, InflightTurnState, RelayOwnerKind};
 use crate::services::discord::outbound::{completed_turn_ledger, delivery_record};
 use crate::services::discord::recovery_engine::producer_resume::producer_resume_hook_tests::{
     ENSURE_HOOK, EPILOGUES, PREFLIGHT_REFUSED,
 };
+use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
 use crate::services::discord::{self, SharedData, TmuxWatcherHandle};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};

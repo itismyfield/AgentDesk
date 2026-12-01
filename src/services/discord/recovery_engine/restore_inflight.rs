@@ -42,7 +42,7 @@ fn recovery_output_path_with_tmux_fallback(
 use super::herdr_row_end::held_at_restore;
 
 #[path = "restore_inflight/kickoff_identity.rs"]
-mod kickoff_identity;
+pub mod kickoff_identity;
 pub use kickoff_identity::finish_recovered_turn_mailbox;
 #[path = "restore_inflight/output_paths.rs"]
 mod output_paths;

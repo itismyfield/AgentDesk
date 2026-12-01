@@ -144,12 +144,12 @@ async fn resolve_cwd_for_session_key(
 /// Backs the `db_cwd` lookup in [`auto_restore_session_force`]; the on-disk
 /// usability filter is applied by that caller.
 #[derive(Debug, Clone)]
-pub(super) struct RestoredCwd {
-    pub(super) path: String,
-    pub(super) channel_scoped: bool,
+pub struct RestoredCwd {
+    pub path: String,
+    pub channel_scoped: bool,
 }
 
-pub(super) fn restore_session_cwd_from_db(
+pub fn restore_session_cwd_from_db(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,
@@ -300,27 +300,4 @@ pub(super) fn restore_thread_worktree_path_from_db(
     )
     .ok()
     .flatten()
-}
-
-#[cfg(all(test, unix))]
-#[tokio::test]
-async fn key_promotion_cwd_restore_uses_canonical_actual_locator_pg() {
-    use crate::services::discord::session_locator_fixture_test_support::PromotionRig;
-    let rig = PromotionRig::new(81190308).await;
-    sqlx::query("UPDATE sessions SET cwd=$1 WHERE id=$2")
-        .bind(rig.root.path().to_string_lossy().as_ref())
-        .bind(rig.id)
-        .execute(&rig.pool)
-        .await
-        .unwrap();
-    let cwd = restore_session_cwd_from_db(
-        Some(&rig.pool),
-        &rig.shared.token_hash,
-        &crate::services::provider::ProviderKind::Claude,
-        "unrelated-preferred-name",
-        rig.channel.get(),
-    )
-    .unwrap();
-    assert_eq!(cwd.path, rig.root.path().to_string_lossy());
-    rig.finish().await;
 }

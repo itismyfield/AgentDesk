@@ -211,7 +211,7 @@ pub fn should_emit_drift_warn(tmux_session_name: &str) -> WarnDecision {
     decide_drift_warn(state, now, DRIFT_WARN_COOLDOWN)
 }
 
-fn note_pending_emission_count(
+pub fn note_pending_emission_count(
     tmux_session_name: &str,
     provider: &ProviderKind,
     channel_id: Option<u64>,
@@ -235,7 +235,7 @@ fn note_pending_emission_count(
     }
 }
 
-fn take_pending_emission_count(tmux_session_name: &str) -> u64 {
+pub fn take_pending_emission_count(tmux_session_name: &str) -> u64 {
     let mut map = DRIFT_STATE
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -382,7 +382,7 @@ pub(super) fn evaluate_drift_repair(inputs: &RepairInputs) -> RepairDecision {
 /// RAII guard that clears the `repair_inflight` flag on drop, so a panicking
 /// repair task can never leak the single-flight lock for a session.
 #[cfg(unix)]
-struct RepairInflightGuard {
+pub struct RepairInflightGuard {
     tmux_session_name: String,
 }
 
@@ -402,7 +402,7 @@ impl Drop for RepairInflightGuard {
 /// (held until the repair task ends) when the caller may proceed, or `None` when
 /// a repair is already inflight or the 60s cooldown has not elapsed.
 #[cfg(unix)]
-fn try_begin_repair(tmux_session_name: &str, now: Instant) -> Option<RepairInflightGuard> {
+pub fn try_begin_repair(tmux_session_name: &str, now: Instant) -> Option<RepairInflightGuard> {
     let mut map = DRIFT_STATE
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -473,7 +473,7 @@ pub fn on_idle_relay_drift(
 }
 
 #[cfg(unix)]
-async fn attempt_drift_repair(
+pub async fn attempt_drift_repair(
     shared: &Arc<SharedData>,
     provider: ProviderKind,
     tmux_session_name: &str,
@@ -659,16 +659,13 @@ pub fn repair_attempt_recorded_for_tests(tmux_session_name: &str) -> bool {
         .is_some_and(|state| state.last_repair_attempt_at.is_some())
 }
 
+/// Serializes the tests that touch the process-global `DRIFT_STATE`.
+#[cfg(any(test, feature = "test-support"))]
+pub static DRIFT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Serializes tests that touch the process-global `DRIFT_STATE` so parallel
-    // execution can't clear another test's state mid-assertion (#3306 codex r1:
-    // `repair_cooldown_and_single_flight_gate` raced a peer's
-    // `reset_drift_state_for_tests`). Tests that only use a LOCAL `DriftState`
-    // or the IO-free `evaluate_drift_repair` core do not need it.
-    static DRIFT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[cfg(unix)]
     fn inputs() -> RepairInputs {
@@ -963,66 +960,5 @@ mod tests {
             "cooldown elapsed ⇒ a new repair attempt is allowed"
         );
         reset_drift_state_for_tests();
-    }
-
-    // A dead pane's pending emissions count as lost only for a session the host guard
-    // admits; a kept one is neither probed, repaired nor counted.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn drift_repair_counts_loss_only_for_what_the_host_guard_admits_pg() {
-        use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux};
-        use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-        use crate::services::discord::host_teardown_gate::test_support::channel_key;
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let _drift = DRIFT_TEST_LOCK.lock().await;
-        let tmux = ScriptedTmux::install();
-        let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
-        let shared = shared_on(&pool).await;
-        let repair = |name: String, channel: u64| {
-            let shared = shared.clone();
-            async move {
-                crate::services::tui_prompt_dedupe::register_tmux_channel(&name, channel);
-                note_pending_emission_count(&name, &ProviderKind::Claude, Some(channel), 3);
-                let guard = try_begin_repair(&name, Instant::now()).expect("first attempt");
-                attempt_drift_repair(&shared, ProviderKind::Claude, &name, guard).await;
-                take_pending_emission_count(&name)
-            }
-        };
-        let channel_of = |n: usize| 1_479_671_301_387_063_000 + n as u64;
-        for (n, case) in Case::ALL.into_iter().enumerate() {
-            let name = format!("AgentDesk-claude-p4c1-drift-{n}");
-            let key = channel_key(&shared, &name);
-            case.seed(&pool, &key, &name, channel_of(n)).await;
-            let kept = repair(name, channel_of(n)).await;
-            assert_eq!(kept, if case.admitted() { 0 } else { 3 }, "{case:?}");
-            let probed = tmux
-                .take_calls()
-                .iter()
-                .any(|c| c.starts_with("has-session"));
-            assert_eq!(
-                probed,
-                case.admitted(),
-                "{case:?}: probed only once admitted"
-            );
-        }
-
-        let legacy = Case::Stored(super::super::host_teardown_gate::test_support::Stored::Legacy);
-        let [probe_error, unread] =
-            ["probe-error", "unread"].map(|tag| format!("AgentDesk-claude-p4c1-drift-{tag}"));
-        for (name, n) in [(&probe_error, 80), (&unread, 81)] {
-            let key = channel_key(&shared, name);
-            legacy.seed(&pool, &key, name, channel_of(n)).await;
-        }
-        tmux.fail_probes(true);
-        let kept = repair(probe_error, channel_of(80)).await;
-        assert_eq!(kept, 3, "a failed probe is not death");
-        tmux.fail_probes(false);
-        pool.close().await;
-        assert_eq!(
-            repair(unread, channel_of(81)).await,
-            3,
-            "a failed row read defers"
-        );
-        db.drop().await;
     }
 }

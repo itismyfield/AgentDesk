@@ -1,11 +1,15 @@
 //! Restart settles an admitted Herdr terminal from its persisted kind without inventing one; a prior
 //! process's unadmitted turn ends as a restart without settlement ends it.
-use super::*;
+use crate::services::agent_protocol::{NativeTerminalKind, RuntimeHandoffKind};
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{busy_turn, channel_key};
+use crate::services::discord::inflight::{
+    InflightTurnState, inflight_runtime_root, inflight_state_path,
+};
 use crate::services::discord::recovery_engine::herdr_admitted_restart::ADMITTED_ABORT_NOTICE;
 use crate::services::discord::recovery_engine::herdr_admitted_restart::test_hooks::STOP_AFTER_ACK;
 use crate::services::discord::recovery_engine::o_cut_recorder::DiscordRecorder;
+use crate::services::provider::ProviderKind;
 use crate::services::provider::cancel_token_claude_interrupt::{
     HERDR_SETTLEMENT_OVERRIDE, HerdrSubmission,
 };

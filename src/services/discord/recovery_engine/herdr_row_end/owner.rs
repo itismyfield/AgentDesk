@@ -42,7 +42,7 @@ pub fn restarted_herdr_hold(
 
 /// The automatic dequeue's hold: logs it, asks for the row's end, and arms the slow backstop so a
 /// clear another owner makes is still read.
-pub(in crate::services::discord) async fn hold_queue(
+pub async fn hold_queue(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
