@@ -372,35 +372,43 @@ mod tests {
 
     #[test]
     fn classifier_reports_probe_degradation_reasons() {
-        let result = classify_provider(
-            "codex",
-            ProviderRuntimeRole::Gateway,
-            ProviderProbeSignals {
-                connected: false,
-                restart_pending: true,
-                reconcile_done: false,
-                reconcile_age: Duration::ZERO,
-                deferred_hooks: 2,
-                queue_depth: 3,
-                recovering_channels: 1,
-                tui_output_requires_gateway: false,
-                role_expected_standby: false,
-            },
-        );
+        for (role, gateway_reason) in [
+            (ProviderRuntimeRole::Gateway, "provider:codex:disconnected"),
+            (
+                ProviderRuntimeRole::Standby,
+                "provider:codex:gateway_standby",
+            ),
+        ] {
+            let result = classify_provider(
+                "codex",
+                role,
+                ProviderProbeSignals {
+                    connected: false,
+                    restart_pending: true,
+                    reconcile_done: false,
+                    reconcile_age: Duration::ZERO,
+                    deferred_hooks: 2,
+                    queue_depth: 3,
+                    recovering_channels: 1,
+                    tui_output_requires_gateway: false,
+                    role_expected_standby: false,
+                },
+            );
 
-        assert_eq!(result.status, HealthStatus::Unhealthy);
-        assert!(!result.fully_recovered);
-        assert_eq!(
-            result.degraded_reasons,
-            [
-                "provider:codex:disconnected",
-                "provider:codex:restart_pending",
-                "provider:codex:reconcile_in_progress",
-                "provider:codex:deferred_hooks_backlog:2",
-                "provider:codex:pending_queue_depth:3",
-                "provider:codex:recovering_channels:1",
-            ]
-        );
+            assert_eq!(result.status, HealthStatus::Unhealthy);
+            assert!(!result.fully_recovered);
+            assert_eq!(
+                result.degraded_reasons,
+                [
+                    gateway_reason,
+                    "provider:codex:restart_pending",
+                    "provider:codex:reconcile_in_progress",
+                    "provider:codex:deferred_hooks_backlog:2",
+                    "provider:codex:pending_queue_depth:3",
+                    "provider:codex:recovering_channels:1",
+                ]
+            );
+        }
     }
 
     #[tokio::test]
@@ -554,39 +562,6 @@ mod tests {
             .await;
 
         assert!(!registry.all_providers_are_standby().await);
-    }
-
-    #[test]
-    fn standby_role_only_ignores_gateway_disconnect_and_masks_no_other_axis() {
-        let result = classify_provider(
-            "codex",
-            ProviderRuntimeRole::Standby,
-            ProviderProbeSignals {
-                connected: false,
-                restart_pending: true,
-                reconcile_done: false,
-                reconcile_age: Duration::ZERO,
-                deferred_hooks: 2,
-                queue_depth: 3,
-                recovering_channels: 1,
-                tui_output_requires_gateway: false,
-                role_expected_standby: false,
-            },
-        );
-
-        assert_eq!(result.status, HealthStatus::Unhealthy);
-        assert!(!result.fully_recovered);
-        assert_eq!(
-            result.degraded_reasons,
-            [
-                "provider:codex:gateway_standby",
-                "provider:codex:restart_pending",
-                "provider:codex:reconcile_in_progress",
-                "provider:codex:deferred_hooks_backlog:2",
-                "provider:codex:pending_queue_depth:3",
-                "provider:codex:recovering_channels:1",
-            ]
-        );
     }
 
     #[test]
