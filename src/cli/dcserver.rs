@@ -1013,7 +1013,7 @@ pub fn handle_dcserver(token: Option<String>) {
 
             for ws in &workspaces {
                 let ws_path = std::path::Path::new(ws);
-                if !ws_path.join(".git").exists() {
+                if !ws_path.join(".git").is_dir() {
                     continue;
                 }
                 if let Ok(output) = crate::services::git::GitCommand::new()
