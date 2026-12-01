@@ -556,41 +556,6 @@ mod thread_guard_stale_pure_tests {
         }
     }
 
-    /// Scoped env-var override for `AGENTDESK_ROOT_DIR`. Restores the
-    /// previous value (or removes the var) on drop. Used so the always-on
-    /// test does not leak state into adjacent test runs that may also rely
-    /// on the runtime root.
-    ///
-    /// #2444 follow-up: acquires `shared_test_env_lock()` so this writer
-    /// serializes with every other AGENTDESK_ROOT_DIR mutator in the test
-    /// binary (claude_tui::hook_relay, credential, integration tests etc),
-    /// closing the cross-module env race that survived the wave-D fix.
-    struct EnvRootGuard {
-        previous: Option<std::ffi::OsString>,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-    impl EnvRootGuard {
-        fn set(path: &std::path::Path) -> Self {
-            let lock = crate::config::shared_test_env_lock()
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-            unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", path) };
-            Self {
-                previous,
-                _lock: lock,
-            }
-        }
-    }
-    impl Drop for EnvRootGuard {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-            }
-        }
-    }
-
     /// #1456: a stale active-turn proof with no attached watcher and no live
     /// tmux owner must be classified as queue-blocked orphan state. The intake
     /// gate uses this to release the mailbox before the new user message takes
@@ -598,7 +563,7 @@ mod thread_guard_stale_pure_tests {
     #[test]
     fn stale_active_turn_proof_classifies_no_owner_as_queue_blocked_orphan() {
         let temp = tempfile::tempdir().expect("create temp runtime root");
-        let _guard = EnvRootGuard::set(temp.path());
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
 
         let provider = ProviderKind::Codex;
         let channel_id = 900_000_000_000_910u64;
@@ -644,7 +609,7 @@ mod thread_guard_stale_pure_tests {
     #[tokio::test]
     async fn queue_blocked_stale_active_turn_release_publishes_completion_event() {
         let temp = tempfile::tempdir().expect("create temp runtime root");
-        let _guard = EnvRootGuard::set(temp.path());
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
 
         let provider = ProviderKind::Codex;
         let channel_id = ChannelId::new(900_000_000_000_912);
@@ -713,7 +678,7 @@ mod thread_guard_stale_pure_tests {
     #[test]
     fn stale_active_turn_proof_preserves_explicit_background_status() {
         let temp = tempfile::tempdir().expect("create temp runtime root");
-        let _guard = EnvRootGuard::set(temp.path());
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
 
         let provider = ProviderKind::Codex;
         let channel_id = 900_000_000_000_911u64;

@@ -202,50 +202,37 @@ mod tests {
 
     #[test]
     fn live_human_preservation_requires_determinate_non_utility_identity() {
+        use UtilityBotUserIdResolution::*;
+
         let human_id = 4_247_301;
-
-        assert!(!live_sender_excluded_from_human_preservation(
-            &[],
-            human_id,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-        assert!(live_sender_excluded_from_human_preservation(
-            &[],
-            human_id,
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-        assert!(live_sender_excluded_from_human_preservation(
-            &[],
-            human_id,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unavailable,
-        ));
-    }
-
-    #[test]
-    fn live_known_automation_is_excluded_even_with_false_bot_flag() {
         let automation_id = 4_247_302;
-
-        assert!(live_sender_excluded_from_human_preservation(
-            &[],
-            automation_id,
-            UtilityBotUserIdResolution::Resolved(automation_id),
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-        assert!(live_sender_excluded_from_human_preservation(
-            &[],
-            automation_id,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Resolved(automation_id),
-        ));
-        assert!(live_sender_excluded_from_human_preservation(
-            &[automation_id],
-            automation_id,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
+        let allowlist = [automation_id];
+        for (allowed, author, first, second, expected) in [
+            (&[][..], human_id, Unconfigured, Unconfigured, false),
+            (&[], human_id, Unavailable, Unconfigured, true),
+            (&[], human_id, Unconfigured, Unavailable, true),
+            (
+                &[],
+                automation_id,
+                Resolved(automation_id),
+                Unconfigured,
+                true,
+            ),
+            (
+                &[],
+                automation_id,
+                Unconfigured,
+                Resolved(automation_id),
+                true,
+            ),
+            (&allowlist, automation_id, Unconfigured, Unconfigured, true),
+        ] {
+            assert_eq!(
+                live_sender_excluded_from_human_preservation(allowed, author, first, second),
+                expected,
+                "author={author}, first={first:?}, second={second:?}, allowed={allowed:?}",
+            );
+        }
     }
 
     #[test]

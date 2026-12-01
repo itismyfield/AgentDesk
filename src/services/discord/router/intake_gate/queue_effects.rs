@@ -341,18 +341,18 @@ mod schedule_post_enqueue_idle_drain_tests {
 
     #[test]
     fn schedules_when_enqueued_and_slot_idle() {
-        assert!(should_schedule_post_enqueue_idle_drain(true, false));
-    }
-
-    #[test]
-    fn skips_when_real_turn_holds_slot() {
-        assert!(!should_schedule_post_enqueue_idle_drain(true, true));
-    }
-
-    #[test]
-    fn skips_when_enqueue_was_refused() {
-        assert!(!should_schedule_post_enqueue_idle_drain(false, false));
-        assert!(!should_schedule_post_enqueue_idle_drain(false, true));
+        for (enqueued, active_turn, expected) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            assert_eq!(
+                should_schedule_post_enqueue_idle_drain(enqueued, active_turn),
+                expected,
+                "enqueued={enqueued}, active_turn={active_turn}",
+            );
+        }
     }
 }
 
@@ -362,35 +362,6 @@ mod duplicate_repair_interleaving_tests {
 
     use super::*;
     use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
-
-    struct ScopedRuntimeRoot {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        _temp: tempfile::TempDir,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl Drop for ScopedRuntimeRoot {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-            }
-        }
-    }
-
-    fn scoped_runtime_root() -> ScopedRuntimeRoot {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-        let temp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-        ScopedRuntimeRoot {
-            _lock: lock,
-            _temp: temp,
-            previous,
-        }
-    }
 
     fn queued_intervention(
         message_id: serenity::MessageId,
@@ -435,7 +406,7 @@ mod duplicate_repair_interleaving_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn generation_restart_duplicate_repair_converges_with_stored_queue_exit_owner() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         const QUEUED_GENERATION: u64 = 71;
         const RESTARTED_GENERATION: u64 = 72;
         let mut shared = crate::services::discord::make_shared_data_for_tests();
@@ -527,7 +498,7 @@ mod duplicate_repair_interleaving_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn reconcile_gate_duplicate_repair_preserves_static_pending_reaction() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         const QUEUED_GENERATION: u64 = 81;
         let shared = crate::services::discord::make_shared_data_for_tests();
         let http = Arc::new(serenity::Http::new("Bot test-token"));
@@ -1306,34 +1277,6 @@ mod channel_queued_placeholder_pure_tests {
 
         let picked = pick_channel_queued_placeholder(&cards, b, &queued);
         assert_eq!(picked, Some((a, card_a)), "B must coalesce onto A's card");
-    }
-
-    #[test]
-    fn reply_boundary_message_reuses_existing_card() {
-        // Same author, but the new message has a reply boundary so merge was
-        // skipped. Still must coalesce onto the single channel card.
-        let a = MessageId::new(900_000_000_000_010);
-        let b = MessageId::new(900_000_000_000_011);
-        let card_a = MessageId::new(710_000_000_000_010);
-        let cards = vec![(a, card_a)];
-        let queued = ids(&[a, b]);
-
-        let picked = pick_channel_queued_placeholder(&cards, b, &queued);
-        assert_eq!(picked, Some((a, card_a)));
-    }
-
-    #[test]
-    fn identical_resend_outside_dedup_window_reuses_card() {
-        // The identical-resend dedup only fires within 10s; a later identical
-        // re-send is enqueued as a new head but must still coalesce.
-        let a = MessageId::new(900_000_000_000_020);
-        let b = MessageId::new(900_000_000_000_021);
-        let card_a = MessageId::new(710_000_000_000_020);
-        let cards = vec![(a, card_a)];
-        let queued = ids(&[a, b]);
-
-        let picked = pick_channel_queued_placeholder(&cards, b, &queued);
-        assert_eq!(picked, Some((a, card_a)));
     }
 
     #[test]

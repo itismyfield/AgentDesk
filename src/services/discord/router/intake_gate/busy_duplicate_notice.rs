@@ -32,28 +32,18 @@ mod tests {
 
     #[test]
     fn silences_already_queued_source_id_duplicate_notice() {
-        assert!(should_silence(Some(
-            EnqueueRefusalReason::SourceIdAlreadyQueued
-        )));
-        assert!(should_silence(Some(
-            EnqueueRefusalReason::AlreadyActiveTurn
-        )));
-        assert!(should_silence(Some(
-            EnqueueRefusalReason::AbsorbedByActiveTurn
-        )));
-    }
+        use EnqueueRefusalReason::*;
 
-    #[test]
-    fn keeps_recent_resend_duplicate_notice_visible() {
-        assert!(!should_silence(Some(EnqueueRefusalReason::LastItemDedup)));
-    }
-
-    #[test]
-    fn keeps_queue_error_notice_visible() {
-        assert!(!should_silence(Some(
-            EnqueueRefusalReason::ActorUnreachable
-        )));
-        assert!(!should_silence(Some(EnqueueRefusalReason::MailboxClosed)));
-        assert!(!should_silence(None));
+        for (reason, expected) in [
+            (Some(SourceIdAlreadyQueued), true),
+            (Some(AlreadyActiveTurn), true),
+            (Some(AbsorbedByActiveTurn), true),
+            (Some(LastItemDedup), false),
+            (Some(ActorUnreachable), false),
+            (Some(MailboxClosed), false),
+            (None, false),
+        ] {
+            assert_eq!(should_silence(reason), expected, "{reason:?}");
+        }
     }
 }
