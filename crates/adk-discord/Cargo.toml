@@ -1,0 +1,93 @@
+[package]
+name = "adk-discord"
+version = "0.1.3"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+path = "../../src/adk_discord_lib.rs"
+
+[features]
+test-support = [
+    "adk-base/test-support",
+    "adk-engine/test-support",
+    "adk-runtime/test-support",
+    "dep:adk-test-support",
+    "dep:axum",
+    "dep:filetime",
+    "dep:rquickjs",
+    "dep:tower",
+    "dep:tracing-subscriber",
+    "dep:url",
+    "dep:zstd",
+    "tokio/test-util",
+]
+
+[dependencies]
+adk-base = { path = "../adk-base" }
+adk-engine = { path = "../adk-engine" }
+adk-runtime = { path = "../adk-runtime" }
+adk-store = { path = "../adk-store" }
+adk-test-support = { path = "../adk-test-support", optional = true }
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "macros"], optional = true }
+base64 = "0.22"
+blake3 = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+chrono-tz = "0.10"
+dashmap = "6"
+dirs = "6.0.0"
+filetime = { version = "0.2", optional = true }
+futures = "0.3"
+hex = "0.4"
+libc = "0.2"
+notify = "7"
+poise = { version = "0.7", default-features = false, features = ["cache", "chrono", "handle_panics"] }
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query"] }
+rquickjs = { version = "0.9", features = ["bindgen", "classes", "properties", "parallel"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "cache", "native_tls_backend"] }
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "migrate", "macros", "chrono", "json", "uuid"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"], optional = true }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+url = { version = "2", optional = true }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+zstd = { version = "=0.13.3", default-features = false, optional = true }
+
+[dev-dependencies]
+adk-base = { path = "../adk-base", features = ["test-support"] }
+adk-engine = { path = "../adk-engine", features = ["test-support"] }
+adk-runtime = { path = "../adk-runtime", features = ["test-support"] }
+adk-test-support = { path = "../adk-test-support" }
+axum = { version = "0.8", features = ["ws", "macros"] }
+filetime = "0.2"
+rquickjs = { version = "0.9", features = ["bindgen", "classes", "properties", "parallel"] }
+tokio = { version = "1", features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+zstd = { version = "=0.13.3", default-features = false }
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+correctness = { level = "deny", priority = -1 }
+await_holding_lock = "deny"
+drop_non_drop = "deny"
+mistyped_literal_suffixes = "deny"
+large_enum_variant = "deny"
+result_large_err = "deny"
+too_many_arguments = "deny"
+type_complexity = "deny"
