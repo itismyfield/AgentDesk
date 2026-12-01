@@ -581,11 +581,11 @@ fn aged_marker_authorized_bot_settles_without_warning_but_fresh_trigger_recovers
 
 type ScopedRuntimeRoot = crate::config::TestRuntimeRootGuard;
 
-fn scoped_runtime_root() -> ScopedRuntimeRoot {
+pub(super) fn scoped_runtime_root() -> ScopedRuntimeRoot {
     ScopedRuntimeRoot::with_isolated_config()
 }
 
-fn message_id_with_age(sequence: u64, age: Duration) -> MessageId {
+pub(super) fn message_id_with_age(sequence: u64, age: Duration) -> MessageId {
     const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
     let age_ms = i64::try_from(age.as_millis()).expect("test age fits in i64 millis");
     let timestamp_ms = chrono::Utc::now().timestamp_millis() - age_ms;
@@ -594,7 +594,7 @@ fn message_id_with_age(sequence: u64, age: Duration) -> MessageId {
     MessageId::new((discord_ms << 22) | sequence)
 }
 
-fn discord_message(
+pub(super) fn discord_message(
     channel_id: ChannelId,
     message_id: MessageId,
     author_id: u64,
@@ -615,7 +615,7 @@ fn discord_message(
     message
 }
 
-fn write_checkpoint(
+pub(super) fn write_checkpoint(
     root: &std::path::Path,
     provider: &ProviderKind,
     channel_id: ChannelId,
