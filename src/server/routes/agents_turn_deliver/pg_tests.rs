@@ -585,7 +585,8 @@ mod s1a {
     use tokio::task::JoinHandle;
     use uuid::Uuid;
 
-    use super::super::{ADMISSION_ENABLED_FOR_TEST, DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
+    use super::super::DeliveryProbe;
+    use super::super::tests::deliver_with_probe;
     use super::{Arc, TestPostgresDb, deliver, router};
     use crate::db::imsg_reply::{
         AckOutcome, ActionAck, ClaimAction, Obligation, Purpose, ack_action, claim_action,
@@ -664,7 +665,7 @@ mod s1a {
         }
 
         async fn call(&self, enabled: bool, body: Value) -> Answer {
-            call(&self.app, "s1a-agent", enabled, self.probe(), body).await
+            deliver_with_probe(&self.app, "s1a-agent", enabled, self.probe(), &body).await
         }
 
         async fn row(&self, origin: &str) -> Obligation {
@@ -715,22 +716,6 @@ mod s1a {
         })
     }
 
-    async fn call(
-        app: &Router,
-        agent: &str,
-        enabled: bool,
-        probe: DeliveryProbe,
-        body: Value,
-    ) -> Answer {
-        let body = body.to_string();
-        ADMISSION_ENABLED_FOR_TEST
-            .scope(
-                enabled,
-                DELIVERY_PROBE_FOR_TEST.scope(probe, deliver(app, agent, &body)),
-            )
-            .await
-    }
-
     async fn parked(f: &Fixture, origin: &str) -> (JoinHandle<Answer>, Arc<Notify>) {
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -740,7 +725,10 @@ mod s1a {
             release: Some(release.clone()),
         };
         let (app, body) = (f.app.clone(), input(Some(origin), "status?", 200));
-        let task = tokio::spawn(async move { call(&app, "s1a-agent", true, probe, body).await });
+        let task =
+            tokio::spawn(
+                async move { deliver_with_probe(&app, "s1a-agent", true, probe, &body).await },
+            );
         tokio::time::timeout(Duration::from_secs(10), entered.notified())
             .await
             .expect("authorized admission must reach the parked delivery");
@@ -1674,7 +1662,7 @@ mod s1a {
             let mut on = InjectPane::new(on_channel, "external");
             on.stash(draft, true);
             let body = input(Some(guid), "status?\tunmeasured", 200);
-            let answer = call(&f.app, "s1b-on-stash", true, f.probe(), body).await;
+            let answer = deliver_with_probe(&f.app, "s1b-on-stash", true, f.probe(), &body).await;
             assert_eq!(answer.1["delivery"], "injected", "{}", answer.1);
             assert_eq!(on.applied(), ["C-s", "paste", "Enter"]);
             assert_eq!(on.read("composer").as_deref(), Some(draft));
