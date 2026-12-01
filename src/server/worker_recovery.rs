@@ -479,7 +479,7 @@ fn commit_fatal_exit(record: &FatalExhaustionRecord, shutdown: &Arc<AtomicBool>)
             worker = record.worker,
             recent_fatal_exits,
             window_secs = FATAL_CROSS_PROCESS_WINDOW.as_secs(),
-            "worker-local restart budget exhausted but the process already crash-looped on this worker within the window; holding Unhealthy(503) without exit for operator intervention"
+            "worker-local restart budget exhausted; cross-process guard is holding Unhealthy(503) for operator intervention"
         );
         return;
     }
@@ -545,7 +545,15 @@ fn record_and_check_cross_process_fatal_at(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let window_ms = FATAL_CROSS_PROCESS_WINDOW.as_millis() as i64;
-    let mut entries = load_fatal_ledger(path);
+    let mut entries = match load_fatal_ledger(path) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "failed to load worker fatal-exit ledger");
+            return CrossProcessDecision::HoldWithoutExit {
+                recent_fatal_exits: 0,
+            };
+        }
+    };
     // A future entry indicates backward wall-clock skew. Ignore it rather than
     // extending a stale crash-loop hold until the clock catches up.
     entries.retain(|entry| {
@@ -583,18 +591,12 @@ fn record_and_check_cross_process_fatal_at(
     CrossProcessDecision::Exit
 }
 
-fn load_fatal_ledger(path: &Path) -> Vec<FatalExitLedgerEntry> {
+fn load_fatal_ledger(path: &Path) -> io::Result<Vec<FatalExitLedgerEntry>> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => {
-            tracing::warn!(
-                path = %path.display(),
-                %error,
-                "failed to read worker fatal-exit ledger; treating as empty"
-            );
-            Vec::new()
-        }
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
 }
 
@@ -1258,7 +1260,7 @@ mod windows_contract {
                 record_and_check_cross_process_fatal_at(&path, "dispatch_outbox", 1_000),
                 CrossProcessDecision::Exit
             );
-            let persisted = load_fatal_ledger(&path);
+            let persisted = load_fatal_ledger(&path).expect("load persisted ledger");
             assert_eq!(persisted.len(), 1);
             assert_eq!(persisted[0].worker, "dispatch_outbox");
         }

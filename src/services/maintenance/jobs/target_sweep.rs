@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use crate::utils::format::safe_prefix;
+
 /// 50 GB threshold (bytes).
 pub const DISK_THRESHOLD_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 
@@ -133,9 +135,6 @@ pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
         });
     }
 
-    // Run: `cargo sweep --time <N>` in the workspace root. Output is parsed
-    // loosely for a "bytes freed" / "files removed" line; on parse miss we
-    // still report invocation success.
     let output = tokio::process::Command::new("cargo")
         .arg("sweep")
         .arg("--time")
@@ -144,8 +143,29 @@ pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
         .output()
         .await?;
 
+    const OUTPUT_EXCERPT_BYTES: usize = 512;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!(
+            "cargo sweep failed ({}): {}",
+            output.status,
+            safe_prefix(stderr.trim(), OUTPUT_EXCERPT_BYTES)
+        );
+    }
+
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let (removed_files, removed_bytes) = parse_cargo_sweep_output(&stdout);
+    if let Some(error) = stdout.lines().find(|line| line.starts_with("[ERROR] ")) {
+        anyhow::bail!(
+            "cargo sweep reported an error: {}",
+            safe_prefix(error, OUTPUT_EXCERPT_BYTES)
+        );
+    }
+    let (removed_files, removed_bytes) = parse_cargo_sweep_output(&stdout).ok_or_else(|| {
+        anyhow::anyhow!(
+            "unrecognized cargo sweep output: {}",
+            safe_prefix(stdout.trim(), OUTPUT_EXCERPT_BYTES)
+        )
+    })?;
 
     Ok(SweepReport {
         target_exists: true,
@@ -195,30 +215,41 @@ fn measure_dir_size(dir: &Path) -> Result<u64> {
     Ok(total)
 }
 
-/// Parse `cargo sweep` stdout for summary lines. `cargo-sweep` prints a line
-/// like `Total bytes cleaned: 1234567890` and per-file remove lines; we match
-/// the former and count the latter.
-fn parse_cargo_sweep_output(stdout: &str) -> (u64, u64) {
+fn parse_cargo_sweep_output(stdout: &str) -> Option<(u64, u64)> {
     let mut removed_files = 0u64;
-    let mut removed_bytes = 0u64;
+    let mut removed_bytes = None;
     for line in stdout.lines() {
-        let lower = line.to_ascii_lowercase();
-        if lower.contains("removing") {
+        let line = line.strip_prefix("[INFO] ").unwrap_or(line);
+        if let Some(summary) = line.strip_prefix("Cleaned ") {
+            let (amount, _) = summary.split_once(" from ")?;
+            removed_bytes = Some(parse_cleaned_amount(amount)?);
+        } else if let Some(rest) = line.strip_prefix("Total bytes cleaned:") {
+            let amount = rest.split_whitespace().next()?.replace(['_', ','], "");
+            removed_bytes = Some(amount.parse().ok()?);
+        } else if line.to_ascii_lowercase().contains("removing") {
             removed_files = removed_files.saturating_add(1);
         }
-        if let Some(rest) = line.split("cleaned:").nth(1) {
-            // Accept either bare integer or human-readable variants; keep it simple.
-            if let Some(num) = rest
-                .trim()
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.replace(['_', ','], "").parse::<u64>().ok())
-            {
-                removed_bytes = num;
-            }
-        }
     }
-    (removed_files, removed_bytes)
+    Some((removed_files, removed_bytes?))
+}
+
+fn parse_cleaned_amount(amount: &str) -> Option<u64> {
+    if amount == "nothing" {
+        return Some(0);
+    }
+    let (value, unit) = amount.split_once(' ')?;
+    let power = match unit {
+        "B" => 0,
+        "KiB" => 1,
+        "MiB" => 2,
+        "GiB" => 3,
+        "TiB" => 4,
+        _ => return None,
+    };
+    let bytes = value.parse::<f64>().ok()? * 1024_f64.powi(power);
+    (0.0..u64::MAX as f64)
+        .contains(&bytes)
+        .then_some(bytes.round() as u64)
 }
 
 #[cfg(test)]

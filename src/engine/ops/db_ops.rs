@@ -398,15 +398,8 @@ fn rewrite_insert_conflict(sql: &str, mode: ConflictMode) -> Result<Option<Strin
 }
 
 fn strip_prefix_ci<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    let prefix_len = prefix.len();
-    if value.len() < prefix_len {
-        return None;
-    }
-    if value[..prefix_len].eq_ignore_ascii_case(prefix) {
-        Some(&value[prefix_len..])
-    } else {
-        None
-    }
+    let (head, rest) = value.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
 }
 
 fn scan_double_quoted_identifier(sql: &str, start: usize) -> Option<(&str, String, usize)> {

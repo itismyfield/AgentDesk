@@ -5,14 +5,22 @@ pub(super) fn update_org_yaml_prompt_paths(root: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Ok(());
     }
-    let content = fs::read_to_string(&path)
+    let target = crate::utils::secret_file::replacement_target(&path)
+        .map_err(|e| format!("Failed to resolve '{}': {e}", path.display()))?;
+    let content = fs::read_to_string(&target)
         .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
     let mut yaml: serde_yaml::Value = serde_yaml::from_str(&content)
         .map_err(|e| format!("Failed to parse '{}': {e}", path.display()))?;
     rewrite_prompt_paths_yaml(&mut yaml, root);
     let rendered = serde_yaml::to_string(&yaml)
         .map_err(|e| format!("Failed to serialize '{}': {e}", path.display()))?;
-    fs::write(&path, rendered).map_err(|e| format!("Failed to write '{}': {e}", path.display()))
+    let permissions = fs::metadata(&target)
+        .map_err(|e| format!("Failed to read permissions of '{}': {e}", path.display()))?
+        .permissions();
+    crate::domain::atomic_write::prepare_with_permissions(&target, &rendered, permissions)
+        .and_then(|prepared| prepared.publish())
+        .map(|crate::domain::atomic_write::Published| ())
+        .map_err(|failure| format!("Failed to write '{}': {}", path.display(), failure.error))
 }
 
 fn rewrite_prompt_paths_yaml(value: &mut serde_yaml::Value, root: &Path) {
