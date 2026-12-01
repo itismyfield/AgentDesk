@@ -982,19 +982,11 @@ fn each_branch_that_shared_transcript_unresolved_now_names_itself() {
         "incarnation_not_alive_within_grace",
         "provider_unresolved",
     ];
-    for ((branch, actual), expected) in split_branch_reasons().into_iter().zip(expected) {
+    let produced = split_branch_reasons();
+    for ((branch, actual), expected) in produced.iter().copied().zip(expected) {
         assert_eq!(actual, expected, "branch: {branch}");
     }
-}
 
-/// The other half of the same claim, and the one a future "simplification"
-/// would break silently: no two branches may share a string. Asserted over the
-/// produced values rather than the expected ones, so collapsing two arms of
-/// `unknown_reason_str` back together fails here even if the fixtures still
-/// look distinct.
-#[test]
-fn the_five_branches_are_pairwise_distinguishable() {
-    let produced = split_branch_reasons();
     for (index, (branch, reason)) in produced.iter().enumerate() {
         for (other_branch, other_reason) in produced.iter().skip(index + 1) {
             assert_ne!(
@@ -1003,15 +995,9 @@ fn the_five_branches_are_pairwise_distinguishable() {
             );
         }
     }
-}
 
-/// And the overloaded string itself: `transcript_unresolved` answers for
-/// exactly one of the five now, so reading it off #adk-cc's detail entry
-/// identifies a branch instead of naming a set of five.
-#[test]
-fn transcript_unresolved_no_longer_answers_for_five_branches() {
     assert_eq!(
-        split_branch_reasons()
+        produced
             .iter()
             .filter(|(_, reason)| *reason == "transcript_unresolved")
             .count(),
@@ -1140,31 +1126,31 @@ fn a_ledger_inside_its_ttl_is_not_expired() {
 /// and expiring it would hide exactly that.
 #[test]
 fn a_live_executor_blocks_expiry_of_a_stale_ledger() {
-    let case = Case {
-        executor: ExecutorWitness::Present,
-        ..abandoned_ledger_case()
-    };
-    assert_eq!(
-        case.classify(),
-        unexpired_verdict(),
-        "a stale ledger with a live producer must stay in the judgement"
-    );
-}
-
-/// Over-expiry guard 3 — an unwitnessed producer. A spent probe budget or a
-/// probe that did not return is not evidence the session is gone, so it may not
-/// expire anything.
-#[test]
-fn an_unwitnessed_executor_blocks_expiry_of_a_stale_ledger() {
-    let case = Case {
-        executor: ExecutorWitness::Unwitnessed,
-        ..abandoned_ledger_case()
-    };
-    assert_eq!(
-        case.classify(),
-        unexpired_verdict(),
-        "an unwitnessed probe must never be read as an absent producer"
-    );
+    for (guard, case) in [
+        (
+            "live producer",
+            Case {
+                executor: ExecutorWitness::Present,
+                ..abandoned_ledger_case()
+            },
+        ),
+        (
+            "unwitnessed producer",
+            Case {
+                executor: ExecutorWitness::Unwitnessed,
+                ..abandoned_ledger_case()
+            },
+        ),
+        (
+            "undated ledger",
+            Case {
+                ledger_observed_at_epoch_ms: None,
+                ..abandoned_ledger_case()
+            },
+        ),
+    ] {
+        assert_eq!(case.classify(), unexpired_verdict(), "{guard}");
+    }
 }
 
 /// Over-expiry guard 4 — an outstanding obligation. This is the one that keeps
@@ -1215,21 +1201,6 @@ fn a_live_placeholder_or_rowless_active_turn_blocks_expiry() {
             "a mailbox-reported active turn ({rowless_turn:?}) must not be expired away"
         );
     }
-}
-
-/// Over-expiry guard 6 — an undated ledger. A clock that could not be read is
-/// not an old ledger, so `None` expires nothing.
-#[test]
-fn an_undated_ledger_is_never_expired() {
-    let case = Case {
-        ledger_observed_at_epoch_ms: None,
-        ..abandoned_ledger_case()
-    };
-    assert_eq!(
-        case.classify(),
-        unexpired_verdict(),
-        "an unreadable observation clock must not expire a ledger"
-    );
 }
 
 /// P2-3, the gate-position re-adjudication: expiry may never preempt a verdict
