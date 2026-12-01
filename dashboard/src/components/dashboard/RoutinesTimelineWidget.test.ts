@@ -4,6 +4,7 @@ import {
   describeRoutinePurpose,
   describeRoutineSchedule,
   sortRoutinesChronologically,
+  buildRoutineRunWindowModel,
   summarizeRoutineRunResult,
 } from "./RoutinesTimelineWidget";
 import type { TFunction } from "./model";
@@ -194,5 +195,51 @@ describe("RoutinesTimelineWidget helpers", () => {
     expect(result.structured).toBe(false);
     expect(result.summary).toBeNull();
     expect(result.rawPreview).toContain('"nested"');
+  });
+
+  it("builds a read-only [0, 1440] KST RunWindow model from nearest enabled or selected routine", () => {
+    const now = Date.parse("2026-12-01T01:20:00Z"); // 10:20 KST (620m)
+    const model = buildRoutineRunWindowModel(
+      [
+        routineFixture({
+          id: "later",
+          name: "afternoon-sync",
+          next_due_at: "2026-12-01T06:00:00Z", // 15:00 KST (900m)
+          timeout_secs: 1800,
+        }),
+        routineFixture({
+          id: "soon",
+          name: "lunch-check",
+          agent_id: "personal-obiseo",
+          next_due_at: "2026-12-01T03:30:00Z", // 12:30 KST (750m)
+          timeout_secs: 1200,
+        }),
+      ],
+      now,
+      "ko",
+      koT,
+    );
+    expect(model).not.toBeNull();
+    expect(model!.routine.id).toBe("soon");
+    expect(model!.range).toEqual([0, 1440]);
+    expect(model!.nowMin).toBe(620);
+    expect(model!.startMin).toBe(750);
+    expect(model!.endMin).toBe(770);
+    expect(model!.agent?.name).toBe("원비서");
+
+    const selectedModel = buildRoutineRunWindowModel(
+      [
+        routineFixture({ id: "soon", name: "lunch-check", next_due_at: "2026-12-01T03:30:00Z" }),
+        routineFixture({ id: "later", name: "afternoon-sync", next_due_at: "2026-12-01T06:00:00Z", timeout_secs: 2400 }),
+      ],
+      now,
+      "ko",
+      koT,
+      "later",
+    );
+    expect(selectedModel?.routine.id).toBe("later");
+    expect(selectedModel?.isSelected).toBe(true);
+    expect(selectedModel?.startMin).toBe(900);
+    expect(selectedModel?.endMin).toBe(940);
   });
 });

@@ -176,5 +176,13 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(board.querySelector("[role='grid']")?.getAttribute("aria-label")).toBe("Sessions by day");
     expect(board.querySelector(".aui-scheduled-runs-agents")?.getAttribute("aria-label")).toBe("Highlight agent");
     expect(board.textContent).not.toMatch(/[가-힣]/);
+
+    const runWindow = container.querySelector<HTMLElement>("[data-testid='routines-run-window']")!;
+    expect(runWindow).toBeTruthy();
+    expect(runWindow.querySelector(".aui-run-window")).toBeTruthy();
+    expect(runWindow.querySelectorAll("[role='slider']")).toHaveLength(0);
+    expect(runWindow.textContent).toContain("Next active routine daily window (KST · read-only)");
+    expect(runWindow.textContent).toContain("09:00");
+    expect(runWindow.textContent).not.toMatch(/[가-힣]/);
   });
 });

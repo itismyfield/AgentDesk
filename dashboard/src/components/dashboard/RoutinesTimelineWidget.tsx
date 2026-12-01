@@ -8,6 +8,7 @@ import { Button } from "../../kit/free/button-clean";
 import { EmptyState } from "../../kit/free/empty-state-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { Switch } from "../../kit/free/switch-clean";
+import { RunWindow, type WindowAgent } from "../../kit/pro/run-window";
 import { ScheduledRuns, type ScheduleAgent, type ScheduleDay, type ScheduledRunsLabels, type ScheduledTask } from "../../kit/pro/scheduled-runs";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import { useNow } from "../../lib/useNow";
@@ -20,7 +21,7 @@ import { useToast } from "../common/overlay/ToastProvider";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import type { TFunction } from "./model";
 import { RoutineDetailBody, RoutineDetailPane, routineDetailTitle } from "./RoutineDetail";
-import { describeRoutinePurpose, describeRoutineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, parseTime, ROUTINE_FILTERS, runStatusLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, type RoutineTone } from "./routineModel";
+import { describeRoutinePurpose, describeRoutineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, isRoutineRunning, parseTime, ROUTINE_FILTERS, runStatusLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, type RoutineTone } from "./routineModel";
 
 export { describeRoutinePurpose, describeRoutineSchedule, sortRoutinesChronologically, summarizeRoutineRunResult } from "./routineModel";
 export type { RoutineRunResultSummary } from "./routineModel";
@@ -37,6 +38,8 @@ function useDiscordGuildId(sampleChannelId: string | null): string | null {
   return guildId;
 }
 
+const KST_OFFSET_MS = 9 * 3_600_000;
+const DAY_MINUTES = 1440;
 const DOT_TONE: Record<RoutineTone, DotTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
 const CHIP_TONE: Record<RoutineTone, ChipTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
 const DAY_LABELS: Record<"ko" | "en" | "ja" | "zh", readonly string[]> = {
@@ -53,6 +56,26 @@ const SESSION_LABELS: Record<"ko" | "en" | "ja" | "zh", string[]> = {
 };
 const sessionBand = (h: number) => (h < 9 ? 0 : h < 15 ? 1 : h < 20 ? 2 : 3);
 
+function toKstMinutesFromMidnight(epochMs: number): number {
+  const kst = new Date(epochMs + KST_OFFSET_MS);
+  return kst.getUTCHours() * 60 + kst.getUTCMinutes();
+}
+
+function toKstDateKey(epochMs: number): string {
+  return new Date(epochMs + KST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function parseCronStartMinutes(schedule: string | null | undefined): number | null {
+  if (!schedule) return null;
+  const match = schedule.trim().match(/^(\d{1,2})(?:,\d{1,2})*\s+(\d{1,2})(?:-\d{1,2})?\s+/);
+  if (!match) return null;
+  const minute = Number(match[1]);
+  const hour = Number(match[2]);
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) return null;
+  return hour * 60 + minute;
+}
+
 function resolveRoutineAgent(
   agentId: string,
   language: "ko" | "en" | "ja" | "zh",
@@ -68,6 +91,100 @@ function resolveRoutineAgent(
         : agentId.replace(/^(?:personal|team|agent|bot)-/i, "");
   const name = matched ? localeName(language, matched) : fallbackName || agentId;
   return { name, mark: botAvatarStill(botAvatarFor(matched?.id ?? agentId, rosterMap)) };
+}
+
+export interface RoutineRunWindowModel {
+  routine: RoutineRecord;
+  range: [number, number];
+  startMin: number;
+  endMin: number;
+  nowMin: number;
+  purpose: string;
+  agent?: WindowAgent;
+  isSelected: boolean;
+  isLiveRunning: boolean;
+  dueTomorrowOrLater: boolean;
+}
+
+/** Builds a read-only [0, 1440] KST daily RunWindow summary from the selected or nearest enabled routine. */
+export function buildRoutineRunWindowModel(
+  routines: RoutineRecord[],
+  now: number,
+  language: "ko" | "en" | "ja" | "zh",
+  t: TFunction,
+  selectedRoutineId?: string | null,
+  workspaceAgents?: readonly Agent[] | null,
+): RoutineRunWindowModel | null {
+  const nowMin = toKstMinutesFromMidnight(now);
+  const todayKey = toKstDateKey(now);
+
+  const extractSlot = (routine: RoutineRecord) => {
+    const liveRunning = isRoutineRunning(routine);
+    const dueMs = parseTime(routine.next_due_at);
+    const startedMs = parseTime(routine.last_run?.started_at) ?? parseTime(routine.last_run_at);
+    const rawStartMin = liveRunning
+      ? toKstMinutesFromMidnight(startedMs ?? now)
+      : dueMs != null
+        ? toKstMinutesFromMidnight(dueMs)
+        : parseCronStartMinutes(routine.schedule);
+    if (rawStartMin == null) return null;
+
+    const durationMin =
+      typeof routine.timeout_secs === "number" && Number.isFinite(routine.timeout_secs) && routine.timeout_secs > 0
+        ? Math.max(15, Math.min(240, Math.round(routine.timeout_secs / 60)))
+        : 30;
+    const startMin = Math.max(0, Math.min(DAY_MINUTES - 10, rawStartMin));
+    const endMin = Math.min(DAY_MINUTES, Math.max(startMin + 10, rawStartMin + durationMin));
+    const dueTomorrowOrLater = dueMs != null && dueMs > now && toKstDateKey(dueMs) > todayKey;
+    return { routine, startMin, endMin, dueMs, liveRunning, dueTomorrowOrLater };
+  };
+
+  let picked: (ReturnType<typeof extractSlot> & { isSelected: boolean }) | null = null;
+  if (selectedRoutineId) {
+    const selected = routines.find((item) => item.id === selectedRoutineId);
+    const slot = selected ? extractSlot(selected) : null;
+    if (slot) picked = { ...slot, isSelected: true };
+  }
+
+  if (!picked) {
+    const candidates = routines
+      .filter((item) => item.status === "enabled")
+      .map((item) => extractSlot(item))
+      .filter((slot): slot is NonNullable<ReturnType<typeof extractSlot>> => slot !== null)
+      .sort((a, b) => {
+        if (a.liveRunning !== b.liveRunning) return a.liveRunning ? -1 : 1;
+        const aFutureDue = a.dueMs != null && a.dueMs >= now ? a.dueMs - now : null;
+        const bFutureDue = b.dueMs != null && b.dueMs >= now ? b.dueMs - now : null;
+        if (aFutureDue != null && bFutureDue != null) return aFutureDue - bFutureDue;
+        if (aFutureDue != null) return -1;
+        if (bFutureDue != null) return 1;
+        const aForwardMin = (a.startMin - nowMin + DAY_MINUTES) % DAY_MINUTES;
+        const bForwardMin = (b.startMin - nowMin + DAY_MINUTES) % DAY_MINUTES;
+        return aForwardMin - bForwardMin || a.routine.name.localeCompare(b.routine.name);
+      });
+    if (candidates[0]) {
+      picked = { ...candidates[0], isSelected: false };
+    }
+  }
+
+  if (!picked) return null;
+
+  const agentMeta = picked.routine.agent_id
+    ? resolveRoutineAgent(picked.routine.agent_id, language, workspaceAgents)
+    : undefined;
+
+  return {
+    routine: picked.routine,
+    range: [0, DAY_MINUTES],
+    startMin: picked.startMin,
+    endMin: picked.endMin,
+    nowMin,
+    purpose: describeRoutinePurpose(picked.routine, t),
+    agent: picked.routine.agent_id && agentMeta ? { id: picked.routine.agent_id, name: agentMeta.name } : undefined,
+    isSelected: picked.isSelected,
+    isLiveRunning: picked.liveRunning,
+    dueTomorrowOrLater: picked.dueTomorrowOrLater,
+  };
 }
 
 export function buildScheduledRunsModel(
@@ -185,6 +302,10 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
   const sortedRoutines = useMemo(() => sortRoutinesChronologically(routines), [routines]);
   const activeCount = routines.filter((r) => r.status === "enabled").length;
   const selectedRoutine = selectedRoutineId ? routines.find((r) => r.id === selectedRoutineId) ?? null : null;
+  const runWindowModel = useMemo(
+    () => buildRoutineRunWindowModel(routines, now, language, t, selectedRoutineId, workspaceAgents),
+    [language, now, routines, selectedRoutineId, t, workspaceAgents],
+  );
   const scheduleBoard = useMemo(() => buildScheduledRunsModel(routines, now, language, t, workspaceAgents), [language, now, routines, t, workspaceAgents]);
   const scheduleLabels = useMemo<Partial<ScheduledRunsLabels>>(() => ({
     title: m("7일 실행 배치표", "7-day routine board", "7日間ルーチン配置表", "7日例程排程表"),
@@ -358,6 +479,9 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
   ) : null;
 
   const refreshLabel = m("루틴 새로고침", "Refresh routines", "ルーチンを再読み込み", "刷新例程");
+  const runWindowTitle = runWindowModel?.isSelected
+    ? m("선택한 루틴 일간 실행 창 (KST · 읽기 전용)", "Selected routine daily window (KST · read-only)", "選択ルーチンの日次実行枠（KST · 読み取り専用）", "所选例程日间运行窗口（KST · 只读）")
+    : m("다음 활성 루틴 일간 실행 창 (KST · 읽기 전용)", "Next active routine daily window (KST · read-only)", "次回有効ルーチンの日次実行枠（KST · 読み取り専用）", "下次活跃例程日间运行窗口（KST · 只读）");
 
   return (
     <div className="flex min-w-0 flex-col gap-3.5" data-testid="routines-timeline" aria-busy={loading}>
@@ -391,6 +515,50 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
         <EmptyState data-testid="routines-empty" icon={<CalendarDays size={18} aria-hidden />} title={m("표시할 루틴이 없어요.", "No routines to show.")} text={filter === "all" ? m("에이전트에게 정기 작업을 맡기면 이곳에 반복 예약이 나타나요.", "Routines appear here once an agent takes on recurring work.") : m("이 상태의 루틴이 없어요.", "No routines have this status.")} action={filter === "all" ? undefined : <Button variant="secondary" size="sm" onClick={() => setFilter("all")}>{filterLabel("all", t)}</Button>} />
       ) : (
         <>
+          {runWindowModel ? (
+            <section
+              data-testid="routines-run-window"
+              className="min-w-0 [&_.aui-run-window]:h-auto! [&_.aui-run-window]:max-w-none! [&_.aui-run-window-frame]:gap-2! [&_.aui-run-window-frame]:px-3.5! [&_.aui-run-window-frame]:py-3! [&_.aui-run-window-ruler]:h-11!"
+            >
+              <RunWindow
+                range={runWindowModel.range}
+                start={runWindowModel.startMin}
+                end={runWindowModel.endMin}
+                now={runWindowModel.nowMin}
+                agent={runWindowModel.agent}
+                label={runWindowModel.purpose}
+                title={runWindowTitle}
+                labels={{
+                  title: runWindowTitle,
+                  label: runWindowModel.purpose,
+                  actionLabel: m("열기", "Open", "開く", "打开"),
+                  windowSlider: m("실행 창", "Window", "実行枠", "窗口"),
+                  startSlider: m("시작", "Start", "開始", "开始"),
+                  endSlider: m("종료", "End", "終了", "结束"),
+                  runningNow: runWindowModel.isLiveRunning
+                    ? m("현재 실행 중", "Running now", "現在実行中", "正在运行")
+                    : m("예정 실행 시간대 (KST)", "In scheduled window (KST)", "予定実行時間帯 (KST)", "处于预定时间窗 (KST)"),
+                  startsIn: (dur) =>
+                    m(`KST 기준 ${dur} 후 시작`, `Starts in ${dur} (KST)`, `KST基準 ${dur}後に開始`, `KST 基准 ${dur}后开始`),
+                  endedAgo: (dur) =>
+                    runWindowModel.dueTomorrowOrLater
+                      ? m(
+                          `금일 창 ${dur} 전 경과 · 다음 예정 대기`,
+                          `Today's slot passed ${dur} ago · awaiting next due`,
+                          `本日の枠は${dur}前に経過 · 次回待機中`,
+                          `今日窗口已过 ${dur} · 等待下次运行`,
+                        )
+                      : m(
+                          `금일 창 ${dur} 전 종료`,
+                          `Window ended ${dur} ago`,
+                          `本日の枠は${dur}前に終了`,
+                          `今日窗口于 ${dur}前结束`,
+                        ),
+                }}
+              />
+            </section>
+          ) : null}
+
           <section
             data-testid="routines-scheduled-runs"
             className="min-w-0 overflow-x-auto [scrollbar-width:thin] [&_.aui-scheduled-runs]:max-w-none! [&_.aui-scheduled-runs-agent-mark_img]:size-4! [&_.aui-scheduled-runs-board]:min-w-[684px]! [&_.aui-scheduled-runs-board-scroll]:overflow-x-auto! [&_.aui-scheduled-runs-body]:gap-2.5! [&_.aui-scheduled-runs-body]:p-2! [&_.aui-scheduled-runs-card]:h-[60px]! [&_.aui-scheduled-runs-card]:cursor-default! [&_.aui-scheduled-runs-card-mark_img]:size-3.5! [&_.aui-scheduled-runs-cell]:h-auto! [&_.aui-scheduled-runs-cell]:min-h-[40px]! [&_.aui-scheduled-runs-cell]:pb-3.5! [&_.aui-scheduled-runs-detail-hint]:hidden! [&_.aui-scheduled-runs-head]:min-h-9! [&_.aui-scheduled-runs-head]:py-1! [&_.aui-scheduled-runs-modes]:hidden! [&_.aui-scheduled-runs-queue]:min-h-0! [&_.aui-scheduled-runs-queue-list]:max-h-[256px]! [&_.aui-scheduled-runs-row]:grid-cols-[68px_repeat(var(--aui-scheduled-runs-days),minmax(0,1fr))]! [&_.aui-scheduled-runs-slot]:h-[64px]! [&_.aui-scheduled-runs-tapmove]:hidden!"
