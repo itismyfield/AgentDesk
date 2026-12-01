@@ -582,7 +582,8 @@ def discover_pg_inventory(
     Supported indirect references are bare/free-function calls, fully-qualified
     free functions, single- and multi-segment associated calls, and UFCS calls of
     the form ``<Type as Trait>::method()``. Names resolve through nested ``use …::*``
-    globs and ``use`` re-exports, and a path starting at a child module is relative to it.
+    globs and ``use`` re-exports. A body-local import can start at a module-scope
+    alias, and a path starting at a child module is relative to that module.
     Test and helper bodies use the same reference extractor and both mask
     block-local functions and impls. A test that re-runs the test binary
     (``current_exe`` with ``--exact``) needs PG when a test named by a string
@@ -612,10 +613,10 @@ def discover_pg_inventory(
     # A path into a workspace crate whose items were not loaded would otherwise read as non-PG.
     unloaded = set(workspace_crates) - set(dependencies)
     unloaded_hits: dict[tuple[str, ...], str] = {}
-    # Test-only modules of loaded dependencies; a named path into one that resolves nowhere is unanalysable.
+    # Test-only modules provide the scope for unresolved fixture diagnostics.
     test_modules: set[tuple[str, ...]] = set()
     dead_ends: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
-    # Every item a dependency declares, test or production, so a production item is never a dead end.
+    # Declarations in files with test support include items that carry no call-graph edges.
     declared: set[tuple[tuple[str, ...], str]] = set()
     test_item_hits: dict[tuple[str, ...], str] = {}
     reaching = [""]
@@ -636,7 +637,7 @@ def discover_pg_inventory(
     known_modules: set[tuple[str, ...]] = {base for bases in inventory.modules.values() for base in bases}
     module_uses: list[tuple[tuple[str, ...], str]] = []
 
-    def absolute_path(module: tuple[str, ...], raw: str) -> tuple[str, ...]:
+    def absolute_path(module: tuple[str, ...], raw: str, aliases=None) -> tuple[str, ...]:
         parts = tuple(part for part in raw.strip().split("::") if part)
         if not parts:
             return ()
@@ -649,16 +650,21 @@ def discover_pg_inventory(
             while drop < len(parts) and parts[drop] == "super":
                 drop += 1
             return (*module[: max(0, len(module) - drop)], *parts[drop:])
+        if alias := (aliases or {}).get(parts[0]):
+            return (*alias, *parts[1:])
         if (*module, parts[0]) in known_modules:
             return (*module, *parts)
         return parts
 
-    def import_bindings(module: tuple[str, ...], raw: str):
+    def import_bindings(module: tuple[str, ...], raw: str, aliases=None):
         for entry in _use_tree_entries(raw):
             target_text, separator, alias = entry.partition(" as ")
-            target = absolute_path(module, target_text)
+            target_text = target_text.strip()
+            target = absolute_path(module, target_text, aliases)
             if target:
-                yield alias.strip() if separator else target[-1], target
+                inherited = target_text.partition("::")[0] in (aliases or {})
+                binding = target_text.rpartition("::")[2] if inherited else target[-1]
+                yield alias.strip() if separator else binding, target, inherited
 
     def nested(offset: int, ranges: Iterable[tuple[int, int]]) -> bool:
         return any(start < offset < end for start, end in ranges)
@@ -689,14 +695,14 @@ def discover_pg_inventory(
             return (*reached_base, *tail)
 
         known_modules.update(logical_at(*_scope_at(item.start + 1, ranges)) for item in ranges)
-        if lent:
+        test_modules.update({logical_at()} if external else set())
+        test_modules.update(logical_at(*_scope_at(item.start + 1, ranges)) for item in ranges
+                            if _inside_test_region(item.start + 1, ranges, external))
+        if lent or external or any(item.is_test for item in ranges):
             declared.update((logical_at(*_scope_at(match.start(), ranges)), match.group("name"))
                             for pattern in (_FN, _TYPE_ITEM, _CONST) for match in pattern.finditer(clean))
             declared.update((logical_at(*_scope_at(match.start(), ranges)), match.group(1))
                             for match in _STRUCT.finditer(clean))
-            test_modules.update({logical_at()} if external else set())
-            test_modules.update(logical_at(*_scope_at(item.start + 1, ranges)) for item in ranges
-                                if _inside_test_region(item.start + 1, ranges, external))
         if lent and not external and not _CFG_TEST.search(clean):
             # A dependency file with no test region lends only its re-exports.
             module_uses.extend((logical_at(*_scope_at(use.start(), ranges)), use.group("path"))
@@ -827,7 +833,7 @@ def discover_pg_inventory(
 
     # Bound once every module is known, so a relative `use child::item` resolves under its module.
     for module, raw in module_uses:
-        for binding, target in import_bindings(module, raw):
+        for binding, target, _ in import_bindings(module, raw):
             if binding == "*":
                 wildcard_uses.setdefault(module, []).append(target[:-1])
             else:
@@ -856,11 +862,14 @@ def discover_pg_inventory(
 
     lookup_memo: dict[tuple[str, ...], set[tuple[tuple[str, ...], str, str]]] = {}
 
-    def lookup(target: tuple[str, ...], hops: int = 8, probe: bool = False) -> set[tuple[tuple[str, ...], str, str]]:
-        """Items at a path; a named (not glob-probed) path left unresolved in test support is recorded."""
+    def lookup(
+        target: tuple[str, ...], hops: int = 8, probe: bool = False, *, scoped_import=False
+    ) -> set[tuple[tuple[str, ...], str, str]]:
+        """Resolve items and report unresolved dependency or scoped-import references to test support."""
         found = lookup_items(target, hops)
         for dead in dead_ends.get(target, ()) if not found and not probe else ():
-            test_item_hits.setdefault(dead, reaching[0])
+            if scoped_import or dead[0] in dependencies:
+                test_item_hits.setdefault(dead, reaching[0])
         return found
 
     def lookup_items(target: tuple[str, ...], hops: int = 8) -> set[tuple[tuple[str, ...], str, str]]:
@@ -890,21 +899,21 @@ def discover_pg_inventory(
                 if heads:
                     break
             else:
-                if target[0] in dependencies and target[:-1] in test_modules and not any(
+                if target[:-1] in test_modules and target not in known_modules and not any(
                         (module, target[-1]) in declared for module in (target[:-1], *glob_bases(target[:-1]))):
                     dead.add(target)
         lookup_memo[target], dead_ends[target] = found, dead
         return set(found)
 
-    def resolve(module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=()) -> set[tuple[tuple[str, ...], str, str]]:
+    def resolve(
+        module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=(), *, scoped_import=False
+    ) -> set[tuple[tuple[str, ...], str, str]]:
         bindings = {**use_aliases.get(module, {}), **(local_aliases or {})}
         if "::" in raw:
-            parts = tuple(part for part in raw.split("::") if part)
-            alias = bindings.get(parts[0]) if parts else None
-            target = (*alias, *parts[1:]) if alias else absolute_path(module, raw)
-            return lookup(target) if target else set()
+            target = absolute_path(module, raw, bindings)
+            return lookup(target, scoped_import=scoped_import) if target else set()
         if raw in (local_aliases or {}):
-            return lookup(local_aliases[raw])
+            return lookup(local_aliases[raw], scoped_import=scoped_import)
         targets = set(by_path.get((module, raw), set()))
         alias = bindings.get(raw)
         if alias:
@@ -914,7 +923,7 @@ def discover_pg_inventory(
         return targets
 
     def resolve_call(
-        module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=(), methods=False
+        module: tuple[str, ...], raw: str, local_aliases=None, local_wildcards=(), methods=False, *, scoped_import=False
     ) -> set[tuple[tuple[str, ...], str, str]]:
         """Resolve a free call or one whole associated-call receiver path.
 
@@ -923,10 +932,10 @@ def discover_pg_inventory(
         ``a::b::TestDatabase`` receiver. Individual qualifier segments are never
         reinterpreted in the caller's module.
         """
-        targets = set(resolve(module, raw, local_aliases, local_wildcards))
+        targets = resolve(module, raw, local_aliases, local_wildcards, scoped_import=scoped_import)
         receiver, separator, method = raw.rpartition("::")
         if separator and not targets:
-            owners = resolve(module, receiver, local_aliases, local_wildcards)
+            owners = resolve(module, receiver, local_aliases, local_wildcards, scoped_import=scoped_import)
             if methods:
                 targets.update((owner[0], owner[1], "method:" + method) for owner in owners
                                if (owner[0], owner[1], "method:" + method) in item_raw)
@@ -940,13 +949,15 @@ def discover_pg_inventory(
         """Resolve body-local imports without leaking aliases into sibling tests."""
         local_aliases = {"Self": (*module, self_type)} if self_type else {}
         local_wildcards = []
+        scoped_imports = {}
         visible = list(body)
         for use in _USE.finditer(body if context is None else context):
-            for binding, target in import_bindings(module, use.group("path")):
+            for binding, target, inherited in import_bindings(module, use.group("path"), use_aliases.get(module)):
                 if binding == "*":
                     local_wildcards.append(target[:-1])
                 else:
                     local_aliases[binding] = target
+                    scoped_imports[binding] = inherited
             if context is None:
                 visible[use.start():use.end()] = " " * (use.end() - use.start())
         body = "".join(visible)
@@ -955,11 +966,14 @@ def discover_pg_inventory(
         occupied = [match.span() for match in (*calls, *ufcs_calls)]
         targets = set()
         for call in (*calls, *ufcs_calls):
+            path = call.group("path") if call.re is _CALL else call.group("type")
+            scoped_import = scoped_imports.get(path.partition("::")[0], False)
             if call.re is _UFCS_CALL and not methods:
-                found = resolve(module, call.group("type"), local_aliases, local_wildcards)
+                found = resolve(module, path, local_aliases, local_wildcards, scoped_import=scoped_import)
             else:
-                path = call.group("path") if call.re is _CALL else call.group("type") + "::" + call.group("method")
-                found = resolve_call(module, path, local_aliases, local_wildcards, methods)
+                if call.re is _UFCS_CALL:
+                    path += "::" + call.group("method")
+                found = resolve_call(module, path, local_aliases, local_wildcards, methods, scoped_import=scoped_import)
             targets.update(found)
             if call_sites is not None:
                 call_sites.extend((target, call.end() - 1) for target in found if target in item_raw)
@@ -1156,7 +1170,7 @@ def discover_pg_inventory(
                                 + ": names a workspace crate whose items were not loaded")
                         for target, reacher in sorted(unloaded_hits.items()))
         findings.extend(Finding("unresolved-test-support-item", reacher or "helper", "::".join(target)
-                                + ": names a dependency's test-support item the classifier cannot resolve")
+                                + ": names a test-support item the classifier cannot resolve")
                         for target, reacher in sorted(test_item_hits.items()))
     # A self-exec parent needs PG when a test it runs does; repeat until stable so cycles settle.
     paths = {name: path for name, path, *_rest in records}
@@ -1243,7 +1257,7 @@ def main(argv=None):
                 raise ValueError(f"lib suite selection mismatch: source={sorted(libraries)}, nextest={sorted(listed)}")
         except (OSError, ValueError) as exc:
             problems.append(f"nextest list: {exc}")
-        else:
+        if not problems:
             non_pg = sorted((binary, name) for binary, cases in listed.items() for name in cases
                             if name not in pg_by_binary[binary])
             result["non_pg"] = [name for binary, name in non_pg if binary == primary]
