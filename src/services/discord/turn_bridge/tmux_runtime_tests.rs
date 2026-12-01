@@ -42,28 +42,24 @@ fn provider_interrupt_on_keeps_the_session_and_uses_only_the_planned_key() {
 
 #[test]
 fn stale_inflight_message_hides_raw_subagent_notification() {
-    let message = stale_inflight_message(RAW_SUBAGENT);
-
-    assert!(message.contains("Subagent completed"));
-    assert!(message.contains("Read-only review complete."));
-    assert!(message.contains("[Interrupted by restart]"));
-    assert!(!message.contains("<subagent_notification>"));
-    assert!(!message.contains("agent_path"));
-    assert!(!message.contains("/tmp/private-agent"));
-    assert!(!message.contains("{\""));
-}
-
-#[test]
-fn handoff_interrupted_message_hides_raw_subagent_notification() {
-    let message = handoff_interrupted_message(InflightRestartMode::DrainRestart, RAW_SUBAGENT);
-
-    assert!(message.contains("Subagent completed"));
-    assert!(message.contains("Read-only review complete."));
-    assert!(message.contains("[Restart handoff incomplete]"));
-    assert!(!message.contains("<subagent_notification>"));
-    assert!(!message.contains("agent_path"));
-    assert!(!message.contains("/tmp/private-agent"));
-    assert!(!message.contains("{\""));
+    for (message, interruption) in [
+        (
+            stale_inflight_message(RAW_SUBAGENT),
+            "[Interrupted by restart]",
+        ),
+        (
+            handoff_interrupted_message(InflightRestartMode::DrainRestart, RAW_SUBAGENT),
+            "[Restart handoff incomplete]",
+        ),
+    ] {
+        assert!(message.contains(interruption), "{message}");
+        assert!(message.contains("Subagent completed"));
+        assert!(message.contains("Read-only review complete."));
+        assert!(!message.contains("<subagent_notification>"));
+        assert!(!message.contains("agent_path"));
+        assert!(!message.contains("/tmp/private-agent"));
+        assert!(!message.contains("{\""));
+    }
 }
 
 #[test]

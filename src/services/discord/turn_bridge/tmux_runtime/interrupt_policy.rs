@@ -215,18 +215,12 @@ mod claude_session_preserving_interrupt_tests {
 
     #[test]
     fn tui_pane_uses_escape_keystroke() {
-        assert_eq!(
-            claude_turn_interrupt_delivery(false),
-            ClaudeTurnInterruptDelivery::TuiEscape
-        );
-    }
-
-    #[test]
-    fn wrapper_pane_uses_stream_json_control_request() {
-        assert_eq!(
-            claude_turn_interrupt_delivery(true),
-            ClaudeTurnInterruptDelivery::StreamJsonControlRequest
-        );
+        for (wrapper_pane, expected) in [
+            (false, ClaudeTurnInterruptDelivery::TuiEscape),
+            (true, ClaudeTurnInterruptDelivery::StreamJsonControlRequest),
+        ] {
+            assert_eq!(claude_turn_interrupt_delivery(wrapper_pane), expected);
+        }
     }
 
     #[test]
