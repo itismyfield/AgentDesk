@@ -324,40 +324,6 @@ fn init_git_repo_for_wip_warning() -> Option<tempfile::TempDir> {
     Some(temp)
 }
 
-struct RuntimeRootGuard {
-    previous: Option<std::ffi::OsString>,
-    _root: tempfile::TempDir,
-}
-
-impl RuntimeRootGuard {
-    fn new() -> Self {
-        let root = tempfile::tempdir().expect("runtime root");
-        let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", root.path()) };
-        Self {
-            previous,
-            _root: root,
-        }
-    }
-}
-
-impl Drop for RuntimeRootGuard {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-            None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-        }
-    }
-}
-
-fn isolate_agentdesk_runtime_root() -> (
-    crate::config::test_env_lock::SharedTestEnvLockGuard,
-    RuntimeRootGuard,
-) {
-    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    (lock, RuntimeRootGuard::new())
-}
-
 fn wip_warning_inflight_state(
     provider: &ProviderKind,
     channel_id: u64,
@@ -391,36 +357,19 @@ fn wip_warning_inflight_state(
 }
 
 #[test]
-fn fresh_turn_discards_stale_status_panel_message_id() {
-    let mut state = test_inflight_state();
-    state.status_message_id = Some(99);
-
-    let status_panel_msg_id = status_panel_message_id_for_turn(&mut state, false);
-
-    assert_eq!(status_panel_msg_id, None);
-    assert_eq!(state.status_message_id, None);
-}
-
-#[test]
 fn resume_turn_preserves_status_panel_message_id() {
-    let mut state = test_inflight_state();
-    state.status_message_id = Some(99);
+    for (reuse, initial, expected) in [
+        (false, 99, None),
+        (true, 99, Some(99)),
+        (true, 9_100_000_000_000_000_123, None),
+    ] {
+        let mut state = test_inflight_state();
+        state.status_message_id = Some(initial);
+        let status_panel_msg_id = status_panel_message_id_for_turn(&mut state, reuse);
 
-    let status_panel_msg_id = status_panel_message_id_for_turn(&mut state, true);
-
-    assert_eq!(status_panel_msg_id, Some(MessageId::new(99)));
-    assert_eq!(state.status_message_id, Some(99));
-}
-
-#[test]
-fn resume_turn_discards_synthetic_status_panel_message_id() {
-    let mut state = test_inflight_state();
-    state.status_message_id = Some(9_100_000_000_000_000_123);
-
-    let status_panel_msg_id = status_panel_message_id_for_turn(&mut state, true);
-
-    assert_eq!(status_panel_msg_id, None);
-    assert_eq!(state.status_message_id, None);
+        assert_eq!(status_panel_msg_id, expected.map(MessageId::new));
+        assert_eq!(state.status_message_id, expected);
+    }
 }
 
 // #3560 codex review: default-OFF → default-ON migration guard. A turn that
@@ -429,101 +378,50 @@ fn resume_turn_discards_synthetic_status_panel_message_id() {
 // instead of orphaning the Discord message.
 #[tokio::test]
 async fn footer_migration_edits_and_clears_existing_separate_panel() {
-    let gateway = StatusPanelFallbackGateway::default();
-    let mut state = test_inflight_state();
-    state.status_message_id = Some(9_876_543_210);
+    let real = 9_876_543_210;
+    for (initial, expected_migrated, expected_edit) in [
+        (Some(real), true, Some(MessageId::new(real))),
+        (Some(9_100_000_000_000_000_123), true, None),
+        (None, false, None),
+    ] {
+        let gateway = StatusPanelFallbackGateway::default();
+        let mut state = test_inflight_state();
+        state.status_message_id = initial;
 
-    let migrated =
-        migrate_separate_status_panel_to_footer(&gateway, ChannelId::new(4321), &mut state).await;
+        let migrated =
+            migrate_separate_status_panel_to_footer(&gateway, ChannelId::new(4321), &mut state)
+                .await;
 
-    assert!(
-        migrated,
-        "an existing separate panel should report a migration"
-    );
-    assert_eq!(
-        state.status_message_id, None,
-        "handle must be cleared after migration"
-    );
-    let edited = gateway.edited_message_ids.lock().expect("edited ids lock");
-    assert_eq!(
-        edited.as_slice(),
-        &[MessageId::new(9_876_543_210)],
-        "the old separate panel must be edited exactly once"
-    );
-}
-
-// Synthetic-headless ids are not real Discord messages, so footer migration
-// clears the handle without issuing an edit.
-#[tokio::test]
-async fn footer_migration_skips_synthetic_headless_panel() {
-    let gateway = StatusPanelFallbackGateway::default();
-    let mut state = test_inflight_state();
-    state.status_message_id = Some(9_100_000_000_000_000_123);
-
-    let migrated =
-        migrate_separate_status_panel_to_footer(&gateway, ChannelId::new(4321), &mut state).await;
-
-    assert!(migrated);
-    assert_eq!(state.status_message_id, None);
-    assert!(
-        gateway
-            .edited_message_ids
-            .lock()
-            .expect("edited ids lock")
-            .is_empty(),
-        "synthetic-headless panels must not be edited"
-    );
-}
-
-// When no separate panel handle exists (footer mode from the start) the
-// migration is a no-op and reports nothing was migrated.
-#[tokio::test]
-async fn footer_migration_noop_without_existing_panel() {
-    let gateway = StatusPanelFallbackGateway::default();
-    let mut state = test_inflight_state();
-    state.status_message_id = None;
-
-    let migrated =
-        migrate_separate_status_panel_to_footer(&gateway, ChannelId::new(4321), &mut state).await;
-
-    assert!(!migrated);
-    assert_eq!(state.status_message_id, None);
-    assert!(
-        gateway
-            .edited_message_ids
-            .lock()
-            .expect("edited ids lock")
-            .is_empty()
-    );
-}
-
-#[test]
-fn completion_action_does_not_fallback_when_panel_text_already_committed() {
-    let panel_text = "응답 완료";
-
-    let action = status_panel_completion_action(None, panel_text, panel_text);
-
-    assert_eq!(action, StatusPanelCompletionAction::AlreadyCommitted);
-}
-
-#[test]
-fn completion_action_treats_synthetic_id_as_missing_target() {
-    let action = status_panel_completion_action(
-        Some(MessageId::new(9_100_000_000_000_000_123)),
-        "",
-        "응답 완료",
-    );
-
-    assert_eq!(action, StatusPanelCompletionAction::SendFallback);
+        assert_eq!(migrated, expected_migrated, "initial={initial:?}");
+        assert_eq!(state.status_message_id, None);
+        let edited = gateway.edited_message_ids.lock().expect("edited ids lock");
+        assert_eq!(
+            edited.as_slice(),
+            expected_edit.as_slice(),
+            "initial={initial:?}"
+        );
+    }
 }
 
 #[test]
 fn completion_action_edits_real_status_panel_message_id() {
-    let message_id = MessageId::new(1510319194921504931);
-
-    let action = status_panel_completion_action(Some(message_id), "", "응답 완료");
-
-    assert_eq!(action, StatusPanelCompletionAction::Edit(message_id));
+    use StatusPanelCompletionAction::{AlreadyCommitted, Edit, SendFallback};
+    let panel_text = "응답 완료";
+    let real = MessageId::new(1510319194921504931);
+    for (id, committed, expected) in [
+        (None, panel_text, AlreadyCommitted),
+        (
+            Some(MessageId::new(9_100_000_000_000_000_123)),
+            "",
+            SendFallback,
+        ),
+        (Some(real), "", Edit(real)),
+    ] {
+        assert_eq!(
+            status_panel_completion_action(id, committed, panel_text),
+            expected
+        );
+    }
 }
 
 // #3161: the bridge-path status-panel turn-aliasing gate. A NEWER follow-up
@@ -659,7 +557,7 @@ fn status_panel_completion_waits_for_visible_terminal_body() {
 
 #[tokio::test]
 async fn bridge_status_panel_completion_emits_background_agent_pending_payload() {
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_status_panel_v2_shared_for_tests();
     let gateway = StatusPanelFallbackGateway::default();
     let provider = ProviderKind::Claude;
@@ -697,7 +595,7 @@ async fn bridge_status_panel_completion_emits_background_agent_pending_payload()
 
 #[tokio::test]
 async fn foreign_mailbox_owner_cannot_complete_two_message_status_panel() {
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_status_panel_v2_shared_for_tests();
     let gateway = StatusPanelFallbackGateway::default();
     let provider = ProviderKind::Claude;
@@ -806,7 +704,7 @@ async fn foreign_mailbox_owner_cannot_complete_two_message_status_panel() {
 
 #[tokio::test]
 async fn foreign_mailbox_owner_cannot_complete_tui_direct_no_footer_arm() {
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_status_panel_v2_shared_for_tests();
     let gateway = StatusPanelFallbackGateway::default();
     let provider = ProviderKind::Claude;
@@ -866,7 +764,7 @@ async fn foreign_mailbox_owner_cannot_complete_tui_direct_no_footer_arm() {
 #[tokio::test]
 async fn bridge_status_panel_completion_producer_threads_sniffed_background_agent_pending() {
     for (pending, channel_raw) in [(true, 4_047_411), (false, 4_047_412)] {
-        let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+        let _runtime_root = crate::config::TestRuntimeRootGuard::new();
         let shared = make_status_panel_v2_shared_for_tests();
         let gateway = StatusPanelFallbackGateway::default();
         let provider = ProviderKind::Claude;
@@ -935,7 +833,7 @@ async fn status_panel_completion_merges_korean_wip_warning_into_completion_surfa
     };
     fs::write(worktree.path().join("untracked.txt"), "untracked\n").expect("write untracked file");
 
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_status_panel_v2_shared_for_tests();
     let gateway = StatusPanelFallbackGateway::default();
     let provider = ProviderKind::Claude;
@@ -1012,7 +910,7 @@ async fn multiple_completion_paths_render_wip_warning_exactly_once() {
         return;
     };
     fs::write(worktree.path().join("untracked.txt"), "untracked\n").expect("write untracked file");
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_status_panel_v2_shared_for_tests();
     let gateway = StatusPanelFallbackGateway::default();
     let footer_sink =
@@ -1098,7 +996,7 @@ fn background_refreshes_keep_delivered_wip_warning_through_final_refresh_5350() 
     // No git skip: a missing git must fail instead of passing without a warning.
     let worktree = init_git_repo_for_wip_warning().expect("git is required for this test");
     fs::write(worktree.path().join("untracked.txt"), "untracked\n").expect("write untracked file");
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     // A sync owner keeps the env lock outside the async body (clippy::await_holding_lock).
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1207,7 +1105,7 @@ async fn refresh_sequence_keeps_wip_warning(worktree: &Path) {
 
 #[test]
 fn status_panel_wip_completion_uses_preloaded_recovery_snapshot_after_cleanup() {
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     let worktree = tempfile::tempdir().expect("worktree tempdir");
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(3_792_020);
@@ -1241,7 +1139,7 @@ fn status_panel_wip_completion_uses_preloaded_recovery_snapshot_after_cleanup() 
 
 #[tokio::test]
 async fn status_panel_completion_purges_pending_bind_for_final_panel() {
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_two_message_status_panel_shared_for_tests();
     let gateway = StatusPanelFallbackGateway::default();
     let provider = ProviderKind::Claude;
@@ -1321,7 +1219,7 @@ async fn status_panel_completion_purges_pending_bind_for_final_panel() {
 // completion footer, and leave nothing queued for deletion.
 #[tokio::test]
 async fn ledger_commit_failure_does_not_delete_a_completed_panel_4891() {
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_two_message_status_panel_shared_for_tests();
     let gateway = StatusPanelFallbackGateway::default();
     let provider = ProviderKind::Claude;
@@ -1410,7 +1308,7 @@ async fn ledger_commit_failure_does_not_delete_a_completed_panel_4891() {
 // singleton binding must keep pointing at that one message throughout.
 #[tokio::test]
 async fn singleton_panel_state_transitions_edit_the_same_message() {
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_two_message_status_panel_shared_for_tests();
     let gateway = StatusPanelFallbackGateway::default();
     let provider = ProviderKind::Claude;
@@ -1523,7 +1421,7 @@ async fn singleton_panel_state_transitions_edit_the_same_message() {
 // writes the durable singleton store.
 #[tokio::test]
 async fn single_message_mode_completion_leaves_singleton_store_untouched() {
-    let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+    let _runtime_root = crate::config::TestRuntimeRootGuard::new();
     let mut shared = super::super::make_shared_data_for_tests();
     {
         let ui = &mut Arc::get_mut(&mut shared)
