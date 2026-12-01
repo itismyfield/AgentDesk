@@ -46,7 +46,7 @@ pub(in crate::services::discord) struct JsonlWatcher {
     _stop: Arc<std::sync::atomic::AtomicBool>,
     /// Set once the parent directory is under watch, so a test can create a file after it.
     #[cfg(any(test, feature = "test-support"))]
-    watching: Arc<std::sync::atomic::AtomicBool>,
+    pub watching: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl JsonlWatcher {

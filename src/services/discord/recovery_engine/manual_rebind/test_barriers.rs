@@ -30,10 +30,10 @@ fn episode_authority_held_barrier_slot() -> &'static Mutex<Option<EpisodeAuthori
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) struct PostAdoptionClaimBarrierGuard(Option<PostAdoptionClaimBarrier>);
+pub struct PostAdoptionClaimBarrierGuard(Option<PostAdoptionClaimBarrier>);
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) struct EpisodeAuthorityHeldBarrierGuard(Option<EpisodeAuthorityHeldBarrier>);
+pub struct EpisodeAuthorityHeldBarrierGuard(Option<EpisodeAuthorityHeldBarrier>);
 
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for PostAdoptionClaimBarrierGuard {
@@ -54,7 +54,7 @@ impl Drop for EpisodeAuthorityHeldBarrierGuard {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn install_post_adoption_claim_barrier(
+pub fn install_post_adoption_claim_barrier(
     barrier: PostAdoptionClaimBarrier,
 ) -> PostAdoptionClaimBarrierGuard {
     let previous = post_adoption_claim_barrier_slot()
@@ -65,7 +65,7 @@ pub(crate) fn install_post_adoption_claim_barrier(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn install_episode_authority_held_barrier(
+pub fn install_episode_authority_held_barrier(
     barrier: EpisodeAuthorityHeldBarrier,
 ) -> EpisodeAuthorityHeldBarrierGuard {
     let previous = episode_authority_held_barrier_slot()

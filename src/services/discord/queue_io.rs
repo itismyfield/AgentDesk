@@ -14,7 +14,7 @@ pub use backstop::{
     arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
     schedule_deferred_idle_queue_kickoff_immediate,
 };
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use backstop::{
     DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
     emit_idle_queue_backstop_warn, idle_queue_backstop_backlog_units,

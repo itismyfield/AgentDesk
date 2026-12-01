@@ -136,10 +136,9 @@ pub use self::rebind_reap::{
 // Parent-internal helper (private in the parent before the move): re-imported so
 // inflight-core resolves it unchanged, WITHOUT widening it to the discord module.
 use self::rebind_reap::{reap_abandoned_rebind_origin_locked_in_root, rebind_origin_age_secs};
-// Symbols only referenced by the in-file `#[cfg(test)]` modules (their lib callers
 // moved into `rebind_reap`): re-imported test-only so the test modules resolve
 // `super::*` unchanged without emitting unused-import warnings in the lib build.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use self::rebind_reap::{
     REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, WatcherLiveness,
     ownerless_external_input_inflight_is_stale_at, proven_dead_from_signals,

@@ -75,7 +75,7 @@ impl WatcherProgressOutcome {
     /// of the production surface is the truthful state; the slice that first
     /// needs the legacy class in prod un-gates it.
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) const fn is_skipped_legacy(self) -> bool {
+    pub const fn is_skipped_legacy(self) -> bool {
         matches!(
             self,
             Self::RowAbsent

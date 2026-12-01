@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) use super::cancel_handoff::completion::capture_actors;
 
 // Watcher callers keep this path; the release bundle itself lives in the finalizer cleanup.

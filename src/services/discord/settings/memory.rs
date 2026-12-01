@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use crate::domain::memory::MemoryBackendKind;
 use crate::domain::memory::ResolvedMemorySettings;
 

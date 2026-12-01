@@ -69,7 +69,7 @@ pub(super) use state::{
 pub use state::{pending_synthetic_start_abandoned, reset_present_for_tests};
 
 pub use state::inflight_generation_precedes_current;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use state::{
     ActiveWorkerGuard, claude_tui_output_path_missing, mark_absent, mark_present,
     records_for_channel, restart_orphan_independent_pane_ready, root,

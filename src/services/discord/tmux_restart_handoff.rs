@@ -926,7 +926,7 @@ mod retirement_await {
     }
 
     impl HeldAwait {
-        pub(super) fn new(site: &'static str) -> Self {
+        pub fn new(site: &'static str) -> Self {
             Self {
                 site,
                 entered: Arc::default(),

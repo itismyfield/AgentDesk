@@ -743,7 +743,7 @@ pub(super) fn persist_under_lock(
 /// The coordinate replay RMW's lock-held write: the only path that may change the coordinate
 /// group. The caller has verified the exact episode and snapshot under the same lock.
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn persist_coordinate_change_under_lock(
+pub fn persist_coordinate_change_under_lock(
     root: &Path,
     path: &Path,
     state: &InflightTurnState,

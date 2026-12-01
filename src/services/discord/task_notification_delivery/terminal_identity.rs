@@ -15,7 +15,7 @@ pub(in crate::services::discord) fn footer_background_marker_session_key(
 
 impl TaskCardEvent {
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn from_task_prompt(
+    pub fn from_task_prompt(
         channel_id: u64,
         provider: &str,
         session_key: &str,
@@ -75,7 +75,7 @@ impl TaskCardEvent {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn from_subagent_prompt(
+    pub fn from_subagent_prompt(
         channel_id: u64,
         provider: &str,
         session_key: &str,

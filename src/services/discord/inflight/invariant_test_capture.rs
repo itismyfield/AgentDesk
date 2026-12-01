@@ -19,12 +19,12 @@ thread_local! {
     static CAPTURE: RefCell<Option<Vec<CapturedInvariant>>> = const { RefCell::new(None) };
 }
 
-struct CaptureGuard {
+pub struct CaptureGuard {
     active: bool,
 }
 
 impl CaptureGuard {
-    fn begin() -> Self {
+    pub fn begin() -> Self {
         CAPTURE.with(|slot| {
             let previous = slot.borrow_mut().replace(Vec::new());
             assert!(previous.is_none(), "nested inflight invariant test capture");
@@ -32,7 +32,7 @@ impl CaptureGuard {
         Self { active: true }
     }
 
-    fn finish(mut self) -> Vec<CapturedInvariant> {
+    pub fn finish(mut self) -> Vec<CapturedInvariant> {
         self.active = false;
         CAPTURE.with(|slot| slot.borrow_mut().take().unwrap_or_default())
     }
@@ -59,7 +59,7 @@ pub(super) fn record(invariant: &'static str, severity: ObsSeverity) {
     });
 }
 
-pub(super) fn capture<T>(run: impl FnOnce() -> T) -> (T, Vec<CapturedInvariant>) {
+pub fn capture<T>(run: impl FnOnce() -> T) -> (T, Vec<CapturedInvariant>) {
     let guard = CaptureGuard::begin();
     let result = run();
     (result, guard.finish())

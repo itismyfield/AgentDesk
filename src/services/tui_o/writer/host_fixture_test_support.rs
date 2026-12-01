@@ -57,7 +57,7 @@ impl AlarmSink for Raised {
 }
 
 impl Raised {
-    pub(super) fn halted(&self) -> Vec<(u64, String)> {
+    pub fn halted(&self) -> Vec<(u64, String)> {
         let raised = self.0.lock().unwrap();
         let halted = raised.iter().filter_map(|(channel, alarm)| match alarm {
             WriterAlarm::Halted { detail } | WriterAlarm::HaltedMissingSource { detail, .. } => {
@@ -68,7 +68,7 @@ impl Raised {
         halted.collect()
     }
 
-    pub(super) fn released(&self) -> Vec<(u64, String)> {
+    pub fn released(&self) -> Vec<(u64, String)> {
         let raised = self.0.lock().unwrap();
         let released = raised.iter().filter_map(|(channel, alarm)| match alarm {
             WriterAlarm::Released { detail } => Some((*channel, detail.clone())),
@@ -77,7 +77,7 @@ impl Raised {
         released.collect()
     }
 
-    pub(super) fn has(&self, channel: u64, wanted: &WriterAlarm) -> bool {
+    pub fn has(&self, channel: u64, wanted: &WriterAlarm) -> bool {
         let raised = self.0.lock().unwrap();
         raised
             .iter()
@@ -166,7 +166,7 @@ impl TestIo {
         })
     }
 
-    pub(super) fn calls(&self) -> Vec<(&'static str, u64)> {
+    pub fn calls(&self) -> Vec<(&'static str, u64)> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -338,9 +338,9 @@ pub fn root(harness: &Harness) -> PathBuf {
     harness._runtime.path().to_path_buf()
 }
 
-pub(super) type Hosts = Vec<tokio::task::JoinHandle<()>>;
+pub type Hosts = Vec<tokio::task::JoinHandle<()>>;
 
-pub(super) fn hosted(
+pub fn hosted(
     harness: &Harness,
     io: &Arc<TestIo>,
     pg: bool,
@@ -349,7 +349,7 @@ pub(super) fn hosted(
     hosted_as(ShadowProvider::Claude, harness, io, (pg, ready))
 }
 
-pub(super) fn hosted_as(
+pub fn hosted_as(
     provider: ShadowProvider,
     harness: &Harness,
     io: &Arc<TestIo>,
@@ -420,7 +420,7 @@ pub fn init_path(harness: &Harness, channel: u64) -> PathBuf {
     dir.join("init")
 }
 
-pub(super) fn start_host(harness: &Harness, io: &Arc<TestIo>, ready: &Arc<Readiness>) -> Hosts {
+pub fn start_host(harness: &Harness, io: &Arc<TestIo>, ready: &Arc<Readiness>) -> Hosts {
     hosted(harness, io, true, ready)
 }
 
@@ -428,7 +428,7 @@ pub(super) fn start_host(harness: &Harness, io: &Arc<TestIo>, ready: &Arc<Readin
 #[cfg(unix)]
 pub struct ProducerPane {
     pub tmux: &'static str,
-    pub(super) a: String,
+    pub a: String,
     pub(super) base: DateTime<Utc>,
     pub _root: tempfile::TempDir,
     pub _env: (tempfile::TempDir, [crate::config::TestEnvVarGuard; 2]),
@@ -508,7 +508,7 @@ impl ProducerPane {
     }
 
     /// Sends hook `event` naming `session`'s transcript, published `secs` after the launch.
-    pub(super) fn send(
+    pub fn send(
         &self,
         event: &str,
         source: Option<&str>,
@@ -527,7 +527,7 @@ impl ProducerPane {
         adopt_from_hook(&self.a, session, &hook);
     }
 
-    pub(super) fn bound(&self) -> Option<String> {
+    pub fn bound(&self) -> Option<String> {
         let binding =
             crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(self.tmux);
         binding.and_then(|binding| binding.session_id)

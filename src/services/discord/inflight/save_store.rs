@@ -59,14 +59,14 @@ pub use self::rebind_adoption::{
 };
 pub use super::store::GuardedSaveOutcome;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use self::identity_gate::{
     patch_bridge_entry_state_if_identity_unchanged_in_root,
     save_inflight_state_if_identity_matches_allow_output_restamp_in_root,
     save_inflight_state_if_identity_unchanged_in_root,
     touch_inflight_state_if_matches_identity_in_root,
 };
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) use self::identity_gate::{
     save_existing_inflight_rebind_adoption_if_matches_identity_in_root,
     save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root,

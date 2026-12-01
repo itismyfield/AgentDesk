@@ -19,7 +19,7 @@ pub use identity::{InflightTurnIdentity, opt_channel_id, opt_message_id, transfe
 pub(in crate::services::discord) use legacy_replay_coordinate::{
     COORDINATE_HOLD_PREFIX, LegacyReplayCoordinate,
 };
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) use legacy_replay_coordinate::{
     CoordinateInstallPhase, InstalledSourceWitness, PriorNormalizedCoordinate, RawTurnWitness,
     is_coordinate_hold_reason,

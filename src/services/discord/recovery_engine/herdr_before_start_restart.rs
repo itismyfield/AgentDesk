@@ -215,12 +215,12 @@ pub(super) mod test_hooks {
         EARLY_HOLDS.set(EARLY_HOLDS.get() + 1);
     }
 
-    pub(in crate::services::discord::recovery_engine) fn early_holds() -> usize {
+    pub fn early_holds() -> usize {
         EARLY_HOLDS.replace(0)
     }
 
     /// Runs once, after any notice ack and before the mailbox check and cleanup.
-    pub(in crate::services::discord::recovery_engine) fn set_before_cleanup(hook: Hook) {
+    pub fn set_before_cleanup(hook: Hook) {
         BEFORE_CLEANUP.with(|slot| *slot.borrow_mut() = Some(hook));
     }
 

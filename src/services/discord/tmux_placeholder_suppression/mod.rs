@@ -13,7 +13,7 @@ use crate::services::discord;
 use super::super::outbound::delivery_frontier_probe;
 #[cfg(test)]
 use super::super::placeholder_cleanup::committed_terminal_anchor_protects_delete;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use serenity::ChannelId;
 
 mod evidence;

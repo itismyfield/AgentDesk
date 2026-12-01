@@ -7,7 +7,7 @@
 //! stable. Moved verbatim except for module-local path qualification required by
 //! the new child-module boundary.
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use super::idle_captured_response::{
     finish_recovered_turn_mailbox_for_captured_state, retire_captured_ready_response,
     settle_ready_without_output_for_actor,

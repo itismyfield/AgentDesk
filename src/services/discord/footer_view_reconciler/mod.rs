@@ -104,7 +104,7 @@ impl<'a> FooterViewWriter<'a> {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn test(
+    pub fn test(
         shared: &'a SharedData,
         sink: &'a FooterViewTestSink,
     ) -> Self {
@@ -190,7 +190,7 @@ impl FooterViewTestSink {
             });
     }
 
-    pub(in crate::services::discord) fn edits(&self) -> Vec<FooterViewRecordedEdit> {
+    pub fn edits(&self) -> Vec<FooterViewRecordedEdit> {
         self.edits
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

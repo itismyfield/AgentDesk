@@ -965,7 +965,7 @@ mod mint_window {
     static ARMED: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
 
     /// Returns (reached, resume) for the next reregister of `channel_id`.
-    pub(super) fn arm(channel_id: u64) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    pub fn arm(channel_id: u64) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (reached_tx, reached_rx) = oneshot::channel();
         let (resume_tx, resume_rx) = oneshot::channel();
         ARMED

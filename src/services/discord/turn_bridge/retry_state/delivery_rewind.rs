@@ -52,7 +52,7 @@ pub(in crate::services::discord::turn_bridge) fn bridge_should_reclaim_relay_fro
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn refresh_delivery_rewind_state(inflight_state: &mut InflightTurnState) -> bool {
+pub fn refresh_delivery_rewind_state(inflight_state: &mut InflightTurnState) -> bool {
     let captured_nonce = inflight_state.turn_nonce.clone();
     refresh_owned_delivery_rewind_state(inflight_state, captured_nonce.as_deref())
 }
@@ -130,7 +130,7 @@ fn persist_delivery_rewind(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn persist_terminal_error_delivery_rewind(
+pub fn persist_terminal_error_delivery_rewind(
     inflight_state: &mut InflightTurnState,
     expected_owner: StreamRelayAuthority,
     channel_id: ChannelId,
@@ -146,7 +146,7 @@ pub(super) fn persist_terminal_error_delivery_rewind(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn persist_reclaim_delivery_rewind(
+pub fn persist_reclaim_delivery_rewind(
     inflight_state: &mut InflightTurnState,
     expected_owner: StreamRelayAuthority,
     channel_id: ChannelId,
