@@ -81,7 +81,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Status
         | Commands::Dispatch(..)
         | Commands::Advance(_)
-        | Commands::Queue
         | Commands::Query(_)
         | Commands::Phase(_)
         | Commands::Agents
@@ -558,14 +557,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 exit_for_cli(invoke)
             }
         }
-        Commands::Queue => {
-            let invoke = super::client::cmd_queue(json);
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
         Commands::Query(QueryArgs {
             action,
             filters,
@@ -803,9 +794,7 @@ mod exit_json_tests {
 
     #[test]
     fn command_supports_json_accepts_json_commands() {
-        // The 5 dual-mode commands.
         assert!(command_supports_json(&Commands::Status));
-        assert!(command_supports_json(&Commands::Queue));
         assert!(command_supports_json(&Commands::Advance(AdvanceArgs {
             issue_number: "42".to_string(),
         })));

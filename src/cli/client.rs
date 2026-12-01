@@ -298,41 +298,6 @@ fn dispatch_target_repo_ref(card: &Value, pending_dispatch: Option<&Value>) -> O
         })
 }
 
-fn render_queue_thread_links(entry: &Value) -> String {
-    let rendered: Vec<String> = entry
-        .get("thread_links")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|link| {
-            let label = link
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())?;
-            if let Some(url) = link
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                return Some(format!("{label}:{url}"));
-            }
-            link.get("thread_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|thread_id| format!("{label}:thread:{thread_id}"))
-        })
-        .collect();
-
-    if rendered.is_empty() {
-        "-".to_string()
-    } else {
-        rendered.join(" | ")
-    }
-}
-
 fn build_cli_advance_completion_result(card: &Value, pending_dispatch: Option<&Value>) -> Value {
     let issue_number = card.get("github_issue_number").and_then(Value::as_i64);
     let target_repo = dispatch_target_repo_ref(card, pending_dispatch);
@@ -2147,48 +2112,6 @@ pub fn cmd_advance(issue_number: &str, json: bool) -> Result<(), String> {
             "No pending implementation/rework dispatch found for #{issue_number}."
         ));
     }
-}
-
-/// `agentdesk queue`
-///
-/// Show auto-queue status with work/review thread links.
-pub fn cmd_queue(json: bool) -> Result<(), String> {
-    let data = get_json("/api/queue/status")?;
-    let entries = data["entries"].as_array().ok_or("No entries")?;
-    if json {
-        print_json(&super::json_output::queue(&data));
-        return Ok(());
-    }
-    let run = &data["run"];
-
-    let unified = run["unified_thread"].as_bool().unwrap_or(false);
-    let max_threads = run["max_concurrent_threads"].as_i64().unwrap_or(1);
-    println!(
-        "Run: {} | unified={} max_threads={}",
-        run["status"].as_str().unwrap_or("?"),
-        unified,
-        max_threads
-    );
-    println!(
-        "{:<6} {:<12} {:<50} {}",
-        "Issue", "Status", "Title", "Threads"
-    );
-    println!("{}", "-".repeat(100));
-
-    for e in entries {
-        let num = e["github_issue_number"].as_i64().unwrap_or(0);
-        let status = e["status"].as_str().unwrap_or("?");
-        let title = e["card_title"]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .take(48)
-            .collect::<String>();
-        let links_str = render_queue_thread_links(e);
-
-        println!("#{:<5} {:<12} {:<50} {}", num, status, title, links_str);
-    }
-    Ok(())
 }
 
 /// `agentdesk phase status` — phase-gate violation snapshot (issue #2657).

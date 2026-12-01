@@ -1,5 +1,5 @@
 //! Stable, machine-readable JSON projections for the CLI commands that
-//! historically emitted human-only text (issue #4224: `status`, `queue`, `advance`, `terminations`).
+//! historically emitted human-only text (issue #4224: `status`, `advance`, `terminations`).
 //!
 //! These are **pure** `Value -> Value` transformers. The caller
 //! (`super::client`) owns HTTP fetching and stdout emission, which keeps this
@@ -14,14 +14,6 @@ use serde_json::{Value, json};
 fn str_field(source: &Value, key: &str) -> Value {
     match source.get(key).and_then(Value::as_str) {
         Some(value) => Value::String(value.to_string()),
-        None => Value::Null,
-    }
-}
-
-/// Read an integer field, returning `Value::Null` when absent/non-integer.
-fn i64_field(source: &Value, key: &str) -> Value {
-    match source.get(key).and_then(Value::as_i64) {
-        Some(value) => json!(value),
         None => Value::Null,
     }
 }
@@ -149,48 +141,6 @@ fn count_status(entries: &[Value], status: &str) -> usize {
         .count()
 }
 
-/// `agentdesk queue --json`
-///
-/// Projects the auto-queue run header plus one object per entry, with each
-/// entry's thread links normalised to `{label, url, thread_id}`.
-pub(crate) fn queue(data: &Value) -> Value {
-    let run = &data["run"];
-    let entries: Vec<Value> = data["entries"]
-        .as_array()
-        .map(|entries| entries.iter().map(queue_entry).collect())
-        .unwrap_or_default();
-    json!({
-        "run": {
-            "status": str_field(run, "status"),
-            "unified_thread": run.get("unified_thread").and_then(Value::as_bool).unwrap_or(false),
-            "max_concurrent_threads": run.get("max_concurrent_threads").and_then(Value::as_i64).unwrap_or(1),
-        },
-        "entries": entries,
-    })
-}
-
-fn queue_entry(entry: &Value) -> Value {
-    let links: Vec<Value> = entry
-        .get("thread_links")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|link| {
-            json!({
-                "label": str_field(link, "label"),
-                "url": str_field(link, "url"),
-                "thread_id": str_field(link, "thread_id"),
-            })
-        })
-        .collect();
-    json!({
-        "github_issue_number": i64_field(entry, "github_issue_number"),
-        "status": str_field(entry, "status"),
-        "card_title": str_field(entry, "card_title"),
-        "thread_links": links,
-    })
-}
-
 /// `agentdesk advance <n> --json`
 ///
 /// Reports the terminal outcome of the advance action as a single object.
@@ -301,43 +251,6 @@ mod tests {
         assert_eq!(out["sessions"]["total"], 0);
         assert_eq!(out["queue"]["total"], 0);
         assert_eq!(out["queue"]["status"], Value::Null);
-    }
-
-    #[test]
-    fn queue_projects_run_and_entries() {
-        let data = json!({
-            "run": {"status": "running", "unified_thread": true, "max_concurrent_threads": 3},
-            "entries": [
-                {
-                    "github_issue_number": 42,
-                    "status": "dispatched",
-                    "card_title": "Title",
-                    "thread_links": [
-                        {"label": "work", "url": "https://x/1"},
-                        {"label": "review", "thread_id": "t2"},
-                    ],
-                }
-            ],
-        });
-        let out = queue(&data);
-        assert_eq!(out["run"]["status"], "running");
-        assert_eq!(out["run"]["unified_thread"], true);
-        assert_eq!(out["run"]["max_concurrent_threads"], 3);
-        let entries = out["entries"].as_array().unwrap();
-        assert_eq!(entries[0]["github_issue_number"], 42);
-        assert_eq!(entries[0]["thread_links"][0]["label"], "work");
-        assert_eq!(entries[0]["thread_links"][0]["url"], "https://x/1");
-        assert_eq!(entries[0]["thread_links"][0]["thread_id"], Value::Null);
-        assert_eq!(entries[0]["thread_links"][1]["thread_id"], "t2");
-    }
-
-    #[test]
-    fn queue_defaults_when_run_missing() {
-        let out = queue(&json!({"entries": []}));
-        assert_eq!(out["run"]["status"], Value::Null);
-        assert_eq!(out["run"]["unified_thread"], false);
-        assert_eq!(out["run"]["max_concurrent_threads"], 1);
-        assert_eq!(out["entries"], json!([]));
     }
 
     #[test]

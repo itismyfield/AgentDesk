@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 53
-- Commands including nested subcommands: 101
+- Top-level commands: 52
+- Commands including nested subcommands: 100
 
 ## Global options
 
@@ -82,7 +82,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk dispatch retry`](#agentdesk-dispatch-retry) | Retry a dispatch for a card |  |
 | [`agentdesk dispatch redispatch`](#agentdesk-dispatch-redispatch) | Redispatch a card |  |
 | [`agentdesk advance`](#agentdesk-advance) | Complete pending dispatch and advance to review |  |
-| [`agentdesk queue`](#agentdesk-queue) | Show auto-queue status with thread links | deprecated |
 | [`agentdesk query`](#agentdesk-query) | Unified queue + dispatch + phase-gate inspection (issue #2651). |  |
 | [`agentdesk query queue`](#agentdesk-query-queue) | Auto-queue run + entries snapshot (calls `/api/queue/status`). |  |
 | [`agentdesk query dispatches`](#agentdesk-query-dispatches) | Pending dispatches across all agents (calls `/api/dispatches/pending`). |  |
@@ -801,16 +800,6 @@ Usage: `agentdesk advance <ISSUE_NUMBER>`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `<ISSUE_NUMBER>` | `String` |  | GitHub issue number |
-
-## `agentdesk queue`
-
-Show auto-queue status with thread links
-
-Notes: deprecated.
-
-Usage: `agentdesk queue`
-
-> Deprecated compatibility command. For the queue-only inspector, use `agentdesk query queue`; use `agentdesk query` for the combined queue, dispatch, and phase-gate snapshot. This command preserves its legacy text and JSON output shapes.
 
 ## `agentdesk query`
 

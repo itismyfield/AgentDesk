@@ -111,11 +111,6 @@ pub(crate) enum Commands {
     Dispatch(DispatchArgs),
     /// Complete pending dispatch and advance to review
     Advance(AdvanceArgs),
-    /// Show auto-queue status with thread links
-    #[command(
-        after_help = "Deprecated compatibility command. For the queue-only inspector, use `agentdesk query queue`; use `agentdesk query` for the combined queue, dispatch, and phase-gate snapshot. This command preserves its legacy text and JSON output shapes."
-    )]
-    Queue,
     /// Unified queue + dispatch + phase-gate inspection (issue #2651).
     ///
     /// First-class replacement for the ad-hoc `curl /api/queue/status |
@@ -702,7 +697,7 @@ mod tests {
     #[test]
     fn removed_top_level_commands_are_rejected_by_clap() {
         let mut recognized = Vec::new();
-        for name in ["review-recover-target", "cards", "resume"] {
+        for name in ["review-recover-target", "cards", "resume", "queue"] {
             match Cli::try_parse_from(["agentdesk", name]) {
                 Err(error) if error.kind() == ErrorKind::InvalidSubcommand => {}
                 _ => recognized.push(name),
@@ -754,7 +749,6 @@ mod tests {
             "status",
             "dispatch",
             "advance",
-            "queue",
             "query",
             "phase",
             "deploy",
@@ -878,25 +872,6 @@ mod tests {
                 key: None,
             })) if message == "hello user"
         ));
-    }
-
-    #[test]
-    fn legacy_queue_help_directs_users_to_query_without_changing_compatibility_contract() {
-        let Err(error) = Cli::try_parse_from(["agentdesk", "queue", "--help"]) else {
-            panic!("queue --help must render help instead of running the command");
-        };
-        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
-        assert_eq!(error.exit_code(), 0);
-
-        let help = error
-            .to_string()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(help.contains("Deprecated compatibility command."));
-        assert!(help.contains("`agentdesk query queue`"));
-        assert!(help.contains("`agentdesk query`"));
-        assert!(help.contains("legacy text and JSON output shapes"));
     }
 
     #[test]
@@ -1186,7 +1161,7 @@ mod tests {
 
     #[test]
     fn global_json_reaches_text_only_commands() {
-        for verb in ["queue", "terminations"] {
+        for verb in ["terminations"] {
             let cli = Cli::try_parse_from(["agentdesk", verb, "--json"])
                 .unwrap_or_else(|err| panic!("{verb} --json should parse: {err}"));
             assert!(cli.json, "{verb} --json did not set the global flag");
