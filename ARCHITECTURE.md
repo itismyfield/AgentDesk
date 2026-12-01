@@ -2058,7 +2058,6 @@ src/
 │   │   │   └── krx_discord_dl_unix_tests.rs
 │   │   ├── host_teardown_gate/
 │   │   │   └── test_support.rs
-│   │   ├── idle_relay_drift/
 │   │   ├── inflight/
 │   │   │   ├── clear_store/
 │   │   │   │   ├── abandon.rs
