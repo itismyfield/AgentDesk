@@ -233,7 +233,7 @@ impl Orphan {
         channel: ChannelId,
         host: herdr::HerdrRig,
     ) -> (Self, InjectedPresenceGuard) {
-        let root = crate::config::runtime_root().unwrap();
+        let root = crate::services::discord::runtime_store::runtime_root().unwrap();
         let mut orphan =
             Self::with_host(&root, channel.get(), shared.pg_pool.as_ref().unwrap(), host);
         let (token, nonce) = (shared.token_hash.clone(), orphan.nonce.clone());
