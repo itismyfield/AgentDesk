@@ -823,6 +823,16 @@ mod recorded_relay {
             assert!(matches!(all.last().unwrap().record, Record::Seal));
             assert!(all.windows(2).all(|pair| pair[0].span.end == pair[1].span.start));
             assert!(Prefix::open(&dir, &header()).is_err());
+            let log = dir.join(LOG);
+            std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o640)).unwrap();
+            assert!(Prefix::open(&dir, &id).is_err());
+            std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let original = dir.join("original");
+            std::fs::rename(&log, &original).unwrap();
+            std::os::unix::fs::symlink(&original, &log).unwrap();
+            assert!(Prefix::open(&dir, &id).is_err());
+            std::fs::remove_file(&log).unwrap();
+            std::fs::rename(original, &log).unwrap();
 
             let bad = source.end - 1;
             let mut file = std::fs::OpenOptions::new().read(true).write(true).open(dir.join(LOG)).unwrap();
