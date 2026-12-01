@@ -96,13 +96,13 @@ impl PlaceholderCleanupOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceholderCleanupRecord {
-    pub(super) provider: ProviderKind,
-    pub(super) channel_id: ChannelId,
-    pub(super) message_id: MessageId,
-    pub(super) tmux_session_name: Option<String>,
-    pub(super) operation: PlaceholderCleanupOperation,
-    pub(super) outcome: PlaceholderCleanupOutcome,
-    pub(super) source: &'static str,
+    pub provider: ProviderKind,
+    pub channel_id: ChannelId,
+    pub message_id: MessageId,
+    pub tmux_session_name: Option<String>,
+    pub operation: PlaceholderCleanupOperation,
+    pub outcome: PlaceholderCleanupOutcome,
+    pub source: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

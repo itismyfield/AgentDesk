@@ -14,54 +14,54 @@ pub enum TerminalCommitEpilogueOutcome {
 }
 
 pub struct TerminalCommitEpilogueContext<'a> {
-    pub(in crate::services::discord) shared: &'a Arc<SharedData>,
-    pub(in crate::services::discord) channel_id: serenity::ChannelId,
-    pub(in crate::services::discord) watcher_provider: &'a ProviderKind,
-    pub(in crate::services::discord) provider_kind: &'a ProviderKind,
-    pub(in crate::services::discord) tmux_session_name: &'a String,
-    pub(in crate::services::discord) output_path: &'a String,
-    pub(in crate::services::discord) relay_coord: &'a Arc<TmuxRelayCoord>,
-    pub(in crate::services::discord) turn_delivered: &'a Arc<AtomicBool>,
-    pub(in crate::services::discord) host: &'a HostSnapshot,
+    pub shared: &'a Arc<SharedData>,
+    pub channel_id: serenity::ChannelId,
+    pub watcher_provider: &'a ProviderKind,
+    pub provider_kind: &'a ProviderKind,
+    pub tmux_session_name: &'a String,
+    pub output_path: &'a String,
+    pub relay_coord: &'a Arc<TmuxRelayCoord>,
+    pub turn_delivered: &'a Arc<AtomicBool>,
+    pub host: &'a HostSnapshot,
 }
 
 pub struct TerminalCommitEpilogueLocals<'a> {
-    pub(in crate::services::discord) terminal_output_committed: bool,
-    pub(in crate::services::discord) lifecycle_stage_paused: bool,
-    pub(in crate::services::discord) relay_suppressed: bool,
-    pub(in crate::services::discord) has_assistant_response: bool,
-    pub(in crate::services::discord) receipt_kept: bool,
-    pub(in crate::services::discord) native_held: (bool, bool),
-    pub(in crate::services::discord) completion_is_stale_for_newer_turn: bool,
-    pub(in crate::services::discord) anchor_cleanup_is_stale_for_newer_turn: bool,
-    pub(in crate::services::discord) inflight_state: &'a Option<InflightTurnState>,
-    pub(in crate::services::discord) inflight_before_relay: &'a Option<InflightTurnState>,
-    pub(in crate::services::discord) full_response: &'a String,
+    pub terminal_output_committed: bool,
+    pub lifecycle_stage_paused: bool,
+    pub relay_suppressed: bool,
+    pub has_assistant_response: bool,
+    pub receipt_kept: bool,
+    pub native_held: (bool, bool),
+    pub completion_is_stale_for_newer_turn: bool,
+    pub anchor_cleanup_is_stale_for_newer_turn: bool,
+    pub inflight_state: &'a Option<InflightTurnState>,
+    pub inflight_before_relay: &'a Option<InflightTurnState>,
+    pub full_response: &'a String,
     /// An isolated scheduled turn adds nothing to the channel history.
-    pub(in crate::services::discord) channel_effects:
+    pub channel_effects:
         crate::services::discord::scheduled_turn::ChannelEffects,
-    pub(in crate::services::discord) watcher_turn_nonce: &'a Option<String>,
-    pub(in crate::services::discord) resolved_did: &'a Option<String>,
-    pub(in crate::services::discord) dispatch_ok: bool,
-    pub(in crate::services::discord) terminal_delivery_committed: bool,
-    pub(in crate::services::discord) watcher_tui_gate_outcome: TuiCompletionGateOutcome,
-    pub(in crate::services::discord) tui_direct_anchor_terminal_body_visible: bool,
-    pub(in crate::services::discord) terminal_kind: Option<WatcherTerminalKind>,
-    pub(in crate::services::discord) terminal_evidence_offset: Option<u64>,
-    pub(in crate::services::discord) finish_mailbox_on_completion: bool,
-    pub(in crate::services::discord) pre_panel_release_drove_finalize: bool,
-    pub(in crate::services::discord) current_offset: u64,
-    pub(in crate::services::discord) data_start_offset: u64,
+    pub watcher_turn_nonce: &'a Option<String>,
+    pub resolved_did: &'a Option<String>,
+    pub dispatch_ok: bool,
+    pub terminal_delivery_committed: bool,
+    pub watcher_tui_gate_outcome: TuiCompletionGateOutcome,
+    pub tui_direct_anchor_terminal_body_visible: bool,
+    pub terminal_kind: Option<WatcherTerminalKind>,
+    pub terminal_evidence_offset: Option<u64>,
+    pub finish_mailbox_on_completion: bool,
+    pub pre_panel_release_drove_finalize: bool,
+    pub current_offset: u64,
+    pub data_start_offset: u64,
 }
 
 pub struct TerminalCommitEpilogueState<'a> {
-    pub(in crate::services::discord) turn_result_relayed: &'a mut bool,
-    pub(in crate::services::discord) watcher_direct_terminal_idle_committed: &'a mut bool,
-    pub(in crate::services::discord) monitor_auto_turn_claimed: &'a mut bool,
-    pub(in crate::services::discord) monitor_auto_turn_finished: &'a mut bool,
-    pub(in crate::services::discord) monitor_auto_turn_synthetic_msg_id:
+    pub turn_result_relayed: &'a mut bool,
+    pub watcher_direct_terminal_idle_committed: &'a mut bool,
+    pub monitor_auto_turn_claimed: &'a mut bool,
+    pub monitor_auto_turn_finished: &'a mut bool,
+    pub monitor_auto_turn_synthetic_msg_id:
         &'a mut Option<serenity::MessageId>,
-    pub(in crate::services::discord) monitor_auto_turn_ledger_generation: &'a mut Option<u64>,
+    pub monitor_auto_turn_ledger_generation: &'a mut Option<u64>,
 }
 
 /// #4370 (codex r3 #1): may THIS terminal-commit pass stamp the re-adopted

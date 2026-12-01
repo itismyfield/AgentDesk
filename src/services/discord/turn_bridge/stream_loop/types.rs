@@ -15,8 +15,8 @@ pub(crate) mod terminal_prepare_test {
     use super::*;
     #[derive(Default)]
     pub struct TerminalPrepareTestHook {
-        pub(crate) channel_id: u64,
-        pub(crate) before_admission: bool,
+        pub channel_id: u64,
+        pub before_admission: bool,
         pub after_send: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
         pub entered: tokio::sync::Notify,
         pub release: tokio::sync::Notify,

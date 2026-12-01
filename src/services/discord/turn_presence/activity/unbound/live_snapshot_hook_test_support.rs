@@ -6,8 +6,8 @@ use std::sync::{
 };
 
 pub struct Pause {
-    pub(in crate::services::discord) at: usize,
-    pub(in crate::services::discord) count: AtomicUsize,
+    pub at: usize,
+    pub count: AtomicUsize,
     pub entered: tokio::sync::Notify,
     pub resume: tokio::sync::Notify,
 }

@@ -1018,7 +1018,7 @@ fn read_from(
 
 pub struct LivePorts {
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) root: Option<std::path::PathBuf>,
+    pub root: Option<std::path::PathBuf>,
 }
 
 impl LivePorts {

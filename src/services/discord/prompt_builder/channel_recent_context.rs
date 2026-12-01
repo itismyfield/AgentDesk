@@ -13,7 +13,7 @@ const TRUNCATION_MARKER: &str = "…[truncated]";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelRecentContextManifestInput {
     pub rendered_context: String,
-    pub(crate) pair_count: usize,
+    pub pair_count: usize,
     pub audit_reason: String,
 }
 

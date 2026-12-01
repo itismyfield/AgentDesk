@@ -14,19 +14,19 @@ pub(super) struct StatusHookTarget<'a> {
 }
 
 pub struct TurnTerminalStatus<'a> {
-    pub(super) session_key: Option<&'a str>,
-    pub(super) name: Option<&'a str>,
-    pub(super) model: Option<&'a str>,
-    pub(super) status: &'a str,
-    pub(super) provider: &'a ProviderKind,
-    pub(super) session_info: Option<&'a str>,
-    pub(super) tokens: Option<u64>,
-    pub(super) cwd: Option<&'a str>,
-    pub(super) dispatch_id: Option<&'a str>,
-    pub(super) thread_channel_id: Option<u64>,
-    pub(super) channel_id: Option<serenity::ChannelId>,
-    pub(super) agent_id: Option<&'a str>,
-    pub(super) turn_nonce: Option<&'a str>,
+    pub session_key: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub status: &'a str,
+    pub provider: &'a ProviderKind,
+    pub session_info: Option<&'a str>,
+    pub tokens: Option<u64>,
+    pub cwd: Option<&'a str>,
+    pub dispatch_id: Option<&'a str>,
+    pub thread_channel_id: Option<u64>,
+    pub channel_id: Option<serenity::ChannelId>,
+    pub agent_id: Option<&'a str>,
+    pub turn_nonce: Option<&'a str>,
 }
 
 pub(super) async fn post_status(

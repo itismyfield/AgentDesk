@@ -222,16 +222,16 @@ pub(super) fn native_owns_work(pin: OwnedRow<'_>, late: OwnedRow<'_>) -> bool {
 }
 
 pub struct WatcherDispatch<'a> {
-    pub(in crate::services::discord) shared: &'a SharedData,
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) watcher_provider: &'a ProviderKind,
-    pub(in crate::services::discord) tmux_session_name: &'a str,
-    pub(in crate::services::discord) pin: OwnedRow<'a>,
-    pub(in crate::services::discord) late: OwnedRow<'a>,
-    pub(in crate::services::discord) full_response: &'a str,
-    pub(in crate::services::discord) has_assistant_response: bool,
-    pub(in crate::services::discord) lifecycle_stage_paused: bool,
-    pub(in crate::services::discord) completion_is_stale_for_newer_turn: bool,
+    pub shared: &'a SharedData,
+    pub channel_id: ChannelId,
+    pub watcher_provider: &'a ProviderKind,
+    pub tmux_session_name: &'a str,
+    pub pin: OwnedRow<'a>,
+    pub late: OwnedRow<'a>,
+    pub full_response: &'a str,
+    pub has_assistant_response: bool,
+    pub lifecycle_stage_paused: bool,
+    pub completion_is_stale_for_newer_turn: bool,
 }
 
 pub async fn finalize_dispatch(

@@ -821,8 +821,8 @@ async fn waiting_input(
 }
 
 pub struct LiveEffects {
-    pub(in crate::services::discord) shared: Arc<SharedData>,
-    pub(in crate::services::discord) provider: ProviderKind,
+    pub shared: Arc<SharedData>,
+    pub provider: ProviderKind,
 }
 
 #[async_trait]

@@ -89,8 +89,8 @@ fn schedule_retry_if_eligible(
 /// cost, frozen once when the stream loop ended.
 #[derive(Clone, Copy)]
 pub struct BusyAttempt<'a> {
-    pub(in crate::services::discord) turn_id: &'a str,
-    pub(in crate::services::discord) cost: std::time::Duration,
+    pub turn_id: &'a str,
+    pub cost: std::time::Duration,
 }
 
 pub async fn requeue_if_needed(

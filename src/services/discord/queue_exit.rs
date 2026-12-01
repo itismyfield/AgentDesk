@@ -36,9 +36,9 @@ pub fn queue_exit_card_body(kind: QueueExitKind) -> &'static str {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueExitVisibleCard {
-    pub(super) user_msg_id: MessageId,
-    pub(super) placeholder_msg_id: MessageId,
-    pub(super) kind: QueueExitKind,
+    pub user_msg_id: MessageId,
+    pub placeholder_msg_id: MessageId,
+    pub kind: QueueExitKind,
 }
 
 /// codex review P2 (#1332 follow-up): drain the in-memory `queued_placeholders`

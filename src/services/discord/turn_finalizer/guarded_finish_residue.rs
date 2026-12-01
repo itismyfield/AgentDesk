@@ -97,13 +97,13 @@ pub async fn handle_idle_queue_guard_skip(
 pub struct GuardedFinishResidue {
     pub expected_user_msg_id: u64,
     pub active_user_msg_id: u64,
-    pub(in crate::services::discord) generation: u64,
-    pub(in crate::services::discord) provider: ProviderKind,
-    pub(in crate::services::discord) terminal_turn_nonce: Option<String>,
-    pub(in crate::services::discord) active_turn_nonce: Option<String>,
-    pub(in crate::services::discord) observed_before: std::time::Instant,
-    pub(in crate::services::discord) allow_completion_cleanup: bool,
-    pub(in crate::services::discord) terminal_was_cancel: bool,
+    pub generation: u64,
+    pub provider: ProviderKind,
+    pub terminal_turn_nonce: Option<String>,
+    pub active_turn_nonce: Option<String>,
+    pub observed_before: std::time::Instant,
+    pub allow_completion_cleanup: bool,
+    pub terminal_was_cancel: bool,
 }
 
 impl GuardedFinishResidue {

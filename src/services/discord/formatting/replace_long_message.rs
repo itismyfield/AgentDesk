@@ -73,8 +73,8 @@ pub enum ReplaceLongMessageOutcome {
 /// `None` for single-chunk answers, where chunk 0 already IS the tail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaceLastChunkAnchor {
-    pub(in crate::services::discord) msg_id: u64,
-    pub(in crate::services::discord) text: String,
+    pub msg_id: u64,
+    pub text: String,
 }
 
 /// #3805 P1: pick the completion-footer terminal target (message id + text) for

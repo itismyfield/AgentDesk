@@ -230,23 +230,23 @@ fn warn_episode_row_retained(
 
 pub struct TerminalEvidence {
     /// Observed legacy None is distinct from an uncaptured episode.
-    pub(in crate::services::discord) episode_captured: bool,
-    pub(in crate::services::discord) turn_nonce: Option<String>,
-    pub(in crate::services::discord) claim_snapshot: Option<SyntheticClaimSnapshot>,
+    pub episode_captured: bool,
+    pub turn_nonce: Option<String>,
+    pub claim_snapshot: Option<SyntheticClaimSnapshot>,
     /// The tmux session a stale-busy probe proved gone, for drifted-row retirement.
-    pub(in crate::services::discord) probed_tmux_session: Option<String>,
+    pub probed_tmux_session: Option<String>,
 }
 
 /// One policy close, built from the row the notice ACK returned: the finalizer owns it, and only
 /// the captured mailbox actor may commit its mailbox half.
 pub struct PolicyCloseIntent {
     pub key: TurnKey,
-    pub(in crate::services::discord) provider: ProviderKind,
+    pub provider: ProviderKind,
     pub mailbox:
         crate::services::turn_orchestrator::ChannelMailboxHandle,
     pub request:
         crate::services::turn_orchestrator::policy_close::PolicyCloseRequest,
-    pub(in crate::services::discord) snapshot: SyntheticClaimSnapshot,
+    pub snapshot: SyntheticClaimSnapshot,
 }
 
 #[cfg(test)]

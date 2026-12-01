@@ -190,20 +190,20 @@ pub struct SyntheticClaimSnapshot {
     /// Recovery captures this before transport; compare it in the mailbox actor.
     pub recovery_actor:
         Option<std::sync::Weak<crate::services::provider::CancelToken>>,
-    pub(in crate::services::discord) user_msg_id: u64,
+    pub user_msg_id: u64,
     pub turn_nonce: Option<String>,
-    pub(in crate::services::discord) turn_source_external: bool,
-    pub(in crate::services::discord) relay_owner_watcher: bool,
-    pub(in crate::services::discord) injected_prompt_message_id: Option<u64>,
-    pub(in crate::services::discord) tmux_session_name: Option<String>,
-    pub(in crate::services::discord) started_at: String,
+    pub turn_source_external: bool,
+    pub relay_owner_watcher: bool,
+    pub injected_prompt_message_id: Option<u64>,
+    pub tmux_session_name: Option<String>,
+    pub started_at: String,
     pub status_message_id: Option<u64>,
-    pub(in crate::services::discord) status_panel_generation: u64,
-    pub(in crate::services::discord) save_generation: u64,
-    pub(in crate::services::discord) current_tool_line: Option<String>,
-    pub(in crate::services::discord) turn_start_offset: Option<u64>,
-    pub(in crate::services::discord) relay_ownership_only: bool,
-    pub(in crate::services::discord) relay_owner_kind: RelayOwnerKind,
+    pub status_panel_generation: u64,
+    pub save_generation: u64,
+    pub current_tool_line: Option<String>,
+    pub turn_start_offset: Option<u64>,
+    pub relay_ownership_only: bool,
+    pub relay_owner_kind: RelayOwnerKind,
 }
 
 pub(super) fn captured_recovery_actor(

@@ -76,29 +76,29 @@ pub struct RuntimeHandoffLoopOutcome {
 }
 
 pub struct RuntimeHandoffLoopContext<'a> {
-    pub(crate) shared_owned: &'a Arc<SharedData>,
-    pub(crate) provider: &'a ProviderKind,
-    pub(crate) channel_id: ChannelId,
-    pub(crate) done: bool,
-    pub(crate) adk_session_name: &'a Option<String>,
-    pub(crate) captured_nonce: Option<&'a str>,
+    pub shared_owned: &'a Arc<SharedData>,
+    pub provider: &'a ProviderKind,
+    pub channel_id: ChannelId,
+    pub done: bool,
+    pub adk_session_name: &'a Option<String>,
+    pub captured_nonce: Option<&'a str>,
 }
 
 pub struct RuntimeHandoffLoopState<'a> {
-    pub(crate) terminal_control_ready_observed: &'a mut bool,
-    pub(crate) tmux_last_offset: &'a mut Option<u64>,
-    pub(crate) inflight_state: &'a mut InflightTurnState,
-    pub(crate) watcher_owner_channel_id: &'a mut ChannelId,
-    pub(crate) standby_relay_owns_output: &'a mut bool,
-    pub(crate) watcher_relay_available_for_turn: &'a mut bool,
-    pub(crate) watcher_delivery_pin: &'a mut Option<WatcherClaimIncarnation>,
-    pub(crate) watcher_handoff_claim_outcome: &'a mut WatcherHandoffClaimOutcome,
-    pub(crate) tmux_handed_off: &'a mut bool,
-    pub(crate) watcher_owns_assistant_relay: &'a mut bool,
-    pub(crate) watcher_adopted_after_done: &'a mut bool,
-    pub(crate) state_dirty: &'a mut bool,
-    pub(crate) terminal_control_drain_until: &'a mut Option<std::time::Instant>,
-    pub(crate) last_activity_heartbeat_at: &'a mut Option<std::time::Instant>,
+    pub terminal_control_ready_observed: &'a mut bool,
+    pub tmux_last_offset: &'a mut Option<u64>,
+    pub inflight_state: &'a mut InflightTurnState,
+    pub watcher_owner_channel_id: &'a mut ChannelId,
+    pub standby_relay_owns_output: &'a mut bool,
+    pub watcher_relay_available_for_turn: &'a mut bool,
+    pub watcher_delivery_pin: &'a mut Option<WatcherClaimIncarnation>,
+    pub watcher_handoff_claim_outcome: &'a mut WatcherHandoffClaimOutcome,
+    pub tmux_handed_off: &'a mut bool,
+    pub watcher_owns_assistant_relay: &'a mut bool,
+    pub watcher_adopted_after_done: &'a mut bool,
+    pub state_dirty: &'a mut bool,
+    pub terminal_control_drain_until: &'a mut Option<std::time::Instant>,
+    pub last_activity_heartbeat_at: &'a mut Option<std::time::Instant>,
 }
 
 mod guarded_save;

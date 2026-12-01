@@ -11,12 +11,12 @@ use crate::services::session_host::{HerdrTarget, TerminationFence};
 
 /// One front's request to end the execution its wait named; nothing here is an operator's word.
 pub struct NeverStartedTerminate {
-    pub(in crate::services::discord) session_key: String,
-    pub(in crate::services::discord) execution_nonce: String,
+    pub session_key: String,
+    pub execution_nonce: String,
     /// The native session the launch named, whose logged start means the execution started.
-    pub(in crate::services::discord) session_id: String,
-    pub(in crate::services::discord) front: Front,
-    pub(in crate::services::discord) claim_number: u64,
+    pub session_id: String,
+    pub front: Front,
+    pub claim_number: u64,
 }
 
 impl NeverStartedTerminate {
