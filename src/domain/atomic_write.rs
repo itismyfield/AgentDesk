@@ -75,6 +75,13 @@ pub(crate) fn prepare_with_permissions<'a>(
     prepare_file(path, data, Some(permissions))
 }
 
+fn create_temp(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+}
+
 fn prepare_file<'a>(
     path: &'a Path,
     data: &str,
@@ -89,13 +96,8 @@ fn prepare_file<'a>(
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let temp_path = path.with_file_name(format!(".{file_name}.{unique}.tmp"));
     #[cfg(test)]
-    tests::inject_at(path, Stage::CreateTemp, &temp_path)
-        .map_err(|error| Stage::CreateTemp.failed(error))?;
-    let file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temp_path)
-        .map_err(|error| Stage::CreateTemp.failed(error))?;
+    tests::inject(path, Stage::CreateTemp).map_err(|error| Stage::CreateTemp.failed(error))?;
+    let file = create_temp(&temp_path).map_err(|error| Stage::CreateTemp.failed(error))?;
     let mut prepared = PreparedWrite {
         target: path,
         file,
