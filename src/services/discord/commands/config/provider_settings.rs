@@ -500,6 +500,18 @@ mod truthful_tests {
                     .contains_key(&channel.get().to_string())
             );
         });
+
+        let channel = serenity::ChannelId::new(6486);
+        let result = rt.block_on(update_channel_model_override(
+            &shared,
+            "test-token",
+            channel,
+            &ProviderKind::Codex,
+            Some("model-a".into()),
+        ));
+        assert!(result.is_err());
+        assert!(!shared.overrides.model_overrides.contains_key(&channel));
+        assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 
     #[test]
@@ -557,16 +569,6 @@ mod truthful_tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _env = isolate_persistence(root.path());
-        let mut config = crate::config::Config::default();
-        config.providers.insert(
-            "claude".into(),
-            crate::config::ProviderConfig {
-                tui_hosting: Some(false),
-                ..Default::default()
-            },
-        );
         struct Restore;
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -575,83 +577,53 @@ mod truthful_tests {
                 );
             }
         }
-        let _restore = Restore;
-        crate::services::provider_hosting::install_provider_hosting_config(&config);
-        let shared = make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(648630);
-        assert!(
-            test_rt()
-                .block_on(update_channel_fast_mode(
-                    &shared,
-                    "test-token",
-                    channel,
+        // A local Claude TUI saves fast mode for a relaunch on the same session.
+        for (channel_id, tui_hosting) in [(648630, false), (648631, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let _env = isolate_persistence(root.path());
+            let _hosts =
+                tui_hosting.then(|| crate::config::session_hosts::force_for_test(None, &[]));
+            let mut config = crate::config::Config::default();
+            config.providers.insert(
+                "claude".into(),
+                crate::config::ProviderConfig {
+                    tui_hosting: Some(tui_hosting),
+                    ..Default::default()
+                },
+            );
+            let _restore = Restore;
+            crate::services::provider_hosting::install_provider_hosting_config(&config);
+            let shared = make_shared_data_for_tests();
+            let channel = serenity::ChannelId::new(channel_id);
+            assert!(
+                test_rt()
+                    .block_on(update_channel_fast_mode(
+                        &shared,
+                        "test-token",
+                        channel,
+                        &ProviderKind::Claude,
+                        true,
+                        channel
+                    ))
+                    .unwrap()
+            );
+            assert!(channel_fast_mode_enabled(&shared, channel));
+            assert!(fast_mode_reset_pending_for_provider(
+                &shared,
+                channel,
+                &ProviderKind::Claude
+            ));
+            if tui_hosting {
+                assert!(claude_local_tui_relaunch_applies(
                     &ProviderKind::Claude,
-                    true,
-                    channel
-                ))
-                .unwrap()
-        );
-        assert!(channel_fast_mode_enabled(&shared, channel));
-        assert!(fast_mode_reset_pending_for_provider(
-            &shared,
-            channel,
-            &ProviderKind::Claude
-        ));
-        assert!(shared.overrides.session_reset_pending.contains(&channel));
-        assert!(session_toggle_reset_line(true).contains("맥락 소실"));
-    }
-
-    // A Claude channel on the local tmux TUI saves fast mode for a same-session relaunch instead
-    // of refusing it; only a Herdr channel keeps the refusal.
-    #[test]
-    fn truthful_local_claude_tui_fast_saves_for_a_same_session_relaunch() {
-        let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _env = isolate_persistence(root.path());
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-        let mut config = crate::config::Config::default();
-        config.providers.insert(
-            "claude".into(),
-            crate::config::ProviderConfig {
-                tui_hosting: Some(true),
-                ..Default::default()
-            },
-        );
-        struct Restore;
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                crate::services::provider_hosting::install_provider_hosting_config(
-                    &crate::config::Config::default(),
-                );
+                    channel,
+                    &crate::services::session_host::host_decision::HostDecision::Tmux
+                ));
+            } else {
+                assert!(shared.overrides.session_reset_pending.contains(&channel));
+                assert!(session_toggle_reset_line(true).contains("맥락 소실"));
             }
         }
-        let _restore = Restore;
-        crate::services::provider_hosting::install_provider_hosting_config(&config);
-        let shared = make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(648631);
-        let saved = test_rt().block_on(update_channel_fast_mode(
-            &shared,
-            "test-token",
-            channel,
-            &ProviderKind::Claude,
-            true,
-            channel,
-        ));
-        assert!(saved.unwrap());
-        assert!(channel_fast_mode_enabled(&shared, channel));
-        assert!(fast_mode_reset_pending_for_provider(
-            &shared,
-            channel,
-            &ProviderKind::Claude
-        ));
-        assert!(claude_local_tui_relaunch_applies(
-            &ProviderKind::Claude,
-            channel,
-            &crate::services::session_host::host_decision::HostDecision::Tmux
-        ));
     }
 
     #[cfg(unix)]
