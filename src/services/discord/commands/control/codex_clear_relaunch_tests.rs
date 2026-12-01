@@ -583,80 +583,91 @@ impl Drop for CanaryFixture {
     }
 }
 
+const ISOLATED_CASE: &str = "ADK_DISCORD_COMMAND_TEST_CASE";
+
+pub(super) fn selected_case<T: Copy>(cases: &[(&str, T)]) -> Option<T> {
+    let label = std::env::var_os(ISOLATED_CASE)?;
+    Some(
+        cases
+            .iter()
+            .find(|(name, _)| label == *name)
+            .expect("known test case")
+            .1,
+    )
+}
+
+pub(super) fn assert_case_child(label: &str, command: &mut std::process::Command) {
+    let output = command
+        .env(ISOLATED_CASE, label)
+        .output()
+        .expect("run test case");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success()
+            && stdout.lines().any(|line| line
+                .starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ")),
+        "{label}: {}\n{stdout}\n{stderr}",
+        output.status
+    );
+}
+
+pub(super) fn isolated_case<T: Copy>(test: &str, cases: &[(&str, T)]) -> Option<T> {
+    if let Some(case) = selected_case(cases) {
+        return Some(case);
+    }
+    let name = test
+        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap_or(test);
+    for (label, _) in cases {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", name, "--nocapture", "--test-threads=1"]);
+        assert_case_child(label, &mut command);
+    }
+    None
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn canary_clear_reopens_launch_without_releasing_old_source_pg() {
-    clear_and_first_input(
-        concat!(
-            module_path!(),
-            "::canary_clear_reopens_launch_without_releasing_old_source_pg"
+    let test = concat!(
+        module_path!(),
+        "::canary_clear_reopens_launch_without_releasing_old_source_pg"
+    );
+    let cases = [
+        (
+            "canary_clear_reopens_launch_without_releasing_old_source_pg",
+            (false, false, CodexSourceMode::Verified),
         ),
-        (false, false),
-        CodexSourceMode::Verified,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn canary_clear_with_unwatched_external_tmux_launches_first_input_pg() {
-    clear_and_first_input(
-        concat!(
-            module_path!(),
-            "::canary_clear_with_unwatched_external_tmux_launches_first_input_pg"
+        (
+            "canary_clear_with_unwatched_external_tmux_launches_first_input_pg",
+            (true, false, CodexSourceMode::Verified),
         ),
-        (true, false),
-        CodexSourceMode::Verified,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn clear_without_core_session_still_retires_dead_canary_pg() {
-    clear_and_first_input(
-        concat!(
-            module_path!(),
-            "::clear_without_core_session_still_retires_dead_canary_pg"
+        (
+            "clear_without_core_session_still_retires_dead_canary_pg",
+            (true, true, CodexSourceMode::Verified),
         ),
-        (true, true),
-        CodexSourceMode::Verified,
-    )
-    .await;
-}
-
-/// A verified pin outlives a rollback of the process mode, so the clear must reopen launch there.
-#[tokio::test(flavor = "current_thread")]
-async fn shadow_canary_clear_launches_the_first_input_pg() {
-    let test = concat!(
-        module_path!(),
-        "::shadow_canary_clear_launches_the_first_input_pg"
-    );
-    clear_and_first_input(test, (false, false), CodexSourceMode::Shadow).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn shadow_canary_clear_without_core_session_launches_the_first_input_pg() {
-    let test = concat!(
-        module_path!(),
-        "::shadow_canary_clear_without_core_session_launches_the_first_input_pg"
-    );
-    clear_and_first_input(test, (true, true), CodexSourceMode::Shadow).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_canary_clear_launches_the_first_input_pg() {
-    let test = concat!(
-        module_path!(),
-        "::legacy_canary_clear_launches_the_first_input_pg"
-    );
-    clear_and_first_input(test, (false, false), CodexSourceMode::Legacy).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_canary_clear_without_core_session_launches_the_first_input_pg() {
-    let test = concat!(
-        module_path!(),
-        "::legacy_canary_clear_without_core_session_launches_the_first_input_pg"
-    );
-    clear_and_first_input(test, (true, true), CodexSourceMode::Legacy).await;
+        (
+            "shadow_canary_clear_launches_the_first_input_pg",
+            (false, false, CodexSourceMode::Shadow),
+        ),
+        (
+            "shadow_canary_clear_without_core_session_launches_the_first_input_pg",
+            (true, true, CodexSourceMode::Shadow),
+        ),
+        (
+            "legacy_canary_clear_launches_the_first_input_pg",
+            (false, false, CodexSourceMode::Legacy),
+        ),
+        (
+            "legacy_canary_clear_without_core_session_launches_the_first_input_pg",
+            (true, true, CodexSourceMode::Legacy),
+        ),
+    ];
+    let Some(case) = isolated_case(test, &cases) else {
+        return;
+    };
+    let (external_inventory, without_core, mode) = case;
+    clear_and_first_input(test, (external_inventory, without_core), mode).await;
 }
 
 /// Clears the pinned canary, sends the first input through intake and clears the relaunch again.
@@ -716,53 +727,39 @@ pub(in crate::services::discord) fn owner_epoch_error<T, E: AsRef<str>>(
 }
 
 #[tokio::test]
-async fn owner_epoch_retry_keeps_unrelated_error_on_first_observation() {
-    let calls = std::cell::Cell::new(0);
-    let observed = settled_owner_observation(
-        "OWNER_RETRY_CONTRACT unrelated_error_retries",
-        || {
-            let call = calls.get();
-            calls.set(call + 1);
-            std::future::ready(if call == 0 {
-                Err("fixture_io".to_owned())
-            } else {
-                Ok("Hold(\"owner_unresolved\")".to_owned())
-            })
-        },
-        owner_epoch_error,
-    )
-    .await;
-    assert_eq!(
-        observed,
-        Err("fixture_io".to_owned()),
-        "a non-owner-epoch error must remain the first observation"
-    );
-    assert_eq!(calls.get(), 1, "an unrelated error must not be reread");
-}
-
-#[tokio::test]
 async fn owner_epoch_retry_rechecks_one_transient_before_stable_hold() {
-    let calls = std::cell::Cell::new(0);
-    let observed = settled_owner_observation(
-        "OWNER_RETRY_CONTRACT transient_retries",
-        || {
-            let call = calls.get();
-            calls.set(call + 1);
-            std::future::ready(if call == 0 {
-                Err("owner_epoch".to_owned())
-            } else {
-                Ok("Hold(\"owner_unresolved\")".to_owned())
-            })
-        },
-        owner_epoch_error,
-    )
-    .await;
-    assert_eq!(
-        observed,
-        Ok("Hold(\"owner_unresolved\")".to_owned()),
-        "an owner-epoch error must be reread before accepting the observation"
-    );
-    assert_eq!(calls.get(), 2, "only the transient observation is retried");
+    for (label, initial_error, expected, expected_calls) in [
+        (
+            "OWNER_RETRY_CONTRACT unrelated_error_retries",
+            "fixture_io",
+            Err("fixture_io".to_owned()),
+            1,
+        ),
+        (
+            "OWNER_RETRY_CONTRACT transient_retries",
+            "owner_epoch",
+            Ok("Hold(\"owner_unresolved\")".to_owned()),
+            2,
+        ),
+    ] {
+        let calls = std::cell::Cell::new(0);
+        let observed = settled_owner_observation(
+            label,
+            || {
+                let call = calls.get();
+                calls.set(call + 1);
+                std::future::ready(if call == 0 {
+                    Err(initial_error.to_owned())
+                } else {
+                    Ok("Hold(\"owner_unresolved\")".to_owned())
+                })
+            },
+            owner_epoch_error,
+        )
+        .await;
+        assert_eq!(observed, expected, "{label}");
+        assert_eq!(calls.get(), expected_calls, "{label}");
+    }
 }
 
 async fn clear_and_first_input_at_tick(
