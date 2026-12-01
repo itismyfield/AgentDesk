@@ -250,7 +250,8 @@ fn only_human_turns_with_the_switch_on_take_the_acp_path() {
         std::fs::create_dir(&dir).unwrap();
         let runtime = tempfile::tempdir().unwrap();
         let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR", runtime.path(),
+            "AGENTDESK_ROOT_DIR",
+            runtime.path(),
         );
         let mut input =
             AgyForeground::from_claim(source, TurnKind::Foreground, true, &state, &cancel, human)
@@ -275,7 +276,10 @@ fn only_human_turns_with_the_switch_on_take_the_acp_path() {
         assert_eq!((spawned, done), (acp, acp), "{case}");
         assert_eq!(result.is_ok(), acp, "{case}: {result:?}");
         if !enabled {
-            assert_eq!(result.unwrap_err(), "UnsupportedToolPolicy: Antigravity restricted tool policy is not proven");
+            assert_eq!(
+                result.unwrap_err(),
+                "UnsupportedToolPolicy: Antigravity restricted tool policy is not proven"
+            );
             assert!(runtime.path().read_dir().unwrap().next().is_none());
         }
     }

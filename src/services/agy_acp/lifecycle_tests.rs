@@ -739,7 +739,11 @@ mod recorded_relay {
         rows
     }
 
-    fn start(dir: &Path, id: &Header, script: &str) -> tokio::task::JoinHandle<std::io::Result<()>> {
+    fn start(
+        dir: &Path,
+        id: &Header,
+        script: &str,
+    ) -> tokio::task::JoinHandle<std::io::Result<()>> {
         let relay = Relay::create(dir, id.clone()).unwrap();
         let child = Command::new("/bin/sh")
             .args(["-c", script])
@@ -769,6 +773,9 @@ mod recorded_relay {
 
             // An unrelated or incompatible attachment cannot revoke the current seat.
             assert!(Controller::attach(&dir, &header()).await.is_err());
+            let mut incompatible = id.clone();
+            incompatible.wire_version += 1;
+            assert!(Controller::attach(&dir, &incompatible).await.is_err());
             old.frontier().await.unwrap();
             let mut current = Controller::attach(&dir, &id).await.unwrap();
             let frozen = rows(&dir, &id, current.barrier().end);
@@ -795,12 +802,13 @@ mod recorded_relay {
             let tmp = tempfile::tempdir_in("/tmp").unwrap();
             let dir = tmp.path().join("episode");
             let id = header();
-            let server = start(&dir, &id, r#"read line; printf '\377\000\r\nlast'; exit 7"#);
+            let server = start(&dir, &id, r#"read line; while [ ! -f go ]; do sleep 0.02; done; printf '\377\000\r\nlast'; exit 7"#);
             assert!(Relay::create(&dir, id.clone()).is_err());
             let mut client = Controller::attach(&dir, &id).await.unwrap();
             let source = client.intent(json!("go")).await.unwrap();
             client.accept(action(source.start, "go", b"go\n")).await.unwrap();
             drop(client);
+            std::fs::write(dir.join("go"), []).unwrap();
             server.await.unwrap().unwrap();
             for (path, mode) in [(&dir, 0o700), (&dir.join(LOG), 0o600)] {
                 assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, mode);
@@ -839,11 +847,28 @@ mod recorded_relay {
             let dir = tmp.path().join("episode");
             let id = header();
             let server = start(&dir, &id, "read line && echo unexpected > received");
-            assert_eq!(std::fs::metadata(dir.join(SOCKET)).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(dir.join(SOCKET))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
             let mut client = Controller::attach(&dir, &id).await.unwrap();
             let source = client.intent(json!("A")).await.unwrap();
-            let _fault = fault::plant(&dir, Step::Append(Keep::Half), std::io::ErrorKind::Other, Some(1));
-            assert!(client.accept(action(source.start, "A", b"A\n")).await.is_err());
+            let _fault = fault::plant(
+                &dir,
+                Step::Append(Keep::Half),
+                std::io::ErrorKind::Other,
+                Some(1),
+            );
+            assert!(
+                client
+                    .accept(action(source.start, "A", b"A\n"))
+                    .await
+                    .is_err()
+            );
             assert!(Controller::attach(&dir, &id).await.is_err());
             let physical = std::fs::metadata(dir.join(LOG)).unwrap().len();
             assert!(physical > source.end);
@@ -854,6 +879,127 @@ mod recorded_relay {
             assert!(!dir.join("received").exists());
             server.abort();
             let _ = server.await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn lost_ack_and_partial_old_frame_leave_one_submission_in_the_prefix() {
+        use tokio::io::{AsyncWrite, AsyncWriteExt};
+
+        async fn frame(pipe: &mut (impl AsyncWrite + Unpin), value: serde_json::Value) {
+            let payload = serde_json::to_vec(&value).unwrap();
+            pipe.write_u32(payload.len() as u32).await.unwrap();
+            pipe.write_all(&payload).await.unwrap();
+        }
+
+        // An independent controller exits without reading its ACKs. Its last request crosses
+        // the socket in two parts with a controller replacement between them.
+        const PEER: &str = r#"import os, socket, sys
+source = sys.stdin.buffer
+def frame():
+    size = source.read(4)
+    return size + source.read(int.from_bytes(size, "big"))
+sock = socket.socket(socket.AF_UNIX)
+sock.connect("control.sock")
+sock.sendall(frame())
+sock.sendall(frame())
+last = frame()
+sock.sendall(last[:5])
+open("partial", "wb").close()
+source.read(1)
+try:
+    sock.sendall(last[5:])
+except OSError:
+    pass
+os._exit(0)"#;
+
+        tokio::time::timeout(WAIT_CAP, async {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tmp.path().join("episode");
+            let id = header();
+            let server = start(&dir, &id,
+                "while IFS= read -r line; do echo \"$line\" >> received; if [ \"$line\" = done ]; then while [ ! -f finish ]; do sleep 0.02; done; exit 0; fi; done");
+            let mut first = Controller::attach(&dir, &id).await.unwrap();
+            let cause = first.intent(json!("dispatch")).await.unwrap().start;
+            drop(first);
+            let mut lost = Command::new("python3").args(["-c", PEER]).current_dir(&dir)
+                .stdin(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+            let mut pipe = lost.stdin.take().unwrap();
+            frame(&mut pipe, json!({"op":"attach","data":id})).await;
+            frame(&mut pipe, json!({"op":"accept", "data":action(cause, "A", b"first\n")})).await;
+            frame(&mut pipe, json!({"op":"accept", "data":action(cause, "B", b"stale\n")})).await;
+            while !dir.join("partial").exists() || !dir.join("received").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let mut next = Controller::attach(&dir, &id).await.unwrap();
+            pipe.write_all(b"!").await.unwrap();
+            assert!(lost.wait().await.unwrap().success());
+            let at_barrier = rows(&dir, &id, next.barrier().end);
+            assert_eq!(at_barrier.iter().filter(|e| matches!(&e.record, Record::Accepted { action, .. } if action.key == "A")).count(), 1);
+            next.accept(action(cause, "C", b"done\n")).await.unwrap();
+            std::fs::write(dir.join("finish"), []).unwrap();
+            server.await.unwrap().unwrap();
+            assert_eq!(std::fs::read(dir.join("received")).unwrap(), b"first\ndone\n");
+            let end = Prefix::open(&dir, &id).unwrap().durable_end().unwrap();
+            assert!(!rows(&dir, &id, end).iter().any(|e| matches!(&e.record, Record::Accepted { action, .. } if action.key == "B")));
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn complete_stdout_bytes_without_sync_never_enter_the_frontier() {
+        tokio::time::timeout(WAIT_CAP, async {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tmp.path().join("episode");
+            let id = header();
+            let server = start(&dir, &id,
+                "while [ ! -f go ]; do sleep 0.02; done; echo inbound; while [ ! -f quit ]; do sleep 0.02; done");
+            let mut client = Controller::attach(&dir, &id).await.unwrap();
+            let before = client.frontier().await.unwrap();
+            let _fault = fault::plant(&dir, Step::Append(Keep::All), std::io::ErrorKind::Other, Some(1));
+            std::fs::write(dir.join("go"), []).unwrap();
+            while std::fs::metadata(dir.join(LOG)).unwrap().len() == before {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(client.frontier().await.unwrap(), before);
+            assert_eq!(Prefix::open(&dir, &id).unwrap().durable_end().unwrap(), before);
+            std::fs::write(dir.join("quit"), []).unwrap();
+            assert!(server.await.unwrap().is_err());
+            assert_eq!(Prefix::open(&dir, &id).unwrap().durable_end().unwrap(), before);
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn closed_stdin_records_failed_delivery_while_the_child_is_alive() {
+        tokio::time::timeout(WAIT_CAP, async {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tmp.path().join("episode");
+            let id = header();
+            let server = start(&dir, &id,
+                "exec 0<&-; touch closed; while [ ! -f quit ]; do sleep 0.02; done; exit 9");
+            while !dir.join("closed").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let mut client = Controller::attach(&dir, &id).await.unwrap();
+            let cause = client.intent(json!("one")).await.unwrap().start;
+            let accepted = client.accept(action(cause, "one", b"one\n")).await.unwrap();
+            loop {
+                let prefix = rows(&dir, &id, client.frontier().await.unwrap());
+                assert!(!prefix.iter().any(|e| matches!(e.record, Record::Exit { .. })));
+                if prefix.iter().any(|e| matches!(e.record, Record::WriteResult { accepted_start, complete: false } if accepted_start == accepted.start)) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let mut new = Controller::attach(&dir, &id).await.unwrap();
+            assert!(new.accept(action(cause, "next", b"next\n")).await.is_err());
+            std::fs::write(dir.join("quit"), []).unwrap();
+            server.await.unwrap().unwrap();
+            let end = Prefix::open(&dir, &id).unwrap().durable_end().unwrap();
+            let prefix = rows(&dir, &id, end);
+            assert_eq!(prefix.iter().filter(|e| matches!(e.record, Record::Accepted { .. })).count(), 1);
+            assert!(prefix.iter().any(|e| matches!(e.record, Record::Exit { code: Some(9), .. })));
         }).await.unwrap();
     }
 }
