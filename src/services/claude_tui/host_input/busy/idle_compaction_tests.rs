@@ -2,7 +2,9 @@ use super::*;
 use crate::services::claude_tui::busy_inject::Request;
 use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
-use crate::services::tui_turn_state::idle_compaction_tests::{compacted_tail, end_turn, manual_compaction, tail};
+use crate::services::tui_turn_state::idle_compaction_tests::{
+    compacted_tail, end_turn, manual_compaction, tail,
+};
 
 struct ReadinessScope;
 
@@ -98,9 +100,13 @@ fn check_idle_after(records: Vec<serde_json::Value>, compact_start: bool) {
     }
     if compact_start {
         readiness::note_hook(
-            "claude", &HookEventKind::SessionStart, LOGICAL,
+            "claude",
+            &HookEventKind::SessionStart,
+            LOGICAL,
             &json!({"session_id":source.session_id,"transcript_path":source.path,"source":"compact"}),
-            Some(&launch), Some(chrono::Utc::now()), false,
+            Some(&launch),
+            Some(chrono::Utc::now()),
+            false,
         );
     }
     assert_eq!(current(context).unwrap().id_for_test(), source);

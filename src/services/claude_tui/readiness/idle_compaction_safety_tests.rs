@@ -278,17 +278,35 @@ fn work_after_a_manual_compact_is_never_idle() {
     assert!(control.ready(), "complete stdout before the session marker");
     let mut cases = Vec::new();
     for (label, work) in [
-        ("prompt", json!({"type":"user","message":{"content":"Count the plum trees."}})),
-        ("task notification", json!({"type":"user","isMeta":true,"message":{"content":"<task-notification>orchard</task-notification>"}})),
-        ("tool result", json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"plum","content":"nine"}]}})),
-        ("assistant", json!({"type":"assistant","message":{"content":"Counting"}})),
+        (
+            "prompt",
+            json!({"type":"user","message":{"content":"Count the plum trees."}}),
+        ),
+        (
+            "task notification",
+            json!({"type":"user","isMeta":true,"message":{"content":"<task-notification>orchard</task-notification>"}}),
+        ),
+        (
+            "tool result",
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"plum","content":"nine"}]}}),
+        ),
+        (
+            "assistant",
+            json!({"type":"assistant","message":{"content":"Counting"}}),
+        ),
         ("api-request", json!({"type":"api-request"})),
         ("api-request-blob", json!({"type":"api-request-blob"})),
         ("api-request-shape", json!({"type":"api-request-shape"})),
-        ("schedule", json!({"type":"system","subtype":"scheduled_task_fire"})),
+        (
+            "schedule",
+            json!({"type":"system","subtype":"scheduled_task_fire"}),
+        ),
         ("second boundary", fixture[0].clone()),
         ("unpaired permission", json!({"type":"permission-mode"})),
-        ("Stop context", json!({"type":"attachment","attachment":{"type":"hook_additional_context","hookEvent":"Stop"}})),
+        (
+            "Stop context",
+            json!({"type":"attachment","attachment":{"type":"hook_additional_context","hookEvent":"Stop"}}),
+        ),
     ] {
         // Read immediately after stdout, and again after the CLI has written the marker.
         for prefix in [&fixture[..6], &fixture[..]] {
@@ -301,10 +319,32 @@ fn work_after_a_manual_compact_is_never_idle() {
         ("no stdout", 5, None),
         ("no summary", 2, None),
         ("no command", 4, None),
-        ("stderr", 5, Some(json!({"type":"user","message":{"content":"<local-command-stderr>Compacted (error)</local-command-stderr>"}}))),
-        ("wrong stdout", 5, Some(json!({"type":"user","message":{"content":"<local-command-stdout>Unfinished</local-command-stdout>"}}))),
-        ("auto", 0, Some(json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}))),
-        ("other command", 4, Some(json!({"type":"user","message":{"content":"<command-name>/cost</command-name>"}}))),
+        (
+            "stderr",
+            5,
+            Some(
+                json!({"type":"user","message":{"content":"<local-command-stderr>Compacted (error)</local-command-stderr>"}}),
+            ),
+        ),
+        (
+            "wrong stdout",
+            5,
+            Some(
+                json!({"type":"user","message":{"content":"<local-command-stdout>Unfinished</local-command-stdout>"}}),
+            ),
+        ),
+        (
+            "auto",
+            0,
+            Some(
+                json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}),
+            ),
+        ),
+        (
+            "other command",
+            4,
+            Some(json!({"type":"user","message":{"content":"<command-name>/cost</command-name>"}})),
+        ),
     ] {
         let mut records = fixture.clone();
         records.splice(index..=index, replacement);
@@ -325,8 +365,16 @@ fn work_after_a_manual_compact_is_never_idle() {
             r.append(record);
         }
         assert!(!r.ready(), "{label}");
-        assert_ne!(observe_claude_jsonl_turn_state(&r.path), TuiTurnState::Idle, "{label}");
-        assert_ne!(observe_claude_jsonl_running_turn_state(&r.path), TuiTurnState::Idle, "{label}");
+        assert_ne!(
+            observe_claude_jsonl_turn_state(&r.path),
+            TuiTurnState::Idle,
+            "{label}"
+        );
+        assert_ne!(
+            observe_claude_jsonl_running_turn_state(&r.path),
+            TuiTurnState::Idle,
+            "{label}"
+        );
         super::assert_evidence_pending(&super::send_with_budget(&r), &tmux);
     }
 }

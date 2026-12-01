@@ -70,9 +70,13 @@ impl Tail {
     }
 }
 pub(super) fn read(path: &Path) -> Option<Tail> {
+    read_window(path, 256 * 1024)
+}
+
+fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
     let mut file = std::fs::File::open(path).ok()?;
     let stamp = Stamp::of(&file.metadata().ok()?)?;
-    let start = stamp.len.saturating_sub(256 * 1024);
+    let start = stamp.len.saturating_sub(bytes);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
@@ -104,18 +108,6 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
             return None;
         }
         let record: Value = serde_json::from_slice(&line).ok()?;
-        // A compaction its idle notice closes leaves the tail as it was before the boundary.
-        match compaction.step(&record) {
-            CompactionStep::Open => before = Some(tail.clone()),
-            CompactionStep::Closed => {
-                // Only the turn state goes back; a session id read inside still binds the notice.
-                let native = tail.native.take();
-                tail = before.take().unwrap_or(tail);
-                tail.native = native;
-            }
-            CompactionStep::Broken => before = None,
-            CompactionStep::Outside | CompactionStep::Inside => {}
-        }
         if let Some(native) = record["sessionId"]
             .as_str()
             .or_else(|| record["session_id"].as_str())
@@ -124,6 +116,34 @@ pub(super) fn read(path: &Path) -> Option<Tail> {
                 return None;
             }
             tail.native = Some(native.into());
+        }
+        let step = compaction.step(&record);
+        if start > 0
+            && bytes == 256 * 1024
+            && tail.terminal == 0
+            && (step == CompactionStep::Open
+                || (step == CompactionStep::Outside && IdleCompaction::fragment(&record)))
+        {
+            let wider = read_window(path, 1024 * 1024)?;
+            return (wider.stamp == tail.stamp).then_some(wider);
+        }
+        match step {
+            CompactionStep::Open => before = Some(tail.clone()),
+            CompactionStep::Closed | CompactionStep::ManualClosed => {
+                let native = tail.native.take();
+                tail = before.take()?;
+                tail.native = native;
+                after_mode = false;
+                line.clear();
+                continue;
+            }
+            CompactionStep::Quiet if record["type"] != "permission-mode" => {
+                after_mode = record["type"] == "mode";
+                line.clear();
+                continue;
+            }
+            CompactionStep::Broken => before = None,
+            _ => {}
         }
         let ended = tail.end != End::None;
         match record["type"].as_str()? {

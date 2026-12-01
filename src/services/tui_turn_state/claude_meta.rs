@@ -15,7 +15,7 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
         claude_envelope_turn_state,
         claude_partial_turn_state,
     ) {
-        // A terminal beneath a compaction its notice has not closed yet proves nothing.
+        // A terminal beneath an unfinished compaction proves nothing.
         TuiTurnState::Idle if open => TuiTurnState::Unknown,
         state => state,
     };
@@ -38,7 +38,7 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
 /// The widest tail a turn-state read loads before calling the state unknown.
 const MAX_DECIDING_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The recent records with each idle compaction its notice closed taken out, and whether one is
+/// The recent records with proven closed compactions taken out, and whether one is
 /// still open, read further back while nothing decides; `None` when nothing in reach does.
 fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTailWindow, bool)> {
     tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |mut window| {
@@ -50,13 +50,46 @@ fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTa
             .collect();
         // A torn last line cannot close a compaction it may belong to, so it is read after it.
         let torn = records.last().is_some_and(Value::is_null);
-        let (closed, open) = closed_compactions(&records[..records.len() - usize::from(torn)]);
-        let mut closed = closed.into_iter();
-        window.lines.retain(|_| closed.next() != Some(true));
-        // What a torn or compacting tail answers stands; older records cannot settle it.
-        let settled = torn || open || window.window_covers_file || decides(&window);
-        (settled && window.lines.is_empty() == records.is_empty()).then_some((window, open))
+        let complete = &records[..records.len() - usize::from(torn)];
+        if !window.window_covers_file
+            && complete
+                .iter()
+                .find(|row| {
+                    boundary(row)
+                        || row["type"] == "user"
+                        || claude_envelope_turn_state(row)
+                            .is_some_and(|state| state != TuiTurnState::Unknown)
+                })
+                .is_some_and(IdleCompaction::fragment)
+        {
+            return None;
+        }
+        let (closed, scan) = scan_compactions(complete);
+        if scan.manual {
+            if torn {
+                return Some(None);
+            }
+            let mut ids = complete.iter().filter_map(|row| {
+                row["sessionId"]
+                    .as_str()
+                    .or_else(|| row["session_id"].as_str())
+            });
+            if let Some(first) = ids.next()
+                && ids.any(|id| id != first)
+            {
+                return Some(None);
+            }
+        }
+        let mut rows = closed.into_iter().enumerate();
+        window
+            .lines
+            .retain(|_| rows.next().is_none_or(|(i, skip)| !skip && i >= scan.floor));
+        let settled =
+            torn || scan.open || scan.floor > 0 || window.window_covers_file || decides(&window);
+        (settled && window.lines.is_empty() == records.is_empty())
+            .then_some(Some((window, scan.open)))
     })
+    .flatten()
 }
 
 /// Whether some record ends the walk over `window`, be it only a session marker.
@@ -96,81 +129,193 @@ fn completed_tail(window: &JsonlTailWindow) -> bool {
     false
 }
 
-/// Which `records` belong to an idle compaction its notice closed, up to that notice itself, which
-/// stays as metadata; and whether one is still open after the last record.
+#[derive(Default)]
+struct CompactionScan {
+    open: bool,
+    manual: bool,
+    // Once work follows a manual closure, older terminals cannot decide the raw walk.
+    floor: usize,
+}
+
 pub(crate) fn closed_compactions(records: &[Value]) -> (Vec<bool>, bool) {
-    let (mut compaction, mut open) = (IdleCompaction::default(), None);
+    let (closed, scan) = scan_compactions(records);
+    (closed, scan.open)
+}
+
+fn scan_compactions(records: &[Value]) -> (Vec<bool>, CompactionScan) {
+    let mut compaction = IdleCompaction::default();
+    let mut scan = CompactionScan::default();
+    let mut start: usize = 0;
     let mut closed = vec![false; records.len()];
     for (index, record) in records.iter().enumerate() {
         match compaction.step(record) {
-            CompactionStep::Open => open = Some(index),
-            CompactionStep::Closed => closed[open.take().unwrap_or(index)..index].fill(true),
-            CompactionStep::Broken => open = None,
-            CompactionStep::Outside | CompactionStep::Inside => {}
+            CompactionStep::Broken if records[start]["compactMetadata"]["trigger"] == "manual" => {
+                scan.floor = index;
+            }
+            CompactionStep::Open => start = index,
+            CompactionStep::Closed => closed[start..index].fill(true),
+            CompactionStep::ManualClosed => {
+                closed[start..=index].fill(true);
+                scan.manual = true;
+            }
+            CompactionStep::Quiet => closed[index] = record["type"] != "permission-mode",
+            _ => {}
         }
     }
-    (closed, open.is_some())
+    scan.open = !matches!(
+        compaction,
+        IdleCompaction::Outside | IdleCompaction::Quiet { .. }
+    );
+    (closed, scan)
 }
 
-/// A record's place in an idle compaction read forward: its boundary opens it, and only its
-/// summary and idle metadata may follow until the idle-compaction notice closes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompactionStep {
     Outside,
     Open,
     Inside,
     Closed,
+    ManualClosed,
+    Quiet,
     Broken,
 }
 
-/// Both Claude readers share this, so a compaction no notice closed stays conversation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 pub(crate) enum IdleCompaction {
     #[default]
     Outside,
-    Boundary,
-    Summary,
+    Boundary {
+        manual: bool,
+    },
+    Summary {
+        manual: bool,
+    },
+    Command {
+        prompt: Option<String>,
+    },
+    Quiet {
+        after_mode: bool,
+    },
 }
 
-impl IdleCompaction {
-    pub(crate) fn step(&mut self, record: &Value) -> CompactionStep {
-        let (next, step) = match *self {
-            Self::Outside
-                if record["type"] == "system" && record["subtype"] == "compact_boundary" =>
-            {
-                (Self::Boundary, CompactionStep::Open)
-            }
-            Self::Outside => (Self::Outside, CompactionStep::Outside),
-            Self::Boundary if record["isCompactSummary"] == true => {
-                (Self::Summary, CompactionStep::Inside)
-            }
-            Self::Summary if idle_compaction_notice(record) => {
-                (Self::Outside, CompactionStep::Closed)
-            }
-            open if !opens_turn(record) => {
-                note_unlisted(record);
-                (open, CompactionStep::Inside)
-            }
-            _ => (Self::Outside, CompactionStep::Broken),
-        };
-        *self = next;
-        step
+fn boundary(record: &Value) -> bool {
+    record["type"] == "system" && record["subtype"] == "compact_boundary"
+}
+
+fn user_text(record: &Value) -> &str {
+    if record["type"] == "user" {
+        record["message"]["content"].as_str().unwrap_or("").trim()
+    } else {
+        ""
     }
 }
 
-/// Whether a record inside a compaction opens or continues a turn. Claude names its bookkeeping
-/// anew in every version, so only these break the compaction; its notice alone closes it.
+const COMPACT: &str = "<command-name>/compact</command-name>";
+
+fn compact_stdout(text: &str) -> bool {
+    text.strip_prefix("<local-command-stdout>")
+        .and_then(|body| body.strip_suffix("</local-command-stdout>"))
+        .is_some_and(|body| {
+            crate::services::codex_tui::input::strip_ansi_escape_sequences(body)
+                .trim()
+                .starts_with("Compacted (")
+        })
+}
+
+impl IdleCompaction {
+    pub(crate) fn fragment(record: &Value) -> bool {
+        let text = user_text(record);
+        record["type"] == "user"
+            && (record["isCompactSummary"] == true
+                || text.starts_with(COMPACT)
+                || text.starts_with("<local-command-caveat>")
+                || compact_stdout(text))
+    }
+
+    pub(crate) fn step(&mut self, record: &Value) -> CompactionStep {
+        use CompactionStep as Step;
+        let text = user_text(record);
+        match self {
+            Self::Outside | Self::Quiet { .. } if boundary(record) => {
+                *self = Self::Boundary {
+                    manual: record["compactMetadata"]["trigger"] == "manual",
+                };
+                Step::Open
+            }
+            Self::Outside => Step::Outside,
+            Self::Boundary { manual }
+                if record["type"] == "user" && record["isCompactSummary"] == true =>
+            {
+                *self = Self::Summary { manual: *manual };
+                Step::Inside
+            }
+            Self::Summary { .. } if idle_compaction_notice(record) => {
+                *self = Self::Outside;
+                Step::Closed
+            }
+            Self::Summary { manual: true }
+                if text.starts_with("<local-command-caveat>")
+                    && text.ends_with("</local-command-caveat>") =>
+            {
+                Step::Inside
+            }
+            Self::Summary { manual: true } if text.starts_with(COMPACT) => {
+                *self = Self::Command {
+                    prompt: record["promptId"].as_str().map(str::to_owned),
+                };
+                Step::Inside
+            }
+            Self::Command { prompt }
+                if compact_stdout(text)
+                    && !matches!((prompt.as_deref(), record["promptId"].as_str()), (Some(sent), Some(done)) if sent != done) =>
+            {
+                *self = Self::Quiet { after_mode: false };
+                Step::ManualClosed
+            }
+            Self::Quiet { after_mode }
+                if !opens_turn(record) || (*after_mode && record["type"] == "permission-mode") =>
+            {
+                *after_mode = record["type"] == "mode";
+                note_unlisted(record);
+                Step::Quiet
+            }
+            Self::Boundary { .. } | Self::Summary { .. } | Self::Command { .. }
+                if !opens_turn(record) && record["type"] != "user" =>
+            {
+                note_unlisted(record);
+                Step::Inside
+            }
+            _ => {
+                *self = Self::Outside;
+                Step::Broken
+            }
+        }
+    }
+}
+
 fn opens_turn(record: &Value) -> bool {
     match record["type"].as_str() {
-        Some("assistant" | "progress" | "result" | "permission-mode") | None => true,
+        Some(
+            "assistant" | "progress" | "result" | "permission-mode" | "api-request"
+            | "api-request-blob" | "api-request-shape",
+        )
+        | None => true,
         Some("user") => record["isCompactSummary"] != true,
         Some("system") => matches!(
             record["subtype"].as_str(),
-            Some("compact_boundary" | "scheduled_task_fire")
+            Some(
+                "compact_boundary"
+                    | "scheduled_task_fire"
+                    | "turn_duration"
+                    | "stop_hook_summary"
+                    | "init"
+            )
         ),
         // The one hook output the metadata list refuses is a Stop that adds context.
         Some("attachment") => {
-            record["attachment"]["type"] == "hook_success" && !idle_metadata(record)
+            (record["attachment"]["type"] == "hook_success" && !idle_metadata(record))
+                || (record["attachment"]["type"] == "hook_additional_context"
+                    && record["attachment"]["hookEvent"] == "Stop")
         }
         Some(_) => false,
     }
