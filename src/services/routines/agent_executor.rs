@@ -2294,6 +2294,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn assistant_message_accepts_only_no_reply_tokens() {
+        for message in ["NO_REPLY", "NO_REPLY NO_REPLY", "NO_REPLY\nNO_REPLY", "no_reply"] {
+            assert!(assistant_message_is_no_reply(message), "{message:?}");
+        }
+        for message in ["", " \n\t", "NO_REPLY 결과", "NO_REPLYNO_REPLY"] {
+            assert!(!assistant_message_is_no_reply(message), "{message:?}");
+        }
+    }
+
+    #[test]
     fn normal_turn_complete_quality_event_without_transcript_is_not_no_reply_completion() {
         let completion = terminal_completion_from_quality_event(quality_completion_row(
             "turn_complete",
