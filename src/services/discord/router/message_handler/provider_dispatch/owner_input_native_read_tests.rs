@@ -131,22 +131,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    // The earlier Bound record remains the channel's: the waiting routine names its own live pane.
-    let mut rig = if host.is_some() {
-        let label = format!("a1-rollback-{id}");
-        IntakeRig::build_labeled(
-            id,
-            true,
-            ProviderKind::Claude,
-            Some(pool.clone()),
-            Some(true),
-            (Some(ORIGIN), Some(&label)),
-            None,
-        )
-        .await
-    } else {
-        IntakeRig::turn_start_stored(id, pool.clone(), ORIGIN).await
-    };
+    let mut rig = IntakeRig::turn_start_stored(id, pool.clone(), ORIGIN).await;
     if host.is_some() {
         Arc::get_mut(&mut rig.shared)
             .unwrap()
@@ -253,54 +238,84 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         db.drop().await;
         return;
     }
-    if matches!(
-        case,
-        Read::ReadyTail | Read::CachedSource | Read::MarkedRow | Read::EarlierBound
-    ) {
+    if let Some(host) = host {
+        use super::super::super::{
+            RootRecoveryDriveEvent, claimed_root_recovery_launch, install_root_recovery_drive_probe,
+        };
+        let (orphan, _session) = super::super::super::start_wait::tests::Orphan::install_bound(
+            &rig.shared,
+            rig.channel,
+            host,
+        )
+        .await;
+        let original = rig
+            .mailbox
+            .v2_request(|slot| slot.as_ref().unwrap().front().ok_or("missing front".into()))
+            .await
+            .unwrap();
+        let (_probe, launches) = install_root_recovery_drive_probe(rig.channel);
+        discord::queue_io::input_owner::drive::wake(drive.clone());
+        assert_eq!(
+            next_settle(&mut settled, &rig.trace).await,
+            Err(START_WAITS.into())
+        );
+        orphan.lose_pane();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(events(&rig.renderer).is_empty());
+        assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
+        orphan.assert_bound().await;
+        orphan.exit_provider();
+        assert!(native_prepare::boot_ready(&rig.shared, rig.channel).await);
+        let transcript = rig.transcript.clone();
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                match launches
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .expect("the ended provider must wake the waiting start")
+                {
+                    RootRecoveryDriveEvent::Handoff(_, held) => {
+                        assert_eq!(held, Err(START_WAITS.into()))
+                    }
+                    RootRecoveryDriveEvent::Launch { owner, text, reply } => {
+                        assert_eq!(owner.front().0, original.0);
+                        assert_eq!(owner.front().1.message_id, original.1.message_id);
+                        assert_eq!(text, PROMPT);
+                        let hook =
+                            claimed_root_recovery_launch(*owner, &text, InputOrigin::HttpStart);
+                        let sent = submit_on_created_pane(hook, &name, &transcript);
+                        reply.send(sent.clone()).unwrap();
+                        assert_eq!(sent, Ok(()));
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()));
+        assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
+        assert_eq!(
+            fs::read_to_string(rig.renderer.join("body")).unwrap(),
+            PROMPT
+        );
+        assert!(rig.state().await["items"].as_array().unwrap().is_empty());
+        orphan.assert_bound().await;
+        drop(rig);
+        pool.close().await;
+        db.drop().await;
+        return;
+    }
+    if matches!(case, Read::ReadyTail | Read::CachedSource | Read::MarkedRow) {
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
-        let earlier = match host {
-            Some(host) => Some(
-                super::super::super::start_wait::tests::Orphan::install_bound(
-                    &rig.shared,
-                    rig.channel,
-                    host,
-                )
-                .await,
-            ),
-            None => None,
-        };
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
         crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-        if let Some((orphan, _)) = &earlier {
-            assert_eq!(
-                next_settle(&mut settled, &rig.trace).await,
-                Err(START_WAITS.into())
-            );
-            orphan.lose_pane();
-            // Rechecks may refuse; a missing pane alone cannot end the live provider's turn.
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            while let Ok(result) = settled.try_recv() {
-                assert_eq!(
-                    result,
-                    Err(START_WAITS.into()),
-                    "live provider admitted input"
-                );
-            }
-            assert!(events(&rig.renderer).is_empty());
-            assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
-            orphan.assert_bound().await;
-            orphan.exit_provider();
-            assert!(native_prepare::boot_ready(&rig.shared, rig.channel).await);
-        }
         runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
-        if let Some((orphan, _)) = earlier {
-            orphan.assert_bound().await;
-        }
         if case == Read::MarkedRow {
             assert_eq!(origin_receipts(&pool, MARKED_ORIGIN).await, ["completed"]);
         }
