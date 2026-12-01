@@ -8676,6 +8676,107 @@
     "path": "/api/channels/{id}/queue"
   },
   {
+    "category": "queue",
+    "description": "List the waiting mailbox inputs of a channel: the same inputs the /cancel-queued autocomplete offers (message_id, author_kind user|bot|synthetic, queued_at_ms, source queued|retained). Read-only; dispatches are listed by /api/channels/{id}/queue.",
+    "example": {
+      "request": {
+        "path": {
+          "id": "example-id-19d-03"
+        }
+      },
+      "response": {
+        "channel_id": "example-id-19d-03",
+        "count": 1,
+        "inputs": [
+          {
+            "author_id": "184405311681986560",
+            "author_kind": "bot",
+            "message_id": "1311000000000000001",
+            "queued_at_ms": 1764300000000,
+            "source": "queued",
+            "text": "announce: build finished"
+          }
+        ],
+        "provider": "claude"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Discord channel ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Provider runtime to read when several hold a mailbox for the channel",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/queued-inputs"
+  },
+  {
+    "category": "queue",
+    "description": "Cancel waiting mailbox inputs through the same functions /cancel-queued calls: one input by message_id, or every waiting input when message_id is absent. The running turn and its session are left alone. Removed inputs get the 🚫 reaction and a cancel_queue_discard record; outcome is cancelled, not_waiting (nothing removed: unknown ID or already delivered) or unconfirmed (HTTP 500, persistence unproven).",
+    "example": {
+      "request": {
+        "body": {
+          "message_id": "1311000000000000001"
+        },
+        "path": {
+          "id": "example-id-19d-03"
+        }
+      },
+      "response": {
+        "channel_id": "example-id-19d-03",
+        "error": null,
+        "kept": 0,
+        "outcome": "cancelled",
+        "provider": "claude",
+        "remaining": 0,
+        "removed": [
+          {
+            "author_id": "184405311681986560",
+            "author_kind": "bot",
+            "message_id": "1311000000000000001",
+            "queued_at_ms": 1764300000000,
+            "source": "queued",
+            "text": "announce: build finished"
+          }
+        ],
+        "removed_count": 1
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Discord channel ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "message_id": {
+        "description": "Waiting input to cancel (string or number); omit the field, or send no body, to cancel every waiting input. An explicit null is refused with 400; so is any key other than message_id and provider",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Provider runtime to act on when several hold a mailbox for the channel",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/queued-inputs/cancel"
+  },
+  {
     "category": "ops",
     "description": "Read-only snapshot of the tmux-watcher lifecycle state for a channel. Core fields (#964): provider, attached, tmux_session, last_relay_offset, inflight_state_present, last_relay_ts_ms, last_capture_offset, unread_bytes, desynced (orphan/cross-owner/stale capture divergence, 30s threshold), reconnect_count, has_pending_queue. unread_bytes is nullable and null means UNMEASURED, never 0: the tail could not be counted against the row's relay frontier (no row output_path, a failed stat on it, or a row/watcher tmux mismatch), so folding null to 0 reads an unknown tail as a drained one. #1133 enriched diagnostics (omitted when source is absent): inflight_started_at, inflight_updated_at, inflight_user_msg_id, inflight_current_msg_id, watcher_owner_channel_id, tmux_session_alive (PID check via `tmux has-session`), mailbox_active_user_msg_id. #4408 phase-2 (I1, omitted when unknown): bound_output_path and bound_session_id expose the transcript path / provider session the relay tail is actually bound to (inflight `output_path`/`session_id` first, else the in-memory tmux runtime binding's relay path), so an out-of-band watchdog can compare the server's asserted selector against its own growth-aware transcript pick. Returns 404 when no watcher / inflight / mailbox engagement exists for the channel.",
     "example": {

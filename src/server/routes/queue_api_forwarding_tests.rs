@@ -113,3 +113,80 @@ async fn f1_direct_cancel_refuses_the_envelope_before_the_service_and_keeps_lega
         assert_ne!(status, StatusCode::BAD_REQUEST, "{legacy}: {body}");
     }
 }
+
+async fn call_queued_inputs(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    let request = request.extension(super::super::auth::loopback_peer());
+    let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
+    let response = app
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// Both endpoints are mounted on the protected runtime API and listed under `/api/docs` queue.
+#[tokio::test]
+async fn queued_input_routes_are_mounted_and_documented() {
+    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+    let app = app_with(
+        crate::config::Config::default(),
+        None,
+        Some(registry),
+        "holder-a",
+    );
+    let uri = "/channels/7849740/queued-inputs";
+    let (status, listed) = call_queued_inputs(&app, "GET", uri, None).await;
+    assert_eq!(
+        (status, &listed["count"]),
+        (StatusCode::OK, &serde_json::json!(0)),
+        "{listed}"
+    );
+    let cancel = format!("{uri}/cancel");
+    let (status, none) = call_queued_inputs(
+        &app,
+        "POST",
+        &cancel,
+        Some(serde_json::json!({"message_id": "42"})),
+    )
+    .await;
+    assert_eq!(
+        (status, &none["outcome"]),
+        (StatusCode::OK, &serde_json::json!("not_waiting")),
+        "{none}"
+    );
+    let (status, _) = call_queued_inputs(
+        &app,
+        "POST",
+        &cancel,
+        Some(serde_json::json!({"message_id": "x"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let docs = super::super::docs::api_docs_category(axum::extract::Path("queue".into())).await;
+    let docs = docs.1.0.to_string();
+    for path in [
+        "/api/channels/{id}/queued-inputs",
+        "/api/channels/{id}/queued-inputs/cancel",
+    ] {
+        assert!(
+            docs.contains(&format!("\"{path}\"")),
+            "{path} missing from /api/docs queue"
+        );
+    }
+}

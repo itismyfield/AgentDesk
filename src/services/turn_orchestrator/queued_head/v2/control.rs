@@ -323,19 +323,11 @@ impl Owner {
     }
 
     /// Counts all cancelable originals before text search can hide an ID collision.
-    pub fn cancelable(&self) -> Vec<(u64, u64, Option<u64>, String, bool)> {
+    pub fn cancelable(&self) -> Vec<(PendingQueueItem, bool)> {
         let counts = self.cancelable_primary_counts();
         self.cancelable_items()
             .filter(|(item, _)| counts.get(&item.message_id) == Some(&1))
-            .map(|(item, retained)| {
-                (
-                    item.author_id,
-                    item.message_id,
-                    item.created_at_wall_time_ms,
-                    item.text.clone(),
-                    retained,
-                )
-            })
+            .map(|(item, retained)| (item.clone(), retained))
             .collect()
     }
 
@@ -383,6 +375,13 @@ impl Owner {
         Ok(())
     }
 
+    /// Whether `clear_waiting` takes anything: an item behind the head, or a retained entry no clear
+    /// has answered yet (a proven-unsent one moves into the items first, so it counts either way).
+    pub fn clears_anything(&self) -> bool {
+        self.snapshot.items.len() > untried(self)
+            || self.snapshot.retained_inputs.iter().any(clears_retained)
+    }
+
     /// Clears waiting inputs in one commit; in-flight evidence remains available to late settlement.
     pub fn clear_waiting(&mut self) -> Result<ClearedWaiting, String> {
         let mut next = requeued(self, |_| true);
@@ -398,7 +397,7 @@ impl Owner {
         }
         let (mut retained, mut owed, mut uncertain) = (Vec::new(), Vec::new(), 0);
         for entry in &mut next.retained_inputs {
-            if entry.notice.kind == super::retained::CLEARED_NOTICE {
+            if !clears_retained(entry) {
                 continue;
             }
             retained.extend(entry.input.members().cloned());
@@ -424,6 +423,11 @@ impl Owner {
             kept: first,
         })
     }
+}
+
+/// A retained entry a clear takes: every one an earlier clear has not already answered.
+fn clears_retained(entry: &RetainedInput) -> bool {
+    entry.notice.kind != super::retained::CLEARED_NOTICE
 }
 
 /// Only a proven-unsent attempt without an earlier terminal notice can acquire cancellation debt.
