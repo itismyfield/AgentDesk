@@ -7,8 +7,8 @@ use super::args::{
     DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction, DocsArgs,
     DoctorArgs, DoctorProfileArg, ForceKillArgs, GithubSyncArgs, IntakeOutboxAction, IsmcptoolArgs,
     MonitoringAction, PhaseAction, PhaseArgs, QueryAction, QueryArgs, QwenTmuxWrapperArgs,
-    ReportProvider, RestartDcserverArgs, ResumeArgs, ReviewDecisionArgs, ReviewRecoverTargetArgs,
-    ReviewVerdictArgs, SendArgs, SendToAgentArgs, ShowAction, TerminationsArgs, TmuxWrapperArgs,
+    ReportProvider, RestartDcserverArgs, ResumeArgs, ReviewDecisionArgs, ReviewVerdictArgs,
+    SendArgs, SendToAgentArgs, ShowAction, TerminationsArgs, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -68,7 +68,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::SendToAgent(_)
         | Commands::ReviewVerdict(_)
         | Commands::ReviewDecision(_)
-        | Commands::ReviewRecoverTarget(_)
         | Commands::Docs(_)
         | Commands::AutoQueue { .. }
         | Commands::Decision(_)
@@ -241,19 +240,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 comment.as_deref(),
                 dispatch_id.as_deref(),
             ),
-        )),
-        Commands::ReviewRecoverTarget(ReviewRecoverTargetArgs {
-            dispatch_id,
-            card_id,
-            target_commit,
-            worktree_path,
-            reason,
-        }) => exit_for_cli(super::client::cmd_review_recover_target(
-            dispatch_id.as_deref(),
-            card_id.as_deref(),
-            target_commit.as_deref(),
-            worktree_path.as_deref(),
-            reason.as_deref(),
         )),
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
             super::direct::cmd_docs(category.as_deref(), flat),

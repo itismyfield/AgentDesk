@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 56
-- Commands including nested subcommands: 104
+- Top-level commands: 55
+- Commands including nested subcommands: 103
 
 ## Global options
 
@@ -40,7 +40,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send a trigger-capable agent handoff through the announce bot |  |
 | [`agentdesk review-verdict`](#agentdesk-review-verdict) | Submit a review verdict without HTTP server dependency |  |
 | [`agentdesk review-decision`](#agentdesk-review-decision) | Submit a review decision without HTTP server dependency |  |
-| [`agentdesk review-recover-target`](#agentdesk-review-recover-target) | Recover a review dispatch target commit/worktree through the API |  |
 | [`agentdesk docs`](#agentdesk-docs) | Read API documentation without HTTP server dependency |  |
 | [`agentdesk auto-queue`](#agentdesk-auto-queue) | Auto-queue operations without HTTP server dependency |  |
 | [`agentdesk auto-queue activate`](#agentdesk-auto-queue-activate) | Activate an auto-queue run |  |
@@ -305,20 +304,6 @@ Usage: `agentdesk review-decision [OPTIONS]`
 | `--decision <DECISION>` (required) | `String` |  | Decision: approve, rework, escalate, accept, dispute, dismiss, requeue, resume |
 | `--comment <COMMENT>` | `String` |  | Optional decision comment |
 | `--dispatch <DISPATCH_ID>` | `String` |  | Optional dispatch scope for agent reply decisions |
-
-## `agentdesk review-recover-target`
-
-Recover a review dispatch target commit/worktree through the API
-
-Usage: `agentdesk review-recover-target [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--dispatch <DISPATCH_ID>` | `String` |  | Review dispatch ID |
-| `--card <CARD_ID>` | `String` |  | Kanban card ID, used to resolve the latest review dispatch when --dispatch is omitted |
-| `--commit <TARGET_COMMIT>` | `String` |  | Reviewed commit SHA to pin |
-| `--worktree <WORKTREE_PATH>` | `String` |  | Worktree path whose HEAD must match the reviewed commit |
-| `--reason <REASON>` | `String` |  | Operator reason stored in the audit event |
 
 ## `agentdesk docs`
 

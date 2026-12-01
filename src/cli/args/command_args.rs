@@ -150,25 +150,6 @@ pub(crate) struct ReviewDecisionArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct ReviewRecoverTargetArgs {
-    /// Review dispatch ID
-    #[arg(long = "dispatch")]
-    pub(crate) dispatch_id: Option<String>,
-    /// Kanban card ID, used to resolve the latest review dispatch when --dispatch is omitted
-    #[arg(long = "card")]
-    pub(crate) card_id: Option<String>,
-    /// Reviewed commit SHA to pin
-    #[arg(long = "commit")]
-    pub(crate) target_commit: Option<String>,
-    /// Worktree path whose HEAD must match the reviewed commit
-    #[arg(long = "worktree")]
-    pub(crate) worktree_path: Option<String>,
-    /// Operator reason stored in the audit event
-    #[arg(long)]
-    pub(crate) reason: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct DocsArgs {
     /// Optional docs category
     pub(crate) category: Option<String>,

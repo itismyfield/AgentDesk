@@ -54,8 +54,6 @@ pub(crate) enum Commands {
     ReviewVerdict(ReviewVerdictArgs),
     /// Submit a review decision without HTTP server dependency
     ReviewDecision(ReviewDecisionArgs),
-    /// Recover a review dispatch target commit/worktree through the API
-    ReviewRecoverTarget(ReviewRecoverTargetArgs),
     /// Read API documentation without HTTP server dependency
     Docs(DocsArgs),
     /// Auto-queue operations without HTTP server dependency
@@ -706,6 +704,18 @@ mod tests {
     }
 
     #[test]
+    fn removed_top_level_commands_are_rejected_by_clap() {
+        let mut recognized = Vec::new();
+        for name in ["review-recover-target"] {
+            match Cli::try_parse_from(["agentdesk", name]) {
+                Err(error) if error.kind() == ErrorKind::InvalidSubcommand => {}
+                _ => recognized.push(name),
+            }
+        }
+        assert!(recognized.is_empty(), "still recognized: {recognized:?}");
+    }
+
+    #[test]
     fn top_level_command_name_snapshot_preserves_public_cli_surface() {
         let mut command = Cli::command();
         command.build();
@@ -727,7 +737,6 @@ mod tests {
             "send-to-agent",
             "review-verdict",
             "review-decision",
-            "review-recover-target",
             "docs",
             "auto-queue",
             "turn-lease",
