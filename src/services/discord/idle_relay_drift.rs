@@ -430,7 +430,7 @@ pub fn try_begin_repair(tmux_session_name: &str, now: Instant) -> Option<RepairI
 /// so a stub is required for the workspace to compile on non-unix targets (CI
 /// `Fast check cross OS`). The relay machinery never runs on those targets.
 #[cfg(not(unix))]
-pub(super) fn on_idle_relay_drift(
+pub fn on_idle_relay_drift(
     _shared: &std::sync::Arc<super::SharedData>,
     _provider: crate::services::provider::ProviderKind,
     _tmux_session_name: &str,

@@ -228,7 +228,7 @@ pub mod services {
         #[cfg(test)]
         #[path = "mod_tests/global_active_counter_tests.rs"]
         pub mod global_active_counter_tests;
-        #[cfg(any(unix, test))]
+        #[cfg(any(unix, test, feature = "test-support"))]
         pub mod herdr_owner_port;
         #[cfg(unix)]
         pub mod herdr_terminate;
@@ -406,7 +406,7 @@ pub mod services {
         use formatting::{
             format_for_discord, format_tool_input, send_long_message_raw, truncate_str,
         };
-        #[cfg(any(unix, test))]
+        #[cfg(any(unix, test, feature = "test-support"))]
         pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
         use inflight::InflightTurnState;
         #[cfg(any(test, feature = "test-support"))]
@@ -537,7 +537,7 @@ pub mod services {
             TmuxWatcherRegistry, TmuxWatcherRegistryGuard, lock_tmux_watcher_registry,
             tmux_watcher_now_ms,
         };
-        #[cfg(any(unix, test))]
+        #[cfg(any(unix, test, feature = "test-support"))]
         pub(crate) use tui_direct_pending_start::turn_retirement::claude::note_ended as note_takeover_ended;
         #[cfg(any(test, feature = "test-support"))]
         pub use tui_direct_pending_start::turn_retirement::claude::{

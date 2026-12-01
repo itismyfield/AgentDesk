@@ -405,7 +405,7 @@ impl PlaceholderLiveEvents {
         )
     }
 
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     pub fn set_session_panel_lifecycle_event(
         &self,
         channel_id: ChannelId,
