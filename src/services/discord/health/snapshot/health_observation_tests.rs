@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
+use super::pg_tests::runtime as main_runtime;
 use crate::services::discord::health::{
     HealthRegistry, build_health_snapshot, build_public_health_snapshot,
 };
@@ -19,14 +20,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
 const BUDGET: Duration = Duration::from_secs(2);
-
-fn main_runtime() -> Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-        .unwrap()
-}
 
 /// A runtime whose tasks run only while something drives it.
 pub(crate) fn parked_runtime() -> Runtime {

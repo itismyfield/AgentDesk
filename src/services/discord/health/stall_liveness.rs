@@ -921,12 +921,11 @@ mod tests {
         }
     }
 
-    use std::io::{self, Write};
     use std::sync::{Arc, Mutex};
 
+    use crate::services::discord::health::test_support::{LogSink, isolated_runtime_root};
     use chrono::TimeZone;
     use poise::serenity_prelude::ChannelId;
-    use tracing_subscriber::fmt::MakeWriter;
 
     use crate::services::discord::relay_health::{
         DurableFrontierObservation, RelayHealthSnapshot, RelayStallState,
@@ -934,66 +933,12 @@ mod tests {
 
     use super::*;
 
-    /// The liveness evidence path reaches `latest_runtime_activity_unix_nanos`,
-    /// which resolves the runtime-store root. Under a live release
-    /// `AGENTDESK_ROOT_DIR` (the normal dev-machine env) the #3293 guard now
-    /// falls back to a shared throwaway tempdir instead of the live root (#4514).
-    /// Point it at a per-test throwaway root so these tests stay isolated and run
-    /// anywhere, not just under CI's temp root.
-    ///
-    /// `AGENTDESK_ROOT_DIR` is process-global, so we hold the shared test env lock
-    /// (same as the sibling `recovery.rs` tests) for the whole test — otherwise a
-    /// parallel test's `Drop` could restore the live root mid-run. Hold the
-    /// returned tuple for the whole test. Tuple drop order is first-to-last, so it
-    /// restores the env, deletes the temp dir, then releases the lock — all while
-    /// still holding the lock.
-    #[must_use]
-    fn isolated_runtime_root() -> (
-        crate::config::TestEnvVarGuard,
-        tempfile::TempDir,
-        crate::config::test_env_lock::SharedTestEnvLockGuard,
-    ) {
-        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let dir = tempfile::tempdir().expect("temp runtime root");
-        let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            dir.path(),
-        );
-        (env, dir, lock)
-    }
-
-    #[derive(Clone)]
-    struct CapturingWriter {
-        buffer: Arc<Mutex<Vec<u8>>>,
-    }
-
-    impl Write for CapturingWriter {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.buffer.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for CapturingWriter {
-        type Writer = CapturingWriter;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
     fn capture_warns<F>(f: F) -> String
     where
         F: FnOnce(),
     {
         let buffer = Arc::new(Mutex::new(Vec::new()));
-        let writer = CapturingWriter {
-            buffer: buffer.clone(),
-        };
+        let writer = LogSink(buffer.clone());
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::WARN)
             .with_ansi(false)

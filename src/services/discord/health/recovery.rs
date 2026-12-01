@@ -1035,6 +1035,7 @@ mod stall_watchdog_pure_tests {
     use crate::config::TestEnvVarGuard;
     use crate::domain::lifecycle::InflightRestartMode;
     use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
+    use crate::services::discord::health::test_support::local_string;
     use crate::services::discord::inflight::{
         self, GuardedClearOutcome, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState,
         RelayOwnerKind,
@@ -1351,15 +1352,6 @@ mod stall_watchdog_pure_tests {
             persisted.effective_relay_owner_kind(),
             RelayOwnerKind::SessionBoundRelay
         );
-    }
-
-    fn local_string(unix: i64) -> String {
-        chrono::Local
-            .timestamp_opt(unix, 0)
-            .single()
-            .expect("valid local time")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string()
     }
 
     #[test]

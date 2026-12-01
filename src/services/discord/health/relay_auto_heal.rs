@@ -577,16 +577,15 @@ mod refusal_dispatch_tests;
 mod retired_redrive_tests;
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Write};
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     use crate::services::discord::health::liveness_authority;
+    use crate::services::discord::health::test_support::LogSink as CapturingWriter;
     use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
     use crate::services::discord::relay_health::redrive::test_support::{self, RedriveEpisode};
     use crate::services::discord::relay_health::retry_delay::REDRIVE_BACKOFF_SECS;
     use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
-    use tracing_subscriber::fmt::MakeWriter;
 
     use super::*;
 
@@ -1353,28 +1352,6 @@ mod tests {
             channel_id,
             Some(tmux_session),
         );
-    }
-
-    #[derive(Clone)]
-    struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for CapturingWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for CapturingWriter {
-        type Writer = CapturingWriter;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
     }
 
     fn capture_logs<R>(level: tracing::Level, run: impl FnOnce() -> R) -> (R, String) {
