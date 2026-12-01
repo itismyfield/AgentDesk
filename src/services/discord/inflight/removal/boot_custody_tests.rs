@@ -635,8 +635,8 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
     use super::custody_notice_test_support::{
         NativeOutcome, custody, finish, harness, native_attempt, rows, tui_direct,
     };
+    use crate::domain::bot_role::UtilityBotRole;
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
-    use crate::services::discord::bot_role::UtilityBotRole;
     use crate::services::discord::session_notice_delivery::register_test_provider;
     use crate::services::tui_input::human_frame::history::v2::native::Disposition;
     use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
