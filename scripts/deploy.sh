@@ -501,7 +501,7 @@ if [ "$SKIP_DASHBOARD" != true ] && [ -d "$PROJECT_DIR/dashboard" ]; then
   echo "▸ Building dashboard..."
   (cd "$PROJECT_DIR/dashboard" && npm run build --silent)
 fi
-if [ -d "$PROJECT_DIR/dashboard/dist" ]; then
+if [ "$SKIP_DASHBOARD" != true ] && [ -d "$PROJECT_DIR/dashboard/dist" ]; then
   mkdir -p "$AD_HOME/dashboard"
   rsync -a --delete "$PROJECT_DIR/dashboard/dist/" "$AD_HOME/dashboard/dist/"
   ok "Dashboard: $AD_HOME/dashboard/dist/"
