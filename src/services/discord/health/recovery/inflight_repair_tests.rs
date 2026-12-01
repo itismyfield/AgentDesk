@@ -59,12 +59,9 @@ impl Drop for WakeHook {
 // finds no row to clear refuses and resumes nothing.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stale_turn_repair_resumes_the_owner_once_after_its_row_clear() {
-    check_stale_turn_resume(cfg!(unix), 7_753_301).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn stale_turn_repair_resumes_once_without_a_unix_input_owner() {
-    check_stale_turn_resume(false, 7_753_303).await;
+    for (with_unix_owner, channel) in [(cfg!(unix), 7_753_301), (false, 7_753_303)] {
+        check_stale_turn_resume(with_unix_owner, channel).await;
+    }
 }
 
 async fn check_stale_turn_resume(owner: bool, first_channel: u64) {
