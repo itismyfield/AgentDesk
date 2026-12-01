@@ -63,8 +63,8 @@ pub(super) fn schedule_text_stop_pending_queue_drain(
 /// Runs `!clear`, `!restart` and `!stop` and answers a removed command name with its
 /// replacement. `Ok(false)` means the text is not a command and is ordinary chat.
 macro_rules! __upper_host_vis_65 {
-    ($v0:vis) => {
-$v0 async fn handle_text_command(
+    ($v65_0:vis) => {
+$v65_0 async fn handle_text_command(
     ctx: &serenity::Context,
     msg: &serenity::Message,
     data: &Data,

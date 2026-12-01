@@ -3,8 +3,8 @@ use crate::services::engine_runtime::EngineRuntime;
 use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
 macro_rules! __upper_host_vis_5 {
-    ($v0:vis) => {
-$v0 mod admin_host_guard;
+    ($v5_0:vis) => {
+$v5_0 mod admin_host_guard;
     };
 }
 
@@ -13,8 +13,8 @@ __upper_host_vis_5!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_5!(pub(crate));
 macro_rules! __upper_host_vis_6 {
-    ($v0:vis) => {
-$v0 mod agent_handoff;
+    ($v6_0:vis) => {
+$v6_0 mod agent_handoff;
     };
 }
 
@@ -32,8 +32,8 @@ pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
 pub(crate) mod session_locator_fixture_test_support;
 // #3479 item-2: restart-gap message recovery extracted to its catch-up sibling.
 macro_rules! __upper_host_vis_16 {
-    ($v0:vis) => {
-$v0 mod catch_up;
+    ($v16_0:vis) => {
+$v16_0 mod catch_up;
     };
 }
 
@@ -43,8 +43,8 @@ __upper_host_vis_16!(pub);
 __upper_host_vis_16!();
 pub(crate) use adk_runtime::services::discord::codex_absence;
 macro_rules! __upper_host_vis_18 {
-    ($v0:vis) => {
-$v0 mod commands;
+    ($v18_0:vis) => {
+$v18_0 mod commands;
     };
 }
 
@@ -72,8 +72,8 @@ pub(crate) use adk_discord::services::discord::formatting;
 use adk_discord::services::discord::gateway;
 pub use adk_discord::services::discord::gateway_tenure;
 macro_rules! __upper_host_vis_38 {
-    ($v0:vis) => {
-$v0 mod health;
+    ($v38_0:vis) => {
+$v38_0 mod health;
     };
 }
 
@@ -128,8 +128,8 @@ use adk_discord::services::discord::relay_coord;
 use adk_discord::services::discord::relay_health;
 use adk_engine::services::discord::recovery_known_ids;
 macro_rules! __upper_host_vis_82 {
-    ($v0:vis) => {
-$v0 mod relay_recovery;
+    ($v82_0:vis) => {
+$v82_0 mod relay_recovery;
     };
 }
 
@@ -142,9 +142,9 @@ pub(crate) use adk_runtime::services::discord::response_sanitizer;
 // #3983 item4: one-shot top session banner emit + dual-path (sink/watcher) de-dup.
 use adk_discord::services::discord::session_banner;
 macro_rules! __upper_host_vis_88 {
-    ($v0:vis) => {
+    ($v88_0:vis) => {
 #[cfg(unix)]
-$v0 mod session_relay_sink;
+$v88_0 mod session_relay_sink;
     };
 }
 
@@ -185,8 +185,8 @@ use adk_discord::services::discord::receipt_settle;
 pub(crate) use receipt_settle::settle_v2_drops;
 // #1074: session identity parsing SSoT (legacy + namespaced session_key forms).
 macro_rules! __upper_host_vis_114 {
-    ($v0:vis) => {
-$v0 mod restart_report;
+    ($v114_0:vis) => {
+$v114_0 mod restart_report;
     };
 }
 
@@ -195,8 +195,8 @@ __upper_host_vis_114!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_114!(pub(crate));
 macro_rules! __upper_host_vis_115 {
-    ($v0:vis) => {
-$v0 mod router;
+    ($v115_0:vis) => {
+$v115_0 mod router;
     };
 }
 
@@ -205,8 +205,8 @@ __upper_host_vis_115!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_115!();
 macro_rules! __upper_host_vis_116 {
-    ($v0:vis) => {
-$v0 mod runtime_bootstrap;
+    ($v116_0:vis) => {
+$v116_0 mod runtime_bootstrap;
     };
 }
 
@@ -231,8 +231,8 @@ mod turn_teardown_clearance;
 // + stall-watchdog cleanup paths so neither leaks `global_active` / cancel tokens.
 pub use adk_runtime::services::discord::runtime_store;
 macro_rules! __upper_host_vis_126 {
-    ($v0:vis) => {
-$v0 mod session_identity;
+    ($v126_0:vis) => {
+$v126_0 mod session_identity;
     };
 }
 
@@ -251,8 +251,8 @@ pub(crate) mod shared_memory;
 use adk_discord::services::discord::shared_state;
 use adk_discord::services::discord::single_message_panel;
 macro_rules! __upper_host_vis_137 {
-    ($v0:vis) => {
-$v0 mod stall_recovery;
+    ($v137_0:vis) => {
+$v137_0 mod stall_recovery;
     };
 }
 
@@ -267,8 +267,8 @@ use adk_discord::services::discord::status_panel_singleton_store;
 // #4891 Task #26 Slice 1: dormant pure proofs; no production caller or authority.
 pub(crate) use adk_runtime::services::discord::session_notice;
 macro_rules! __upper_host_vis_144 {
-    ($v0:vis) => {
-$v0 mod session_notice_delivery;
+    ($v144_0:vis) => {
+$v144_0 mod session_notice_delivery;
     };
 }
 
@@ -355,8 +355,8 @@ use adk_discord::services::discord::tui_direct_pending_start;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
 macro_rules! __upper_host_vis_223 {
-    ($v0:vis) => {
-$v0 mod tui_prompt_relay;
+    ($v223_0:vis) => {
+$v223_0 mod tui_prompt_relay;
     };
 }
 

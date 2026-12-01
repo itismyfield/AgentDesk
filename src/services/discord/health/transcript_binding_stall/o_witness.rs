@@ -79,10 +79,8 @@ fn witness_at(channel: u64, position: Option<ChannelProgress>, now: Instant) -> 
 
 /// Makes `channel`'s position at `serial` look first seen `secs` ago, as a long-running
 /// process would have seen it.
-macro_rules! __upper_host_vis_83 {
-    ($v0:vis) => {
-#[cfg(any(test, feature = "test-support"))]
-$v0 fn backdate_for_tests(channel: u64, serial: u64, secs: u64) {
+#[cfg(test)]
+pub(in crate::services::discord) fn backdate_for_tests(channel: u64, serial: u64, secs: u64) {
     let since = Instant::now()
         .checked_sub(std::time::Duration::from_secs(secs))
         .expect("process clock covers the backdate");
@@ -91,13 +89,6 @@ $v0 fn backdate_for_tests(channel: u64, serial: u64, secs: u64) {
         .get_or_insert_with(HashMap::new)
         .insert(channel, (serial, since));
 }
-    };
-}
-
-#[cfg(feature = "test-support")]
-__upper_host_vis_83!(pub);
-#[cfg(not(feature = "test-support"))]
-__upper_host_vis_83!(pub(in crate::services::discord));
 
 #[cfg(test)]
 pub(super) fn witness_for_tests(

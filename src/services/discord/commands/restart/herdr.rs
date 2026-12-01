@@ -284,7 +284,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         nonce: target.as_ref().map(|t| t.record.execution_nonce.as_str()),
         dispatch: owned.and_then(|expected| expected.dispatch.as_deref()),
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(probe) = PROBES.with(|slot| slot.borrow_mut().before_seed.take()) {
         probe().await;
     }
@@ -327,7 +327,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         Some(seed) if absent.is_none() => seed.status(&mailbox).await.ok(),
         _ => None,
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(probe) = PROBES.with(|slot| slot.borrow_mut().seed_admitted.take()) {
         probe().await;
     }
@@ -531,23 +531,23 @@ impl Released for Applied {
         Box::pin(async move { self })
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type DisconnectProbe = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct RestartProbes {
     before_disconnect: Option<DisconnectProbe>,
     before_seed: Option<DisconnectProbe>,
     seed_admitted: Option<DisconnectProbe>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static PROBES: std::cell::RefCell<RestartProbes> = std::cell::RefCell::new(RestartProbes::default());
 }
 macro_rules! __upper_host_vis_548 {
-    ($v0:vis) => {
+    ($v548_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 fn probe_restart_seed_admitted_for_tests(probe: DisconnectProbe) {
+$v548_0 fn probe_restart_seed_admitted_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().seed_admitted = Some(probe));
 }
     };
@@ -558,9 +558,9 @@ __upper_host_vis_548!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_548!(pub(in crate::services::discord));
 macro_rules! __upper_host_vis_552 {
-    ($v0:vis) => {
+    ($v552_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
+$v552_0 fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().before_seed = Some(probe));
 }
     };
@@ -571,9 +571,9 @@ __upper_host_vis_552!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_552!(pub(in crate::services::discord));
 macro_rules! __upper_host_vis_556 {
-    ($v0:vis) => {
+    ($v556_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 fn probe_restart_disconnect_for_tests(probe: DisconnectProbe) {
+$v556_0 fn probe_restart_disconnect_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().before_disconnect = Some(probe));
 }
     };
@@ -588,7 +588,7 @@ async fn apply(held: &RetiredExclusion, pool: &PgPool, id: i64, epoch: &Epoch) -
     if !epoch.unchanged() {
         return clear_selector(held, pool, id).await;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(probe) = PROBES.with(|slot| slot.borrow_mut().before_disconnect.take()) {
         probe().await;
     }

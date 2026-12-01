@@ -11,8 +11,8 @@ impl RelaySink for LegacySessionRelayConsumer {
 }
 
 macro_rules! __upper_host_vis_13 {
-    ($v0:vis) => {
-$v0 async fn run_session_bound_discord_relay_supervisor(
+    ($v13_0:vis) => {
+$v13_0 async fn run_session_bound_discord_relay_supervisor(
     health_registry: Option<Arc<HealthRegistry>>,
     shutdown: Arc<AtomicBool>,
 ) {

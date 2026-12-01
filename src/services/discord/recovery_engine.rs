@@ -69,9 +69,9 @@ mod analytics_transcript;
 #[path = "recovery_engine/producer_resume.rs"]
 pub mod producer_resume;
 macro_rules! __upper_host_vis_72 {
-    ($v0:vis) => {
+    ($v72_0:vis) => {
 #[path = "recovery_engine/rebind_runtime.rs"]
-$v0 mod rebind_runtime;
+$v72_0 mod rebind_runtime;
     };
 }
 
@@ -155,9 +155,9 @@ pub mod host_reconcile;
 // #4111: behavior-preserving extraction of guarded Codex rollout persist-outcome
 // handling before restart-path watcher spawn into a leaf module.
 macro_rules! __upper_host_vis_149 {
-    ($v0:vis) => {
+    ($v149_0:vis) => {
 #[path = "recovery_engine/restore_persist_outcome.rs"]
-$v0 mod restore_persist_outcome;
+$v149_0 mod restore_persist_outcome;
     };
 }
 

@@ -89,8 +89,8 @@ pub(crate) fn install_boot_snapshots(
 }
 
 macro_rules! __upper_host_vis_91 {
-    ($v0:vis) => {
-$v0 async fn prepare_session_hosts_boot(
+    ($v91_0:vis) => {
+$v91_0 async fn prepare_session_hosts_boot(
     candidate: crate::config::session_hosts::BootSessionHosts,
     pool: Option<&sqlx::PgPool>,
 ) -> crate::config::session_hosts::migration::HostsBootSelection {
@@ -113,8 +113,8 @@ __upper_host_vis_91!(pub);
 __upper_host_vis_91!(pub(crate));
 
 macro_rules! __upper_host_vis_106 {
-    ($v0:vis) => {
-$v0 async fn prepare_and_install_boot_snapshots(
+    ($v106_0:vis) => {
+$v106_0 async fn prepare_and_install_boot_snapshots(
     config: &crate::config::Config,
     pool: Option<&sqlx::PgPool>,
 ) -> Result<()> {
@@ -145,8 +145,8 @@ __upper_host_vis_106!(pub(crate));
 
 /// The dcserver preserves its static-validation failure contract before starting HTTP or intake.
 macro_rules! __upper_host_vis_129 {
-    ($v0:vis) => {
-$v0 async fn prepare_dcserver_boot(
+    ($v129_0:vis) => {
+$v129_0 async fn prepare_dcserver_boot(
     config: &crate::config::Config,
     pool: &sqlx::PgPool,
 ) -> Option<crate::config_live_reload::ConfigHotReloadGuard> {

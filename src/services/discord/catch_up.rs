@@ -69,8 +69,8 @@ mod phase1_sweep;
 mod phase2;
 mod phase2_sweep;
 macro_rules! __upper_host_vis_71 {
-    ($v0:vis) => {
-$v0 mod retry_state;
+    ($v71_0:vis) => {
+$v71_0 mod retry_state;
     };
 }
 
@@ -411,8 +411,8 @@ fn catch_up_intervention_created_at(
 /// gap. Uses saved last_message_ids to query Discord REST API, classifies
 /// sender eligibility/age/duplicates, and enqueues only safe recoveries.
 macro_rules! __upper_host_vis_404 {
-    ($v0:vis) => {
-$v0 async fn catch_up_missed_messages(
+    ($v404_0:vis) => {
+$v404_0 async fn catch_up_missed_messages(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

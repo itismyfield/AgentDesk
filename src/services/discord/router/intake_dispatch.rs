@@ -584,8 +584,8 @@ pub(crate) async fn dispatch_text_intake(
 
 /// Channel opt-in retains source projection; final execution still needs its supported scope.
 macro_rules! __upper_host_vis_586 {
-    ($v0:vis) => {
-$v0 fn checkpoint_waits_for_admission(channel_id: serenity::ChannelId) -> bool {
+    ($v586_0:vis) => {
+$v586_0 fn checkpoint_waits_for_admission(channel_id: serenity::ChannelId) -> bool {
     #[cfg(unix)]
     if super::herdr_consent::endpoint(channel_id.get()).is_some() {
         return true;

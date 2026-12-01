@@ -98,9 +98,9 @@ static WATCHER_ABSENCE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::c
 
 /// Take it before any other test lock, the shared env lock included, so lock order stays acyclic.
 macro_rules! __upper_host_vis_101 {
-    ($v0:vis) => {
+    ($v101_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 async fn lock_watcher_absence_for_test()
+$v101_0 async fn lock_watcher_absence_for_test()
 -> tokio::sync::MutexGuard<'static, ()> {
     WATCHER_ABSENCE_TEST_LOCK.lock().await
 }
@@ -2524,9 +2524,9 @@ static RESPAWN_TEST_COUNTS: LazyLock<dashmap::DashMap<u64, [usize; 2]>> =
 
 /// Retries `channel` on a tick of its own, for tests outside the watchdog pass.
 macro_rules! __upper_host_vis_2518 {
-    ($v0:vis) => {
+    ($v2518_0:vis) => {
 #[cfg(all(any(test, feature = "test-support"), unix))]
-$v0 async fn retry_pending_watcher_respawn_for_tests(
+$v2518_0 async fn retry_pending_watcher_respawn_for_tests(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     runtimes: &[Arc<SharedData>],
@@ -2572,9 +2572,9 @@ pub(in crate::services::discord::health) fn retry_trace_for_test(
 }
 
 macro_rules! __upper_host_vis_2557 {
-    ($v0:vis) => {
+    ($v2557_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 fn seed_live_bridge_respawn_test(channel: ChannelId) {
+$v2557_0 fn seed_live_bridge_respawn_test(channel: ChannelId) {
     WATCHER_ABSENCE.insert(
         WatcherAbsenceKey::new(&ProviderKind::Codex, channel),
         WatcherAbsenceState::newly_absent(0),
@@ -2590,9 +2590,9 @@ __upper_host_vis_2557!(pub);
 __upper_host_vis_2557!(pub(in crate::services::discord));
 
 macro_rules! __upper_host_vis_2566 {
-    ($v0:vis) => {
+    ($v2566_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 fn live_bridge_respawn_test_counts(
+$v2566_0 fn live_bridge_respawn_test_counts(
     channel: ChannelId,
 ) -> [usize; 3] {
     let counts = *RESPAWN_TEST_COUNTS.get(&channel.get()).unwrap();

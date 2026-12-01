@@ -442,11 +442,7 @@ pub(crate) mod tests;
 #[path = "admin_host_guard_verified_reset_tests.rs"]
 pub(crate) mod verified_reset_tests;
 
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(not(feature = "test-support"))]
-pub(crate) use crate::services::auto_queue::runtime::verified_clear_probe_tests::before_verified_clear_recheck_for_tests;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(feature = "test-support")]
-pub use crate::services::auto_queue::runtime::verified_clear_probe_tests::before_verified_clear_recheck_for_tests;
 #[cfg(test)]
-pub(crate) use crate::services::auto_queue::runtime::verified_clear_probe_tests::run_before_verified_clear_recheck_for_tests;
+pub(crate) use crate::services::auto_queue::runtime::verified_clear_probe_tests::{
+    before_verified_clear_recheck_for_tests, run_before_verified_clear_recheck_for_tests,
+};

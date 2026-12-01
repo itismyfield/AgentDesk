@@ -14,8 +14,8 @@ pub use crate::services::discord::test_fixtures::fingerprint;
 
 /// Fingerprints of every file under `dir`, keyed by path.
 macro_rules! __upper_host_vis_10 {
-    ($v0:vis) => {
-$v0 fn tree_fingerprint(
+    ($v10_0:vis) => {
+$v10_0 fn tree_fingerprint(
     dir: &Path,
 ) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
     let mut out = std::collections::BTreeMap::new();
@@ -51,19 +51,19 @@ pub(in crate::services::discord) fn install_runtime_ports_for_tests() {
     crate::services::discord::install_exact_append();
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 pub(crate) struct ReadyGatewayForTests {
     server: tokio::task::JoinHandle<()>,
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 impl Drop for ReadyGatewayForTests {
     fn drop(&mut self) {
         self.server.abort();
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 pub(crate) async fn gateway_ready_for_tests(
     shared: &super::SharedData,
     channels: &[u64],

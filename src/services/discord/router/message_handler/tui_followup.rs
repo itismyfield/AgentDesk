@@ -583,15 +583,24 @@ fn codex_turn_state(
 /// #4270 test seam for [`hosted_tui_promote_readiness_blocked`]: lets pin tests
 /// force the busy/ready verdict without a live tmux pane + hook server. `None`
 /// (production) falls through to the real diagnostic.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS: std::sync::Mutex<
     Option<bool>,
 > = std::sync::Mutex::new(None);
 
-#[cfg(test)]
-pub(in crate::services::discord) struct HostedTuiPromoteBusyHookResetForTests;
+macro_rules! __upper_host_vis_589 {
+    ($v589_0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v589_0 struct HostedTuiPromoteBusyHookResetForTests;
+    };
+}
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
+__upper_host_vis_589!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_589!(pub(in crate::services::discord));
+
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for HostedTuiPromoteBusyHookResetForTests {
     fn drop(&mut self) {
         *HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS
@@ -601,9 +610,9 @@ impl Drop for HostedTuiPromoteBusyHookResetForTests {
 }
 
 macro_rules! __upper_host_vis_601 {
-    ($v0:vis) => {
+    ($v601_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 fn set_hosted_tui_promote_busy_for_tests(
+$v601_0 fn set_hosted_tui_promote_busy_for_tests(
     busy: bool,
 ) -> HostedTuiPromoteBusyHookResetForTests {
     *HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS

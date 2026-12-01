@@ -632,9 +632,9 @@ async fn deliver_resolved(
 
 /// Registers a bot runtime bound to `channel_id` with the given auth settings.
 macro_rules! __upper_host_vis_635 {
-    ($v0:vis) => {
+    ($v635_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 async fn register_bot_auth_for_tests(
+$v635_0 async fn register_bot_auth_for_tests(
     registry: &HealthRegistry,
     provider: &str,
     channel_id: u64,
@@ -662,9 +662,9 @@ __upper_host_vis_635!(pub(crate));
 
 /// Changes fixture authorization without opening the runtime settings lock to route tests.
 macro_rules! __upper_host_vis_656 {
-    ($v0:vis) => {
+    ($v656_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 async fn set_human_input_auth_for_tests(
+$v656_0 async fn set_human_input_auth_for_tests(
     shared: &SharedData,
     owner_user_id: Option<u64>,
     allowed_user_ids: Vec<u64>,

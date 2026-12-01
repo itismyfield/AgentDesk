@@ -11,8 +11,8 @@ pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
 macro_rules! __upper_host_vis_13 {
-    ($v0:vis) => {
-$v0 mod outbox_worker;
+    ($v13_0:vis) => {
+$v13_0 mod outbox_worker;
     };
 }
 
@@ -29,8 +29,8 @@ pub(crate) mod resource_locks;
 pub mod routes;
 mod routine_script_audit;
 macro_rules! __upper_host_vis_22 {
-    ($v0:vis) => {
-$v0 mod routine_services;
+    ($v22_0:vis) => {
+$v22_0 mod routine_services;
     };
 }
 
@@ -267,8 +267,8 @@ async fn run_leader_epoch_slo_api_friction_kickstart(
 }
 
 macro_rules! __upper_host_vis_251 {
-    ($v0:vis) => {
-$v0 async fn run(
+    ($v251_0:vis) => {
+$v251_0 async fn run(
     config: Config,
     engine: PolicyEngine,
     health_registry: Option<Arc<HealthRegistry>>,
@@ -720,9 +720,9 @@ async fn policy_tick_loop(
 }
 
 macro_rules! __upper_host_vis_696 {
-    ($v0:vis) => {
+    ($v696_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 async fn run_five_min_policy_tiers_for_test(
+$v696_0 async fn run_five_min_policy_tiers_for_test(
     pool: &PgPool,
     engine: &PolicyEngine,
 ) -> Result<()> {

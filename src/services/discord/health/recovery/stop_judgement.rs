@@ -55,8 +55,8 @@ impl ProviderChannelStop {
 }
 
 macro_rules! __upper_host_vis_57 {
-    ($v0:vis) => {
-$v0 async fn judge_provider_channel_stop(
+    ($v57_0:vis) => {
+$v57_0 async fn judge_provider_channel_stop(
     registry: &HealthRegistry,
     provider_name: &str,
     channel: ChannelId,
@@ -86,8 +86,8 @@ __upper_host_vis_57!(pub(crate));
 
 /// Stops the judged turn on the runtime the verdict resolved; `None` with no runtime.
 macro_rules! __upper_host_vis_79 {
-    ($v0:vis) => {
-$v0 async fn stop_judged_provider_channel(
+    ($v79_0:vis) => {
+$v79_0 async fn stop_judged_provider_channel(
     judged: ProviderChannelStop,
     reason: &str,
     cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
@@ -118,8 +118,8 @@ __upper_host_vis_79!(pub);
 __upper_host_vis_79!(pub(crate));
 
 macro_rules! __upper_host_vis_102 {
-    ($v0:vis) => {
-$v0 async fn stop_provider_channel_runtime_with_policy(
+    ($v102_0:vis) => {
+$v102_0 async fn stop_provider_channel_runtime_with_policy(
     registry: &HealthRegistry,
     provider_name: &str,
     channel_id: ChannelId,
@@ -140,8 +140,8 @@ __upper_host_vis_102!(pub(crate));
 /// A turn stop on `shared`'s channel; a force-kill passes the session its verdict approved
 /// (`Some(None)`: a process turn) so the stop never judges the host again.
 macro_rules! __upper_host_vis_115 {
-    ($v0:vis) => {
-$v0 async fn stop_channel_runtime(
+    ($v115_0:vis) => {
+$v115_0 async fn stop_channel_runtime(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,

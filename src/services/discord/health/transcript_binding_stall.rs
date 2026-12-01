@@ -30,12 +30,8 @@ const ALERT_REASON_FRESH: std::time::Duration = std::time::Duration::from_secs(1
 mod o_witness;
 mod transition_log;
 
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(not(feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) use o_witness::backdate_for_tests as o_witness_backdate_for_tests;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(feature = "test-support")]
-pub use o_witness::backdate_for_tests as o_witness_backdate_for_tests;
 pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall, o_owns};
 pub(in crate::services::discord) use transition_log::{Transition, TransitionLog};
 
@@ -253,10 +249,8 @@ fn classify_o_turn(
 
 /// The verdict on an open O turn `turn_age_secs` old whose transcript stopped, from the position
 /// `channel`'s actor last published, read the way the health snapshot reads it.
-macro_rules! __upper_host_vis_253 {
-    ($v0:vis) => {
-#[cfg(all(any(test, feature = "test-support"), unix))]
-$v0 fn o_verdict_for_tests(channel: u64, turn_age_secs: u64) -> &'static str {
+#[cfg(all(test, unix))]
+pub(crate) fn o_verdict_for_tests(channel: u64, turn_age_secs: u64) -> &'static str {
     let position = crate::services::tui_o::writer::progress::read(channel);
     let witness = o_witness::witness_for_tests(channel, position, tokio::time::Instant::now());
     let turn = OTurn {
@@ -265,13 +259,6 @@ $v0 fn o_verdict_for_tests(channel: u64, turn_age_secs: u64) -> &'static str {
     };
     classify_o_turn(turn, Some(turn_age_secs), Some(u64::MAX)).as_str()
 }
-    };
-}
-
-#[cfg(feature = "test-support")]
-__upper_host_vis_253!(pub);
-#[cfg(not(feature = "test-support"))]
-__upper_host_vis_253!(pub(crate));
 
 /// #4408 phase-2 (I1): resolve the transcript path / provider session the relay
 /// tail is bound to, surfaced on `watcher-state` so the out-of-band watchdog can

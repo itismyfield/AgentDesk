@@ -24,8 +24,8 @@ pub(in crate::services::discord) use cancel_backstop_tests::slash_clear_for_test
 mod command_policy;
 mod config;
 macro_rules! __upper_host_vis_26 {
-    ($v0:vis) => {
-$v0 mod control;
+    ($v26_0:vis) => {
+$v26_0 mod control;
     };
 }
 
@@ -47,8 +47,8 @@ mod session;
 mod sidecar;
 mod skill;
 macro_rules! __upper_host_vis_40 {
-    ($v0:vis) => {
-$v0 mod stop;
+    ($v40_0:vis) => {
+$v40_0 mod stop;
     };
 }
 
@@ -64,8 +64,8 @@ mod tui_passthrough;
 mod usage_footer;
 
 macro_rules! __upper_host_vis_48 {
-    ($v0:vis) => {
-$v0 const STOPPING_RESPONSE: &str = "중지하고 있어요...";
+    ($v48_0:vis) => {
+$v48_0 const STOPPING_RESPONSE: &str = "중지하고 있어요...";
     };
 }
 
@@ -75,8 +75,8 @@ __upper_host_vis_48!(pub);
 __upper_host_vis_48!(pub(super));
 pub(super) const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
 macro_rules! __upper_host_vis_50 {
-    ($v0:vis) => {
-$v0 const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
+    ($v50_0:vis) => {
+$v50_0 const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
     };
 }
 
@@ -85,8 +85,8 @@ __upper_host_vis_50!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_50!(pub(super));
 macro_rules! __upper_host_vis_51 {
-    ($v0:vis) => {
-$v0 const HOST_REFUSED_STOP_RESPONSE: &str =
+    ($v51_0:vis) => {
+$v51_0 const HOST_REFUSED_STOP_RESPONSE: &str =
     "이 세션의 호스트를 확인하지 못해 중지하지 않았어요. 턴은 계속 진행돼요.";
     };
 }
@@ -96,8 +96,8 @@ __upper_host_vis_51!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_51!(pub(super));
 macro_rules! __upper_host_vis_53 {
-    ($v0:vis) => {
-$v0 const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
+    ($v53_0:vis) => {
+$v53_0 const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
     };
 }
 
@@ -246,8 +246,12 @@ pub(in crate::services::discord) use restart::SayProbe;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[cfg(feature = "test-support")]
 pub use restart::SayProbe;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use restart::restart_channel_probed_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use restart::restart_channel_probed_for_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use restart::probe_restart_disconnect_for_tests;

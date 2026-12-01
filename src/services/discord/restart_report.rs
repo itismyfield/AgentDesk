@@ -104,8 +104,8 @@ fn load_report(path: &Path) -> Result<Option<RestartCompletionReport>, String> {
     Ok(None)
 }
 macro_rules! __upper_host_vis_102 {
-    ($v0:vis) => {
-$v0 fn announce_restart(
+    ($v102_0:vis) => {
+$v102_0 fn announce_restart(
     context: &RestartReportContext,
 ) -> Result<RestartAttempt, RestartReportError> {
     announce_restart_in_root(
@@ -286,8 +286,8 @@ fn settle_restart_path(
     Ok(SettleOutcome::Settled)
 }
 macro_rules! __upper_host_vis_275 {
-    ($v0:vis) => {
-$v0 fn load_restart_report(
+    ($v275_0:vis) => {
+$v275_0 fn load_restart_report(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> Option<RestartCompletionReport> {

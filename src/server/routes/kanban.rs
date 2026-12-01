@@ -172,8 +172,8 @@ async fn cancel_turn_targets(
 }
 
 macro_rules! __upper_host_vis_174 {
-    ($v0:vis) => {
-$v0 async fn transition_card_to_backlog_with_cleanup(
+    ($v174_0:vis) => {
+$v174_0 async fn transition_card_to_backlog_with_cleanup(
     state: &AppState,
     card_id: &str,
     source: &str,

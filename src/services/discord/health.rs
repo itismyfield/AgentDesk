@@ -30,8 +30,8 @@ pub use consumer_ports::resume_ports;
 mod headless_turn;
 pub(in crate::services::discord) mod liveness_authority;
 macro_rules! __upper_host_vis_29 {
-    ($v0:vis) => {
-$v0 mod mailbox;
+    ($v29_0:vis) => {
+$v29_0 mod mailbox;
     };
 }
 
@@ -45,8 +45,8 @@ pub(crate) use managed_reset_port::slot_row_host_refusal;
 #[cfg(feature = "test-support")]
 pub use managed_reset_port::slot_row_host_refusal;
 macro_rules! __upper_host_vis_32 {
-    ($v0:vis) => {
-$v0 mod o_transition;
+    ($v32_0:vis) => {
+$v32_0 mod o_transition;
     };
 }
 
@@ -56,8 +56,8 @@ __upper_host_vis_32!(pub);
 __upper_host_vis_32!(pub(crate));
 mod provider_probe;
 macro_rules! __upper_host_vis_34 {
-    ($v0:vis) => {
-$v0 mod runtime_registry;
+    ($v34_0:vis) => {
+$v34_0 mod runtime_registry;
     };
 }
 
@@ -84,10 +84,10 @@ mod redaction;
 mod relay_auto_heal;
 // Await the existing periodic pass without spawning an unowned test task.
 macro_rules! __upper_host_vis_55 {
-    ($v0:vis) => {
+    ($v55_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg(unix)]
-$v0 async fn run_orphan_token_auto_heal_pass_for_tests(
+$v55_0 async fn run_orphan_token_auto_heal_pass_for_tests(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     runtimes: &[Arc<SharedData>],
@@ -121,9 +121,9 @@ mod stall_liveness;
 mod stall_verdict;
 pub(in crate::services::discord) mod tail_evidence;
 macro_rules! __upper_host_vis_79 {
-    ($v0:vis) => {
+    ($v79_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 mod test_support;
+$v79_0 mod test_support;
     };
 }
 
@@ -146,12 +146,8 @@ pub use recovery::run_stall_watchdog_pass;
 pub(crate) use tmux_preflight::attach_tmux_probe_preflight;
 pub(crate) use tmux_preflight::spawn as spawn_tmux_probe_preflight;
 pub(in crate::services::discord) use transcript_binding_stall::o_owns;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(not(feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) use transcript_binding_stall::o_witness_backdate_for_tests;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(feature = "test-support")]
-pub use transcript_binding_stall::o_witness_backdate_for_tests;
 mod thread_turn;
 pub(crate) use thread_turn::ThreadTurnRuntime;
 pub(in crate::services) mod turn_deliver;
@@ -159,8 +155,8 @@ mod unbound_owners;
 mod unpaired_active_token;
 pub(in crate::services::discord) use super::shared_state::health_ports::UnboundRuntimeSnapshot;
 macro_rules! __upper_host_vis_99 {
-    ($v0:vis) => {
-$v0 mod watcher_respawn;
+    ($v99_0:vis) => {
+$v99_0 mod watcher_respawn;
     };
 }
 
@@ -193,14 +189,10 @@ pub(crate) use super::turn_presence::supervisor::status as turn_presence_status;
 pub(crate) use super::turn_presence::supervisor::tests::seed_long_unknown_for_tests;
 #[cfg(test)]
 pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(not(feature = "test-support"))]
-pub(crate) use super::turn_presence::supervisor::restart_operator_notice_for_test;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(feature = "test-support")]
-pub use super::turn_presence::supervisor::restart_operator_notice_for_test;
 #[cfg(all(test, unix))]
-pub(crate) use super::turn_presence::supervisor::send_operator_notices_on_this_thread;
+pub(crate) use super::turn_presence::supervisor::{
+    restart_operator_notice_for_test, send_operator_notices_on_this_thread,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::domain::human_input::ExternalHold;
 #[cfg(test)]
@@ -225,76 +217,20 @@ pub use headless_turn::{
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
 pub(crate) use transcript_binding_stall::attach_o_stall_reasons;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(not(feature = "test-support"))]
+#[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(feature = "test-support")]
-pub use transcript_binding_stall::o_verdict_for_tests;
 pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::decision_target;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[cfg(unix)]
-#[cfg(not(feature = "test-support"))]
-pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(unix)]
-#[cfg(feature = "test-support")]
-pub use turn_deliver::inject::first_input::v2_cold_bootstrap;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(unix)]
-#[cfg(not(feature = "test-support"))]
-pub(crate) use turn_deliver::inject::queued_owner::v2_effect;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(unix)]
-#[cfg(feature = "test-support")]
-pub use turn_deliver::inject::queued_owner::v2_effect;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(unix)]
-#[cfg(not(feature = "test-support"))]
-pub(crate) use turn_deliver::inject::queued_reconcile::v2_settle_exact;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(unix)]
-#[cfg(feature = "test-support")]
-pub use turn_deliver::inject::queued_reconcile::v2_settle_exact;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(not(feature = "test-support"))]
-pub(crate) use turn_deliver::inject_tests::InjectPane;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(feature = "test-support")]
-pub use turn_deliver::inject_tests::InjectPane;
+pub(crate) use turn_deliver::inject::{
+    first_input::v2_cold_bootstrap, queued_owner::v2_effect, queued_reconcile::v2_settle_exact,
+};
 #[cfg(all(test, unix))]
-pub(crate) use turn_deliver::inject_tests::claim_kinded;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(not(feature = "test-support"))]
-pub(crate) use turn_deliver::inject_tests::end_turn;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(feature = "test-support")]
-pub use turn_deliver::inject_tests::end_turn;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(not(feature = "test-support"))]
-pub(crate) use turn_deliver::inject_tests::inject_hook;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(feature = "test-support")]
-pub use turn_deliver::inject_tests::inject_hook;
-#[cfg(all(test, unix))]
-pub(crate) use turn_deliver::inject_tests::queue_texts;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(not(feature = "test-support"))]
-pub(crate) use turn_deliver::inject_tests::register_inject_runtime;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(feature = "test-support")]
-pub use turn_deliver::inject_tests::register_inject_runtime;
-#[cfg(all(test, unix))]
-pub(crate) use turn_deliver::inject_tests::register_inject_runtime_for_provider;
-#[cfg(all(test, unix))]
-pub(crate) use turn_deliver::inject_tests::send_meanwhile;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(not(feature = "test-support"))]
-pub(crate) use turn_deliver::inject_tests::start_without_gateway;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(feature = "test-support")]
-pub use turn_deliver::inject_tests::start_without_gateway;
+pub(crate) use turn_deliver::inject_tests::{
+    InjectPane, claim_kinded, end_turn, inject_hook, queue_texts, register_inject_runtime,
+    register_inject_runtime_for_provider, send_meanwhile, start_without_gateway,
+};
 pub use turn_deliver::{HumanInputRequest, deliver_human_input, external_turn_hold_for_start};
 pub(crate) use turn_deliver::InjectAttempt;
 #[cfg(not(feature = "test-support"))]
@@ -325,12 +261,8 @@ pub use turn_deliver::set_human_input_auth_for_tests;
 // bare `TCP_TIMEOUT` at the health root.
 #[cfg(test)]
 pub(crate) use recovery::STALL_WATCHDOG_INTERVAL_SECS;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(not(feature = "test-support"))]
+#[cfg(all(test, unix))]
 pub(crate) use recovery::StaleSweepWarrantFixture;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(feature = "test-support")]
-pub use recovery::StaleSweepWarrantFixture;
 #[cfg(test)]
 pub(crate) use recovery::TOKEN_SUPERSEDED_PATH;
 #[allow(unused_imports)]
@@ -381,8 +313,8 @@ pub(crate) use runtime_resolve::owner_runtime_for_tests;
 #[cfg(feature = "test-support")]
 pub use runtime_resolve::owner_runtime_for_tests;
 macro_rules! __upper_host_vis_196 {
-    ($v0:vis) => {
-$v0 mod routine_ports;
+    ($v196_0:vis) => {
+$v196_0 mod routine_ports;
     };
 }
 
@@ -627,18 +559,18 @@ impl UtilityBotUserIdResolution {
 }
 
 macro_rules! __upper_host_vis_431 {
-    ($v0:vis) => {
+    ($v431_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-    $v0 fn age_for_tests(&mut self, seconds: i64) {
+    $v431_0 fn age_for_tests(&mut self, seconds: i64) {
         self.started_at_unix = chrono::Utc::now().timestamp() - seconds;
     }
     };
 }
 
 macro_rules! __upper_host_vis_475 {
-    ($v0:vis) => {
+    ($v475_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-    $v0 async fn set_utility_bot_http_for_tests(
+    $v475_0 async fn set_utility_bot_http_for_tests(
         &self,
         role: UtilityBotRole,
         http: Arc<serenity::Http>,
@@ -649,8 +581,8 @@ macro_rules! __upper_host_vis_475 {
 }
 
 macro_rules! __upper_host_vis_503 {
-    ($v0:vis) => {
-$v0 async fn register_worker(&self, name: String, shared: Arc<SharedData>) {
+    ($v503_0:vis) => {
+$v503_0 async fn register_worker(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Worker)
             .await;
     }
@@ -658,8 +590,8 @@ $v0 async fn register_worker(&self, name: String, shared: Arc<SharedData>) {
 }
 
 macro_rules! __upper_host_vis_525 {
-    ($v0:vis) => {
-$v0 async fn register(&self, name: String, shared: Arc<SharedData>) {
+    ($v525_0:vis) => {
+$v525_0 async fn register(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Gateway)
             .await;
     }
@@ -667,8 +599,8 @@ $v0 async fn register(&self, name: String, shared: Arc<SharedData>) {
 }
 
 macro_rules! __upper_host_vis_699 {
-    ($v0:vis) => {
-$v0 async fn register_http(&self, provider: String, http: Arc<serenity::Http>) {
+    ($v699_0:vis) => {
+$v699_0 async fn register_http(&self, provider: String, http: Arc<serenity::Http>) {
         self.discord_http.lock().await.push((provider, http));
     }
     };

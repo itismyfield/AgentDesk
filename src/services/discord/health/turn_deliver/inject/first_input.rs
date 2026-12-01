@@ -60,8 +60,8 @@ async fn submit<O: Send + 'static>(
 pub(in crate::services) mod pg_tests;
 
 macro_rules! __upper_host_vis_62 {
-    ($v0:vis) => {
-$v0 async fn v2_cold_bootstrap<O: Send + 'static>(
+    ($v62_0:vis) => {
+$v62_0 async fn v2_cold_bootstrap<O: Send + 'static>(
     mailbox: &ChannelMailboxHandle,
     now: u64,
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,

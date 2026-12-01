@@ -30,9 +30,9 @@ mod queued_placeholders;
 mod queued_recovery;
 
 macro_rules! __upper_host_vis_33 {
-    ($v0:vis) => {
+    ($v33_0:vis) => {
 #[cfg(all(any(test, feature = "test-support"), unix))]
-$v0 async fn restore_queued_and_inflight_for_tests(
+$v33_0 async fn restore_queued_and_inflight_for_tests(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

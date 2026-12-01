@@ -1,6 +1,6 @@
 macro_rules! __upper_host_vis_1 {
-    ($v0:vis) => {
-$v0 mod args;
+    ($v1_0:vis) => {
+$v1_0 mod args;
     };
 }
 
@@ -9,8 +9,8 @@ __upper_host_vis_1!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_1!(pub(crate));
 macro_rules! __upper_host_vis_2 {
-    ($v0:vis) => {
-$v0 mod build_info;
+    ($v2_0:vis) => {
+$v2_0 mod build_info;
     };
 }
 
@@ -19,8 +19,8 @@ __upper_host_vis_2!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_2!(pub(crate));
 macro_rules! __upper_host_vis_3 {
-    ($v0:vis) => {
-$v0 mod client;
+    ($v3_0:vis) => {
+$v3_0 mod client;
     };
 }
 
@@ -29,8 +29,8 @@ __upper_host_vis_3!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_3!(pub(crate));
 macro_rules! __upper_host_vis_4 {
-    ($v0:vis) => {
-$v0 mod dcserver;
+    ($v4_0:vis) => {
+$v4_0 mod dcserver;
     };
 }
 
@@ -44,8 +44,8 @@ mod dcserver_restart_wait;
 pub(crate) mod decision;
 pub(crate) mod dev_instance;
 macro_rules! __upper_host_vis_10 {
-    ($v0:vis) => {
-$v0 mod direct;
+    ($v10_0:vis) => {
+$v10_0 mod direct;
     };
 }
 
@@ -58,8 +58,8 @@ pub(crate) mod discord_channel_create;
 pub(crate) mod discord_thread_create;
 pub(crate) mod discord_thread_create_lock;
 macro_rules! __upper_host_vis_15 {
-    ($v0:vis) => {
-$v0 mod doctor;
+    ($v15_0:vis) => {
+$v15_0 mod doctor;
     };
 }
 
@@ -68,8 +68,8 @@ __upper_host_vis_15!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_15!(pub(crate));
 macro_rules! __upper_host_vis_16 {
-    ($v0:vis) => {
-$v0 mod herdr;
+    ($v16_0:vis) => {
+$v16_0 mod herdr;
     };
 }
 
@@ -81,8 +81,8 @@ pub(crate) mod init;
 pub(crate) mod intake_outbox;
 pub(crate) mod json_output;
 macro_rules! __upper_host_vis_20 {
-    ($v0:vis) => {
-$v0 mod monitoring;
+    ($v20_0:vis) => {
+$v20_0 mod monitoring;
     };
 }
 

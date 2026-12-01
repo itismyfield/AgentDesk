@@ -25,9 +25,7 @@ const REMOTE: &str = "100.64.0.5:1234";
 const TOKEN: &str = "t0k";
 
 /// The API router with its auth middleware, `token` as the server's configured token.
-macro_rules! __upper_host_vis_28 {
-    ($v0:vis) => {
-$v0 fn app(
+pub(crate) fn app(
     token: Option<&str>,
     registry: Option<Arc<HealthRegistry>>,
     pool: Option<sqlx::PgPool>,
@@ -41,13 +39,6 @@ $v0 fn app(
     config.server.auth_token = token.map(str::to_string);
     crate::server::routes::api_router_with_pg(engine, config, tx, buffer, registry, pool)
 }
-    };
-}
-
-#[cfg(feature = "test-support")]
-__upper_host_vis_28!(pub);
-#[cfg(not(feature = "test-support"))]
-__upper_host_vis_28!(pub(crate));
 
 fn config(token: Option<&str>) -> crate::config::Config {
     let mut config = crate::config::Config::default();

@@ -86,8 +86,8 @@
 )]
 
 macro_rules! __upper_host_vis_88 {
-    ($v0:vis) => {
-$v0 mod bootstrap;
+    ($v88_0:vis) => {
+$v88_0 mod bootstrap;
     };
 }
 
@@ -96,8 +96,8 @@ __upper_host_vis_88!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_88!();
 macro_rules! __upper_host_vis_89 {
-    ($v0:vis) => {
-$v0 mod cli;
+    ($v89_0:vis) => {
+$v89_0 mod cli;
     };
 }
 
@@ -135,8 +135,8 @@ pub(crate) use adk_engine::api_caller_observability;
 use adk_engine::app_state;
 pub(crate) use adk_engine::kanban;
 macro_rules! __upper_host_vis_119 {
-    ($v0:vis) => {
-$v0 mod launch;
+    ($v119_0:vis) => {
+$v119_0 mod launch;
     };
 }
 
@@ -159,8 +159,8 @@ pub(crate) use adk_engine::reconcile;
 // Runtime layout exposes migration helpers used by setup and repair commands.
 pub(crate) use adk_runtime::runtime_layout;
 macro_rules! __upper_host_vis_134 {
-    ($v0:vis) => {
-$v0 mod server;
+    ($v134_0:vis) => {
+$v134_0 mod server;
     };
 }
 

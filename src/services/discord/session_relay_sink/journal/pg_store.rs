@@ -297,8 +297,8 @@ pub(crate) mod exact_tests {
     }
 
     macro_rules! __upper_host_vis_299 {
-    ($v0:vis) => {
-$v0 async fn exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt() {
+    ($v299_0:vis) => {
+$v299_0 async fn exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         for strict in [false, true] {
@@ -362,8 +362,8 @@ $v0 async fn exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt() 
     __upper_host_vis_299!(pub(crate));
 
     macro_rules! __upper_host_vis_355 {
-    ($v0:vis) => {
-$v0 async fn exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged() {
+    ($v355_0:vis) => {
+$v355_0 async fn exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let obligation = Uuid::new_v4();

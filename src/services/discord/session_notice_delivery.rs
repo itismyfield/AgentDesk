@@ -71,15 +71,24 @@ impl session_notice::ChannelRuntimeHttp for HealthRegistry {
     }
 }
 
-#[cfg(test)]
-pub(crate) struct TestProviderHttp {
+macro_rules! __upper_host_vis_75 {
+    ($v75_0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v75_0 struct TestProviderHttp {
     _rest: super::shared_state::test_rest::Guard,
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_75!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_75!(pub(crate));
 
 macro_rules! __upper_host_vis_80 {
-    ($v0:vis) => {
+    ($v80_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 async fn register_test_provider(
+$v80_0 async fn register_test_provider(
     registry: &super::health::HealthRegistry,
     provider: &str,
     channel: u64,

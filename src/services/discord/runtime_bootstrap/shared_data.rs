@@ -290,9 +290,9 @@ pub(super) fn run_bot_build_shared_data(
 }
 
 macro_rules! __upper_host_vis_293 {
-    ($v0:vis) => {
+    ($v293_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 fn shared_data_without_policy_for_tests(
+$v293_0 fn shared_data_without_policy_for_tests(
     registry: &Arc<health::HealthRegistry>,
     pg_pool: Option<sqlx::PgPool>,
     #[cfg(unix)] owner_wake: Option<fn(&Arc<SharedData>, ChannelId)>,
@@ -351,8 +351,8 @@ pub(in crate::services::discord) mod test_fixture {
     use std::sync::{Arc, atomic::AtomicUsize};
 
     macro_rules! __upper_host_vis_344 {
-    ($v0:vis) => {
-$v0 fn make_shared_data_for_tests() -> Arc<SharedData> {
+    ($v344_0:vis) => {
+$v344_0 fn make_shared_data_for_tests() -> Arc<SharedData> {
         make_shared_data_for_tests_with_storage(None)
     }
     };
@@ -364,8 +364,8 @@ $v0 fn make_shared_data_for_tests() -> Arc<SharedData> {
     __upper_host_vis_344!(pub(crate));
 
     macro_rules! __upper_host_vis_348 {
-    ($v0:vis) => {
-$v0 fn make_shared_data_for_tests_with_storage(
+    ($v348_0:vis) => {
+$v348_0 fn make_shared_data_for_tests_with_storage(
         pg_pool: Option<sqlx::PgPool>,
     ) -> Arc<SharedData> {
         make_shared_data_for_tests_with_barrier(pg_pool, Arc::new(AtomicUsize::new(0)))

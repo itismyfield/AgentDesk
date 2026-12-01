@@ -483,9 +483,9 @@ pub(in crate::services::discord) fn discard_cleared_backlog(
 }
 
 macro_rules! __upper_host_vis_486 {
-    ($v0:vis) => {
+    ($v486_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 fn arm_catch_up_retry_for_tests(
+$v486_0 fn arm_catch_up_retry_for_tests(
     shared: &SharedData,
     channel_id: ChannelId,
     checkpoint: u64,

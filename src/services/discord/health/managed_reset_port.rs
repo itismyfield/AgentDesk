@@ -24,8 +24,8 @@ impl ManagedResetPort for HealthRegistry {
 }
 
 macro_rules! __upper_host_vis_26 {
-    ($v0:vis) => {
-$v0 fn slot_row_host_refusal<'a>(
+    ($v26_0:vis) => {
+$v26_0 fn slot_row_host_refusal<'a>(
     pool: &'a PgPool,
     stored_provider: Option<&'a str>,
     channel_id: Option<&'a str>,

@@ -72,9 +72,9 @@ pub(in crate::services::discord) use destructive_warrant::{
 #[path = "relay_recovery/idle_tmux.rs"]
 mod idle_tmux;
 macro_rules! __upper_host_vis_72 {
-    ($v0:vis) => {
+    ($v72_0:vis) => {
 #[path = "relay_recovery_leaked_row_sweep.rs"]
-$v0 mod leaked_row_sweep;
+$v72_0 mod leaked_row_sweep;
     };
 }
 

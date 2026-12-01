@@ -254,9 +254,9 @@ impl SyntheticClaimIdentity<'_> {
 }
 
 macro_rules! __upper_host_vis_257 {
-    ($v0:vis) => {
+    ($v257_0:vis) => {
 #[allow(clippy::too_many_arguments)]
-$v0 fn build_tui_direct_synthetic_inflight_state(
+$v257_0 fn build_tui_direct_synthetic_inflight_state(
     provider: ProviderKind,
     channel_id: ChannelId,
     user_msg_id: MessageId,
@@ -307,9 +307,9 @@ __upper_host_vis_257!(pub(in crate::services::discord));
 /// Test seam: the production TUI-direct synthetic claim, for the watcher's
 /// terminal-commit tests outside this module.
 macro_rules! __upper_host_vis_301 {
-    ($v0:vis) => {
+    ($v301_0:vis) => {
 #[cfg(all(any(test, feature = "test-support"), unix))]
-$v0 async fn claim_tui_direct_synthetic_turn_for_tests(
+$v301_0 async fn claim_tui_direct_synthetic_turn_for_tests(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,

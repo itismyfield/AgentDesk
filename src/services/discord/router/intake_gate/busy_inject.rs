@@ -94,8 +94,8 @@ pub(in crate::services::discord) fn covers(channel: ChannelId, parent: Option<Ch
 
 /// Whether the queued head may be offered to the running pane, Herdr-hosted ones included.
 macro_rules! __upper_host_vis_96 {
-    ($v0:vis) => {
-$v0 fn queued_head_covers(
+    ($v96_0:vis) => {
+$v96_0 fn queued_head_covers(
     channel: ChannelId,
     parent: Option<ChannelId>,
 ) -> bool {
@@ -461,10 +461,10 @@ async fn say(
 }
 
 macro_rules! __upper_host_vis_456 {
-    ($v0:vis) => {
+    ($v456_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
 #[path = "busy_inject_test_support.rs"]
-$v0 mod test_support;
+$v456_0 mod test_support;
     };
 }
 

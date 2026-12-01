@@ -2467,7 +2467,7 @@ mod stall_watchdog_pure_tests {
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 mod stale_sweep_witness_support {
     use std::os::unix::fs::MetadataExt;
     use std::sync::Arc;
@@ -2489,9 +2489,7 @@ mod stale_sweep_witness_support {
     /// Fields drop in declaration order. Keep `env_guard`, `temp_dir`, then
     /// `env_lock` in that order so the environment is restored, the isolated root
     /// is removed, and the shared environment lock E is released last.
-    macro_rules! __upper_host_vis_2474 {
-    ($v0:vis) => {
-$v0 struct StaleSweepWarrantFixture {
+    pub(crate) struct StaleSweepWarrantFixture {
         registry: HealthRegistry,
         session_key: String,
         ledger_path: std::path::PathBuf,
@@ -2499,13 +2497,6 @@ $v0 struct StaleSweepWarrantFixture {
         _temp_dir: tempfile::TempDir,
         _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
     }
-    };
-}
-
-    #[cfg(feature = "test-support")]
-    __upper_host_vis_2474!(pub);
-    #[cfg(not(feature = "test-support"))]
-    __upper_host_vis_2474!(pub(crate));
 
     impl StaleSweepWarrantFixture {
         pub(crate) async fn transport_unknown(channel_id: u64) -> Result<Self, String> {
@@ -2612,12 +2603,8 @@ $v0 struct StaleSweepWarrantFixture {
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(not(feature = "test-support"))]
+#[cfg(all(test, unix))]
 pub(crate) use stale_sweep_witness_support::StaleSweepWarrantFixture;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[cfg(feature = "test-support")]
-pub use stale_sweep_witness_support::StaleSweepWarrantFixture;
 
 #[cfg(test)]
 mod stall_watchdog_auto_heal_tests {

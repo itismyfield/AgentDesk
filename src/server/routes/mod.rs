@@ -75,8 +75,8 @@ pub mod settings;
 mod skill_usage_analytics;
 pub mod skills_api;
 macro_rules! __upper_host_vis_77 {
-    ($v0:vis) => {
-$v0 mod skills_manifest_audit;
+    ($v77_0:vis) => {
+$v77_0 mod skills_manifest_audit;
     };
 }
 
@@ -716,7 +716,7 @@ pub fn api_router_with_pg(
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn api_router_with_pg_and_cluster(
     engine: PolicyEngine,
     config: crate::config::Config,

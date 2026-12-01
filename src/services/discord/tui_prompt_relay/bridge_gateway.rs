@@ -244,9 +244,9 @@ impl TurnGateway for TuiDirectBridgeGateway {
 }
 
 macro_rules! __upper_host_vis_247 {
-    ($v0:vis) => {
+    ($v247_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 fn terminal_notice_test_gateway(
+$v247_0 fn terminal_notice_test_gateway(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
 ) -> Arc<dyn TurnGateway> {

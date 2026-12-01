@@ -334,8 +334,8 @@ mod consent_tests;
 
 /// Opens intake only after this active runtime restored its queues and inflight work.
 macro_rules! __upper_host_vis_336 {
-    ($v0:vis) => {
-$v0 async fn complete_active_reconcile(shared: &Arc<SharedData>) {
+    ($v336_0:vis) => {
+$v336_0 async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);
     #[cfg(unix)]
     for channel in

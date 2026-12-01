@@ -119,8 +119,8 @@ async fn can_route_unbound_direct_session(
 }
 
 macro_rules! __upper_host_vis_121 {
-    ($v0:vis) => {
-$v0 async fn handle_event(
+    ($v121_0:vis) => {
+$v121_0 async fn handle_event(
     ctx: &serenity::Context,
     event: &serenity::FullEvent,
     data: &Data,

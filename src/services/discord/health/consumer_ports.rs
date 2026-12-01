@@ -287,8 +287,8 @@ impl ResumeRuntimePort for HealthRegistry {
 }
 
 macro_rules! __upper_host_vis_289 {
-    ($v0:vis) => {
-$v0 fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_, HealthRegistry> {
+    ($v289_0:vis) => {
+$v289_0 fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_, HealthRegistry> {
     ResumePorts {
         registry,
         host_refusal: |pool, provider, channel, key, tmux| {

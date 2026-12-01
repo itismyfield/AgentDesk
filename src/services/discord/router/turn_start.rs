@@ -554,9 +554,9 @@ pub(super) async fn refresh_session_strategy_after_pending_reset(
 }
 
 macro_rules! __upper_host_vis_556 {
-    ($v0:vis) => {
+    ($v557_0:vis) => {
 pub(crate) struct IntakeRuntimeTransition {
-    $v0 state: (Option<String>, bool, String),
+    $v557_0 state: (Option<String>, bool, String),
     pub(crate) recovered_fresh: bool,
     _guard: tokio::sync::OwnedMutexGuard<()>,
 }
@@ -569,8 +569,8 @@ __upper_host_vis_556!(pub);
 __upper_host_vis_556!(pub(crate));
 
 macro_rules! __upper_host_vis_572 {
-    ($v0:vis) => {
-$v0 async fn complete_mailbox_claim<T>(self, claim: impl Future<Output = T>) -> T {
+    ($v572_0:vis) => {
+$v572_0 async fn complete_mailbox_claim<T>(self, claim: impl Future<Output = T>) -> T {
         let output = claim.await;
         drop(self);
         output
@@ -611,8 +611,8 @@ async fn intake_runtime_transition_with_guard(
 }
 
 macro_rules! __upper_host_vis_595 {
-    ($v0:vis) => {
-$v0 async fn try_intake_runtime_transition_after_redirect(
+    ($v595_0:vis) => {
+$v595_0 async fn try_intake_runtime_transition_after_redirect(
     shared: &Arc<SharedData>,
     effective_channel_id: ChannelId,
     fallback_state: (Option<String>, bool, String),

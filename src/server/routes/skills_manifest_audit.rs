@@ -45,8 +45,8 @@ pub(crate) struct ManifestAuditReport {
 }
 
 macro_rules! __upper_host_vis_58 {
-    ($v0:vis) => {
-$v0 fn warning(&self) -> Option<String> {
+    ($v58_0:vis) => {
+$v58_0 fn warning(&self) -> Option<String> {
         if self.findings.is_empty() && self.skipped.is_empty() {
             return None;
         }

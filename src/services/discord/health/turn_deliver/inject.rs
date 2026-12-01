@@ -3,7 +3,7 @@
 //! Herdr pane's gate (`herdr`) or, once enabled, `codex_tui::busy_inject`.
 
 mod catch_up_race;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services) mod first_input;
 pub(in crate::services::discord) mod herdr;
 mod names;
@@ -96,8 +96,8 @@ pub(crate) enum Origin {
 }
 
 macro_rules! __upper_host_vis_111 {
-    ($v0:vis) => {
-$v0 fn queued_head_gate_enabled(
+    ($v111_0:vis) => {
+$v111_0 fn queued_head_gate_enabled(
         provider: &ProviderKind,
         channel: ChannelId,
         parent: Option<ChannelId>,
@@ -973,17 +973,8 @@ fn pane(channel_id: u64, session: &str) -> Result<busy_inject::Pane, String> {
 }
 
 /// Per-channel mode and tmux program for tests, so parallel tests never share a switch.
-macro_rules! __upper_host_vis_968 {
-    ($v0:vis) => {
-#[cfg(any(test, feature = "test-support"))]
-$v0 mod test_hook;
-    };
-}
-
-#[cfg(feature = "test-support")]
-__upper_host_vis_968!(pub);
-#[cfg(not(feature = "test-support"))]
-__upper_host_vis_968!(pub(crate));
+#[cfg(test)]
+pub(crate) mod test_hook;
 
 #[cfg(all(test, unix))]
 mod catch_up_race_tests;

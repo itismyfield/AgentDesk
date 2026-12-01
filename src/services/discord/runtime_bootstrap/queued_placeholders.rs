@@ -132,8 +132,8 @@ impl StalePlaceholderDeleter for SerenityStalePlaceholderDeleter {
 }
 
 macro_rules! __upper_host_vis_134 {
-    ($v0:vis) => {
-$v0 async fn delete_stale_queued_placeholder_cards_with(
+    ($v134_0:vis) => {
+$v134_0 async fn delete_stale_queued_placeholder_cards_with(
     deleter: &dyn StalePlaceholderDeleter,
     shared: &SharedData,
     stale_cards: &[(ChannelId, MessageId, MessageId)],

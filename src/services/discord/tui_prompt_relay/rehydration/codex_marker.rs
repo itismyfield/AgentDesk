@@ -215,9 +215,9 @@ fn custody_source_matches(tmux: &str, path: &Path, session: Option<&str>) -> Opt
 }
 
 macro_rules! __upper_host_vis_218 {
-    ($v0:vis) => {
+    ($v218_0:vis) => {
 #[cfg(all(unix, any(test, feature = "test-support")))]
-$v0 fn run_codex_rehydrate_pass_for_tests(
+$v218_0 fn run_codex_rehydrate_pass_for_tests(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
 ) -> Option<u64> {
@@ -243,9 +243,9 @@ __upper_host_vis_218!(pub);
 __upper_host_vis_218!(pub(crate));
 
 macro_rules! __upper_host_vis_237 {
-    ($v0:vis) => {
+    ($v237_0:vis) => {
 #[cfg(all(unix, any(test, feature = "test-support")))]
-$v0 async fn run_codex_rehydrate_pass_on_blocking_pool_for_tests(
+$v237_0 async fn run_codex_rehydrate_pass_on_blocking_pool_for_tests(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
 ) -> Option<u64> {

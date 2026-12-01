@@ -10,8 +10,8 @@ pub(in crate::services::discord) struct StopReply {
 }
 
 macro_rules! __upper_host_vis_13 {
-    ($v0:vis) => {
-$v0 fn text(&self) -> &'static str {
+    ($v13_0:vis) => {
+$v13_0 fn text(&self) -> &'static str {
         match &self.stop {
             CommandStop::Native(stop) => stop.text(),
             CommandStop::Observed(sent) => turn_bridge::NativeStop::observed_text(*sent),
@@ -27,8 +27,8 @@ $v0 fn text(&self) -> &'static str {
 }
 
 macro_rules! __upper_host_vis_52 {
-    ($v0:vis) => {
-$v0 async fn finish(
+    ($v52_0:vis) => {
+$v52_0 async fn finish(
         self,
         shared: &Arc<SharedData>,
         provider: &ProviderKind,

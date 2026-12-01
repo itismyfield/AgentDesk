@@ -954,9 +954,9 @@ pub use codex_marker::run_codex_rehydrate_pass_for_tests;
 
 /// One boot restore pass for a live pane, with no other pane's claims.
 macro_rules! __upper_host_vis_953 {
-    ($v0:vis) => {
+    ($v953_0:vis) => {
 #[cfg(all(unix, any(test, feature = "test-support")))]
-$v0 fn rehydrate_codex_tui_binding_for_tests(
+$v953_0 fn rehydrate_codex_tui_binding_for_tests(
     tmux_session_name: &str,
     channel_id: u64,
 ) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {

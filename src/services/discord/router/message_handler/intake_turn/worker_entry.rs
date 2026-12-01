@@ -5,8 +5,8 @@ use crate::services::cluster::intake_turn::IntakeRequest;
 /// Claimed workers check canonical admission without routing another delivery row.
 /// Only their execution outcome may settle the original delivery.
 macro_rules! __upper_host_vis_7 {
-    ($v0:vis) => {
-$v0 async fn execute_intake_turn_core(
+    ($v7_0:vis) => {
+$v7_0 async fn execute_intake_turn_core(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     token: &str,

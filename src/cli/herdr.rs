@@ -203,7 +203,9 @@ mod node {
 
     /// Retires `channel`'s execution only when its pane reads as gone, or as a lone shell that is
     /// its recorded root or outlived both recorded processes; then only that execution's hold goes.
-    pub(crate) async fn retire(pool: &PgPool, channel: u64) -> Result<Retired, RetireRefusal> {
+    macro_rules! __upper_host_vis_206 {
+    ($v206_0:vis) => {
+$v206_0 async fn retire(pool: &PgPool, channel: u64) -> Result<Retired, RetireRefusal> {
         let node = local_node()?;
         let rows = list_local_herdr_rows_pg(pool, &node, LIVE)
             .await
@@ -223,6 +225,13 @@ mod node {
         };
         ended::observed(pool, row, Scope::Ended).await
     }
+    };
+}
+
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_206!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_206!(pub(crate));
 
     /// The channel's execution an earlier retire already wrote Retired, whose hold that retire
     /// could not remove: only that hold is removed now.
@@ -327,8 +336,14 @@ mod node {
 pub(crate) use crate::services::herdr_launch::retire::{
     RetireRefusal, Retired, on_reading as retire_on_reading,
 };
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(crate) use node::retire;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use node::retire;
 #[cfg(all(test, unix))]
-pub(crate) use node::{retire, status};
+pub(crate) use node::status;
 
 #[cfg(unix)]
 #[path = "herdr_probe.rs"]

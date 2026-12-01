@@ -267,8 +267,8 @@ pub(super) async fn resolve_direct_channel_runtime(
 /// channel owner: all execution state and REST credentials must come from the
 /// same channel-resolved runtime before the worker accepts the row.
 macro_rules! __upper_host_vis_269 {
-    ($v0:vis) => {
-$v0 async fn resolve_intake_worker_runtime(
+    ($v269_0:vis) => {
+$v269_0 async fn resolve_intake_worker_runtime(
     claimant: &SharedData,
     channel_id: ChannelId,
 ) -> Result<IntakeWorkerRuntime<SharedData>, String> {
@@ -510,14 +510,16 @@ mod direct_channel_candidate_tests {
 /// A lone runtime with REST credentials, registered under `provider`, that an intake worker
 /// resolves as any channel's owner.
 macro_rules! __upper_host_vis_504 {
-    ($v0:vis) => {
+    ($v504_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 mod owner_runtime_for_tests {
+$v504_0 mod owner_runtime_for_tests {
     use super::super::HealthRegistry;
     use crate::services::discord::{SharedData, make_shared_data_for_tests};
     use std::sync::Arc;
 
-    pub(crate) async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {
+    macro_rules! __upper_host_vis_509 {
+    ($v509_0:vis) => {
+$v509_0 async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {
         let registry = Arc::new(HealthRegistry::new());
         let mut shared = make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
@@ -531,16 +533,6 @@ $v0 mod owner_runtime_for_tests {
             .await;
         (registry, shared)
     }
-}
-    };
-}
-
-#[cfg(feature = "test-support")]
-__upper_host_vis_504!(pub);
-#[cfg(not(feature = "test-support"))]
-__upper_host_vis_504!(pub(crate));      .await;
-        (registry, shared)
-    }
     };
 }
 
@@ -549,3 +541,10 @@ __upper_host_vis_504!(pub(crate));      .await;
     #[cfg(not(feature = "test-support"))]
     __upper_host_vis_509!(pub(crate));
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_504!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_504!(pub(crate));

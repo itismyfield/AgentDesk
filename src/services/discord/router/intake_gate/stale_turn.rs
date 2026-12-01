@@ -346,10 +346,8 @@ mod witness_tests;
 
 /// The THREAD-GUARD verdict and clean, and the QUEUE-GUARD, as intake runs them, for tests
 /// outside intake.
-macro_rules! __upper_host_vis_350 {
-    ($v0:vis) => {
-#[cfg(any(test, feature = "test-support"))]
-$v0 mod thread_guard_test_api {
+#[cfg(test)]
+pub(in crate::services::discord) mod thread_guard_test_api {
     use super::*;
 
     pub(in crate::services::discord) use super::thread_guard_release::pause;
@@ -387,13 +385,6 @@ $v0 mod thread_guard_test_api {
         thread_guard_force_clean_stale_thread(shared, provider, witness).await
     }
 }
-    };
-}
-
-#[cfg(feature = "test-support")]
-__upper_host_vis_350!(pub);
-#[cfg(not(feature = "test-support"))]
-__upper_host_vis_350!(pub(in crate::services::discord));
 
 /// #1446 Layer 2 — these cases read inflight files via the runtime root
 /// override, so we keep the always-on slice that needs no `SharedData`

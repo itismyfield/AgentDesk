@@ -54,9 +54,9 @@ fn registry_port() -> Option<Arc<dyn RuntimeRegistryPort>> {
 }
 
 macro_rules! __upper_host_vis_57 {
-    ($v0:vis) => {
+    ($v57_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 struct RestoreRuntimeRegistry(Option<Weak<HealthRegistry>>);
+$v57_0 struct RestoreRuntimeRegistry(Option<Weak<HealthRegistry>>);
     };
 }
 
@@ -66,8 +66,8 @@ __upper_host_vis_57!(pub);
 __upper_host_vis_57!(pub(crate));
 
 macro_rules! __upper_host_vis_61 {
-    ($v0:vis) => {
-$v0 fn capture() -> Self {
+    ($v61_0:vis) => {
+$v61_0 fn capture() -> Self {
         Self(REGISTRY.0.lock().unwrap().clone())
     }
     };

@@ -186,8 +186,8 @@ async fn page_o_stall(
 /// Iterates every attached watcher and cleans channels whose snapshot satisfies
 /// the watchdog predicates. Returns the number of channels cleaned this pass.
 macro_rules! __upper_host_vis_188 {
-    ($v0:vis) => {
-$v0 async fn run_stall_watchdog_pass(
+    ($v188_0:vis) => {
+$v188_0 async fn run_stall_watchdog_pass(
     registry: &HealthRegistry,
     provider: &ProviderKind,
 ) -> usize {

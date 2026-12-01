@@ -7,8 +7,8 @@ mod intake_dispatch;
 mod intake_gate;
 mod intake_queue_transaction;
 macro_rules! __upper_host_vis_9 {
-    ($v0:vis) => {
-$v0 mod message_handler;
+    ($v9_0:vis) => {
+$v9_0 mod message_handler;
     };
 }
 
@@ -65,12 +65,8 @@ pub(in crate::services::discord) use intake_gate::busy_inject::test_support as b
 #[cfg(any(test, feature = "test-support"))]
 #[cfg(feature = "test-support")]
 pub use intake_gate::busy_inject::test_support as busy_inject_support;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(not(feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) use intake_gate::stale_turn::thread_guard_test_api;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(feature = "test-support")]
-pub use intake_gate::stale_turn::thread_guard_test_api;
 #[cfg(not(feature = "test-support"))]
 pub(super) use intake_gate::handle_event;
 #[cfg(feature = "test-support")]

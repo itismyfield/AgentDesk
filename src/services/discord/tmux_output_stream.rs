@@ -170,9 +170,9 @@ pub fn build_watcher_placeholder_status_block(
 }
 
 macro_rules! __upper_host_vis_173 {
-    ($v0:vis) => {
+    ($v173_0:vis) => {
 #[path = "tmux_output_stream/native_codex.rs"]
-$v0 mod native_codex;
+$v173_0 mod native_codex;
     };
 }
 

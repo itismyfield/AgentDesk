@@ -60,7 +60,7 @@ pub enum HealthStatus {
 /// are scalar (no message text, no user IDs, no transcripts) so the
 /// response remains safe for non-privileged operator dashboards.
 macro_rules! __upper_host_vis_63 {
-    ($v0:vis) => {
+    ($v178_0:vis) => {
 #[derive(Clone, Serialize)]
 pub struct WatcherStateSnapshot {
     pub provider: String,
@@ -177,7 +177,7 @@ pub struct WatcherStateSnapshot {
     pub(in crate::services::discord) relay_stall_state: RelayStallState,
     /// #1455: Focused relay-health model shared with the detailed health
     /// endpoint and future recovery/UI code.
-    $v0 relay_health: RelayHealthSnapshot,
+    $v178_0 relay_health: RelayHealthSnapshot,
 }
     };
 }
@@ -398,8 +398,8 @@ fn authoritative_tmux_session(
 }
 
 macro_rules! __upper_host_vis_419 {
-    ($v0:vis) => {
-$v0 async fn snapshot_watcher_state_for_provider(
+    ($v419_0:vis) => {
+$v419_0 async fn snapshot_watcher_state_for_provider(
         &self,
         provider: &ProviderKind,
         channel_id: u64,

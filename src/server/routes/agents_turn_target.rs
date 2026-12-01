@@ -348,9 +348,9 @@ mod tests {
 }
 
 macro_rules! __upper_host_vis_351 {
-    ($v0:vis) => {
+    ($v351_0:vis) => {
 #[cfg(any(test, feature = "test-support"))]
-$v0 async fn codex_replacement_start_conflict_for_test(
+$v351_0 async fn codex_replacement_start_conflict_for_test(
     registry: Option<&crate::services::discord::health::HealthRegistry>,
     provider: &ProviderKind,
     channel_id: u64,

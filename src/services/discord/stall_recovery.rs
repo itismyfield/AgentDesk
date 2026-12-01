@@ -56,8 +56,8 @@ fn saturating_decrement_global_active(shared: &SharedData) -> bool {
 /// `reason` is purely diagnostic; it is passed through to
 /// `cancel_active_token` for log attribution.
 macro_rules! __upper_host_vis_58 {
-    ($v0:vis) => {
-$v0 fn finalize_orphaned_clear(
+    ($v58_0:vis) => {
+$v58_0 fn finalize_orphaned_clear(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     removed_token: Option<Arc<CancelToken>>,

@@ -77,8 +77,8 @@ async fn serve(config: &crate::config::Config, pg_pool: Option<sqlx::PgPool>) ->
 }
 
 macro_rules! __upper_host_vis_79 {
-    ($v0:vis) => {
-$v0 async fn after_database_ready<F, Fut>(
+    ($v79_0:vis) => {
+$v79_0 async fn after_database_ready<F, Fut>(
     config: &crate::config::Config,
     pool: Option<&sqlx::PgPool>,
     serve: F,

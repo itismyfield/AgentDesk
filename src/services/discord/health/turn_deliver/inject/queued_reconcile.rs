@@ -31,10 +31,8 @@ pub(super) fn v2_record_matches(
             .as_u64()
             .is_some_and(|offset| offset <= meta.len())
 }
-macro_rules! __upper_host_vis_35 {
-    ($v0:vis) => {
-#[cfg(any(test, feature = "test-support"))]
-$v0 async fn v2_settle_exact(
+#[cfg(test)]
+pub(crate) async fn v2_settle_exact(
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     identity: serde_json::Value,
     delivered: bool,
@@ -49,13 +47,6 @@ $v0 async fn v2_settle_exact(
         })
         .await
 }
-    };
-}
-
-#[cfg(feature = "test-support")]
-__upper_host_vis_35!(pub);
-#[cfg(not(feature = "test-support"))]
-__upper_host_vis_35!(pub(crate));
 
 use std::collections::HashMap;
 use std::io::{BufRead, Seek, SeekFrom};

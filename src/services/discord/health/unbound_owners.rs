@@ -5,8 +5,8 @@ use super::{HealthRegistry, UnboundRuntimeSnapshot};
 use crate::services::discord::SharedData;
 
 macro_rules! __upper_host_vis_18 {
-    ($v0:vis) => {
-$v0 async fn unbound_runtime_snapshot(
+    ($v18_0:vis) => {
+$v18_0 async fn unbound_runtime_snapshot(
         &self,
     ) -> UnboundRuntimeSnapshot {
         let providers = self.providers.lock().await;
@@ -22,8 +22,8 @@ $v0 async fn unbound_runtime_snapshot(
 }
 
 macro_rules! __upper_host_vis_32 {
-    ($v0:vis) => {
-$v0 fn with_unbound_membership<R>(
+    ($v32_0:vis) => {
+$v32_0 fn with_unbound_membership<R>(
         &self,
         expected_generation: u64,
         publish: impl FnOnce() -> R,

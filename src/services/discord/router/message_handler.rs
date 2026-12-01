@@ -47,8 +47,8 @@ mod foreign_row;
 mod goal_lifecycle;
 mod headless_turn;
 macro_rules! __upper_host_vis_49 {
-    ($v0:vis) => {
-$v0 mod input_payload;
+    ($v49_0:vis) => {
+$v49_0 mod input_payload;
     };
 }
 

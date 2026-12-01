@@ -27,8 +27,8 @@ pub(crate) struct Seen {
 
 /// Opens the gate for `channel` until the guard drops.
 macro_rules! __upper_host_vis_29 {
-    ($v0:vis) => {
-$v0 struct OpenGate(u64);
+    ($v29_0:vis) => {
+$v29_0 struct OpenGate(u64);
     };
 }
 
@@ -45,8 +45,8 @@ impl Drop for OpenGate {
 }
 
 macro_rules! __upper_host_vis_38 {
-    ($v0:vis) => {
-$v0 fn open_gate(channel: u64) -> OpenGate {
+    ($v38_0:vis) => {
+$v38_0 fn open_gate(channel: u64) -> OpenGate {
     open_gate_with(channel, GateFixture::Platform)
 }
     };

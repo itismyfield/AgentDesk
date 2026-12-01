@@ -28,8 +28,8 @@ pub(in crate::services::discord::tui_prompt_relay) struct TuiDirectSyntheticTurn
 /// fall back to pre-fix seeding (`relay_last_offset` only): the rare monotonicity
 /// ERROR beats a skip, and backward writes outside this handover stay guarded.
 macro_rules! __upper_host_vis_30 {
-    ($v0:vis) => {
-$v0 fn synthetic_start_offset_carry_forward(
+    ($v30_0:vis) => {
+$v30_0 fn synthetic_start_offset_carry_forward(
     relay_last_offset: u64,
     committed_relay_offset: Option<u64>,
 ) -> u64 {

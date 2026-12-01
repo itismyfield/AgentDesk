@@ -504,9 +504,9 @@ fn map_turn_start_result(
 /// "post and hope". Because no announce message lands on the cc channel, the
 /// #3576 announce-trigger branch cannot start an unintended second turn.
 macro_rules! __upper_host_vis_507 {
-    ($v0:vis) => {
+    ($v507_0:vis) => {
 #[allow(clippy::too_many_arguments)]
-$v0 async fn start_agent_handoff_turn(
+$v507_0 async fn start_agent_handoff_turn(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
     from_agent_id: &str,
