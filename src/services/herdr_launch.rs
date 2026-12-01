@@ -221,6 +221,18 @@ pub trait HerdrLaunchHost: Send + Sync {
     ) -> Result<(), String> {
         Err("residue disposal unsupported".into())
     }
+    /// Shows `name` on the workspace of execution `nonce`'s pane while it still shows that
+    /// execution's `marker`; any other label is someone's own and is kept.
+    fn show_channel(
+        &self,
+        _: &HerdrLaunchEndpoint,
+        _nonce: &str,
+        _marker: &str,
+        _pane_id: &str,
+        _name: &str,
+    ) -> Result<(), String> {
+        Err("channel name unsupported".into())
+    }
 }
 
 pub struct HerdrLaunch {

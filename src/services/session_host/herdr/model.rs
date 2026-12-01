@@ -281,6 +281,8 @@ pub enum HerdrRequest {
         label: String,
         focus: bool,
     },
+    #[serde(rename = "workspace.rename")]
+    WorkspaceRename { workspace_id: String, label: String },
 }
 
 impl HerdrRequest {

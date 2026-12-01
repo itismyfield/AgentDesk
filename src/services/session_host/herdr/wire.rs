@@ -273,6 +273,10 @@ mod tests {
                 label: "l".into(),
                 focus: false,
             },
+            HerdrRequest::WorkspaceRename {
+                workspace_id: "w".into(),
+                label: "l".into(),
+            },
         ];
         let stage2 = schema("stage2-herdr-schema.json");
         check_schema(&stage2, observation_requests(), &[]);

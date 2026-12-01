@@ -614,3 +614,41 @@ async fn prepare_existing_policy_preserves_restore_and_poisoned_cache_errors() {
         );
     }
 }
+
+#[test]
+fn a_user_default_workspace_shows_the_channel_name_under_its_own_grant_only() {
+    let marker = "AgentDesk-claude-x#old-nonce";
+    let label = Arc::new(Mutex::new(marker.to_string()));
+    let shown = label.clone();
+    let server = serve(Box::new(move |call, _| match call["method"].as_str() {
+        Some("session.snapshot") => json!({"type":"session_snapshot","snapshot":{
+            "version":"0.9.3","protocol":22,
+            "panes":[{"pane_id":"w1:p1","workspace_id":"w1","tab_id":"w1:t1","revision":0}],
+            "workspaces":[{"workspace_id":"w1","label":*shown.lock().unwrap(),
+                "pane_count":1,"tab_count":1}]}}),
+        _ => {
+            *shown.lock().unwrap() = call["params"]["label"].as_str().unwrap().into();
+            json!({"type":"workspace_info"})
+        }
+    }));
+    let mut case = ExistingPolicyCase::new(&server, Err(Unverified::Checker));
+    let endpoint = launch_endpoint(&server);
+    let grant = crate::services::session_host::policy::permit::grant_for_test(
+        &endpoint,
+        "old-nonce",
+        case.source.peer.witness.clone(),
+    );
+    case.host = case.host.with_prepared_for_test(Ok(vec![grant]));
+    let show = |nonce| {
+        case.host
+            .show_channel(&endpoint, nonce, marker, "w1:p1", "x")
+    };
+    assert!(show("other-nonce").is_err(), "no grant admits this write");
+    assert!(server.methods().is_empty());
+    assert_eq!(show("old-nonce"), Ok(()));
+    assert_eq!(*label.lock().unwrap(), "x");
+    assert_eq!(
+        server.methods(),
+        ["session.snapshot", "workspace.rename", "session.snapshot"]
+    );
+}

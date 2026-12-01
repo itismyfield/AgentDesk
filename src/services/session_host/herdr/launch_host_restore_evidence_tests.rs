@@ -48,6 +48,29 @@ pub(super) fn create(
     pane
 }
 
+/// The launched pane stays the same shell while its workspace shows a name or its marker.
+pub(super) fn reconnects_under_either_label(
+    server: &T19Server,
+    host: &SocketHerdrLaunchHost,
+    provider: &str,
+    pane_id: &str,
+) {
+    let endpoint = HerdrLaunchEndpoint {
+        execution_node: "t19-node".into(),
+        config_key: "t19".into(),
+        socket_addr: server.socket().display().to_string(),
+        herdr_session: "t19".into(),
+    };
+    let (marker, shell) = (label(provider), server.process(pane_id).shell_pid);
+    for (from, to) in [(marker.as_str(), "t19-name"), ("t19-name", marker.as_str())] {
+        host.show_channel(&endpoint, &nonce(provider), from, pane_id, to)
+            .unwrap();
+        let shown = snapshot(server, "named");
+        assert_eq!(workspace(&shown, pane(&shown, pane_id))["label"], to);
+        assert_eq!(server.process(pane_id).shell_pid, shell);
+    }
+}
+
 fn read(server: &T19Server, id: &str, request: HerdrRequest) -> Value {
     assert!(matches!(
         request,

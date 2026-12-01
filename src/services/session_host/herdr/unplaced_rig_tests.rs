@@ -14,10 +14,15 @@ use serde_json::{Value, json};
 use crate::config::session_hosts::EndpointMode;
 use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedOwner, HostedRecord, HostedState,
+    HostedExecution, HostedLocation, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner,
+    HostedRecord, HostedState, load_hosted_execution_pg,
 };
+use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::route_tests::{current_thread, in_child, switch};
 use crate::services::discord::make_shared_data_for_tests;
+use crate::services::discord::recovery_engine::herdr_reader::{
+    Reconnect, reconnect_unless_pending,
+};
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue};
 use crate::services::herdr_launch::unplaced::{Resolution, Unplaced, resolve_unplaced};
@@ -28,6 +33,7 @@ use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, launch_herdr_session, workspace_marker,
 };
 use crate::services::session_host::herdr_for_test::contract::{HerdrTransport, ServerWitness};
+use crate::services::session_host::herdr_for_test::launch_host::SocketHerdrLaunchHost;
 use crate::services::session_host::herdr_for_test::launch_host::tests::*;
 use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
 use crate::services::session_host::herdr_for_test::observe::{
@@ -38,11 +44,13 @@ use crate::services::session_host::herdr_for_test::provenance::{ProcessStart, St
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
+use crate::services::session_host::{HerdrExecutionReader, HerdrPaneReading, SocketHerdrReader};
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use poise::serenity_prelude::ChannelId;
 
 const CHANNEL: u64 = 4_207_563;
 const KEY: &str = "AgentDesk-claude-unplaced";
+const NAME: &str = "unplaced";
 const READS: [&str; 4] = [
     "pane.get",
     "pane.read",
@@ -233,6 +241,12 @@ impl Herdr {
                 }
                 json!({"type": "ok"})
             }
+            "workspace.rename" => {
+                let named = |w: &&mut Workspace| params["workspace_id"] == w.id.as_str();
+                let workspace = self.workspaces.iter_mut().find(named).unwrap();
+                workspace.label = params["label"].as_str().unwrap().into();
+                json!({"type": "workspace_info"})
+            }
             method if !READS.contains(&method) && !pane.is_empty() => {
                 if !self.ignore_removals {
                     self.removed.push(pane.clone());
@@ -352,12 +366,16 @@ impl Rig {
     }
 
     fn host(&self) -> Arc<dyn HerdrLaunchHost> {
+        Arc::new(self.socket_host())
+    }
+
+    fn socket_host(&self) -> SocketHerdrLaunchHost {
         let mut host = launch_host(&self.server);
         host.set_process_os_for_test(
             Box::new(RigOs(self.herdr.clone())),
             Duration::from_millis(500),
         );
-        Arc::new(host)
+        host
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Herdr> {
@@ -434,6 +452,51 @@ impl Rig {
         execution_nonce
     }
 
+    /// A launch whose pane and provider are both recorded.
+    async fn launched(&self) -> (String, HostedLocation) {
+        let outcome = self.launch(&self.host()).await;
+        let Ok(HerdrLaunchOutcome::Launched {
+            execution_nonce,
+            location,
+            evidence: Ok(()),
+        }) = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        (execution_nonce, location)
+    }
+
+    /// The recorded launch as a Bound row, and the row as a restart pass lists it.
+    async fn bound(&self) -> (HostedExecution, HostedObservation) {
+        let mut record = self.record().await;
+        record.state = HostedState::Bound;
+        sqlx::query("UPDATE sessions SET hosted_execution = $1 WHERE channel_id = $2")
+            .bind(serde_json::to_value(&record).unwrap())
+            .bind(CHANNEL.to_string())
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        let hash = &self.owner.discord_token_hash;
+        let key = format!("claude/{hash}/mac-mini:{KEY}");
+        let found = load_hosted_execution_pg(&self.pool, HostedLookupKey::SessionKey(&key)).await;
+        let HostedLookup::Found(row) = found else {
+            panic!("{found:?}");
+        };
+        (record, row)
+    }
+
+    fn reconnect(
+        &self,
+        record: &HostedExecution,
+        shared: &Arc<SharedData>,
+        row: &HostedObservation,
+    ) -> Reconnect {
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::block_in_place(|| {
+            reconnect_unless_pending(&runtime, &self.pool, record, shared, row).0
+        })
+    }
+
     async fn end(self) {
         self.pool.close().await;
         self.db.drop().await;
@@ -508,7 +571,7 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
         let herdr = rig.state();
         assert_eq!(
             herdr.labels(),
-            vec![workspace_marker(KEY, &m)],
+            vec![NAME.to_string()],
             "one pane for the channel"
         );
         assert_eq!((herdr.creates, herdr.inputs), (2, 1));
@@ -586,6 +649,114 @@ async fn a_pre_marker_launch_whose_provider_started_is_adopted_after_a_restart_p
             "no retire, removal or fresh launch"
         );
     }
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recorded_launch_shows_only_the_channel_name_pg() {
+    let rig = Rig::new().await;
+    let (nonce, location) = rig.launched().await;
+    let (labels, calls) = {
+        let herdr = rig.state();
+        (herdr.labels(), (herdr.creates, herdr.inputs))
+    };
+    assert_eq!((labels, calls), (vec![NAME.to_string()], (1, 1)));
+    let record = rig.record().await;
+    assert_eq!(
+        (record.execution_nonce, record.location),
+        (nonce, Some(location))
+    );
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_adopted_launch_shows_only_the_channel_name_pg() {
+    let rig = Rig::new().await;
+    let host = rig.host();
+    let refuse = "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          IF NEW.hosted_execution->'location'->>'pane_id' IS NOT NULL THEN RAISE 'refused'; END IF;
+          RETURN NEW; END $$;
+        CREATE TRIGGER refuse BEFORE UPDATE ON sessions FOR EACH ROW EXECUTE FUNCTION refuse()";
+    sqlx::raw_sql(refuse).execute(&rig.pool).await.unwrap();
+    let outcome = rig.launch(&host).await;
+    let Ok(HerdrLaunchOutcome::Indeterminate {
+        execution_nonce: n, ..
+    }) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    // Only the marker finds the pane while no row records it.
+    assert_eq!(rig.state().labels(), vec![workspace_marker(KEY, &n)]);
+    let allow = "DROP TRIGGER refuse ON sessions";
+    sqlx::raw_sql(allow).execute(&rig.pool).await.unwrap();
+
+    assert_eq!(rig.resolve(&host, &n).await, Resolution::Adopted);
+    let (labels, calls, pane) = {
+        let herdr = rig.state();
+        let pane = herdr.workspaces[0].panes[0].clone();
+        (herdr.labels(), (herdr.creates, herdr.inputs), pane)
+    };
+    assert_eq!((labels, calls), (vec![NAME.to_string()], (1, 1)));
+    let record = rig.record().await;
+    let recorded = record.location.map(|location| location.pane_id);
+    assert_eq!((record.execution_nonce, recorded), (n, Some(pane)));
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_shows_the_name_of_a_marked_bound_workspace_and_keeps_a_user_name_pg() {
+    use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach::Published;
+    let rig = Rig::new().await;
+    let (nonce, _) = rig.launched().await;
+    let _registry =
+        herdr_registry::force_for_test(registry(&rig).with_launch_host(rig.socket_host()));
+    let (record, row) = rig.bound().await;
+    let mut shared = make_shared_data_for_tests();
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .router_ports
+        .attach_restarted_herdr_source = |_, _, _, _| {
+        Box::pin(async {
+            Published {
+                bound: true,
+                agent_agrees: None,
+            }
+        })
+    };
+    let marker = workspace_marker(KEY, &nonce);
+    for (shown, after) in [(marker.as_str(), NAME), ("mine", "mine")] {
+        rig.state().workspaces[0].label = shown.into();
+        let reconnected = rig.reconnect(&record, &shared, &row);
+        assert_eq!(reconnected, Reconnect::Published);
+        assert_eq!(rig.state().labels(), vec![after.to_string()]);
+    }
+    // Two workspaces under one marker name no workspace of this execution.
+    rig.state().workspaces[0].label = marker.clone();
+    rig.state().workspace(&marker);
+    rig.reconnect(&record, &shared, &row);
+    assert_eq!(rig.state().labels(), vec![marker.clone(), marker]);
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_execution_reconnects_under_its_name_or_its_marker_pg() {
+    let rig = Rig::new().await;
+    let (nonce, location) = rig.launched().await;
+    let _registry = herdr_registry::force_for_test(registry(&rig));
+    let (record, _) = rig.bound().await;
+    let read = || {
+        let reader = SocketHerdrReader::of(&record).unwrap();
+        reader.read_pane(&location.pane_id)
+    };
+    assert_eq!(rig.state().labels(), vec![NAME.to_string()]);
+    let named = read();
+    assert!(
+        matches!(&named, HerdrPaneReading::Present(pane)
+            if pane.binding_nonce.as_deref() == Some(nonce.as_str())),
+        "{named:?}"
+    );
+    rig.state().workspaces[0].label = workspace_marker(KEY, &nonce);
+    assert_eq!(read(), named);
     rig.end().await;
 }
 
@@ -861,7 +1032,7 @@ async fn a_resolver_that_holds_the_lease_excludes_the_next_until_it_retires_pg()
         (current.state, current.execution_nonce.as_str()),
         (HostedState::Pending, m.as_str())
     );
-    assert_eq!(rig.state().labels(), vec![workspace_marker(KEY, &m)]);
+    assert_eq!(rig.state().labels(), vec![NAME.to_string()]);
     assert_eq!(
         rig.state().removed.len(),
         1,
