@@ -91,7 +91,11 @@ fn prepare_file<'a>(
     #[cfg(test)]
     tests::inject_at(path, Stage::CreateTemp, &temp_path)
         .map_err(|error| Stage::CreateTemp.failed(error))?;
-    let file = fs::File::create(&temp_path).map_err(|error| Stage::CreateTemp.failed(error))?;
+    let file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temp_path)
+        .map_err(|error| Stage::CreateTemp.failed(error))?;
     let mut prepared = PreparedWrite {
         target: path,
         file,

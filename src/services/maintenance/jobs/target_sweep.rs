@@ -154,7 +154,10 @@ pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Some(error) = stdout.lines().find(|line| line.starts_with("[ERROR] ")) {
+    if let Some(error) = stdout
+        .lines()
+        .find(|line| line.starts_with("[ERROR] ") || line.starts_with("[WARN] Failed to remove:"))
+    {
         anyhow::bail!(
             "cargo sweep reported an error: {}",
             safe_prefix(error, OUTPUT_EXCERPT_BYTES)
