@@ -299,6 +299,10 @@ pub(crate) fn loopback_peer() -> axum::extract::ConnectInfo<SocketAddr> {
     axum::extract::ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0)))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_auth_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,3 +453,7 @@ mod tests {
         }
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_auth_tests!($);

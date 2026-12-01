@@ -1064,6 +1064,10 @@ pub(super) async fn list_policies(State(state): State<AppState>) -> Json<serde_j
     Json(json!({ "policies": items }))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_agents_crud_restart_gate_tests {
+    ($__dollar:tt) => {
 #[cfg(all(test, unix))]
 mod restart_gate_tests {
     use super::*;
@@ -1120,7 +1124,7 @@ mod restart_gate_tests {
         let key = "old-host:AgentDesk-claude-default-7770";
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO sessions (session_key, instance_id, provider, status, tokens, cwd, last_heartbeat)
-             VALUES ($1, 'test-node', 'claude', 'turn_active', 7, '/tmp/i7770', NULL) RETURNING id"
+             VALUES ($__dollar1, 'test-node', 'claude', 'turn_active', 7, '/tmp/i7770', NULL) RETURNING id"
         ).bind(key).fetch_one(&pool).await.unwrap();
         let expected = json!({"sessions": [{
             "id": id, "session_key": key, "instance_id": "test-node", "agent_id": null,
@@ -1167,7 +1171,7 @@ mod restart_gate_tests {
                 "test-node"
             };
             sqlx::query(
-                "UPDATE sessions SET status='turn_active', instance_id=$2 WHERE session_key=$1",
+                "UPDATE sessions SET status='turn_active', instance_id=$__dollar2 WHERE session_key=$__dollar1",
             )
             .bind(&key)
             .bind(node)
@@ -1228,8 +1232,8 @@ mod restart_gate_tests {
                 .seed(&pool, &key, &name, channel)
                 .await;
             sqlx::query(
-                "UPDATE sessions SET status='turn_active', instance_id='test-node', provider=$2
-                 WHERE session_key=$1",
+                "UPDATE sessions SET status='turn_active', instance_id='test-node', provider=$__dollar2
+                 WHERE session_key=$__dollar1",
             )
             .bind(&key)
             .bind(provider)
@@ -1325,7 +1329,15 @@ mod restart_gate_tests {
         db.drop().await;
     }
 }
+    };
+}
+#[cfg(all(test, unix))]
+__adk_upper_server_routes_agents_crud_restart_gate_tests!($);
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_agents_crud_config_secret_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod config_secret_tests {
     use crate::config::disk_write::test_support::*;
@@ -1345,7 +1357,15 @@ mod config_secret_tests {
         assert_eq!(saved.agents[0].name, "Renamed");
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_agents_crud_config_secret_tests!($);
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_agents_crud_prompt_auto_commit_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod prompt_auto_commit_tests {
     use std::path::Path;
@@ -1494,3 +1514,7 @@ mod prompt_auto_commit_tests {
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_agents_crud_prompt_auto_commit_tests!($);

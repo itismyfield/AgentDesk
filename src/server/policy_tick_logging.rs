@@ -52,6 +52,10 @@ impl TickLogging {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_policy_tick_logging_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use crate::server::{
@@ -177,3 +181,7 @@ mod tests {
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_policy_tick_logging_tests!($);

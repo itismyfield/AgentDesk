@@ -6,10 +6,15 @@ use std::net::IpAddr;
 
 use super::resource_regression_tests::THREAD_SLACK;
 
+#[path = "amplification_verdict_tests/cases_tests.rs"]
 mod cases_tests;
+#[path = "amplification_verdict_tests/claim_verdict_tests.rs"]
 mod claim_verdict_tests;
+#[path = "amplification_verdict_tests/policy_verdict_tests.rs"]
 mod policy_verdict_tests;
+#[path = "amplification_verdict_tests/s2_cases_tests.rs"]
 mod s2_cases_tests;
+#[path = "amplification_verdict_tests/s3_cases_tests.rs"]
 mod s3_cases_tests;
 
 use claim_verdict_tests::summarize_claims;

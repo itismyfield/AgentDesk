@@ -234,6 +234,10 @@ fn lock_from_row(row: sqlx::postgres::PgRow) -> Result<ResourceLock, String> {
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_resource_locks_resource_locks_pg_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod resource_locks_pg_tests {
     use super::*;
@@ -368,7 +372,7 @@ mod resource_locks_pg_tests {
                 lock_key, holder_instance_id, holder_job_id, metadata,
                 expires_at, heartbeat_at, created_at, updated_at
              )
-             VALUES ($1, 'mac-mini-release', 'old-job', '{}'::jsonb,
+             VALUES ($__dollar1, 'mac-mini-release', 'old-job', '{}'::jsonb,
                      NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '10 minutes',
                      NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '10 minutes')",
         )
@@ -406,3 +410,7 @@ mod resource_locks_pg_tests {
         pg_db.drop().await;
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_resource_locks_resource_locks_pg_tests!($);

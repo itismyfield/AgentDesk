@@ -116,6 +116,10 @@ pub(super) async fn cluster_standby_without_gateway(
     .await
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_health_api_runtime_profile_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -228,3 +232,7 @@ mod tests {
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_health_api_runtime_profile_tests!($);

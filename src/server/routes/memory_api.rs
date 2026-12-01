@@ -433,6 +433,10 @@ async fn memento_remember(body: &RememberBody) -> Result<(), String> {
 
 // ── Tests ────────────────────────────────────────────────────────
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_memory_api_request_body_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod request_body_tests {
     use super::*;
@@ -865,3 +869,7 @@ mod request_body_tests {
         pg_db.drop().await;
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_memory_api_request_body_tests!($);

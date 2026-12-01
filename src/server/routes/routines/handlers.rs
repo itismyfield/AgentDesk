@@ -112,6 +112,10 @@ struct RoutineListItem {
     last_run: Option<RoutineRunRecord>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_routines_handlers_list_item_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod list_item_tests {
     use super::*;
@@ -151,6 +155,10 @@ mod list_item_tests {
         assert_eq!(json!(listed), expected);
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_routines_handlers_list_item_tests!($);
 
 pub async fn routine_metrics(
     State(state): State<AppState>,

@@ -651,6 +651,10 @@ pub async fn trigger_rework(
     Ok((StatusCode::OK, Json(json!({"ok": true}))))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_reviews_recovery_commit_validation_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod recovery_commit_validation_tests {
     //! #3863: the /api/reviews/recovery route must apply the same SHA guard the
@@ -687,7 +691,7 @@ mod recovery_commit_validation_tests {
                 .expect_err("non-SHA target_commit must be rejected");
             assert_eq!(err.0, StatusCode::BAD_REQUEST, "input: {bad}");
             assert!(
-                err.1.contains("^[0-9a-f]{7,64}$"),
+                err.1.contains("^[0-9a-f]{7,64}$__dollar"),
                 "input: {bad}, msg: {}",
                 err.1
             );
@@ -733,14 +737,22 @@ mod recovery_commit_validation_tests {
                 .expect_err("poisoned resolved target_commit must be rejected pre-git");
             assert_eq!(err.0, StatusCode::BAD_REQUEST, "input: {poisoned}");
             assert!(
-                err.1.contains("^[0-9a-f]{7,64}$"),
+                err.1.contains("^[0-9a-f]{7,64}$__dollar"),
                 "input: {poisoned}, msg: {}",
                 err.1
             );
         }
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_reviews_recovery_commit_validation_tests!($);
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_reviews_decision_retention_pg_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod decision_retention_pg_tests {
     use super::{DecisionItem, resolve_review_card_id_pg, update_decisions_pg};
@@ -871,3 +883,7 @@ mod decision_retention_pg_tests {
         db.drop().await;
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_reviews_decision_retention_pg_tests!($);

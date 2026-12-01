@@ -140,6 +140,10 @@ pub async fn invalidate_pr_summary(
     ))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_pr_summary_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,7 +169,7 @@ mod tests {
             "owner; rm -rf /",
             "ow ner/repo",
             "owner/repo\"",
-            "owner/$(echo pwn)",
+            "owner/$__dollar(echo pwn)",
             "owner/`whoami`",
             "owner/repo|cat",
         ] {
@@ -239,3 +243,7 @@ mod tests {
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_pr_summary_tests!($);

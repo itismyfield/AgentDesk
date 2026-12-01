@@ -488,6 +488,10 @@ fn classify_tmux_relay_adoption_state(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_agents_tmux_relay_adoption_state_tests {
+    ($__dollar:tt) => {
 #[cfg(all(test, unix))]
 mod tmux_relay_adoption_state_tests {
     use crate::services::platform::tmux::PaneLiveness;
@@ -538,6 +542,10 @@ mod tmux_relay_adoption_state_tests {
         );
     }
 }
+    };
+}
+#[cfg(all(test, unix))]
+__adk_upper_server_routes_agents_tmux_relay_adoption_state_tests!($);
 
 #[cfg(not(unix))]
 fn tmux_relay_adoption_json(

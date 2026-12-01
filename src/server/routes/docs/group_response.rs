@@ -51,6 +51,10 @@ pub(super) fn resolve(endpoints: &[EndpointDoc], segment: &str, flat: bool) -> O
     Some(body)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_docs_group_response_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use axum::http::StatusCode;
@@ -186,3 +190,7 @@ mod tests {
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_docs_group_response_tests!($);

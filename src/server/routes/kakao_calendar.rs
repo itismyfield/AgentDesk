@@ -88,6 +88,10 @@ fn accepted(receipt: db::Receipt) -> ApiResult {
     Ok((StatusCode::ACCEPTED, Json(json!(receipt))))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_kakao_calendar_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +122,10 @@ mod tests {
         assert!(key(&headers).is_err());
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_kakao_calendar_tests!($);
 
 pub async fn accounts(State(state): State<AppState>, headers: HeaderMap) -> ApiResult {
     let pool = operator(&state, &headers)?;

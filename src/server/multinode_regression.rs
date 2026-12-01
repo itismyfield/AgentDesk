@@ -1,15 +1,8 @@
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_multinode_regression_multinode_regression_pg_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
-/// The module name carries the `_pg_` lane token deliberately. Two different
-/// skip filters guard the PG-less lanes and they are not the same string set:
-/// the PR sweep skips `_pg`/`pg_`/`postgres`, while the nightly `full_macos`
-/// and `full_windows` jobs skip `_pg_`/`postgres_` — underscores on both sides.
-/// A trailing `_pg` suffix satisfies the first and slips through the second, so
-/// the token has to sit *inside* the path. As `tests` this module carried no
-/// token at all and ran in every PG-less lane (#5218).
-///
-/// Renaming only fixes scheduling. Safety comes from the fixture below, which
-/// has no host fallback: even if a filter regresses, these tests cannot reach a
-/// Postgres server that the lane did not hand them.
 mod multinode_regression_pg_tests {
     use crate::db::postgres::AdvisoryLockLease;
     use crate::server::resource_locks::{
@@ -473,7 +466,7 @@ mod multinode_regression_pg_tests {
                     instance_id, hostname, role, effective_role, status, labels, capabilities,
                     last_heartbeat_at, started_at, updated_at
                  )
-                 VALUES ($1, $1, 'worker', 'worker', 'online',
+                 VALUES ($__dollar1, $__dollar1, 'worker', 'worker', 'online',
                          '[\"mac\"]'::jsonb, '{\"providers\":[\"codex\"]}'::jsonb,
                          NOW(), NOW(), NOW())",
             )
@@ -498,7 +491,7 @@ mod multinode_regression_pg_tests {
         .unwrap();
 
         let required: Option<Value> =
-            sqlx::query_scalar("SELECT required_capabilities FROM task_dispatches WHERE id = $1")
+            sqlx::query_scalar("SELECT required_capabilities FROM task_dispatches WHERE id = $__dollar1")
                 .bind("dispatch-multinode-1")
                 .fetch_one(pool)
                 .await
@@ -506,3 +499,7 @@ mod multinode_regression_pg_tests {
         assert!(required.is_some());
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_multinode_regression_multinode_regression_pg_tests!($);

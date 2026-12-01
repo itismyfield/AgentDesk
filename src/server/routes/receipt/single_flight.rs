@@ -64,6 +64,10 @@ impl KeyedLocks {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_receipt_single_flight_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,3 +107,7 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_receipt_single_flight_tests!($);

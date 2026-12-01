@@ -337,6 +337,10 @@ fn pending_dispatch_row_to_json_pg(
 // dependency, so its coverage lives in a plain `#[cfg(test)]` module that runs
 // under the default `cargo test` invocation; the older SQLite-only suite was
 // removed from the supported Cargo feature set.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_queue_api_cancel_force_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod cancel_force_tests {
     use super::*;
@@ -386,10 +390,18 @@ mod cancel_force_tests {
         assert!(!resolve_cancel_force(false, &junk));
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_queue_api_cancel_force_tests!($);
 
 /// #5176 R3 regression: `POST /api/turns/{channel_id}/cancel` must not destroy
 /// queued user messages in silence. Driven through the HTTP handler so the
 /// capture/preserve wiring is under test, not just the guard helper.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_queue_api_cancel_queue_preserve_pg_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod cancel_queue_preserve_pg_tests {
 
@@ -871,7 +883,7 @@ mod cancel_queue_preserve_pg_tests {
 
     async fn assert_cancel_target_status(pool: &sqlx::PgPool, channel_id: u64, expected: &str) {
         let status: String =
-            sqlx::query_scalar("SELECT status FROM sessions WHERE channel_id = $1")
+            sqlx::query_scalar("SELECT status FROM sessions WHERE channel_id = $__dollar1")
                 .bind(channel_id.to_string())
                 .fetch_one(pool)
                 .await
@@ -892,7 +904,7 @@ mod cancel_queue_preserve_pg_tests {
     /// resolves a cancel target instead of 404-ing.
     async fn seed_cancel_target(pool: &sqlx::PgPool, channel_id: u64) {
         let channel = channel_id.to_string();
-        sqlx::query("INSERT INTO agents (id, name, discord_channel_cc) VALUES ($1, $1, $2)")
+        sqlx::query("INSERT INTO agents (id, name, discord_channel_cc) VALUES ($__dollar1, $__dollar1, $__dollar2)")
             .bind(format!("agent-{channel_id}"))
             .bind(&channel)
             .execute(pool)
@@ -901,7 +913,7 @@ mod cancel_queue_preserve_pg_tests {
         sqlx::query(
             "INSERT INTO sessions (
                  channel_id, session_key, agent_id, provider, status, last_heartbeat
-             ) VALUES ($1, $2, $3, 'claude', 'turn_active', NOW())",
+             ) VALUES ($__dollar1, $__dollar2, $__dollar3, 'claude', 'turn_active', NOW())",
         )
         .bind(&channel)
         .bind(format!("host:AgentDesk-claude-{channel_id}"))
@@ -957,7 +969,7 @@ mod cancel_queue_preserve_pg_tests {
     async fn dead_letter_row(pool: &sqlx::PgPool, channel_id: u64) -> Option<(String, String)> {
         sqlx::query_as(
             "SELECT content, message_id FROM relay_dead_letter
-              WHERE kind = 'cancel_queue_discard' AND channel_id = $1",
+              WHERE kind = 'cancel_queue_discard' AND channel_id = $__dollar1",
         )
         .bind(channel_id.to_string())
         .fetch_optional(pool)
@@ -1169,7 +1181,7 @@ mod cancel_queue_preserve_pg_tests {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let channel = ChannelId::new(6_813_760);
-        sqlx::query("INSERT INTO agents (id, name, discord_channel_cc) VALUES ($1, $1, $2)")
+        sqlx::query("INSERT INTO agents (id, name, discord_channel_cc) VALUES ($__dollar1, $__dollar1, $__dollar2)")
             .bind("agent-sessionless")
             .bind(channel.get().to_string())
             .execute(&pool)
@@ -1220,6 +1232,10 @@ mod cancel_queue_preserve_pg_tests {
         pg_db.drop().await;
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_queue_api_cancel_queue_preserve_pg_tests!($);
 
 #[cfg(test)]
 #[path = "queue_api_forwarding_tests.rs"]

@@ -798,6 +798,10 @@ pub async fn list_scheduled_message_deliveries(
 
 mod delivery_render;
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_scheduled_messages_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::discord_mentions::validate_user_ids as validate_discord_mention_user_ids;
@@ -892,3 +896,7 @@ mod tests {
         assert_eq!(normalized, now + Duration::minutes(3));
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_scheduled_messages_tests!($);

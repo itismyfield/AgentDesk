@@ -337,6 +337,10 @@ pub async fn api_docs_group_category(
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_docs_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1190,3 +1194,7 @@ mod tests {
         assert_eq!(event["created_at"], "2026-05-16T04:15:48.151Z");
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_docs_tests!($);

@@ -40,6 +40,10 @@ where
 // becomes a compile error instead of a runtime boot failure.
 const _: fn() = run;
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_startup_preflight_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
@@ -76,3 +80,7 @@ mod tests {
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_startup_preflight_tests!($);

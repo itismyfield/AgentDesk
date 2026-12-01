@@ -282,6 +282,10 @@ fn clean_optional(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_issue_specs_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,16 +330,16 @@ mod tests {
         );
     }
 }
-
+    };
+}
 #[cfg(test)]
-/// Split out of `tests` so the two parser tests above keep running in every
-/// lane while the Postgres-backed test below is scheduled only where a server
-/// exists. The module name carries the `_pg_` lane token deliberately: the PR
-/// sweep skips `_pg`/`pg_`/`postgres`, while the nightly `full_macos` and
-/// `full_windows` jobs skip `_pg_`/`postgres_` — underscores on both sides. A
-/// trailing `_pg` suffix satisfies the first and slips through the second, so
-/// the token has to sit *inside* the path. Inside a bare `tests` module this
-/// test carried no token at all and ran in every PG-less lane (#5218).
+__adk_upper_server_issue_specs_tests!($);
+
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_issue_specs_issue_specs_pg_tests {
+    ($__dollar:tt) => {
+#[cfg(test)]
 mod issue_specs_pg_tests {
     use super::*;
 
@@ -399,3 +403,7 @@ mod issue_specs_pg_tests {
             .expect("drop issue_specs test database");
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_issue_specs_issue_specs_pg_tests!($);

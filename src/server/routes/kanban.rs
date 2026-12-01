@@ -2385,6 +2385,10 @@ pub async fn force_transition(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_kanban_update_card_validation_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod update_card_validation_tests {
     use super::{MIXED_STATUS_FIELD_UPDATE_ERROR, UpdateCardBody, validate_update_card_fields};
@@ -2448,6 +2452,10 @@ mod update_card_validation_tests {
         assert_eq!(validate_update_card_fields(&body), Ok(true));
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_kanban_update_card_validation_tests!($);
 
 // ── #1065 param standardization tests ────────────────────────────────
 // UpdateCardBody canonical field is `assignee_agent_id` (snake_case).

@@ -112,6 +112,10 @@ pub(in crate::server) async fn deliver<F, Fut>(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_outbox_actionable_delivery_routine_incident_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::{Outcome, outcome};
@@ -153,3 +157,7 @@ mod tests {
         }
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_outbox_actionable_delivery_routine_incident_tests!($);

@@ -561,6 +561,10 @@ where
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_github_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,24 +643,24 @@ mod tests {
         #[cfg(windows)]
         let script = if fail_create {
             r#"
-param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)
-if ($Rest[0] -eq "--version") { Write-Output "gh version 2.0.0"; exit 0 }
-if ($Rest[0] -eq "issue" -and $Rest[1] -eq "create") { Write-Error "boom"; exit 7 }
-Write-Error "unexpected gh args: $Rest"; exit 2
+param([Parameter(ValueFromRemainingArguments=$__dollartrue)][string[]]$__dollarRest)
+if ($__dollarRest[0] -eq "--version") { Write-Output "gh version 2.0.0"; exit 0 }
+if ($__dollarRest[0] -eq "issue" -and $__dollarRest[1] -eq "create") { Write-Error "boom"; exit 7 }
+Write-Error "unexpected gh args: $__dollarRest"; exit 2
 "#
         } else {
             r#"
-param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)
-if ($Rest[0] -eq "--version") { Write-Output "gh version 2.0.0"; exit 0 }
-if ($Rest[0] -eq "issue" -and $Rest[1] -eq "create") { Write-Output "https://github.com/itismyfield/AgentDesk/issues/4242"; exit 0 }
-Write-Error "unexpected gh args: $Rest"; exit 2
+param([Parameter(ValueFromRemainingArguments=$__dollartrue)][string[]]$__dollarRest)
+if ($__dollarRest[0] -eq "--version") { Write-Output "gh version 2.0.0"; exit 0 }
+if ($__dollarRest[0] -eq "issue" -and $__dollarRest[1] -eq "create") { Write-Output "https://github.com/itismyfield/AgentDesk/issues/4242"; exit 0 }
+Write-Error "unexpected gh args: $__dollarRest"; exit 2
 "#
         };
         #[cfg(not(windows))]
         let script = if fail_create {
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'gh version 2.0.0'; exit 0; fi\nif [ \"$1\" = \"issue\" ] && [ \"$2\" = \"create\" ]; then echo 'boom' >&2; exit 7; fi\necho \"unexpected gh args: $*\" >&2\nexit 2\n"
+            "#!/bin/sh\nif [ \"$__dollar1\" = \"--version\" ]; then echo 'gh version 2.0.0'; exit 0; fi\nif [ \"$__dollar1\" = \"issue\" ] && [ \"$__dollar2\" = \"create\" ]; then echo 'boom' >&2; exit 7; fi\necho \"unexpected gh args: $__dollar*\" >&2\nexit 2\n"
         } else {
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'gh version 2.0.0'; exit 0; fi\nif [ \"$1\" = \"issue\" ] && [ \"$2\" = \"create\" ]; then echo 'https://github.com/itismyfield/AgentDesk/issues/4242'; exit 0; fi\necho \"unexpected gh args: $*\" >&2\nexit 2\n"
+            "#!/bin/sh\nif [ \"$__dollar1\" = \"--version\" ]; then echo 'gh version 2.0.0'; exit 0; fi\nif [ \"$__dollar1\" = \"issue\" ] && [ \"$__dollar2\" = \"create\" ]; then echo 'https://github.com/itismyfield/AgentDesk/issues/4242'; exit 0; fi\necho \"unexpected gh args: $__dollar*\" >&2\nexit 2\n"
         };
         std::fs::write(&path, script).expect("write fake gh script");
         #[cfg(unix)]
@@ -844,6 +848,10 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_github_tests!($);
 
 /// GET /api/github/repos
 pub async fn list_repos(

@@ -1356,6 +1356,10 @@ fn maybe_forced_failure(_step: &str) -> Result<(), SetupError> {
 #[path = "agents_setup_validation_tests.rs"]
 mod validation_tests;
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_agents_setup_config_secret_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod config_secret_tests {
     use super::*;
@@ -1398,3 +1402,7 @@ mod config_secret_tests {
         assert!(saved.agents.iter().any(|agent| agent.id == "setup-agent"));
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_agents_setup_config_secret_tests!($);

@@ -105,6 +105,10 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<usize> {
     Ok(count)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_dashboard_provision_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +139,10 @@ mod tests {
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_dashboard_provision_tests!($);
 
 /// Locate and provision assets only for profiles exposing the dashboard.
 pub(super) async fn prepare_dashboard(enabled: bool) -> std::path::PathBuf {

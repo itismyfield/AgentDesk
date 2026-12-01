@@ -398,6 +398,10 @@ fn run_from_row(row: sqlx::postgres::PgRow) -> Result<TestPhaseRun, String> {
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_test_phase_runs_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,3 +428,7 @@ mod tests {
         assert!(is_terminal_status("canceled"));
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_test_phase_runs_tests!($);

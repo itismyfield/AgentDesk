@@ -184,6 +184,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "adk-upper-server-probe"
+version = "0.0.0"
+dependencies = [
+ "adk-base",
+ "adk-discord",
+ "adk-engine",
+ "adk-runtime",
+ "adk-test-support",
+ "agentdesk",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "chrono",
+ "dirs",
+ "filetime",
+ "flate2",
+ "futures",
+ "glob",
+ "hex",
+ "libc",
+ "poise",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "serenity",
+ "sha2 0.10.9",
+ "sqlx",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

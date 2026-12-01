@@ -42,6 +42,10 @@ fn if_none_match_hits(headers: &HeaderMap, etag: &str) -> bool {
         })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_etag_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,3 +87,7 @@ mod tests {
         assert_eq!(response.headers()[header::ETAG], etag.as_str());
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_etag_tests!($);

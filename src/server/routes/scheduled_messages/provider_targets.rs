@@ -106,6 +106,10 @@ fn map_provider_error(error: ProviderTargetError) -> AppError {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_scheduled_messages_provider_targets_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,3 +126,7 @@ mod tests {
         assert!(serde_json::from_value::<ScheduledProviderTargetsBody>(value).is_err());
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_scheduled_messages_provider_targets_tests!($);

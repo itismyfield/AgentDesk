@@ -14,11 +14,17 @@ use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::hang_forensics;
 
+#[path = "db_deadline_tests/amplification_claim_tests.rs"]
 mod amplification_claim_tests;
+#[path = "db_deadline_tests/amplification_policy_tests.rs"]
 mod amplification_policy_tests;
+#[path = "db_deadline_tests/amplification_profile_tests.rs"]
 mod amplification_profile_tests;
+#[path = "db_deadline_tests/amplification_records_tests.rs"]
 mod amplification_records_tests;
+#[path = "db_deadline_tests/amplification_verdict_tests.rs"]
 mod amplification_verdict_tests;
+#[path = "db_deadline_tests/resource_regression_tests.rs"]
 pub(super) mod resource_regression_tests;
 
 const RTT: Duration = Duration::from_millis(300);

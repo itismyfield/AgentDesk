@@ -513,6 +513,10 @@ impl Drop for SupervisedWorkerRegistry {
 // which is the contract the PR #2115 fix introduced. Without it, leader-only
 // workers like `routine-runtime` go dormant on the new leader until dcserver
 // restart.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_worker_registry_leader_takeover_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod leader_takeover_tests {
     use super::{
@@ -801,3 +805,7 @@ mod leader_takeover_tests {
         let _ = tokio::time::timeout(Duration::from_secs(2), supervisor).await;
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_worker_registry_leader_takeover_tests!($);

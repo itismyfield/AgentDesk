@@ -9,6 +9,7 @@ use super::amplification_verdict_tests::{
     Peak, PolicyAttempt, PolicyOutcome, Profile, Resources, RunData, Sample,
 };
 
+#[path = "amplification_records_tests/raw_cases_tests.rs"]
 mod raw_cases_tests;
 
 pub(super) const NONE: &str = "-";

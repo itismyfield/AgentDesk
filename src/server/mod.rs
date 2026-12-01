@@ -1027,6 +1027,10 @@ async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
     crate::services::dispatch_gate::mark_snapshots_refreshed(now);
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_policy_tick_schedule_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod policy_tick_schedule_tests {
     use super::{is_five_min_policy_tick, should_run_slo_api_friction_aggregation};
@@ -1057,6 +1061,10 @@ mod policy_tick_schedule_tests {
         assert!(is_five_min_policy_tick(20));
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_policy_tick_schedule_tests!($);
 
 /// Fetch rate limits from the OpenAI API via the models endpoint (free, read-only).
 /// Parses `x-ratelimit-*` response headers into bucket format.
@@ -1171,6 +1179,10 @@ fn parse_rate_limit_duration_seconds(value: &str) -> Option<i64> {
     Some(total.ceil().max(0.0) as i64)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_rate_limit_header_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod rate_limit_header_tests {
     use super::{parse_rate_limit_duration_seconds, parse_rate_limit_reset_value};
@@ -1190,6 +1202,10 @@ mod rate_limit_header_tests {
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_rate_limit_header_tests!($);
 
 fn push_claude_oauth_usage_bucket(
     buckets: &mut Vec<serde_json::Value>,
@@ -1254,6 +1270,10 @@ fn parse_claude_oauth_usage_buckets(data: &serde_json::Value) -> Vec<serde_json:
     buckets
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_claude_oauth_usage_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod claude_oauth_usage_tests {
     use super::parse_claude_oauth_usage_buckets;
@@ -1331,6 +1351,10 @@ mod claude_oauth_usage_tests {
         assert_eq!(buckets[0]["used"], 41);
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_claude_oauth_usage_tests!($);
 
 async fn fetch_codex_oauth_usage(token: &str) -> Result<Vec<serde_json::Value>, anyhow::Error> {
     let client = reqwest::Client::new();
@@ -1637,6 +1661,10 @@ fn message_outbox_failure_action(retry_count: i64) -> MessageOutboxFailureAction
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_message_outbox_retry_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod message_outbox_retry_tests {
     use super::outbox_delivery_alert::outbox_alert_snippet;
@@ -1812,7 +1840,7 @@ mod message_outbox_retry_tests {
             "UPDATE message_outbox
                 SET claim_owner = 'new-owner',
                     claimed_at = NOW()
-              WHERE id = $1",
+              WHERE id = $__dollar1",
         )
         .bind(outbox_id)
         .execute(&pool)
@@ -1829,7 +1857,7 @@ mod message_outbox_retry_tests {
         let state = sqlx::query(
             "SELECT status, claim_owner, sent_at
                FROM message_outbox
-              WHERE id = $1",
+              WHERE id = $__dollar1",
         )
         .bind(outbox_id)
         .fetch_one(&pool)
@@ -2021,7 +2049,7 @@ mod message_outbox_retry_tests {
             "a superseded circuit row must never reach deliver()"
         );
         let row =
-            sqlx::query("SELECT status,delivery_fence_checked_at FROM message_outbox WHERE id=$1")
+            sqlx::query("SELECT status,delivery_fence_checked_at FROM message_outbox WHERE id=$__dollar1")
                 .bind(id)
                 .fetch_one(&pool)
                 .await
@@ -2037,6 +2065,10 @@ mod message_outbox_retry_tests {
         pg_db.drop().await;
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_message_outbox_retry_tests!($);
 
 async fn mark_message_outbox_sent_pg(
     pool: &PgPool,
@@ -2587,6 +2619,10 @@ async fn routine_runtime_loop(
 
 /// Auth-boundary tests for the root-mounted control-plane routers (`/tui/*`, `/hooks/*`).
 /// They live here because composing a router with `auth_middleware` is a server-layer job.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_control_plane_auth_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod control_plane_auth_tests {
     use std::net::SocketAddr;
@@ -2783,3 +2819,7 @@ mod control_plane_auth_tests {
         assert_eq!(response.status(), StatusCode::ACCEPTED);
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_control_plane_auth_tests!($);

@@ -1,0 +1,46 @@
+[package]
+name = "adk-upper-server-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dev-dependencies]
+agentdesk = { path = "../..", features = ["test-support"] }
+adk-base = { path = "../adk-base", features = ["test-support"] }
+adk-discord = { path = "../adk-discord", features = ["test-support"] }
+adk-engine = { path = "../adk-engine", features = ["test-support"] }
+adk-runtime = { path = "../adk-runtime", features = ["test-support"] }
+adk-test-support = { path = "../adk-test-support" }
+filetime = "0.2"
+tower = { version = "0.5", features = ["util"] }
+axum = { version = "0.8", features = ["ws", "macros"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip"] }
+tokio = { version = "1", features = ["full", "test-util"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "migrate", "macros", "chrono", "json", "uuid"] }
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "cache", "native_tls_backend"] }
+poise = { version = "0.7", default-features = false, features = ["cache", "chrono", "handle_panics"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+futures = "0.3"
+url = "2"
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+dirs = "6.0.0"
+glob = "0.3"
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk", "network"] }
+regex = "1"
+base64 = "0.22"
+blake3 = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query"] }
+sha2 = "0.10"
+hex = "0.4"
+libc = "0.2"
+tempfile = "3"
+flate2 = "1"

@@ -277,6 +277,10 @@ pub(super) async fn start_headless_turn_on_target(
     .map(|outcome| (outcome.turn_id, outcome.status.as_str()))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_agents_turn_target_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +350,10 @@ mod tests {
         }
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_agents_turn_target_tests!($);
 
 #[cfg(test)]
 pub(crate) async fn codex_replacement_start_conflict_for_test(

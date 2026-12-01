@@ -237,6 +237,10 @@ pub(super) async fn validate_agent_id_request(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_routines_helpers_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use axum::http::StatusCode;
@@ -332,3 +336,7 @@ mod tests {
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_routines_helpers_tests!($);

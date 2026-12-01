@@ -677,6 +677,10 @@ fn kv_key(job_name: &str, field: &str) -> String {
 
 /// Registry-membership assertions. Lives outside the removed SQLite-only gate
 /// so the production scheduler is checked in the normal test path.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_maintenance_registry_membership_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod registry_membership_tests {
     use super::*;
@@ -727,3 +731,7 @@ mod registry_membership_tests {
         assert_eq!(job.schedule().every_ms(), 60 * 60 * 1_000);
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_maintenance_registry_membership_tests!($);

@@ -283,6 +283,10 @@ fn server_error(error: RecoveryError) -> Response {
         .into_response()
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_message_outbox_tests {
+    ($__dollar:tt) => {
 #[cfg(test)]
 mod tests {
     use axum::{
@@ -476,3 +480,7 @@ mod tests {
         );
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_message_outbox_tests!($);

@@ -314,8 +314,13 @@ async fn saved_with_handoff(state: &AppState, pool: &sqlx::PgPool, campaign: Cam
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", macro_export)]
+macro_rules! __adk_upper_server_routes_campaigns_tests {
+    ($__dollar:tt, $__attachment:literal) => {
 #[cfg(test)]
 mod tests {
+    #[path = $__attachment]
     mod patch_tests;
 
     use super::*;
@@ -516,8 +521,8 @@ mod tests {
             let pool = pool.clone();
             async move {
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT (SELECT COUNT(*) FROM campaigns WHERE id = $1) \
-                     + (SELECT COUNT(*) FROM campaign_revisions WHERE campaign_id = $1)",
+                    "SELECT (SELECT COUNT(*) FROM campaigns WHERE id = $__dollar1) \
+                     + (SELECT COUNT(*) FROM campaign_revisions WHERE campaign_id = $__dollar1)",
                 )
                 .bind(id)
                 .fetch_one(&pool)
@@ -840,3 +845,7 @@ mod tests {
         fixture.drop().await;
     }
 }
+    };
+}
+#[cfg(test)]
+__adk_upper_server_routes_campaigns_tests!($, "patch_tests.rs");
