@@ -5,7 +5,7 @@ use std::sync::{
 };
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord) enum Site {
+pub enum Site {
     Collect,
     Scope,
     Verdict,
@@ -18,9 +18,9 @@ pub(in crate::services::discord) fn reached(channel: u64, site: Site) {
         count[site as usize].fetch_add(1, Ordering::SeqCst);
     }
 }
-pub(in crate::services::discord) struct Trace(u64, Arc<[AtomicUsize; 3]>);
+pub struct Trace(u64, Arc<[AtomicUsize; 3]>);
 impl Trace {
-    pub(in crate::services::discord) fn new(channel: u64) -> Self {
+    pub fn new(channel: u64) -> Self {
         let count = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
         assert!(
             TRACE
@@ -31,7 +31,7 @@ impl Trace {
         );
         Self(channel, count)
     }
-    pub(in crate::services::discord) fn calls(&self, site: Site) -> usize {
+    pub fn calls(&self, site: Site) -> usize {
         self.1[site as usize].load(Ordering::SeqCst)
     }
 }

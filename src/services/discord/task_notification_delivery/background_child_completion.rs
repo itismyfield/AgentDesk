@@ -38,7 +38,7 @@ struct ChildCompletion {
 
 /// Applies each Claude TUI binding's new transcript completions before the idle
 /// tick's per-binding skips (inflight, no channel), then returns the bindings.
-pub(in crate::services::discord) async fn claude_bindings_after_child_completions(
+pub async fn claude_bindings_after_child_completions(
     shared: &Arc<SharedData>,
 ) -> Vec<(
     String,
@@ -242,7 +242,7 @@ fn completion_cursors()
 
 /// Process restart: every read position is forgotten.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn forget_completion_cursors_for_tests() {
+pub fn forget_completion_cursors_for_tests() {
     completion_cursors().clear();
 }
 

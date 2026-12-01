@@ -110,10 +110,7 @@ impl Drop for Ending {
 }
 
 /// Starts one end task per target row no task is reading; the pass itself never waits on one.
-pub(in crate::services::discord) async fn row_end_pass(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
+pub async fn row_end_pass(shared: &Arc<SharedData>, provider: &ProviderKind) {
     if !shared.restart.reconcile_done.load(Ordering::Acquire) {
         return;
     }
@@ -711,12 +708,16 @@ fn codex_last_turn_closed(file: &mut std::fs::File, len: u64) -> Option<bool> {
 
 #[path = "herdr_row_end/diagnostics.rs"]
 pub(in crate::services::discord) mod diagnostics;
+#[cfg(any(test, feature = "test-support"))]
+pub fn last_reason_for_test(provider: &ProviderKind, channel: u64) -> Option<&'static str> {
+    diagnostics::last_reason(provider, channel)
+}
 #[path = "herdr_row_end_live.rs"]
 mod live;
 #[path = "herdr_row_end/outcome.rs"]
 mod outcome;
 #[path = "herdr_row_end/owner.rs"]
-pub(in crate::services::discord) mod owner;
+pub mod owner;
 #[path = "herdr_row_end/placeholder.rs"]
 mod placeholder;
 
@@ -726,4 +727,4 @@ pub(in crate::services::discord) mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "herdr_row_end_hook_test_support.rs"]
-pub(in crate::services::discord) mod row_end_hook_tests;
+pub mod row_end_hook_tests;

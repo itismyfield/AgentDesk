@@ -1,7 +1,7 @@
 use super::*;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) async fn invalidate_stale_generation_scoped(
+pub async fn invalidate_stale_generation_scoped(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
     generation: u64,

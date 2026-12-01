@@ -33,7 +33,7 @@ impl RuntimeWitness<'_> {
 
 impl TurnFinalizer {
     /// Stale-busy cancel of the observed episode, with the tmux session its probes proved gone.
-    pub(in crate::services::discord) async fn submit_stale_busy_cancel(
+    pub async fn submit_stale_busy_cancel(
         &self,
         key: TurnKey,
         provider: ProviderKind,

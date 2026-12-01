@@ -16,7 +16,7 @@ pub(in crate::services::discord) use completion_postgres::{
     streaming_final_complete_dispatch_with_result,
 };
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use runtime_database_test_support::RuntimeDatabase;
+pub use runtime_database_test_support::RuntimeDatabase;
 
 #[derive(Debug)]
 pub(super) struct DispatchSnapshot {
@@ -551,7 +551,7 @@ async fn fail_dispatch_with_policy(
 /// Retries finalize_dispatch 3x with 1-second backoff. On exhaustion, falls back
 /// to direct DB UPDATE + reconciliation marker for onTick hook chain.
 /// When Db/Engine are unavailable, retries API PATCH 3x then DB fallback.
-pub(in crate::services::discord) async fn complete_work_dispatch_on_turn_end(
+pub async fn complete_work_dispatch_on_turn_end(
     shared: &Arc<super::super::SharedData>,
     dispatch_id: Option<&str>,
     adk_cwd: Option<&str>,

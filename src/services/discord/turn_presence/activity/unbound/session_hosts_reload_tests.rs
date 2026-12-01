@@ -32,7 +32,13 @@ async fn probe(rig: &Rig, provider: ProviderKind, channel: u64) -> (Observed, Op
 async fn session_hosts_hot_reload_keeps_probes_on_boot_hosting_until_restart_pg() {
     let id = 69_185_411;
     let other = id + 1;
-    let rig = Rig::new(id, false, false).await;
+    let rig = Rig::new_on(
+        crate::services::discord::make_shared_data_for_tests_with_storage,
+        id,
+        false,
+        false,
+    )
+    .await;
     // Load the unmapped file once so later reloads compare two loaded configs.
     let path = write_config(&rig, other, &[]);
     assert!(matches!(

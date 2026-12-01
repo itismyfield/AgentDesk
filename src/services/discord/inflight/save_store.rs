@@ -14,7 +14,7 @@
 use super::*;
 
 #[path = "save_store/create_monotonic_observer.rs"]
-pub(in crate::services::discord) mod create_monotonic_observer;
+pub mod create_monotonic_observer;
 
 // Dormant until the legacy restart replay installer calls it.
 #[cfg(test)]
@@ -30,12 +30,12 @@ mod coordinate_replay_tests;
 #[path = "save_store/delivery_rewind.rs"]
 mod delivery_rewind;
 #[path = "save_store/identity_gate.rs"]
-pub(in crate::services::discord) mod identity_gate;
+pub mod identity_gate;
 #[path = "save_store/rebind_adoption.rs"]
 mod rebind_adoption;
 
-pub(in crate::services::discord) use self::delivery_rewind::save_inflight_delivery_rewind_if_matches_identity;
-pub(in crate::services::discord) use self::identity_gate::{
+pub use self::delivery_rewind::save_inflight_delivery_rewind_if_matches_identity;
+pub use self::identity_gate::{
     StreamRelayAuthority, bind_recovery_anchor_for_snapshot,
     bind_recovery_anchor_if_matches_identity, clear_long_running_placeholder_if_matches_identity,
     mark_readopted_from_inflight_if_identity_unchanged,
@@ -51,13 +51,13 @@ pub(in crate::services::discord) use self::identity_gate::{
     save_stream_tick_state_preserving_current_message_races,
     stamp_runtime_handoff_if_matches_identity, touch_inflight_state_if_matches_identity,
 };
-pub(in crate::services::discord) use self::rebind_adoption::{
+pub use self::rebind_adoption::{
     save_existing_inflight_rebind_adoption_if_matches_episode,
     save_existing_inflight_rebind_adoption_if_matches_identity,
     save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_episode,
     save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity,
 };
-pub(in crate::services::discord) use super::store::GuardedSaveOutcome;
+pub use super::store::GuardedSaveOutcome;
 
 #[cfg(any(test, feature = "test-support"))]
 use self::identity_gate::{
@@ -86,9 +86,7 @@ mod outcome_decomposition_tests;
 /// Runtime writers must use a create-shaped API or a lock-held narrow RMW seam;
 /// identity checking alone does not make a stale whole-row snapshot safe.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn save_inflight_state(
-    state: &InflightTurnState,
-) -> Result<(), String> {
+pub fn save_inflight_state(state: &InflightTurnState) -> Result<(), String> {
     let Some(root) = inflight_runtime_root() else {
         return Err("Home directory not found".to_string());
     };
@@ -104,7 +102,7 @@ pub(in crate::services::discord) fn save_inflight_state(
 /// when the target path is already occupied — the handler translates that
 /// into HTTP 409 and the operator retries (or leaves it to the live turn).
 #[derive(Debug)]
-pub(in crate::services::discord) enum CreateNewInflightError {
+pub enum CreateNewInflightError {
     /// A state file already exists at the target path — another path wrote
     /// it between the caller's preflight check and this call.
     AlreadyExists,
@@ -1083,7 +1081,7 @@ mod tests {
     }
 }
 
-pub(in crate::services::discord) fn is_synthetic_create_state(state: &InflightTurnState) -> bool {
+pub fn is_synthetic_create_state(state: &InflightTurnState) -> bool {
     let rebind = state.rebind_origin
         && state.request_owner_user_id == 0
         && state.user_msg_id == 0
@@ -1102,7 +1100,7 @@ pub(in crate::services::discord) fn is_synthetic_create_state(state: &InflightTu
     rebind || watcher || tui_direct
 }
 
-pub(in crate::services::discord) fn save_inflight_state_create_new(
+pub fn save_inflight_state_create_new(
     state: &InflightTurnState,
 ) -> Result<(), CreateNewInflightError> {
     let Some(root) = inflight_runtime_root() else {
@@ -1116,7 +1114,7 @@ pub(in crate::services::discord) fn save_inflight_state_create_new(
 /// Test-visible inner form of `save_inflight_state_create_new`. Takes an
 /// explicit root so unit tests can exercise create-new semantics without
 /// tripping over `AGENTDESK_ROOT_DIR` env-var races.
-pub(in crate::services::discord) fn save_inflight_state_create_new_in_root(
+pub fn save_inflight_state_create_new_in_root(
     root: &Path,
     state: &InflightTurnState,
 ) -> Result<(), CreateNewInflightError> {
@@ -1149,7 +1147,7 @@ fn final_name_is_occupied_with_metadata(
 
 /// Create-new whose caller runs `fence` under the row's sidecar lock; `fence` publishes through the
 /// given writer, which does not take the lock again, so a fence may take the tmux source authority.
-pub(in crate::services::discord) fn save_inflight_state_create_new_fenced(
+pub fn save_inflight_state_create_new_fenced(
     state: &mut InflightTurnState,
     fence: impl FnOnce(
         &mut InflightTurnState,
@@ -1261,10 +1259,7 @@ fn create_new_atomic_write(path: &Path, data: &str) -> Result<(), String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn save_inflight_state_in_root(
-    root: &Path,
-    state: &InflightTurnState,
-) -> Result<(), String> {
+pub fn save_inflight_state_in_root(root: &Path, state: &InflightTurnState) -> Result<(), String> {
     let Some(provider) = state.provider_kind() else {
         return Err(format!("Unknown provider '{}'", state.provider));
     };
@@ -1298,16 +1293,14 @@ pub(in crate::services::discord) fn save_inflight_state_in_root(
 /// AND write under the same `lock_inflight_state_path` sidecar lock the other
 /// save/clear paths serialize on, so the synthetic row is written only when
 /// there is genuinely no inflight at the moment of the atomic write.
-pub(in crate::services::discord) fn save_inflight_state_if_absent(
-    state: &InflightTurnState,
-) -> Result<bool, String> {
+pub fn save_inflight_state_if_absent(state: &InflightTurnState) -> Result<bool, String> {
     let Some(root) = inflight_runtime_root() else {
         return Err("Home directory not found".to_string());
     };
     save_inflight_state_if_absent_in_root(&root, state)
 }
 
-pub(in crate::services::discord) fn save_inflight_state_if_absent_in_root(
+pub fn save_inflight_state_if_absent_in_root(
     root: &Path,
     state: &InflightTurnState,
 ) -> Result<bool, String> {

@@ -19,7 +19,7 @@ use cancel_prompt_replace::{
     CancelPromptReplaceContext, CancelPromptReplaceMessage, CancelPromptReplaceOutcome,
     CancelPromptReplaceState, handle_cancel_prompt_replace,
 };
-pub(crate) use contracts::{
+pub use contracts::{
     TerminalOutcomeDeliveryContext, TerminalOutcomeDeliveryOutcome, TerminalOutcomeDeliveryOutput,
     TerminalOutcomeDeliveryState,
 };
@@ -31,7 +31,7 @@ use empty_response_recovery::{
     EmptyResponseRecoveryContext, EmptyResponseRecoveryMessage, EmptyResponseRecoveryState,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use foreign_terminal_handoff::custody_test_adapter;
+pub use foreign_terminal_handoff::custody_test_adapter;
 use recovery_retry::{
     RecoveryRetryContext, RecoveryRetryMessage, RecoveryRetryOutcome, RecoveryRetryState,
     handle_recovery_retry,
@@ -45,16 +45,22 @@ mod cancel_prompt_replace;
 mod completion_proof;
 mod contracts;
 mod delivery_epilogue;
-pub(in crate::services::discord) use delivery_epilogue::NoVisibleResultLease;
+pub use delivery_epilogue::NoVisibleResultLease;
+#[cfg(any(test, feature = "test-support"))]
+pub mod delivery_epilogue_test_support;
 #[cfg(test)]
 pub(in crate::services::discord) mod delivery_epilogue_tests;
-pub(crate) mod empty_response_recovery;
+pub mod empty_response_recovery;
 mod foreign_terminal_handoff;
 pub(in crate::services::discord) use foreign_terminal_handoff::resume as resume_foreign_terminal_custody;
 mod prompt_too_long_guidance;
 mod queue_retry_silence;
 mod recovery_retry;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod recovery_retry_guard_test_support;
 pub(super) mod rowless_receipt;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod rowless_receipt_test_support;
 
 use crate::services::discord::session_banner::DiscordTurnSessionBanner;
 use terminal_controller_cutover::{bridge_body_claim, bridge_o_body_peek_decision};
@@ -78,7 +84,7 @@ fn record_delivered_input(provider: &ProviderKind, channel: ChannelId, input: &I
     );
 }
 
-pub(crate) async fn run_terminal_outcome_delivery(
+pub async fn run_terminal_outcome_delivery(
     ctx: TerminalOutcomeDeliveryContext,
     mut state: TerminalOutcomeDeliveryState,
 ) -> TerminalOutcomeDeliveryOutput {

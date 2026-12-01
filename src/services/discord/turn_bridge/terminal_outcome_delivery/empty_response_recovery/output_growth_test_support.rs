@@ -3,7 +3,7 @@
 static PENDING: std::sync::LazyLock<dashmap::DashMap<String, String>> =
     std::sync::LazyLock::new(dashmap::DashMap::new);
 
-pub(crate) fn after_first_scan(path: &str, line: &str) {
+pub fn after_first_scan(path: &str, line: &str) {
     PENDING.insert(path.to_string(), line.to_string());
 }
 

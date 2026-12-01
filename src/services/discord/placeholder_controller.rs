@@ -33,14 +33,14 @@ use super::formatting::{
 use super::gateway::TurnGateway;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct PlaceholderKey {
-    pub(super) provider: ProviderKind,
-    pub(super) channel_id: ChannelId,
-    pub(super) message_id: MessageId,
+pub struct PlaceholderKey {
+    pub provider: ProviderKind,
+    pub channel_id: ChannelId,
+    pub message_id: MessageId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlaceholderLifecycle {
+pub enum PlaceholderLifecycle {
     NotCreated,
     /// Mailbox-queued turn waiting for the active turn to finish (#1332).
     /// Visually distinct from `Active` so the user is not misled into thinking
@@ -52,15 +52,15 @@ pub(super) enum PlaceholderLifecycle {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PlaceholderActiveInput {
-    pub(super) reason: MonitorHandoffReason,
-    pub(super) started_at_unix: i64,
-    pub(super) tool_summary: Option<String>,
-    pub(super) command_summary: Option<String>,
-    pub(super) reason_detail: Option<String>,
-    pub(super) context_line: Option<String>,
-    pub(super) request_line: Option<String>,
-    pub(super) progress_line: Option<String>,
+pub struct PlaceholderActiveInput {
+    pub reason: MonitorHandoffReason,
+    pub started_at_unix: i64,
+    pub tool_summary: Option<String>,
+    pub command_summary: Option<String>,
+    pub reason_detail: Option<String>,
+    pub context_line: Option<String>,
+    pub request_line: Option<String>,
+    pub progress_line: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -239,7 +239,7 @@ impl std::ops::DerefMut for PlaceholderSlotState {
 }
 
 #[derive(Debug, Default)]
-pub(in crate::services::discord) struct PlaceholderEntrySlot {
+pub struct PlaceholderEntrySlot {
     state: Mutex<PlaceholderSlotState>,
 }
 
@@ -248,19 +248,18 @@ pub(in crate::services::discord) struct PlaceholderEntrySlot {
 /// The inner `Arc` is intentionally opaque: capability operations use it
 /// directly and never recover authority by looking up (or creating) a key.
 #[derive(Debug, Clone)]
-pub(super) struct PlaceholderIncarnation {
+pub struct PlaceholderIncarnation {
     key: PlaceholderKey,
     slot: Arc<PlaceholderEntrySlot>,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct PlaceholderController {
-    pub(in crate::services::discord) entries:
-        dashmap::DashMap<PlaceholderKey, Arc<PlaceholderEntrySlot>>,
+pub struct PlaceholderController {
+    pub entries: dashmap::DashMap<PlaceholderKey, Arc<PlaceholderEntrySlot>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlaceholderControllerOutcome {
+pub enum PlaceholderControllerOutcome {
     /// Discord PATCH was issued and committed.
     Edited,
     /// Lifecycle transition succeeded but coalesced — no PATCH was issued.
@@ -289,7 +288,7 @@ impl PlaceholderController {
             .clone()
     }
 
-    pub(super) fn incarnation(&self, key: &PlaceholderKey) -> PlaceholderIncarnation {
+    pub fn incarnation(&self, key: &PlaceholderKey) -> PlaceholderIncarnation {
         PlaceholderIncarnation {
             key: key.clone(),
             slot: self.entry(key),
@@ -473,7 +472,7 @@ impl PlaceholderController {
     /// dispatch. Visually distinct from `Active` so the user knows the turn
     /// has not started yet. Allowed only from `NotCreated` / `Queued`; rejected
     /// once the card has reached `Active` or any terminal state.
-    pub(super) async fn ensure_queued<G: TurnGateway + ?Sized>(
+    pub async fn ensure_queued<G: TurnGateway + ?Sized>(
         &self,
         gateway: &G,
         key: PlaceholderKey,
@@ -1275,4 +1274,4 @@ mod live_events_tests {
 /// #5035: the single enforcement point for destroying a queued placeholder
 /// card. Lives under `placeholder_controller` so `detach_by_message` can be
 /// narrowed to this subtree.
-pub(in crate::services::discord) mod queued_card_gate;
+pub mod queued_card_gate;

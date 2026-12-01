@@ -4,7 +4,7 @@ use crate::domain::tool_text::ALL_TOOLS;
 use crate::domain::tool_text::redact_sensitive_for_placeholder;
 
 /// Claude Code built-in slash commands
-pub(in crate::services::discord) const BUILTIN_SKILLS: &[(&str, &str)] = &[
+pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
     (
         "branch",
         "Create a branch (fork) of the current conversation",
@@ -39,7 +39,7 @@ pub(in crate::services::discord) const BUILTIN_SKILLS: &[(&str, &str)] = &[
 
 /// Extract a description from a skill .md file.
 /// Priority: 1) frontmatter `description:` field  2) first meaningful text line
-pub(in crate::services::discord) fn extract_skill_description(content: &str) -> String {
+pub fn extract_skill_description(content: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
 
     // Check for YAML frontmatter (starts with ---)
@@ -109,7 +109,7 @@ pub(in crate::services::discord) fn extract_skill_description(content: &str) -> 
 /// zero-width space (U+200B) between the second and third backtick so the
 /// rendered output stays inside the fence; the user sees the same backticks
 /// visually but Discord no longer treats it as a fence terminator.
-pub(in crate::services::discord) fn escape_for_code_fence(s: &str) -> String {
+pub fn escape_for_code_fence(s: &str) -> String {
     if s.contains("```") {
         s.replace("```", "``\u{200B}`")
     } else {
@@ -117,7 +117,7 @@ pub(in crate::services::discord) fn escape_for_code_fence(s: &str) -> String {
     }
 }
 
-pub(in crate::services::discord) fn truncate_str(s: &str, max_len: usize) -> String {
+pub fn truncate_str(s: &str, max_len: usize) -> String {
     if s.len() <= max_len {
         return s.to_string();
     }
@@ -131,7 +131,7 @@ pub(in crate::services::discord) fn truncate_str(s: &str, max_len: usize) -> Str
 }
 
 /// Normalize consecutive empty lines to maximum of one
-pub(in crate::services::discord) fn normalize_empty_lines(s: &str) -> String {
+pub fn normalize_empty_lines(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     let mut prev_was_empty = false;
 
@@ -155,7 +155,7 @@ pub(in crate::services::discord) fn normalize_empty_lines(s: &str) -> String {
 }
 
 /// Shorten a file path for display: replace home dir with ~ and show only last 2 components
-pub(in crate::services::discord) fn shorten_path(path: &str) -> String {
+pub fn shorten_path(path: &str) -> String {
     let home = dirs::home_dir()
         .map(|h| h.display().to_string())
         .unwrap_or_default();
@@ -186,7 +186,7 @@ fn compact_json_fallback(v: &serde_json::Value) -> String {
     truncate_str(&redacted, 200).to_string()
 }
 
-pub(in crate::services::discord) fn is_command_tool_name(name: &str) -> bool {
+pub fn is_command_tool_name(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_lowercase().as_str(),
         "bash" | "command_execution" | "exec" | "exec_command" | "run_cmd" | "shell_command"
@@ -224,7 +224,7 @@ fn format_command_tool_input(v: &serde_json::Value) -> String {
 
 /// Format tool input JSON into a human-readable summary (without tool name prefix).
 /// The caller adds the tool name, so this returns only the detail part.
-pub(in crate::services::discord) fn format_tool_input(name: &str, input: &str) -> String {
+pub fn format_tool_input(name: &str, input: &str) -> String {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(input) else {
         let redacted = redact_sensitive_for_placeholder(input);
         return truncate_str(&redacted, 200).to_string();
@@ -505,7 +505,7 @@ fn tool_name_pattern() -> String {
 /// Replaces `[Bash] command...` -> `⚙️ Bash`, etc.
 /// Only lines matching known tool names are replaced; all other text is
 /// preserved verbatim. Lines inside code blocks (``` ... ```) are NOT filtered.
-pub(in crate::services::discord) fn filter_codex_tool_logs(s: &str) -> String {
+pub fn filter_codex_tool_logs(s: &str) -> String {
     use regex::Regex;
     use std::sync::LazyLock;
 
@@ -544,7 +544,7 @@ pub(in crate::services::discord) fn filter_codex_tool_logs(s: &str) -> String {
 /// Status panel v2 surfaces tool progress separately, so final/streaming body
 /// content should not keep `[Bash] ...` style marker lines. Lines inside code
 /// fences are preserved.
-pub(in crate::services::discord) fn strip_codex_tool_log_lines(s: &str) -> String {
+pub fn strip_codex_tool_log_lines(s: &str) -> String {
     use regex::Regex;
     use std::sync::LazyLock;
 
@@ -571,7 +571,7 @@ pub(in crate::services::discord) fn strip_codex_tool_log_lines(s: &str) -> Strin
 }
 
 /// Apply Codex tool-log filter (if provider is Codex) then format for Discord.
-pub(in crate::services::discord) fn format_for_discord_with_provider(
+pub fn format_for_discord_with_provider(
     s: &str,
     provider: &crate::services::provider::ProviderKind,
 ) -> String {
@@ -588,7 +588,7 @@ pub(in crate::services::discord) fn format_for_discord_with_provider(
 }
 
 /// Format provider output when the separate status panel is active.
-pub(in crate::services::discord) fn format_for_discord_with_status_panel(
+pub fn format_for_discord_with_status_panel(
     s: &str,
     provider: &crate::services::provider::ProviderKind,
 ) -> String {

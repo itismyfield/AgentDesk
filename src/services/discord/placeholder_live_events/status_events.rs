@@ -22,7 +22,7 @@ pub(in crate::services::discord) fn status_events_from_tool_use(
     status_events_from_tool_use_with_id(name, input, None)
 }
 
-pub(in crate::services::discord) fn status_events_from_tool_use_with_id(
+pub fn status_events_from_tool_use_with_id(
     name: &str,
     input: &str,
     tool_use_id: Option<&str>,
@@ -143,7 +143,7 @@ pub(in crate::services::discord) fn status_events_from_tool_result(
     status_events_from_tool_result_with_id(tool_name, is_error, None)
 }
 
-pub(in crate::services::discord) fn status_events_from_tool_result_with_id(
+pub fn status_events_from_tool_result_with_id(
     tool_name: Option<&str>,
     is_error: bool,
     tool_use_id: Option<&str>,
@@ -180,7 +180,7 @@ pub(in crate::services::discord) fn status_events_from_task_notification(
     status_events_from_task_notification_with_tool_use_id(kind, status, summary, None)
 }
 
-pub(in crate::services::discord) fn status_events_from_task_notification_with_tool_use_id(
+pub fn status_events_from_task_notification_with_tool_use_id(
     kind: &str,
     status: &str,
     summary: &str,

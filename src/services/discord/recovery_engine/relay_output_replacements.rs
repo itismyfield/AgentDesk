@@ -9,14 +9,14 @@ static REPLACEMENTS: LazyLock<Mutex<HashMap<String, u64>>> =
 
 /// A rebind replaced `path` with a new file whose bytes start a new coordinate
 /// space, unlike a rotation, whose new file keeps the delivered tail.
-pub(in crate::services::discord) fn note_relay_output_replaced(path: &str) {
+pub fn note_relay_output_replaced(path: &str) {
     let mut replacements = REPLACEMENTS
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     *replacements.entry(path.to_string()).or_default() += 1;
 }
 
-pub(in crate::services::discord) fn relay_output_replacements(path: &str) -> u64 {
+pub fn relay_output_replacements(path: &str) -> u64 {
     REPLACEMENTS
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())

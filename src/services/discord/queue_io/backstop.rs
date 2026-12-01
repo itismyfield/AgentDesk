@@ -1,15 +1,15 @@
 #[cfg(any(test, feature = "test-support"))]
 #[path = "backstop_hook_test_support.rs"]
-pub(in crate::services::discord) mod hook_tests;
+pub mod hook_tests;
 
 use super::auto_queue_eligibility::{QueuedReach, queued_reach};
 use super::*;
 
 /// One task owns this slot until all arm requests have been evaluated.
 #[derive(Default)]
-pub(in crate::services) struct BackstopSlot {
-    pub(in crate::services) wake: tokio::sync::Notify,
-    pub(in crate::services::discord) pending_request: std::sync::atomic::AtomicBool,
+pub struct BackstopSlot {
+    pub wake: tokio::sync::Notify,
+    pub pending_request: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     request_acks: std::sync::Mutex<cancel_backstop_test_support::DeferredRequestAcks>,
 }
@@ -87,9 +87,9 @@ struct IdleQueueBackstopRearm {
     backlog_units: usize,
 }
 
-pub(in crate::services::discord) const DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY:
-    std::time::Duration = std::time::Duration::from_secs(2);
-pub(in crate::services::discord) const DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY: std::time::Duration =
+pub const DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY: std::time::Duration =
+    std::time::Duration::from_secs(2);
+pub const DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY: std::time::Duration =
     std::time::Duration::from_secs(60);
 const IDLE_QUEUE_BACKSTOP_WARN_TARGET: &str = "agentdesk::discord::idle_queue_backstop";
 
@@ -215,7 +215,7 @@ impl DeferredHookBacklogGuard {
     }
 }
 
-pub(in crate::services::discord) fn schedule_deferred_idle_queue_kickoff(
+pub fn schedule_deferred_idle_queue_kickoff(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel_id: ChannelId,
@@ -233,7 +233,7 @@ pub(in crate::services::discord) fn schedule_deferred_idle_queue_kickoff(
 /// #3005/#4048: variant for already-confirmed non-finalizer paths. Turn
 /// completion now bypasses this helper through the completion-event listener;
 /// this remains for internal paths that have an independent idle signal.
-pub(in crate::services::discord) fn schedule_deferred_idle_queue_kickoff_immediate(
+pub fn schedule_deferred_idle_queue_kickoff_immediate(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel_id: ChannelId,
@@ -329,7 +329,7 @@ async fn owned(shared: &SharedData, channel_id: ChannelId) -> bool {
     }
 }
 
-pub(in crate::services::discord) async fn arm_event_backstop_after_no_start_if_queue_nonempty(
+pub async fn arm_event_backstop_after_no_start_if_queue_nonempty(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -372,7 +372,7 @@ pub(in crate::services::discord) async fn arm_event_backstop_after_no_start_if_q
 /// [`arm_event_backstop_after_no_start_if_queue_nonempty`] with a synthetic
 /// no-start outcome so the same "arm only when queue is non-empty" guard and
 /// single-backstop coalescing apply.
-pub(in crate::services::discord) async fn arm_slow_idle_queue_backstop_if_queue_nonempty(
+pub async fn arm_slow_idle_queue_backstop_if_queue_nonempty(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -654,10 +654,7 @@ pub(in crate::services::discord) async fn reconcile_all_ready_idle_queues(
     super::kickoff_idle_queues_with_deps(&transport.intake_deps(shared), provider).await
 }
 
-pub(in crate::services::discord) fn spawn_turn_completion_idle_queue_listener(
-    shared: Arc<SharedData>,
-    provider: ProviderKind,
-) {
+pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provider: ProviderKind) {
     // #4048 S3 lost-wakeup ordering: subscribe/register the broadcast receiver
     // synchronously first, then the task's first action is a mailbox snapshot
     // reconcile through `kickoff_idle_queues`. A completion racing this
@@ -755,12 +752,12 @@ pub(in crate::services::discord) fn spawn_turn_completion_idle_queue_listener(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn idle_queue_backstop_fires_for_tests() -> usize {
+pub fn idle_queue_backstop_fires_for_tests() -> usize {
     IDLE_QUEUE_BACKSTOP_FIRES_FOR_TESTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn idle_queue_backstop_delay_for_tests() -> std::time::Duration {
+pub fn idle_queue_backstop_delay_for_tests() -> std::time::Duration {
     DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY
 }
 

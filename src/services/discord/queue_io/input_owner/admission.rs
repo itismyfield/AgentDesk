@@ -4,26 +4,26 @@ use crate::services::engine_runtime::health_port::owner_input::new_owner_input_t
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AdmissionTicket(String);
+pub struct AdmissionTicket(String);
 
 impl AdmissionTicket {
     /// A fresh ticket, stored with the caller's intent before the owner is asked.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self(new_owner_input_ticket())
     }
 
     /// The ticket a caller stored earlier; the owner refuses one it cannot use.
-    pub(crate) fn stored(raw: &str) -> Self {
+    pub fn stored(raw: &str) -> Self {
         Self(raw.to_string())
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Admission {
+pub enum Admission {
     /// The original is in the owner's durable custody under this ticket.
     Accepted(AdmissionTicket),
     /// Publication is unconfirmed. Not accepted, not consumed and not a refusal: the caller keeps
@@ -34,17 +34,17 @@ pub(crate) enum Admission {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AdmissionState {
+pub enum AdmissionState {
     Committed,
     Pending,
     Absent,
 }
 
 /// Where a committed ticket's original stands in the owner: the owner's own single definition.
-pub(crate) use crate::services::turn_orchestrator::TurnBind;
+pub use crate::services::turn_orchestrator::TurnBind;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn admit(
+pub async fn admit(
     handle: &ChannelMailboxHandle,
     original: &PendingQueueItem,
     ticket: AdmissionTicket,
@@ -60,7 +60,7 @@ pub(crate) async fn admit(
 }
 
 /// Reads where the ticket stands; it never recovers, commits or admits.
-pub(crate) async fn status(
+pub async fn status(
     handle: &ChannelMailboxHandle,
     ticket: &AdmissionTicket,
 ) -> Result<AdmissionState, String> {
@@ -73,7 +73,7 @@ pub(crate) async fn status(
 }
 
 /// A ticket that names another original is an error, never one of the states.
-pub(crate) async fn exact_turn(
+pub async fn exact_turn(
     handle: &ChannelMailboxHandle,
     ticket: &AdmissionTicket,
     original: &PendingQueueItem,
@@ -83,7 +83,7 @@ pub(crate) async fn exact_turn(
         .await
 }
 
-pub(crate) async fn admit_with_context(
+pub async fn admit_with_context(
     handle: &ChannelMailboxHandle,
     original: &PendingQueueItem,
     ticket: AdmissionTicket,

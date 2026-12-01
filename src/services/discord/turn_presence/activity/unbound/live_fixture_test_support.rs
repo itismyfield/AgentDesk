@@ -2,11 +2,37 @@ use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::turn_presence::activity::tests::BindingRoot;
 
-pub(in crate::services::discord) struct Rig {
-    pub(in crate::services::discord) shared: Arc<SharedData>,
-    pub(in crate::services::discord) channel: ChannelId,
-    pub(in crate::services::discord) config: Config,
-    pub(in crate::services::discord) root: tempfile::TempDir,
+/// Builds a fixture runtime over an optional pool.
+pub type MakeShared = fn(Option<sqlx::PgPool>) -> Arc<SharedData>;
+
+#[cfg(test)]
+const SHARED: MakeShared = crate::services::discord::make_shared_data_for_tests_with_storage;
+
+/// The collector's verdict for `channel` before its public reason is aggregated.
+pub async fn verdict_for_tests(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<String, String> {
+    let ports = Arc::new(LivePorts {
+        root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
+    });
+    let (snapshot, namespace, next) =
+        Snapshot::collect_pair(shared, provider, channel, ports).await?;
+    if !snapshot.same_inputs(&next) {
+        return Err("superseded".into());
+    }
+    Ok(format!(
+        "{:?}",
+        snapshot.verdict(shared, &namespace.inventory)
+    ))
+}
+
+pub struct Rig {
+    pub shared: Arc<SharedData>,
+    pub channel: ChannelId,
+    pub config: Config,
+    pub root: tempfile::TempDir,
     _binding: BindingRoot,
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
     _namespace: crate::config::TestEnvVarGuard,
@@ -15,13 +41,13 @@ pub(in crate::services::discord) struct Rig {
     _live: crate::config_live_reload::TestLiveGuard,
 }
 impl Rig {
-    pub(in crate::services::discord) fn name(&self) -> String {
+    pub fn name(&self) -> String {
         ProviderKind::Claude.build_tmux_session_name(&format!("s1e-{}", self.channel))
     }
-    pub(in crate::services::discord) fn watch(&self) -> Arc<Mutex<Watch>> {
+    pub fn watch(&self) -> Arc<Mutex<Watch>> {
         Arc::new(Mutex::new(Watch::default()))
     }
-    pub(in crate::services::discord) fn ports(&self) -> Arc<LivePorts> {
+    pub fn ports(&self) -> Arc<LivePorts> {
         Arc::new(LivePorts {
             root: Some(self.root.path().to_owned()),
         })
@@ -64,7 +90,7 @@ impl Rig {
         )
         .await;
     }
-    pub(in crate::services::discord) fn history(&self, name: &str) {
+    pub fn history(&self, name: &str) {
         use crate::services::tui_prompt_dedupe::binding_events as p5;
         let path = self.root.path().join("old.jsonl");
         std::fs::write(&path, "{}\n").unwrap();
@@ -98,13 +124,29 @@ impl Rig {
 }
 
 impl Rig {
-    pub(in crate::services::discord) async fn new(id: u64, hosted: bool, retired: bool) -> Self {
+    /// [`Rig::new_on`] on the ports this build's `SharedData` fixtures use.
+    #[cfg(test)]
+    pub async fn new(id: u64, hosted: bool, retired: bool) -> Self {
+        Self::new_on(SHARED, id, hosted, retired).await
+    }
+    #[cfg(test)]
+    pub async fn with_live_guard(
+        id: u64,
+        hosted: bool,
+        retired: bool,
+        live: crate::config_live_reload::TestLiveGuard,
+    ) -> Self {
+        Self::with_live_guard_on(SHARED, id, hosted, retired, live).await
+    }
+    /// `make` builds the runtime over the rig's pool: the layer above owns its ports.
+    pub async fn new_on(make: MakeShared, id: u64, hosted: bool, retired: bool) -> Self {
         let live = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
-        Self::with_live_guard(id, hosted, retired, live).await
+        Self::with_live_guard_on(make, id, hosted, retired, live).await
     }
-    pub(in crate::services::discord) async fn with_live_guard(
+    pub async fn with_live_guard_on(
+        make: MakeShared,
         id: u64,
         hosted: bool,
         retired: bool,
@@ -129,7 +171,7 @@ impl Rig {
         std::fs::write(config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
+        let shared = make(Some(pool));
         let channel = ChannelId::new(id);
         crate::services::discord::host_defer_gate::tests::map_channel(
             &shared,

@@ -48,7 +48,7 @@ fn a_p11_m2_last_pane_close_and_exact_retire() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
-            crate::services::discord::host_teardown_gate::test_support::runtime(&pool).await;
+            crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
         let channel = poise::serenity_prelude::ChannelId::new(CHANNEL_ID);
         let cwd = s1.work("a");
         let logical = "AgentDesk-claude-x1";

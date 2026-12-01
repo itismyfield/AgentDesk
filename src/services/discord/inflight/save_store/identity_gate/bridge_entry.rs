@@ -19,7 +19,7 @@ fn apply_changed<T: Clone + PartialEq>(before: &T, after: &T, durable: &mut T) {
 /// the whole group stays at the newer durable values instead of becoming a
 /// mixed stale/new panel state. On success the merged row is copied back into
 /// `after`, preventing later bridge saves from reintroducing the stale snapshot.
-pub(in crate::services::discord) fn patch_bridge_entry_state_if_identity_unchanged(
+pub fn patch_bridge_entry_state_if_identity_unchanged(
     before: &InflightTurnState,
     after: &mut InflightTurnState,
     caller: &'static str,
@@ -30,7 +30,7 @@ pub(in crate::services::discord) fn patch_bridge_entry_state_if_identity_unchang
     patch_bridge_entry_state_if_identity_unchanged_in_root(&root, before, after, caller)
 }
 
-pub(in crate::services::discord) fn patch_bridge_entry_state_tracking_placeholder_clear(
+pub fn patch_bridge_entry_state_tracking_placeholder_clear(
     before: &InflightTurnState,
     after: &mut InflightTurnState,
     placeholder_clear_applied: &mut bool,

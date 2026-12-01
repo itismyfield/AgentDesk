@@ -13,7 +13,7 @@ const REASON: &str = "hosted.recovery_refusal";
 const CORRELATION: &str = "hosted-recovery-refusal";
 
 #[cfg(unix)]
-pub(crate) async fn enqueue(
+pub async fn enqueue(
     pool: &sqlx::PgPool,
     provider: &str,
     channel: ChannelId,
@@ -36,7 +36,7 @@ pub(crate) async fn enqueue(
     .map_err(|error| error.to_string())
 }
 
-pub(crate) async fn deliver(
+pub async fn deliver(
     registry: &impl ChannelRuntimeLookup,
     (source, reason): (&str, Option<&str>),
     (target, bot): (&str, &str),

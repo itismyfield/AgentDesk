@@ -21,7 +21,7 @@ type OwnerWakeHook = Arc<dyn Fn() + Send + Sync>;
 static OWNER_WAKE_HOOKS: LazyLock<Mutex<HashMap<ChannelId, OwnerWakeHook>>> =
     LazyLock::new(Mutex::default);
 
-pub(in crate::services::discord) fn set_owner_wake_for_tests(
+pub fn set_owner_wake_for_tests(
     channel: ChannelId,
     hook: Option<OwnerWakeHook>,
 ) -> Option<OwnerWakeHook> {
@@ -32,7 +32,7 @@ pub(in crate::services::discord) fn set_owner_wake_for_tests(
     }
 }
 
-pub(in crate::services::discord) fn run_owner_wake_for_tests(channel: ChannelId) -> bool {
+pub fn run_owner_wake_for_tests(channel: ChannelId) -> bool {
     let hook = OWNER_WAKE_HOOKS.lock().unwrap().get(&channel).cloned();
     if let Some(hook) = hook {
         hook();
@@ -42,7 +42,7 @@ pub(in crate::services::discord) fn run_owner_wake_for_tests(channel: ChannelId)
     }
 }
 
-pub(in crate::services::discord) fn record_owner_wake(channel: ChannelId) {
+pub fn record_owner_wake(channel: ChannelId) {
     OBSERVATIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -51,7 +51,7 @@ pub(in crate::services::discord) fn record_owner_wake(channel: ChannelId) {
         .owner_wakes += 1;
 }
 
-pub(in crate::services::discord) fn owner_wakes(channel: ChannelId) -> usize {
+pub fn owner_wakes(channel: ChannelId) -> usize {
     OBSERVATIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -59,7 +59,7 @@ pub(in crate::services::discord) fn owner_wakes(channel: ChannelId) -> usize {
         .map_or(0, |state| state.owner_wakes)
 }
 
-pub(in crate::services::discord) fn completed_fires(channel: ChannelId) -> usize {
+pub fn completed_fires(channel: ChannelId) -> usize {
     OBSERVATIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -67,7 +67,7 @@ pub(in crate::services::discord) fn completed_fires(channel: ChannelId) -> usize
         .map_or(0, |state| state.completed_fires)
 }
 
-pub(in crate::services::discord) fn backstop_waiting(channel: ChannelId) -> bool {
+pub fn backstop_waiting(channel: ChannelId) -> bool {
     OBSERVATIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -75,7 +75,7 @@ pub(in crate::services::discord) fn backstop_waiting(channel: ChannelId) -> bool
         .is_some_and(|state| state.backstop_waiting)
 }
 
-pub(in crate::services::discord) fn listener_completed_reconciles(channel: ChannelId) -> usize {
+pub fn listener_completed_reconciles(channel: ChannelId) -> usize {
     OBSERVATIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -168,16 +168,16 @@ impl Drop for InstalledBarrier {
     }
 }
 
-pub(in crate::services::discord) struct ShutdownRace(InstalledBarrier);
+pub struct ShutdownRace(InstalledBarrier);
 
 impl ShutdownRace {
-    pub(in crate::services::discord) fn install(channel: ChannelId) -> Self {
+    pub fn install(channel: ChannelId) -> Self {
         Self(InstalledBarrier::install("before_shutdown", channel))
     }
-    pub(in crate::services::discord) async fn wait(&self, budget: Duration) -> bool {
+    pub async fn wait(&self, budget: Duration) -> bool {
         self.0.wait(budget).await
     }
-    pub(in crate::services::discord) fn release(&self) {
+    pub fn release(&self) {
         self.0.release();
     }
 }
@@ -275,13 +275,13 @@ pub(super) fn listener_event_completed(channel: ChannelId) {
 }
 
 /// Observes completed processing, including requests coalesced while an earlier request runs.
-pub(in crate::services::discord) struct KickoffCompletion {
+pub struct KickoffCompletion {
     channel: ChannelId,
     completion: Arc<Completion>,
 }
 
 impl KickoffCompletion {
-    pub(in crate::services::discord) fn install(channel: ChannelId) -> Self {
+    pub fn install(channel: ChannelId) -> Self {
         let completion = Arc::new(Completion::default());
         assert!(
             COMPLETIONS
@@ -312,12 +312,7 @@ impl KickoffCompletion {
         .expect("queue kickoff processing completed");
     }
 
-    pub(in crate::services::discord) async fn owner_boot_holds(
-        &self,
-        message: u64,
-        count: usize,
-        budget: Duration,
-    ) {
+    pub async fn owner_boot_holds(&self, message: u64, count: usize, budget: Duration) {
         self.until(budget, |state| {
             state
                 .owner_boot_holds
@@ -329,12 +324,7 @@ impl KickoffCompletion {
         .await;
     }
 
-    pub(in crate::services::discord) async fn post_enqueue_snapshots(
-        &self,
-        queue_len: usize,
-        count: usize,
-        budget: Duration,
-    ) {
+    pub async fn post_enqueue_snapshots(&self, queue_len: usize, count: usize, budget: Duration) {
         self.until(budget, |state| {
             state
                 .post_enqueue_snapshots
@@ -346,35 +336,27 @@ impl KickoffCompletion {
         .await;
     }
 
-    pub(in crate::services::discord) async fn listener_ready(&self, budget: Duration) {
+    pub async fn listener_ready(&self, budget: Duration) {
         self.until(budget, |state| state.listener_ready).await;
     }
 
-    pub(in crate::services::discord) async fn processed(
-        &self,
-        listener_events: usize,
-        budget: Duration,
-    ) {
+    pub async fn processed(&self, listener_events: usize, budget: Duration) {
         self.until(budget, |state| {
             state.listener_events >= listener_events && state.pending_requests == 0
         })
         .await;
     }
 
-    pub(in crate::services::discord) async fn backstop_cycles(
-        &self,
-        cycles: usize,
-        budget: Duration,
-    ) {
+    pub async fn backstop_cycles(&self, cycles: usize, budget: Duration) {
         self.until(budget, |state| state.backstop_cycles >= cycles)
             .await;
     }
 
-    pub(in crate::services::discord) fn started_requests(&self) -> usize {
+    pub fn started_requests(&self) -> usize {
         self.completion.state.lock().unwrap().started_requests
     }
 
-    pub(in crate::services::discord) fn pending_requests(&self) -> usize {
+    pub fn pending_requests(&self) -> usize {
         self.completion.state.lock().unwrap().pending_requests
     }
 }
@@ -399,7 +381,7 @@ pub(super) fn post_enqueue_snapshot_finished(channel: ChannelId, queue_len: usiz
     }
 }
 
-pub(in crate::services::discord) fn owner_boot_hold_finished(channel: ChannelId, message: u64) {
+pub fn owner_boot_hold_finished(channel: ChannelId, message: u64) {
     if let Some(state) = completion_state(channel) {
         state.lock().unwrap().owner_boot_holds.push(message);
         completion_notify(channel);

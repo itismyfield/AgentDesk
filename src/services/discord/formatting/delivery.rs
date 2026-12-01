@@ -5,10 +5,7 @@ use super::*;
 const ATTACHMENT_FOOTER_PREFIX: &str = "📎 전문은 첨부 파일 참고";
 
 /// Send a message using poise Context, splitting if necessary
-pub(in crate::services::discord) async fn send_long_message_ctx(
-    ctx: Context<'_>,
-    text: &str,
-) -> Result<(), Error> {
+pub async fn send_long_message_ctx(ctx: Context<'_>, text: &str) -> Result<(), Error> {
     if !needs_multiple_messages(text) {
         tracing::debug!(
             target: "discord::chunker",
@@ -49,9 +46,7 @@ pub(in crate::services::discord) async fn send_long_message_ctx(
     Ok(())
 }
 
-pub(in crate::services::discord) fn long_message_reply_builders(
-    text: &str,
-) -> Vec<(usize, poise::CreateReply)> {
+pub fn long_message_reply_builders(text: &str) -> Vec<(usize, poise::CreateReply)> {
     if !needs_multiple_messages(text) {
         return vec![(text.len(), poise::CreateReply::default().content(text))];
     }
@@ -67,10 +62,7 @@ pub(in crate::services::discord) fn long_message_reply_builders(
 /// In slash-command contexts, poise maps the first call to an interaction
 /// response and later calls to interaction followups. That avoids direct
 /// channel sends from slash command handlers while preserving chunking.
-pub(in crate::services::discord) async fn send_long_message_reply_ctx(
-    ctx: Context<'_>,
-    text: &str,
-) -> Result<(), Error> {
+pub async fn send_long_message_reply_ctx(ctx: Context<'_>, text: &str) -> Result<(), Error> {
     let replies = long_message_reply_builders(text);
     let total = replies.len();
 
@@ -93,7 +85,7 @@ pub(in crate::services::discord) async fn send_long_message_reply_ctx(
 }
 
 /// Send a long message using raw HTTP, splitting if necessary
-pub(in crate::services::discord) async fn send_long_message_raw(
+pub async fn send_long_message_raw(
     http: &serenity::Http,
     channel_id: ChannelId,
     text: &str,
@@ -104,7 +96,7 @@ pub(in crate::services::discord) async fn send_long_message_raw(
 
 /// Send a long message using raw HTTP, replying to `reference` for the first
 /// Discord message when available.
-pub(in crate::services::discord) async fn send_long_message_raw_with_reference(
+pub async fn send_long_message_raw_with_reference(
     http: &serenity::Http,
     channel_id: ChannelId,
     text: &str,
@@ -119,7 +111,7 @@ pub(in crate::services::discord) async fn send_long_message_raw_with_reference(
 }
 
 /// Send a long message using raw HTTP and return every created Discord message id.
-pub(in crate::services::discord) async fn send_long_message_raw_with_reference_returning_message_ids(
+pub async fn send_long_message_raw_with_reference_returning_message_ids(
     http: &serenity::Http,
     channel_id: ChannelId,
     text: &str,
@@ -246,7 +238,7 @@ pub(in crate::services::discord) async fn send_long_message_raw_with_reference_r
 }
 
 /// Fresh single-message sink path with an unreconstructed Discord receipt.
-pub(in crate::services::discord) async fn send_single_message_returning_receipt(
+pub async fn send_single_message_returning_receipt(
     http: &serenity::Http,
     channel_id: ChannelId,
     text: &str,
@@ -298,7 +290,7 @@ use crate::domain::message_split::{needs_multiple_messages, split_message};
 /// `.txt` file. The inline message uses `summary` when provided (so the sender
 /// controls what humans see); otherwise it falls back to a short generic notice
 /// pointing at the attachment instead of dumping a blind byte-prefix of `text`.
-pub(in crate::services::discord) fn build_long_message_attachment(
+pub fn build_long_message_attachment(
     text: &str,
     summary: Option<&str>,
 ) -> (String, CreateAttachment) {

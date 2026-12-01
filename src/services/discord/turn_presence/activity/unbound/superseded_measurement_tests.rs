@@ -1,5 +1,6 @@
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::{Activity, Watch, lock, observed};
 use crate::services::discord::turn_presence::activity::{Reading, reading_now};
@@ -81,7 +82,7 @@ impl LogSink {
 }
 
 async fn registered_rig(id: u64) -> (Rig, Arc<HealthRegistry>) {
-    let mut rig = Rig::new(id, false, false).await;
+    let mut rig = Rig::new_on(make, id, false, false).await;
     let registry = Arc::new(HealthRegistry::new());
     Arc::get_mut(&mut rig.shared).unwrap().health_registry = (&registry).into();
     registry.register("claude".into(), rig.shared.clone()).await;

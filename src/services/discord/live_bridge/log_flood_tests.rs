@@ -43,17 +43,6 @@ impl Logs {
 
 const DEFERRED: &str = "live_original_bridge_deferred";
 
-pub(in crate::services::discord) async fn registered_original(
-    channel: u64,
-) -> (Arc<CancelToken>, Arc<OriginalRegistration>) {
-    let token = Arc::new(CancelToken::new());
-    let original = register_original(&ProviderKind::Codex, channel, &token)
-        .await
-        .unwrap()
-        .unwrap();
-    (token, original)
-}
-
 #[tokio::test(start_paused = true)]
 async fn deferred_log_flood_is_bounded_and_changed_keys_emit_immediately() {
     let _root = crate::config::TestRuntimeRootGuard::new();

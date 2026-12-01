@@ -1,8 +1,14 @@
 //! Protected attempts driven through the real turn bridge: a stale resume, recovery sentinel or
 //! terminal is decided before any reset, retry, body replacement or ordinary session effect.
 
-use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::{ReplaceBehaviour, TerminalDeliveryDriver, DRIVER_CURRENT_MSG_ID, DRIVER_FALLBACK_ANCHOR_MSG_ID, DRIVER_TMUX_SESSION};
-use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::recovery_retry_guard_tests::{assert_body_and_summary, resumable_session};
+use crate::services::discord::make_shared_data_for_tests;
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{
+    DRIVER_CURRENT_MSG_ID, DRIVER_FALLBACK_ANCHOR_MSG_ID, DRIVER_TMUX_SESSION, ReplaceBehaviour,
+    TerminalDeliveryDriver,
+};
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::recovery_retry_guard_test_support::{
+    assert_body_and_summary, resumable_session,
+};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::turn_orchestrator::Intervention;
 use crate::services::discord::{
@@ -276,7 +282,8 @@ async fn bridge_turn_with(
     prepare: impl FnOnce(&mut InflightTurnState),
 ) -> TurnEnd {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1);
+    let mut driver =
+        TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 1);
     let (rest, _rest) = rest_bodies(case_channel(case)).await;
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

@@ -7,7 +7,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum LeaseResult {
+pub enum LeaseResult {
     Acquired,
     Held,
     Err,
@@ -17,7 +17,7 @@ pub(in crate::services::discord) enum LeaseResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
-pub(in crate::services::discord) struct Holder {
+pub struct Holder {
     pub pid: Option<i32>,
     pub client_addr: Option<String>,
     pub backend_start: Option<chrono::DateTime<chrono::Utc>>,
@@ -25,7 +25,7 @@ pub(in crate::services::discord) struct Holder {
 
 #[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum SnapshotStatus {
+pub enum SnapshotStatus {
     #[default]
     Unknown,
     Held,
@@ -34,7 +34,7 @@ pub(in crate::services::discord) enum SnapshotStatus {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
-pub(in crate::services::discord) struct Projection {
+pub struct Projection {
     pub provider: String,
     pub advisory_key: Option<i64>,
     pub tries: u64,
@@ -62,7 +62,7 @@ struct State {
 }
 
 #[derive(Default)]
-pub(in crate::services::discord) struct Diagnostics(Mutex<State>);
+pub struct Diagnostics(Mutex<State>);
 
 struct Reservation<'a> {
     diagnostics: &'a Diagnostics,

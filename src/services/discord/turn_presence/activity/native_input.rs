@@ -10,7 +10,7 @@ use crate::services::tui_o::{
 use std::time::{Instant, SystemTime};
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub(in crate::services::discord) struct Reader {
+pub struct Reader {
     binding: SourceBinding,
     history: Registry,
     facts: Option<InputFacts>,
@@ -19,7 +19,7 @@ pub(in crate::services::discord) struct Reader {
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
 impl Reader {
-    pub(in crate::services::discord) fn new(binding: SourceBinding, history: Registry) -> Self {
+    pub fn new(binding: SourceBinding, history: Registry) -> Self {
         Self {
             binding,
             history,
@@ -28,10 +28,7 @@ impl Reader {
         }
     }
 
-    pub(in crate::services::discord) fn poll(
-        &mut self,
-        budget: u64,
-    ) -> Result<Option<Observation>, String> {
+    pub fn poll(&mut self, budget: u64) -> Result<Option<Observation>, String> {
         let registrations: Vec<_> = self
             .history
             .native_evidence_registrations_for_test()?

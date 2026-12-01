@@ -1,3 +1,4 @@
+use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_presence::activity::unbound::dormancy_hook_test_support::{
     Site, Trace,
 };
@@ -52,7 +53,7 @@ async fn activation_candidates_counter_crosses_the_blocking_worker() {
 async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
     use crate::services::platform::tmux::session_inventory::test_support::ChannelProbeTrace;
     const CHANNEL: u64 = 69_180_099;
-    let rig = Rig::new(CHANNEL, false, false).await;
+    let rig = Rig::new_on(make, CHANNEL, false, false).await;
     let shared = rig.shared.clone();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(CHANNEL);

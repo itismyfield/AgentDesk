@@ -483,12 +483,7 @@ fn load_pending_entries_in_root(
 /// sweeper that re-observes the same orphan every pass does not grow the file.
 /// #3351: also accepts watcher relay-placeholder ids (not only v2 panel ids) —
 /// the drain semantics (delete or forget) are identical for both.
-pub(in crate::services::discord) fn enqueue(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-) {
+pub fn enqueue(provider: &ProviderKind, token_hash: &str, channel_id: u64, panel_msg_id: u64) {
     let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
         return;
     };
@@ -659,7 +654,7 @@ pub(in crate::services::discord) fn remove_pending_bind_if_owned_checked(
 /// Is this panel still queued for deletion? Used by [`drain`] to re-validate a
 /// record immediately before deleting it, so a record the completion path
 /// removed (the panel became valid) after the drain's snapshot is not deleted.
-pub(in crate::services::discord) fn is_queued(
+pub fn is_queued(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: u64,
@@ -807,7 +802,7 @@ fn prepare_pending_bind_for_drain(
 /// Retry every pending panel delete once. A committed delete, or a permanent
 /// "message gone" (404/403/410), drops the record; a transient failure keeps it
 /// for the next pass. Returns the number of records cleared this pass.
-pub(in crate::services::discord) async fn drain(
+pub async fn drain(
     http: &Arc<serenity::Http>,
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,

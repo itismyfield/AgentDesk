@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::services::discord::health::test_support::gateway_ready_for_tests;
 use crate::services::discord::health::{
     HealthRegistry, InjectPane, end_turn, inject_hook, queue_texts,
     register_inject_runtime_for_provider, seed_external_turn_row_for_tests, start_without_gateway,
@@ -236,10 +237,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
 #[tokio::test(flavor = "current_thread")]
 async fn s1b_watcher_409_deliver_starts_idle_agy_and_binds_execution_id_pg() {
     let fixture = Fixture::new(7_896_452).await;
-    let _gateway = fixture
-        .shared
-        .gateway_ready_for_tests(&[fixture.destination])
-        .await;
+    let _gateway = gateway_ready_for_tests(&fixture.shared, &[fixture.destination]).await;
     let _started = start_without_gateway(fixture.destination);
     let input = assistant_input(fixture.destination);
     let start = SELECTED_WRITER

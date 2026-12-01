@@ -23,14 +23,14 @@ pub(in crate::services::discord) struct HandoffStore {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct RecordedEpisode {
-    pub(in crate::services::discord) original: InflightTurnState,
+pub struct RecordedEpisode {
+    pub original: InflightTurnState,
     authority: WatcherSourceAuthority,
     source: Arc<std::fs::File>,
 }
 
 impl RecordedEpisode {
-    pub(in crate::services::discord) fn matches_source(
+    pub fn matches_source(
         &self,
         generation: Option<i64>,
         stamp: Option<crate::services::cluster::stream_relay::SourceStamp>,
@@ -41,7 +41,7 @@ impl RecordedEpisode {
     }
 }
 
-pub(in crate::services::discord) fn recorded_episode(
+pub fn recorded_episode(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -92,18 +92,18 @@ pub(in crate::services::discord) fn recorded_episode(
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct Pending {
+pub struct Pending {
     provider: ProviderKind,
     session: String,
     path: String,
     cancel: Arc<AtomicBool>,
-    pub(in crate::services::discord) source: Arc<std::fs::File>,
-    pub(in crate::services::discord) authority: WatcherSourceAuthority,
-    pub(in crate::services::discord) offset: u64,
-    pub(in crate::services::discord) buffer: String,
-    pub(in crate::services::discord) buffer_start: u64,
-    pub(in crate::services::discord) utf8: Utf8ChunkDecoder,
-    pub(in crate::services::discord) turn: Option<CollectedTurnStream>,
+    pub source: Arc<std::fs::File>,
+    pub authority: WatcherSourceAuthority,
+    pub offset: u64,
+    pub buffer: String,
+    pub buffer_start: u64,
+    pub utf8: Utf8ChunkDecoder,
+    pub turn: Option<CollectedTurnStream>,
     pub(super) identity: Option<InflightTurnIdentity>,
     pub(super) nonce: Option<String>,
     pub(super) restored: Option<RestoredWatcherTurn>,
@@ -211,7 +211,7 @@ impl Pending {
 /// its checkpoint. A successor cannot race ahead of a still-running predecessor.
 /// Waiting is bounded: a wedged reader leaves custody intact and the caller exits
 /// for the existing recovery machinery, rather than guessing that it joined.
-pub(in crate::services::discord) struct Custody {
+pub struct Custody {
     store: Store,
     pending: OwnedMutexGuard<Vec<Pending>>,
     checkpoint: Option<Pending>,
@@ -222,7 +222,7 @@ pub(in crate::services::discord) struct Custody {
 }
 
 impl Custody {
-    pub(in crate::services::discord) async fn acquire(
+    pub async fn acquire(
         shared: &SharedData,
         channel: ChannelId,
         provider: &ProviderKind,
@@ -258,11 +258,7 @@ impl Custody {
         })
     }
 
-    pub(in crate::services::discord) fn take_for_current(
-        &mut self,
-        shared: &SharedData,
-        channel: ChannelId,
-    ) -> Option<Pending> {
+    pub fn take_for_current(&mut self, shared: &SharedData, channel: ChannelId) -> Option<Pending> {
         if self.cancel.load(Ordering::Acquire) {
             return None;
         }
@@ -333,7 +329,7 @@ impl Custody {
         Some(pending)
     }
 
-    pub(in crate::services::discord) fn checkpoint(
+    pub fn checkpoint(
         &mut self,
         parser: &TurnParseState<'_>,
         relay: &SupervisorRelayState<'_>,
@@ -422,12 +418,12 @@ impl Drop for Custody {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "cancel_handoff/interrupted_adoption_tests.rs"]
-pub(in crate::services::discord) mod interrupted_adoption_tests;
+pub mod interrupted_adoption_tests;
 
 #[path = "cancel_handoff/completion.rs"]
-pub(in crate::services::discord) mod completion;
+pub mod completion;
 
 /// A retained original episode still owes preview/actor settlement after the
 /// sink commits. Do not let the rowless watermark shortcut bypass that epilogue.
@@ -456,19 +452,19 @@ pub(super) fn has_recorded_completion(
 /// Cancellation moves custody; it does not discard output this collector already
 /// parsed. The post-collect cancel exit belongs to the no-result path only, so a
 /// turn whose terminal was parsed before the cancel still reaches delivery.
-pub(in crate::services::discord) fn cancel_yields_before_delivery(
+pub fn cancel_yields_before_delivery(
     cancel: &AtomicBool,
     turn: Option<&CollectedTurnStream>,
 ) -> bool {
     cancel.load(Ordering::Acquire) && !turn.is_some_and(|turn| turn.found_result)
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) mod capsule_observation {
+#[cfg(any(test, feature = "test-support"))]
+pub mod capsule_observation {
     use super::*;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub(in crate::services::discord) struct Summary {
+    pub struct Summary {
         pub body: String,
         pub buffer: String,
         pub offset: u64,
@@ -479,7 +475,7 @@ pub(in crate::services::discord) mod capsule_observation {
         pub has_startup_snapshot: bool,
         pub startup_snapshot: Option<serde_json::Value>,
         pub restored_response_seed: String,
-        pub(in crate::services::discord) authority: WatcherSourceAuthority,
+        pub authority: WatcherSourceAuthority,
         pub opened_source: crate::services::cluster::stream_relay::SourceFileIdentity,
         pub cancel_address: usize,
         pub has_restored_seed: bool,
@@ -489,10 +485,7 @@ pub(in crate::services::discord) mod capsule_observation {
         pub utf8_state: String,
     }
 
-    pub(in crate::services::discord) async fn pending(
-        shared: &SharedData,
-        channel: ChannelId,
-    ) -> Vec<Summary> {
+    pub async fn pending(shared: &SharedData, channel: ChannelId) -> Vec<Summary> {
         let store = shared.tmux_relay_coord(channel).cancel_handoffs.clone();
         let pending = store.pending.lock().await;
         pending

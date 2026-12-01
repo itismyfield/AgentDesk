@@ -19,7 +19,7 @@ pub(crate) fn origin(entry: &Intervention) -> Option<&str> {
 
 /// What a non-owner drain does with the original it dequeued.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Dequeued {
+pub enum Dequeued {
     /// Not a Decision input: the queue runs it as it always did.
     Other,
     /// The approved event, journaled for this one start.
@@ -32,7 +32,7 @@ pub(crate) enum Dequeued {
 
 /// Checks a dequeued original against its PG event and takes the journal its start runs under.
 /// A journal an earlier attempt left on a still queued original closes unknown, never reruns.
-pub(crate) async fn begin(pool: Option<&PgPool>, channel: u64, entry: &Intervention) -> Dequeued {
+pub async fn begin(pool: Option<&PgPool>, channel: u64, entry: &Intervention) -> Dequeued {
     use AttemptState::{MayHaveSent, UnknownClosed};
     let Some(origin) = origin(entry) else {
         return Dequeued::Other;
@@ -70,7 +70,7 @@ pub(crate) async fn begin(pool: Option<&PgPool>, channel: u64, entry: &Intervent
 }
 
 /// How a journaled non-owner start ended.
-pub(crate) enum Ended {
+pub enum Ended {
     /// A turn took the input: that turn's receipt settles the event.
     Started,
     /// Nothing was written and the original is back on the queue: it waits again.
@@ -82,7 +82,7 @@ pub(crate) enum Ended {
 }
 
 /// Records how the start `begin` journaled ended; `None` is an input that is no Decision.
-pub(crate) async fn end(pool: Option<&PgPool>, event_id: Option<Uuid>, ended: Ended) {
+pub async fn end(pool: Option<&PgPool>, event_id: Option<Uuid>, ended: Ended) {
     use AttemptState::{Closing, Failed, MayHaveSent, NormalWait, UnknownClosed};
     let (Some(pool), Some(event_id)) = (pool, event_id) else {
         return;

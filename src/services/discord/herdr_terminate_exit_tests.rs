@@ -109,7 +109,7 @@ fn child(phase: &str) {
             .await
             .unwrap();
         let (shared, registry) =
-            crate::services::discord::host_teardown_gate::test_support::runtime(&pool).await;
+            crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
         let key = format!(
             "claude/{}/{}:AgentDesk-claude-exit",
             shared.token_hash,

@@ -4,13 +4,11 @@ use crate::services::tui_input::human_frame::history::v2::native::Settlement;
 
 #[cfg(unix)]
 #[path = "native_policy.rs"]
-pub(in crate::services::discord) mod native_policy;
+pub mod native_policy;
 #[path = "policy_commit.rs"]
 mod policy_commit;
 pub(super) use policy_commit::PolicyCommit;
-#[path = "operator_release.rs"]
-pub(in crate::services::discord) mod operator_release;
-pub(in crate::services::discord) async fn handle_terminal(
+pub async fn handle_terminal(
     ledger: &mut HashMap<LedgerKey, LedgerEntry>,
     pending_admission: &mut HashMap<LedgerKey, PendingCompletionAdmission>,
     key: TurnKey,
@@ -334,17 +332,16 @@ pub(super) async fn handle_policy_close(
 /// An inactive native admission carries separate result and cleanup authority.
 #[cfg(unix)]
 #[derive(Clone)]
-pub(in crate::services::discord) struct NativeAdmission {
-    pub(in crate::services::discord) evidence:
-        crate::services::tui_o::writer::input_facts::native::Evidence,
+pub struct NativeAdmission {
+    pub evidence: crate::services::tui_o::writer::input_facts::native::Evidence,
     registrations_fingerprint: String,
     devices: Vec<u64>,
-    pub(in crate::services::discord) cleanup: Option<(TurnKey, Arc<CancelToken>)>,
+    pub cleanup: Option<(TurnKey, Arc<CancelToken>)>,
 }
 
 #[cfg(unix)]
 impl NativeAdmission {
-    pub(in crate::services::discord) fn capture(
+    pub fn capture(
         observed: &crate::services::tui_o::writer::input_facts::native::Observation,
         current: &crate::services::tui_o::writer::input_facts::native::Observation,
         index: usize,
@@ -383,20 +380,19 @@ impl NativeAdmission {
 /// Explicit intent captures its own actor before keys; an empty lease never grants ownership.
 #[cfg(unix)]
 #[derive(Clone)]
-pub(in crate::services::discord) struct NativePrepared {
+pub struct NativePrepared {
     history: crate::services::tui_input::human_frame::history::v2::Registry,
     namespace: String,
-    pub(in crate::services::discord) ticket:
-        crate::services::tui_input::human_frame::history::v2::native::Ticket,
+    pub ticket: crate::services::tui_input::human_frame::history::v2::native::Ticket,
     key: TurnKey,
     actor: Option<Arc<CancelToken>>,
-    pub(in crate::services::discord) started_before: std::time::Instant,
+    pub started_before: std::time::Instant,
     row_witness: Option<super::super::inflight::InflightTurnState>,
 }
 
 #[cfg(unix)]
 impl NativePrepared {
-    pub(in crate::services::discord) async fn capture(
+    pub async fn capture(
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
         namespace: &str,
         ticket: crate::services::tui_input::human_frame::history::v2::native::Ticket,
@@ -476,7 +472,7 @@ impl NativePrepared {
         Ok(current)
     }
 
-    pub(in crate::services::discord) fn any_key(
+    pub fn any_key(
         &self,
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
     ) -> Result<(), String> {
@@ -490,7 +486,7 @@ impl NativePrepared {
     }
 
     #[cfg(unix)]
-    pub(in crate::services::discord) async fn admit(
+    pub async fn admit(
         &self,
         observed: &crate::services::tui_o::writer::input_facts::native::Observation,
         current: &crate::services::tui_o::writer::input_facts::native::Observation,
@@ -582,10 +578,10 @@ pub(in crate::services::discord::turn_finalizer) async fn record_native_terminal
 /// A captured native result retains its row debt until the snapshot CAS succeeds.
 #[cfg(unix)]
 #[derive(Clone)]
-pub(in crate::services::discord) struct NativeCleanup {
+pub struct NativeCleanup {
     admission: NativeAdmission,
     row: Option<super::super::inflight::InflightTurnState>,
-    pub(in crate::services::discord) started_before: std::time::Instant,
+    pub started_before: std::time::Instant,
     source_fence: Option<native_supply::SourceFence>,
 }
 
@@ -733,7 +729,7 @@ impl NativeCleanup {
         Ok(saved)
     }
 
-    pub(in crate::services::discord) async fn drive(
+    pub async fn drive(
         &self,
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
         shared: &Arc<SharedData>,
@@ -881,4 +877,4 @@ pub(super) async fn prepare_saved_notice(
 
 #[cfg(unix)]
 #[path = "native_supply.rs"]
-pub(in crate::services::discord) mod native_supply;
+pub mod native_supply;

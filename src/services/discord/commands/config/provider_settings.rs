@@ -1,4 +1,5 @@
 use super::*;
+use std::future::Future;
 use std::io;
 
 // Discord thread parents are immutable; retain only this lookup hint, never ownership.
@@ -6,14 +7,42 @@ static FEATURE_PARENTS: std::sync::LazyLock<
     dashmap::DashMap<serenity::ChannelId, serenity::ChannelId>,
 > = std::sync::LazyLock::new(dashmap::DashMap::new);
 
-impl SharedData {
-    pub(in crate::services::discord) fn feature_settings_parent(
-        channel: serenity::ChannelId,
-    ) -> Option<serenity::ChannelId> {
-        FEATURE_PARENTS.get(&channel).map(|parent| *parent)
-    }
+pub(in crate::services::discord::commands) fn feature_settings_parent(
+    channel: serenity::ChannelId,
+) -> Option<serenity::ChannelId> {
+    FEATURE_PARENTS.get(&channel).map(|parent| *parent)
+}
 
-    pub(in crate::services::discord) async fn settings_provider(
+pub(in crate::services::discord) trait ProviderSettingsExt {
+    fn settings_provider(
+        self: &Arc<Self>,
+        channel: serenity::ChannelId,
+        provider: &ProviderKind,
+    ) -> impl Future<Output = ProviderKind> + Send;
+
+    fn feature_settings_channel_id(
+        self: &Arc<Self>,
+        provider: &ProviderKind,
+        channel_id: serenity::ChannelId,
+        parent_id: Option<serenity::ChannelId>,
+    ) -> impl Future<Output = serenity::ChannelId> + Send;
+
+    fn feature_command_channel_id(
+        self: &Arc<Self>,
+        http: &Arc<serenity::Http>,
+        provider: &ProviderKind,
+        channel_id: serenity::ChannelId,
+    ) -> impl Future<Output = serenity::ChannelId> + Send;
+
+    fn check_settings_owner(
+        &self,
+        provider: &ProviderKind,
+        channel_id: serenity::ChannelId,
+    ) -> impl Future<Output = io::Result<()>> + Send;
+}
+
+impl ProviderSettingsExt for SharedData {
+    async fn settings_provider(
         self: &Arc<Self>,
         channel: serenity::ChannelId,
         provider: &ProviderKind,
@@ -21,7 +50,7 @@ impl SharedData {
         effective_provider_for_channel(self, channel, provider, None).await
     }
 
-    pub(in crate::services::discord) async fn feature_settings_channel_id(
+    async fn feature_settings_channel_id(
         self: &Arc<Self>,
         provider: &ProviderKind,
         channel_id: serenity::ChannelId,
@@ -36,7 +65,7 @@ impl SharedData {
             || settings.channel_codex_goals.contains_key(&key)
         {
             if let Some(parent) = parent_id.filter(|parent| *parent != channel_id) {
-                self.inherit_feature_reset(provider, channel_id, parent, &mut settings);
+                inherit_feature_reset(self, provider, channel_id, parent, &mut settings);
             }
             channel_id
         } else {
@@ -44,57 +73,7 @@ impl SharedData {
         }
     }
 
-    fn inherit_feature_reset(
-        self: &Arc<Self>,
-        provider: &ProviderKind,
-        channel: serenity::ChannelId,
-        parent: serenity::ChannelId,
-        settings: &mut super::super::super::DiscordBotSettings,
-    ) {
-        let key = channel.get().to_string();
-        let parent_key = parent.get().to_string();
-        let mut moved = false;
-        // A legacy thread override can still inherit the other feature from its parent.
-        // Keep that feature's pending reset on the same key the turn will consume.
-        if native_fast_mode_supported(provider)
-            && !settings.channel_fast_modes.contains_key(&key)
-            && fast_mode_reset_pending_for_provider(self, parent, provider)
-        {
-            clear_fast_mode_reset_pending_for_provider(self, parent, provider);
-            let reset_key = fast_mode_reset_pending_key(channel, provider);
-            self.overrides
-                .fast_mode_session_reset_pending
-                .insert(reset_key.clone());
-            settings
-                .channel_fast_mode_reset_pending
-                .retain(|entry| !fast_mode_reset_entry_matches_provider(entry, parent, provider));
-            settings.channel_fast_mode_reset_pending.insert(reset_key);
-            moved = true;
-        }
-        if matches!(provider, ProviderKind::Codex)
-            && !settings.channel_codex_goals.contains_key(&key)
-            && self
-                .overrides
-                .codex_goals_session_reset_pending
-                .remove(&parent)
-                .is_some()
-        {
-            settings
-                .channel_codex_goals_reset_pending
-                .remove(&parent_key);
-            settings.channel_codex_goals_reset_pending.insert(key);
-            self.overrides
-                .codex_goals_session_reset_pending
-                .insert(channel);
-            moved = true;
-        }
-        if moved {
-            sync_session_reset_pending(self, parent);
-            sync_session_reset_pending(self, channel);
-        }
-    }
-
-    pub(in crate::services::discord) async fn feature_command_channel_id(
+    async fn feature_command_channel_id(
         self: &Arc<Self>,
         http: &Arc<serenity::Http>,
         provider: &ProviderKind,
@@ -107,7 +86,7 @@ impl SharedData {
             .await
     }
 
-    pub(in crate::services::discord) async fn check_settings_owner(
+    async fn check_settings_owner(
         &self,
         provider: &ProviderKind,
         channel_id: serenity::ChannelId,
@@ -177,6 +156,58 @@ impl SharedData {
             reject_foreign_owner(&local, &owners)?;
         }
         Ok(())
+    }
+}
+
+fn inherit_feature_reset(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+    parent: serenity::ChannelId,
+    settings: &mut super::super::super::DiscordBotSettings,
+) {
+    let key = channel.get().to_string();
+    let parent_key = parent.get().to_string();
+    let mut moved = false;
+    // A legacy thread override can still inherit the other feature from its parent.
+    // Keep that feature's pending reset on the same key the turn will consume.
+    if native_fast_mode_supported(provider)
+        && !settings.channel_fast_modes.contains_key(&key)
+        && fast_mode_reset_pending_for_provider(shared, parent, provider)
+    {
+        clear_fast_mode_reset_pending_for_provider(shared, parent, provider);
+        let reset_key = fast_mode_reset_pending_key(channel, provider);
+        shared
+            .overrides
+            .fast_mode_session_reset_pending
+            .insert(reset_key.clone());
+        settings
+            .channel_fast_mode_reset_pending
+            .retain(|entry| !fast_mode_reset_entry_matches_provider(entry, parent, provider));
+        settings.channel_fast_mode_reset_pending.insert(reset_key);
+        moved = true;
+    }
+    if matches!(provider, ProviderKind::Codex)
+        && !settings.channel_codex_goals.contains_key(&key)
+        && shared
+            .overrides
+            .codex_goals_session_reset_pending
+            .remove(&parent)
+            .is_some()
+    {
+        settings
+            .channel_codex_goals_reset_pending
+            .remove(&parent_key);
+        settings.channel_codex_goals_reset_pending.insert(key);
+        shared
+            .overrides
+            .codex_goals_session_reset_pending
+            .insert(channel);
+        moved = true;
+    }
+    if moved {
+        sync_session_reset_pending(shared, parent);
+        sync_session_reset_pending(shared, channel);
     }
 }
 
@@ -677,7 +708,8 @@ mod truthful_tests {
                 settings
                     .channel_codex_goals_reset_pending
                     .insert(direct_parent.get().to_string());
-                shared.inherit_feature_reset(
+                inherit_feature_reset(
+                    &shared,
                     &ProviderKind::Codex,
                     direct_thread,
                     direct_parent,
@@ -783,7 +815,7 @@ mod truthful_tests {
                 settings
                     .channel_fast_mode_reset_pending
                     .insert(parent_reset.clone());
-                shared.inherit_feature_reset(&provider, thread, parent, &mut settings);
+                inherit_feature_reset(&shared, &provider, thread, parent, &mut settings);
             }
             assert!(fast_mode_reset_pending_for_provider(
                 &shared, thread, &provider
@@ -805,7 +837,7 @@ mod truthful_tests {
             settings
                 .channel_fast_mode_reset_pending
                 .remove(&fast_mode_reset_pending_key(thread, &provider));
-            shared.inherit_feature_reset(&provider, thread, parent, &mut settings);
+            inherit_feature_reset(&shared, &provider, thread, parent, &mut settings);
             assert!(!fast_mode_reset_pending_for_provider(
                 &shared, thread, &provider
             ));

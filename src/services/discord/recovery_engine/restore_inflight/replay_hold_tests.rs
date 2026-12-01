@@ -10,8 +10,9 @@ use poise::serenity_prelude::{self as serenity, MessageId};
 mod routine_presentation_tests;
 
 use crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_delivery_settled;
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, channel_key, nameless_turn, seed, shared_on,
+    Stored, channel_key, nameless_turn, seed,
 };
 use crate::services::discord::outbound::{
     completed_turn_ledger, o_delivery_evidence::tests::Fixture,

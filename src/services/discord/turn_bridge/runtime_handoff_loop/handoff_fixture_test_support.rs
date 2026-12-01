@@ -1,18 +1,18 @@
 use super::*;
 use crate::services::discord::inflight::GuardedSaveOutcome;
 
-pub(in crate::services::discord) struct HandoffObservation {
-    pub(in crate::services::discord) outcome: Option<GuardedSaveOutcome>,
-    pub(in crate::services::discord) retry_message: Option<RuntimeHandoffLoopMessage>,
-    pub(in crate::services::discord) terminal_control_ready_observed: bool,
+pub struct HandoffObservation {
+    pub outcome: Option<GuardedSaveOutcome>,
+    pub retry_message: Option<RuntimeHandoffLoopMessage>,
+    pub terminal_control_ready_observed: bool,
     pub(super) tmux_last_offset: Option<u64>,
-    pub(in crate::services::discord) watcher_owner_channel_id: ChannelId,
+    pub watcher_owner_channel_id: ChannelId,
     pub(super) terminal_control_drain_until: Option<std::time::Instant>,
-    pub(in crate::services::discord) claim_outcome: WatcherHandoffClaimOutcome,
-    pub(in crate::services::discord) tmux_handed_off: bool,
-    pub(in crate::services::discord) watcher_relay_available: bool,
-    pub(in crate::services::discord) watcher_delivery_pin: Option<WatcherClaimIncarnation>,
-    pub(in crate::services::discord) watcher_slots: usize,
+    pub claim_outcome: WatcherHandoffClaimOutcome,
+    pub tmux_handed_off: bool,
+    pub watcher_relay_available: bool,
+    pub watcher_delivery_pin: Option<WatcherClaimIncarnation>,
+    pub watcher_slots: usize,
     pub(super) adopted_after_done: bool,
 }
 
@@ -90,7 +90,7 @@ pub(super) async fn dispatch_process_handoff_with_pin(
     }
 }
 
-pub(in crate::services::discord) async fn dispatch_process_handoff(
+pub async fn dispatch_process_handoff(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &mut InflightTurnState,
@@ -100,4 +100,21 @@ pub(in crate::services::discord) async fn dispatch_process_handoff(
 ) -> HandoffObservation {
     dispatch_process_handoff_with_pin(shared, provider, state, message, state_dirty, done, None)
         .await
+}
+
+pub fn runtime_seed(provider: ProviderKind, channel_id: u64) -> InflightTurnState {
+    InflightTurnState::new(
+        provider,
+        channel_id,
+        Some("adk-4259-r2".to_string()),
+        343_742_347_365_974_026,
+        77_010,
+        18,
+        "runtime handoff".to_string(),
+        Some("provider-session-before-handoff".to_string()),
+        None,
+        Some("/seeded/runtime-output.jsonl".to_string()),
+        None,
+        512,
+    )
 }

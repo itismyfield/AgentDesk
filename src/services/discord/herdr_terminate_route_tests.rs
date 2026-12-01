@@ -57,7 +57,7 @@ impl Node {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
-            crate::services::discord::host_teardown_gate::test_support::runtime(&pool).await;
+            crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
         let hash = token_hash.unwrap_or(&shared.token_hash).to_string();
         let key = format!("claude/{hash}/{}:AgentDesk-claude-act", herdr::NODE);
         let _switches = match stored {

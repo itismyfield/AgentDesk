@@ -90,9 +90,8 @@ fn runtime_watcher_proven_dead_delegates_signals() {
 // row, or no row with no other-host trace, loses its orphan; a failed pane probe keeps it.
 #[tokio::test]
 async fn dead_watcher_rebind_reap_unlinks_only_a_row_the_host_guard_admits_pg() {
-    use crate::services::discord::host_teardown_gate::test_support::{
-        Stored, channel_key, seed, shared_on,
-    };
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
     use crate::services::session_host::test_support::InjectedLivenessGuard;
     use crate::services::session_host::{HostLiveness, HostSessionRef};
     let _root = crate::config::TestRuntimeRootGuard::new();

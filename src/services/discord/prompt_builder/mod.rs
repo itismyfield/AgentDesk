@@ -7,20 +7,18 @@ use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest};
 use crate::domain::memory::ResolvedMemorySettings;
 use crate::utils::discord::discord_token_hash;
 
-pub(crate) mod audit;
+pub mod audit;
 mod channel_recent_context;
 mod dispatch_contract;
 mod layer_rendering;
 mod manifest;
 mod memory_guidance;
 mod session_anchors;
-pub(crate) mod system_prompt_audit;
+pub mod system_prompt_audit;
 
-pub(crate) use channel_recent_context::{
-    ChannelRecentContextManifestInput, load_channel_recent_context,
-};
-pub(crate) use dispatch_contract::CurrentTaskContext;
-pub(crate) use manifest::RecoveryContextManifestInput;
+pub use channel_recent_context::{ChannelRecentContextManifestInput, load_channel_recent_context};
+pub use dispatch_contract::CurrentTaskContext;
+pub use manifest::RecoveryContextManifestInput;
 
 use dispatch_contract::{render_current_task_section, render_dispatch_contract};
 use layer_rendering::{
@@ -35,10 +33,10 @@ use manifest::{
 use memory_guidance::proactive_memory_guidance;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct BuiltSystemPrompt {
-    pub(super) system_prompt: String,
-    pub(super) manifest: Option<PromptManifest>,
-    pub(super) anchor_count: usize,
+pub struct BuiltSystemPrompt {
+    pub system_prompt: String,
+    pub manifest: Option<PromptManifest>,
+    pub anchor_count: usize,
     anchors: Vec<crate::domain::memory::AnchorRecord>,
     inspection: bool,
 }
@@ -74,7 +72,7 @@ fn prompt_manifest_layer_hashes(manifest: &PromptManifest) -> Vec<PromptManifest
 /// `Lite` is an opt-in channel profile for low-frequency general channels.
 /// `ReviewLite` strips peer agents, long-term memory, and skills to reduce token cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DispatchProfile {
+pub enum DispatchProfile {
     /// Full system prompt — normal turns with compact shared-rule indexes.
     Full,
     /// Lightweight general-channel prompt. Keeps the base Discord/tooling
@@ -128,7 +126,7 @@ impl SharedPromptProfile {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PromptProfiles {
+pub struct PromptProfiles {
     dispatch: DispatchProfile,
     shared: SharedPromptProfile,
     inspection: bool,
@@ -143,18 +141,18 @@ impl PromptProfiles {
         }
     }
 
-    pub(super) const fn foreground(dispatch: DispatchProfile) -> Self {
+    pub const fn foreground(dispatch: DispatchProfile) -> Self {
         Self::new(dispatch, SharedPromptProfile::for_dispatch(dispatch))
     }
 
-    pub(super) const fn inspection(dispatch: DispatchProfile) -> Self {
+    pub const fn inspection(dispatch: DispatchProfile) -> Self {
         Self {
             inspection: true,
             ..Self::foreground(dispatch)
         }
     }
 
-    pub(super) const fn headless(dispatch: DispatchProfile) -> Self {
+    pub const fn headless(dispatch: DispatchProfile) -> Self {
         Self::new(dispatch, SharedPromptProfile::Headless)
     }
 }
@@ -163,7 +161,7 @@ impl PromptProfiles {
 // the prod path builds the prompt through other entry points. Test contract.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_system_prompt(
+pub fn build_system_prompt(
     discord_context: &str,
     channel_participants: &[UserRecord],
     current_path: &str,
@@ -205,7 +203,7 @@ pub(super) fn build_system_prompt(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_system_prompt_with_manifest(
+pub fn build_system_prompt_with_manifest(
     discord_context: &str,
     channel_participants: &[UserRecord],
     current_path: &str,

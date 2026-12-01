@@ -151,7 +151,7 @@ pub(super) fn rebind_origin_age_secs(path: &Path, state: &InflightTurnState) -> 
 /// can go silent for minutes, so this only gates recovery once an explicit
 /// signal failed to fire (a false-positive live-turn cleanup is worse than
 /// the delay).
-pub(in crate::services::discord) const INFLIGHT_STALENESS_THRESHOLD_SECS: u64 = 300;
+pub const INFLIGHT_STALENESS_THRESHOLD_SECS: u64 = 300;
 
 /// #3581: default reap deadline (seconds) for an unadopted, never-progressed
 /// `rebind_origin` row — shorter than the sweeper's 1800s safety net, longer
@@ -166,12 +166,12 @@ const REBIND_ORIGIN_DEADLINE_SECS_MIN: u64 = 30;
 /// Watcher-owned rebind-origin row is "proven dead" and reapable — far larger
 /// than the stall-watchdog's 120s window so a live Watcher merely idle
 /// between turns is never false-classified as dead (#3154/#3540).
-pub(in crate::services::discord) const DEAD_WATCHER_PROVEN_DEAD_SECS: u64 = 600;
+pub const DEAD_WATCHER_PROVEN_DEAD_SECS: u64 = 600;
 
 /// #3581: resolve the rebind-origin reap deadline from
 /// `AGENTDESK_REBIND_ORIGIN_DEADLINE_SECS` (clamped to [`REBIND_ORIGIN_DEADLINE_SECS_MIN`]),
 /// falling back to [`REBIND_ORIGIN_DEADLINE_SECS_DEFAULT`] on absence/parse failure.
-pub(in crate::services::discord) fn rebind_origin_deadline_secs_env() -> u64 {
+pub fn rebind_origin_deadline_secs_env() -> u64 {
     std::env::var("AGENTDESK_REBIND_ORIGIN_DEADLINE_SECS")
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
@@ -187,7 +187,7 @@ pub(in crate::services::discord) fn rebind_origin_deadline_secs_env() -> u64 {
 /// `last_offset == 0` — a fresh row can be born with both already > 0.
 /// Reaped iff past deadline OR born in a prior generation; `age_secs` is
 /// caller-supplied (file-mtime in the sweeper path) for legacy rows.
-pub(in crate::services::discord) fn should_reap_abandoned_rebind_origin(
+pub fn should_reap_abandoned_rebind_origin(
     state: &InflightTurnState,
     age_secs: u64,
     current_generation: u64,
@@ -220,7 +220,7 @@ pub(in crate::services::discord) fn should_reap_abandoned_rebind_origin(
 
 /// #3581: operator-visibility event for a reaped abandoned rebind-origin row
 /// (#3561), mirroring `evict_stale_generation`'s shape.
-pub(in crate::services::discord) fn emit_reap_abandoned_rebind_origin(
+pub fn emit_reap_abandoned_rebind_origin(
     provider: &ProviderKind,
     state: &InflightTurnState,
     age_secs: u64,
@@ -251,7 +251,7 @@ pub(in crate::services::discord) fn emit_reap_abandoned_rebind_origin(
 /// Outcome of a locked rebind-origin reap attempt, so callers/tests can
 /// distinguish reaped / skipped (row replaced or no longer eligible) / missing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum RebindReapOutcome {
+pub enum RebindReapOutcome {
     /// The row was re-validated under the lock and unlinked.
     Reaped,
     /// The on-disk row no longer satisfies the reap predicate (e.g. replaced
@@ -343,7 +343,7 @@ pub(in crate::services::discord) fn reap_abandoned_rebind_origin_locked(
 }
 
 /// The warm sweep's deadline reap; a row it removed resumes the channel's waiting input once.
-pub(in crate::services::discord) fn reap_rebind_origin_resuming(
+pub fn reap_rebind_origin_resuming(
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     snapshot: &InflightTurnState,
@@ -507,7 +507,7 @@ pub(in crate::services::discord) async fn sweep_reap_dead_watcher_rebind_origin(
 }
 
 /// The warm sweep's proven-dead reap; a row it removed resumes the channel's waiting input once.
-pub(in crate::services::discord) async fn sweep_reap_dead_watcher_rebind_origin_resuming(
+pub async fn sweep_reap_dead_watcher_rebind_origin_resuming(
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     state: &InflightTurnState,
@@ -535,7 +535,7 @@ pub(in crate::services::discord) async fn sweep_reap_dead_watcher_rebind_origin_
 
 /// Parse the persisted `started_at` (`now_string` localtime form) into a
 /// Unix timestamp; `None` for unparseable values.
-pub(in crate::services::discord) fn parse_started_at_unix(started_at: &str) -> Option<i64> {
+pub fn parse_started_at_unix(started_at: &str) -> Option<i64> {
     let naive = chrono::NaiveDateTime::parse_from_str(started_at, "%Y-%m-%d %H:%M:%S").ok()?;
     chrono::Local
         .from_local_datetime(&naive)
@@ -546,14 +546,14 @@ pub(in crate::services::discord) fn parse_started_at_unix(started_at: &str) -> O
 /// Parse a persisted `updated_at` field (same encoding as `started_at`) back
 /// into a Unix timestamp. Kept distinct from `parse_started_at_unix` purely
 /// for call-site readability.
-pub(in crate::services::discord) fn parse_updated_at_unix(updated_at: &str) -> Option<i64> {
+pub fn parse_updated_at_unix(updated_at: &str) -> Option<i64> {
     parse_started_at_unix(updated_at)
 }
 
 /// #1446: `true` when the persisted `updated_at` of an inflight state is
 /// older than `threshold_secs` relative to `now_unix_secs`. Returns `false`
 /// if unparseable — staleness is never inferred from missing data.
-pub(in crate::services::discord) fn inflight_state_is_stale(
+pub fn inflight_state_is_stale(
     state: &InflightTurnState,
     now_unix_secs: i64,
     threshold_secs: u64,
@@ -605,9 +605,7 @@ pub(in crate::services::discord) fn ownerless_external_input_inflight_is_stale_a
                 )))
 }
 
-pub(in crate::services::discord) fn ownerless_external_input_inflight_is_stale(
-    state: &InflightTurnState,
-) -> bool {
+pub fn ownerless_external_input_inflight_is_stale(state: &InflightTurnState) -> bool {
     ownerless_external_input_inflight_is_stale_at(state, now_unix())
 }
 

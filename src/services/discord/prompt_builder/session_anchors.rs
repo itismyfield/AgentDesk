@@ -2,7 +2,7 @@ use super::*;
 use crate::services::memory::{SessionAnchorRequest, load_session_anchor_snapshot};
 
 impl BuiltSystemPrompt {
-    pub(in crate::services::discord) fn arm_audit(
+    pub fn arm_audit(
         &self,
         token: &crate::services::provider::CancelToken,
         shared: &SharedData,
@@ -29,10 +29,7 @@ impl BuiltSystemPrompt {
         }
     }
 
-    pub(in crate::services::discord) async fn with_session_anchors(
-        mut self,
-        request: SessionAnchorRequest<'_>,
-    ) -> Self {
+    pub async fn with_session_anchors(mut self, request: SessionAnchorRequest<'_>) -> Self {
         let agy_launch_channel = (!self.inspection
             && matches!(request.provider, ProviderKind::Antigravity)
             && (request.fresh || request.session_id.is_none()))

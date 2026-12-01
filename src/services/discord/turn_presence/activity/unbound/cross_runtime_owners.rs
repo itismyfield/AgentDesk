@@ -7,13 +7,13 @@ use crate::services::discord::{SharedData, tmux_watcher_registry::TmuxWatcherReg
 use crate::services::provider::ProviderKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct WatcherEvidence {
+pub struct WatcherEvidence {
     pub local: BTreeMap<String, Option<u64>>,
     pub registered: Vec<BTreeMap<String, Option<u64>>>,
 }
 
 impl WatcherEvidence {
-    pub(in crate::services::discord) fn capture(
+    pub fn capture(
         _guard: &TmuxWatcherRegistryGuard,
         shared: &Arc<SharedData>,
         entries: &[(String, Arc<SharedData>)],
@@ -47,13 +47,13 @@ impl WatcherEvidence {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct OwnerEvidence {
+pub struct OwnerEvidence {
     pub watchers: WatcherEvidence,
     pub routines: Result<RoutineEvidence, String>,
 }
 
 impl OwnerEvidence {
-    pub(in crate::services::discord) async fn collect(
+    pub async fn collect(
         watchers: WatcherEvidence,
         pool: &sqlx::PgPool,
         entries: &[(String, Arc<SharedData>)],
@@ -82,10 +82,7 @@ impl OwnerEvidence {
         Ok(Self { watchers, routines })
     }
 
-    pub(in crate::services::discord) fn effective_owners(
-        &self,
-        target: u64,
-    ) -> BTreeMap<String, Option<u64>> {
+    pub fn effective_owners(&self, target: u64) -> BTreeMap<String, Option<u64>> {
         self.watchers
             .local
             .iter()

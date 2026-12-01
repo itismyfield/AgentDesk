@@ -8,7 +8,7 @@ use super::super::WATCHER_ACTIVITY_HEARTBEAT_INTERVAL;
 /// which candidate key path matched so silent no-ops (the original failure
 /// mode where TUI/watcher activity refreshed a non-matching row) are visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum HeartbeatRefreshMatch {
+pub enum HeartbeatRefreshMatch {
     /// One of the namespaced/legacy `session_key` candidates matched.
     SessionKey,
     /// Fell back to `provider + thread_channel_id` and matched.
@@ -17,7 +17,7 @@ pub(in crate::services::discord) enum HeartbeatRefreshMatch {
     NoMatch,
 }
 
-pub(in crate::services::discord) struct HeartbeatRefreshOutcome {
+pub struct HeartbeatRefreshOutcome {
     pub matched: HeartbeatRefreshMatch,
     pub rows_affected: u64,
 }
@@ -30,7 +30,7 @@ impl HeartbeatRefreshOutcome {
 
 // Tmux watcher output is activity, but reusing hook_session here would also
 // overwrite status/tokens defaults. Touch only last_heartbeat instead.
-pub(in crate::services::discord) async fn refresh_session_heartbeat_from_tmux_output(
+pub async fn refresh_session_heartbeat_from_tmux_output(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,
@@ -51,7 +51,7 @@ pub(in crate::services::discord) async fn refresh_session_heartbeat_from_tmux_ou
 /// Same as `refresh_session_heartbeat_from_tmux_output` but reports which
 /// candidate key matched and how many rows were touched, so callers can emit
 /// auditable activity logs (#3053).
-pub(in crate::services::discord) async fn refresh_session_heartbeat_from_tmux_output_detailed(
+pub async fn refresh_session_heartbeat_from_tmux_output_detailed(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,
@@ -137,7 +137,7 @@ pub(in crate::services::discord) async fn refresh_session_heartbeat_from_tmux_ou
 /// `thread_channel_id` fallback was used — the original #3053 failure mode was
 /// a silent no-op refresh of a non-matching row, after which idle-kill killed
 /// the live session. Returns true when at least one row was touched.
-pub(in crate::services::discord) async fn touch_session_activity(
+pub async fn touch_session_activity(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,

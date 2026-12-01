@@ -256,10 +256,7 @@ pub(crate) fn log_inflight_remove_for_path(
 /// **once per provider** at dcserver boot, BEFORE
 /// `restore_inflight_turns`, so recovery does not revive a row from a
 /// generation whose tmux session no longer exists.
-pub(crate) fn invalidate_stale_generation(
-    provider: &ProviderKind,
-    current_generation: u64,
-) -> usize {
+pub fn invalidate_stale_generation(provider: &ProviderKind, current_generation: u64) -> usize {
     let Some(root) = inflight_runtime_root() else {
         return 0;
     };
@@ -569,7 +566,7 @@ fn relock(
 
 /// One channel's row as the probe scan shows it, without the finalizer backfill a scan writes
 /// into every row it reads; `Err` when the root or the row cannot be read or parsed.
-pub(in crate::services::discord) fn load_channel_inflight_for_probe(
+pub fn load_channel_inflight_for_probe(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> Result<Option<InflightTurnState>, String> {
@@ -664,16 +661,13 @@ fn classify_inflight_row_for_restore(
     verdict().unwrap_or_else(|verdict| *verdict)
 }
 
-pub(in crate::services::discord) struct InflightProbeLoad {
-    pub(in crate::services::discord) states: Vec<InflightTurnState>,
-    pub(in crate::services::discord) complete: bool,
+pub struct InflightProbeLoad {
+    pub states: Vec<InflightTurnState>,
+    pub complete: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn load_inflight_probe_scoped(
-    provider: &ProviderKind,
-    channel: u64,
-) -> InflightProbeLoad {
+pub fn load_inflight_probe_scoped(provider: &ProviderKind, channel: u64) -> InflightProbeLoad {
     let Some(root) = inflight_runtime_root() else {
         return InflightProbeLoad {
             states: Vec::new(),
@@ -691,7 +685,7 @@ pub(in crate::services::discord) fn load_inflight_probe_scoped(
 
 mod scoped_restore;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use scoped_restore::invalidate_stale_generation_scoped;
+pub use scoped_restore::invalidate_stale_generation_scoped;
 
 pub(super) fn load_inflight_states_from_root(
     root: &Path,
@@ -719,7 +713,7 @@ pub(super) fn load_inflight_probe_from_root_excluding(
 
 /// Rows the loader's verdict would retire are hidden, never unlinked or
 /// renamed: `boot_reaper` is their only retirement path.
-pub(in crate::services::discord) fn load_inflight_states_for_probe_from_root(
+pub fn load_inflight_states_for_probe_from_root(
     root: &Path,
     provider: &ProviderKind,
 ) -> InflightProbeLoad {
@@ -842,7 +836,7 @@ fn load_inflight_probe_with_scope(
 
 mod boot_custody;
 use boot_custody::inflight_age_secs_for_path;
-pub(in crate::services::discord) use boot_custody::inflight_runtime_root;
+pub use boot_custody::inflight_runtime_root;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use boot_custody::persist_native_boot_record;
 #[cfg(unix)]
@@ -851,10 +845,10 @@ pub(in crate::services::discord) use boot_custody::{
 };
 mod boot_reaper;
 mod custody_notice;
-pub(in crate::services::discord) use boot_reaper::reap_inflight_rows_at_boot_blocking;
+pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
 #[cfg(any(test, feature = "test-support"))]
 use boot_reaper::*;
-pub(crate) use custody_notice::fence_custody_notice;
+pub use custody_notice::fence_custody_notice;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) fn receipt_boundary_reap(root: &Path, provider: &ProviderKind) -> usize {
     reap_inflight_rows_at_boot_in_root(root, provider).reaped_stale

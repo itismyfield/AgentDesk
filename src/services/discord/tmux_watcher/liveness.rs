@@ -468,7 +468,7 @@ pub(super) fn watcher_output_progressed_recently(output_path: &str) -> bool {
 ///
 /// Returns true when a fresh inflight was written (so the caller emits the
 /// one-shot incident log).
-pub(in crate::services::discord) fn build_watcher_reacquire_inflight_state(
+pub fn build_watcher_reacquire_inflight_state(
     mut state: crate::services::discord::inflight::InflightTurnState,
 ) -> crate::services::discord::inflight::InflightTurnState {
     state.request_owner_user_id = 0;
@@ -480,7 +480,7 @@ pub(in crate::services::discord) fn build_watcher_reacquire_inflight_state(
 
 /// Runs a watcher's inflight reacquire under the channel transition lease, never waiting for it; a
 /// recovery between its no-turn read and its CAS keeps this row out until the next tick.
-pub(in crate::services::discord) fn reacquire_under_transition(
+pub fn reacquire_under_transition(
     shared: &crate::services::discord::SharedData,
     channel_id: ChannelId,
     reacquire: impl FnOnce() -> bool,

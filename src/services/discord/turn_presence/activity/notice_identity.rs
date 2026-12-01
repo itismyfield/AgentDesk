@@ -4,14 +4,14 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) enum ExecutionIdentity {
+pub enum ExecutionIdentity {
     Nonce(String),
     LegacySession(String),
     Unresolved,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct NoticeObservation {
+pub struct NoticeObservation {
     pub identity: ExecutionIdentity,
     pub target_label: Option<String>,
     pub reason: &'static str,

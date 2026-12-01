@@ -14,7 +14,7 @@ use crate::services::provider::ProviderKind;
 /// and relay owner). The terminal-commit path must still be able to finish the
 /// ledger entry after those legitimate progress writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct ReadoptedMailboxTurnPin {
+pub struct ReadoptedMailboxTurnPin {
     user_msg_id: u64,
     started_at: String,
     turn_start_offset: Option<u64>,
@@ -23,7 +23,7 @@ pub(in crate::services::discord) struct ReadoptedMailboxTurnPin {
 }
 
 impl ReadoptedMailboxTurnPin {
-    pub(in crate::services::discord) fn from_state(state: &InflightTurnState) -> Self {
+    pub fn from_state(state: &InflightTurnState) -> Self {
         Self {
             user_msg_id: state.user_msg_id,
             started_at: state.started_at.clone(),
@@ -84,7 +84,7 @@ pub(in crate::services::discord) struct ReadoptedMailboxOwner {
 /// inflight re-adopt site and consulted by the TUI-direct synthetic
 /// `stale_reclaim` path when the on-disk row is ABSENT (#4370 Path B).
 #[derive(Default)]
-pub(in crate::services::discord) struct ReadoptedMailboxLedger {
+pub struct ReadoptedMailboxLedger {
     entries: dashmap::DashMap<(ProviderKind, u64), ReadoptedMailboxOwner>,
 }
 
@@ -93,7 +93,7 @@ impl SharedData {
     /// mailbox from persisted inflight state after a restart. A fresh re-adopt
     /// OVERWRITES any prior entry for the channel (the earlier turn can no longer
     /// own the mailbox once a new turn was re-adopted into it).
-    pub(in crate::services::discord) fn record_readopted_mailbox_owner(
+    pub fn record_readopted_mailbox_owner(
         &self,
         provider: &ProviderKind,
         channel_id: u64,
@@ -114,7 +114,7 @@ impl SharedData {
         );
     }
 
-    pub(in crate::services::discord) fn record_readopted_mailbox_owner_for_episode(
+    pub fn record_readopted_mailbox_owner_for_episode(
         &self,
         provider: &ProviderKind,
         channel_id: u64,
@@ -140,7 +140,7 @@ impl SharedData {
     /// older turn's commit (that newer turn is live). A no-op when no entry exists —
     /// the common non-re-adopted terminal commit — so the watcher terminal-commit
     /// path can call it unconditionally.
-    pub(in crate::services::discord) fn mark_readopted_mailbox_owner_finished(
+    pub fn mark_readopted_mailbox_owner_finished(
         &self,
         provider: &ProviderKind,
         channel_id: u64,
@@ -159,7 +159,7 @@ impl SharedData {
         }
     }
 
-    pub(in crate::services::discord) fn mark_readopted_mailbox_owner_finished_for_episode(
+    pub fn mark_readopted_mailbox_owner_finished_for_episode(
         &self,
         provider: &ProviderKind,
         channel_id: u64,
@@ -194,7 +194,7 @@ impl SharedData {
     ///      is `finished == false`, so absence + exact-id alone cannot steal it;
     ///   3. the `OwnerInflightAbsent` reason an absent row yields still enforces
     ///      the `>= 120s` age gate on top (defense-in-depth, R3-4).
-    pub(in crate::services::discord) fn is_readopted_mailbox_owner(
+    pub fn is_readopted_mailbox_owner(
         &self,
         provider: &ProviderKind,
         channel_id: u64,
@@ -214,18 +214,14 @@ impl SharedData {
     /// #4370: drop the ledger entry once it can no longer be correct — after a
     /// successful reclaim frees the mailbox. (Stale entries are already inert, but
     /// evicting keeps the map bounded and makes the "reclaimed once" edge explicit.)
-    pub(in crate::services::discord) fn evict_readopted_mailbox_owner(
-        &self,
-        provider: &ProviderKind,
-        channel_id: u64,
-    ) {
+    pub fn evict_readopted_mailbox_owner(&self, provider: &ProviderKind, channel_id: u64) {
         self.readopted_mailbox_ledger
             .entries
             .remove(&(provider.clone(), channel_id));
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn readopted_mailbox_turn_pin_for_test(
+    pub fn readopted_mailbox_turn_pin_for_test(
         &self,
         provider: &ProviderKind,
         channel_id: u64,

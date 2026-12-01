@@ -744,7 +744,7 @@ class Partition(unittest.TestCase):
         p = vistool.load_partition(HERE.parent / "partition.json")
         self.assertRegex(p["base"], r"^[0-9a-f]{40}$")
         self.assertEqual(p["order"], ["KRX", "KE", "DL", "ROOT"])
-        self.assertEqual({k: len(v) for k, v in p["crates"].items()}, {"KRX": 86, "KE": 85, "DL": 97, "ROOT": 45})
+        self.assertEqual({k: len(v) for k, v in p["crates"].items()}, {"KRX": 86, "KE": 85, "DL": 98, "ROOT": 45})
 
     def test_manifests(self):
         text = '[package]\nname = "agentdesk"\n\n[workspace]\nmembers = ["crates/x"]\n\n[lib]\npath = "src/lib.rs"\n\n' \

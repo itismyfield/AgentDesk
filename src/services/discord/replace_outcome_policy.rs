@@ -36,7 +36,7 @@ pub(super) const WATCHER_FULL_SEND_REWIND_ATTEMPT_CAP: u8 = 3;
 /// surfaces match on. Lets the pure policy decide disposition from the variant
 /// alone, while the call sites keep destructuring the payload fields they log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReplaceOutcomeKind {
+pub enum ReplaceOutcomeKind {
     EditedOriginal,
     SentFallbackAfterEditFailure,
     PartialContinuationFailure,
@@ -48,7 +48,7 @@ impl ReplaceOutcomeKind {
     /// surfaces' `match` arms do. Production calls this so the watcher's
     /// relay-plan decision is derived from the real outcome, not a hardcoded
     /// variant.
-    pub(super) fn of<E>(result: &Result<ReplaceLongMessageOutcome, E>) -> Self {
+    pub fn of<E>(result: &Result<ReplaceLongMessageOutcome, E>) -> Self {
         match result {
             Ok(ReplaceLongMessageOutcome::EditedOriginal) => Self::EditedOriginal,
             Ok(ReplaceLongMessageOutcome::SentFallbackAfterEditFailure { .. }) => {
@@ -73,7 +73,7 @@ pub(super) struct WatcherTerminalRelayPlan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WatcherSendFailureClass {
+pub enum WatcherSendFailureClass {
     Transient,
     Permanent,
     RollbackIncomplete,
@@ -91,7 +91,7 @@ impl WatcherSendFailureClass {
 
 const WATCHER_SEND_FAILURE_CLASS_PREFIX: &str = "[agentdesk-watcher-send-failure-class:";
 
-pub(in crate::services::discord) fn watcher_send_failure_classified_message(
+pub fn watcher_send_failure_classified_message(
     class: WatcherSendFailureClass,
     message: impl std::fmt::Display,
 ) -> String {
@@ -114,7 +114,7 @@ fn parse_watcher_send_failure_class_marker(message: &str) -> Option<WatcherSendF
     }
 }
 
-pub(in crate::services::discord) fn strip_watcher_send_failure_class_marker(message: &str) -> &str {
+pub fn strip_watcher_send_failure_class_marker(message: &str) -> &str {
     let mut unmarked = message;
     loop {
         let Some(rest) = unmarked.strip_prefix(WATCHER_SEND_FAILURE_CLASS_PREFIX) else {
@@ -243,7 +243,7 @@ pub(in crate::services::discord) fn classify_watcher_send_failure_message(
 
 /// Classify a boxed send error: prefer typed serenity HTTP status when the
 /// source chain still has it, then fall back to the flattened Display string.
-pub(in crate::services::discord) fn classify_watcher_send_failure(
+pub fn classify_watcher_send_failure(
     error: &(dyn std::error::Error + 'static),
 ) -> WatcherSendFailureClass {
     let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
@@ -320,7 +320,7 @@ pub(super) fn watcher_terminal_relay_plan(kind: ReplaceOutcomeKind) -> WatcherTe
 /// preserved `SentFallbackAfterEditFailure` are committed; the partial-send and
 /// transport failures are not. Shared by the surfaces' "delivered?" decisions
 /// (standby's bool return, the watcher's `relay_ok`).
-pub(super) fn relay_outcome_is_committed(kind: ReplaceOutcomeKind) -> bool {
+pub fn relay_outcome_is_committed(kind: ReplaceOutcomeKind) -> bool {
     watcher_terminal_relay_plan(kind).relay_ok
 }
 
@@ -344,7 +344,7 @@ pub(super) fn watcher_full_send_failure_retry_plan() -> WatcherTerminalRelayPlan
 /// msg_id is preserved (never deleted) and the turn is still treated as
 /// delivered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum EditFailFallbackDisposition {
+pub enum EditFailFallbackDisposition {
     /// Fallback send succeeded — treat as delivered AND keep the original
     /// message (the #2757 preserve arm).
     DeliveredPreserveOriginal,
@@ -353,7 +353,7 @@ pub(super) enum EditFailFallbackDisposition {
 /// The sink/standby disposition for `SentFallbackAfterEditFailure`. Centralizes
 /// the #2757 rule so a cutover that re-introduces a delete is caught: this must
 /// stay `DeliveredPreserveOriginal` (delivered = true, delete_original = false).
-pub(super) fn edit_fail_fallback_disposition() -> EditFailFallbackDisposition {
+pub fn edit_fail_fallback_disposition() -> EditFailFallbackDisposition {
     EditFailFallbackDisposition::DeliveredPreserveOriginal
 }
 
@@ -362,7 +362,7 @@ impl EditFailFallbackDisposition {
     /// arm.) The committed/delivered status of the fallback is decided by
     /// [`relay_outcome_is_committed`]; this disposition's sole job is the
     /// preserve-vs-delete datum.
-    pub(super) fn deletes_original(self) -> bool {
+    pub fn deletes_original(self) -> bool {
         match self {
             Self::DeliveredPreserveOriginal => false,
         }

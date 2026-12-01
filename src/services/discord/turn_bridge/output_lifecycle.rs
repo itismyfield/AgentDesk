@@ -1,5 +1,5 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BridgeOutputOwner {
+pub enum BridgeOutputOwner {
     /// Watcher already owns live assistant relay for this turn; bridge must not
     /// duplicate the terminal response.
     WatcherRelay,
@@ -7,7 +7,7 @@ pub(crate) enum BridgeOutputOwner {
     StandbyRelay,
 }
 
-pub(crate) fn classify_bridge_output_owner(
+pub fn classify_bridge_output_owner(
     standby_relay_owns_output: bool,
     bridge_relay_delegated_to_watcher: bool,
 ) -> Option<BridgeOutputOwner> {

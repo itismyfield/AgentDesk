@@ -25,7 +25,7 @@ const _: () = assert!(
 
 /// Uses the gateway's cached client, so O shares Legacy's rate limiter and route buckets.
 #[derive(Clone)]
-pub(crate) struct GatewayPort {
+pub struct GatewayPort {
     http: Arc<serenity::Http>,
     bot_id: u64,
     owner: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
@@ -37,7 +37,7 @@ pub(crate) struct GatewayPort {
 }
 
 impl GatewayPort {
-    pub(crate) fn new(http: Arc<serenity::Http>, bot_id: u64) -> Self {
+    pub fn new(http: Arc<serenity::Http>, bot_id: u64) -> Self {
         Self {
             http,
             bot_id,
@@ -49,7 +49,7 @@ impl GatewayPort {
         }
     }
 
-    pub(crate) fn with_owner_scope(
+    pub fn with_owner_scope(
         mut self,
         scope: crate::services::cluster::intake_router_hook::owner_record::output::Scope,
     ) -> Self {
@@ -58,13 +58,13 @@ impl GatewayPort {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn with_repost_base(mut self, base: String) -> Self {
+    pub fn with_repost_base(mut self, base: String) -> Self {
         self.repost_base = Some(base);
         self
     }
 
     /// The re-post transport over this port's client, so both share its route buckets.
-    pub(crate) fn repost_http(&self) -> Result<RepostHttp, Unsupported> {
+    pub fn repost_http(&self) -> Result<RepostHttp, Unsupported> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(base) = &self.repost_base {
             return RepostHttp::at(Arc::clone(&self.http), base.clone())
@@ -75,7 +75,7 @@ impl GatewayPort {
     }
 
     /// The credentials that transport reads with, named without building it.
-    pub(crate) fn repost_credentials(&self) -> String {
+    pub fn repost_credentials(&self) -> String {
         RepostHttp::credentials_of(&self.http)
     }
 }
@@ -328,12 +328,12 @@ impl DiscordPort for GatewayPort {
 }
 
 /// The per-channel delivery lease cells Legacy's watcher and sink contend on.
-pub(crate) struct ChannelLeases {
+pub struct ChannelLeases {
     cell_for: Box<dyn Fn(ChannelId) -> Arc<DeliveryLeaseCell> + Send + Sync>,
 }
 
 impl ChannelLeases {
-    pub(crate) fn from_shared(shared: Arc<SharedData>) -> Self {
+    pub fn from_shared(shared: Arc<SharedData>) -> Self {
         Self {
             cell_for: Box::new(move |channel| shared.delivery_lease(channel)),
         }
@@ -341,7 +341,7 @@ impl ChannelLeases {
 }
 
 /// Releases the lease when the piece's result is recorded or the writer gives up on it.
-pub(crate) struct OLeaseHold {
+pub struct OLeaseHold {
     cell: Arc<DeliveryLeaseCell>,
     key: DeliveryLeaseKey,
     serial: u64,

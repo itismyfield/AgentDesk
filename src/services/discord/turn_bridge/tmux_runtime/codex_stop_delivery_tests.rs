@@ -1,4 +1,5 @@
 //! Real mailbox command admission, canonical PG rows, binding logs and Herdr socket effects.
+use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery::{
     HerdrDelivery, HerdrNotSent, HerdrStop, admit_herdr_command, interrupt_herdr,
 };
@@ -15,9 +16,8 @@ use crate::services::discord::turn_bridge::tmux_runtime::stop_host::StopTarget;
 use crate::services::discord::turn_bridge::tmux_runtime::stop_host::tests::{
     Fixture, Mark, mark, run,
 };
-use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
 use crate::services::provider::cancel_token_claude_interrupt::{
-    HerdrSubmission, HerdrTurnStart, herdr_stop_settlement_available,
+    HERDR_CANCEL_OVERRIDE, HerdrSubmission, HerdrTurnStart, herdr_stop_settlement_available,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
@@ -25,8 +25,7 @@ use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as event
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::Ordering};
 
 #[test]
 fn herdr_delivery_sends_once_for_both_providers() {
@@ -76,7 +75,7 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
         .into_iter()
         .enumerate()
     {
-        let case = runtime.block_on(Case::new(&pool, root.path(), provider, 10 + n as u64));
+        let case = runtime.block_on(Case::new(make, &pool, root.path(), provider, 10 + n as u64));
         let _registry = case.rig.registry_on_this_thread();
         check(&case, &fx, &runtime);
     }
@@ -224,7 +223,7 @@ fn stale_fence(provider: ProviderKind, identity: bool) {
     run(async {
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let case = Case::new(&pool, root.path(), provider.clone(), 90).await;
+        let case = Case::new(make, &pool, root.path(), provider.clone(), 90).await;
         let _registry = case.rig.registry_on_this_thread();
         let (path, owner) = (case.path.clone(), case.owner.clone());
         *AFTER_IDENTITY.lock().unwrap() = Some(Box::new(move || {
@@ -281,7 +280,7 @@ fn herdr_http_preserve_keeps_conflict_and_cannot_cancel_token_pg() {
             .into_iter()
             .enumerate()
         {
-            let case = Case::new(&pool, root.path(), provider, 200 + n as u64).await;
+            let case = Case::new(make, &pool, root.path(), provider, 200 + n as u64).await;
             let _registry = case.rig.registry_on_this_thread();
             let registry = crate::services::discord::health::HealthRegistry::new();
             registry
@@ -332,6 +331,7 @@ fn herdr_uncertain_escape_spends_claim_and_gate_mismatch_writes_nothing() {
         {
             for uncertain in [false, true] {
                 let case = Case::new(
+                    make,
                     &pool,
                     root.path(),
                     provider.clone(),
@@ -391,7 +391,7 @@ fn herdr_cancel_generation_adds_no_cleanup_authority_pg() {
             .into_iter()
             .enumerate()
         {
-            let case = Case::new(&pool, root.path(), provider, 400 + n as u64).await;
+            let case = Case::new(make, &pool, root.path(), provider, 400 + n as u64).await;
             let _registry = case.rig.registry_on_this_thread();
             assert_eq!(case.delivery("/cc stop").await, HerdrDelivery::Sent);
             assert_eq!(case.escapes(), 1);

@@ -1,5 +1,5 @@
 tokio::task_local! {
-    pub(in crate::services::discord) static RECORD_REGISTRY_LOCK:
+    pub static RECORD_REGISTRY_LOCK:
         (std::path::PathBuf, std::sync::Arc<std::sync::atomic::AtomicBool>);
 }
 

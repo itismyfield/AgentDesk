@@ -8,7 +8,7 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 
-pub(crate) trait ChannelRuntimeLookup: Send + Sync {
+pub trait ChannelRuntimeLookup: Send + Sync {
     fn shared_for_provider_on_channel<'a>(
         &'a self,
         provider: &'a ProviderKind,
@@ -17,12 +17,12 @@ pub(crate) trait ChannelRuntimeLookup: Send + Sync {
 }
 
 #[derive(Clone)]
-pub(crate) struct UnboundRuntimeSnapshot {
+pub struct UnboundRuntimeSnapshot {
     pub generation: u64,
     pub entries: Vec<(String, Arc<SharedData>)>,
 }
 
-pub(crate) trait RuntimeHealth: Any + ChannelRuntimeLookup {
+pub trait RuntimeHealth: Any + ChannelRuntimeLookup {
     fn registered_token_hashes<'a>(
         &'a self,
         provider: &'a ProviderKind,
@@ -51,7 +51,7 @@ pub(crate) trait RuntimeHealth: Any + ChannelRuntimeLookup {
 }
 
 #[derive(Default)]
-pub(in crate::services) struct WeakRuntimeHealth(Option<Weak<dyn RuntimeHealth>>);
+pub struct WeakRuntimeHealth(Option<Weak<dyn RuntimeHealth>>);
 
 impl<T: RuntimeHealth> From<&Arc<T>> for WeakRuntimeHealth {
     fn from(registry: &Arc<T>) -> Self {
@@ -61,7 +61,7 @@ impl<T: RuntimeHealth> From<&Arc<T>> for WeakRuntimeHealth {
 }
 
 impl WeakRuntimeHealth {
-    pub(in crate::services::discord) fn upgrade(&self) -> Option<Arc<dyn RuntimeHealth>> {
+    pub fn upgrade(&self) -> Option<Arc<dyn RuntimeHealth>> {
         self.0.as_ref()?.upgrade()
     }
 }

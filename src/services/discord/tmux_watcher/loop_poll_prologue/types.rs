@@ -1,13 +1,11 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct WatcherSourceAuthority {
-    pub(in crate::services::discord) source_file:
-        crate::services::cluster::stream_relay::SourceFileIdentity,
-    pub(in crate::services::discord) generation_mtime_ns: i64,
-    pub(in crate::services::discord) reset_incarnation: u64,
-    pub(in crate::services::discord) source_stamp:
-        Option<crate::services::cluster::stream_relay::SourceStamp>,
+pub struct WatcherSourceAuthority {
+    pub source_file: crate::services::cluster::stream_relay::SourceFileIdentity,
+    pub generation_mtime_ns: i64,
+    pub reset_incarnation: u64,
+    pub source_stamp: Option<crate::services::cluster::stream_relay::SourceStamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

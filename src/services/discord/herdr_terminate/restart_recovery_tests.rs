@@ -41,7 +41,7 @@ async fn seeded(
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (shared, _) =
-        crate::services::discord::host_teardown_gate::test_support::runtime(&pool).await;
+        crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
     let key = format!(
         "claude/{}/{}:AgentDesk-claude-restart-recovery",
         shared.token_hash,

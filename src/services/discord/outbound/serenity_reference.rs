@@ -17,14 +17,14 @@ use crate::services::discord::id_bridge::{
 };
 use crate::services::discord::{SharedData, rate_limit_wait};
 
-pub(crate) mod recovery_notice;
+pub mod recovery_notice;
 
 struct SerenityReferenceOutboundClient {
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
 }
 
-pub(in crate::services::discord) async fn send_referenced_lifecycle_notice(
+pub async fn send_referenced_lifecycle_notice(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
     channel_id: ChannelId,

@@ -38,7 +38,7 @@ pub(super) async fn bootstrap_claimed_turn(
 #[cfg(test)]
 mod recap_cleanup_tests {
     use super::*;
-    use crate::services::discord::session_idle_cleanup::recap_cleanup_tests::{
+    use crate::services::discord::session_idle_cleanup::test_support::{
         assert_cleared, discord, pointer, seed_for_channel,
     };
     use std::sync::atomic::Ordering;

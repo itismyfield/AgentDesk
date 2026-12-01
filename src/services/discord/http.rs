@@ -110,7 +110,7 @@ fn channel_message_builder(
 /// in the delivery-lease consolidation (it must not break directed pings).
 use crate::services::message_outbox::mentions::relay_allowed_mentions;
 
-pub(in crate::services::discord) async fn send_channel_message(
+pub async fn send_channel_message(
     http: &serenity::Http,
     channel_id: ChannelId,
     content: &str,
@@ -124,7 +124,7 @@ pub(in crate::services::discord) async fn send_channel_message(
 }
 
 /// Preserve the SDK reply's author-ping behavior while applying the relay policy.
-pub(in crate::services::discord) async fn send_channel_message_reply(
+pub async fn send_channel_message_reply(
     http: &serenity::Http,
     original: &Message,
     content: impl Into<String>,
@@ -141,7 +141,7 @@ pub(in crate::services::discord) async fn send_channel_message_reply(
         .await
 }
 
-pub(in crate::services::discord) async fn dispatch_channel_message(
+pub async fn dispatch_channel_message(
     http: &serenity::Http,
     channel_id: ChannelId,
     message: CreateMessage,
@@ -261,7 +261,7 @@ pub(in crate::services::discord) async fn send_channel_message_with_required_ref
 }
 
 /// Send control components through the ordinary channel request boundary.
-pub(in crate::services::discord) async fn send_channel_message_with_components(
+pub async fn send_channel_message_with_components(
     http: &serenity::Http,
     channel_id: ChannelId,
     content: &str,
@@ -292,7 +292,7 @@ fn channel_edit_builder(
 }
 
 /// Edit interactive components, preserving the current body when content is absent.
-pub(in crate::services::discord) async fn edit_channel_message_with_components<'a>(
+pub async fn edit_channel_message_with_components<'a>(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -304,7 +304,7 @@ pub(in crate::services::discord) async fn edit_channel_message_with_components<'
     dispatch_channel_edit(http, channel_id, message_id, edit).await
 }
 
-pub(in crate::services::discord) async fn edit_channel_message(
+pub async fn edit_channel_message(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -331,7 +331,7 @@ async fn dispatch_channel_edit(
 /// Delete a single channel message by id. Errors are propagated; callers
 /// that don't care about Discord-side 404s (already deleted) should wrap
 /// the call in `let _ =`.
-pub(in crate::services::discord) async fn delete_channel_message(
+pub async fn delete_channel_message(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,

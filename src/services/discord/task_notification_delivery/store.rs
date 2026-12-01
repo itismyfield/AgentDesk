@@ -50,7 +50,7 @@ pub(super) use response_chunks::{
 };
 #[cfg(test)]
 pub(super) use response_fence::force_response_deliver_failures;
-pub(in crate::services::discord) use response_fence::{
+pub use response_fence::{
     ExistingResponseDelivery, ResponseDeliveryClaim, ResponseDeliveryClaimOutcome,
     ResponseDeliveryOwner,
 };

@@ -22,7 +22,7 @@ pub(super) async fn hook(point: &'static str) {
     }
 }
 
-pub(in crate::services::discord) fn on(
+pub fn on(
     point: &'static str,
     hook: impl Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync + 'static,
 ) {
@@ -30,7 +30,7 @@ pub(in crate::services::discord) fn on(
 }
 
 /// `hook` at `point` until the guard drops, for a scenario outside this module.
-pub(in crate::services::discord) fn on_while(
+pub fn on_while(
     point: &'static str,
     hook: impl Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync + 'static,
 ) -> Hooked {
@@ -38,7 +38,7 @@ pub(in crate::services::discord) fn on_while(
     Hooked(point)
 }
 
-pub(in crate::services::discord) struct Hooked(&'static str);
+pub struct Hooked(&'static str);
 
 impl Drop for Hooked {
     fn drop(&mut self) {
@@ -47,17 +47,14 @@ impl Drop for Hooked {
     }
 }
 
-pub(in crate::services::discord) async fn settled_tasks() {
+pub async fn settled_tasks() {
     let idle = wait(Duration::from_secs(30), || {
         ENDING.lock().unwrap().is_empty()
     })
     .await;
     assert!(idle, "the end task finished");
 }
-pub(in crate::services::discord) async fn wait(
-    limit: Duration,
-    mut done: impl FnMut() -> bool,
-) -> bool {
+pub async fn wait(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if done() {
@@ -68,6 +65,6 @@ pub(in crate::services::discord) async fn wait(
     done()
 }
 
-pub(in crate::services::discord) const PRIOR: u64 = 4;
+pub const PRIOR: u64 = 4;
 
-pub(in crate::services::discord) const CURRENT: u64 = 5;
+pub const CURRENT: u64 = 5;

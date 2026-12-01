@@ -4,10 +4,7 @@ use std::fs;
 use std::path::Path;
 
 /// Scan for provider-specific skills available to this bot.
-pub(in crate::services) fn scan_skills(
-    provider: &ProviderKind,
-    project_path: Option<&str>,
-) -> Vec<(String, String)> {
+pub fn scan_skills(provider: &ProviderKind, project_path: Option<&str>) -> Vec<(String, String)> {
     if let Some(root) = crate::config::runtime_root() {
         let _ = crate::runtime_layout::sync_managed_skills(&root);
     }
@@ -108,7 +105,7 @@ fn skill_dir_fingerprint(provider: &ProviderKind) -> (usize, u64) {
 }
 
 /// Like `skill_dir_fingerprint` but also includes project-level skill directories.
-pub(in crate::services::discord) fn skill_dir_fingerprint_with_projects(
+pub fn skill_dir_fingerprint_with_projects(
     provider: &ProviderKind,
     project_paths: &[String],
 ) -> (usize, u64) {

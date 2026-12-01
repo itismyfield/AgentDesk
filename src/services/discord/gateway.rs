@@ -30,14 +30,14 @@ use formatting::ReplaceLongMessageOutcome;
 mod outbound_messages;
 #[cfg(test)]
 use self::outbound_messages::await_answer_flush_if_queued_notice;
-pub(super) use self::outbound_messages::{
+pub use self::outbound_messages::{
     ClassifiedOutboundEditError, ClassifiedOutboundPostError, edit_intake_placeholder,
     edit_outbound_message, edit_outbound_message_classified, send_intake_placeholder,
     send_outbound_message, send_outbound_message_with_nonce_classified,
 };
 use outbound_messages::outbound_delivery_error;
 
-pub(super) type GatewayFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type GatewayFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 fn watcher_classified_failure_message(
     class: super::replace_outcome_policy::WatcherSendFailureClass,
@@ -58,7 +58,7 @@ fn watcher_classified_error_string(error: &(dyn std::error::Error + 'static)) ->
 pub(in crate::services::discord) const SYNTHETIC_MESSAGE_EDIT_ERROR: &str =
     "Unknown Message: synthetic id has no Discord message";
 
-pub(super) trait TurnGateway: Send + Sync {
+pub trait TurnGateway: Send + Sync {
     fn output_pool(&self) -> Option<&sqlx::PgPool> {
         None
     }
@@ -250,13 +250,13 @@ pub(super) trait TurnGateway: Send + Sync {
 }
 
 #[derive(Clone)]
-pub(super) struct LiveDiscordTurnContext {
-    pub(super) ctx: serenity::Context,
-    pub(super) token: String,
-    pub(super) request_owner: UserId,
+pub struct LiveDiscordTurnContext {
+    pub ctx: serenity::Context,
+    pub token: String,
+    pub request_owner: UserId,
 }
 
-pub(super) struct DiscordGateway {
+pub struct DiscordGateway {
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
     provider: ProviderKind,
@@ -271,11 +271,11 @@ struct SerenityTurnOutboundClient {
 
 mod headless;
 mod headless_exact;
-pub(super) use headless::HeadlessGateway;
-pub(super) use headless_exact::HeadlessExactGateway;
+pub use headless::HeadlessGateway;
+pub use headless_exact::HeadlessExactGateway;
 
 impl DiscordGateway {
-    pub(super) fn new(
+    pub fn new(
         http: Arc<serenity::Http>,
         shared: Arc<SharedData>,
         provider: ProviderKind,
@@ -500,7 +500,7 @@ fn dispatch_post_error(error: serenity::Error) -> DispatchMessagePostError {
 
 /// Drain non-head merged-source mappings, preserving the head and cards with surviving owners.
 /// Return teardown tokens so the caller performs guarded HTTP deletions.
-pub(super) async fn drain_merged_queued_placeholders(
+pub async fn drain_merged_queued_placeholders(
     shared: &SharedData,
     channel_id: ChannelId,
     head_message_id: MessageId,

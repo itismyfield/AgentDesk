@@ -22,7 +22,7 @@ static PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<u32, u32>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", unix)))]
 pub(super) fn take_sigint_test_events() -> Vec<u32> {
     let mut events = SIGINT_TEST_EVENTS
         .lock()
@@ -360,7 +360,7 @@ thread_local! {
 
 /// Runs `test` with this thread's SIGINTs sent for real as well as recorded.
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub(in crate::services::discord) fn with_real_sigint<T>(test: impl FnOnce() -> T) -> T {
+pub fn with_real_sigint<T>(test: impl FnOnce() -> T) -> T {
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {

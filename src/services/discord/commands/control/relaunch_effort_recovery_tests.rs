@@ -1,6 +1,7 @@
 //! What an effort restart leaves for the launch and for a restarted server.
 
 use super::*;
+use crate::services::discord::commands::config::provider_settings::ProviderSettingsExt;
 use crate::services::discord::commands::effort_restart::resume_owed;
 
 // A server that stopped after recording a ready continuation and before queueing it admits it on

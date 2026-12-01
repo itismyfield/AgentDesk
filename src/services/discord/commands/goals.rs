@@ -1,4 +1,5 @@
 use super::super::{Context, Error, check_auth};
+use super::config::provider_settings::ProviderSettingsExt;
 use super::config::{
     channel_codex_goals_setting, codex_goals_supported, effective_provider_for_channel,
     fallback_channel_name_for_feature_toggle, session_toggle_reset_line,

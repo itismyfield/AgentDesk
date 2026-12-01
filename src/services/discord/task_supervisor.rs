@@ -7,13 +7,13 @@ use futures::FutureExt;
 
 use super::SharedData;
 use crate::utils::observed_task::panic_payload_summary;
-pub(in crate::services::discord) use crate::utils::observed_task::spawn_observed;
-pub(in crate::services::discord) mod watcher_completion;
+pub use crate::utils::observed_task::spawn_observed;
+pub mod watcher_completion;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "task_supervisor/watcher_spawn_observation_tests.rs"]
-pub(in crate::services::discord) mod watcher_spawn_observation;
+pub mod watcher_spawn_observation;
 
-pub(in crate::services::discord) fn spawn_observed_tmux_watcher<F>(
+pub fn spawn_observed_tmux_watcher<F>(
     task_name: &'static str,
     shared: Arc<SharedData>,
     tmux_session_name: String,

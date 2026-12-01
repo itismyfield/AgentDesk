@@ -43,7 +43,7 @@ impl Drop for Slot {
     }
 }
 
-pub(super) struct OriginalRegistration {
+pub struct OriginalRegistration {
     _permit: OwnedRwLockReadGuard<()>,
     _slot: Arc<Slot>,
     cancel: Weak<CancelToken>,
@@ -51,7 +51,7 @@ pub(super) struct OriginalRegistration {
 }
 
 #[derive(Clone)]
-pub(super) struct RecoveryRegistration {
+pub struct RecoveryRegistration {
     slot: Option<Arc<Slot>>,
     _permit: Option<Arc<OwnedRwLockWriteGuard<()>>>,
 }
@@ -139,7 +139,7 @@ fn slot(provider: &ProviderKind, channel_id: u64) -> Arc<Slot> {
     new
 }
 
-pub(super) fn is_live(provider: &ProviderKind, channel_id: u64) -> bool {
+pub fn is_live(provider: &ProviderKind, channel_id: u64) -> bool {
     if !registers(provider) {
         return false;
     }
@@ -152,7 +152,7 @@ pub(super) fn is_live(provider: &ProviderKind, channel_id: u64) -> bool {
     !originals.is_empty()
 }
 
-pub(super) fn retain_original(
+pub fn retain_original(
     provider: &ProviderKind,
     channel_id: u64,
     cancel: &Arc<CancelToken>,
@@ -205,7 +205,7 @@ async fn register_original(
 }
 
 // Register before exposing the row; a recovery already in progress gets a bounded wait.
-pub(super) async fn register_or_requeue(
+pub async fn register_or_requeue(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &InflightTurnState,
@@ -214,7 +214,7 @@ pub(super) async fn register_or_requeue(
     register_for_turn(shared, provider, state, cancel, true).await
 }
 
-pub(super) async fn register_without_requeue(
+pub async fn register_without_requeue(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &InflightTurnState,
@@ -269,7 +269,7 @@ async fn register_for_turn(
 
 /// Releases an unstarted turn's mailbox claim and, when asked, front-requeues its prompt
 /// behind the slow backstop only; returns whether the prompt is queued for a retry.
-pub(super) async fn defer_unstarted_turn(
+pub async fn defer_unstarted_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &InflightTurnState,
@@ -340,10 +340,7 @@ pub(super) async fn defer_unstarted_turn(
     accepted
 }
 
-pub(super) fn try_recovery(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Result<RecoveryRegistration, ()> {
+pub fn try_recovery(provider: &ProviderKind, channel_id: u64) -> Result<RecoveryRegistration, ()> {
     admit_recovery(
         provider,
         channel_id,
@@ -352,7 +349,7 @@ pub(super) fn try_recovery(
 }
 
 /// Watcher respawn yields to every registered original, Claude included.
-pub(super) fn try_respawn_recovery(
+pub fn try_respawn_recovery(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> Result<RecoveryRegistration, ()> {
@@ -410,12 +407,12 @@ fn admit_recovery(
 }
 
 impl RecoveryRegistration {
-    pub(super) fn is_guarded(&self) -> bool {
+    pub fn is_guarded(&self) -> bool {
         self.slot.is_some()
     }
 
     // Allocate before entering the scope so nested recovery futures do not grow caller stacks.
-    pub(super) fn run<T>(&self, future: impl Future<Output = T>) -> impl Future<Output = T> {
+    pub fn run<T>(&self, future: impl Future<Output = T>) -> impl Future<Output = T> {
         let future = Box::pin(future);
         let registration = self.clone();
         async move {
@@ -445,7 +442,7 @@ async fn fence_handback(
 
 /// Stops one channel's handback between its claim release and its front requeue.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod handback_gap {
+pub mod handback_gap {
     use std::collections::{HashMap, HashSet};
     use std::sync::{Arc, Mutex};
 
@@ -456,7 +453,7 @@ pub(crate) mod handback_gap {
     static GAPS: Mutex<Option<HashMap<u64, Gap>>> = Mutex::new(None);
     static MEMORY_ACKS: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
 
-    pub(crate) fn arm_memory_ack_on_persistence_failure(channel: u64) {
+    pub fn arm_memory_ack_on_persistence_failure(channel: u64) {
         MEMORY_ACKS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -479,7 +476,7 @@ pub(crate) mod handback_gap {
     }
 
     /// Returns (reached, resume) for the channel's next handback.
-    pub(crate) fn arm(channel: u64) -> Gap {
+    pub fn arm(channel: u64) -> Gap {
         let gap = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let mut gaps = GAPS.lock().unwrap_or_else(|e| e.into_inner());
         gaps.get_or_insert_with(HashMap::new)
@@ -502,6 +499,18 @@ pub(crate) mod handback_gap {
 #[cfg(all(test, unix))]
 #[path = "live_bridge/guard_tests.rs"]
 mod tests;
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub async fn registered_original_for_test(
+    channel: u64,
+) -> (Arc<CancelToken>, Arc<OriginalRegistration>) {
+    let token = Arc::new(CancelToken::new());
+    let original = register_original(&ProviderKind::Codex, channel, &token)
+        .await
+        .unwrap()
+        .unwrap();
+    (token, original)
+}
 
 #[cfg(all(test, unix))]
 #[path = "live_bridge/log_flood_tests.rs"]

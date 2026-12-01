@@ -1,13 +1,13 @@
 use super::*;
 use crate::services::{agent_protocol::RuntimeHandoffKind, discord::inflight::CodexRange};
 
-pub(crate) struct TerminalOutcomeDeliveryContext {
+pub struct TerminalOutcomeDeliveryContext {
     pub(in crate::services::discord::turn_bridge) preloop_receipt_confirmed: bool,
     pub(in crate::services::discord::turn_bridge) entry_was_rowless: bool,
     pub(in crate::services::discord::turn_bridge) watcher_delivery_pin:
         Option<WatcherClaimIncarnation>,
     pub(in crate::services::discord::turn_bridge) channel_id: ChannelId,
-    pub(crate) user_msg_id: Option<MessageId>,
+    pub user_msg_id: Option<MessageId>,
     pub(in crate::services::discord::turn_bridge) current_msg_id: MessageId,
     pub(in crate::services::discord::turn_bridge) status_panel_msg_id: Option<MessageId>,
     pub(in crate::services::discord::turn_bridge) cancelled: bool,
@@ -17,11 +17,11 @@ pub(crate) struct TerminalOutcomeDeliveryContext {
     pub(in crate::services::discord::turn_bridge) tmux_last_offset: Option<u64>,
     pub(in super::super) codex_tui_terminal_range: Option<CodexRange>,
     pub(in crate::services::discord::turn_bridge) watcher_owner_channel_id: ChannelId,
-    pub(crate) watcher_handoff_claim_outcome: WatcherHandoffClaimOutcome,
+    pub watcher_handoff_claim_outcome: WatcherHandoffClaimOutcome,
     pub(in crate::services::discord::turn_bridge) bridge_created_response_placeholder_msg_id:
         Option<MessageId>,
-    pub(crate) bridge_relay_delegated_to_watcher: bool,
-    pub(crate) bridge_output_owner: Option<BridgeOutputOwner>,
+    pub bridge_relay_delegated_to_watcher: bool,
+    pub bridge_output_owner: Option<BridgeOutputOwner>,
     pub(in crate::services::discord::turn_bridge) should_complete_work_dispatch_after_delivery:
         bool,
     pub(in crate::services::discord::turn_bridge) should_fail_dispatch_after_delivery: bool,
@@ -42,11 +42,11 @@ pub(crate) struct TerminalOutcomeDeliveryContext {
     pub(in crate::services::discord::turn_bridge) transcript_terminal_error: bool,
 }
 
-pub(crate) struct TerminalOutcomeDeliveryState {
+pub struct TerminalOutcomeDeliveryState {
     pub(in crate::services::discord::turn_bridge) shared_owned: Arc<SharedData>,
-    pub(crate) gateway: Arc<dyn TurnGateway>,
+    pub gateway: Arc<dyn TurnGateway>,
     pub(in crate::services::discord::turn_bridge) provider: ProviderKind,
-    pub(crate) cancel_token: Arc<crate::services::provider::CancelToken>,
+    pub cancel_token: Arc<crate::services::provider::CancelToken>,
     pub(in crate::services::discord::turn_bridge) turn_id: String,
     pub(in crate::services::discord::turn_bridge) user_text_owned: String,
     pub(in crate::services::discord::turn_bridge) adk_session_key: Option<String>,
@@ -54,7 +54,7 @@ pub(crate) struct TerminalOutcomeDeliveryState {
     pub(in crate::services::discord::turn_bridge) dispatch_id: Option<String>,
     pub(in crate::services::discord::turn_bridge) new_session_id: Option<String>,
     pub(in crate::services::discord::turn_bridge) new_raw_provider_session_id: Option<String>,
-    pub(crate) full_response: String,
+    pub full_response: String,
     pub(in crate::services::discord::turn_bridge) active_background_child_session_ids: Vec<i64>,
     pub(in crate::services::discord::turn_bridge) pending_long_running_open_after_state_save:
         PendingLongRunningOpenAfterStateSave,
@@ -62,7 +62,7 @@ pub(crate) struct TerminalOutcomeDeliveryState {
         PendingLongRunningRetargetAfterStateSave,
     pub(in crate::services::discord::turn_bridge) long_running_placeholder_active:
         LongRunningPlaceholderActive,
-    pub(crate) inflight_state: InflightTurnState,
+    pub inflight_state: InflightTurnState,
     pub(in crate::services::discord::turn_bridge) api_friction_reports:
         Vec<crate::services::api_friction::ApiFrictionReport>,
     pub(in crate::services::discord::turn_bridge) review_dispatch_warning: Option<String>,
@@ -71,17 +71,17 @@ pub(crate) struct TerminalOutcomeDeliveryState {
     pub(in crate::services::discord::turn_bridge) terminal_full_replay_cleanup_msg_ids:
         Vec<MessageId>,
     pub(in crate::services::discord::turn_bridge) resume_failure_detected: bool,
-    pub(crate) response_sent_offset: usize,
+    pub response_sent_offset: usize,
 }
 
-pub(crate) enum TerminalOutcomeDeliveryOutcome {
+pub enum TerminalOutcomeDeliveryOutcome {
     Completed,
     DeferredToCustody { key: String },
     DeferredToOwner,
     Unresolved { error: String },
 }
 
-pub(crate) struct TerminalOutcomeDeliveryOutput {
+pub struct TerminalOutcomeDeliveryOutput {
     pub(in crate::services::discord::turn_bridge) outcome: TerminalOutcomeDeliveryOutcome,
     pub(in crate::services::discord::turn_bridge) shared_owned: Arc<SharedData>,
     pub(in crate::services::discord::turn_bridge) gateway: Arc<dyn TurnGateway>,
@@ -104,7 +104,7 @@ pub(crate) struct TerminalOutcomeDeliveryOutput {
         PendingLongRunningRetargetAfterStateSave,
     pub(in crate::services::discord::turn_bridge) long_running_placeholder_active:
         LongRunningPlaceholderActive,
-    pub(crate) inflight_state: InflightTurnState,
+    pub inflight_state: InflightTurnState,
     pub(in crate::services::discord::turn_bridge) api_friction_reports:
         Vec<crate::services::api_friction::ApiFrictionReport>,
     pub(in crate::services::discord::turn_bridge) status_panel_terminal_committed: bool,
@@ -114,7 +114,7 @@ pub(crate) struct TerminalOutcomeDeliveryOutput {
         Option<followup_requeue::FollowupRequeueOutcome>,
     pub(in crate::services::discord::turn_bridge) preserve_inflight_for_cleanup_retry: bool,
     pub(in crate::services::discord::turn_bridge) bridge_skip_holder_owns_inflight: bool,
-    pub(crate) terminal_delivery_committed: bool,
+    pub terminal_delivery_committed: bool,
     pub(in crate::services::discord::turn_bridge) resume_failure_detected: bool,
     pub(in crate::services::discord::turn_bridge) auto_retry: AutoRetry,
     pub(in crate::services::discord::turn_bridge) terminal_empty_response_notice: Option<String>,

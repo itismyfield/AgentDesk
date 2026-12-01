@@ -36,7 +36,7 @@ use std::time::Instant;
 /// reaches each milestone. Every field is `Copy`, so the struct threads through
 /// the loop by value with zero heap cost.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct BridgeLatencySpans {
+pub struct BridgeLatencySpans {
     /// Bridge entry (reuses the loop's `turn_start`). Always present.
     turn_start_at: Instant,
     /// First non-empty un-relayed assistant portion observed by the bridge.
@@ -49,7 +49,7 @@ impl BridgeLatencySpans {
     /// Anchor the spans on the bridge-entry `turn_start` instant. Call once,
     /// reusing the loop's existing monotonic anchor (no new field required).
     #[must_use]
-    pub(crate) fn starting_at(turn_start_at: Instant) -> Self {
+    pub fn starting_at(turn_start_at: Instant) -> Self {
         Self {
             turn_start_at,
             first_output_at: None,

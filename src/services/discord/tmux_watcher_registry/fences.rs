@@ -47,7 +47,7 @@ static EXECUTION_IDENTITY_MODE_OVERRIDE: std::sync::Mutex<Option<ExecutionIdenti
 /// switch brings them back. The switch only chooses whether the identity
 /// conjuncts below are ignored, counted, or enforced. Restoring the fenced
 /// baseline means reverting the T3-A1 PR.
-pub(in crate::services::discord) fn execution_identity_mode() -> ExecutionIdentityMode {
+pub fn execution_identity_mode() -> ExecutionIdentityMode {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(mode) = ExecutionIdentityModeGuard::current(&EXECUTION_IDENTITY_MODE_OVERRIDE) {
         return mode;
@@ -65,19 +65,19 @@ pub(in crate::services::discord) type ExecutionIdentityModeGuard =
 /// Process-global, so callers must already hold whichever test lock serializes
 /// their suite.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn set_execution_identity_mode_for_tests(
+pub fn set_execution_identity_mode_for_tests(
     mode: ExecutionIdentityMode,
 ) -> ExecutionIdentityModeGuard {
     ExecutionIdentityModeGuard::replace(&EXECUTION_IDENTITY_MODE_OVERRIDE, mode)
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::set_delivery_fence_permitted_hook_for_tests;
-pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::{
+pub use crate::services::engine_runtime::relay_state::registry::set_delivery_fence_permitted_hook_for_tests;
+pub use crate::services::engine_runtime::relay_state::registry::{
     TerminalDeliveryFence, WatcherIdentityFence,
 };
 
-pub(in crate::services::discord) fn capture_watcher_identity_fence(
+pub fn capture_watcher_identity_fence(
     mode: ExecutionIdentityMode,
     site: &'static str,
     tmux_session_name: &str,
@@ -100,22 +100,17 @@ pub(super) fn observe_identity(
 
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod test_override {
-    pub(in crate::services::discord) struct TestOverrideGuard<T: Copy + 'static> {
+    pub struct TestOverrideGuard<T: Copy + 'static> {
         cell: &'static std::sync::Mutex<Option<T>>,
         previous: Option<T>,
     }
 
     impl<T: Copy + 'static> TestOverrideGuard<T> {
-        pub(in crate::services::discord) fn current(
-            cell: &std::sync::Mutex<Option<T>>,
-        ) -> Option<T> {
+        pub fn current(cell: &std::sync::Mutex<Option<T>>) -> Option<T> {
             *cell.lock().unwrap_or_else(|poison| poison.into_inner())
         }
 
-        pub(in crate::services::discord) fn replace(
-            cell: &'static std::sync::Mutex<Option<T>>,
-            value: T,
-        ) -> Self {
+        pub fn replace(cell: &'static std::sync::Mutex<Option<T>>, value: T) -> Self {
             let previous = cell
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())

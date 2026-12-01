@@ -11,19 +11,19 @@ use super::SharedData;
 /// one idle-queue listener, while a burst that exceeds the buffer trips
 /// `RecvError::Lagged`; the listener treats that as lost events and reconciles
 /// every queued channel from mailbox snapshots.
-pub(in crate::services::discord) const TURN_COMPLETION_EVENT_BUS_CAPACITY: usize = 64;
+pub const TURN_COMPLETION_EVENT_BUS_CAPACITY: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum TurnCompletionPhase {
+pub enum TurnCompletionPhase {
     MailboxReleased,
     QueueEligible,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct TurnCompletionEvent {
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) turn_id: Option<u64>,
-    pub(in crate::services::discord) phase: TurnCompletionPhase,
+pub struct TurnCompletionEvent {
+    pub channel_id: ChannelId,
+    pub turn_id: Option<u64>,
+    pub phase: TurnCompletionPhase,
 }
 
 impl TurnCompletionEvent {
@@ -45,10 +45,7 @@ impl TurnCompletionEvent {
         }
     }
 
-    pub(in crate::services::discord) fn mailbox_released(
-        channel_id: ChannelId,
-        turn_id: Option<u64>,
-    ) -> Self {
+    pub fn mailbox_released(channel_id: ChannelId, turn_id: Option<u64>) -> Self {
         Self {
             channel_id,
             turn_id,
@@ -56,10 +53,7 @@ impl TurnCompletionEvent {
         }
     }
 
-    pub(in crate::services::discord) fn queue_eligible(
-        channel_id: ChannelId,
-        turn_id: Option<u64>,
-    ) -> Self {
+    pub fn queue_eligible(channel_id: ChannelId, turn_id: Option<u64>) -> Self {
         Self {
             channel_id,
             turn_id,
@@ -67,7 +61,7 @@ impl TurnCompletionEvent {
         }
     }
 
-    pub(in crate::services::discord) fn queue_is_eligible(&self) -> bool {
+    pub fn queue_is_eligible(&self) -> bool {
         self.phase == TurnCompletionPhase::QueueEligible
     }
 }
@@ -102,7 +96,7 @@ pub(in crate::services::discord) fn publish_turn_completion_event(
     }
 }
 
-pub(in crate::services::discord) fn subscribe_turn_completion_events(
+pub fn subscribe_turn_completion_events(
     shared: &SharedData,
 ) -> broadcast::Receiver<TurnCompletionEvent> {
     shared.turn_completion_events.subscribe()
@@ -119,7 +113,7 @@ pub(in crate::services::discord) fn publish_queue_eligible_completion_event(
     );
 }
 
-pub(in crate::services::discord) fn publish_mailbox_release_completion_event(
+pub fn publish_mailbox_release_completion_event(
     shared: &SharedData,
     channel_id: ChannelId,
     turn_id: Option<u64>,
@@ -133,7 +127,7 @@ pub(in crate::services::discord) fn publish_mailbox_release_completion_event(
     }
 }
 
-pub(in crate::services::discord) fn warn_unresolvable_hard_stop_pending_backlog(
+pub fn warn_unresolvable_hard_stop_pending_backlog(
     channel_id: ChannelId,
     has_pending: bool,
     source: &'static str,

@@ -1,7 +1,7 @@
 use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum DispatchTmuxProtection {
+pub enum DispatchTmuxProtection {
     SessionRow {
         dispatch_id: String,
         session_status: String,
@@ -14,7 +14,7 @@ pub(super) enum DispatchTmuxProtection {
 }
 
 impl DispatchTmuxProtection {
-    pub(super) fn log_reason(&self) -> String {
+    pub fn log_reason(&self) -> String {
         match self {
             Self::SessionRow {
                 dispatch_id,
@@ -32,7 +32,7 @@ impl DispatchTmuxProtection {
         }
     }
 
-    pub(super) fn active_dispatch_id(&self) -> Option<&str> {
+    pub fn active_dispatch_id(&self) -> Option<&str> {
         let (dispatch_id, dispatch_status) = match self {
             Self::SessionRow {
                 dispatch_id,
@@ -48,7 +48,7 @@ impl DispatchTmuxProtection {
     }
 }
 
-pub(super) async fn fail_active_dispatch_for_dead_tmux_session(
+pub async fn fail_active_dispatch_for_dead_tmux_session(
     api_port: u16,
     protection: &DispatchTmuxProtection,
     tmux_session_name: &str,
@@ -62,7 +62,7 @@ pub(super) async fn fail_active_dispatch_for_dead_tmux_session(
     true
 }
 
-pub(super) fn resolve_dispatch_tmux_protection(
+pub fn resolve_dispatch_tmux_protection(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,

@@ -25,7 +25,7 @@ struct RegisteredCompletionFooter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) struct CompletionFooterOwner {
+pub struct CompletionFooterOwner {
     pub(in crate::services::discord) user_msg_id: u64,
     pub(in crate::services::discord) started_at_unix: i64,
 }
@@ -61,7 +61,7 @@ fn completion_footer_owner_is_newer_than(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct CompletionFooterEdit {
+pub struct CompletionFooterEdit {
     pub(in crate::services::discord) message_id: MessageId,
     pub(in crate::services::discord) text: String,
     pub(in crate::services::discord) remove_after_edit: bool,
@@ -81,7 +81,7 @@ fn completion_footer_registry() -> &'static Mutex<HashMap<u64, RegisteredComplet
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn register_completion_footer_target(
+pub fn register_completion_footer_target(
     channel_id: ChannelId,
     message_id: MessageId,
     provider: &ProviderKind,
@@ -103,7 +103,7 @@ pub(in crate::services::discord) fn register_completion_footer_target(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn register_completion_footer_target_for_owner(
+pub fn register_completion_footer_target_for_owner(
     channel_id: ChannelId,
     message_id: MessageId,
     owner: CompletionFooterOwner,
@@ -246,7 +246,7 @@ pub(in crate::services::discord) fn register_completion_footer_target_for_owner(
         .map(supersede_edit_from_registered_target)
 }
 
-pub(in crate::services::discord) fn completion_footer_supersede_registered_target_for_owner(
+pub fn completion_footer_supersede_registered_target_for_owner(
     channel_id: ChannelId,
     takeover_owner: Option<CompletionFooterOwner>,
 ) -> Option<CompletionFooterEdit> {
@@ -290,9 +290,7 @@ pub(in crate::services::discord) fn completion_footer_supersede_registered_targe
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn completion_footer_registered_failure_count(
-    channel_id: ChannelId,
-) -> Option<u8> {
+pub fn completion_footer_registered_failure_count(channel_id: ChannelId) -> Option<u8> {
     completion_footer_registry()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -310,7 +308,7 @@ pub(in crate::services::discord) fn completion_footer_has_registered_target(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn completion_footer_edit_for_registered_target_at(
+pub fn completion_footer_edit_for_registered_target_at(
     shared: &SharedData,
     channel_id: ChannelId,
     indicator: &str,
@@ -321,7 +319,7 @@ pub(in crate::services::discord) fn completion_footer_edit_for_registered_target
     )
 }
 
-pub(in crate::services::discord) fn completion_footer_edit_for_registered_target_at_for_owner(
+pub fn completion_footer_edit_for_registered_target_at_for_owner(
     shared: &SharedData,
     channel_id: ChannelId,
     owner: Option<CompletionFooterOwner>,
@@ -438,7 +436,7 @@ pub(in crate::services::discord) fn completion_footer_edit_for_registered_target
     })
 }
 
-pub(in crate::services::discord) fn completion_footer_edit_still_registered(
+pub fn completion_footer_edit_still_registered(
     channel_id: ChannelId,
     edit: &CompletionFooterEdit,
 ) -> bool {
@@ -454,7 +452,7 @@ fn completion_footer_idle_animation_expired(registered_at_unix: i64, now_unix: i
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn completion_footer_record_edit_result(
+pub fn completion_footer_record_edit_result(
     channel_id: ChannelId,
     remove_after_edit: bool,
     edited: bool,
@@ -510,7 +508,7 @@ pub(in crate::services::discord) fn completion_footer_record_committed_text_resu
     recorded
 }
 
-pub(in crate::services::discord) fn completion_footer_record_edit_result_for_edit(
+pub fn completion_footer_record_edit_result_for_edit(
     shared: &SharedData,
     channel_id: ChannelId,
     edit: &CompletionFooterEdit,
@@ -626,9 +624,7 @@ fn freeze_completion_footer_block(block: &str) -> String {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn completion_footer_forget_registered_target(
-    channel_id: ChannelId,
-) {
+pub fn completion_footer_forget_registered_target(channel_id: ChannelId) {
     completion_footer_registry()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

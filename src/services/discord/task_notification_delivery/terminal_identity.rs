@@ -30,7 +30,7 @@ impl TaskCardEvent {
         )
     }
 
-    pub(in crate::services::discord) fn from_task_prompt_with_source_event_id(
+    pub fn from_task_prompt_with_source_event_id(
         channel_id: u64,
         provider: &str,
         session_key: &str,
@@ -90,7 +90,7 @@ impl TaskCardEvent {
         )
     }
 
-    pub(in crate::services::discord) fn from_subagent_prompt_with_source_event_id(
+    pub fn from_subagent_prompt_with_source_event_id(
         channel_id: u64,
         provider: &str,
         session_key: &str,

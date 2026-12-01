@@ -3,7 +3,7 @@
 use super::*;
 
 fn reason(run: &Run) -> Option<&'static str> {
-    diagnostics::last_reason(&run.provider, run.channel.get())
+    last_reason_for_test(&run.provider, run.channel.get())
 }
 
 const GATES: u64 = 1_479_671_399_000_131;

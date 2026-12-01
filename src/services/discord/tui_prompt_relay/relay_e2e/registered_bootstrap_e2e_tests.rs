@@ -172,7 +172,7 @@ async fn seed(trace: Trace, pool: &sqlx::PgPool, own: &str) {
             let raw = wire(&record(&row_owner, "n1", state));
             let key = crate::services::discord::adk_session::build_namespaced_session_key;
             let key = key(own, &ProviderKind::Claude, &tmux_name);
-            let seed_row = crate::services::discord::host_key_derivation::tests::seed_row;
+            let seed_row = crate::services::discord::host_key_derivation::test_support::seed_row;
             seed_row(pool, "claude", Some(own), &key, CHANNEL_ID, Some(raw)).await;
             // The Herdr launch left the marker naming Herdr; an unfinished move back keeps it.
             let marker = crate::services::tmux_common::session_temp_path(&tmux_name, "host_kind");

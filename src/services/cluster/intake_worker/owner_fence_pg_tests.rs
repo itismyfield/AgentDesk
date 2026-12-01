@@ -38,7 +38,7 @@ async fn transfer_at(point: Checkpoint, fail: bool, channel: u64) {
         "claude",
         "token",
         &|| false,
-        crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT,
+        crate::krx_services_tests::intake_worker_executor_tests::PORT,
     )
     .await
     .unwrap();
@@ -112,7 +112,7 @@ async fn owner_fence_tick_legacy_and_current_success_failure_restart_hold_pg() {
                 "claude",
                 "token",
                 &|| cancelled.load(Ordering::SeqCst),
-                crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT,
+                crate::krx_services_tests::intake_worker_executor_tests::PORT,
             )
             .await
             .unwrap();

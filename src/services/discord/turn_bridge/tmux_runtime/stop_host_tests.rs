@@ -597,8 +597,9 @@ async fn a_runtime_clear_refuses_another_hosts_session_before_any_change_pg() {
     use crate::services::discord::health::routine_ports::build_routine_session_controller;
     use crate::services::discord::health::slot_row_host_refusal;
     use crate::services::discord::host_defer_gate::tests::{Case, postgres};
+    use crate::services::discord::host_teardown_fixture_test_host::runtime;
     use crate::services::discord::host_teardown_gate::test_support::{
-        Stored, busy_turn, channel_key, runtime, seed,
+        Stored, busy_turn, channel_key, seed,
     };
     use crate::services::routines::session_control::{
         RoutineSessionCommand::Reset, seed_started_control_session,

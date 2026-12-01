@@ -50,7 +50,7 @@ impl TaskCardEvent {
     }
 
     /// Keep the semantic key across both producers, restarts, and older TTL rows.
-    pub(in crate::services::discord) async fn enqueue_footer_only_marker(
+    pub async fn enqueue_footer_only_marker(
         &self,
         pool: Option<&sqlx::PgPool>,
     ) -> Result<i64, String> {

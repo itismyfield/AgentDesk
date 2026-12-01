@@ -23,23 +23,22 @@ use super::{
 /// can accept `&Arc<SharedData>` from a non-`services::discord` caller
 /// (Phase 3 worker polling loop).
 pub struct SharedData {
-    pub(in crate::services) engine: Arc<EngineRuntime>,
+    pub engine: Arc<EngineRuntime>,
     /// Bot settings — mostly reads, rare writes
-    pub(in crate::services) settings: tokio::sync::RwLock<DiscordBotSettings>,
+    pub settings: tokio::sync::RwLock<DiscordBotSettings>,
     /// Per-channel timestamps of the last Discord API call (for rate limiting)
-    pub(in crate::services) api_timestamps: dashmap::DashMap<ChannelId, tokio::time::Instant>,
+    pub api_timestamps: dashmap::DashMap<ChannelId, tokio::time::Instant>,
     /// Active tmux output watchers for terminal→Discord relay.
-    pub(in crate::services) tmux_watchers: TmuxWatcherRegistry,
+    pub tmux_watchers: TmuxWatcherRegistry,
     /// Per-channel relay coordination state. Unlike `tmux_watchers`, this
     /// entry is preserved across watcher-handle replacements so an outgoing
     /// watcher and an incoming watcher share the same emission-slot atomic
     /// and confirmed-offset watermark. See `TmuxRelayCoord`.
-    pub(in crate::services) tmux_relay_coords:
-        Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
+    pub tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
     /// #3038 cluster F — live-placeholder/status-panel state: cleanup tombstones,
     /// edit controller, live-event feed, and live-event/status-panel gates.
     /// Field docs live on `shared_state::PlaceholderState`; call sites use `shared.ui.*`.
-    pub(in crate::services::discord) ui: PlaceholderState,
+    pub ui: PlaceholderState,
     /// #3038 cluster C — queued-placeholder handoff state (the
     /// `queued_placeholders` mapping, the `queue_exit_placeholder_clears`
     /// sidecar mirror, and the per-channel `queued_placeholders_persist_locks`).
@@ -47,7 +46,7 @@ pub struct SharedData {
     /// `shared_state::QueuedPlaceholderState`; access stays via the inherent
     /// `SharedData` methods that own this cluster (no field-path changes at call
     /// sites).
-    pub(in crate::services::discord) queued: QueuedPlaceholderState,
+    pub queued: QueuedPlaceholderState,
     /// #3082 part B — per-channel answer-flush barrier. Set while a multi-chunk
     /// final answer is being delivered (>1 Discord chunk) by
     /// `send_long_message_raw*`, so a queued-turn notice POST
@@ -57,8 +56,7 @@ pub struct SharedData {
     /// flush can never permanently suppress the queued card. The gate is
     /// cleared by an RAII guard on every exit path (success, error, panic) so
     /// it never strands set.
-    pub(in crate::services::discord) answer_flush_barrier:
-        Arc<answer_flush_barrier::AnswerFlushBarrier>,
+    pub answer_flush_barrier: Arc<answer_flush_barrier::AnswerFlushBarrier>,
     /// #3038 cluster E — restart-lifecycle state (the per-channel recovery
     /// markers and reconcile bookkeeping for the current boot, the
     /// restart/shutdown drain flags and restart generation, and the
@@ -66,20 +64,20 @@ pub struct SharedData {
     /// providers as injected `Arc` handles). Field declarations and docs live
     /// on `shared_state::RestartLifecycle`; call sites access the members via
     /// `shared.restart.<original field name>`.
-    pub(in crate::services) restart: RestartLifecycle,
+    pub restart: RestartLifecycle,
     /// EPIC #3016 — single-authority turn finalizer. The only code path that
     /// owns the four finalize side-effects (inflight clear, mailbox
     /// cancel_token release, `global_active` decrement, trailing terminal
     /// side-effects) as an atomic, exactly-once unit. Bridge/watcher terminals
     /// submit terminal events here instead of finalizing inline.
-    pub(in crate::services::discord) turn_finalizer: Arc<turn_finalizer::TurnFinalizer>,
+    pub turn_finalizer: Arc<turn_finalizer::TurnFinalizer>,
     /// #3479 Item 3 — dispatch intake/routing state: the intake dedup cache, the
     /// parent→dispatch-thread map, and the per-thread role/model override map.
     /// Field declarations and docs live on `shared_state::DispatchRoutingState`;
     /// call sites access the members via `shared.dispatch.<original field name>`.
-    pub(in crate::services) dispatch: DispatchRoutingState,
+    pub dispatch: DispatchRoutingState,
     /// Set to true after Discord gateway ready event fires.
-    pub(in crate::services) bot_connected: std::sync::atomic::AtomicBool,
+    pub bot_connected: std::sync::atomic::AtomicBool,
     /// #3038 cluster D — session-scoped override / reset-pending state (the
     /// `model_overrides` map, the fast-mode / Codex-goals enablement sets, the
     /// per-cause `*_session_reset_pending` sets plus the aggregated
@@ -87,55 +85,52 @@ pub struct SharedData {
     /// selections). Field declarations and docs live on
     /// `shared_state::SessionOverrideState`; call sites access the members via
     /// `shared.overrides.<original field name>`.
-    pub(in crate::services) overrides: SessionOverrideState,
+    pub overrides: SessionOverrideState,
     /// Per-channel last processed message ID — used for startup catch-up polling.
-    pub(in crate::services) last_message_ids: dashmap::DashMap<ChannelId, u64>,
+    pub last_message_ids: dashmap::DashMap<ChannelId, u64>,
     /// Channels where catch-up stopped because the intervention queue was at
     /// capacity. Carries the pinned `after` checkpoint + bounded fetch-failure
     /// count for the next in-process pass, independent of live message
     /// checkpoints that may advance while the queued backlog drains.
-    pub(in crate::services) catch_up_retry_pending: dashmap::DashMap<ChannelId, CatchUpRetryState>,
+    pub catch_up_retry_pending: dashmap::DashMap<ChannelId, CatchUpRetryState>,
     /// Serializes sweeps and retains retries handed to a busy channel.
-    pub(in crate::services) catch_up_scan_in_progress:
-        dashmap::DashMap<ChannelId, (bool, Option<CatchUpRetryState>)>,
+    pub catch_up_scan_in_progress: dashmap::DashMap<ChannelId, (bool, Option<CatchUpRetryState>)>,
     /// This bot's non-preferred gateway tenure, which holds back history catch-up.
-    pub(in crate::services::discord) tenure_gate: super::catch_up::tenure_gate::TenureCell,
+    pub tenure_gate: super::gateway_tenure::TenureCell,
     /// Per-channel known speakers collected lazily from incoming messages.
-    pub(in crate::services) channel_rosters: dashmap::DashMap<ChannelId, Vec<UserRecord>>,
+    pub channel_rosters: dashmap::DashMap<ChannelId, Vec<UserRecord>>,
     /// #3038 cluster G — cached Discord HTTP runtime state: the gateway
     /// serenity context plus the bot-token fallback for standby REST sends.
     /// Field docs live on `shared_state::RuntimeHttpCache`; call sites use
     /// `shared.http.*` for direct cache reads and keep
     /// `shared.serenity_http_or_token_fallback()` for the accessor.
-    pub(in crate::services::discord) http: RuntimeHttpCache,
+    pub http: RuntimeHttpCache,
     /// SHA-256 hash of the bot token — used to namespace the pending-queue directory
     /// so that multiple bots sharing the same runtime root cannot steal each other's queues.
-    pub(in crate::services) token_hash: String,
+    pub token_hash: String,
     /// Weak reference to the process-wide health registry so turn handlers can
     /// reach dedicated Discord bot HTTP clients without creating an Arc cycle.
-    pub(in crate::services) health_registry: WeakRuntimeHealth,
+    pub health_registry: WeakRuntimeHealth,
     /// Set of registered slash command names (populated at framework setup).
     /// Used by the router to distinguish known slash commands from arbitrary
     /// `/`-prefixed user text that should fall through to the AI provider.
-    pub(in crate::services) known_slash_commands:
-        tokio::sync::OnceCell<std::collections::HashSet<String>>,
+    pub known_slash_commands: tokio::sync::OnceCell<std::collections::HashSet<String>>,
     /// #2448: process-wide broadcast of explicit inflight-lifecycle signals.
     /// turn_bridge's `CompletionGuard` publishes `InflightSignal::Completed`
     /// on terminal drop so subscribers (currently `run_standby_relay`) can
     /// exit immediately instead of polling against a 15min wall-clock
     /// timeout. Capacity is intentionally generous so a brief listener
     /// hiccup yields `RecvError::Lagged` rather than dropped channels.
-    pub(in crate::services::discord) inflight_signals:
-        tokio::sync::broadcast::Sender<inflight::InflightSignal>,
+    pub inflight_signals: tokio::sync::broadcast::Sender<inflight::InflightSignal>,
     /// #4048 S3: canonical finalize-completion edge bus for idle-queue drain.
     /// The TurnFinalizer publishes after the mailbox token release point, so this
     /// is not coupled to visible status-panel/footer rendering.
-    pub(in crate::services::discord) turn_completion_events:
+    pub turn_completion_events:
         tokio::sync::broadcast::Sender<turn_completion_events::TurnCompletionEvent>,
-    pub(in crate::services::discord) turn_view_reconciler: turn_view_reconciler::TurnViewReconciler,
-    pub(super) readopted_mailbox_ledger: readopted_mailbox_ledger::ReadoptedMailboxLedger, // #4370
-    pub(in crate::services::discord) router_ports: shared_state::RouterPorts,
-    pub(in crate::services::discord) runtime_ports: shared_state::RuntimePorts,
+    pub turn_view_reconciler: turn_view_reconciler::TurnViewReconciler,
+    pub readopted_mailbox_ledger: readopted_mailbox_ledger::ReadoptedMailboxLedger, // #4370
+    pub router_ports: shared_state::RouterPorts,
+    pub runtime_ports: shared_state::RuntimePorts,
 }
 
 impl std::ops::Deref for SharedData {
@@ -143,6 +138,16 @@ impl std::ops::Deref for SharedData {
 
     fn deref(&self) -> &Self::Target {
         &self.engine
+    }
+}
+
+impl crate::services::tui_prompt_dedupe::hosted_source::AdoptionRuntime for SharedData {
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        self.pg_pool.as_ref()
+    }
+
+    fn token_hash(&self) -> &str {
+        &self.token_hash
     }
 }
 
@@ -157,31 +162,40 @@ impl std::ops::DerefMut for SharedData {
 /// Test accessors for callers outside `services`.
 #[cfg(any(test, feature = "test-support"))]
 impl SharedData {
-    pub(crate) fn set_token_hash_for_test(&mut self, hash: &str) {
+    pub fn queue_fixture_parts(&self) -> (&ChannelMailboxRegistry, &str) {
+        (&self.mailboxes, &self.token_hash)
+    }
+
+    pub fn set_token_hash_for_test(&mut self, hash: &str) {
         self.token_hash = hash.to_string();
     }
 
     #[cfg(unix)]
-    pub(crate) fn token_hash_for_test(&self) -> &str {
+    pub fn token_hash_for_test(&self) -> &str {
         &self.token_hash
     }
 
     #[cfg(unix)]
-    pub(crate) fn has_policy_engine_for_tests(&self) -> bool {
+    pub fn has_policy_engine_for_tests(&self) -> bool {
         self.engine.policy.engine.is_some()
     }
 }
 
 impl SharedData {
-    pub(in crate::services) fn has_runtime_storage(&self) -> bool {
+    pub fn has_runtime_storage(&self) -> bool {
         self.pg_pool.is_some()
     }
 
-    pub(super) fn mailbox(&self, channel_id: ChannelId) -> ChannelMailboxHandle {
+    pub fn mailbox(&self, channel_id: ChannelId) -> ChannelMailboxHandle {
         self.mailboxes.handle(channel_id)
     }
 
-    pub(super) fn health_registry(&self) -> Option<Arc<dyn RuntimeHealth>> {
+    /// Non-creating lookup for probes and operator recovery.
+    pub fn mailbox_peek(&self, channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
+        self.mailboxes.peek(channel_id)
+    }
+
+    pub fn health_registry(&self) -> Option<Arc<dyn RuntimeHealth>> {
         self.health_registry.upgrade()
     }
 
@@ -190,7 +204,7 @@ impl SharedData {
     /// actually consumes — `cancel_token` / `recovery_started_at` /
     /// `turn_started_at` — so the detector module never imports the private
     /// mailbox types.
-    pub(in crate::services) async fn mailbox_snapshots_for_idle_detector(
+    pub async fn mailbox_snapshots_for_idle_detector(
         &self,
     ) -> Vec<(ChannelId, bool, bool, Option<chrono::DateTime<chrono::Utc>>)> {
         self.mailboxes
@@ -212,10 +226,7 @@ impl SharedData {
     /// on first access. Returned Arc is shared across all watcher instances
     /// (outgoing and incoming) for the channel, so they coordinate relay
     /// emission without duplicate-sending the same tmux range.
-    pub(in crate::services) fn tmux_relay_coord(
-        &self,
-        channel_id: ChannelId,
-    ) -> Arc<TmuxRelayCoord> {
+    pub fn tmux_relay_coord(&self, channel_id: ChannelId) -> Arc<TmuxRelayCoord> {
         delivery_lease_cell::assert_payload_not_held();
         self.tmux_relay_coords
             .entry(channel_id)
@@ -257,7 +268,7 @@ impl SharedData {
     /// delivery on a failed forward and drop the response. It is the
     /// cross-actor generalization of the watcher's process-local
     /// `last_relayed_offset`.
-    pub(in crate::services) fn committed_relay_offset(&self, channel_id: ChannelId) -> u64 {
+    pub fn committed_relay_offset(&self, channel_id: ChannelId) -> u64 {
         self.tmux_relay_coord(channel_id)
             .confirmed_end_offset
             .load(Ordering::Acquire)
@@ -270,7 +281,7 @@ impl SharedData {
     /// committed offset without the turn being stalled. Redrive consults this so
     /// it does not re-drive an already-in-flight emission (a duplicate, not a
     /// loss).
-    pub(in crate::services) fn relay_emission_in_flight(&self, channel_id: ChannelId) -> bool {
+    pub fn relay_emission_in_flight(&self, channel_id: ChannelId) -> bool {
         self.tmux_relay_coord(channel_id)
             .relay_slot
             .load(Ordering::Acquire)
@@ -279,14 +290,14 @@ impl SharedData {
 
     /// Record a recovery/reattach watcher spawn and purge the channel footer so the
     /// dead prior generation's task/subagent slots don't linger as zombies (#3436, #964).
-    pub(in crate::services) fn record_tmux_watcher_reconnect(&self, channel_id: ChannelId) {
+    pub fn record_tmux_watcher_reconnect(&self, channel_id: ChannelId) {
         self.tmux_relay_coord(channel_id)
             .reconnect_count
             .fetch_add(1, Ordering::AcqRel);
         self.ui.placeholder_live_events.clear_channel(channel_id);
     }
 
-    pub(in crate::services) fn record_channel_speaker(
+    pub fn record_channel_speaker(
         &self,
         channel_id: ChannelId,
         user_id: UserId,
@@ -314,7 +325,7 @@ impl SharedData {
         }
     }
 
-    pub(in crate::services) fn channel_roster(
+    pub fn channel_roster(
         &self,
         channel_id: ChannelId,
         fallback_user_id: UserId,
@@ -336,7 +347,7 @@ impl SharedData {
 
 /// The layer above owns the ports, so a fixture's caller passes them in.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn make_shared_data_for_tests_with_ports(
+pub fn make_shared_data_for_tests_with_ports(
     pg_pool: Option<sqlx::PgPool>,
     shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
     router_ports: shared_state::RouterPorts,

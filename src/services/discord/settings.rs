@@ -25,35 +25,33 @@ use super::runtime_store;
 use super::runtime_store::{bot_settings_path, discord_uploads_root};
 
 use crate::domain::memory::ResolvedMemorySettings;
-pub(crate) use crate::services::channel_roles::{
-    memory_settings_for_role, resolve_agent_memory_settings,
-};
+pub use crate::services::channel_roles::{memory_settings_for_role, resolve_agent_memory_settings};
 use crate::utils::discord::discord_token_hash;
-pub(super) use content::{
+pub use content::{
     channel_upload_dir, cleanup_channel_uploads, cleanup_old_uploads, load_review_tuning_guidance,
     load_role_prompt, load_shared_prompt_for_profile, read_canon_prompt,
     render_peer_agent_guidance,
 };
-pub(crate) use memory::memory_settings_for_binding;
-pub(super) use read::{load_bot_settings, load_last_session_path};
+pub use memory::memory_settings_for_binding;
+pub use read::{load_bot_settings, load_last_session_path};
 pub use read::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
-pub(crate) use validation::list_registered_channel_bindings;
+pub use validation::list_registered_channel_bindings;
 // #2047 Finding 5 — `resolve_role_binding` is exposed crate-wide so the HTTP
 // routes layer (`src/server/routes/discord.rs`) can deny `/api/discord/channels/*`
 // proxy lookups for channels that are not registered with this AgentDesk
 // instance. All other validation helpers remain super-scoped.
-pub(crate) use crate::services::channel_roles::resolve_workspace;
-pub(crate) use validation::resolve_role_binding;
-pub(super) use validation::{
+pub use crate::services::channel_roles::resolve_workspace;
+pub use validation::resolve_role_binding;
+pub use validation::{
     BotChannelRoutingGuardFailure, bot_settings_allow_channel, channel_supports_provider,
     has_configured_channel_binding, resolve_cache_ttl_minutes, resolve_dispatch_profile,
     validate_bot_channel_routing, validate_bot_channel_routing_with_provider_channel,
 };
-pub(super) use write::save_bot_settings;
+pub use write::save_bot_settings;
 
-pub(crate) fn install_dispatch_ports() {
+pub fn install_dispatch_ports() {
     crate::services::dispatches::command_bot_launch::install(|| {
         load_discord_bot_launch_configs()
             .into_iter()
@@ -104,7 +102,7 @@ fn last_session_path_key(token_hash: &str, channel_id: u64) -> String {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct RoleBinding {
+pub struct RoleBinding {
     pub role_id: String,
     pub prompt_file: String,
     pub provider: Option<ProviderKind>,

@@ -5,7 +5,7 @@ use futures::future::BoxFuture;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::herdr_launch::OwnerPort;
 
-pub(crate) const HERDR_OWNER_PORT: OwnerPort = OwnerPort {
+pub const HERDR_OWNER_PORT: OwnerPort = OwnerPort {
     takeover_ended: super::note_takeover_ended,
     close_unrecorded,
 };

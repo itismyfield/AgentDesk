@@ -11,7 +11,7 @@ thread_local! {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum ReactionControlReplyReason {
+pub enum ReactionControlReplyReason {
     QueuedCardPostFailed,
     QueueReactionFailed,
 }
@@ -25,7 +25,7 @@ impl ReactionControlReplyReason {
     }
 }
 
-pub(in crate::services::discord) async fn ensure_queue_reaction_or_fallback_http(
+pub async fn ensure_queue_reaction_or_fallback_http(
     http: &Arc<serenity::http::Http>,
     channel_id: serenity::ChannelId,
     shared: &Arc<SharedData>,
@@ -46,7 +46,7 @@ pub(in crate::services::discord) async fn ensure_queue_reaction_or_fallback_http
     delivered
 }
 
-pub(in crate::services::discord) async fn send_reaction_control_reply(
+pub async fn send_reaction_control_reply(
     ctx: &serenity::Context,
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
@@ -98,8 +98,7 @@ pub(in crate::services::discord) async fn send_reaction_control_reply_http(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn take_test_reply_deliveries() -> Vec<ReactionControlReplyReason>
-{
+pub fn take_test_reply_deliveries() -> Vec<ReactionControlReplyReason> {
     TEST_REPLY_DELIVERIES.with(|deliveries| std::mem::take(&mut *deliveries.borrow_mut()))
 }
 

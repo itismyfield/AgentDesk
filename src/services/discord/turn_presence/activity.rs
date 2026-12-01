@@ -19,44 +19,41 @@ use crate::services::tui_o::writer::binding::{BindingEvent, BindingEvents, Chann
 use crate::services::tui_o::writer::input_facts::{InputFacts, Resume, TurnState};
 pub(in crate::services::discord) mod claude_activity;
 
-pub(in crate::services::discord) mod notice_identity;
+pub mod notice_identity;
 use notice_identity::{NoticeObservation, progress};
 mod effort_restart;
-pub(in crate::services::discord) mod native_input;
+pub mod native_input;
 
 /// New bytes one effect-point poll may read before it answers `catching_up`.
-pub(in crate::services::discord) const CHUNK_BUDGET: u64 = 4 * 1024 * 1024;
+pub const CHUNK_BUDGET: u64 = 4 * 1024 * 1024;
 /// Cold sources above this boundary use bounded observation when enabled.
-pub(in crate::services::discord) const MAX_TRANSCRIPT_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_TRANSCRIPT_BYTES: u64 = 256 * 1024 * 1024;
 /// An open turn quiet this long needs current provider activity to supplement its transcript.
-pub(in crate::services::discord) const STALE_OPEN_AFTER: Duration = Duration::from_secs(600);
+pub const STALE_OPEN_AFTER: Duration = Duration::from_secs(600);
 const UNREADABLE_RETRY_AFTER: Duration = Duration::from_secs(30);
 /// A worker poll this large either completes a record or stops at a trailing partial line.
 const WORKER_BUDGET: u64 = MAX_PARTIAL_BYTES as u64 + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum Activity {
+pub enum Activity {
     Idle,
     Busy,
     Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct Observed {
+pub struct Observed {
     pub activity: Activity,
     pub reason: &'static str,
 }
 
-pub(in crate::services::discord) const fn observed(
-    activity: Activity,
-    reason: &'static str,
-) -> Observed {
+pub const fn observed(activity: Activity, reason: &'static str) -> Observed {
     Observed { activity, reason }
 }
 
 /// Which tmux session the channel's watcher names, or the one a start would create.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum Target {
+pub enum Target {
     Bound(String),
     #[cfg(all(unix, any(test, feature = "test-support")))]
     Unbound(Option<String>),
@@ -64,14 +61,14 @@ pub(in crate::services::discord) enum Target {
 
 /// A rebuild is valid only for the provider, session and binding seq it read.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct Key {
+pub struct Key {
     channel: u64,
     provider: ShadowProvider,
     session: String,
     seq: u64,
 }
 
-pub(in crate::services::discord) enum Outcome {
+pub enum Outcome {
     Rebuilding,
     Source {
         facts: Box<InputFacts>,
@@ -87,12 +84,12 @@ pub(in crate::services::discord) enum Outcome {
     TooLarge,
 }
 
-pub(in crate::services::discord) struct Watch {
-    pub(in crate::services::discord) key: Option<Key>,
-    pub(in crate::services::discord) generation: u64,
+pub struct Watch {
+    pub key: Option<Key>,
+    pub generation: u64,
     /// Moves whenever an effect-point poll reads new records, halts or finds bytes left unread.
-    pub(in crate::services::discord) revision: u64,
-    pub(in crate::services::discord) outcome: Outcome,
+    pub revision: u64,
+    pub outcome: Outcome,
     notice: NoticeObservation,
     through: u64,
     grew_at: Instant,
@@ -117,9 +114,7 @@ impl Default for Watch {
 pub(in crate::services::discord) type Job = Box<dyn FnOnce() + Send>;
 
 /// Everything the probe reads outside its own state; tests script it.
-pub(in crate::services::discord) trait Ports:
-    Send + Sync + 'static
-{
+pub trait Ports: Send + Sync + 'static {
     fn binding_seq(&self, channel: u64) -> Result<u64, String>;
     fn binding_events(
         &self,
@@ -145,10 +140,10 @@ pub(in crate::services::discord) trait Ports:
     }
 }
 
-pub(in crate::services::discord) static WATCHES: LazyLock<Mutex<HashMap<u64, Arc<Mutex<Watch>>>>> =
+pub static WATCHES: LazyLock<Mutex<HashMap<u64, Arc<Mutex<Watch>>>>> =
     LazyLock::new(Default::default);
 
-pub(in crate::services::discord) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -158,7 +153,7 @@ fn supersede_unstamped(watch: &Mutex<Watch>) {
 }
 
 /// Judged fresh for an effect point; callers ask only for confirmed turn-mode channels.
-pub(in crate::services::discord) async fn activity_now(
+pub async fn activity_now(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -169,37 +164,37 @@ pub(in crate::services::discord) async fn activity_now(
 
 /// What a judgment was made on, so a later publisher can tell whether it still holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct Stamp {
-    pub(in crate::services::discord) key: Key,
-    pub(in crate::services::discord) generation: u64,
-    pub(in crate::services::discord) revision: u64,
+pub struct Stamp {
+    pub key: Key,
+    pub generation: u64,
+    pub revision: u64,
     activity: Option<crate::services::claude_tui::activity::Snapshot>,
-    pub(in crate::services::discord) source: Option<String>,
+    pub source: Option<String>,
     notice: NoticeObservation,
     closed: Result<ClosedBoundary, NoBoundary>,
 }
 
 mod closed_boundary;
-pub(in crate::services::discord) use closed_boundary::{ClosedBoundary, NoBoundary};
+pub use closed_boundary::{ClosedBoundary, NoBoundary};
 
 /// One fresh judgment and the watch state it read.
-pub(in crate::services::discord) struct Reading {
+pub struct Reading {
     pub observed: Observed,
     notice: NoticeObservation,
-    pub(in crate::services::discord) stamp: Option<Stamp>,
-    pub(in crate::services::discord) watch: Option<Arc<Mutex<Watch>>>,
+    pub stamp: Option<Stamp>,
+    pub watch: Option<Arc<Mutex<Watch>>>,
     #[cfg(unix)]
-    pub(in crate::services::discord) unbound: Option<unbound::live::Stamp>,
+    pub unbound: Option<unbound::live::Stamp>,
     #[cfg(unix)]
-    pub(in crate::services::discord) admission: Option<unbound::live::inflight_bound::Admission>,
+    pub admission: Option<unbound::live::inflight_bound::Admission>,
 }
 
 impl Reading {
-    pub(in crate::services::discord) fn notice_observation(&self) -> NoticeObservation {
+    pub fn notice_observation(&self) -> NoticeObservation {
         self.notice.clone()
     }
 
-    pub(in crate::services::discord) fn bound(
+    pub fn bound(
         observed: Observed,
         stamp: Option<Stamp>,
         watch: Option<Arc<Mutex<Watch>>>,
@@ -221,15 +216,13 @@ impl Reading {
         }
     }
 
-    pub(in crate::services::discord) fn session(&self) -> Option<&str> {
+    pub fn session(&self) -> Option<&str> {
         self.stamp.as_ref().map(|stamp| stamp.key.session.as_str())
     }
 
     /// The native end a `closed` judgment read, only when the reader read that turn from its
     /// opener and no queued input's receipt has arrived since without a turn opening for it.
-    pub(in crate::services::discord) fn closed_boundary(
-        &self,
-    ) -> Result<&ClosedBoundary, NoBoundary> {
+    pub fn closed_boundary(&self) -> Result<&ClosedBoundary, NoBoundary> {
         let stamp = self
             .stamp
             .as_ref()
@@ -237,7 +230,7 @@ impl Reading {
         stamp.closed.as_ref().map_err(|no| *no)
     }
 
-    pub(in crate::services::discord) fn source(&self) -> Option<&str> {
+    pub fn source(&self) -> Option<&str> {
         self.stamp
             .as_ref()
             .and_then(|stamp| stamp.source.as_deref())
@@ -245,10 +238,7 @@ impl Reading {
 
     /// Runs `publish` inside the watch's lock only while its key, generation and revision are
     /// still the ones this judgment read; a reading made before any lock holds nothing to check.
-    pub(in crate::services::discord) async fn publish_if_current<R>(
-        &self,
-        publish: impl FnOnce() -> R,
-    ) -> Option<R> {
+    pub async fn publish_if_current<R>(&self, publish: impl FnOnce() -> R) -> Option<R> {
         #[cfg(unix)]
         if let (Some(stamp), Some(watch)) = (&self.unbound, &self.watch) {
             return stamp.publish(watch, publish).await;
@@ -304,7 +294,7 @@ impl Reading {
 #[cfg(any(test, feature = "test-support"))]
 impl Reading {
     /// A judgment with no watch behind it, published unconditionally.
-    pub(in crate::services::discord) fn unwatched_for_tests(
+    pub fn unwatched_for_tests(
         observed: Observed,
         session: Option<&str>,
         source: Option<&str>,
@@ -468,7 +458,7 @@ pub(super) fn with_busy_source(
 }
 
 /// A fresh judgment with the state it read, for publishers outside the effect points.
-pub(in crate::services::discord) async fn reading_now(
+pub async fn reading_now(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -586,7 +576,7 @@ async fn read_now(
     }
 }
 
-pub(in crate::services::discord) fn judge(
+pub fn judge(
     watch: &Arc<Mutex<Watch>>,
     ports: &Arc<dyn Ports>,
     provider: ShadowProvider,
@@ -1016,9 +1006,9 @@ fn read_from(
     (Outcome::Source { facts, from_start }, grown)
 }
 
-pub(in crate::services::discord) struct LivePorts {
+pub struct LivePorts {
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) root: Option<std::path::PathBuf>,
+    pub root: Option<std::path::PathBuf>,
 }
 
 impl LivePorts {
@@ -1029,7 +1019,7 @@ impl LivePorts {
 
     /// Test binding logs live under a per-thread root, so each read re-enters it.
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
+    pub fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
         use crate::services::tui_prompt_dedupe::binding_events as p5;
         let saved = p5::test_root();
         p5::set_test_root(self.root.as_deref());
@@ -1121,20 +1111,20 @@ impl Ports for LivePorts {
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
 #[path = "activity_observation_hook_test_support.rs"]
-pub(in crate::services::discord) mod observation_hook_test_support;
+pub mod observation_hook_test_support;
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "activity_fixture_test_support.rs"]
-pub(in crate::services::discord) mod tests;
+pub mod tests;
 
 #[cfg(all(test, unix))]
 #[path = "activity_notice_tests.rs"]
 mod notice_tests;
 
-pub(in crate::services::discord) mod effect_reads;
-pub(in crate::services::discord) mod tail;
+pub mod effect_reads;
+pub mod tail;
 #[cfg(unix)]
-pub(in crate::services::discord) mod unbound;
+pub mod unbound;
 
 #[cfg(all(test, unix))]
 #[path = "activity/effort_restart_baseline_tests.rs"]

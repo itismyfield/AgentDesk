@@ -5,14 +5,14 @@ use super::*;
 
 /// The bytes one decoded read contributes to the current turn, paired with the
 /// read's source authority carrying the forwarded range (#5948 I18).
-pub(in crate::services::discord) struct ForwardedChunk<'a> {
+pub struct ForwardedChunk<'a> {
     text: &'a str,
     source_authority: SupervisorFrameSourceAuthority,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl ForwardedChunk<'_> {
-    pub(in crate::services::discord) fn forwarded_read_for_test(
+    pub fn forwarded_read_for_test(
         &self,
     ) -> (
         &str,
@@ -32,7 +32,7 @@ impl ForwardedChunk<'_> {
 /// there too. A rewind replays those same offsets under a fresh relay
 /// `sequence`, which is what lets the sink tell replay from genuinely new output.
 /// `producer` is the reading watcher's `watcher_instance_id`.
-pub(in crate::services::discord) fn forwarded_chunk<'a>(
+pub fn forwarded_chunk<'a>(
     decoded_text: &'a str,
     buffer_len: usize,
     buffer_start_offset: u64,
@@ -72,7 +72,7 @@ pub(in crate::services::discord) fn forwarded_chunk<'a>(
 // correlates to the terminal frame's sequence (more precise).
 /// Forward `chunk` for the turn `turn_identity` pins, as a TERMINAL frame when
 /// `terminal` names a commit fence and as a plain streaming frame otherwise.
-pub(in crate::services::discord) fn forward_turn_chunk_to_supervisor_relay(
+pub fn forward_turn_chunk_to_supervisor_relay(
     tmux_session_name: &str,
     chunk: &ForwardedChunk<'_>,
     leftover_len: usize,

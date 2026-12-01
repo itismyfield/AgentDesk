@@ -8,7 +8,7 @@ use crate::services::turn_orchestrator::{Intervention, SourceMessageQueuedGenera
 
 /// Front-restore an inflight Claude TUI follow-up that failed before submission;
 /// it predates queued interventions, and the deferred kickoff prevents hot loops.
-pub(in crate::services::discord) async fn requeue_inflight_for_followup_retry(
+pub async fn requeue_inflight_for_followup_retry(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,

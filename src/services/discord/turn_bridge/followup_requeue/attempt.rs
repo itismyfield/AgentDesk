@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::discord::queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry;
 
-pub(in crate::services::discord) async fn requeue_claude_tui_followup_pre_submit_timeout(
+pub async fn requeue_claude_tui_followup_pre_submit_timeout(
     shared_owned: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,

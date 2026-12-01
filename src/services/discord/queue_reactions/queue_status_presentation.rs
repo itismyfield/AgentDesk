@@ -11,7 +11,7 @@
 /// only the `false` here will mis-report the whole card path as unreachable; see
 /// `docs/agent-maintenance/t5-t6-removal-inventory.md`
 /// §"T6 도달 불가 분기(슬라이스 3) 철거 보류".
-pub(in crate::services::discord) const fn queue_status_card_enabled() -> bool {
+pub const fn queue_status_card_enabled() -> bool {
     false
 }
 

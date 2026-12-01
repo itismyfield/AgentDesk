@@ -5,13 +5,13 @@ use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::{BodyClaim, BodySend, BodySite, claim_then_send_at};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum GuardedRolloverEditOutcome {
+pub enum GuardedRolloverEditOutcome {
     Clean,
     Held,
     Blocked,
 }
 
-pub(in crate::services::discord) async fn guarded_bridge_rollover_edit<G: TurnGateway + ?Sized>(
+pub async fn guarded_bridge_rollover_edit<G: TurnGateway + ?Sized>(
     gateway: &G,
     provider: &ProviderKind,
     channel_id: ChannelId,

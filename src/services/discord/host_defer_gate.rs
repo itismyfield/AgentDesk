@@ -28,7 +28,7 @@ const MIRROR_LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs
 
 /// Whether the runtime's row for `tmux_name` or for its channel keeps the caller off it.
 /// A row not written yet, with no marker or inflight trace of another host, keeps main's path.
-pub(super) async fn channel_session_deferred(
+pub async fn channel_session_deferred(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: u64,
@@ -58,7 +58,7 @@ pub(super) async fn sweep_session_deferred(
 
 /// [`channel_session_deferred`] on the registered fallback name for a channel holding none;
 /// unregistered, only a found legacy row, or no row with nothing in flight, admits it.
-pub(super) async fn nameless_channel_deferred(
+pub async fn nameless_channel_deferred(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: u64,
@@ -142,7 +142,7 @@ async fn nameless_channel_gate(
 
 /// [`channel_session_deferred`] with the turn's own key read too; a turn with no key
 /// keeps the name-only path its teardown keeps.
-pub(super) async fn turn_session_deferred(
+pub async fn turn_session_deferred(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: u64,
@@ -241,7 +241,7 @@ fn keyed(
 
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum MirrorHost {
+pub enum MirrorHost {
     Tmux(TmuxMirrorEpoch),
     Herdr(Option<String>),
     Deferred,
@@ -250,15 +250,15 @@ pub(super) enum MirrorHost {
 /// Local evidence checked under source authority before each target operation.
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct TmuxMirrorEpoch {
+pub struct TmuxMirrorEpoch {
     generation: i64,
     nonce: Option<String>,
-    pub(super) marker_allows_eviction: bool,
+    pub marker_allows_eviction: bool,
 }
 
 #[cfg(unix)]
 impl TmuxMirrorEpoch {
-    pub(super) fn capture(name: &str) -> Option<Self> {
+    pub fn capture(name: &str) -> Option<Self> {
         crate::services::tmux_common::with_tmux_source_authority(name, Self::read)
     }
 
@@ -288,20 +288,20 @@ impl TmuxMirrorEpoch {
         })
     }
 
-    pub(super) fn is_current(
+    pub fn is_current(
         &self,
         authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
     ) -> bool {
         Self::read(authority).as_ref() == Some(self)
     }
 
-    pub(super) fn probe<T>(&self, name: &str, probe: impl FnOnce() -> T) -> Option<T> {
+    pub fn probe<T>(&self, name: &str, probe: impl FnOnce() -> T) -> Option<T> {
         crate::services::tmux_common::with_tmux_source_authority(name, |authority| {
             self.is_current(authority).then(probe)
         })
     }
 
-    pub(super) fn evict_confirmed_orphan(
+    pub fn evict_confirmed_orphan(
         &self,
         shared: &SharedData,
         provider: &ProviderKind,
@@ -354,10 +354,7 @@ static MIRROR_WARNED: LazyLock<Mutex<HashMap<String, HashSet<ProviderKind>>>> =
     LazyLock::new(Default::default);
 
 #[cfg(unix)]
-pub(super) fn retain_mirror_lookup_warnings(
-    provider: &ProviderKind,
-    is_target: impl Fn(&str) -> bool,
-) {
+pub fn retain_mirror_lookup_warnings(provider: &ProviderKind, is_target: impl Fn(&str) -> bool) {
     MIRROR_WARNED
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -371,7 +368,7 @@ pub(super) fn retain_mirror_lookup_warnings(
 
 /// Read the keyed guard's host evidence on the blocking pool before probing a pane.
 #[cfg(unix)]
-pub(super) fn mirror_evict_admitted(
+pub fn mirror_evict_admitted(
     shared: &SharedData,
     provider: &ProviderKind,
     tmux_name: &str,
@@ -461,7 +458,7 @@ pub(super) fn mirror_evict_admitted(
 
 /// Why a `/resume` of `session_key` may not touch its session: anything but a found
 /// legacy row with no host trace. A row with no runtime channel reads no inflight row.
-pub(crate) async fn resume_host_refusal(
+pub async fn resume_host_refusal(
     pool: &PgPool,
     provider: Option<&ProviderKind>,
     channel_id: Option<ChannelId>,
@@ -483,7 +480,7 @@ pub(crate) async fn resume_host_refusal(
 }
 
 /// The host `channel`'s operation acts on now, read with this runtime's database and token.
-pub(crate) async fn host_decision_of(
+pub async fn host_decision_of(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: u64,
@@ -494,7 +491,7 @@ pub(crate) async fn host_decision_of(
 }
 
 /// Why `channel`'s tmux session is left as it is: a Herdr host, or no host decided.
-pub(crate) async fn configured_refusal(
+pub async fn configured_refusal(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: u64,
@@ -504,6 +501,6 @@ pub(crate) async fn configured_refusal(
         .tmux_refusal()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "host_defer_gate_fixture_test_support.rs"]
-pub(crate) mod tests;
+pub mod tests;

@@ -29,7 +29,7 @@ fn lane(key: TargetKey) -> Arc<Lane> {
 /// Reserves the owner's head for `prepared` and runs `leaf` on its frame, unsplit. The owner,
 /// not the pump, picks which original the attempt carries.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn submit(
+pub async fn submit(
     mailbox: &ChannelMailboxHandle,
     prepared: PreparedPayload,
     clock: Clock,
@@ -40,7 +40,7 @@ pub(crate) async fn submit(
 
 /// As `submit`; given a turn's claim on the owner's front, that front is reserved once, never one
 /// the queue moved since the claim.
-pub(crate) async fn submit_front(
+pub async fn submit_front(
     mailbox: &ChannelMailboxHandle,
     claim: Option<FrontClaim>,
     prepared: PreparedPayload,
@@ -106,7 +106,7 @@ async fn reserve(
         .map_err(effect::unsent)
 }
 
-pub(crate) async fn submit_native_front(
+pub async fn submit_native_front(
     mailbox: &ChannelMailboxHandle,
     claim: Option<FrontClaim>,
     prepared: PreparedPayload,

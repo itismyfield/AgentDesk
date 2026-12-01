@@ -97,7 +97,7 @@ pub(crate) async fn cancel_routine_process_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+    use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
     use crate::services::discord::{SharedData, make_shared_data_for_tests_with_storage};
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::{Intervention, InterventionMode};

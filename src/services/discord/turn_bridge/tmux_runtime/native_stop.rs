@@ -14,7 +14,7 @@ pub(in crate::services::discord) const UNCONFIRMED: &str =
     "중단 미확인: 중단 키 전달을 확인하지 못했습니다. 현재 턴과 실행 상태를 유지합니다.";
 const SENT: &str = "중단 요청을 전달했어요. 같은 작업의 종료 기록을 기다려요.";
 
-pub(in crate::services::discord) struct NativeStop {
+pub struct NativeStop {
     shared: Arc<SharedData>,
     mailbox: ChannelMailboxHandle,
     token: Arc<CancelToken>,
@@ -196,7 +196,7 @@ fn recovery_admissible(
 }
 
 impl NativeStop {
-    pub(in crate::services::discord) async fn begin(
+    pub async fn begin(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
@@ -426,11 +426,11 @@ impl NativeStop {
         current && same_actor && !self.token.is_completion_cleanup()
     }
 
-    pub(in crate::services::discord) fn observed_text(sent: bool) -> &'static str {
+    pub fn observed_text(sent: bool) -> &'static str {
         if sent { SENT } else { UNCONFIRMED }
     }
 
-    pub(in crate::services::discord) fn text(&self) -> &'static str {
+    pub fn text(&self) -> &'static str {
         if self.finished {
             "중단 대상 작업이 이미 끝났거나 바뀌었어요."
         } else if self.sent {
@@ -442,7 +442,7 @@ impl NativeStop {
         }
     }
 
-    pub(in crate::services::discord) fn lifecycle_path(&self) -> &'static str {
+    pub fn lifecycle_path(&self) -> &'static str {
         if self.finished {
             "native-stop-completed"
         } else if self.sent {
@@ -452,16 +452,16 @@ impl NativeStop {
         }
     }
 
-    pub(in crate::services::discord) fn should_reply(&self) -> bool {
+    pub fn should_reply(&self) -> bool {
         self.sent || self.finished || self.notify
     }
 
-    pub(in crate::services::discord) fn wire(&self) -> serde_json::Value {
+    pub fn wire(&self) -> serde_json::Value {
         serde_json::json!({"outcome": if self.finished { "completed" } else if self.sent { "native_pending" } else { "unconfirmed" },
             "effect_started": self.sent, "notice": self.notify})
     }
 
-    pub(in crate::services::discord) async fn notice(&self, shared: &SharedData) {
+    pub async fn notice(&self, shared: &SharedData) {
         if !self.notify {
             return;
         }
@@ -492,7 +492,7 @@ impl NativeStop {
             .get_or_insert_with(|| tokio::time::Instant::now() + STOP_BUDGET)
     }
 
-    pub(in crate::services::discord) async fn finish(&self) -> CancelActiveTurnResult {
+    pub async fn finish(&self) -> CancelActiveTurnResult {
         if !self.sent || self.finished {
             return empty();
         }

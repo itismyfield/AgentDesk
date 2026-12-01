@@ -15,9 +15,7 @@ mod presence_identity;
 mod serde_adapters;
 mod turn_kinds;
 
-pub(in crate::services::discord) use identity::{
-    InflightTurnIdentity, opt_channel_id, opt_message_id, transfer_end,
-};
+pub use identity::{InflightTurnIdentity, opt_channel_id, opt_message_id, transfer_end};
 pub(in crate::services::discord) use legacy_replay_coordinate::{
     COORDINATE_HOLD_PREFIX, LegacyReplayCoordinate,
 };
@@ -30,9 +28,9 @@ use serde_adapters::{
     deserialize_relay_owner_kind_tolerant, deserialize_runtime_kind_tolerant,
     deserialize_task_notification_kind, serialize_task_notification_kind,
 };
-pub(in crate::services::discord) use turn_kinds::{RelayOwnerKind, TurnSource};
+pub use turn_kinds::{RelayOwnerKind, TurnSource};
 
-pub(in crate::services::discord) use opt_message_id as optional_message_id;
+pub use opt_message_id as optional_message_id;
 
 #[cfg(test)]
 mod discord_id_tests {
@@ -100,7 +98,7 @@ fn synthetic_finalizer_turn_id(
 
 /// The terminal outcome and instant an execution confirmed before its receipt commit failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct TerminalReceiptStamp {
+pub struct TerminalReceiptStamp {
     pub outcome: crate::db::turns::TerminalOutcome,
     pub confirmed_at: chrono::DateTime<chrono::Utc>,
 }
@@ -117,7 +115,7 @@ where
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(in crate::services::discord) struct InflightTurnState {
+pub struct InflightTurnState {
     pub version: u32,
     pub provider: String,
     pub channel_id: u64,
@@ -240,7 +238,7 @@ pub(in crate::services::discord) struct InflightTurnState {
     pub hosted_execution_nonce: Option<String>,
     /// The Herdr turn's own start as recorded at its input; without it the watcher holds the row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::services::discord) herdr_turn_start:
+    pub herdr_turn_start:
         Option<super::herdr_turn_evidence::PersistedHerdrTurnStart>,
     #[serde(default)]
     pub worktree_path: Option<String>,
@@ -273,14 +271,14 @@ pub(in crate::services::discord) struct InflightTurnState {
     pub tui_terminal_kind: Option<crate::services::agent_protocol::NativeTerminalKind>,
     /// The policy receipt of a stop before input started; `None` on every other turn.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::save_store::identity_gate::runtime_stamp::before_start_stop_admission::deserialize_receipt")]
-    pub(in crate::services::discord) herdr_before_start_stop: Option<super::save_store::identity_gate::runtime_stamp::before_start_stop_admission::BeforeStartReceipt>,
+    pub herdr_before_start_stop: Option<super::save_store::identity_gate::runtime_stamp::before_start_stop_admission::BeforeStartReceipt>,
     /// Actual stop notice, independent of an optional response anchor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::services::discord) stop_notice_message_id: Option<u64>,
+    pub stop_notice_message_id: Option<u64>,
     /// Started without a response anchor because its channel was in confirmed turn mode then;
     /// survives restart, when the in-memory confirmation is empty again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(in crate::services::discord) anchorless_turn_mode: bool,
+    pub anchorless_turn_mode: bool,
     #[serde(default)]
     pub current_tool_line: Option<String>,
     #[serde(default)]
@@ -1039,7 +1037,7 @@ mod turn_source_tests {
 
 impl InflightTurnState {
     /// Adopt the current external lease as one unit, including legacy/unkeyed rows.
-    pub(in crate::services::discord) fn restamp_external_turn_lease(
+    pub fn restamp_external_turn_lease(
         &mut self,
         lease: &crate::services::tui_prompt_dedupe::ExternalInputRelayLease,
     ) {
@@ -1197,16 +1195,13 @@ impl InflightTurnState {
     /// boundary. Deserialization separately restores persisted state and is not
     /// a runtime wiring entry point. Once present, the identity is immutable so
     /// a later adoption attempt cannot replace the durable row association.
-    pub(in crate::services::discord) fn adopt_intake_outbox(
-        &mut self,
-        intake_outbox_id: Option<i64>,
-    ) {
+    pub fn adopt_intake_outbox(&mut self, intake_outbox_id: Option<i64>) {
         if self.intake_outbox_id.is_none() {
             self.intake_outbox_id = intake_outbox_id;
         }
     }
 
-    pub(in crate::services::discord) fn intake_outbox_id(&self) -> Option<i64> {
+    pub fn intake_outbox_id(&self) -> Option<i64> {
         self.intake_outbox_id
     }
 
@@ -1248,7 +1243,7 @@ impl InflightTurnState {
         ProviderKind::from_str(&self.provider)
     }
 
-    pub(in crate::services::discord) fn effective_finalizer_turn_id(&self) -> u64 {
+    pub fn effective_finalizer_turn_id(&self) -> u64 {
         if self.user_msg_id != 0 {
             return self.user_msg_id;
         }
@@ -1270,7 +1265,7 @@ impl InflightTurnState {
         )
     }
 
-    pub(in crate::services::discord) fn ensure_finalizer_turn_id(&mut self) -> bool {
+    pub fn ensure_finalizer_turn_id(&mut self) -> bool {
         let resolved = self.effective_finalizer_turn_id();
         if self.finalizer_turn_id == resolved {
             false
@@ -1285,7 +1280,7 @@ impl InflightTurnState {
             && (self.user_msg_id == expected || self.effective_finalizer_turn_id() == expected)
     }
 
-    pub(in crate::services::discord) fn effective_relay_owner_kind(&self) -> RelayOwnerKind {
+    pub fn effective_relay_owner_kind(&self) -> RelayOwnerKind {
         match self.relay_owner_kind {
             RelayOwnerKind::None if self.watcher_owns_live_relay => RelayOwnerKind::Watcher,
             kind => kind,
@@ -1328,15 +1323,12 @@ impl InflightTurnState {
                 .is_some_and(|path| !path.trim().is_empty())
     }
 
-    pub(in crate::services::discord) fn set_relay_owner_kind(&mut self, kind: RelayOwnerKind) {
+    pub fn set_relay_owner_kind(&mut self, kind: RelayOwnerKind) {
         self.relay_owner_kind = kind;
         self.watcher_owns_live_relay = matches!(kind, RelayOwnerKind::Watcher);
     }
 
-    pub(in crate::services::discord) fn set_watcher_owner_channel_id(
-        &mut self,
-        owner_channel_id: u64,
-    ) -> bool {
+    pub fn set_watcher_owner_channel_id(&mut self, owner_channel_id: u64) -> bool {
         let normalized = (owner_channel_id != 0).then_some(owner_channel_id);
         let changed = self.watcher_owner_channel_id != normalized;
         self.watcher_owner_channel_id = normalized;
@@ -1358,13 +1350,13 @@ impl InflightTurnState {
         changed
     }
 
-    pub(in crate::services::discord) fn delivery_record_owner_channel_id(&self) -> u64 {
+    pub fn delivery_record_owner_channel_id(&self) -> u64 {
         self.watcher_owner_channel_id
             .filter(|id| *id != 0)
             .unwrap_or(self.channel_id)
     }
 
-    pub(in crate::services::discord) fn terminal_delivery_completed(&self) -> bool {
+    pub fn terminal_delivery_completed(&self) -> bool {
         self.terminal_delivery_committed
     }
 
@@ -1378,7 +1370,7 @@ impl InflightTurnState {
         self.restart_generation = None;
     }
 
-    pub(in crate::services::discord) fn runtime_kind_for_recovery(&self) -> RuntimeHandoffKind {
+    pub fn runtime_kind_for_recovery(&self) -> RuntimeHandoffKind {
         if let Some(kind) = self.runtime_kind {
             return kind;
         }
@@ -1422,7 +1414,7 @@ impl InflightTurnState {
     /// instead of dropping it. Called at the follow-up turn-start construction
     /// site; non-follow-up paths leave the defaults (empty/None), which is
     /// correct.
-    pub(in crate::services::discord) fn set_followup_requeue_context(
+    pub fn set_followup_requeue_context(
         &mut self,
         reply_context: Option<String>,
         has_reply_boundary: bool,

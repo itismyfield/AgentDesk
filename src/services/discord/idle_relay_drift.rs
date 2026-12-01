@@ -83,12 +83,12 @@ const DRIFT_REPAIR_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// Purge per-session drift state entries untouched for longer than this, so the
 /// map cannot grow unbounded across the process lifetime.
-pub(super) const DRIFT_STATE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub const DRIFT_STATE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug)]
-pub(super) struct DriftState {
+pub struct DriftState {
     first_seen_at: Instant,
-    pub(super) last_touched_at: Instant,
+    pub last_touched_at: Instant,
     last_warn_at: Option<Instant>,
     suppressed_count: u64,
     pending_emission_count: u64,
@@ -100,7 +100,7 @@ pub(super) struct DriftState {
 }
 
 impl DriftState {
-    pub(super) fn new(now: Instant) -> Self {
+    pub fn new(now: Instant) -> Self {
         Self {
             first_seen_at: now,
             last_touched_at: now,
@@ -120,25 +120,21 @@ static DRIFT_STATE: LazyLock<Mutex<HashMap<String, DriftState>>> =
 
 /// Outcome of the rate-limiter for a single drift observation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct WarnDecision {
+pub struct WarnDecision {
     /// Whether the caller should emit a WARN now.
-    pub(super) emit: bool,
+    pub emit: bool,
     /// Number of WARNs suppressed since the last emitted one (0 on the first
     /// emit). Carried in the re-emitted WARN so the burst is quantified.
-    pub(super) suppressed_count: u64,
+    pub suppressed_count: u64,
     /// Seconds since the drift was first observed for this session.
-    pub(super) drift_age_secs: u64,
+    pub drift_age_secs: u64,
     /// Seconds since the preceding emission, or zero for the first.
-    pub(super) since_previous_log_secs: u64,
+    pub since_previous_log_secs: u64,
 }
 
 /// Pure rate-limiter core (time injected) so the suppression policy is unit
 /// testable without wall-clock dependence. Mutates `state` in place.
-pub(super) fn decide_drift_warn(
-    state: &mut DriftState,
-    now: Instant,
-    interval: Duration,
-) -> WarnDecision {
+pub fn decide_drift_warn(state: &mut DriftState, now: Instant, interval: Duration) -> WarnDecision {
     state.last_touched_at = now;
     let drift_age_secs = now.saturating_duration_since(state.first_seen_at).as_secs();
     let elapsed = now.saturating_duration_since(state.last_warn_at.unwrap_or(now));
@@ -203,7 +199,7 @@ fn purge_expired_locked(map: &mut HashMap<String, DriftState>, now: Instant) {
 /// `resolve_owner_channel_authoritatively` "drift alert"). The resolver is the
 /// single WARN owner; the idle drift hook only triggers repair. Returns the
 /// decision the caller folds into its log fields.
-pub(super) fn should_emit_drift_warn(tmux_session_name: &str) -> WarnDecision {
+pub fn should_emit_drift_warn(tmux_session_name: &str) -> WarnDecision {
     let now = Instant::now();
     let mut map = DRIFT_STATE
         .lock()
@@ -447,7 +443,7 @@ pub(super) fn on_idle_relay_drift(
 /// observed-prompt emissions (poll misses pass zero) and runs one bounded repair
 /// or permanent-loss classification for both Claude and Codex.
 #[cfg(unix)]
-pub(super) fn on_idle_relay_drift(
+pub fn on_idle_relay_drift(
     shared: &Arc<SharedData>,
     provider: ProviderKind,
     tmux_session_name: &str,
@@ -655,7 +651,7 @@ pub(super) fn reset_drift_state_for_tests() {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn repair_attempt_recorded_for_tests(tmux_session_name: &str) -> bool {
+pub fn repair_attempt_recorded_for_tests(tmux_session_name: &str) -> bool {
     let map = DRIFT_STATE
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -975,7 +971,8 @@ mod tests {
     #[tokio::test]
     async fn drift_repair_counts_loss_only_for_what_the_host_guard_admits_pg() {
         use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux};
-        use crate::services::discord::host_teardown_gate::test_support::{channel_key, shared_on};
+        use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+        use crate::services::discord::host_teardown_gate::test_support::channel_key;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _drift = DRIFT_TEST_LOCK.lock().await;
         let tmux = ScriptedTmux::install();

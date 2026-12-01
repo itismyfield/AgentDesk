@@ -128,7 +128,7 @@ pub(super) fn observe_successful_real_create(state: &InflightTurnState) {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod test_seams {
+pub mod test_seams {
     use super::*;
     #[cfg(any(test, feature = "test-support"))]
     use std::cell::RefCell;
@@ -177,17 +177,14 @@ pub(in crate::services::discord) mod test_seams {
         IO_HOOK.with(|slot| slot.borrow_mut().take());
     }
 
-    pub(in crate::services::discord) fn clear(provider: ProviderKind, channel: u64) {
+    pub fn clear(provider: ProviderKind, channel: u64) {
         WITNESSES
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&(provider, channel));
     }
 
-    pub(in crate::services::discord) fn offset(
-        provider: ProviderKind,
-        channel: u64,
-    ) -> Option<u64> {
+    pub fn offset(provider: ProviderKind, channel: u64) -> Option<u64> {
         WITNESSES
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -215,7 +212,7 @@ pub(in crate::services::discord) mod test_seams {
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "create_monotonic_fixture_test_support.rs"]
-pub(in crate::services::discord) mod fixture;
+pub mod fixture;
 
 #[cfg(test)]
 mod tests {

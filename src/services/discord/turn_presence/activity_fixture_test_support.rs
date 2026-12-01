@@ -18,31 +18,32 @@ use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvidence, BindingRecord, BindingTarget,
 };
 
+#[cfg(test)]
 #[path = "activity_tests/large_tests.rs"]
 mod large;
 
+#[cfg(test)]
 #[path = "activity_tests/local_control_tests.rs"]
 mod local_control;
 
-pub(in crate::services::discord) const CHANNEL: u64 = 6_100_001;
+pub const CHANNEL: u64 = 6_100_001;
 
-pub(in crate::services::discord) const SESSION: &str = "presence-parent";
+pub const SESSION: &str = "presence-parent";
 
-pub(in crate::services::discord) struct Fake {
-    pub(in crate::services::discord) seq: Mutex<Result<u64, String>>,
-    pub(in crate::services::discord) events: Mutex<Result<Vec<BindingEvent>, String>>,
-    pub(in crate::services::discord) present: AtomicBool,
-    pub(in crate::services::discord) ready: AtomicBool,
-    pub(in crate::services::discord) busy: AtomicBool,
-    pub(in crate::services::discord) liveness: Mutex<SessionLiveness>,
+pub struct Fake {
+    pub seq: Mutex<Result<u64, String>>,
+    pub events: Mutex<Result<Vec<BindingEvent>, String>>,
+    pub present: AtomicBool,
+    pub ready: AtomicBool,
+    pub busy: AtomicBool,
+    pub liveness: Mutex<SessionLiveness>,
     folds: AtomicUsize,
-    pub(in crate::services::discord) jobs: Mutex<Vec<Job>>,
-    pub(in crate::services::discord) spawns: AtomicUsize,
+    pub jobs: Mutex<Vec<Job>>,
+    pub spawns: AtomicUsize,
     /// The next pane read reports it started, then waits until released.
-    pub(in crate::services::discord) pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    pub pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     /// A host read pauses independently from the pane readiness read.
-    pub(in crate::services::discord) host_pause:
-        Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    pub host_pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl Ports for Fake {
@@ -85,18 +86,15 @@ impl Ports for Fake {
 }
 
 /// One channel's watch with scripted ports; workers run only when the test says so.
-pub(in crate::services::discord) struct Probe {
-    pub(in crate::services::discord) watch: Arc<Mutex<Watch>>,
-    pub(in crate::services::discord) fake: Arc<Fake>,
-    pub(in crate::services::discord) provider: ShadowProvider,
-    pub(in crate::services::discord) target: Target,
+pub struct Probe {
+    pub watch: Arc<Mutex<Watch>>,
+    pub fake: Arc<Fake>,
+    pub provider: ShadowProvider,
+    pub target: Target,
 }
 
 impl Probe {
-    pub(in crate::services::discord) fn new(
-        provider: ShadowProvider,
-        events: Vec<BindingEvent>,
-    ) -> Self {
+    pub fn new(provider: ShadowProvider, events: Vec<BindingEvent>) -> Self {
         let fake = Arc::new(Fake {
             seq: Mutex::new(Ok(events.len() as u64)),
             events: Mutex::new(Ok(events)),
@@ -120,7 +118,7 @@ impl Probe {
         }
     }
 
-    pub(in crate::services::discord) fn ask(&self) -> (Activity, &'static str) {
+    pub fn ask(&self) -> (Activity, &'static str) {
         let ports: Arc<dyn Ports> = self.fake.clone();
         let (observed, _) = judge(
             &self.watch,
@@ -132,7 +130,7 @@ impl Probe {
         (observed.activity, observed.reason)
     }
 
-    pub(in crate::services::discord) fn ask_presence(&self) -> (Activity, &'static str) {
+    pub fn ask_presence(&self) -> (Activity, &'static str) {
         let ports: Arc<dyn Ports> = self.fake.clone();
         let (observed, _) = judge_presence(
             &self.watch,
@@ -144,7 +142,7 @@ impl Probe {
         (observed.activity, observed.reason)
     }
 
-    pub(in crate::services::discord) fn run_jobs(&self) -> usize {
+    pub fn run_jobs(&self) -> usize {
         let jobs = std::mem::take(&mut *lock(&self.fake.jobs));
         let ran = jobs.len();
         jobs.into_iter().for_each(|job| job());
@@ -152,7 +150,7 @@ impl Probe {
     }
 
     /// Asks until no worker is left to finish; a probe that keeps rebuilding stays `catching_up`.
-    pub(in crate::services::discord) fn settle(&self) -> (Activity, &'static str) {
+    pub fn settle(&self) -> (Activity, &'static str) {
         let mut answer = self.ask();
         for _ in 0..8 {
             if answer.1 != "catching_up" || self.run_jobs() == 0 {
@@ -163,7 +161,7 @@ impl Probe {
         answer
     }
 
-    pub(in crate::services::discord) fn counts(&self) -> (usize, usize) {
+    pub fn counts(&self) -> (usize, usize) {
         let fake = &self.fake;
         (
             fake.folds.load(Ordering::SeqCst),
@@ -171,23 +169,18 @@ impl Probe {
         )
     }
 
-    pub(in crate::services::discord) fn age(&self, by: Duration) {
+    pub fn age(&self, by: Duration) {
         let mut watch = lock(&self.watch);
         watch.grew_at = Instant::now() - by;
     }
 }
 
-pub(in crate::services::discord) fn bound(
-    seq: u64,
-    session: &str,
-    source: &SourceId,
-    provider: ShadowProvider,
-) -> BindingEvent {
+pub fn bound(seq: u64, session: &str, source: &SourceId, provider: ShadowProvider) -> BindingEvent {
     let target = BindingTarget::Source(source.clone());
     event(seq, session, provider, record(target))
 }
 
-pub(in crate::services::discord) fn record(new: BindingTarget) -> BindingRecord {
+pub fn record(new: BindingTarget) -> BindingRecord {
     let received_at = chrono::Utc::now();
     let hook_event = "SessionStart".into();
     BindingRecord::Bound {
@@ -203,7 +196,7 @@ pub(in crate::services::discord) fn record(new: BindingTarget) -> BindingRecord 
     }
 }
 
-pub(in crate::services::discord) fn event(
+pub fn event(
     seq: u64,
     session: &str,
     provider: ShadowProvider,
@@ -220,7 +213,7 @@ pub(in crate::services::discord) fn event(
     }
 }
 
-pub(in crate::services::discord) fn write(path: &Path, rows: &[serde_json::Value]) {
+pub fn write(path: &Path, rows: &[serde_json::Value]) {
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -231,15 +224,15 @@ pub(in crate::services::discord) fn write(path: &Path, rows: &[serde_json::Value
     }
 }
 
-pub(in crate::services::discord) fn prompt(id: &str) -> serde_json::Value {
+pub fn prompt(id: &str) -> serde_json::Value {
     json!({"type":"user","uuid":id,"message":{"content":"direct turn"}})
 }
 
-pub(in crate::services::discord) fn end() -> serde_json::Value {
+pub fn end() -> serde_json::Value {
     json!({"type":"system","subtype":"turn_duration"})
 }
 
-pub(in crate::services::discord) fn summary() -> serde_json::Value {
+pub fn summary() -> serde_json::Value {
     json!({"type":"summary","summary":"earlier session"})
 }
 
@@ -247,15 +240,12 @@ fn codex_header(root: &Path) -> serde_json::Value {
     json!({"type":"session_meta","payload":{"id":"parent","cwd":root,"source":"cli","originator":"codex-tui"}})
 }
 
-pub(in crate::services::discord) fn codex(kind: &str, id: &str) -> serde_json::Value {
+pub fn codex(kind: &str, id: &str) -> serde_json::Value {
     json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}})
 }
 
 /// A Claude probe bound to one transcript holding `rows`.
-pub(in crate::services::discord) fn claude(
-    root: &Path,
-    rows: &[serde_json::Value],
-) -> (Probe, std::path::PathBuf) {
+pub fn claude(root: &Path, rows: &[serde_json::Value]) -> (Probe, std::path::PathBuf) {
     std::fs::create_dir_all(root).unwrap();
     let path = root.join("parent.jsonl");
     write(&path, rows);
@@ -267,7 +257,7 @@ pub(in crate::services::discord) fn claude(
     (probe, path)
 }
 
-pub(in crate::services::discord) fn compact_fixture() -> Vec<serde_json::Value> {
+pub fn compact_fixture() -> Vec<serde_json::Value> {
     std::fs::read_to_string(
         Path::new(crate::runtime_layout::REPO_ROOT)
             .join("tests/fixtures/claude_idle_compact_summary.jsonl"),
@@ -278,10 +268,7 @@ pub(in crate::services::discord) fn compact_fixture() -> Vec<serde_json::Value> 
     .collect()
 }
 
-pub(in crate::services::discord) fn codex_probe(
-    root: &Path,
-    rows: &[serde_json::Value],
-) -> (Probe, std::path::PathBuf) {
+pub fn codex_probe(root: &Path, rows: &[serde_json::Value]) -> (Probe, std::path::PathBuf) {
     let path = root.join("rollout.jsonl");
     write(&path, &[codex_header(root)]);
     write(&path, rows);
@@ -293,7 +280,7 @@ pub(in crate::services::discord) fn codex_probe(
     (probe, path)
 }
 
-pub(in crate::services::discord) fn strict_reading(probe: &Probe) -> Reading {
+pub fn strict_reading(probe: &Probe) -> Reading {
     let ports: Arc<dyn Ports> = probe.fake.clone();
     let (observed, stamp) = judge_presence(
         &probe.watch,
@@ -306,7 +293,7 @@ pub(in crate::services::discord) fn strict_reading(probe: &Probe) -> Reading {
 }
 
 /// A paused probe, its transcript, what overtakes its pane read and what the overtaking ask reads.
-pub(in crate::services::discord) type Overtaken<'a> = (
+pub type Overtaken<'a> = (
     Probe,
     std::path::PathBuf,
     &'a dyn Fn(&Probe, &Path),
@@ -314,10 +301,10 @@ pub(in crate::services::discord) type Overtaken<'a> = (
 );
 
 /// Keeps this thread's binding-log root for the life of a fixture.
-pub(crate) struct BindingRoot(Option<std::path::PathBuf>);
+pub struct BindingRoot(Option<std::path::PathBuf>);
 
 impl BindingRoot {
-    pub(crate) fn enter(root: &Path) -> Self {
+    pub fn enter(root: &Path) -> Self {
         use crate::services::tui_prompt_dedupe::binding_events as p5;
         let saved = p5::test_root();
         p5::set_test_root(Some(root));
@@ -333,7 +320,7 @@ impl Drop for BindingRoot {
 
 /// A confirmed turn-mode channel whose live watcher and one-record binding log name `path`, as
 /// the binding writer leaves them; turn mode lasts while the returned guard lives.
-pub(crate) fn bind_turn_mode_transcript(
+pub fn bind_turn_mode_transcript(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: u64,
@@ -359,7 +346,7 @@ pub(crate) fn bind_turn_mode_transcript(
 }
 
 /// The channel's binding log as one record of execution `nonce` naming `path` as `session`'s source.
-pub(crate) fn log_turn_source(
+pub fn log_turn_source(
     provider: &ProviderKind,
     channel: u64,
     session: &str,
@@ -392,7 +379,7 @@ pub(crate) fn log_turn_source(
 }
 
 /// The reason effect points read once the channel's rebuild finished.
-pub(crate) async fn settled_reason(
+pub async fn settled_reason(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: u64,
@@ -408,7 +395,7 @@ pub(crate) async fn settled_reason(
 }
 
 /// Waits for the live binding-log worker, then returns a fresh effect-point reading.
-pub(crate) async fn companion_settled_activity(shared: &Arc<SharedData>, channel: u64) -> Observed {
+pub async fn companion_settled_activity(shared: &Arc<SharedData>, channel: u64) -> Observed {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let observed =
@@ -424,7 +411,7 @@ pub(crate) async fn companion_settled_activity(shared: &Arc<SharedData>, channel
 }
 
 /// Advances the production watch's monotonic age without a ten-minute wall-clock sleep.
-pub(crate) fn companion_age_open_watch(channel: u64, age: Duration) {
+pub fn companion_age_open_watch(channel: u64, age: Duration) {
     let watch = lock(&WATCHES)
         .get(&channel)
         .cloned()
@@ -438,12 +425,7 @@ pub(crate) fn companion_age_open_watch(channel: u64, age: Duration) {
 }
 
 /// A live watcher over the caller's existing log; this never creates or rewrites binding records.
-pub(crate) fn companion_attach_log_watcher(
-    shared: &SharedData,
-    channel: u64,
-    tmux: &str,
-    path: &Path,
-) {
+pub fn companion_attach_log_watcher(shared: &SharedData, channel: u64, tmux: &str, path: &Path) {
     shared.tmux_watchers.insert(
         ChannelId::new(channel),
         crate::services::discord::TmuxWatcherHandle {
@@ -460,7 +442,8 @@ pub(crate) fn companion_attach_log_watcher(
 }
 
 /// Lets non-Discord host tests inspect their exact settled log through the live activity reader.
-pub(crate) async fn companion_activity_for_log_for_tests(
+#[cfg(test)]
+pub async fn companion_activity_for_log_for_tests(
     channel: u64,
     tmux: &str,
     path: &Path,
@@ -473,29 +456,27 @@ pub(crate) async fn companion_activity_for_log_for_tests(
 }
 
 /// The actual Unbound collector's verdict before its public reason is aggregated.
-pub(in crate::services::discord) async fn unbound_verdict_for_tests(
+pub async fn unbound_verdict_for_tests(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<String, String> {
-    super::unbound::live::tests::verdict_for_tests(shared, provider, channel).await
+    super::unbound::live::fixture_tests::verdict_for_tests(shared, provider, channel).await
 }
 
-pub(in crate::services::discord) fn publish<R>(
-    reading: &Reading,
-    run: impl FnOnce() -> R,
-) -> Option<R> {
+pub fn publish<R>(reading: &Reading, run: impl FnOnce() -> R) -> Option<R> {
     futures::executor::block_on(reading.publish_if_current(run))
 }
 
-pub(crate) fn small_tail_limits(channel: u64) -> impl Drop {
+pub fn small_tail_limits(channel: u64) -> impl Drop {
     tail::overrides::Guard::new(channel, 1, 4096, 4096, 37)
 }
 
+#[cfg(test)]
 #[path = "activity_tests/effect_tests.rs"]
 mod effects;
 
-pub(in crate::services::discord) async fn installed(watch: &Mutex<Watch>) {
+pub async fn installed(watch: &Mutex<Watch>) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if !matches!(lock(watch).outcome, Outcome::Rebuilding) {
@@ -508,7 +489,8 @@ pub(in crate::services::discord) async fn installed(watch: &Mutex<Watch>) {
     .unwrap();
 }
 
-pub(crate) fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) {
+#[cfg(test)]
+pub fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -568,36 +550,36 @@ pub(crate) fn exercise_tail_switch_entry_order(expected: bool, supervisor_first:
         });
 }
 
-pub(crate) struct HandoffMutation(tail::handoff::HandoffHook);
+pub struct HandoffMutation(tail::handoff::HandoffHook);
 
 impl HandoffMutation {
-    pub(crate) fn new(
+    pub fn new(
         channel: u64,
         bootstrap: Option<Box<dyn FnOnce() + Send>>,
         resume: Option<Box<dyn FnOnce() + Send>>,
     ) -> Self {
         Self(tail::handoff::HandoffHook::new(channel, bootstrap, resume))
     }
-    pub(crate) fn calls(&self) -> usize {
+    pub fn calls(&self) -> usize {
         self.0.calls()
     }
 }
 
 /// Runs the production judge/rebuild/install path while the test owns worker completion.
-pub(in crate::services::discord) struct NoticeReaderProbe {
+pub struct NoticeReaderProbe {
     probe: Probe,
     channel: u64,
 }
 
 impl NoticeReaderProbe {
-    pub(in crate::services::discord) fn new(channel: u64) -> Self {
+    pub fn new(channel: u64) -> Self {
         let mut probe = Probe::new(ShadowProvider::Claude, Vec::new());
         probe.target = Target::Bound(format!("notice-reader-{channel}"));
         *lock(&probe.fake.events) = Err("binding log unreadable".into());
         Self { probe, channel }
     }
 
-    pub(in crate::services::discord) fn read(&self) -> Reading {
+    pub fn read(&self) -> Reading {
         let ports: Arc<dyn Ports> = self.probe.fake.clone();
         let (observed, stamp) = judge_presence(
             &self.probe.watch,
@@ -612,11 +594,11 @@ impl NoticeReaderProbe {
         Reading::bound(observed, stamp, Some(self.probe.watch.clone()), Some(label))
     }
 
-    pub(in crate::services::discord) fn unreadable_seq(&self) {
+    pub fn unreadable_seq(&self) {
         *lock(&self.probe.fake.seq) = Err("unreadable seq".into());
     }
 
-    pub(in crate::services::discord) fn force_retry_due(&self) {
+    pub fn force_retry_due(&self) {
         let mut watch = lock(&self.probe.watch);
         let Outcome::Unreadable { retry_at } = &mut watch.outcome else {
             panic!("the actual reader must have installed Unreadable before retry")
@@ -624,14 +606,14 @@ impl NoticeReaderProbe {
         *retry_at = Instant::now();
     }
 
-    pub(in crate::services::discord) fn run_jobs(&self) -> usize {
+    pub fn run_jobs(&self) -> usize {
         self.probe.run_jobs()
     }
-    pub(in crate::services::discord) fn counts(&self) -> (usize, usize) {
+    pub fn counts(&self) -> (usize, usize) {
         self.probe.counts()
     }
 
-    pub(in crate::services::discord) fn pending(&self) {
+    pub fn pending(&self) {
         let Target::Bound(label) = &self.probe.target else {
             unreachable!()
         };
@@ -646,6 +628,7 @@ impl NoticeReaderProbe {
     }
 }
 
+#[cfg(test)]
 pub(super) fn resumed_notice_observations(
     root: &Path,
 ) -> (NoticeObservation, usize, NoticeObservation) {
@@ -659,8 +642,10 @@ pub(super) fn resumed_notice_observations(
     (resumed, jobs, boundary)
 }
 
+#[cfg(test)]
 #[path = "activity_tests/native_input_tests.rs"]
 mod native_input_tests;
 
+#[cfg(test)]
 use super::observation_hook_test_support::ReadTrace;
-pub(crate) use super::observation_hook_test_support::ReadyPane;
+pub use super::observation_hook_test_support::ReadyPane;

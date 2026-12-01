@@ -4,7 +4,7 @@ use super::*;
 #[path = "footer_retirement_tests.rs"]
 mod footer_retirement_tests;
 
-pub(in crate::services::discord) fn floor_char_boundary(s: &str, index: usize) -> usize {
+pub fn floor_char_boundary(s: &str, index: usize) -> usize {
     if index >= s.len() {
         s.len()
     } else {
@@ -23,10 +23,7 @@ pub(super) fn char_count(s: &str) -> usize {
 
 use crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units};
 
-pub(in crate::services::discord) fn streaming_split_boundary(
-    text: &str,
-    max_units: usize,
-) -> Option<usize> {
+pub fn streaming_split_boundary(text: &str, max_units: usize) -> Option<usize> {
     if max_units == 0 || discord_message_units(text) <= max_units {
         return None;
     }
@@ -61,10 +58,10 @@ pub(in crate::services::discord) fn streaming_split_boundary(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct StreamingRolloverPlan {
+pub struct StreamingRolloverPlan {
     pub(in crate::services::discord) display_snapshot: String,
-    pub(in crate::services::discord) frozen_chunk: String,
-    pub(in crate::services::discord) split_at: usize,
+    pub frozen_chunk: String,
+    pub split_at: usize,
 }
 
 fn build_streaming_placeholder_snapshot(current_portion: &str, status_block: &str) -> String {
@@ -84,7 +81,7 @@ fn build_streaming_placeholder_snapshot(current_portion: &str, status_block: &st
     tail_with_ellipsis_discord_units(&normalized, body_budget)
 }
 
-pub(in crate::services::discord) fn plan_streaming_rollover(
+pub fn plan_streaming_rollover(
     current_portion: &str,
     status_block: &str,
 ) -> Option<StreamingRolloverPlan> {
@@ -106,10 +103,7 @@ pub(in crate::services::discord) fn plan_streaming_rollover(
     })
 }
 
-pub(in crate::services::discord) fn build_streaming_placeholder_text(
-    current_portion: &str,
-    status_block: &str,
-) -> String {
+pub fn build_streaming_placeholder_text(current_portion: &str, status_block: &str) -> String {
     if current_portion.is_empty() {
         clamp_placeholder_status_block(super::super::footer_retirement::visible_anchor(
             status_block,
@@ -151,7 +145,7 @@ fn strip_trailing_streaming_status_footer(lines: &mut Vec<&str>) {
 /// (e.g. `⠏ 계속 처리 중`). Used by the terminal/idle reconciliation pass to
 /// detect a message that still advertises "still processing" after the turn
 /// has actually finished, without re-running the full formatter.
-pub(in crate::services::discord) fn text_ends_with_streaming_footer(text: &str) -> bool {
+pub fn text_ends_with_streaming_footer(text: &str) -> bool {
     text.lines()
         .rev()
         .find(|line| !line.trim().is_empty())
@@ -167,7 +161,7 @@ pub(in crate::services::discord) fn text_ends_with_streaming_footer(text: &str) 
 /// genuinely-still-streaming or already-finalized body is left untouched), or
 /// when stripping the footer would leave no visible content (the caller should
 /// then delete/replace via its own empty-body path rather than edit to blank).
-pub(in crate::services::discord) fn finalize_stale_streaming_footer(
+pub fn finalize_stale_streaming_footer(
     last_edit_text: &str,
     provider: &crate::services::provider::ProviderKind,
 ) -> Option<String> {
@@ -184,7 +178,7 @@ pub(in crate::services::discord) fn finalize_stale_streaming_footer(
     Some(cleaned)
 }
 
-pub(in crate::services::discord) fn is_streaming_placeholder_status_line(line: &str) -> bool {
+pub fn is_streaming_placeholder_status_line(line: &str) -> bool {
     const SPINNER_FRAMES: &[char] = &[
         '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏', '|', '/', '-', '\\', '◐', '◓', '◑', '◒',
         '⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '⣷',
@@ -229,7 +223,7 @@ pub(in crate::services::discord) fn is_streaming_placeholder_status_line(line: &
 
 /// Mechanical formatting for Discord readability.
 /// Converts markdown headers to bold, ensures spacing around lists, etc.
-pub(in crate::services::discord) fn format_for_discord(s: &str) -> String {
+pub fn format_for_discord(s: &str) -> String {
     // Pre-process: convert markdown tables to bullet lists
     let s = convert_markdown_tables(s);
     let mut lines: Vec<String> = Vec::new();
@@ -294,7 +288,7 @@ pub(in crate::services::discord) fn format_for_discord(s: &str) -> String {
 
 /// Determine the raw tool status string for Discord status display.
 /// Shared by turn_bridge and tmux watcher to avoid duplicating fallback logic.
-pub(in crate::services::discord) fn resolve_raw_tool_status<'a>(
+pub fn resolve_raw_tool_status<'a>(
     current_tool_line: Option<&'a str>,
     full_response: &'a str,
 ) -> &'a str {
@@ -340,7 +334,7 @@ fn tool_status_identity(line: &str) -> (&str, &str) {
 /// Lines that already carry a terminal marker (`✓`, `✗`, `⚠`, `⏱`, `💭`,
 /// etc.) are returned unchanged so this can be applied unconditionally on
 /// transition boundaries without risk of double-rewriting.
-pub(in crate::services::discord) fn finalize_in_progress_tool_status(line: &str) -> String {
+pub fn finalize_in_progress_tool_status(line: &str) -> String {
     if let Some(rest) = line.strip_prefix("⚙ ") {
         format!("⚠ {rest}")
     } else if let Some(rest) = line.strip_prefix("⚙") {
@@ -350,7 +344,7 @@ pub(in crate::services::discord) fn finalize_in_progress_tool_status(line: &str)
     }
 }
 
-pub(in crate::services::discord) fn preserve_previous_tool_status(
+pub fn preserve_previous_tool_status(
     prev_tool_status: &mut Option<String>,
     current_tool_line: Option<&str>,
     next_tool_line: Option<&str>,
@@ -379,7 +373,7 @@ pub(in crate::services::discord) fn preserve_previous_tool_status(
 }
 
 /// Convert a technical tool status line into a human-friendly label with emoji.
-pub(in crate::services::discord) fn humanize_tool_status(tool_line: &str) -> String {
+pub fn humanize_tool_status(tool_line: &str) -> String {
     // Thinking: show more detail than tool invocations, but keep the final
     // placeholder edit compact even for UTF-8-heavy text.
     if tool_line.starts_with("💭") {
@@ -394,7 +388,7 @@ pub(in crate::services::discord) fn humanize_tool_status(tool_line: &str) -> Str
 /// "async dispatch". `Queued` (#1332) is paired with `MonitorHandoffStatus::Queued`
 /// to render the mailbox-queued placeholder card (앞선 턴 진행 중).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum MonitorHandoffReason {
+pub enum MonitorHandoffReason {
     AsyncDispatch,
     ExplicitCall,
     Queued,
@@ -415,7 +409,7 @@ impl MonitorHandoffReason {
 /// terminal updates). `Queued` (#1332) is the pre-active state used while a user
 /// message waits for the mailbox dequeue.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::services::discord) enum MonitorHandoffStatus {
+pub enum MonitorHandoffStatus {
     Queued,
     Active,
     Stalled,
@@ -477,7 +471,7 @@ fn monitor_handoff_active_tail(started_at_unix: i64) -> String {
 /// information-density goal while keeping watcher edit/replace paths
 /// agnostic. The `<t:UNIX:R>` tag renders as a Discord-native relative
 /// timestamp on the client, so we don't need server-side periodic refresh.
-pub(in crate::services::discord) fn build_monitor_handoff_placeholder(
+pub fn build_monitor_handoff_placeholder(
     status: MonitorHandoffStatus,
     reason: MonitorHandoffReason,
     started_at_unix: i64,
@@ -506,7 +500,7 @@ const MONITOR_HANDOFF_PROGRESS_MAX_BYTES: usize = 200;
 /// requires this to give the user a "why is the agent calling this?" hint
 /// without forcing them to scroll back to the streaming body.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn build_monitor_handoff_placeholder_with_context(
+pub fn build_monitor_handoff_placeholder_with_context(
     status: MonitorHandoffStatus,
     reason: MonitorHandoffReason,
     started_at_unix: i64,
@@ -531,7 +525,7 @@ pub(in crate::services::discord) fn build_monitor_handoff_placeholder_with_conte
     )
 }
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn build_monitor_handoff_placeholder_with_live_events(
+pub fn build_monitor_handoff_placeholder_with_live_events(
     status: MonitorHandoffStatus,
     reason: MonitorHandoffReason,
     started_at_unix: i64,
@@ -690,12 +684,12 @@ pub(in crate::services::discord) fn build_monitor_handoff_placeholder_with_live_
 ///   return a job/task id ack immediately; the actual work continues and is
 ///   read later. The placeholder must stay open until `Done` or cancel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum LongRunningCloseTrigger {
+pub enum LongRunningCloseTrigger {
     MonitorLike,
     BackgroundDispatch,
 }
 
-pub(in crate::services::discord) fn classify_long_running_tool(
+pub fn classify_long_running_tool(
     name: &str,
     input: &str,
 ) -> Option<(
@@ -750,7 +744,7 @@ pub(in crate::services::discord) fn classify_long_running_tool(
 /// Build the spinner/status block shown in Discord placeholders.
 /// Placeholder updates should surface only the currently active tool/thinking
 /// line; completed prior tools remain part of the streamed body/final response.
-pub(in crate::services::discord) fn build_placeholder_status_block(
+pub fn build_placeholder_status_block(
     indicator: &str,
     _prev_tool_status: Option<&str>,
     current_tool_line: Option<&str>,
@@ -764,11 +758,11 @@ pub(in crate::services::discord) fn build_placeholder_status_block(
     format!("{indicator} {tool_status}")
 }
 
-pub(in crate::services::discord) fn build_processing_status_block(indicator: &str) -> String {
+pub fn build_processing_status_block(indicator: &str) -> String {
     format!("{indicator} 계속 처리 중")
 }
 
-pub(in crate::services::discord) fn build_status_panel_streaming_edit_text(
+pub fn build_status_panel_streaming_edit_text(
     current_portion: &str,
     status_block: &str,
     provider: &crate::services::provider::ProviderKind,

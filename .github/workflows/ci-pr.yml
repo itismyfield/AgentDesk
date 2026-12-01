@@ -358,6 +358,7 @@ jobs:
               - 'src/services/discord/host_defer_gate.rs'
               - 'src/services/discord/host_key_derivation/**'
               - 'src/services/discord/host_liveness.rs'
+              - 'src/services/discord/host_teardown_fixture_test_host.rs'
               - 'src/services/discord/host_teardown_gate/**'
               - 'src/services/discord/idle_relay_drift.rs'
               - 'src/services/discord/inflight.rs'

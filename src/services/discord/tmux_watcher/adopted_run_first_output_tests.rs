@@ -2,7 +2,7 @@
 //! successor never ends T1 at its first output as T0's continuation.
 
 use crate::services::discord::inflight::TurnSource;
-use crate::services::discord::tmux::tmux_watcher::tests::streaming_harness_tests::{
+use crate::services::discord::tmux::tmux_watcher::fixture_test_support::streaming_harness_tests::{
     CLAUDE, Harness, cancel_for_test, isolated_in_module, said, stop, user,
 };
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
@@ -30,7 +30,12 @@ async fn a_read_error_fallback_replaces_the_paused_t0_watcher_with_a_fresh_one()
     }
     for (case, mid_run) in [(91, false), (92, true)] {
         let seed = format!("{}{}{}", user("T0"), said(T0), stop());
-        let mut h = Harness::new(case, &seed).await;
+        let mut h = Harness::on_shared(
+            case,
+            &seed,
+            crate::services::discord::make_shared_data_for_tests(),
+        )
+        .await;
         // A gateway session, so the TmuxReady arm spawns its watcher rather than a standby relay.
         let (_, gateway_url, _gateway) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;

@@ -274,7 +274,7 @@ async fn clear_restart_handoff_provider_session(
     }
 }
 
-pub(super) async fn start_restart_handoff_from_state(
+pub async fn start_restart_handoff_from_state(
     channel_id: ChannelId,
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -500,7 +500,7 @@ async fn release_relinquished_turn_mailbox(
 
 /// `provider_kind` is the dead session's watcher's own: the session is gone by now, so its tmux
 /// marker cannot be asked and its name says nothing.
-pub(super) async fn resume_aborted_restart_turn(
+pub async fn resume_aborted_restart_turn(
     channel_id: ChannelId,
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,

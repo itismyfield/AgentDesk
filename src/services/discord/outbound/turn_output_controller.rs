@@ -49,7 +49,7 @@ use transport::{TransportResult, drive_non_fresh_transport, post_send_finalize};
 mod fresh_send;
 #[cfg(test)]
 mod fresh_send_tests;
-pub(in crate::services::discord) mod transport;
+pub mod transport;
 
 /// The narrow delivery-lease surface the turn-output controller drives
 /// (acquire → commit → release, plus `read` for the tests). Abstracting the
@@ -63,7 +63,7 @@ pub(in crate::services::discord) mod transport;
 ///
 /// `DeliveryLeaseCell` (the frozen #3041 cell) implements this by simple
 /// delegation, so the live path is unchanged and A1 stays a pure add.
-pub(in crate::services::discord) trait DeliveryLease {
+pub trait DeliveryLease {
     fn try_acquire(
         &self,
         key: DeliveryLeaseKey,
@@ -144,7 +144,7 @@ impl DeliveryLease for DeliveryLeaseCell {
 /// Combined with `advance: None`, `commit_and_finalize` treats every confirmed
 /// transport as `advanced = true` → `Delivered`, reproducing legacy standby
 /// short-replace (transport-only, no state mutation).
-pub(in crate::services::discord) struct NoLease;
+pub struct NoLease;
 
 impl DeliveryLease for NoLease {
     fn try_acquire(
@@ -215,7 +215,7 @@ const TURN_OUTPUT_LEASE_TTL_MS: u64 = DELIVERY_LEASE_DEADLINE_MS;
 /// Constructed by owners at cutover (A2+); A1 prod has no owner, so the
 /// variants are dormant outside the controller's own tests.
 #[allow(dead_code)] // #3089 A1: constructed by owners at A2 cutover.
-pub(in crate::services::discord) enum PlaceholderSlot {
+pub enum PlaceholderSlot {
     /// No live placeholder card to transition — a fresh send.
     None,
     /// An existing live placeholder card the controller may replace and then
@@ -232,7 +232,7 @@ pub(in crate::services::discord) enum PlaceholderSlot {
 /// Built by owners at cutover (A2+); A1 prod has no owner, so some variants
 /// are dormant.
 #[allow(dead_code)] // #3089 A1: built by owners at A2 cutover.
-pub(in crate::services::discord) enum OutputPlan {
+pub enum OutputPlan {
     /// Publish a new anchor-less message. The body is carried by
     /// [`TurnOutputCtx::body`]; `range` is the authoritative transcript byte range
     /// when one exists. `None` is deliver-without-advance: its pseudo-range only
@@ -274,7 +274,7 @@ pub(in crate::services::discord) use fresh_send::RecordContext as FreshSendRecor
 /// / `NewSend` / markerless) means "no replace identity" — owners are unaffected.
 #[allow(dead_code)] // #3089 A4: FreshFallbackAfterEditFailure read by the watcher write-back.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum ReplaceDeliveryKind {
+pub enum ReplaceDeliveryKind {
     /// The original placeholder was edited in place (the original IS the final
     /// message). Owners take their existing delivered side-effects.
     EditedOriginal,
@@ -293,7 +293,7 @@ pub(in crate::services::discord) enum ReplaceDeliveryKind {
 /// bookkeeping.
 #[allow(dead_code)] // #3998 S1-d: read by A4/A5 long-chunk cutovers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct NewChunksDelivery {
+pub struct NewChunksDelivery {
     pub(in crate::services::discord) first_message_id: Option<MessageId>,
     pub(in crate::services::discord) tail_message_id: Option<MessageId>,
     pub(in crate::services::discord) anchor_delete_error: Option<String>,
@@ -310,7 +310,7 @@ pub(in crate::services::discord) struct NewChunksDelivery {
 /// consume from A2; A1 (no owner wired) has no transient transport
 /// classification yet, so that arm is dormant until cutover.
 #[allow(dead_code)] // #3089 A1: Transient arm dormant; owners wire it at A2.
-pub(in crate::services::discord) enum DeliveryOutcome {
+pub enum DeliveryOutcome {
     /// Confirmed delivered to Discord; the committed offset advanced to
     /// `committed_to`. `replace_kind` carries HOW a `Replace` plan's body reached
     /// Discord (edit-in-place vs fresh fallback after an edit failure) so an owner
@@ -369,7 +369,7 @@ pub(in crate::services::discord) enum DeliveryOutcome {
 /// `DeleteIfProvenStale` is the watcher arm, exercised from A2; A1 only
 /// constructs `PreserveAlways` in its own tests.
 #[allow(dead_code)] // #3089 A1: DeleteIfProvenStale arm wired by the watcher at A2.
-pub(in crate::services::discord) enum EditFailPlaceholderPolicy {
+pub enum EditFailPlaceholderPolicy {
     /// Never delete the original placeholder on edit-fail fallback
     /// (sink / standby — #2757).
     PreserveAlways,
@@ -403,7 +403,7 @@ pub(in crate::services::discord) enum EditFailPlaceholderPolicy {
 /// sink/standby cutovers (A2/A3) pass `CommitOnFallback`; the turn_bridge
 /// cutover (A5) passes `NoCommitOnFallback`.
 #[allow(dead_code)] // #3089 A1: NoCommitOnFallback arm wired by turn_bridge at A5.
-pub(in crate::services::discord) enum FallbackCommitPolicy {
+pub enum FallbackCommitPolicy {
     /// The fallback POST counts as delivery → commit/advance the offset
     /// (sink `session_relay_sink.rs:905`, standby `standby_relay.rs:662`).
     CommitOnFallback,
@@ -436,7 +436,7 @@ pub(in crate::services::discord) enum FallbackCommitPolicy {
 /// arms are dormant outside the controller's own tests.
 #[allow(dead_code)] // #3089 A2a: pure add; owners pin a mode at cutover (A2b+).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(in crate::services::discord) enum AcquireFailureMode {
+pub enum AcquireFailureMode {
     /// A lost acquire is a not-now: do not send, return `Transient` (A1 /
     /// watcher / bridge).
     Transient,
@@ -565,9 +565,7 @@ impl<L: DeliveryLease + ?Sized> Drop for ControllerLeaseGuard<'_, L> {
 // `Send + Sync` (#3089 A2b): see `ConfirmedAdvance` — the sink owner drives this
 // from a `Send` `async_trait` future, so the borrowed `&dyn PostHeartbeat` and
 // the boxed guard held across the POST await must both be `Send`.
-pub(in crate::services::discord) trait PostHeartbeat:
-    Send + Sync
-{
+pub trait PostHeartbeat: Send + Sync {
     /// Begin renewing `(holder, key)`'s lease deadline for the duration of the
     /// POST. Returns an opaque guard; dropping it stops the heartbeat (mirrors
     /// `DeliveryLeaseHeartbeat`'s `Drop`/`stop`). Called ONLY on the held-lease
@@ -579,66 +577,60 @@ pub(in crate::services::discord) trait PostHeartbeat:
 /// heartbeat task; the controller drops it explicitly BEFORE the inline commit
 /// so a last renew tick can never race the commit (#3151 ordering). `Send` so it
 /// can be held across the POST await inside a `Send` future (#3089 A2b).
-pub(in crate::services::discord) trait PostHeartbeatGuard:
-    Send
-{
-}
+pub trait PostHeartbeatGuard: Send {}
 
 /// Borrowed delivery context for one `deliver_turn_output` call. The controller
 /// drives the borrowed [`DeliveryLeaseCell`] through acquire → send → commit →
 /// release internally (I1).
-pub(in crate::services::discord) struct TurnOutputCtx<
-    'a,
-    L: DeliveryLease + ?Sized = DeliveryLeaseCell,
-> {
+pub struct TurnOutputCtx<'a, L: DeliveryLease + ?Sized = DeliveryLeaseCell> {
     #[allow(dead_code)] // Transport/finalizer metadata; lease identity is `lease_key`.
-    pub(in crate::services::discord) turn: TurnKey,
+    pub turn: TurnKey,
     /// Canonical delivery-lease identity for real lease owners. `None` is reserved
     /// for transport-only / markerless paths such as [`NoLease`].
-    pub(in crate::services::discord) lease_key: Option<DeliveryLeaseKey>,
+    pub lease_key: Option<DeliveryLeaseKey>,
     /// Durable relay-owner identity carried for the durable-lease join (Phase
     /// B) and owner-scoped routing at cutover (A2); not read by the A1
     /// skeleton itself.
     #[allow(dead_code)] // #3089 A1: read by owner routing / durable lease from A2/B.
-    pub(in crate::services::discord) owner: RelayOwnerKind,
-    pub(in crate::services::discord) holder: LeaseHolder,
-    pub(in crate::services::discord) lease: &'a L,
-    pub(in crate::services::discord) channel_id: ChannelId,
+    pub owner: RelayOwnerKind,
+    pub holder: LeaseHolder,
+    pub lease: &'a L,
+    pub channel_id: ChannelId,
     /// The shared placeholder lifecycle controller (#1255). The turn-output
     /// controller drives a live placeholder card to its terminal state through
     /// `PlaceholderController.transition` (design §5 A1: "Wires
     /// `PlaceholderController.transition`"), so A2+ owners reuse the same FSM /
     /// edit-coalescer instead of raw-editing the card.
-    pub(in crate::services::discord) placeholder_controller: &'a PlaceholderController,
-    pub(in crate::services::discord) placeholder: PlaceholderSlot,
-    pub(in crate::services::discord) body: &'a str,
-    pub(in crate::services::discord) send_range: (u64, u64),
-    pub(in crate::services::discord) plan: OutputPlan,
+    pub placeholder_controller: &'a PlaceholderController,
+    pub placeholder: PlaceholderSlot,
+    pub body: &'a str,
+    pub send_range: (u64, u64),
+    pub plan: OutputPlan,
     /// Explicit per-owner edit-fail fallback policy; NO default (#2757 fence).
-    pub(in crate::services::discord) edit_fail_policy: EditFailPlaceholderPolicy,
+    pub edit_fail_policy: EditFailPlaceholderPolicy,
     /// Explicit per-owner advance policy for `SentFallbackAfterEditFailure`; NO
     /// default. The sink/standby advance on fallback POST; turn_bridge does not
     /// (see [`FallbackCommitPolicy`]). The controller must not hard-code one.
-    pub(in crate::services::discord) fallback_commit_policy: FallbackCommitPolicy,
+    pub fallback_commit_policy: FallbackCommitPolicy,
     /// A2a capability 1: what to do when the lease acquire FAILS. NO default —
     /// the sink (`ProceedMarkerless`) and watcher/bridge (`Transient`) diverge.
-    pub(in crate::services::discord) acquire_failure_mode: AcquireFailureMode,
+    pub acquire_failure_mode: AcquireFailureMode,
     /// A2a capability 2: owner-provided, identity-gated advance callback. `Some`
     /// → the controller delegates the advance decision (and commits
     /// `Delivered`/`NotDelivered` accordingly); `None` → A1 semantics
     /// (unconditional `Delivered` advance, for owners with no identity gate).
     /// Invoked INLINE before any post-send await (I1), only on confirmed
     /// transport (never on Transient/Unknown — I2).
-    pub(in crate::services::discord) advance: Option<ConfirmedAdvance<'a>>,
+    pub advance: Option<ConfirmedAdvance<'a>>,
     /// A2a capability 3: owner-provided POST-duration heartbeat. `Some` → the
     /// controller renews the lease deadline while the POST is in flight and stops
     /// the heartbeat before the inline commit (#3151); `None` → A1 behaviour (the
     /// single acquire deadline is the only liveness signal). Only the held-lease
     /// path renews; a `ProceedMarkerless` send holds no lease.
-    pub(in crate::services::discord) heartbeat: Option<&'a dyn PostHeartbeat>,
+    pub heartbeat: Option<&'a dyn PostHeartbeat>,
     /// The pending O adoption this body ends, claimed only just before its transport; an
     /// O-owned channel sends nothing and returns `Transient`. `None` sends without a claim.
-    pub(in crate::services::discord) body_claim: Option<BodyClaim<'a>>,
+    pub body_claim: Option<BodyClaim<'a>>,
 }
 
 /// Deliver one turn's output through the single controller path.
@@ -650,10 +642,7 @@ pub(in crate::services::discord) struct TurnOutputCtx<
 ///
 /// A1 is a pure add — no live owner calls this yet (cutover starts at A2).
 #[allow(dead_code)] // #3089 A1: pure add; owners wired from A2.
-pub(in crate::services::discord) async fn deliver_turn_output<G, L>(
-    gateway: &G,
-    ctx: TurnOutputCtx<'_, L>,
-) -> DeliveryOutcome
+pub async fn deliver_turn_output<G, L>(gateway: &G, ctx: TurnOutputCtx<'_, L>) -> DeliveryOutcome
 where
     G: TurnGateway + ?Sized,
     L: DeliveryLease + ?Sized,

@@ -81,7 +81,7 @@ pub(super) fn finalized_reaction_lifecycle(
 /// The parent list is collected during `retain`, and callers must perform any
 /// queue kickoffs only after this function returns. That avoids re-entering the
 /// DashMap while a shard ref from the retain walk is live.
-pub(in crate::services::discord) fn collect_and_clear_thread_parents(
+pub fn collect_and_clear_thread_parents(
     shared: &Arc<SharedData>,
     channel_id: serenity::model::id::ChannelId,
 ) -> Vec<serenity::model::id::ChannelId> {
@@ -99,7 +99,7 @@ pub(in crate::services::discord) fn collect_and_clear_thread_parents(
 /// #4024 E19: a thread-parent mapping removal is exactly the event that can
 /// strand work queued on the parent channel by ThreadGuard, so pair every
 /// removed parent with an immediate deferred idle-queue kickoff.
-pub(in crate::services::discord) fn kickoff_thread_parents_after_finalize(
+pub fn kickoff_thread_parents_after_finalize(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     parents: Vec<serenity::model::id::ChannelId>,
@@ -116,7 +116,7 @@ pub(in crate::services::discord) fn kickoff_thread_parents_after_finalize(
 
 /// #4198: callers snapshot before any yielding release cleanup, then remove
 /// only this value so a same-channel follow-up's replacement survives.
-pub(in crate::services::discord) fn snapshot_role_override(
+pub fn snapshot_role_override(
     shared: &Arc<SharedData>,
     channel_id: serenity::model::id::ChannelId,
 ) -> Option<serenity::model::id::ChannelId> {
@@ -127,7 +127,7 @@ pub(in crate::services::discord) fn snapshot_role_override(
         .map(|entry| *entry.value())
 }
 
-pub(in crate::services::discord) async fn kick_thread_parents_after_turn_release(
+pub async fn kick_thread_parents_after_turn_release(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::model::id::ChannelId,
@@ -136,7 +136,7 @@ pub(in crate::services::discord) async fn kick_thread_parents_after_turn_release
     kickoff_thread_parents_after_finalize(shared, provider, thread_parent_kickoffs);
 }
 
-pub(in crate::services::discord) fn remove_owned_role_override(
+pub fn remove_owned_role_override(
     shared: &Arc<SharedData>,
     channel_id: serenity::model::id::ChannelId,
     owned_role_override: Option<serenity::model::id::ChannelId>,
@@ -186,24 +186,23 @@ pub(super) fn should_ensure_synthetic_claim_marker(
 /// exists for — the snapshot, captured from the caller's pre-clear row pinned
 /// to the submitted turn, closes that guarantee hole.
 #[derive(Clone, Debug)]
-pub(in crate::services::discord) struct SyntheticClaimSnapshot {
+pub struct SyntheticClaimSnapshot {
     /// Recovery captures this before transport; compare it in the mailbox actor.
-    pub(in crate::services::discord) recovery_actor:
-        Option<std::sync::Weak<crate::services::provider::CancelToken>>,
-    pub(in crate::services::discord) user_msg_id: u64,
-    pub(in crate::services::discord) turn_nonce: Option<String>,
-    pub(in crate::services::discord) turn_source_external: bool,
-    pub(in crate::services::discord) relay_owner_watcher: bool,
-    pub(in crate::services::discord) injected_prompt_message_id: Option<u64>,
-    pub(in crate::services::discord) tmux_session_name: Option<String>,
-    pub(in crate::services::discord) started_at: String,
-    pub(in crate::services::discord) status_message_id: Option<u64>,
-    pub(in crate::services::discord) status_panel_generation: u64,
-    pub(in crate::services::discord) save_generation: u64,
-    pub(in crate::services::discord) current_tool_line: Option<String>,
-    pub(in crate::services::discord) turn_start_offset: Option<u64>,
-    pub(in crate::services::discord) relay_ownership_only: bool,
-    pub(in crate::services::discord) relay_owner_kind: RelayOwnerKind,
+    pub recovery_actor: Option<std::sync::Weak<crate::services::provider::CancelToken>>,
+    pub user_msg_id: u64,
+    pub turn_nonce: Option<String>,
+    pub turn_source_external: bool,
+    pub relay_owner_watcher: bool,
+    pub injected_prompt_message_id: Option<u64>,
+    pub tmux_session_name: Option<String>,
+    pub started_at: String,
+    pub status_message_id: Option<u64>,
+    pub status_panel_generation: u64,
+    pub save_generation: u64,
+    pub current_tool_line: Option<String>,
+    pub turn_start_offset: Option<u64>,
+    pub relay_ownership_only: bool,
+    pub relay_owner_kind: RelayOwnerKind,
 }
 
 pub(super) fn captured_recovery_actor(
@@ -216,9 +215,7 @@ pub(super) fn captured_recovery_actor(
 }
 
 impl SyntheticClaimSnapshot {
-    pub(in crate::services::discord) fn from_row(
-        row: &crate::services::discord::inflight::InflightTurnState,
-    ) -> Self {
+    pub fn from_row(row: &crate::services::discord::inflight::InflightTurnState) -> Self {
         use crate::services::discord::inflight::{RelayOwnerKind, TurnSource};
         Self {
             recovery_actor: None,
@@ -484,7 +481,7 @@ where
 // reclaim schedules NO reaction change. Test-support builds only; no production
 // surface. Both that test and the recorder-driving finalizer tests serialize on
 // `crate::config::shared_test_env_lock`, so the global recorder never races.
-pub(in crate::services::discord) struct ReactionCleanupRecord {
+pub struct ReactionCleanupRecord {
     pub(super) channel_id: u64,
     pub(super) message_id: u64,
     pub(super) emoji: char,
@@ -511,7 +508,7 @@ static REACTION_CLEANUP_FAILED_CHANNELS: std::sync::LazyLock<
 // stale-reclaim F3(b) test can drive/observe the recorder — see the
 // `ReactionCleanupRecord` note above.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn begin_reaction_cleanup_recording() {
+pub fn begin_reaction_cleanup_recording() {
     *REACTION_CLEANUP_RECORDS
         .lock()
         .expect("reaction cleanup recorder lock") = Some(Vec::new());
@@ -525,7 +522,7 @@ pub(in crate::services::discord) fn begin_reaction_cleanup_recording() {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn take_reaction_cleanup_records() -> Vec<ReactionCleanupRecord> {
+pub fn take_reaction_cleanup_records() -> Vec<ReactionCleanupRecord> {
     REACTION_CLEANUP_RECORDS
         .lock()
         .expect("reaction cleanup recorder lock")

@@ -7,26 +7,26 @@ use super::{
     runtime_store, single_message_panel,
 };
 
-pub(super) const UPLOAD_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+pub const UPLOAD_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-pub(super) const UPLOAD_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+pub const UPLOAD_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 
-pub(super) const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60); // 1 hour
+pub const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60); // 1 hour
 
 // #1085 (908-3): extended from 1h → 4h. Working agents idle between dispatch
 // turns and the prior 60-min cap forced the next user/dispatch turn to start a
 // fresh provider session, defeating cache reuse. 4h covers typical "go for
 // lunch / sync meeting" gaps while still bounding zombie growth via the
 // cleanup interval reaper at `mod.rs:2093`.
-pub(super) const SESSION_MAX_IDLE: Duration = Duration::from_secs(4 * 60 * 60); // 4 hours
+pub const SESSION_MAX_IDLE: Duration = Duration::from_secs(4 * 60 * 60); // 4 hours
 
-pub(super) const DEAD_SESSION_REAP_INTERVAL: Duration = Duration::from_secs(60); // 1 minute
+pub const DEAD_SESSION_REAP_INTERVAL: Duration = Duration::from_secs(60); // 1 minute
 
-pub(super) const RESTART_REPORT_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+pub const RESTART_REPORT_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
-pub(super) const DEFERRED_RESTART_POLL_INTERVAL: Duration = Duration::from_secs(10);
+pub const DEFERRED_RESTART_POLL_INTERVAL: Duration = Duration::from_secs(10);
 
-pub(in crate::services::discord) fn advance_last_message_checkpoint(
+pub fn advance_last_message_checkpoint(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -42,7 +42,7 @@ pub(in crate::services::discord) fn advance_last_message_checkpoint(
     checkpoint
 }
 
-pub(in crate::services) fn single_message_panel_enabled() -> bool {
+pub fn single_message_panel_enabled() -> bool {
     single_message_panel::enabled()
 }
 
@@ -53,16 +53,16 @@ pub(super) fn env_duration_secs(var: &str, default_secs: u64) -> Duration {
 }
 
 /// Minimum interval between Discord placeholder progress edits (AGENTDESK_STATUS_INTERVAL_SECS, default 5s).
-pub(in crate::services) fn status_update_interval() -> Duration {
+pub fn status_update_interval() -> Duration {
     static CACHED: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| env_duration_secs("AGENTDESK_STATUS_INTERVAL_SECS", 5))
 }
 
-pub(crate) fn clear_inflight_state_for_channel(provider: &ProviderKind, channel_id: u64) -> bool {
+pub fn clear_inflight_state_for_channel(provider: &ProviderKind, channel_id: u64) -> bool {
     inflight::clear_inflight_state(provider, channel_id)
 }
 
-pub(crate) fn inflight_state_allows_idle_tmux_repair_for_channel(
+pub fn inflight_state_allows_idle_tmux_repair_for_channel(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> Option<bool> {
@@ -71,7 +71,7 @@ pub(crate) fn inflight_state_allows_idle_tmux_repair_for_channel(
 
 /// Reads only `channel_id`'s rows and writes nothing, so probing one thread never saves another
 /// thread's row; a row that cannot be read or parsed counts as fresh.
-pub(crate) fn has_fresh_inflight_for_channel(channel_id: u64) -> bool {
+pub fn has_fresh_inflight_for_channel(channel_id: u64) -> bool {
     let now_unix_secs = chrono::Local::now().timestamp();
     [
         ProviderKind::Claude,
@@ -104,7 +104,7 @@ pub(crate) fn has_fresh_inflight_for_channel(channel_id: u64) -> bool {
 /// `global_active` / `global_finalizing` to drain. Callers must persist cheap
 /// queue/checkpoint state before invoking it.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services) fn check_deferred_restart(shared: &SharedData) {
+pub fn check_deferred_restart(shared: &SharedData) {
     if !shared
         .restart
         .restart_pending
@@ -148,7 +148,7 @@ pub(in crate::services) fn check_deferred_restart(shared: &SharedData) {
     std::process::exit(0);
 }
 
-pub(in crate::services::discord) fn saturating_decrement_counter(counter: &AtomicUsize) -> bool {
+pub fn saturating_decrement_counter(counter: &AtomicUsize) -> bool {
     counter
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             current.checked_sub(1)
@@ -158,9 +158,7 @@ pub(in crate::services::discord) fn saturating_decrement_counter(counter: &Atomi
 
 /// Decrement `global_active` without allowing a stale/restored cleanup path
 /// to wrap the counter from 0 to `usize::MAX`.
-pub(in crate::services::discord) fn saturating_decrement_global_active(
-    shared: &SharedData,
-) -> bool {
+pub fn saturating_decrement_global_active(shared: &SharedData) -> bool {
     super::saturating_decrement_counter(shared.restart.global_active.as_ref())
 }
 
@@ -180,14 +178,11 @@ pub(in crate::services::discord) fn saturating_decrement_global_active(
 /// change WHEN the counter moves, only funnels HOW it moves so increment is
 /// single-authority/single-helper exactly like decrement. `reason` is recorded
 /// for observability so every increment is attributable to its activation site.
-pub(in crate::services::discord) fn increment_global_active(
-    shared: &SharedData,
-    reason: &str,
-) -> usize {
+pub fn increment_global_active(shared: &SharedData, reason: &str) -> usize {
     increment_counter(shared.restart.global_active.as_ref(), reason)
 }
 
-pub(super) fn increment_counter(counter: &AtomicUsize, reason: &str) -> usize {
+pub fn increment_counter(counter: &AtomicUsize, reason: &str) -> usize {
     let next = counter.fetch_add(1, Ordering::Relaxed) + 1;
     tracing::debug!(
         target: "agentdesk::global_active",
@@ -199,13 +194,13 @@ pub(super) fn increment_counter(counter: &AtomicUsize, reason: &str) -> usize {
 }
 
 /// Poise user data type
-pub(in crate::services) struct Data {
-    pub(in crate::services) shared: Arc<SharedData>,
-    pub(in crate::services) token: String,
-    pub(in crate::services) provider: ProviderKind,
+pub struct Data {
+    pub shared: Arc<SharedData>,
+    pub token: String,
+    pub provider: ProviderKind,
 }
 
-pub(in crate::services) fn mark_reconcile_complete(shared: &SharedData) {
+pub fn mark_reconcile_complete(shared: &SharedData) {
     let duration_ms = shared.restart.recovery_started_at.elapsed().as_millis();
     let duration_ms = duration_ms.min(u64::MAX as u128) as u64;
     let _ = shared.restart.recovery_duration_ms.compare_exchange(
@@ -222,15 +217,15 @@ pub(in crate::services) fn mark_reconcile_complete(shared: &SharedData) {
 
 /// `mark_reconcile_complete`, for tests outside `services`.
 #[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
-pub(crate) fn mark_reconcile_complete_for_test(shared: &SharedData) {
+pub fn mark_reconcile_complete_for_test(shared: &SharedData) {
     mark_reconcile_complete(shared);
 }
 
-pub(in crate::services) type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
-pub(in crate::services) type Context<'a> = poise::Context<'a, Data, Error>;
+pub type Context<'a> = poise::Context<'a, Data, Error>;
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(in crate::services) struct IdleQueueKickoffChannelOutcome {
-    pub(in crate::services) started: bool,
+pub struct IdleQueueKickoffChannelOutcome {
+    pub started: bool,
 }

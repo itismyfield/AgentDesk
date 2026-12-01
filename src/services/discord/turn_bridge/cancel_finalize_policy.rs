@@ -43,7 +43,7 @@ fn json_any_true_flag(value: &serde_json::Value, key: &str) -> bool {
     false
 }
 
-pub(in crate::services::discord) fn classify_turn_finished_dispatch_kind(
+pub fn classify_turn_finished_dispatch_kind(
     dispatch_context: Option<&str>,
     dispatch_type: Option<&str>,
 ) -> Option<&'static str> {
@@ -76,7 +76,7 @@ pub(in crate::services::discord) fn classify_turn_finished_dispatch_kind(
 /// miss because the loop body uses field destructuring rather than a
 /// shared classifier.
 #[inline]
-pub(in crate::services::discord) fn is_done_setting_terminal_frame(
+pub fn is_done_setting_terminal_frame(
     msg: &crate::services::agent_protocol::StreamMessage,
 ) -> bool {
     use crate::services::agent_protocol::StreamMessage::*;
@@ -99,10 +99,7 @@ pub(in crate::services::discord) fn is_done_setting_terminal_frame(
 /// Returns `true` iff the caller must drop the just-received frame and run
 /// cancel finalization.
 #[inline]
-pub(in crate::services::discord) fn should_finalize_cancel_after_recv(
-    done: bool,
-    cancel_requested: bool,
-) -> bool {
+pub fn should_finalize_cancel_after_recv(done: bool, cancel_requested: bool) -> bool {
     // `!done` enforces the documented "whichever observed terminal state
     // first wins" rule: if a previous iteration already set `done = true`
     // (e.g. a `Done` arrived during the drain window before the user's
@@ -110,15 +107,13 @@ pub(in crate::services::discord) fn should_finalize_cancel_after_recv(
     !done && cancel_requested
 }
 
-pub(in crate::services::discord) fn should_suppress_headless_delivery_for_cancel(
-    cancel_token: Option<&CancelToken>,
-) -> bool {
+pub fn should_suppress_headless_delivery_for_cancel(cancel_token: Option<&CancelToken>) -> bool {
     cancel_requested(cancel_token)
         && !cancel_token.is_some_and(crate::services::provider::CancelToken::is_completion_cleanup)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn should_record_final_turn_transcript(
+pub fn should_record_final_turn_transcript(
     is_prompt_too_long: bool,
     resume_failure_detected: bool,
     recovery_retry: bool,
@@ -152,7 +147,7 @@ pub(in crate::services::discord) fn should_record_final_turn_transcript(
 /// the session's owner channel from the registry here closes that gap in EVERY
 /// path. When no reused watcher owns the session (`None`), the bridge owns its
 /// own channel → fall back to `dispatch_channel_id`.
-pub(in crate::services::discord) fn resolve_bridge_owner_channel(
+pub fn resolve_bridge_owner_channel(
     tmux_watchers: &TmuxWatcherRegistry,
     tmux_session_name: Option<&str>,
     dispatch_channel_id: ChannelId,

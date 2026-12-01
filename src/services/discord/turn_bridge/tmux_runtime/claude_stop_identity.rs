@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ClaudeStopTurnIdentity {
+pub struct ClaudeStopTurnIdentity {
     output_path: String,
     file_identity: (u64, u64),
     user_line_start: u64,
@@ -143,7 +143,7 @@ enum Later {
 }
 
 impl ClaudeStopTurnIdentity {
-    pub(crate) fn capture(output_path: &str) -> Option<Self> {
+    pub fn capture(output_path: &str) -> Option<Self> {
         latest_claude_user_turn_identity(Path::new(output_path))
     }
 

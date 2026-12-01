@@ -260,7 +260,7 @@ fn live(
     p: ProviderKind,
     n: u64,
 ) -> Case {
-    let case = rt.block_on(Case::new(pool, root, p, n));
+    let case = rt.block_on(Case::new(make, pool, root, p, n));
     let update = sqlx::query("UPDATE sessions SET status = 'turn_active', instance_id = $2, active_dispatch_id = 'dispatch-http' WHERE channel_id = $1")
         .bind(case.channel.to_string())
         .bind(NODE_ID);

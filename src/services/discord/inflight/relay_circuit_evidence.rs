@@ -10,11 +10,11 @@ use crate::services::provider::ProviderKind;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
-pub(in crate::services::discord) struct CircuitCoordinateToken(uuid::Uuid);
+pub struct CircuitCoordinateToken(uuid::Uuid);
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::services::discord) enum CircuitCoordinateBinding {
+pub enum CircuitCoordinateBinding {
     #[default]
     Unresolved,
     Bound {
@@ -23,7 +23,7 @@ pub(in crate::services::discord) enum CircuitCoordinateBinding {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(in crate::services::discord) struct CircuitSourceDescriptor {
+pub struct CircuitSourceDescriptor {
     pub session_id: Option<String>,
     pub tmux_session_name: Option<String>,
     pub output_path: Option<String>,
@@ -39,7 +39,7 @@ pub(in crate::services::discord) struct CircuitSourceDescriptor {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(in crate::services::discord) struct CircuitEvidenceOrigin {
+pub struct CircuitEvidenceOrigin {
     pub episode_key: String,
     pub provider: String,
     pub channel_id: u64,
@@ -62,7 +62,7 @@ pub(in crate::services::discord) struct CircuitEvidenceOrigin {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(in crate::services::discord) struct CircuitDeliveryEvidence {
+pub struct CircuitDeliveryEvidence {
     pub version: u32,
     pub evidence_id: String,
     pub origin: CircuitEvidenceOrigin,
@@ -77,7 +77,7 @@ pub(in crate::services::discord) struct CircuitDeliveryEvidence {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
-pub(in crate::services::discord) enum CircuitPendingEvidence {
+pub enum CircuitPendingEvidence {
     Known(Box<CircuitDeliveryEvidence>),
     Opaque(Value),
 }
@@ -247,7 +247,7 @@ fn persist_evidence(
     Ok(())
 }
 
-pub(in crate::services::discord) fn episode_key(state: &InflightTurnState) -> String {
+pub fn episode_key(state: &InflightTurnState) -> String {
     let mut hasher = blake3::Hasher::new();
     for part in [
         state.provider.as_bytes(),

@@ -25,9 +25,7 @@ use super::super::http::{delete_channel_message, edit_channel_message};
 use super::super::{QueueExitVisibleCard, SharedData};
 
 /// Deletes one stale queued placeholder card; boot cleanup and deferred retries plug in here.
-pub(in crate::services::discord) trait StalePlaceholderDeleter:
-    Send + Sync
-{
+pub trait StalePlaceholderDeleter: Send + Sync {
     fn delete<'a>(
         &'a self,
         channel_id: ChannelId,
@@ -36,7 +34,7 @@ pub(in crate::services::discord) trait StalePlaceholderDeleter:
 }
 
 /// Outcome of [`release_or_rekey`] / [`release_or_rekey_locked`].
-pub(in crate::services::discord) enum QueuedCardDisposition {
+pub enum QueuedCardDisposition {
     /// Belongs to (or was just handed to) a live entry; `owner` is its key. No
     /// Discord action on the card is permitted.
     Preserved { owner: MessageId },
@@ -50,13 +48,13 @@ pub(in crate::services::discord) enum QueuedCardDisposition {
 /// Permission token for destroying one queued card; private fields, so it
 /// cannot be constructed outside this module.
 #[must_use]
-pub(in crate::services::discord) struct QueuedCardTeardown {
+pub struct QueuedCardTeardown {
     channel_id: ChannelId,
     card: MessageId,
 }
 
 impl QueuedCardTeardown {
-    pub(in crate::services::discord) fn card(&self) -> MessageId {
+    pub fn card(&self) -> MessageId {
         self.card
     }
 }
@@ -165,7 +163,7 @@ async fn decide_from_snapshot(
 }
 
 /// Lock-acquiring variant of [`release_or_rekey_locked`].
-pub(in crate::services::discord) async fn release_or_rekey(
+pub async fn release_or_rekey(
     shared: &SharedData,
     channel_id: ChannelId,
     card: MessageId,
@@ -184,7 +182,7 @@ fn detach(shared: &SharedData, teardown: &QueuedCardTeardown) {
 }
 
 /// Delete the card and drop its controller row.
-pub(in crate::services::discord) async fn teardown_delete(
+pub async fn teardown_delete(
     http: &Arc<serenity::http::Http>,
     shared: &SharedData,
     teardown: QueuedCardTeardown,
@@ -195,7 +193,7 @@ pub(in crate::services::discord) async fn teardown_delete(
 }
 
 #[derive(Debug)]
-pub(in crate::services::discord) enum QueueExitTeardownOutcome {
+pub enum QueueExitTeardownOutcome {
     Edited,
     Deleted {
         edit_error: String,
@@ -213,8 +211,8 @@ fn is_unknown_message(error: &serenity::Error) -> bool {
 
 /// Timer-only HTTP seam; the common pending drain re-gates before calling it.
 /// Unlike the boot deleter, an already-gone message counts as cleared.
-pub(in crate::services::discord) struct QueueExitRetryDeleter {
-    pub(in crate::services::discord) http: Arc<serenity::http::Http>,
+pub struct QueueExitRetryDeleter {
+    pub http: Arc<serenity::http::Http>,
 }
 
 impl StalePlaceholderDeleter for QueueExitRetryDeleter {
@@ -234,7 +232,7 @@ impl StalePlaceholderDeleter for QueueExitRetryDeleter {
 }
 
 /// Rewrite the exit body or delete; persist double failures for a later re-gated drain.
-pub(in crate::services::discord) async fn teardown_exit_body(
+pub async fn teardown_exit_body(
     http: &Arc<serenity::http::Http>,
     shared: &SharedData,
     teardown: QueuedCardTeardown,
@@ -290,7 +288,7 @@ pub(in crate::services::discord) async fn teardown_exit_body(
 
 /// Delete through the `StalePlaceholderDeleter` seam (bootstrap + deferred
 /// queue-exit drains).
-pub(in crate::services::discord) async fn teardown_via_deleter(
+pub async fn teardown_via_deleter(
     shared: &SharedData,
     deleter: &dyn StalePlaceholderDeleter,
     teardown: QueuedCardTeardown,
@@ -303,18 +301,12 @@ pub(in crate::services::discord) async fn teardown_via_deleter(
 /// Consume the token with no Discord HTTP source yet: drops the controller
 /// row and hands back the card id to park in `queue_exit_placeholder_clears`,
 /// whose deferred drain re-enters the gate (this verdict goes stale meanwhile).
-pub(in crate::services::discord) fn teardown_defer(
-    shared: &SharedData,
-    teardown: QueuedCardTeardown,
-) -> MessageId {
+pub fn teardown_defer(shared: &SharedData, teardown: QueuedCardTeardown) -> MessageId {
     detach(shared, &teardown);
     teardown.card
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn boot_controller_attached(
-    shared: &SharedData,
-    key: &super::PlaceholderKey,
-) -> bool {
+pub fn boot_controller_attached(shared: &SharedData, key: &super::PlaceholderKey) -> bool {
     shared.ui.placeholder_controller.entries.contains_key(key)
 }

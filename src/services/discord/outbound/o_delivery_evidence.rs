@@ -592,4 +592,4 @@ pub(in crate::services::discord) async fn headless_outbox(
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "o_delivery_evidence_tests.rs"]
-pub(in crate::services::discord) mod tests;
+pub mod tests;

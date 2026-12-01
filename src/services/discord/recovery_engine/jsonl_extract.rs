@@ -9,10 +9,7 @@
 /// Check whether a **successful** result record exists after the given offset.
 /// Error results are not considered completion — they should not trigger the
 /// recovery completed-turn path (✅ reaction, idle dispatch, etc.).
-pub(in crate::services::discord) fn success_result_end_offset_after_offset(
-    output_path: &str,
-    start_offset: u64,
-) -> Option<u64> {
+pub fn success_result_end_offset_after_offset(output_path: &str, start_offset: u64) -> Option<u64> {
     let Ok(bytes) = std::fs::read(output_path) else {
         return None;
     };
@@ -69,7 +66,7 @@ pub fn extract_response_from_output_pub(output_path: &str, start_offset: u64) ->
 
 /// Recover only the captured episode's bytes; a successor appended after `end`
 /// is outside the caller's authority and must not be attributed to this answer.
-pub(in crate::services::discord) fn extract_response_from_output_range(
+pub fn extract_response_from_output_range(
     output_path: &std::path::Path,
     start: u64,
     end: u64,

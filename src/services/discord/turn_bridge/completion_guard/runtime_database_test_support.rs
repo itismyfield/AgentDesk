@@ -1,11 +1,11 @@
 /// Live config whose database section points the runtime pool at the test database.
-pub(in crate::services::discord) struct RuntimeDatabase {
+pub struct RuntimeDatabase {
     _live: crate::config_live_reload::TestLiveGuard,
 }
 
 impl RuntimeDatabase {
     #[cfg(unix)]
-    pub(in crate::services::discord) fn after_env_lock() -> Self {
+    pub fn after_env_lock() -> Self {
         Self {
             _live: crate::config_live_reload::test_live_guard_after_shared_test_env_lock(),
         }
@@ -20,7 +20,7 @@ impl RuntimeDatabase {
         }
     }
 
-    pub(in crate::services::discord) fn install(&self, database_url: &str) {
+    pub fn install(&self, database_url: &str) {
         let url = url::Url::parse(database_url).unwrap();
         let mut config = crate::config::Config::default();
         config.database.enabled = true;

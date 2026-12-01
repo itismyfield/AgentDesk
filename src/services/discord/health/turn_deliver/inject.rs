@@ -324,62 +324,58 @@ fn busy_turn(
     }
 }
 
-impl SharedData {
-    /// Checks the holder or bound transcript without preparing uploads or touching the pane.
-    pub(crate) async fn has_inject_turn(
-        &self,
-        provider: &ProviderKind,
-        channel: ChannelId,
-    ) -> bool {
-        if crate::services::discord::mailbox_snapshot(self, channel)
-            .await
-            .cancel_token
-            .is_some()
-        {
-            return true;
-        }
-        let declined = |reason: &'static str| {
-            tracing::info!(
-                provider = provider.as_str(),
-                channel_id = channel.get(),
-                phase = "has_inject_turn",
-                reason,
-                "human input cannot join native turn"
-            );
-            false
-        };
-        let runtime = match provider {
-            ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
-            ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
-            _ => return declined("provider_unsupported"),
-        };
-        let row = crate::services::discord::inflight::load_inflight_state_read_only(
-            provider,
-            channel.get(),
-        );
-        let watcher = self.tmux_watchers.channel_binding(&channel);
-        let named = channel_name(self, channel).await;
-        tui_session(
-            provider,
-            runtime,
-            row.as_ref(),
-            watcher.map(|binding| binding.tmux_session_name),
-            named,
-        )
-        .map_or_else(
-            || declined(SESSION_UNRESOLVED),
-            |(_, transcript)| {
-                if runtime == RuntimeHandoffKind::ClaudeTui && turn_mode_tmux(channel.get()) {
-                    true
-                } else {
-                    match busy_turn(runtime, &transcript) {
-                        Ok(_) => true,
-                        Err(reason) => declined(reason),
-                    }
-                }
-            },
-        )
+/// Checks the holder or bound transcript without preparing uploads or touching the pane.
+pub(in crate::services::discord) async fn has_inject_turn(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> bool {
+    if crate::services::discord::mailbox_snapshot(shared, channel)
+        .await
+        .cancel_token
+        .is_some()
+    {
+        return true;
     }
+    let declined = |reason: &'static str| {
+        tracing::info!(
+            provider = provider.as_str(),
+            channel_id = channel.get(),
+            phase = "has_inject_turn",
+            reason,
+            "human input cannot join native turn"
+        );
+        false
+    };
+    let runtime = match provider {
+        ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
+        ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
+        _ => return declined("provider_unsupported"),
+    };
+    let row =
+        crate::services::discord::inflight::load_inflight_state_read_only(provider, channel.get());
+    let watcher = shared.tmux_watchers.channel_binding(&channel);
+    let named = channel_name(shared, channel).await;
+    tui_session(
+        provider,
+        runtime,
+        row.as_ref(),
+        watcher.map(|binding| binding.tmux_session_name),
+        named,
+    )
+    .map_or_else(
+        || declined(SESSION_UNRESOLVED),
+        |(_, transcript)| {
+            if runtime == RuntimeHandoffKind::ClaudeTui && turn_mode_tmux(channel.get()) {
+                true
+            } else {
+                match busy_turn(runtime, &transcript) {
+                    Ok(_) => true,
+                    Err(reason) => declined(reason),
+                }
+            }
+        },
+    )
 }
 
 /// Every veto that needs no pane call, in the documented order.

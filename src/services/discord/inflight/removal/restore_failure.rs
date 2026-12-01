@@ -1,6 +1,6 @@
 /// Recovery errors preserve whether a fresh attempt can resolve the failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RestoreFailure {
+pub enum RestoreFailure {
     Retryable(String),
     Rejected(String),
 }

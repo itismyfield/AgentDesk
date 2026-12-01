@@ -9,7 +9,7 @@ use crate::services::discord::shared_state::health_ports::ChannelRuntimeLookup;
 use crate::services::provider::ProviderKind;
 
 /// Whether the channel's queue has an installed owner, which only this notice may resume.
-pub(in crate::services::discord) async fn owned(shared: &SharedData, channel: ChannelId) -> bool {
+pub async fn owned(shared: &SharedData, channel: ChannelId) -> bool {
     #[cfg(unix)]
     return super::ingress::installed(&shared.mailbox(channel)).await == Ok(true);
     #[cfg(not(unix))]
@@ -20,7 +20,7 @@ pub(in crate::services::discord) async fn owned(shared: &SharedData, channel: Ch
 }
 
 /// Tells the channel's queue that the operation named by `reason` released what held it.
-pub(in crate::services::discord) fn closed(
+pub fn closed(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -35,7 +35,7 @@ pub(in crate::services::discord) fn closed(
 }
 
 /// An operator repair removed the channel's row: its waiting input is resumed once.
-pub(crate) async fn repair_cleared_row(
+pub async fn repair_cleared_row(
     registry: Option<&impl ChannelRuntimeLookup>,
     provider: &ProviderKind,
     channel_id: u64,

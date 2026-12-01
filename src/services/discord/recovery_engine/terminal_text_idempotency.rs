@@ -94,7 +94,7 @@ impl PendingRecoveryAnchor {
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct RecoveryDeliveryContext {
+pub struct RecoveryDeliveryContext {
     pub(super) census: BodySource,
     provider: ProviderKind,
     channel_id: ChannelId,
@@ -185,7 +185,7 @@ impl RecoveryDeliveryContext {
         })
     }
 
-    pub(in crate::services::discord) fn from_state(
+    pub fn from_state(
         shared: &SharedData,
         provider: &ProviderKind,
         state: &inflight::InflightTurnState,

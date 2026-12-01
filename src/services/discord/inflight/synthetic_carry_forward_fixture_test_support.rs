@@ -11,7 +11,7 @@ use super::{InflightTurnState, ProviderKind};
 //   * Post-fix: `synthetic_start_offset_carry_forward` births the synthetic at
 //     the committed frontier (2838484) — equal to the on-disk last_offset, so
 //     the re-claim is a forward/equal write and NO invariant fires.
-pub(in crate::services::discord) fn build_synth_3358(birth: u64) -> InflightTurnState {
+pub fn build_synth_3358(birth: u64) -> InflightTurnState {
     InflightTurnState::new(
         ProviderKind::Claude,
         321,
@@ -32,7 +32,7 @@ pub(in crate::services::discord) fn build_synth_3358(birth: u64) -> InflightTurn
 /// sharing the process-global panic hook with every parallel test thread —
 /// serialize them so a sibling's hook traffic cannot interleave (rare
 /// parallel-run flake observed on loaded machines).
-pub(in crate::services::discord) fn monotonic_3358_test_mutex() -> &'static std::sync::Mutex<()> {
+pub fn monotonic_3358_test_mutex() -> &'static std::sync::Mutex<()> {
     static M: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     M.get_or_init(|| std::sync::Mutex::new(()))
 }

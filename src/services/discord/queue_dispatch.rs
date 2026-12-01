@@ -3,10 +3,10 @@ use super::*;
 use crate::services::turn_orchestrator::registry_purge::retry_while_closed;
 use crate::services::turn_orchestrator::{QueueIdentity, TakeHeadCondition};
 
-pub(super) mod busy_followup_retry;
+pub mod busy_followup_retry;
 #[cfg(unix)]
-pub(super) mod canary_workspace;
-pub(super) mod kickoff;
+pub mod canary_workspace;
+pub mod kickoff;
 
 #[cfg(test)]
 pub(in crate::services::discord) mod input_effect_tests;
@@ -83,7 +83,7 @@ pub(super) async fn settle_executed_queued_intake(
     }
 }
 
-pub(super) fn persistence_context(
+pub fn persistence_context(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -113,19 +113,19 @@ pub(super) fn log_kickoff_rejected_restore(provider: &ProviderKind, channel_id: 
 /// vs standalone queue entries (#1190 follow-up).
 #[derive(Clone, Debug, Default)]
 pub struct MailboxEnqueueOutcome {
-    pub(super) enqueued: bool,
-    pub(super) merged: bool,
+    pub enqueued: bool,
+    pub merged: bool,
     /// #2728: present iff `enqueued == false`. Identifies which guard
     /// (source-id dedup / last-item dedup / actor unreachable) produced the
     /// refusal so callers can surface it in producer-exit diagnostics.
-    pub(super) refusal_reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
-    pub(super) persistence_error: Option<String>,
+    pub refusal_reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
+    pub persistence_error: Option<String>,
     /// The V2 owner holds the original and its ticket unconfirmed; `persistence_error` names it.
-    pub(super) owner_pending: bool,
+    pub owner_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AutomaticQueueProgression {
+pub enum AutomaticQueueProgression {
     Empty,
     BlockedByCappedRetries,
     /// A retry record that cannot be read: its input is neither run nor passed over.
@@ -141,7 +141,7 @@ fn progression_of(class: RetryClass, message_id: MessageId) -> AutomaticQueuePro
     }
 }
 
-pub(super) fn automatic_progression(
+pub fn automatic_progression(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -198,25 +198,23 @@ pub(super) fn intervention_became_capped(
 }
 
 #[derive(Debug, Default)]
-pub(super) struct MailboxTakeNextSoftOutcome {
-    pub(super) selection_stale: bool,
-    pub(super) intervention: Option<Intervention>,
-    pub(super) dispatch_lease: Option<DispatchLeaseHandle>,
-    pub(super) has_more: bool,
-    pub(super) persistence_error: Option<String>,
+pub struct MailboxTakeNextSoftOutcome {
+    pub selection_stale: bool,
+    pub intervention: Option<Intervention>,
+    pub dispatch_lease: Option<DispatchLeaseHandle>,
+    pub has_more: bool,
+    pub persistence_error: Option<String>,
 }
 
 impl MailboxTakeNextSoftOutcome {
-    pub(super) fn into_intervention(
-        self,
-    ) -> Option<(Intervention, bool, Option<DispatchLeaseHandle>)> {
+    pub fn into_intervention(self) -> Option<(Intervention, bool, Option<DispatchLeaseHandle>)> {
         self.intervention
             .map(|intervention| (intervention, self.has_more, self.dispatch_lease))
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) async fn mailbox_take_next_soft_intervention(
+pub async fn mailbox_take_next_soft_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -231,7 +229,7 @@ pub(super) async fn mailbox_take_next_soft_intervention(
     .await
 }
 
-pub(super) async fn mailbox_take_next_automatic_intervention(
+pub async fn mailbox_take_next_automatic_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -486,7 +484,7 @@ async fn mailbox_take_soft_intervention(
     }
 }
 
-pub(super) async fn mailbox_requeue_intervention_front(
+pub async fn mailbox_requeue_intervention_front(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -500,7 +498,7 @@ pub(super) async fn mailbox_requeue_intervention_front(
     .await
 }
 
-pub(super) async fn mailbox_restore_dequeued_head(
+pub async fn mailbox_restore_dequeued_head(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -553,7 +551,7 @@ where
     }
 }
 
-pub(super) async fn mailbox_abandon_unclaimed_dispatch_after_success(
+pub async fn mailbox_abandon_unclaimed_dispatch_after_success(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,

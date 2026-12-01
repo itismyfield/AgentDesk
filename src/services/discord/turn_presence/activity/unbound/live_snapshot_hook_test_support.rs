@@ -5,16 +5,15 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-pub(in crate::services::discord) struct Pause {
-    pub(in crate::services::discord) at: usize,
-    pub(in crate::services::discord) count: AtomicUsize,
-    pub(in crate::services::discord) entered: tokio::sync::Notify,
-    pub(in crate::services::discord) resume: tokio::sync::Notify,
+pub struct Pause {
+    pub at: usize,
+    pub count: AtomicUsize,
+    pub entered: tokio::sync::Notify,
+    pub resume: tokio::sync::Notify,
 }
-pub(in crate::services::discord) static PAUSES: std::sync::LazyLock<
-    Mutex<BTreeMap<u64, Arc<Pause>>>,
-> = std::sync::LazyLock::new(Default::default);
-pub(in crate::services::discord) async fn after_files(channel: u64) {
+pub static PAUSES: std::sync::LazyLock<Mutex<BTreeMap<u64, Arc<Pause>>>> =
+    std::sync::LazyLock::new(Default::default);
+pub async fn after_files(channel: u64) {
     let pause = lock(&PAUSES).get(&channel).cloned();
     if let Some(pause) = pause {
         if pause.count.fetch_add(1, Ordering::SeqCst) + 1 == pause.at {
@@ -23,7 +22,7 @@ pub(in crate::services::discord) async fn after_files(channel: u64) {
         }
     }
 }
-pub(in crate::services::discord) struct PauseGuard(pub(in crate::services::discord) u64);
+pub struct PauseGuard(pub u64);
 impl Drop for PauseGuard {
     fn drop(&mut self) {
         lock(&PAUSES).remove(&self.0);

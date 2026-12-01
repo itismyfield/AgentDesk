@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::services::discord) fn turn_view_owner_for_message(
+pub fn turn_view_owner_for_message(
     channel_id: ChannelId,
     message_id: MessageId,
     generation: u64,
@@ -52,7 +52,7 @@ pub(in crate::services::discord) async fn note_intake_turn_started_with_attempt(
         .await
 }
 
-pub(in crate::services::discord) async fn note_intake_queue_marker_added(
+pub async fn note_intake_queue_marker_added(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -76,7 +76,7 @@ pub(in crate::services::discord) async fn note_intake_queue_marker_added(
         .await
 }
 
-pub(in crate::services::discord) async fn note_intake_start_rolled_back_to_queued(
+pub async fn note_intake_start_rolled_back_to_queued(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -92,7 +92,7 @@ pub(in crate::services::discord) async fn note_intake_start_rolled_back_to_queue
         .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_completed(
+pub async fn note_intake_turn_completed(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -136,7 +136,7 @@ pub(in crate::services::discord) async fn note_intake_turn_failed(
         .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_cleared(
+pub async fn note_intake_turn_cleared(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -182,7 +182,7 @@ pub(in crate::services::discord) async fn note_intake_turn_cleared_if_attempt_ma
         .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_cleared_current_if_attempt_matches(
+pub async fn note_intake_turn_cleared_current_if_attempt_matches(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -229,7 +229,7 @@ pub(in crate::services::discord) async fn note_intake_queue_marker_removed(
         .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_started_current(
+pub async fn note_intake_turn_started_current(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -247,7 +247,7 @@ pub(in crate::services::discord) async fn note_intake_turn_started_current(
     .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_started_current_with_attempt(
+pub async fn note_intake_turn_started_current_with_attempt(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -265,7 +265,7 @@ pub(in crate::services::discord) async fn note_intake_turn_started_current_with_
     .await
 }
 
-pub(in crate::services::discord) async fn note_intake_queue_marker_added_current(
+pub async fn note_intake_queue_marker_added_current(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -285,7 +285,7 @@ pub(in crate::services::discord) async fn note_intake_queue_marker_added_current
     .await
 }
 
-pub(in crate::services::discord) async fn note_intake_start_rolled_back_to_queued_current(
+pub async fn note_intake_start_rolled_back_to_queued_current(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -303,7 +303,7 @@ pub(in crate::services::discord) async fn note_intake_start_rolled_back_to_queue
     .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_cleared_current(
+pub async fn note_intake_turn_cleared_current(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -418,7 +418,7 @@ pub(in crate::services::discord) async fn note_intake_turn_stopped_via_shared(
     .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_cleared_via_shared(
+pub async fn note_intake_turn_cleared_via_shared(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -436,7 +436,7 @@ pub(in crate::services::discord) async fn note_intake_turn_cleared_via_shared(
     .await
 }
 
-pub(in crate::services::discord) async fn note_tui_anchor_started(
+pub async fn note_tui_anchor_started(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     message_id: MessageId,

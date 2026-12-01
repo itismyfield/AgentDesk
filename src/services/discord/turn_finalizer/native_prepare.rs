@@ -1,18 +1,18 @@
 //! Pre-key custody belongs to the finalizer actor; a leaf carries only its acknowledged handle.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use super::terminal_handler::native_supply::source_binding::BindingRoot;
-pub(in crate::services::discord) use super::terminal_handler::native_supply::source_binding::{
+pub use super::terminal_handler::native_supply::source_binding::BindingRoot;
+pub use super::terminal_handler::native_supply::source_binding::{
     pin_source, release_unkeyed_source,
 };
 use super::*;
 #[path = "native_restore.rs"]
 mod native_restore;
 use crate::services::tui_input::human_frame::history::v2::{Registry, native::Ticket};
-pub(in crate::services::discord) use native_restore::{BootInputs, boot_ready};
+pub use native_restore::{BootInputs, boot_ready};
 pub(in crate::services::discord) use native_restore::{RestoreStep, RestoredInput};
 
 // Producer, bridge and O host share this gate after custody and control consumers are installed.
-pub(in crate::services::discord) fn enabled() -> bool {
+pub fn enabled() -> bool {
     true
 }
 
@@ -143,7 +143,7 @@ pub(in crate::services::discord) async fn bind_hosted_row(
 
 const START_MISSING: &str = "native primary Start missing";
 
-pub(in crate::services::discord) struct Handle {
+pub struct Handle {
     finalizer: Arc<TurnFinalizer>,
     key: TurnKey,
     input: String,
@@ -153,7 +153,7 @@ pub(in crate::services::discord) struct Handle {
 }
 
 impl Handle {
-    pub(in crate::services::discord) async fn prepare(
+    pub async fn prepare(
         shared: &Arc<SharedData>,
         key: TurnKey,
         actor: Option<Arc<CancelToken>>,
@@ -222,7 +222,7 @@ impl Handle {
             .map_err(|_| "native key acknowledgement lost")?
     }
 
-    pub(in crate::services::discord) fn finish(mut self) -> Result<(), String> {
+    pub fn finish(mut self) -> Result<(), String> {
         let result = self.witness();
         self.finished = true;
         result
@@ -240,11 +240,7 @@ impl Drop for Handle {
 }
 
 impl TurnFinalizer {
-    pub(in crate::services::discord) async fn native_settled(
-        &self,
-        key: TurnKey,
-        actor: &CancelToken,
-    ) -> Result<bool, String> {
+    pub async fn native_settled(&self, key: TurnKey, actor: &CancelToken) -> Result<bool, String> {
         let (ack, rx) = oneshot::channel();
         self.tx
             .send(FinalizeMsg::NativeSettled {
@@ -257,11 +253,7 @@ impl TurnFinalizer {
             .map_err(|_| "native settlement acknowledgement lost".into())
     }
 
-    pub(in crate::services::discord) async fn native_scope(
-        &self,
-        key: TurnKey,
-        actor: &CancelToken,
-    ) -> Result<bool, String> {
+    pub async fn native_scope(&self, key: TurnKey, actor: &CancelToken) -> Result<bool, String> {
         let (ack, rx) = oneshot::channel();
         self.tx
             .send(FinalizeMsg::NativeScope {
@@ -291,7 +283,7 @@ impl TurnFinalizer {
 
 /// A row native custody holds is recorded by the native completion alone; an unanswerable
 /// query counts as held so no other writer borrows its unscoped body.
-pub(in crate::services::discord) async fn holds_row(
+pub async fn holds_row(
     shared: &SharedData,
     row: &super::super::inflight::InflightTurnState,
 ) -> bool {
@@ -311,10 +303,7 @@ pub(in crate::services::discord) async fn holds_row(
         .unwrap_or(true)
 }
 
-pub(in crate::services::discord) async fn handle(
-    msg: FinalizeMsg,
-    ledger: &mut HashMap<LedgerKey, LedgerEntry>,
-) {
+pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntry>) {
     match msg {
         FinalizeMsg::NativeAbstain {
             input,
@@ -481,6 +470,6 @@ pub(super) fn boot_pending(entry: &LedgerEntry) -> bool {
         .any(|input| !input.settled)
 }
 
-pub(in crate::services::discord) use super::terminal_handler::native_supply::port as supply_port;
+pub use super::terminal_handler::native_supply::port as supply_port;
 
-pub(in crate::services::discord) use native_restore::validate_record as validate_saved_record;
+pub use native_restore::validate_record as validate_saved_record;

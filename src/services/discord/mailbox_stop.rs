@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) async fn mailbox_cancel_active_turn(
+pub async fn mailbox_cancel_active_turn(
     shared: &SharedData,
     channel_id: ChannelId,
 ) -> CancelActiveTurnResult {

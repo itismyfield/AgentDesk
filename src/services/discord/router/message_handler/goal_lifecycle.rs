@@ -281,8 +281,9 @@ mod host_guard_tests {
     use super::*;
     use crate::services::discord::admin_host_guard::tests::{Recorder, api_child, process};
     use crate::services::discord::host_defer_gate::tests::{
-        Case, Nameless, ScriptedTmux, map_channel, postgres, with_second_bot,
+        Case, Nameless, ScriptedTmux, map_channel, postgres,
     };
+    use crate::services::discord::host_teardown_fixture_test_host::with_second_bot;
     use crate::services::discord::host_teardown_gate::test_support::channel_key;
 
     async fn session_id(shared: &SharedData, channel: ChannelId) -> bool {

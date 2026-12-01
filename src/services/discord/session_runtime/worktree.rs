@@ -3,11 +3,11 @@ use super::restore_cwd::restore_thread_worktree_path_from_db;
 use super::*;
 use crate::services::git::GitCommand;
 
-pub(in crate::services::discord) use crate::services::engine_runtime::session::WorktreeInfo;
+pub use crate::services::engine_runtime::session::WorktreeInfo;
 
 /// Check if a path is a git repo and if another channel already uses it.
 /// Returns the conflicting channel's name if found.
-pub(in crate::services::discord) fn detect_worktree_conflict(
+pub fn detect_worktree_conflict(
     sessions: &HashMap<ChannelId, DiscordSession>,
     path: &str,
     my_channel: ChannelId,
@@ -37,7 +37,7 @@ pub(in crate::services::discord) fn detect_worktree_conflict(
 
 /// Create a git worktree for the given repo path.
 /// Returns (worktree_path, branch_name) on success.
-pub(in crate::services::discord) fn create_git_worktree(
+pub fn create_git_worktree(
     repo_path: &str,
     channel_name: &str,
     provider: &str,
@@ -300,10 +300,7 @@ fn worktree_has_unmerged_commits(wt_info: &WorktreeInfo) -> Result<bool, String>
 }
 
 /// Clean up a git worktree after session ends.
-pub(in crate::services::discord) fn cleanup_git_worktree(
-    pg_pool: Option<&sqlx::PgPool>,
-    wt_info: &WorktreeInfo,
-) {
+pub fn cleanup_git_worktree(pg_pool: Option<&sqlx::PgPool>, wt_info: &WorktreeInfo) {
     let ts = chrono::Local::now().format("%H:%M:%S");
 
     let has_changes = match worktree_has_local_changes(wt_info) {
@@ -514,7 +511,7 @@ pub(super) fn restored_worktree_info(
 /// safety filters: the path must be an AgentDesk-managed linked worktree on disk
 /// that belongs to the requested parent repo, with a recoverable branch.
 /// Returns `None` when there is no reusable worktree (genuine fresh start).
-pub(in crate::services::discord) fn resolve_reusable_worktree(
+pub fn resolve_reusable_worktree(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,
@@ -541,7 +538,7 @@ pub(in crate::services::discord) fn resolve_reusable_worktree(
 /// checkout). Used by the auto-restore paths so a thread session that resumes
 /// after a dcserver restart regains its worktree metadata, inflight worktree
 /// context, and a stable cleanup root instead of silently dropping them (#3011).
-pub(in crate::services::discord) fn reconstruct_managed_worktree_metadata(
+pub fn reconstruct_managed_worktree_metadata(
     session: &mut DiscordSession,
     provider: &ProviderKind,
     channel_id: ChannelId,

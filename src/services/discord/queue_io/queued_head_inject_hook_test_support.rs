@@ -11,10 +11,10 @@ struct Observation {
 
 static OBSERVATIONS: LazyLock<Mutex<HashMap<u64, Observation>>> = LazyLock::new(Mutex::default);
 
-pub(in crate::services::discord) struct Probe(u64);
+pub struct Probe(u64);
 
 impl Probe {
-    pub(in crate::services::discord) fn install(channel: ChannelId) -> Self {
+    pub fn install(channel: ChannelId) -> Self {
         let channel = channel.get();
         let previous = OBSERVATIONS
             .lock()
@@ -24,11 +24,11 @@ impl Probe {
         Self(channel)
     }
 
-    pub(in crate::services::discord) fn offers(&self) -> Vec<MessageId> {
+    pub fn offers(&self) -> Vec<MessageId> {
         OBSERVATIONS.lock().unwrap()[&self.0].offers.clone()
     }
 
-    pub(in crate::services::discord) fn rows(&self) -> Vec<AttemptRow> {
+    pub fn rows(&self) -> Vec<AttemptRow> {
         OBSERVATIONS.lock().unwrap()[&self.0].rows.clone()
     }
 }

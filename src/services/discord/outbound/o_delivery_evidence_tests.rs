@@ -19,7 +19,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-pub(in crate::services::discord) struct Port {
+pub struct Port {
     pub messages: Mutex<Vec<SeenMessage>>,
     pub reads: AtomicUsize,
     first: u64,
@@ -75,14 +75,14 @@ impl DiscordPort for Port {
             .cloned())
     }
 }
-pub(in crate::services::discord) struct Lease;
+pub struct Lease;
 impl DeliveryLease for Lease {
     type Held = ();
     fn try_acquire(&self, _: u64, _: u64) -> Option<()> {
         Some(())
     }
 }
-pub(in crate::services::discord) struct Alarms;
+pub struct Alarms;
 impl AlarmSink for Alarms {
     fn raise(&self, _: u64, alarm: WriterAlarm) {
         if !matches!(
@@ -94,7 +94,7 @@ impl AlarmSink for Alarms {
     }
 }
 
-pub(in crate::services::discord) struct Fixture {
+pub struct Fixture {
     pub root: std::path::PathBuf,
     pub source: SourceId,
     pub row: InflightTurnState,
@@ -126,10 +126,7 @@ pub(in crate::services::discord) fn force_seam_stall(
     FORCED_STALL.set(Some((seam, limit)));
 }
 
-pub(in crate::services::discord) async fn bounded<T>(
-    seam: &str,
-    future: impl std::future::Future<Output = T>,
-) -> T {
+pub async fn bounded<T>(seam: &str, future: impl std::future::Future<Output = T>) -> T {
     match FORCED_STALL.get() {
         Some((stalled, limit)) if stalled == seam => {
             let stall = async {
@@ -495,7 +492,6 @@ impl Fixture {
         )
         .unwrap()
     }
-    #[cfg(test)]
     pub async fn http(
         &self,
     ) -> (

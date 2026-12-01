@@ -4,6 +4,7 @@ use poise::serenity_prelude as serenity;
 
 use crate::services::discord::model_catalog::is_default_picker_value;
 
+use super::commands::ProviderSettingsExt;
 use super::{Data, Error, check_auth};
 
 pub(super) fn build_model_picker_close_response() -> serenity::CreateInteractionResponse {

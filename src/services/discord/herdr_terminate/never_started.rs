@@ -10,13 +10,13 @@ use crate::services::discord::queue_io::input_owner::drive::Front;
 use crate::services::session_host::{HerdrTarget, TerminationFence};
 
 /// One front's request to end the execution its wait named; nothing here is an operator's word.
-pub(in crate::services::discord) struct NeverStartedTerminate {
-    pub(in crate::services::discord) session_key: String,
-    pub(in crate::services::discord) execution_nonce: String,
+pub struct NeverStartedTerminate {
+    pub session_key: String,
+    pub execution_nonce: String,
     /// The native session the launch named, whose logged start means the execution started.
-    pub(in crate::services::discord) session_id: String,
-    pub(in crate::services::discord) front: Front,
-    pub(in crate::services::discord) claim_number: u64,
+    pub session_id: String,
+    pub front: Front,
+    pub claim_number: u64,
 }
 
 impl NeverStartedTerminate {
@@ -67,7 +67,7 @@ impl NeverStartedTerminate {
 
 /// Ends the execution `request` names if it still never started; `Retired` only once its pane and
 /// provider are gone. No turn is captured or settled, and the asking drive is not woken.
-pub(in crate::services::discord) async fn terminate_never_started(
+pub async fn terminate_never_started(
     request: NeverStartedTerminate,
     shared: Arc<SharedData>,
     pool: &PgPool,

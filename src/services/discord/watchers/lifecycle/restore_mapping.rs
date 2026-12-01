@@ -1,10 +1,7 @@
 use super::*;
 use crate::services::tmux_common::tmux_owner_path;
 
-pub(in crate::services::discord) fn session_belongs_to_current_runtime(
-    session_name: &str,
-    current_owner_marker: &str,
-) -> bool {
+pub fn session_belongs_to_current_runtime(session_name: &str, current_owner_marker: &str) -> bool {
     std::fs::read_to_string(tmux_owner_path(session_name))
         .ok()
         .map(|value| value.trim().to_string())

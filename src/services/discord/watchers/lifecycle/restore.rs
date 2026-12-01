@@ -9,7 +9,7 @@ use crate::services::tmux_common::current_tmux_owner_marker;
 mod restore_core;
 
 #[path = "restore_retry.rs"]
-pub(in crate::services::discord) mod retry;
+pub mod retry;
 use retry::{DeadSessionCleanup, RestoreScope};
 
 /// On startup, scan for surviving tmux sessions (AgentDesk-*) and restore watchers.

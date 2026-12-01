@@ -10,7 +10,7 @@ impl Drop for IdentityProbeRegistration {
     }
 }
 
-pub(crate) fn identity_probe_rendezvous(session: &str) -> impl std::future::Future<Output = ()> {
+pub fn identity_probe_rendezvous(session: &str) -> impl std::future::Future<Output = ()> {
     let (signal, observed) = tokio::sync::oneshot::channel();
     assert!(
         AFTER_IDENTITY_PROBE
@@ -38,8 +38,8 @@ pub(super) fn after_identity_probe(session: &str) {
 type OwnerProbe = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 thread_local! {
-    pub(crate) static AFTER_BRIDGE_PROBE: std::cell::RefCell<Option<OwnerProbe>> = const { std::cell::RefCell::new(None) };
-    pub(crate) static AFTER_TOKEN_PROBE: std::cell::RefCell<Option<OwnerProbe>> = const { std::cell::RefCell::new(None) };
+    pub static AFTER_BRIDGE_PROBE: std::cell::RefCell<Option<OwnerProbe>> = const { std::cell::RefCell::new(None) };
+    pub static AFTER_TOKEN_PROBE: std::cell::RefCell<Option<OwnerProbe>> = const { std::cell::RefCell::new(None) };
 }
 
 pub(super) async fn after_bridge_probe() {

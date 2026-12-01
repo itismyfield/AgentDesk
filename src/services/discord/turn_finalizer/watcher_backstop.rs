@@ -39,7 +39,7 @@ pub(super) const WATCHER_BACKSTOP_TERMINAL_STREAK: u8 = 2;
 ///     `PausedLive` defers; `Unknown`
 ///     (non-JSONL runtime) consults the pane-ready fallback ONLY at the natural
 ///     deadline.
-pub(in crate::services::discord) fn watcher_backstop_turn_is_terminal(
+pub fn watcher_backstop_turn_is_terminal(
     shared: &Arc<SharedData>,
     turn: impl Into<BackstopTurn>,
     provider: &ProviderKind,
@@ -216,7 +216,7 @@ fn herdr_hold_source(
 }
 
 /// The turn a backstop check is for: its channel and the finalize ledger's key for it.
-pub(in crate::services::discord) struct BackstopTurn {
+pub struct BackstopTurn {
     channel_id: ChannelId,
     ledger: Option<TurnKey>,
 }

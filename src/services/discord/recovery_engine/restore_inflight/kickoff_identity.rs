@@ -139,7 +139,7 @@ pub(super) async fn apply_ownerless_dead_pane_outcome(
     .await;
 }
 
-pub(in crate::services::discord) async fn finish_recovered_turn_mailbox(
+pub async fn finish_recovered_turn_mailbox(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
