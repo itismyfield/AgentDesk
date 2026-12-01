@@ -2,10 +2,10 @@ use anyhow::Result;
 
 use super::args::{
     ActivityArgs, AddmcptoolArgs, AdvanceArgs, AgentHandoffChannelKindArg, ApiArgs,
-    AutoQueueAction, CardAction, CardsArgs, CherryMergeArgs, ClaudeHookRelayArgs,
-    CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
-    DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction, DocsArgs,
-    DoctorArgs, DoctorProfileArg, ForceKillArgs, GithubSyncArgs, IntakeOutboxAction, IsmcptoolArgs,
+    AutoQueueAction, CardAction, CherryMergeArgs, ClaudeHookRelayArgs, CodexHookRelayArgs,
+    CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs,
+    DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs,
+    DoctorProfileArg, ForceKillArgs, GithubSyncArgs, IntakeOutboxAction, IsmcptoolArgs,
     MonitoringAction, PhaseAction, PhaseArgs, QueryAction, QueryArgs, QwenTmuxWrapperArgs,
     ReportProvider, RestartDcserverArgs, ResumeArgs, ReviewDecisionArgs, ReviewVerdictArgs,
     SendArgs, SendToAgentArgs, ShowAction, TerminationsArgs, TmuxWrapperArgs,
@@ -79,7 +79,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Card { .. }
         | Commands::CherryMerge(_)
         | Commands::Status
-        | Commands::Cards(_)
         | Commands::Dispatch(..)
         | Commands::Resume(_)
         | Commands::Advance(_)
@@ -528,14 +527,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         }
         Commands::Status => {
             let invoke = super::client::cmd_status(json);
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
-        Commands::Cards(CardsArgs { status }) => {
-            let invoke = super::client::cmd_cards(status.as_deref(), json);
             if json {
                 exit_for_json_cli(invoke)
             } else {

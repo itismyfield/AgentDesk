@@ -333,13 +333,6 @@ pub(crate) struct AddmcptoolArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct CardsArgs {
-    /// Filter by status (e.g. ready, in_progress, done)
-    #[arg(long)]
-    pub(crate) status: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct ResumeArgs {
     /// Card ID or GitHub issue number
     pub(crate) card_id: String,

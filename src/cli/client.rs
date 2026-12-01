@@ -437,105 +437,6 @@ fn summarize_discord_health(health: &Value) -> String {
     }
 }
 
-fn render_cards_table(cards: &[Value]) -> String {
-    let rows: Vec<[String; 5]> = cards
-        .iter()
-        .map(|card| {
-            let issue = card
-                .get("github_issue_number")
-                .and_then(Value::as_i64)
-                .map(|number| format!("#{number}"))
-                .or_else(|| {
-                    card.get("id").and_then(Value::as_str).map(|id| {
-                        let short = id.chars().take(8).collect::<String>();
-                        format!("id:{short}")
-                    })
-                })
-                .unwrap_or_else(|| "-".to_string());
-            let status = match (
-                card.get("status").and_then(Value::as_str),
-                card.get("review_status").and_then(Value::as_str),
-            ) {
-                (Some(status), Some(review)) if !review.is_empty() => format!("{status}/{review}"),
-                (Some(status), _) => status.to_string(),
-                _ => "-".to_string(),
-            };
-            let priority = card
-                .get("priority")
-                .and_then(Value::as_str)
-                .unwrap_or("-")
-                .to_string();
-            let agent = card
-                .get("assigned_agent_id")
-                .and_then(Value::as_str)
-                .or_else(|| card.get("assignee_agent_id").and_then(Value::as_str))
-                .unwrap_or("-")
-                .to_string();
-            let title = card
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("-")
-                .to_string();
-            [issue, status, priority, agent, title]
-        })
-        .collect();
-
-    let issue_w = rows
-        .iter()
-        .map(|row| row[0].chars().count())
-        .max()
-        .unwrap_or(5)
-        .clamp(5, 10);
-    let status_w = rows
-        .iter()
-        .map(|row| row[1].chars().count())
-        .max()
-        .unwrap_or(6)
-        .clamp(6, 20);
-    let priority_w = rows
-        .iter()
-        .map(|row| row[2].chars().count())
-        .max()
-        .unwrap_or(8)
-        .clamp(8, 10);
-    let agent_w = rows
-        .iter()
-        .map(|row| row[3].chars().count())
-        .max()
-        .unwrap_or(5)
-        .clamp(5, 20);
-    let title_w = 80;
-
-    let mut lines = Vec::new();
-    lines.push(format!(
-        "{}  {}  {}  {}  {}",
-        pad_cell("ISSUE", issue_w),
-        pad_cell("STATUS", status_w),
-        pad_cell("PRIORITY", priority_w),
-        pad_cell("AGENT", agent_w),
-        pad_cell("TITLE", title_w),
-    ));
-    lines.push(format!(
-        "{}  {}  {}  {}  {}",
-        "-".repeat(issue_w),
-        "-".repeat(status_w),
-        "-".repeat(priority_w),
-        "-".repeat(agent_w),
-        "-".repeat(title_w),
-    ));
-    for row in rows {
-        lines.push(format!(
-            "{}  {}  {}  {}  {}",
-            pad_cell(&row[0], issue_w),
-            pad_cell(&row[1], status_w),
-            pad_cell(&row[2], priority_w),
-            pad_cell(&row[3], agent_w),
-            pad_cell(&row[4], title_w),
-        ));
-    }
-    lines.join("\n")
-}
-
 fn queue_status_count(entries: &[Value], status: &str) -> usize {
     entries
         .iter()
@@ -1885,29 +1786,6 @@ pub fn cmd_machine_compare(json_output: bool) -> Result<(), String> {
 
     println!("AgentDesk Machine Compare  (lease_ttl_secs={lease_ttl_secs})");
     print!("{}", render_machine_compare_table(&rows));
-    Ok(())
-}
-
-/// `agentdesk cards [--status <STATUS>]`
-pub fn cmd_cards(status: Option<&str>, json: bool) -> Result<(), String> {
-    let path = match status {
-        Some(s) => format!("/api/kanban-cards?status={s}"),
-        None => "/api/kanban-cards".to_string(),
-    };
-    let value = get_json(&path)?;
-    let cards = value
-        .get("cards")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "invalid /api/kanban-cards response".to_string())?;
-    if json {
-        print_json(&super::json_output::cards(cards));
-        return Ok(());
-    }
-    if cards.is_empty() {
-        println!("No cards found.");
-    } else {
-        println!("{}", render_cards_table(cards));
-    }
     Ok(())
 }
 

@@ -1,6 +1,5 @@
 //! Stable, machine-readable JSON projections for the CLI commands that
-//! historically emitted human-only text (issue #4224: `status`, `cards`,
-//! `queue`, `advance`, `terminations`).
+//! historically emitted human-only text (issue #4224: `status`, `queue`, `advance`, `terminations`).
 //!
 //! These are **pure** `Value -> Value` transformers. The caller
 //! (`super::client`) owns HTTP fetching and stdout emission, which keeps this
@@ -148,33 +147,6 @@ fn count_status(entries: &[Value], status: &str) -> usize {
         .iter()
         .filter(|entry| entry.get("status").and_then(Value::as_str) == Some(status))
         .count()
-}
-
-/// `agentdesk cards --json`
-///
-/// Projects one object per card carrying the columns the text table renders,
-/// plus the raw `id`, so scripts can key on a card without scraping the table.
-pub(crate) fn cards(cards: &[Value]) -> Value {
-    let rows: Vec<Value> = cards.iter().map(card_row).collect();
-    json!({ "cards": rows })
-}
-
-fn card_row(card: &Value) -> Value {
-    let agent = card
-        .get("assigned_agent_id")
-        .and_then(Value::as_str)
-        .or_else(|| card.get("assignee_agent_id").and_then(Value::as_str))
-        .map(|value| Value::String(value.to_string()))
-        .unwrap_or(Value::Null);
-    json!({
-        "id": str_field(card, "id"),
-        "github_issue_number": i64_field(card, "github_issue_number"),
-        "status": str_field(card, "status"),
-        "review_status": str_field(card, "review_status"),
-        "priority": str_field(card, "priority"),
-        "agent_id": agent,
-        "title": str_field(card, "title"),
-    })
 }
 
 /// `agentdesk queue --json`
@@ -329,37 +301,6 @@ mod tests {
         assert_eq!(out["sessions"]["total"], 0);
         assert_eq!(out["queue"]["total"], 0);
         assert_eq!(out["queue"]["status"], Value::Null);
-    }
-
-    #[test]
-    fn cards_projects_columns_with_agent_fallback() {
-        let input = vec![
-            json!({
-                "id": "card-1",
-                "github_issue_number": 4224,
-                "status": "in_progress",
-                "review_status": "pending",
-                "priority": "high",
-                "assignee_agent_id": "agent-fallback",
-                "title": "Add --json",
-            }),
-            json!({"id": "card-2", "title": "no issue", "status": "backlog"}),
-        ];
-        let out = cards(&input);
-        let rows = out["cards"].as_array().unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["github_issue_number"], 4224);
-        assert_eq!(rows[0]["agent_id"], "agent-fallback");
-        assert_eq!(rows[0]["review_status"], "pending");
-        // Missing fields degrade to null, not a panic or dropped key.
-        assert_eq!(rows[1]["github_issue_number"], Value::Null);
-        assert_eq!(rows[1]["agent_id"], Value::Null);
-        assert_eq!(rows[1]["priority"], Value::Null);
-    }
-
-    #[test]
-    fn cards_empty_is_empty_array() {
-        assert_eq!(cards(&[]), json!({ "cards": [] }));
     }
 
     #[test]

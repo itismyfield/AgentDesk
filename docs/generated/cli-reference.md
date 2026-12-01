@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 55
-- Commands including nested subcommands: 103
+- Top-level commands: 54
+- Commands including nested subcommands: 102
 
 ## Global options
 
@@ -77,7 +77,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk ismcptool`](#agentdesk-ismcptool) | Check if MCP tool(s) are registered in .claude/settings.json |  |
 | [`agentdesk addmcptool`](#agentdesk-addmcptool) | Add MCP tool permission(s) to .claude/settings.json |  |
 | [`agentdesk status`](#agentdesk-status) | Show server health, active sessions, and auto-queue status |  |
-| [`agentdesk cards`](#agentdesk-cards) | List kanban cards |  |
 | [`agentdesk dispatch`](#agentdesk-dispatch) | Dispatch operations |  |
 | [`agentdesk dispatch list`](#agentdesk-dispatch-list) | List active dispatches |  |
 | [`agentdesk dispatch retry`](#agentdesk-dispatch-retry) | Retry a dispatch for a card |  |
@@ -746,16 +745,6 @@ Usage: `agentdesk addmcptool <TOOLS>...`
 Show server health, active sessions, and auto-queue status
 
 Usage: `agentdesk status`
-
-## `agentdesk cards`
-
-List kanban cards
-
-Usage: `agentdesk cards [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--status <STATUS>` | `String` |  | Filter by status (e.g. ready, in_progress, done) |
 
 ## `agentdesk dispatch`
 
