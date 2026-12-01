@@ -1,5 +1,6 @@
 //! Policy pinned at a routine start: the wire-only presentation, whose terminal evidence never
 //! replaces the raw body, and whether the run is isolated from its channel's shared session.
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider::ProviderKind;
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,24 @@ pub struct RoutinePresentation {
     terminal: TerminalEvidence,
     #[serde(skip_serializing_if = "Isolation::is_shared")]
     isolation: Isolation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_thread: Option<ProcessThread>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessThread {
+    pub parent_channel_id: u64,
+    pub channel_id: u64,
+    pub provider: String,
+    pub turn_nonce: String,
+}
+
+pub fn process_thread_policy_kind(provider: &str) -> Option<RuntimeHandoffKind> {
+    match provider {
+        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
+        "codex" => Some(RuntimeHandoffKind::CodexTui),
+        _ => None,
+    }
 }
 
 /// A per-run turn owns no channel state: every completer and recovery reads this pin. `Shared`
@@ -57,6 +76,7 @@ impl RoutinePresentation {
         self.policy == Policy::Legacy
             && self.terminal == TerminalEvidence::Missing
             && self.isolation == Isolation::Shared
+            && self.process_thread.is_none()
     }
 
     /// Pins a headless routine run to its own per-run session.
@@ -69,6 +89,11 @@ impl RoutinePresentation {
         self.isolation == Isolation::PerRun
     }
 
+    /// A per-run result shown on its own thread stays in that conversation; any other stays out.
+    pub fn out_of_conversation(&self) -> bool {
+        self.isolated_run() && self.process_thread.is_none()
+    }
+
     pub fn at_start(provider: &ProviderKind, source: Option<&str>, routine_process: bool) -> Self {
         Self {
             policy: if *provider == ProviderKind::Claude
@@ -79,8 +104,7 @@ impl RoutinePresentation {
             } else {
                 Policy::Legacy
             },
-            terminal: TerminalEvidence::Missing,
-            isolation: Isolation::Shared,
+            ..Self::default()
         }
     }
 
