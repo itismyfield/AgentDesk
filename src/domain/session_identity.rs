@@ -41,7 +41,7 @@ impl SessionIdentity {
         let prefix_parts: Vec<&str> = prefix.splitn(3, '/').collect();
         let (host, provider_from_key, token_hash, namespaced) = match prefix_parts.as_slice() {
             [provider, token, host_part] if ProviderKind::from_str(provider).is_some() => {
-                if provider.is_empty() || token.is_empty() || host_part.trim().is_empty() {
+                if token.is_empty() || host_part.trim().is_empty() {
                     return None;
                 }
                 (
