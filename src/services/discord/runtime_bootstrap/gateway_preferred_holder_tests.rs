@@ -79,7 +79,7 @@ async fn preferred_holder_taking_lease_during_grace_ends_wait_pg() {
     let pool = fixture.connect_and_migrate().await;
     let shared = advertise_home(&pool, 90).await;
     let (_capture, reader) = observability_capture();
-    let mut starting = std::pin::pin!(start_backup(&shared));
+    let mut starting = Box::pin(start_backup(&shared));
     let waiting = async {
         while shared
             .restart

@@ -12,17 +12,18 @@
 \*        (mutation: shows the keepalive yield is the only return path while N serves).
 EXTENDS Naturals
 CONSTANTS Mode, MaxRestarts, Refusable
-VARIABLES lease, pRt, nRt, blocker, queued, pRestarts, nRestarts
-vars == <<lease, pRt, nRt, blocker, queued, pRestarts, nRestarts>>
+VARIABLES lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, sawPreferredHolder
+runtime == <<lease, pRt, nRt, blocker, queued, pRestarts, nRestarts>>
+vars == <<runtime, sawPreferredHolder>>
 
 PStates == {"down", "booting", "dead", "waiting", "serving"}
 NStates == {"down", "booting", "yielding", "graceExpired", "serving", "standby"}
 
 TypeOK == /\ lease \in {"free", "P", "N"} /\ pRt \in PStates /\ nRt \in NStates
-          /\ blocker \in {"none", "busy", "refused"} /\ queued \in BOOLEAN
+          /\ blocker \in {"none", "busy", "refused"} /\ queued \in BOOLEAN /\ sawPreferredHolder \in BOOLEAN
 
 Init == /\ lease = "P" /\ pRt = "serving" /\ nRt = "standby"
-        /\ blocker = "none" /\ queued = FALSE /\ pRestarts = 0 /\ nRestarts = 0
+        /\ blocker = "none" /\ queued = FALSE /\ pRestarts = 0 /\ nRestarts = 0 /\ sawPreferredHolder = FALSE
 
 \* The backend keeps advertising the same provider after P acquires.
 PWaiting == pRt = "waiting"
@@ -91,22 +92,23 @@ Arrive == /\ ~queued /\ queued' = TRUE
 Deliver == /\ queued /\ lease = "P" /\ pRt = "serving" /\ queued' = FALSE
            /\ UNCHANGED <<lease, pRt, nRt, blocker, pRestarts, nRestarts>>
 
-Next == \/ PRestart \/ PBoot \/ PPrepare \/ PRefuse \/ PAcquire \/ ClearBlocker
-        \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NAfterGrace \/ NStandbyTake \/ NKeepaliveYield
-        \/ Arrive \/ Deliver
+Next == /\ \/ PRestart \/ PBoot \/ PPrepare \/ PRefuse \/ PAcquire \/ ClearBlocker
+           \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NAfterGrace \/ NStandbyTake \/ NKeepaliveYield
+           \/ Arrive \/ Deliver
+        /\ sawPreferredHolder' = ((NStart \/ NYieldEnd) /\ lease = "P")
 
 \* PAcquire is strong-fair: the lock is free only between N's unlock and N's own retry.
 Spec == Init /\ [][Next]_vars
-        /\ WF_vars(PBoot) /\ WF_vars(PPrepare) /\ WF_vars(PRefuse) /\ SF_vars(PAcquire)
-        /\ WF_vars(ClearBlocker) /\ WF_vars(NBoot) /\ WF_vars(NStart) /\ WF_vars(NYieldEnd)
-        /\ WF_vars(NAfterGrace) /\ WF_vars(NStandbyTake) /\ WF_vars(NKeepaliveYield) /\ WF_vars(Deliver)
+        /\ WF_runtime(PBoot) /\ WF_runtime(PPrepare) /\ WF_runtime(PRefuse) /\ SF_runtime(PAcquire)
+        /\ WF_runtime(ClearBlocker) /\ WF_runtime(NBoot) /\ WF_runtime(NStart) /\ WF_runtime(NYieldEnd)
+        /\ WF_runtime(NAfterGrace) /\ WF_runtime(NStandbyTake) /\ WF_runtime(NKeepaliveYield) /\ WF_runtime(Deliver)
 
 \* ---- rules ----
 LeaseMatchesRuntime == /\ (lease = "P") <=> (pRt = "serving")
                        /\ (lease = "N") <=> (nRt = "serving")
 
 \* A yield decision made while P holds the lease settles directly as standby.
-PreferredHolderSettles == [][((NStart \/ NYieldEnd) /\ lease = "P") => (nRt' = "standby")]_vars
+PreferredHolderSettles == sawPreferredHolder => (nRt = "standby")
 
 \* While the preferred node is online, the lease ends up and stays on it.
 LeaseReturnsToPreferred == <>[](lease = "P")

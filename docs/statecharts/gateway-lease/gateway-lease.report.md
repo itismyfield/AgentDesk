@@ -32,8 +32,8 @@ preferred holder takes the normal lock-attempt path to standby. A genuine waiter
 the grace period. `graceExpired` represents the timeout warning before the fallback attempt.
 
 `GatewayLeaseAfter.cfg` checks `PreferredHolderSettles` on both decisions along with
-`LeaseMatchesRuntime` and the existing liveness properties. TLC explored 370 distinct
-states (1,305 generated) without an error. Removing the holder check at startup produced
+`LeaseMatchesRuntime` and the existing liveness properties. TLC explored 386 distinct
+states (1,351 generated) without an error. Removing the holder check at startup produced
 `booting → yielding` with P holding. Removing it at the next poll produced
 `yielding → graceExpired` after P acquired. Both mutations violated `PreferredHolderSettles`.
 
