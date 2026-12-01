@@ -547,7 +547,9 @@ fn compact_receipt_does_not_survive_a_new_start_on_the_same_file() {
     compact_records(&r, false);
     assert_eq!(poll(&mut pending, &r.session), Outcome::Completed);
     assert!(r.ready());
+    let history = fs::read(&r.path).unwrap();
     r.hook("clear");
+    assert_eq!(fs::read(&r.path).unwrap(), history);
     assert!(!r.ready());
     assert_eq!(tmux.sends(), ["/compact", "Enter"]);
     r.assistant("new current turn");
