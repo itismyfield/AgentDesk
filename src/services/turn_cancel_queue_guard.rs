@@ -33,7 +33,7 @@ impl CancelQueueCapture {
 #[derive(Clone, Debug)]
 pub struct PurgeCounts {
     pub drained: usize,
-    pub(crate) disk_files_removed: usize,
+    pub disk_files_removed: usize,
     pub(crate) own_files_removed: Option<usize>,
     pub queue_len_after: Option<usize>,
     /// Why the actor kept its queue instead of purging it; `None` when it gave no such reason.

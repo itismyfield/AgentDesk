@@ -39,7 +39,7 @@ impl RequestPrincipal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IdentityConsumptionFields {
+pub struct IdentityConsumptionFields {
     endpoint: &'static str,
     auth_strength: &'static str,
     claimed_agent_id: String,
@@ -60,7 +60,7 @@ impl IdentityConsumptionFields {
     /// the second needs a seam reporting emitted values back from production.
     /// Both are tracked as sites on umbrella #5003.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn named_values(&self) -> Vec<(&'static str, String)> {
+    pub fn named_values(&self) -> Vec<(&'static str, String)> {
         vec![
             ("endpoint", self.endpoint.to_string()),
             ("auth_strength", self.auth_strength.to_string()),

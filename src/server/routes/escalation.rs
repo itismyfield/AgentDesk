@@ -1032,7 +1032,7 @@ mod retired_settings_route_tests {
         config.data.dir = dir.path().join("data");
         std::fs::create_dir_all(&config.policies.dir).unwrap();
         let state = AppState {
-            engine: crate::engine::PolicyEngine::new(&config).unwrap(),
+            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
             config: std::sync::Arc::new(config),
             pg_pool: None,
             broadcast_tx: crate::eventbus::new_broadcast(),

@@ -3,14 +3,14 @@
 
 use std::sync::{Mutex, OnceLock};
 
-pub(crate) struct StaleSweepApplyBarrierPoint(tokio::sync::Barrier);
+pub struct StaleSweepApplyBarrierPoint(tokio::sync::Barrier);
 
 impl StaleSweepApplyBarrierPoint {
-    pub(crate) fn new(parties: usize) -> Self {
+    pub fn new(parties: usize) -> Self {
         Self(tokio::sync::Barrier::new(parties))
     }
 
-    pub(crate) async fn wait(&self) {
+    pub async fn wait(&self) {
         tokio::time::timeout(std::time::Duration::from_secs(10), self.0.wait())
             .await
             .expect("timed out waiting for stale-sweep apply barrier");
@@ -18,9 +18,9 @@ impl StaleSweepApplyBarrierPoint {
 }
 
 #[derive(Clone)]
-pub(crate) struct StaleSweepApplyBarrier {
-    pub(crate) reached: std::sync::Arc<StaleSweepApplyBarrierPoint>,
-    pub(crate) resume: std::sync::Arc<StaleSweepApplyBarrierPoint>,
+pub struct StaleSweepApplyBarrier {
+    pub reached: std::sync::Arc<StaleSweepApplyBarrierPoint>,
+    pub resume: std::sync::Arc<StaleSweepApplyBarrierPoint>,
 }
 
 type KeyedBarrier = (String, StaleSweepApplyBarrier);
@@ -30,7 +30,7 @@ fn slot() -> &'static Mutex<Option<KeyedBarrier>> {
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
-pub(crate) struct StaleSweepApplyBarrierGuard(Option<KeyedBarrier>);
+pub struct StaleSweepApplyBarrierGuard(Option<KeyedBarrier>);
 
 impl Drop for StaleSweepApplyBarrierGuard {
     fn drop(&mut self) {
@@ -38,7 +38,7 @@ impl Drop for StaleSweepApplyBarrierGuard {
     }
 }
 
-pub(crate) fn install_stale_sweep_apply_barrier(
+pub fn install_stale_sweep_apply_barrier(
     key: &str,
     barrier: StaleSweepApplyBarrier,
 ) -> StaleSweepApplyBarrierGuard {

@@ -58,7 +58,8 @@ fn install_tmux_probe(body: &str) -> (tempfile::TempDir, crate::config::TestEnvV
 
 fn test_state(pool: sqlx::PgPool) -> AppState {
     let config = crate::config::Config::default();
-    let engine = crate::engine::PolicyEngine::new(&config).expect("construct policy engine");
+    let engine =
+        crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     AppState {

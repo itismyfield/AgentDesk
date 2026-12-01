@@ -1012,7 +1012,7 @@ mod resume_tests {
 
     #[tokio::test]
     async fn selected_sibling_rebinds_durable_cwd_wrong_cwd_refuses_and_auto_still_works_pg() {
-        use catalog::tests::Fixture;
+        use catalog::test_support::Fixture;
         let f = Fixture::new();
         f.transcript(
             &f.sibling,

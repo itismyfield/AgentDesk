@@ -360,8 +360,8 @@ mod tests {
     use crate::engine::loader::{
         ArmedDeadline, install_policy_interrupt_handler, new_eval_deadline_slot,
     };
-    use crate::test_support::wait::await_within;
     use crate::utils::bridge_deadline::ScopedBridgeDeadline;
+    use adk_test_support::test_support::wait::await_within;
     use rquickjs::{Context, Runtime};
     use serde_json::{Value, json};
     use std::io::{Read, Write};

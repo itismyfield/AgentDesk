@@ -8,3 +8,4 @@ mod epoch_tests;
 mod exec_allowlist_tests;
 #[path = "ke_engine_test_support.rs"]
 mod test_support;
+pub(crate) use test_support::policy_engine;

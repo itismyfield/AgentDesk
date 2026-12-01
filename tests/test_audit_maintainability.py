@@ -2154,9 +2154,10 @@ class ModuleLayerBaselineCheck(unittest.TestCase):
 
     def test_real_mapping_classifies_pure_leaf_overrides(self) -> None:
         provider = "src/adk_runtime_lib.rs::crate::services::provider"
-        discord, restart_mode, terminal_proof, application = map(self._node, (
+        application = "src/adk_engine_lib.rs::crate::engine"
+        discord, restart_mode, terminal_proof = map(self._node, (
             "services::discord::transport", "services::discord::restart_mode",
-            "cli::restart_terminal_proof", "engine"))
+            "cli::restart_terminal_proof"))
         graph = self._graph()
         graph["nodes"] = [provider, discord, restart_mode, terminal_proof, application]
         graph["edges"] = [{"source": source, "target": target, "kind": "path", "sites": ["src/fixture.rs:1"]}

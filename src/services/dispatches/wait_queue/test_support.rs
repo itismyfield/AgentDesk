@@ -19,7 +19,7 @@ pub(super) fn record_cached_wake(
     ));
 }
 
-pub(crate) fn cached_wakes(dispatch_id: &str) -> Vec<CachedWake> {
+pub fn cached_wakes(dispatch_id: &str) -> Vec<CachedWake> {
     CACHED_WAKES
         .lock()
         .expect("wake observations")

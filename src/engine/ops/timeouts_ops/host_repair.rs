@@ -198,20 +198,20 @@ pub(super) fn observe_session_host_with(
 /// One repair the policy decided from an `observeSessionHost` answer.
 #[derive(Debug, Deserialize)]
 pub struct RepairRequest {
-    pub(crate) session_id: i64,
+    pub session_id: i64,
     #[serde(default)]
-    pub(crate) active_dispatch_id: Option<String>,
+    pub active_dispatch_id: Option<String>,
     /// The listed row's `active_turn_nonce` (`null` for none); required so no caller skips it.
     #[serde(deserialize_with = "Option::deserialize")]
-    pub(crate) active_turn_nonce: Option<String>,
+    pub active_turn_nonce: Option<String>,
     /// The liveness the decision was made on: `live` or `dead`.
-    pub(crate) observed: String,
+    pub observed: String,
     #[serde(default)]
-    pub(crate) fail_dispatch: bool,
+    pub fail_dispatch: bool,
     #[serde(default)]
-    pub(crate) fail_reason: String,
+    pub fail_reason: String,
     #[serde(default)]
-    pub(crate) clear_active_dispatch_id: bool,
+    pub clear_active_dispatch_id: bool,
 }
 
 pub(super) fn repair_stale_session_raw(

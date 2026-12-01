@@ -115,7 +115,7 @@ pub struct CancelTransitionMeta {
 /// each fixture seeds a unique dispatch id; a bare counter would make every
 /// test race every other one.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod emit_probe {
+pub mod emit_probe {
     use std::sync::{Mutex, OnceLock};
 
     fn log() -> &'static Mutex<Vec<String>> {
@@ -131,7 +131,7 @@ pub(crate) mod emit_probe {
 
     /// How many observability events this dispatch id has emitted in this
     /// process so far.
-    pub(crate) fn emit_count(dispatch_id: &str) -> usize {
+    pub fn emit_count(dispatch_id: &str) -> usize {
         log()
             .lock()
             .map(|entries| {

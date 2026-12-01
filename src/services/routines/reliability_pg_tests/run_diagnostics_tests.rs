@@ -248,7 +248,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
             let broadcast_tx = crate::eventbus::new_broadcast();
             let state = crate::app_state::AppState {
                 pg_pool: Some(pool.clone()),
-                engine: crate::engine::PolicyEngine::new(&config).unwrap(),
+                engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
                 config: Arc::new(config),
                 batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
                 broadcast_tx,

@@ -97,7 +97,7 @@ def _load_core(repo):
         targeted_filters = [(_test_name(sel), 1) for _, sel in selectors if not sel.startswith("=")]
 
         source = "PG15 exact IDs"
-        pg15 = [name for lane in ("pg15_required_ids.txt", "pg15_required_runtime_ids.txt")
+        pg15 = [name for lane in ("pg15_required_ids.txt", "pg15_required_engine_ids.txt", "pg15_required_runtime_ids.txt")
                 for name in (repo / "scripts/ci" / lane).read_text(encoding="utf-8").split()]
         if not pg15:
             raise ValueError("no PG15 exact IDs")
@@ -129,8 +129,8 @@ def select_core_ids(repo: Path, universe: set[tuple[str, str]]) -> set[tuple[str
     """Keep all matches as binary-qualified IDs. A missing contract cannot pass."""
     targeted, owner_contracts = _load_core(repo)
     selected, missing = _match(universe, *targeted)
-    # Owner proofs and census evidence are defined against the root and runtime lib binaries.
-    owner_ids = {test_id for test_id in universe if test_id[0] in ("agentdesk", "adk-runtime")}
+    # Owner proofs and census evidence are defined against the root, engine and runtime lib binaries.
+    owner_ids = {test_id for test_id in universe if test_id[0] in ("agentdesk", "adk-engine", "adk-runtime")}
     owners, owner_missing = _match(owner_ids, *owner_contracts)
     missing.extend(owner_missing)
     if missing:

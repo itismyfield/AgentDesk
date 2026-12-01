@@ -499,8 +499,8 @@ impl Owner {
         Ok(moved)
     }
 
-    #[cfg(test)]
-    pub(crate) fn requeue_known_not_sent(&mut self) -> Result<Vec<RetainedInput>, String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn requeue_known_not_sent(&mut self) -> Result<Vec<RetainedInput>, String> {
         self.recover_retained_inputs(false)
     }
 }

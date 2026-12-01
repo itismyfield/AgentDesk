@@ -131,7 +131,7 @@ fn app(
 ) -> axum::Router {
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
-    let engine = crate::engine::PolicyEngine::new(&engine_config).unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
     crate::server::routes::api_router_with_pg(engine, config, tx, buf, registry, Some(pool.clone()))
@@ -333,7 +333,7 @@ fn state(
     let broadcast_tx = crate::eventbus::new_broadcast();
     super::AppState {
         pg_pool: Some(pool.clone()),
-        engine: crate::engine::PolicyEngine::new(&engine_config).unwrap(),
+        engine: crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

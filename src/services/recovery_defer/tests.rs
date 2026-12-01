@@ -23,7 +23,7 @@ fn page<'a>(state: &mut Scheduler, source: Source, values: &'a [u64], now: u64) 
 fn seed(state: &mut Scheduler, source: Source, values: &[u64], now: u64) {
     loop {
         let p = page(state, source, values, now);
-        if p.len() == 0 {
+        if p.iter().count() == 0 {
             break;
         }
         // A page can outlive a round. Partial pages resume after the last examined ordinal.
@@ -69,7 +69,7 @@ fn bounds_and_running_eviction() {
     assert_eq!(visible.cached + visible.in_flight + visible.page, 324);
     assert!(visible.saturated);
     let second = page(&mut state, Source::Report, &values, 331);
-    assert_eq!(second.len(), 0, "only one page across all sources");
+    assert_eq!(second.iter().count(), 0, "only one page across all sources");
     for permit in permits {
         assert!(state.complete_unmeasured(permit, sec(331)));
     }
@@ -181,7 +181,7 @@ fn late_intake_keeps_its_first_due_after_epoch_restart() {
         drop(p);
         let p = page(&mut state, source, &[1, 2, 3], 350);
         state.begin_round(sec(350));
-        assert_eq!(p.len(), 1);
+        assert_eq!(p.iter().count(), 1);
         assert!(
             state
                 .visit(p.iter().next().unwrap(), key(source, 3), sec(350))
@@ -252,8 +252,18 @@ fn eviction_epoch_and_stale_page() {
         "eviction cannot reuse a ticket"
     );
     drop(old);
-    assert_eq!(page(&mut state, Source::Row, &values[..1], 30).len(), 0);
-    assert_eq!(page(&mut state, Source::Row, &values[..1], 299).len(), 0);
+    assert_eq!(
+        page(&mut state, Source::Row, &values[..1], 30)
+            .iter()
+            .count(),
+        0
+    );
+    assert_eq!(
+        page(&mut state, Source::Row, &values[..1], 299)
+            .iter()
+            .count(),
+        0
+    );
     let next = page(&mut state, Source::Row, &values[..1], 300);
     state.begin_round(sec(300));
     assert!(
@@ -283,7 +293,7 @@ fn carrier_survives_eviction_and_restart_and_stream_is_bounded() {
                 (i as u64 + 1, value)
             })
     });
-    assert_eq!(p.len(), 64);
+    assert_eq!(p.iter().count(), 64);
     assert_eq!(
         calls.get(),
         64,

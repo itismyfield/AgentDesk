@@ -20,12 +20,12 @@ const DEFAULT_DCSERVER_LOG_MAX_FILES: usize = 10;
 ///
 /// Exported because it is a CONTRACT on tracing targets, not a local detail: its
 /// target match is a path prefix, so any `tracing` target whose first segment is
-/// neither `agentdesk` nor `adk_runtime` is dropped unless an operator edits `RUST_LOG`. Instrumented
+/// none of these crates is dropped unless an operator edits `RUST_LOG`. Instrumented
 /// call sites that must survive in `dcserver.stdout.log` filter a subscriber
 /// with this exact constant in their tests
 /// (`turn_bridge::…::body_mutation_telemetry_tests`), so a change here fails
 /// those tests instead of silently muting a production record.
-pub const DEFAULT_TRACING_DIRECTIVE: &str = "agentdesk=info,adk_runtime=info";
+pub const DEFAULT_TRACING_DIRECTIVE: &str = "agentdesk=info,adk_engine=info,adk_runtime=info";
 
 pub(crate) fn tracing_env_filter() -> Result<EnvFilter> {
     let mut filter = EnvFilter::from_default_env();

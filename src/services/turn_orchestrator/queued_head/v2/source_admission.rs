@@ -149,12 +149,12 @@ pub enum TurnBind {
 
 impl TurnBind {
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn armed(&self) -> bool {
+    pub fn armed(&self) -> bool {
         matches!(self, Self::Armed(_))
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn settled(&self) -> bool {
+    pub fn settled(&self) -> bool {
         matches!(self, Self::Settled(_))
     }
 }
