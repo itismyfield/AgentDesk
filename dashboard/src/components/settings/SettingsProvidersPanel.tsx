@@ -1,6 +1,5 @@
 import { Check, ChevronDown, Plus, RefreshCw, Terminal } from "lucide-react";
 import { useId, useMemo, useState, type ReactNode } from "react";
-import { ProviderKeys, type ProviderId, type ProviderKey } from "../../kit/pro/provider-keys";
 import {
   AnthropicMark,
   GeminiColorMark,
@@ -11,7 +10,7 @@ import {
   type ProviderStatusItem,
 } from "../../kit/pro/provider-status";
 import { ActionMenu } from "../common/ActionMenu";
-import { Cap, CardNote, CardSkeleton, Chip, KitCard, MeterBar, Num, Well } from "../common/KitPrimitives";
+import { Cap, CardNote, CardSkeleton, Chip, KitCard, MeterBar, Num, Row, Well } from "../common/KitPrimitives";
 import { providerDisplayName, usageBucketLabel } from "./SettingsCopy";
 import { SettingsAction, SettingsNotice } from "./SettingsPrimitives";
 import {
@@ -45,16 +44,6 @@ function providerMark(providerId: string): ReactNode {
   return <span className="text-[11px] font-semibold leading-none">{providerDisplayName(providerId).slice(0, 2).toUpperCase()}</span>;
 }
 
-function toProviderKeyId(providerId: string): ProviderId | null {
-  const normalized = providerId.toLowerCase();
-  if (normalized === "claude") return "anthropic";
-  if (normalized === "codex") return "openai";
-  if (normalized === "gemini" || normalized === "antigravity") return "google";
-  if (normalized === "mistral") return "mistral";
-  if (normalized === "xai") return "xai";
-  return null;
-}
-
 function accountMaxUsagePercent(account: ProviderAuthAccount | undefined): number | null {
   let max: number | null = null;
   for (const bucket of account?.usage?.buckets ?? []) {
@@ -62,11 +51,6 @@ function accountMaxUsagePercent(account: ProviderAuthAccount | undefined): numbe
     if (pct !== null && (max === null || pct > max)) max = pct;
   }
   return max;
-}
-
-function safeProfileSlotBadge(profileId: string): string {
-  if (profileId === "default") return "cli";
-  return profileId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 4) || "slot";
 }
 
 export function buildSettingsProviderStatusItems(
@@ -145,37 +129,26 @@ export function buildSettingsProviderStatusItems(
   });
 }
 
-export function buildSettingsProviderKeysState(
-  providers: ProviderAuthProvider[],
-  tr: Tr,
-): { providerIds: ProviderId[]; keys: ProviderKey[] } {
-  const providerIds: ProviderId[] = [];
-  const keys: ProviderKey[] = [];
+export interface SettingsProviderSlot {
+  providerId: string;
+  connected: boolean;
+  detail: string;
+}
 
-  for (const provider of providers) {
-    const keyId = toProviderKeyId(provider.id);
-    if (!keyId || providerIds.includes(keyId)) continue;
-    providerIds.push(keyId);
-
+/** CLI profile slots per provider: counts and profile ids only, login validity is not checked. */
+export function buildSettingsProviderSlots(providers: ProviderAuthProvider[], tr: Tr): SettingsProviderSlot[] {
+  return providers.map((provider) => {
     const accountCount = (provider.accounts ?? []).length;
     const primaryId = provider.primary_profile_id ?? "default";
     const primaryDesc = primaryId === "default" ? tr("기본 슬롯", "default slot") : tr(`기본: ${primaryId}`, `primary: ${primaryId}`);
-
-    if (accountCount === 0) {
-      keys.push({ provider: keyId, status: "unset" });
-      continue;
-    }
-
-    // Raw secret `value` is intentionally omitted so reveal/copy remain disabled.
-    keys.push({
-      provider: keyId,
-      status: "connected",
-      last4: safeProfileSlotBadge(primaryId),
-      lastUsedAt: tr(`프로필 ${accountCount}개 · ${primaryDesc}`, `${accountCount} ${accountCount === 1 ? "profile" : "profiles"} · ${primaryDesc}`),
-    });
-  }
-
-  return providerIds.length === 0 ? { providerIds: ["anthropic", "openai"], keys: [] } : { providerIds, keys };
+    return {
+      providerId: provider.id,
+      connected: accountCount > 0,
+      detail: accountCount === 0
+        ? tr("등록된 프로필이 없어요", "No profiles yet")
+        : tr(`프로필 ${accountCount}개 · ${primaryDesc}`, `${accountCount} ${accountCount === 1 ? "profile" : "profiles"} · ${primaryDesc}`),
+    };
+  });
 }
 
 export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: SettingsProvidersPanelProps) {
@@ -188,7 +161,7 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
     () => buildSettingsProviderStatusItems(providers, warningPct, dangerPct, tr),
     [providers, warningPct, dangerPct, tr],
   );
-  const keyState = useMemo(() => buildSettingsProviderKeysState(providers, tr), [providers, tr]);
+  const slots = useMemo(() => buildSettingsProviderSlots(providers, tr), [providers, tr]);
 
   return (
     <div className="space-y-4" data-testid="settings-providers-panel">
@@ -264,8 +237,8 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
               </span>
               <Cap className="mt-0.5 block break-keep">
                 {tr(
-                  "로컬 CLI 프로필 가용 상태와 마스킹된 인증 슬롯 연결 현황(원문 비밀 키 비노출)",
-                  "Local CLI profile availability and masked auth slot readiness (raw keys never exposed)",
+                  "로컬 CLI 프로필 가용 상태와 인증 슬롯 연결 현황",
+                  "Local CLI profile availability and auth slot readiness",
                 )}
               </Cap>
             </span>
@@ -289,35 +262,27 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
                 />
               </div>
 
-              <div className="min-w-0" data-testid="settings-provider-keys-kit">
-                <ProviderKeys
-                  providers={keyState.providerIds}
-                  keys={keyState.keys}
-                  defaultKeys={[]}
-                  loading={loading && providers.length === 0}
-                  title={tr("인증 슬롯 연결 현황 (읽기 전용)", "Auth slot readiness (read-only)")}
-                  description={tr(
-                    "원문 API 키는 대시보드에서 수집·표시하지 않으며 마스킹 프리픽스와 로컬 CLI 프로필 연결 상태만 표시합니다.",
-                    "Raw API keys are never collected or displayed here; only masked prefixes and local CLI profile readiness are shown.",
+              <div className="min-w-0" data-testid="settings-provider-slots">
+                <p className="m-0 text-sm font-semibold">{tr("인증 슬롯 연결 현황 (읽기 전용)", "Auth slot readiness (read-only)")}</p>
+                <Cap className="mt-1 block break-keep">
+                  {tr(
+                    "이 기기에 있는 CLI 프로필만 보여요(로그인이 유효한지는 확인하지 않아요).",
+                    "Lists the CLI profiles on this host. It does not check whether their sign-in still works.",
                   )}
-                  footer={tr(
-                    "인증 토큰은 호스트 프로필 경로에만 격리 보관되며 응답 페이로드에 포함되지 않습니다.",
-                    "Credentials stay isolated in host profile folders and are excluded from dashboard payloads.",
-                  )}
-                  testKey={async (req) => {
-                    if (req.key) {
-                      return {
-                        ok: false,
-                        error: tr(
-                          "대시보드에서는 원문 API 키 입력을 받지 않습니다. 아래 '계정 추가' 버튼으로 터미널에서 로그인해 주세요.",
-                          "Raw API key input is disabled in the dashboard. Use “Add account” below to sign in via terminal.",
-                        ),
-                      };
-                    }
-                    accounts.reload();
-                    return { ok: true };
-                  }}
-                />
+                </Cap>
+                <ul className="m-0 mt-2 list-none p-0">
+                  {slots.map((slot) => (
+                    <Row as="li" key={slot.providerId}>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-medium">{providerDisplayName(slot.providerId)}</span>
+                        <Cap className="block break-words">{slot.detail}</Cap>
+                      </span>
+                      <Chip tone={slot.connected ? "ok" : "neutral"} dot>
+                        {slot.connected ? tr("프로필 있음", "Profile found") : tr("없음", "None")}
+                      </Chip>
+                    </Row>
+                  ))}
+                </ul>
               </div>
             </div>
           ) : null}

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { payloadContainsSecrets, type ProviderAuthProvider } from "./SettingsProvidersModel";
 import {
   SettingsProvidersPanel,
-  buildSettingsProviderKeysState,
+  buildSettingsProviderSlots,
   buildSettingsProviderStatusItems,
 } from "./SettingsProvidersPanel";
 
@@ -55,7 +55,7 @@ describe("SettingsProvidersPanel", () => {
     vi.useRealTimers();
   });
 
-  it("derives ProviderStatus and read-only masked ProviderKeys without holding raw secrets", () => {
+  it("derives ProviderStatus and read-only auth slots without holding raw secrets", () => {
     const statusItems = buildSettingsProviderStatusItems(
       SAMPLE_PROVIDERS,
       75,
@@ -68,29 +68,18 @@ describe("SettingsProvidersPanel", () => {
       { id: "codex", status: "degraded", latencyMs: 0 },
     ]);
 
-    const keyState = buildSettingsProviderKeysState(SAMPLE_PROVIDERS, ko);
-    expect(keyState.providerIds).toEqual(["anthropic", "openai"]);
-    expect(keyState.keys).toEqual([
-      {
-        provider: "anthropic",
-        status: "connected",
-        last4: "cli",
-        lastUsedAt: "프로필 1개 · 기본 슬롯",
-      },
-      {
-        provider: "openai",
-        status: "connected",
-        last4: "work",
-        lastUsedAt: "프로필 2개 · 기본: work",
-      },
+    const slots = buildSettingsProviderSlots(SAMPLE_PROVIDERS, ko);
+    expect(slots).toEqual([
+      { providerId: "claude", connected: true, detail: "프로필 1개 · 기본 슬롯" },
+      { providerId: "codex", connected: true, detail: "프로필 2개 · 기본: work" },
     ]);
-    expect(payloadContainsSecrets(keyState)).toBe(false);
-    for (const k of keyState.keys) {
-      expect(k.value).toBeUndefined();
-    }
+    expect(buildSettingsProviderSlots([{ ...SAMPLE_PROVIDERS[0], accounts: [] }], en)).toEqual([
+      { providerId: "claude", connected: false, detail: "No profiles yet" },
+    ]);
+    expect(payloadContainsSecrets(slots)).toBe(false);
   });
 
-  it("renders ProviderStatus and ProviderKeys summary with disabled reveal/copy and zero auto-polling timers", async () => {
+  it("renders ProviderStatus and a read-only slot list with no key controls and zero auto-polling timers", async () => {
     vi.useFakeTimers();
     const reload = vi.fn(() => undefined);
     const container = document.createElement("div");
@@ -127,24 +116,11 @@ describe("SettingsProvidersPanel", () => {
     expect(statusKit?.textContent).toContain("프로바이더 가용 상태");
     expect(statusKit?.textContent).not.toContain("Refresh in");
 
-    const keysKit = container.querySelector<HTMLElement>('[data-testid="settings-provider-keys-kit"]');
-    expect(keysKit?.textContent).toContain("인증 슬롯 연결 현황 (읽기 전용)");
-    expect(keysKit?.textContent).toContain("sk-ant-");
-    expect(keysKit?.textContent).toContain("••••");
-    expect(keysKit?.textContent).not.toContain("harbor");
-
-    // Every desktop + mobile reveal/copy button stays disabled because raw `value` is omitted
-    const revealButtons = Array.from(
-      keysKit?.querySelectorAll<HTMLButtonElement>('button[aria-label^="Reveal the "]') ?? [],
-    );
-    const copyButtons = Array.from(
-      keysKit?.querySelectorAll<HTMLButtonElement>('button[aria-label^="Copy the "]') ?? [],
-    );
-    expect(revealButtons.length).toBeGreaterThanOrEqual(2);
-    expect(copyButtons.length).toBeGreaterThanOrEqual(2);
-    for (const btn of [...revealButtons, ...copyButtons]) {
-      expect(btn.disabled).toBe(true);
-    }
+    const slotList = container.querySelector<HTMLElement>('[data-testid="settings-provider-slots"]')!;
+    expect(slotList.textContent).toContain("인증 슬롯 연결 현황 (읽기 전용)");
+    expect(slotList.textContent).toContain("프로필 2개 · 기본: work");
+    expect(slotList.textContent).not.toMatch(/sk-|••••/);
+    expect(slotList.querySelectorAll("button, input")).toHaveLength(0);
 
     // No background polling interval fires reload
     await act(async () => {

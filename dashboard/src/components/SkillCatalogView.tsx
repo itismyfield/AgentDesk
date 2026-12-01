@@ -37,17 +37,7 @@ const quiet = { suppressErrorToast: true };
 const readCatalog = () => api.getSkillCatalog();
 // The catalog holds a few dozen skills, so 50 rows cover every skill called in the window.
 const readRanking = () => api.getSkillRanking("30d", 50);
-const readTrend = (): Promise<SkillTrendPoint[]> => {
-  try {
-    const fn = (api as Record<string, unknown>).getSkillTrend;
-    if (typeof fn !== "function") return Promise.resolve([]);
-    return Promise.resolve((fn as typeof api.getSkillTrend)(TREND_DAYS, quiet))
-      .then((rows) => (Array.isArray(rows) ? rows : []))
-      .catch(() => []);
-  } catch {
-    return Promise.resolve([]);
-  }
-};
+const readTrend = () => api.getSkillTrend(TREND_DAYS, quiet);
 
 const toKstDateKey = (ms: number) => new Date(ms + KST_OFFSET_MS).toISOString().slice(0, 10);
 

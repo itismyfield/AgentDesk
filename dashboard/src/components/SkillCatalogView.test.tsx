@@ -53,7 +53,7 @@ describe("SkillCatalogView & buildSkillToolActivity", () => {
       ],
       byAgent: [],
     });
-    clientMocks.getSkillTrend = undefined;
+    clientMocks.getSkillTrend = vi.fn().mockResolvedValue([]);
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -113,23 +113,17 @@ describe("SkillCatalogView & buildSkillToolActivity", () => {
     expect(enActivity.textContent).not.toMatch(/[가-힣]/);
   });
 
-  it("safely falls back without error when getSkillTrend is unmocked or rejects", async () => {
-    clientMocks.getSkillTrend = undefined;
-    await act(async () => {
-      root.render(<SkillCatalogView tr={koTr} locale="ko-KR" roster={[]} onOpenAgent={() => {}} />);
-    });
-    await flush();
-
-    expect(container.querySelector('[data-testid="skills-catalog"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="skills-tool-activity"]')).toBeNull();
-
+  it("shows the load error, not zero calls, when the trend read fails", async () => {
     clientMocks.getSkillTrend = vi.fn().mockRejectedValue(new Error("network down"));
     await act(async () => {
       root.render(<SkillCatalogView tr={enTr} locale="en-US" roster={[]} onOpenAgent={() => {}} />);
     });
     await flush();
 
-    expect(container.querySelector('[data-testid="skills-list"]')).not.toBeNull();
+    const trend = container.querySelector('[data-testid="skills-trend"]')!;
+    expect(trend.textContent).toContain("Could not load the calls");
+    expect(trend.textContent).not.toContain("No calls in this range");
     expect(container.querySelector('[data-testid="skills-tool-activity"]')).toBeNull();
+    expect(container.querySelector('[data-testid="skills-list"]')).not.toBeNull();
   });
 });
