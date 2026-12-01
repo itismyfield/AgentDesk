@@ -87,7 +87,7 @@ describe("HomePageView stale session cleanup", () => {
 
     expect(cleanupStaleIdleSession).toHaveBeenCalledWith(agKey);
     expect(reconcileStaleSessionTurn).not.toHaveBeenCalled();
-    expect(getDispatchedSessions).toHaveBeenCalledWith(true, { suppressErrorToast: true, maxRetries: 0 });
+    expect(getDispatchedSessions).toHaveBeenCalledWith(true, { suppressErrorToast: true, maxRetries: 0, shareInflight: false });
     await act(async () => root.unmount());
   });
 
@@ -157,6 +157,33 @@ describe("HomePageView stale session cleanup", () => {
       expect(stale()).toBe(alerts);
       await act(async () => root.unmount());
     });
+  });
+
+  it("rereads sessions with a new request while an earlier cleanup's reread is still in flight", async () => {
+    const actual = await vi.importActual<typeof import("../../api/agentActivity")>("../../api/agentActivity");
+    vi.mocked(getDispatchedSessions).mockImplementationOnce(actual.getDispatchedSessions).mockImplementationOnce(actual.getDispatchedSessions);
+    vi.mocked(reconcileStaleSessionTurn).mockResolvedValueOnce({ ok: true, reconciled: true }).mockResolvedValueOnce({ ok: true, reconciled: true });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+    mockSessions = ["1", "2"].map((id) => ({
+      id, session_key: `claude/x/mac:lane-${id}`, name: `lane-${id}`, provider: "claude", status: "turn_active",
+      linked_agent_id: null, last_seen_at: TEN_DAYS_AGO, connected_at: null,
+    }) as unknown as DispatchedSession);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => root.render(
+      <MemoryRouter>
+        <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={() => undefined} />
+      </MemoryRouter>,
+    ));
+    const rereads = () => fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/api/dispatched-sessions?includeMerged=1")).length;
+    const cleanups = [...container.querySelectorAll("button")].filter((el) => el.textContent?.trim() === "정리");
+    expect(cleanups).toHaveLength(2);
+    await act(async () => cleanups[0].click());
+    expect(rereads()).toBe(1);
+    await act(async () => cleanups[1].click());
+    expect(rereads()).toBe(2);
+    await act(async () => root.unmount());
+    fetchSpy.mockRestore();
   });
 
   it("renders a single working agent monitor in 1-col grid and confirms turn stop via AlertDialog", async () => {
