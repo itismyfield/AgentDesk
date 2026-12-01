@@ -212,30 +212,14 @@ async fn boot_wait(ending: Ending) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn boot_gate_missing_binding_notifies_only_after_grace_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::boot_gate_missing_binding_notifies_only_after_grace_pg"
-    )) {
-        boot_wait(Ending::Grace).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn boot_gate_terminal_refusal_replaces_warned_detail_once_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::boot_gate_terminal_refusal_replaces_warned_detail_once_pg"
-    )) {
-        boot_wait(Ending::Terminal).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn boot_gate_stop_clears_a_warned_halt_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::boot_gate_stop_clears_a_warned_halt_pg"
-    )) {
-        boot_wait(Ending::Stop).await;
+    let cases = [Ending::Grace, Ending::Terminal, Ending::Stop];
+    if let Some(ending) = isolated_binding_cases(
+        concat!(
+            module_path!(),
+            "::boot_gate_missing_binding_notifies_only_after_grace_pg"
+        ),
+        cases,
+    ) {
+        boot_wait(ending).await;
     }
 }

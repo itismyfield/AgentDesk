@@ -229,41 +229,38 @@ async fn receive<T>(receiver: &mpsc::Receiver<T>, what: &str) -> T {
 
 #[tokio::test(flavor = "current_thread")]
 async fn actual_gateway_empty_store_launches_fresh_then_warm_fifo_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_empty_store_launches_fresh_then_warm_fifo_pg"
-    )) {
-        scenario(false, BeforeInput::Absent).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn actual_gateway_retained_cursor_launches_fresh_without_old_consumption_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_retained_cursor_launches_fresh_without_old_consumption_pg"
-    )) {
-        scenario(true, BeforeInput::Absent).await;
+    let cases = [
+        (false, BeforeInput::Absent),
+        (true, BeforeInput::Absent),
+        (true, BeforeInput::ExplicitClear),
+    ];
+    if let Some((seed, before)) = isolated_binding_cases(
+        concat!(
+            module_path!(),
+            "::actual_gateway_empty_store_launches_fresh_then_warm_fifo_pg"
+        ),
+        cases,
+    ) {
+        scenario(seed, before).await;
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn actual_gateway_restart_before_proof_preserves_fresh_fifo_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_restart_before_proof_preserves_fresh_fifo_pg"
-    )) {
-        scenario(true, BeforeInput::Restart).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn actual_gateway_explicit_clear_discards_old_queue_then_new_fifo_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_explicit_clear_discards_old_queue_then_new_fifo_pg"
-    )) {
-        scenario(true, BeforeInput::ExplicitClear).await;
+    let cases = [
+        (true, BeforeInput::Restart),
+        (true, BeforeInput::RestartAfterContext),
+        (true, BeforeInput::RestartAfterProof),
+        (true, BeforeInput::RestartAfterFirstPost),
+    ];
+    if let Some((seed, before)) = isolated_binding_cases(
+        concat!(
+            module_path!(),
+            "::actual_gateway_restart_before_proof_preserves_fresh_fifo_pg"
+        ),
+        cases,
+    ) {
+        scenario(seed, before).await;
     }
 }
 
