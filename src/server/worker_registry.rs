@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -484,7 +484,7 @@ enum WorkerHandle {
 /// The recorded value is a raw address used only for identity comparison; it is
 /// never dereferenced, and the test holds its own `Arc` for the whole
 /// comparison so the address cannot be reused.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn policy_tick_captured_slot() -> &'static Mutex<Option<Option<usize>>> {
     static SLOT: OnceLock<Mutex<Option<Option<usize>>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
