@@ -233,14 +233,14 @@ mod tests {
 
     #[test]
     fn bridge_entry_watcher_adoption_owns_pending_detached_response() {
-        let terminal_error_path = false;
         let bridge_response_pending = true;
-        assert!(recovered_watcher_owns_output_at_bridge_entry(
-            true,
-            true,
-            true,
-            terminal_error_path,
-        ));
+        // A Watcher -> None -> new Watcher handoff invalidates the entry pin.
+        for entry_pin_current in [true, false] {
+            assert_eq!(
+                recovered_watcher_owns_output_at_bridge_entry(entry_pin_current, true, true, false),
+                entry_pin_current
+            );
+        }
         assert!(!should_delegate_bridge_relay_to_watcher(
             true,
             true,
@@ -252,21 +252,4 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn later_watcher_reclaim_cannot_aba_bridge_entry_owner_with_pending_bytes() {
-        let bridge_response_pending = true;
-        assert!(!recovered_watcher_owns_output_at_bridge_entry(
-            false, // invalidated by Watcher -> None -> new Watcher handoff
-            true, true, false,
-        ));
-        assert!(!should_delegate_bridge_relay_to_watcher(
-            true,
-            true,
-            bridge_response_pending,
-            false,
-            false,
-            false,
-            false,
-        ));
-    }
 }
