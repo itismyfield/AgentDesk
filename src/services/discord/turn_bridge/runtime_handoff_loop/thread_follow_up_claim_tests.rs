@@ -28,6 +28,7 @@ fn live_watcher_handle(tmux_session_name: &str, output_path: &str) -> TmuxWatche
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn thread_follow_up_tmux_ready_claim_records_intended_classification_4984() {
     let _locks = crate::services::observability::lock_env_then_runtime();
