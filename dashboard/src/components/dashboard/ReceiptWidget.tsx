@@ -129,7 +129,7 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
           </CardNote>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-3 sm:px-4 sm:pb-3.5">
-            <CardNote className="!p-0">
+            <CardNote className="!border-t-0 !p-0">
               {t({ ko: "영수증 데이터를 불러올 수 없습니다.", en: "Could not load receipt data.", ja: "レシートデータを読み込めません。", zh: "无法加载收据数据。" })}
             </CardNote>
             <Button variant="secondary" size="sm" onClick={() => { receiptFailedAt.delete(period); setRetryNonce((n) => n + 1); }}>
