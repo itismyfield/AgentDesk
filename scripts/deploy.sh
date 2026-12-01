@@ -497,7 +497,7 @@ run_installed_binary_self_check
 rm -f "$BIN_DIR/agentdesk-real"
 
 # Build and copy dashboard dist
-if [ -d "$PROJECT_DIR/dashboard" ]; then
+if [ "$SKIP_DASHBOARD" != true ] && [ -d "$PROJECT_DIR/dashboard" ]; then
   echo "▸ Building dashboard..."
   (cd "$PROJECT_DIR/dashboard" && npm run build --silent)
 fi
