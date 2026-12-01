@@ -1,6 +1,6 @@
 //! Durable-record fingerprints and runtime port installation for health tests.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
     TestOverrideGuard, age_file, fingerprint,

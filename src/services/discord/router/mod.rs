@@ -52,7 +52,6 @@ pub(super) use message_handler::{
 pub(crate) use message_handler::{IntakeRequest, execute_intake_turn_core, start_exact_retry};
 #[cfg(test)]
 pub(super) use turn_start::claim_reserved_headless_turn;
-#[cfg(any(test, feature = "test-support"))]
 pub(super) use turn_start::reserve_headless_turn;
 #[cfg(test)]
 pub(crate) use turn_start::try_intake_runtime_transition_after_redirect;
