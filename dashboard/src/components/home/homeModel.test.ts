@@ -195,19 +195,6 @@ describe("home to-dos", () => {
       .toEqual({ to: "/campaigns", label: "캠페인에서 보기" });
   });
 
-  it("warns again when a session stalls anew after it was reconciled", () => {
-    const now = Date.UTC(2026, 10, 1);
-    const hour = 3_600_000;
-    const stalls = (lastSeen: number, reconciled: number) =>
-      buildTriageAlerts({
-        usageRows: [], rule: null, health: null, tr, isKo: true, now,
-        sessions: [{ id: "1", session_key: "k", status: "turn_active", last_seen_at: lastSeen } as unknown as DispatchedSession],
-        reconciledAt: new Map([["k", reconciled]]),
-      }).length;
-    expect(stalls(now - 48 * hour, now - hour)).toBe(0);
-    expect(stalls(now - 24 * hour, now - 48 * hour)).toBe(1);
-  });
-
   it("shows the empty state only once every source answered", () => {
     expect(todoStatus(0, ["ok", "loading"])).toBe("loading");
     expect(todoStatus(0, ["ok", "failed"])).toBe("partial");

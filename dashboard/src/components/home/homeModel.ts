@@ -674,7 +674,6 @@ export function buildTriageAlerts({
   sessions,
   agentEntries,
   turns,
-  reconciledAt,
   health,
   tr,
   isKo,
@@ -685,8 +684,6 @@ export function buildTriageAlerts({
   sessions: DispatchedSession[];
   agentEntries?: ReadonlyArray<HomeAgent>;
   turns?: ReadonlyMap<string, HomeTurn>;
-  /** When each session was reconciled here; reconciling leaves its last signal untouched, so older signals stay settled. */
-  reconciledAt?: ReadonlyMap<string, number>;
   health: HomeHealth | null;
   tr: Tr;
   isKo: boolean;
@@ -763,9 +760,8 @@ export function buildTriageAlerts({
   }
 
   for (const session of sessions) {
-    const last = sessionLastSeenMs(session);
-    if ((last ?? 0) <= (reconciledAt?.get(session.session_key) ?? -1)) continue;
     if (!isStaleUnlinkedSession(session, now)) continue;
+    const last = sessionLastSeenMs(session);
     const ageLabel = last !== null && now - last >= STALE_SESSION_IDLE_MS
       ? tr("7일 넘게 멈춤", "Idle 7+ days")
       : tr("장기 멈춤 턴", "Stale turn");
