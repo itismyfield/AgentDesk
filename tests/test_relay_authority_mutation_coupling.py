@@ -35,9 +35,9 @@ class RelayAuthorityMutationCouplingTests(unittest.TestCase):
         root = self.renamed_fixture()
         cargo = self.fixture.write_fake_cargo(root)
         cargo.write_text(cargo.read_text().replace(
-            "Compiling agentdesk v0.1.0 (fake)",
+            "Compiling %s v0.1.0 (fake)\\n' \"$package\"",
             "Compiling relay-oracle-fixture v0.1.0 (fake)\\n"
-            "   Fresh relay-oracle-fixture v0.1.0 (fake)",
+            "   Fresh relay-oracle-fixture v0.1.0 (fake)\\n'",
         ))
 
         result = self.fixture.run_script_with_fake_cargo(root, cargo)
