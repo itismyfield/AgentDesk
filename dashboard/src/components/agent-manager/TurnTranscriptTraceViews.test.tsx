@@ -397,6 +397,13 @@ describe("TurnTranscriptPanel trace views & token budget integration", () => {
       expect(tab).not.toBeNull();
       expect(tab.className).toContain("min-h-[44px]");
     }
+    const panel = byTestId("turn-transcript-trace-views")!.querySelector('[role="tabpanel"]')!;
+    const expectPanelOf = (mode: (typeof tabModes)[number]) => {
+      const tab = byTestId(`turn-transcript-trace-tab-${mode}`)!;
+      expect(tab.getAttribute("aria-controls")).toBe(panel.id);
+      expect(panel.getAttribute("aria-labelledby")).toBe(tab.id);
+    };
+    expectPanelOf("timing");
     expect(
       byTestId("turn-transcript-trace-tab-timing")?.getAttribute("aria-selected"),
     ).toBe("true");
@@ -408,6 +415,8 @@ describe("TurnTranscriptPanel trace views & token budget integration", () => {
     });
     expect(byTestId("turn-transcript-tool-calls")).not.toBeNull();
     expect(byTestId("turn-transcript-timing")).toBeNull();
+    expectPanelOf("calls");
+    expect(panel.contains(byTestId("turn-transcript-tool-calls"))).toBe(true);
 
     // 4. Switch to "network" view and inspect JSON request, response, and error payloads
     await act(async () => {

@@ -194,6 +194,37 @@ describe("PromptAuditPanel DMN & PII Redaction integration", () => {
     await act(async () => root.unmount());
   });
 
+  it("drops a finished masking check when the prompt text changes", async () => {
+    const audit = {
+      agent_id: "adk-audit", provider: "claude", session_id: "s-audit",
+      session_started_at: "2026-12-01T00:00:00Z", origin: "current_session", masked_count: 2, sections: SECTIONS,
+    };
+    getPromptAuditMock.mockResolvedValue(audit);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <PromptAuditDetail agent={AGENT} provider="claude" providers={["claude"]} onProvider={() => undefined} onOpenAnchors={() => undefined} phone={false} isKo tr={ko} />
+        </QueryClientProvider>,
+      );
+    });
+    await settle(10);
+    const tokens = () => container.querySelectorAll('[data-testid="audit-pii-redaction"] .aui-pii-redaction-token').length;
+    const checks = [...container.querySelectorAll<HTMLButtonElement>('[data-testid="audit-pii-redaction"] .aui-pii-redaction-primary')];
+    await act(async () => checks[0].click());
+    await settle(600);
+    expect(tokens()).toBeGreaterThan(0);
+
+    const sections = SECTIONS.map((section) => (section.masked_count > 0 ? { ...section, text: `added line\n${section.text}` } : section));
+    await act(async () => client.setQueryData(["audit", "prompt", "adk-audit", "claude"], { ...audit, sections }));
+    await settle(10);
+    expect(tokens()).toBe(0);
+    await act(async () => root.unmount());
+  });
+
   it("omits PiiRedaction and DecisionTable when sections are empty and supports English copy", async () => {
     getPromptAuditMock.mockResolvedValue({
       agent_id: "adk-audit",

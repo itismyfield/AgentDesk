@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronDown, Clock, Flame, Network, Wrench } from "lucide-react";
 import type * as api from "../../api";
 import { getProviderAccent, getProviderLabel } from "../../app/providerTheme";
@@ -815,6 +815,8 @@ export function TurnTraceViewsSection({
     onViewChange?.(next);
   };
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const baseId = useId();
+  const panelId = `${baseId}-panel`;
 
   const networkTrace = useMemo(
     () => (view === "network" ? buildTurnNetworkTrace(transcript, events, tr) : null),
@@ -925,7 +927,9 @@ export function TurnTraceViewsSection({
                 }}
                 type="button"
                 role="tab"
+                id={`${baseId}-${tab.mode}`}
                 aria-selected={active}
+                aria-controls={panelId}
                 tabIndex={active ? 0 : -1}
                 data-trace-view={tab.mode}
                 data-testid={`turn-transcript-trace-tab-${tab.mode}`}
@@ -950,93 +954,100 @@ export function TurnTraceViewsSection({
         </div>
       </div>
 
-      {view === "timing" && (
-        <>
-          {timing && (
-            <div data-testid="turn-transcript-timing" className="min-w-0">
-              <AgentTiming
-                title={tr("실행 타이밍", "Execution timing")}
-                labels={{
-                  title: tr("실행 타이밍", "Execution timing"),
-                  idle: tr("대기", "Idle"),
-                  active: tr("진행 중", "Running"),
-                }}
-                actors={timing.actors}
-                spans={timing.spans}
-                duration={timing.duration}
-                className="mt-0!"
-              />
-            </div>
-          )}
+      <div
+        role="tabpanel"
+        id={panelId}
+        aria-labelledby={`${baseId}-${view}`}
+        className="flex min-w-0 flex-col gap-3"
+      >
+        {view === "timing" && (
+          <>
+            {timing && (
+              <div data-testid="turn-transcript-timing" className="min-w-0">
+                <AgentTiming
+                  title={tr("실행 타이밍", "Execution timing")}
+                  labels={{
+                    title: tr("실행 타이밍", "Execution timing"),
+                    idle: tr("대기", "Idle"),
+                    active: tr("진행 중", "Running"),
+                  }}
+                  actors={timing.actors}
+                  spans={timing.spans}
+                  duration={timing.duration}
+                  className="mt-0!"
+                />
+              </div>
+            )}
 
-          {toolSummary.calls.length > 0 && (
-            <section
-              className="flex min-w-0 flex-col gap-2"
-              data-testid="turn-transcript-tool-calls-section"
-            >
-              <DetailHeading
-                aside={
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    className={KIT_TOUCH_BUTTON}
-                    icon={<Wrench />}
-                    iconRight={
-                      <ChevronDown
-                        className={
-                          showToolCalls
-                            ? "rotate-180 transition-transform"
-                            : "transition-transform"
-                        }
-                      />
-                    }
-                    aria-expanded={showToolCalls}
-                    data-testid="turn-transcript-tool-calls-toggle"
-                    onClick={onToggleToolCalls}
-                  >
-                    {tr(
-                      `도구 호출 요약 (${toolSummary.calls.length})`,
-                      `Tool call summary (${toolSummary.calls.length})`,
-                    )}
-                  </Button>
-                }
+            {toolSummary.calls.length > 0 && (
+              <section
+                className="flex min-w-0 flex-col gap-2"
+                data-testid="turn-transcript-tool-calls-section"
               >
-                {tr("도구 호출", "Tool calls")}
-              </DetailHeading>
-              {showToolCalls && renderToolCallsScreen()}
-            </section>
-          )}
-        </>
-      )}
+                <DetailHeading
+                  aside={
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className={KIT_TOUCH_BUTTON}
+                      icon={<Wrench />}
+                      iconRight={
+                        <ChevronDown
+                          className={
+                            showToolCalls
+                              ? "rotate-180 transition-transform"
+                              : "transition-transform"
+                          }
+                        />
+                      }
+                      aria-expanded={showToolCalls}
+                      data-testid="turn-transcript-tool-calls-toggle"
+                      onClick={onToggleToolCalls}
+                    >
+                      {tr(
+                        `도구 호출 요약 (${toolSummary.calls.length})`,
+                        `Tool call summary (${toolSummary.calls.length})`,
+                      )}
+                    </Button>
+                  }
+                >
+                  {tr("도구 호출", "Tool calls")}
+                </DetailHeading>
+                {showToolCalls && renderToolCallsScreen()}
+              </section>
+            )}
+          </>
+        )}
 
-      {view === "calls" && renderToolCallsScreen()}
+        {view === "calls" && renderToolCallsScreen()}
 
-      {view === "network" && networkTrace && (
-        <div data-testid="turn-transcript-network" className="min-w-0">
-          <ToolCallsNetwork
-            key={transcript.turn_id}
-            title={networkLabels.title}
-            calls={networkTrace.calls}
-            agents={networkTrace.agents}
-            now={networkTrace.durationMs}
-            live={false}
-            labels={networkLabels}
-          />
-        </div>
-      )}
+        {view === "network" && networkTrace && (
+          <div data-testid="turn-transcript-network" className="min-w-0">
+            <ToolCallsNetwork
+              key={transcript.turn_id}
+              title={networkLabels.title}
+              calls={networkTrace.calls}
+              agents={networkTrace.agents}
+              now={networkTrace.durationMs}
+              live={false}
+              labels={networkLabels}
+            />
+          </div>
+        )}
 
-      {view === "flame" && flameTrace && (
-        <div data-testid="turn-transcript-flame" className="min-w-0">
-          <AgentFlameGraph
-            key={transcript.turn_id}
-            title={flameLabels.title}
-            root={flameTrace.root}
-            now={flameTrace.durationMs}
-            formatCost={() => "—"}
-            labels={flameLabels}
-          />
-        </div>
-      )}
+        {view === "flame" && flameTrace && (
+          <div data-testid="turn-transcript-flame" className="min-w-0">
+            <AgentFlameGraph
+              key={transcript.turn_id}
+              title={flameLabels.title}
+              root={flameTrace.root}
+              now={flameTrace.durationMs}
+              formatCost={() => "—"}
+              labels={flameLabels}
+            />
+          </div>
+        )}
+      </div>
     </div>
   );
 }
