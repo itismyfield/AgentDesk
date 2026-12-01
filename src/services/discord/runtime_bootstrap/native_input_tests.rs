@@ -317,11 +317,16 @@ fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
 }
 
 /// Runs `test` as the child, waits for `marker`, sends one real SIGTERM, then frees the lock.
-fn run_sigterm_child(test: &str, marker: &str) -> (Option<std::process::ExitStatus>, Vec<String>) {
+fn run_sigterm_child(
+    test: &str,
+    case: usize,
+    marker: &str,
+) -> (Option<std::process::ExitStatus>, Vec<String>) {
     use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .env(CHILD_DIR, dir.path())
+        .env(CHILD_CASE, case.to_string())
         .env("AGENTDESK_ROOT_DIR", dir.path().join("root"))
         .args([
             &format!("{TESTS}{test}"),
@@ -378,9 +383,9 @@ fn run_sigterm_child(test: &str, marker: &str) -> (Option<std::process::ExitStat
 
 /// The child started nothing after SIGTERM and ended: by exit(0) or, with `default`, also by
 /// the signal's default action.
-fn assert_ended(test: &str, marker: &str, default: bool) -> Vec<String> {
+fn assert_ended(test: &str, case: usize, marker: &str, default: bool) -> Vec<String> {
     use std::os::unix::process::ExitStatusExt;
-    let (status, seen) = run_sigterm_child(test, marker);
+    let (status, seen) = run_sigterm_child(test, case, marker);
     assert!(
         !seen.iter().any(|line| line.contains("RUNTIME_START")),
         "Claude started after SIGTERM: {seen:?}"
@@ -394,86 +399,43 @@ fn assert_ended(test: &str, marker: &str, default: bool) -> Vec<String> {
     seen
 }
 
-fn child_mode() -> Option<std::path::PathBuf> {
-    std::env::var(CHILD_DIR).ok().map(Into::into)
-}
+const CHILD_CASE: &str = "ADK_TEST_NATIVE_SIGTERM_CASE";
 
 /// (나) Codex already serves: Claude in its retry wait starts nothing, both slots go, exit 0.
 #[test]
 fn real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier() {
-    if let Some(dir) = child_mode() {
-        return sigterm_child(dir, Child::Pair);
+    let cases = [
+        (Child::Pair, "HELD", false),
+        (Child::PairClaudeLast, "HELD", false),
+        (Child::AloneWait, "HELD", true),
+        (Child::AloneLeaseFailed, "LEASE_FAILED", true),
+        (Child::AlonePreferred, "PREFERRED_WAIT", true),
+    ];
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let case: usize = std::env::var(CHILD_CASE).unwrap().parse().unwrap();
+        return sigterm_child(dir.into(), cases[case].0);
     }
-    assert_ended(
-        "real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier",
-        "HELD",
-        false,
-    );
-}
-
-/// (나) Claude holds the last slot, so its gate ends the process itself.
-#[test]
-fn real_sigterm_with_claude_holding_the_last_slot_exits() {
-    if let Some(dir) = child_mode() {
-        return sigterm_child(dir, Child::PairClaudeLast);
+    for (case, (mode, marker, default)) in cases.into_iter().enumerate() {
+        let seen = assert_ended(
+            "real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier",
+            case,
+            marker,
+            default,
+        );
+        if matches!(mode, Child::AloneLeaseFailed | Child::AlonePreferred) {
+            assert!(
+                seen.iter().any(|line| line.contains("GATE ready=true")),
+                "{seen:?}"
+            );
+        }
+        if matches!(mode, Child::AloneLeaseFailed) {
+            assert!(
+                seen.iter()
+                    .any(|line| line.contains("LEASE_FAILED remaining=0")),
+                "{seen:?}"
+            );
+        }
     }
-    assert_ended(
-        "real_sigterm_with_claude_holding_the_last_slot_exits",
-        "HELD",
-        false,
-    );
-}
-
-/// (가) A lone Claude registers no SIGTERM handler before its own, so the default action ends it.
-#[test]
-fn real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process() {
-    if let Some(dir) = child_mode() {
-        return sigterm_child(dir, Child::AloneWait);
-    }
-    assert_ended(
-        "real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process",
-        "HELD",
-        true,
-    );
-}
-
-/// (가) After the failed-lease return the slot is gone once, and SIGTERM still ends the process.
-#[test]
-fn real_sigterm_after_a_lone_claude_lease_failure_ends_the_process() {
-    if let Some(dir) = child_mode() {
-        return sigterm_child(dir, Child::AloneLeaseFailed);
-    }
-    let seen = assert_ended(
-        "real_sigterm_after_a_lone_claude_lease_failure_ends_the_process",
-        "LEASE_FAILED",
-        true,
-    );
-    assert!(
-        seen.iter()
-            .any(|line| line.contains("LEASE_FAILED remaining=0")),
-        "{seen:?}"
-    );
-    assert!(
-        seen.iter().any(|line| line.contains("GATE ready=true")),
-        "{seen:?}"
-    );
-}
-
-/// (가) A lone Claude in preferred-poll behind a held lease ends on SIGTERM.
-#[test]
-fn real_sigterm_in_preferred_wait_of_a_lone_claude_ends_the_process_pg() {
-    if let Some(dir) = child_mode() {
-        return sigterm_child(dir, Child::AlonePreferred);
-    }
-    let seen = assert_ended(
-        "real_sigterm_in_preferred_wait_of_a_lone_claude_ends_the_process_pg",
-        "PREFERRED_WAIT",
-        true,
-    );
-    assert!(
-        seen.iter().any(|line| line.contains("GATE ready=true")),
-        "{seen:?}"
-    );
 }
 
 /// The production path after a ready gate: the preferred node reaches preferred-poll
