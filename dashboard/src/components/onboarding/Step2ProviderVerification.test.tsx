@@ -42,12 +42,11 @@ describe("Step2ProviderVerification", () => {
       providerStatuses,
       true,
       ko,
-      Date.UTC(2026, 11, 1, 0, 0, 0),
     );
-    expect(statusItems.map((i) => ({ id: i.id, status: i.status, latencyMs: i.latencyMs }))).toEqual([
-      { id: "claude", status: "operational", latencyMs: 0 },
-      { id: "codex", status: "degraded", latencyMs: 0 },
-      { id: "qwen", status: "outage", latencyMs: 0 },
+    expect(statusItems.map((i) => ({ id: i.id, status: i.status, latencyMs: i.latencyMs, days: i.days }))).toEqual([
+      { id: "claude", status: "operational", latencyMs: undefined, days: [] },
+      { id: "codex", status: "degraded", latencyMs: undefined, days: [] },
+      { id: "qwen", status: "outage", latencyMs: undefined, days: [] },
     ]);
 
     const goToStep = vi.fn();
@@ -97,6 +96,8 @@ describe("Step2ProviderVerification", () => {
     expect(statusBoard?.textContent).not.toContain("Mistral");
     expect(statusBoard?.textContent).not.toContain("Bedrock");
     expect(statusBoard?.textContent).not.toMatch(/gemini/i);
+    expect(statusBoard?.querySelector(".aui-provider-status-bar")).toBeNull();
+    expect(statusBoard?.textContent).toContain("미설치 1 · 확인 필요 1 · 준비됨 1");
     expect(statusBoard?.textContent).not.toContain("Refresh in");
 
     await act(async () => {

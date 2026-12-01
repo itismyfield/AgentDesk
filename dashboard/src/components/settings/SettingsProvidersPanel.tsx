@@ -9,6 +9,7 @@ import {
   type ProviderIncident,
   type ProviderStatusItem,
 } from "../../kit/pro/provider-status";
+import { providerStatusLabels } from "../common/providerStatusLabels";
 import { ActionMenu } from "../common/ActionMenu";
 import { Cap, CardNote, CardSkeleton, Chip, KitCard, MeterBar, Num, Row, Well } from "../common/KitPrimitives";
 import { providerDisplayName, usageBucketLabel } from "./SettingsCopy";
@@ -33,9 +34,6 @@ interface SettingsProvidersPanelProps {
   tr: Tr;
 }
 
-const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
-const todayKstIso = (nowMs = Date.now()) => new Date(nowMs + KST_OFFSET_MS).toISOString().slice(0, 10);
-
 function providerMark(providerId: string): ReactNode {
   const normalized = providerId.toLowerCase();
   if (normalized === "claude") return <AnthropicMark />;
@@ -58,10 +56,7 @@ export function buildSettingsProviderStatusItems(
   warningPct: number,
   dangerPct: number,
   tr: Tr,
-  nowMs?: number,
 ): ProviderStatusItem[] {
-  const dateIso = todayKstIso(nowMs);
-
   return providers.map((provider) => {
     const name = providerDisplayName(provider.id);
     const list = provider.accounts ?? [];
@@ -114,16 +109,13 @@ export function buildSettingsProviderStatusItems(
       boundAgentsCount > 0 ? tr(`에이전트 ${boundAgentsCount}개`, `${boundAgentsCount} ${boundAgentsCount === 1 ? "agent" : "agents"}`) : null,
     ].filter(Boolean).join(" · ");
 
-    const readinessPct = accountCount === 0 ? 0 : primaryMaxPct !== null ? Math.max(0, 100 - primaryMaxPct) : 100;
-
     return {
       id: provider.id,
       name,
       mark: providerMark(provider.id),
       detail,
       status,
-      latencyMs: 0,
-      days: [{ date: dateIso, uptime: readinessPct, status, note: detail }],
+      days: [],
       incident,
     };
   });
@@ -160,6 +152,10 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
   const statusItems = useMemo(
     () => buildSettingsProviderStatusItems(providers, warningPct, dangerPct, tr),
     [providers, warningPct, dangerPct, tr],
+  );
+  const statusLabels = useMemo(
+    () => providerStatusLabels(tr, { operational: tr("사용 가능", "Available"), degraded: tr("주의", "Attention"), outage: tr("사용 불가", "Unavailable") }),
+    [tr],
   );
   const slots = useMemo(() => buildSettingsProviderSlots(providers, tr), [providers, tr]);
 
@@ -255,9 +251,11 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
                   refreshInterval={null}
                   onRefresh={async () => { accounts.reload(); }}
                   title={tr("프로바이더 가용 상태", "Provider availability")}
+                  history={false}
+                  labels={statusLabels}
                   footnote={tr(
-                    "연결된 CLI 프로필과 현재 사용량 여유율 기준 요약입니다(외부 지연시간·30일 이력 미수집).",
-                    "Summarized from connected CLI profiles and remaining quota headroom (external latency and 30-day history are not collected).",
+                    "연결된 CLI 프로필과 현재 사용량을 기준으로 한 요약이에요. 서비스 장애를 뜻하지 않아요.",
+                    "Based on connected CLI profiles and current usage. It does not report service outages.",
                   )}
                 />
               </div>
