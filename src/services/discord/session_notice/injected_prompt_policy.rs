@@ -511,13 +511,9 @@ mod session_resetting_lifecycle_tests {
             "`/clear` rotates the session, so an inflight created for it is pinned \
              to a transcript that can never grow again and would wedge the channel"
         );
-        // The user-facing note is unchanged: the fix makes the code agree with it,
-        // it does not remove it.
-        assert!(
-            format_slash_command_control_note("AgentDesk-claude-adk-cc", "/clear", CLEAR_ECHO)
-                .contains("활성 턴 아님"),
-            "the `/clear` note must still render as a system injection"
-        );
+        let note = format_slash_command_control_note("AgentDesk-claude-adk-cc", "/clear", CLEAR_ECHO);
+        assert!(note.contains("활성 턴 아님"), "{note}");
+        assert!(note.contains("대화 맥락을 초기화하는 /clear 명령을 감지했습니다."), "{note}");
     }
 
     /// R7. Pins the precondition the whole gate rests on, so the coupling is a

@@ -577,16 +577,18 @@ mod dispatch_terminal_sync_pg_tests {
             source, "system",
             "autoqueue dedup source must remain unchanged"
         );
-        assert!(original.starts_with("자동큐 완료:"));
+        assert!(original.starts_with("ℹ️ 자동큐 실행이 종료됐습니다."), "{original:?}");
         let display =
             display.expect("the actual run completion entrypoint must freeze its provider display");
         assert_eq!(display["version"], 1);
         assert_eq!(display["provider_hint"], "claude");
         let content = display["content"].as_str().unwrap();
         assert!(
-            content.starts_with("-# ✅ "),
-            "actual autoqueue completion must use one provider success subtext line: {content:?}"
+            content.starts_with("-# ℹ️ "),
+            "autoqueue completion must use an informational icon: {content:?}"
         );
+        assert!(content.contains("총 1개 항목"), "{content:?}");
+        assert!(content.contains("항목별 결과를 확인해 주세요."), "{content:?}");
         assert!(crate::services::discord::session_notice::is_inline(content));
         assert!(content.encode_utf16().count() <= 2_000);
 

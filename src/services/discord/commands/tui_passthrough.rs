@@ -403,6 +403,17 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
+    #[test]
+    fn compact_readiness_timeout_explains_how_to_retry() {
+        let (_, rest) = include_str!("tui_passthrough.rs")
+            .split_once("is_prompt_ready_timeout_error(&error) => {")
+            .expect("readiness timeout handler");
+        let (notice, _) = rest.split_once("Err(error)").expect("next send outcome");
+        assert!(notice.contains("전달하지 않았습니다."), "{notice}");
+        assert!(notice.contains("자동 재시도하지"), "{notice}");
+        assert!(notice.contains("다시 실행해 주세요."), "{notice}");
+    }
+
     /// Every `ClaudeSlashPassthrough` variant in this file is a LOCAL-completing
     /// command (none of them start a model turn), so the relay's lifecycle-skip
     /// allow-list MUST equal the variant set exactly. This anti-drift guard fails

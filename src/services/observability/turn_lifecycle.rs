@@ -623,8 +623,8 @@ mod tests {
         );
 
         let recovery = TurnEvent::SessionResumeFailedWithRecovery(RecoveryDetails {
-            reason: "provider rejected resume token".to_string(),
-            recovery_action: "최근 디스코드 메시지 10건을 다음 턴에 자동 주입".to_string(),
+            reason: "provider rejected\nresume token".to_string(),
+            recovery_action: "fresh_session_with_discord_history_context".to_string(),
             previous_session_key: None,
             recovered_session_key: Some("agentdesk-new".to_string()),
             recovery: Some(RecoveryContextDetails {
@@ -637,12 +637,23 @@ mod tests {
             recovery.notification_reason_code(),
             Some("lifecycle.session_resume_failed")
         );
-        assert_eq!(
-            recovery.notification_content().as_deref(),
-            Some(
-                "♻️ 이전 대화 이어가기 실패\n사유: provider rejected resume token\n복구: 최근 디스코드 메시지 10건을 다음 턴에 자동 주입"
-            )
-        );
+        let notice = recovery.notification_content().expect("resume notice");
+        assert_eq!(notice.lines().count(), 1, "{notice:?}");
+        assert!(notice.contains("최근 Discord 대화를 새 세션에 이어 붙일 예정입니다."));
+        assert!(notice.contains("provider rejected resume token"));
+
+        let unavailable = TurnEvent::SessionResumeFailedWithRecovery(RecoveryDetails {
+            reason: "failed to fetch Discord history".to_string(),
+            recovery_action: "fresh_session_without_recovery_context".to_string(),
+            previous_session_key: None,
+            recovered_session_key: None,
+            recovery: None,
+        });
+        let notice = unavailable.notification_content().expect("resume notice");
+        assert_eq!(notice.lines().count(), 1, "{notice:?}");
+        assert!(notice.contains("최근 Discord 대화를 복구하지 못했습니다."));
+        assert!(notice.contains("이전 맥락이 빠졌다면 보충해 주세요."));
+        assert!(notice.contains("failed to fetch Discord history"));
 
         let compacted = TurnEvent::ContextCompacted(ContextCompactionDetails {
             before_pct: 91,
