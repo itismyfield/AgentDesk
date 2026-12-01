@@ -29,13 +29,24 @@ pub(in crate::services::discord) fn replay_producers_dormant(channel: &str) -> b
 }
 
 use intake_dispatch::prepare_admitted_live_attachments;
-pub(crate) use intake_dispatch::{
-    IntakeOrigin, IntakeSubmission, QueuedAdmissionDisposition, admit_queued_intake,
-    admit_text_intake, checkpoint_waits_for_admission, dispatch_live_text_intake,
-    dispatch_skill_intake, dispatch_text_intake, finish_admitted_queued_intake,
-    finish_admitted_text_intake, finish_nonlocal_attachment_admission, live_checkpoint_waits,
-    resolve_attachment_admission, start_owner_front,
-};
+pub(crate) use intake_dispatch::IntakeOrigin;
+pub(crate) use intake_dispatch::IntakeSubmission;
+pub(crate) use intake_dispatch::QueuedAdmissionDisposition;
+pub(crate) use intake_dispatch::admit_queued_intake;
+pub(crate) use intake_dispatch::admit_text_intake;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use intake_dispatch::checkpoint_waits_for_admission;
+#[cfg(feature = "test-support")]
+pub use intake_dispatch::checkpoint_waits_for_admission;
+pub(crate) use intake_dispatch::dispatch_live_text_intake;
+pub(crate) use intake_dispatch::dispatch_skill_intake;
+pub(crate) use intake_dispatch::dispatch_text_intake;
+pub(crate) use intake_dispatch::finish_admitted_queued_intake;
+pub(crate) use intake_dispatch::finish_admitted_text_intake;
+pub(crate) use intake_dispatch::finish_nonlocal_attachment_admission;
+pub(crate) use intake_dispatch::live_checkpoint_waits;
+pub(crate) use intake_dispatch::resolve_attachment_admission;
+pub(crate) use intake_dispatch::start_owner_front;
 #[cfg(test)]
 pub(in crate::services::discord) use intake_gate::busy_inject::test_support as busy_inject_support;
 #[cfg(test)]
@@ -49,12 +60,21 @@ pub(super) use message_handler::{
     IntakeDeps, defer_promoted_dispatch_if_hosted_tui_busy, hosted_tui_promote_readiness_blocked,
     start_headless_turn, start_reserved_headless_turn, start_reserved_headless_turn_with_owner,
 };
-pub(crate) use message_handler::{IntakeRequest, execute_intake_turn_core, start_exact_retry};
+pub(crate) use message_handler::IntakeRequest;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use message_handler::execute_intake_turn_core;
+#[cfg(feature = "test-support")]
+pub use message_handler::execute_intake_turn_core;
+pub(crate) use message_handler::start_exact_retry;
 #[cfg(test)]
 pub(super) use turn_start::claim_reserved_headless_turn;
 pub(super) use turn_start::reserve_headless_turn;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use turn_start::try_intake_runtime_transition_after_redirect;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use turn_start::try_intake_runtime_transition_after_redirect;
 pub(crate) use turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };

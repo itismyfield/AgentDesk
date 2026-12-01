@@ -3,6 +3,8 @@
 
 #[path = "../logging/auto_queue_tests.rs"]
 mod auto_queue_tests;
+#[path = "krx_config_tests/logging_filter_tests.rs"]
 mod logging_filter_tests;
 #[cfg(unix)]
+#[path = "krx_config_tests/tmux_readiness_tests.rs"]
 mod tmux_readiness_tests;

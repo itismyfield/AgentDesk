@@ -198,17 +198,24 @@ pub(crate) async fn append_exact_metadata(
         .map_err(|e| e.to_string())?;
     receiver.await.map_err(|e| e.to_string())?.map(|_| ())
 }
-#[cfg(test)]
-pub(crate) use pg_store::exact_tests::{
-    exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt,
-    exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged,
-};
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
+pub(crate) use pg_store::exact_tests::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use pg_store::exact_tests::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
+pub(crate) use pg_store::exact_tests::exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use pg_store::exact_tests::exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged;
 pub(in crate::services::discord) struct ObligationWindowJudgment {
     delivered_outbox_id: Option<i64>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     malformed: bool,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn admission_events(
     obligation_id: Uuid,
     attempt_id: Uuid,
@@ -230,7 +237,7 @@ fn admission_events(
         ),
     ]
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn transport_event(
     obligation_id: Uuid,
     attempt_id: Uuid,
@@ -250,7 +257,7 @@ fn judge_loaded_obligation_window(
             let (delivered, binding, _malformed) = exact_delivery_predicate(&events);
             ObligationWindowJudgment {
                 delivered_outbox_id: delivered.then_some(binding).flatten(),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 malformed: _malformed,
             }
         }
@@ -260,7 +267,7 @@ fn judge_loaded_obligation_window(
 fn malformed_judgment() -> ObligationWindowJudgment {
     ObligationWindowJudgment {
         delivered_outbox_id: None,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         malformed: true,
     }
 }

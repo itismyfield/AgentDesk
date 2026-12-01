@@ -5,9 +5,11 @@
 mod auto_queue_reconcile_phase_gate_pg;
 #[path = "../db/calendar_sync/postgres_tests.rs"]
 mod calendar_sync_postgres;
+#[path = "krx_db_tests/dispatched_sessions_authority_tests.rs"]
 mod dispatched_sessions_authority_tests;
 #[path = "../db/dispatched_sessions/hosted_execution/legacy_return_tests.rs"]
 mod dispatched_sessions_legacy_return;
+#[path = "krx_db_tests/dispatches_outbox_delivery_tests.rs"]
 mod dispatches_outbox_delivery_tests;
 #[path = "../db/scheduled_messages/image_lifecycle_tests.rs"]
 mod scheduled_messages_image_lifecycle;

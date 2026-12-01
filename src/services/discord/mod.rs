@@ -2,8 +2,26 @@ use crate::services::engine_runtime::EngineRuntime;
 #[cfg(test)]
 use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
-pub(crate) mod admin_host_guard;
-pub(crate) mod agent_handoff;
+macro_rules! __upper_host_vis_5 {
+    ($v0:vis) => {
+$v0 mod admin_host_guard;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_5!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_5!(pub(crate));
+macro_rules! __upper_host_vis_6 {
+    ($v0:vis) => {
+$v0 mod agent_handoff;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_6!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_6!(pub(crate));
 pub(crate) use adk_discord::services::discord::agentdesk_config;
 use adk_discord::services::discord::answer_flush_barrier;
 #[cfg(unix)]
@@ -13,9 +31,27 @@ pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
 #[cfg(all(test, unix))]
 pub(crate) mod session_locator_fixture_test_support;
 // #3479 item-2: restart-gap message recovery extracted to its catch-up sibling.
-mod catch_up;
+macro_rules! __upper_host_vis_16 {
+    ($v0:vis) => {
+$v0 mod catch_up;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_16!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_16!();
 pub(crate) use adk_runtime::services::discord::codex_absence;
-mod commands;
+macro_rules! __upper_host_vis_18 {
+    ($v0:vis) => {
+$v0 mod commands;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_18!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_18!();
 #[cfg(test)]
 use adk_discord::services::discord::compact_turn_authority;
 #[cfg(unix)]
@@ -35,7 +71,16 @@ use adk_discord::services::discord::footer_view_reconciler;
 pub(crate) use adk_discord::services::discord::formatting;
 use adk_discord::services::discord::gateway;
 pub use adk_discord::services::discord::gateway_tenure;
-pub(crate) mod health;
+macro_rules! __upper_host_vis_38 {
+    ($v0:vis) => {
+$v0 mod health;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_38!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_38!(pub(crate));
 pub(crate) use adk_discord::services::discord::host_defer_gate;
 pub(crate) use adk_discord::services::discord::host_key_derivation;
 pub(crate) use adk_discord::services::discord::host_liveness;
@@ -79,22 +124,47 @@ use adk_discord::services::discord::readopted_mailbox_ledger;
 use adk_discord::services::discord::relay_coord;
 use adk_discord::services::discord::relay_health;
 use adk_engine::services::discord::recovery_known_ids;
-pub(crate) mod relay_recovery;
+macro_rules! __upper_host_vis_82 {
+    ($v0:vis) => {
+$v0 mod relay_recovery;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_82!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_82!(pub(crate));
 use adk_discord::services::discord::replace_outcome_policy;
 pub(crate) use adk_runtime::services::discord::response_sanitizer;
 // #3983 item4: one-shot top session banner emit + dual-path (sink/watcher) de-dup.
 use adk_discord::services::discord::session_banner;
+macro_rules! __upper_host_vis_88 {
+    ($v0:vis) => {
 #[cfg(unix)]
-mod session_relay_sink;
+$v0 mod session_relay_sink;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_88!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_88!();
 #[cfg(unix)]
 pub(crate) use session_relay_sink::journal::append_exact_metadata;
 #[cfg(all(test, unix))]
 pub(crate) use session_relay_sink::journal::install_exact_append;
-#[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::{
-    exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt,
-    exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged,
-};
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(crate) use session_relay_sink::journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use session_relay_sink::journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(crate) use session_relay_sink::journal::exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use session_relay_sink::journal::exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged;
 mod sidecar_interaction;
 // #2011 Phase 5.3: standalone JSONL → Discord relay loop on cluster-standby nodes (leader uses tmux_watcher's relay path).
 #[cfg(all(test, unix))]
@@ -111,19 +181,59 @@ use adk_discord::services::discord::receipt_settle;
 #[cfg(test)]
 pub(crate) use receipt_settle::settle_v2_drops;
 // #1074: session identity parsing SSoT (legacy + namespaced session_key forms).
-pub(crate) mod restart_report;
-mod router;
-mod runtime_bootstrap;
+macro_rules! __upper_host_vis_114 {
+    ($v0:vis) => {
+$v0 mod restart_report;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_114!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_114!(pub(crate));
+macro_rules! __upper_host_vis_115 {
+    ($v0:vis) => {
+$v0 mod router;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_115!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_115!();
+macro_rules! __upper_host_vis_116 {
+    ($v0:vis) => {
+$v0 mod runtime_bootstrap;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_116!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_116!();
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use runtime_bootstrap::shared_data_without_policy_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use runtime_bootstrap::shared_data_without_policy_for_tests;
 pub(crate) use runtime_bootstrap::{GatewayReleaseError, request_gateway_release};
 mod turn_teardown_clearance;
 // #1446 stall-deadlock recovery: shared post-clear bookkeeping for the THREAD-GUARD
 // + stall-watchdog cleanup paths so neither leaks `global_active` / cancel tokens.
 pub use adk_runtime::services::discord::runtime_store;
-pub(crate) mod session_identity;
+macro_rules! __upper_host_vis_126 {
+    ($v0:vis) => {
+$v0 mod session_identity;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_126!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_126!(pub(crate));
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;
 use adk_discord::services::discord::session_status_hook;
@@ -134,14 +244,32 @@ pub(crate) mod shared_memory;
 // dedicated inherent impls). See `shared_state::{QueuedPlaceholderState, SessionOverrideState}`.
 use adk_discord::services::discord::shared_state;
 use adk_discord::services::discord::single_message_panel;
-mod stall_recovery;
+macro_rules! __upper_host_vis_137 {
+    ($v0:vis) => {
+$v0 mod stall_recovery;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_137!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_137!();
 mod startup_reclaim;
 use adk_discord::services::discord::status_panel_orphan_store;
 #[cfg(test)]
 use adk_discord::services::discord::status_panel_singleton_store;
 // #4891 Task #26 Slice 1: dormant pure proofs; no production caller or authority.
 pub(crate) use adk_runtime::services::discord::session_notice;
-pub(crate) mod session_notice_delivery;
+macro_rules! __upper_host_vis_144 {
+    ($v0:vis) => {
+$v0 mod session_notice_delivery;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_144!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_144!(pub(crate));
 mod status_panel_transition_v2;
 use adk_discord::services::discord::task_notification_delivery;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
@@ -220,7 +348,16 @@ use adk_discord::services::discord::tui_direct_abort_marker;
 use adk_discord::services::discord::tui_direct_pending_start;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
-mod tui_prompt_relay;
+macro_rules! __upper_host_vis_223 {
+    ($v0:vis) => {
+$v0 mod tui_prompt_relay;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_223!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_223!();
 use adk_discord::services::discord::turn_bridge;
 use adk_discord::services::discord::turn_finalizer;
 pub(crate) use adk_runtime::services::discord::replay_policy;
@@ -228,8 +365,12 @@ pub(crate) use adk_runtime::services::discord::replay_policy;
 pub(crate) use tmux::commit_codex_watcher_restore_for_tests;
 #[cfg(all(test, unix))]
 pub(crate) use tmux::commit_codex_watcher_restore_to_empty_registry_for_tests;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
 pub(crate) mod turn_lease;
 use adk_discord::services::discord::turn_view_reconciler;
 #[cfg(test)]
@@ -290,10 +431,24 @@ pub(crate) use queue_io::input_owner::{
 };
 #[cfg(all(test, unix))]
 pub(crate) use router::TurnKind;
-#[cfg(test)]
-pub(crate) use router::{checkpoint_waits_for_admission, execute_intake_turn_core};
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
+pub(crate) use router::checkpoint_waits_for_admission;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use router::checkpoint_waits_for_admission;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
+pub(crate) use router::execute_intake_turn_core;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use router::execute_intake_turn_core;
 #[cfg(unix)]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use session_relay_sink::run_session_bound_discord_relay_supervisor;
+#[cfg(unix)]
+#[cfg(feature = "test-support")]
+pub use session_relay_sink::run_session_bound_discord_relay_supervisor;
 pub(in crate::services::discord) use shared_state::{
     PlaceholderState, PolicyRuntime, QueuedPlaceholderState, RuntimeHttpCache,
 };
@@ -439,12 +594,20 @@ pub(in crate::services::discord) use queue_io::{
     schedule_deferred_idle_queue_kickoff_immediate, spawn_turn_completion_idle_queue_listener,
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use router::try_intake_runtime_transition_after_redirect;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use router::try_intake_runtime_transition_after_redirect;
 #[cfg(test)]
 pub(crate) use session_runtime::resume_launch_state_for_tests;
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use tui_prompt_relay::rehydration::rehydrate_codex_tui_binding_for_tests;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(feature = "test-support")]
+pub use tui_prompt_relay::rehydration::rehydrate_codex_tui_binding_for_tests;
 
 use session_runtime::{
     DiscordSession, RuntimeChannelBindingStatus, WorktreeInfo, auto_restore_session,
@@ -463,12 +626,20 @@ pub(super) use bot_settings_state::ModelPickerPendingState;
 pub(super) use crate::services::engine_runtime::session::CoreState;
 
 use adk_discord::services::discord::shared_data;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use runtime_bootstrap::test_fixture::make_shared_data_for_tests;
 #[cfg(test)]
 pub(super) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_barrier;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_storage;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_storage;
 pub(crate) use shared_data::SharedData;
 
 use queue_dispatch::persistence_context as queue_persistence_context;

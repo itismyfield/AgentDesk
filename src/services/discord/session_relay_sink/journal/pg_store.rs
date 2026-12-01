@@ -267,7 +267,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod exact_tests {
     use super::*;
     use crate::db::auto_queue::test_support::TestPostgresDb;
@@ -296,7 +296,9 @@ pub(crate) mod exact_tests {
         }
     }
 
-    pub(crate) async fn exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt() {
+    macro_rules! __upper_host_vis_299 {
+    ($v0:vis) => {
+$v0 async fn exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         for strict in [false, true] {
@@ -351,8 +353,17 @@ pub(crate) mod exact_tests {
             }
         }
     }
+    };
+}
 
-    pub(crate) async fn exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged() {
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_299!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_299!(pub(crate));
+
+    macro_rules! __upper_host_vis_355 {
+    ($v0:vis) => {
+$v0 async fn exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let obligation = Uuid::new_v4();
@@ -452,6 +463,13 @@ pub(crate) mod exact_tests {
         assert_eq!(judgment.delivered_outbox_id, None);
         assert!(!judgment.malformed);
     }
+    };
+}
+
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_355!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_355!(pub(crate));
 }
 
 #[cfg(test)]

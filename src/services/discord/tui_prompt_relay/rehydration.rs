@@ -76,7 +76,7 @@ fn tmux_pane_is_dead_orphaned(
     )
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 thread_local! {
     pub(super) static AFTER_DEAD_PANE_SAMPLE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
@@ -160,7 +160,7 @@ fn codex_tui_session_is_dead_orphaned(
     tmux_pane_is_dead_orphaned(shared, tmux_session_name, epoch, codex_pass_pane_is_live)
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 thread_local! {
     /// Live sessions a test pins for the Codex periodic pass on this thread.
     static CODEX_PASS_TMUX_VIEW: std::cell::RefCell<Option<Vec<String>>> =
@@ -169,7 +169,7 @@ thread_local! {
 
 #[cfg(unix)]
 fn codex_pass_tmux_session_names() -> Result<Vec<String>, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(sessions) = CODEX_PASS_TMUX_VIEW.with_borrow(Clone::clone) {
         return Ok(sessions);
     }
@@ -178,7 +178,7 @@ fn codex_pass_tmux_session_names() -> Result<Vec<String>, String> {
 
 #[cfg(unix)]
 fn codex_pass_pane_is_live(tmux_session_name: &str) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(sessions) = CODEX_PASS_TMUX_VIEW.with_borrow(Clone::clone) {
         return sessions.iter().any(|session| session == tmux_session_name);
     }
@@ -945,12 +945,18 @@ fn rehydrate_codex_tui_binding_transaction(
     )
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use codex_marker::run_codex_rehydrate_pass_for_tests;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(feature = "test-support")]
+pub use codex_marker::run_codex_rehydrate_pass_for_tests;
 
 /// One boot restore pass for a live pane, with no other pane's claims.
-#[cfg(all(unix, test))]
-pub(crate) fn rehydrate_codex_tui_binding_for_tests(
+macro_rules! __upper_host_vis_953 {
+    ($v0:vis) => {
+#[cfg(all(unix, any(test, feature = "test-support")))]
+$v0 fn rehydrate_codex_tui_binding_for_tests(
     tmux_session_name: &str,
     channel_id: u64,
 ) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
@@ -969,6 +975,13 @@ pub(crate) fn rehydrate_codex_tui_binding_for_tests(
         || {},
     )
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_953!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_953!(pub(crate));
 
 #[cfg(unix)]
 fn tmux_session_is_codex_tui(tmux_session_name: &str) -> bool {

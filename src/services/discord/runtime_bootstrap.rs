@@ -45,8 +45,12 @@ mod relay_dlq_redelivery;
 mod restored_state;
 mod session_gc;
 mod shared_data;
-#[cfg(all(test, unix))]
-pub(crate) use shared_data::shared_data_without_policy_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(crate) use self::shared_data::shared_data_without_policy_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use self::shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
 mod spawns;
 #[cfg(all(test, unix))]
@@ -76,7 +80,7 @@ pub(in crate::services::discord) use self::queued_placeholders::{
 pub(in crate::services::discord) use self::restored_state::{
     restore_model_overrides, restored_model_overrides,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::shared_data::test_fixture;
 use self::shared_data::{
     ProcessLifecycleCounters, RestoredSessionState, RuntimeServices, UiFeatureFlags,

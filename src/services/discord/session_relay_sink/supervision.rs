@@ -10,7 +10,9 @@ impl RelaySink for LegacySessionRelayConsumer {
     }
 }
 
-pub(crate) async fn run_session_bound_discord_relay_supervisor(
+macro_rules! __upper_host_vis_13 {
+    ($v0:vis) => {
+$v0 async fn run_session_bound_discord_relay_supervisor(
     health_registry: Option<Arc<HealthRegistry>>,
     shutdown: Arc<AtomicBool>,
 ) {
@@ -42,6 +44,13 @@ pub(crate) async fn run_session_bound_discord_relay_supervisor(
     .await;
     SESSION_BOUND_DISCORD_DELIVERY_ENABLED.store(false, Ordering::Release);
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_13!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_13!(pub(crate));
 
 pub(super) async fn run_idle_jsonl_relay_loop(
     shutdown: Arc<AtomicBool>,

@@ -85,8 +85,26 @@
     clippy::useless_format
 )]
 
-mod bootstrap;
-mod cli;
+macro_rules! __upper_host_vis_88 {
+    ($v0:vis) => {
+$v0 mod bootstrap;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_88!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_88!();
+macro_rules! __upper_host_vis_89 {
+    ($v0:vis) => {
+$v0 mod cli;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_89!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_89!();
 // Legacy path shims remain available while runtime-layout migrations settle.
 pub(crate) use adk_engine::compat;
 use adk_engine::dispatch;
@@ -116,7 +134,16 @@ use adk_runtime::eventbus;
 pub(crate) use adk_engine::api_caller_observability;
 use adk_engine::app_state;
 pub(crate) use adk_engine::kanban;
-mod launch;
+macro_rules! __upper_host_vis_119 {
+    ($v0:vis) => {
+$v0 mod launch;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_119!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_119!();
 pub(crate) use adk_engine::manual_intervention;
 use adk_runtime::logging;
 // Pipeline policy structs include retry/override fields retained for policy
@@ -131,7 +158,16 @@ pub(crate) use adk_runtime::receipt;
 pub(crate) use adk_engine::reconcile;
 // Runtime layout exposes migration helpers used by setup and repair commands.
 pub(crate) use adk_runtime::runtime_layout;
-mod server;
+macro_rules! __upper_host_vis_134 {
+    ($v0:vis) => {
+$v0 mod server;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_134!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_134!();
 // Service modules contain provider, Discord, maintenance, and observability
 // feature surfaces that are enabled by runtime config rather than all targets.
 // #3034: the crate-wide dead_code blanket has been lowered into `services::mod`
@@ -382,4 +418,9 @@ pub mod imsg_reply {
         AckOutcome, Action, ActionAck, ClaimAction, Obligation, Purpose, ack_action, bind_consumed,
         claim_action, read_action, read_obligation,
     };
+}
+
+#[cfg(feature = "test-support")]
+pub mod upper_host_test_support {
+    pub use crate::services::{discord, observability, tui_o};
 }

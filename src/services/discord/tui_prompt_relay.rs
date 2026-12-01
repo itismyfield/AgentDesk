@@ -83,8 +83,12 @@ use self::rehydration::{
 };
 #[cfg(all(unix, test))]
 pub(in crate::services::discord) use rehydration::claude_pass_tests::rehydrate_owner_pane_for_tests;
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use rehydration::run_codex_rehydrate_pass_for_tests;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(feature = "test-support")]
+pub use rehydration::run_codex_rehydrate_pass_for_tests;
 
 mod bridge_completion;
 pub(in crate::services::discord) mod bridge_gateway;

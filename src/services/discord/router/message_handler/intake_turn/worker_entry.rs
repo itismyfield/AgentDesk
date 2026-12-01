@@ -4,7 +4,9 @@ use crate::services::cluster::intake_turn::IntakeRequest;
 
 /// Claimed workers check canonical admission without routing another delivery row.
 /// Only their execution outcome may settle the original delivery.
-pub(crate) async fn execute_intake_turn_core(
+macro_rules! __upper_host_vis_7 {
+    ($v0:vis) => {
+$v0 async fn execute_intake_turn_core(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     token: &str,
@@ -89,6 +91,13 @@ pub(crate) async fn execute_intake_turn_core(
     )
     .await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_7!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_7!(pub(crate));
 
 /// A claimed delivery keeps its existing durable payload when canonical admission cannot start it.
 async fn worker_replay_admission(

@@ -102,7 +102,7 @@ pub async fn rebind_channel_session(
     (previous_path, previous_session_id)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(any(test, feature = "test-support"), feature = "test-support"))]
 pub async fn resume_launch_state_for_tests(
     shared: &SharedData,
     channel_id: ChannelId,

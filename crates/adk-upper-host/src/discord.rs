@@ -1,4 +1,83 @@
-pub(crate) use agentdesk::services::discord::*;
+pub(crate) use agentdesk::upper_host_test_support::discord::*;
+pub(crate) use adk_base::domain::provider::ProviderKind;
+pub(crate) use adk_discord::services::discord::bot_runtime::Data;
+pub(crate) use adk_discord::services::discord::bot_runtime::IdleQueueKickoffChannelOutcome;
+pub(crate) use adk_discord::services::discord::bot_runtime::SESSION_MAX_IDLE;
+pub(crate) use adk_discord::services::discord::bot_runtime::clear_inflight_state_for_channel;
+pub(crate) use adk_discord::services::discord::bot_runtime::has_fresh_inflight_for_channel;
+pub(crate) use adk_discord::services::discord::bot_runtime::increment_global_active;
+pub(crate) use adk_discord::services::discord::bot_runtime::mark_reconcile_complete;
+pub(crate) use adk_discord::services::discord::bot_runtime::mark_reconcile_complete_for_test;
+pub(crate) use adk_discord::services::discord::bot_runtime::saturating_decrement_global_active;
+pub(crate) use adk_discord::services::discord::compact_turn_authority::ManagedCompactTurnIdentity;
+pub(crate) use adk_discord::services::discord::discord_io::check_auth;
+pub(crate) use adk_discord::services::discord::herdr_owner_port::HERDR_OWNER_PORT;
+pub(crate) use adk_discord::services::discord::inflight::InflightTurnState;
+pub(crate) use adk_discord::services::discord::inflight::clear_inflight_state;
+pub(crate) use adk_discord::services::discord::inflight::install_engine_probes;
+pub(crate) use adk_discord::services::discord::inflight::read_only_owner_snapshot::save_actual_episode_for_tests;
+pub(crate) use adk_discord::services::discord::mailbox_finish::mailbox_clear_channel;
+pub(crate) use adk_discord::services::discord::mailbox_finish::mailbox_finish_turn;
+pub(crate) use adk_discord::services::discord::mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
+pub(crate) use adk_discord::services::discord::mailbox_ops::idle_queue_take_next_soft_if_ready;
+pub(crate) use adk_discord::services::discord::mailbox_ops::mailbox_abandon_pending_dispatch;
+pub(crate) use adk_discord::services::discord::mailbox_ops::mailbox_enqueue_intervention;
+pub(crate) use adk_discord::services::discord::mailbox_ops::mailbox_hydrate_pending_queue_from_disk;
+pub(crate) use adk_discord::services::discord::mailbox_ops::mailbox_merge_restored_dispatch_marker;
+pub(crate) use adk_discord::services::discord::mailbox_ops::mailbox_merge_restored_queue_items;
+pub(crate) use adk_discord::services::discord::mailbox_ops::mailbox_snapshot;
+pub(crate) use adk_discord::services::discord::mailbox_ops::mailbox_try_start_turn;
+pub(crate) use adk_discord::services::discord::mailbox_ops::mailbox_try_start_turn_kinded;
+pub(crate) use adk_discord::services::discord::mailbox_stop::mailbox_cancel_active_turn;
+pub(crate) use adk_discord::services::discord::queue_dispatch::kickoff::kickoff_idle_queue_channel;
+pub(crate) use adk_discord::services::discord::queue_dispatch::kickoff::kickoff_idle_queues;
+pub(crate) use adk_discord::services::discord::queue_dispatch::mailbox_abandon_unclaimed_dispatch_after_success;
+pub(crate) use adk_discord::services::discord::queue_dispatch::mailbox_requeue_intervention_front;
+pub(crate) use adk_discord::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
+pub(crate) use adk_discord::services::discord::queue_dispatch::mailbox_take_next_soft_intervention;
+pub(crate) use adk_discord::services::discord::queue_dispatch::persistence_context as queue_persistence_context;
+pub(crate) use adk_discord::services::discord::queue_exit::QueueExitVisibleCard;
+pub(crate) use adk_discord::services::discord::queue_exit::apply_queue_exit_feedback;
+pub(crate) use adk_discord::services::discord::queue_exit::drain_pending_queue_exit_placeholder_clears_with;
+pub(crate) use adk_discord::services::discord::queue_exit::queue_exit_drain_queued_placeholders;
+pub(crate) use adk_discord::services::discord::queue_io::input_ingress as OwnerHoldForTest;
+pub(crate) use adk_discord::services::discord::queue_io::input_owner::drive as owner_drive_for_test;
+pub(crate) use adk_discord::services::discord::queue_io::input_owner::effect as owner_effect_for_test;
+pub(crate) use adk_discord::services::discord::queue_io::input_owner::held_watch as owner_held_watch_for_test;
+pub(crate) use adk_discord::services::discord::queue_io::input_owner::recovery as owner_recovery_for_test;
+pub(crate) use adk_discord::services::discord::queue_io::schedule_deferred_idle_queue_kickoff_immediate;
+pub(crate) use adk_discord::services::discord::recovery_engine::rebind_runtime::test_support::codex_rebind_spawn_for_tests;
+pub(crate) use adk_discord::services::discord::recovery_engine::restore_persist_outcome::test_support::codex_restart_output_for_tests;
+pub(crate) use adk_discord::services::discord::relay_coord::TmuxRelayCoord;
+pub(crate) use adk_discord::services::discord::session_runtime::provider_handles_channel;
+pub(crate) use adk_discord::services::discord::session_runtime::resume_launch_state_for_tests;
+pub(crate) use adk_discord::services::discord::settings::load_discord_bot_launch_configs;
+pub(crate) use adk_discord::services::discord::shared_data::SharedData;
+pub(crate) use adk_discord::services::discord::task_supervisor;
+pub(crate) use adk_discord::services::discord::test_fixtures::claim_cross_channel_tmux_watcher_for_high_risk_test;
+pub(crate) use adk_discord::services::discord::test_fixtures::input_mailbox_for_test;
+pub(crate) use adk_discord::services::discord::test_fixtures::ready_gateway_for_test;
+pub(crate) use adk_discord::services::discord::test_fixtures::register_resume_watcher_for_tests;
+pub(crate) use adk_discord::services::discord::test_fixtures::resume_owner_channel_for_tests;
+pub(crate) use adk_discord::services::discord::tmux::tmux_output_stream::native_codex::test_support::codex_native_read_for_tests;
+pub(crate) use adk_discord::services::discord::tmux::tmux_output_stream::native_codex::test_support::codex_source_witness_present_for_tests;
+pub(crate) use adk_discord::services::discord::tmux::watcher_lifecycle::codex_restore::commit_codex_watcher_restore_for_tests;
+pub(crate) use adk_discord::services::discord::tmux::watcher_lifecycle::codex_restore::commit_codex_watcher_restore_to_empty_registry_for_tests;
+pub(crate) use adk_engine::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg;
+pub(crate) use adk_engine::services::engine_runtime::relay_state::lease as DeliveryLeaseCell;
+pub(crate) use adk_engine::services::engine_runtime::relay_state::lease as DeliveryLeaseKey;
+pub(crate) use adk_engine::services::engine_runtime::relay_state::lease as LeaseHolder;
+pub(crate) use adk_engine::services::engine_runtime::relay_state::registry::TmuxWatcherHandle;
+pub(crate) use adk_engine::services::engine_runtime::relay_state::registry::tmux_watcher_now_ms;
+pub(crate) use adk_engine::services::engine_runtime::session::EngineSession as DiscordSession;
+pub(crate) use adk_engine::services::turn_orchestrator::Intervention;
+pub(crate) use adk_engine::services::turn_orchestrator::InterventionMode;
+pub(crate) use adk_runtime::services::agent_protocol::StreamMessage;
+pub(crate) use adk_runtime::services::cluster::intake_turn::TurnKind;
+pub(crate) use serenity::ChannelId;
+pub(crate) use serenity::MessageId;
+pub(crate) use serenity::UserId;
+pub(crate) use std::sync::Arc;
 
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::abandon_request_store;
@@ -155,3 +234,10 @@ mod dl_turn_presence_test_host;
 #[cfg(all(test, unix))]
 #[path = "../../../src/services/discord/dl_turn_presence_unix_test_host.rs"]
 mod dl_turn_presence_unix_test_host;
+
+#[path = "../../../src/services/discord/host_teardown_fixture_test_host.rs"]
+pub(crate) mod host_teardown_fixture_test_host;
+
+#[cfg(unix)]
+#[path = "../../../src/services/discord/session_locator_fixture_test_support.rs"]
+pub(crate) mod session_locator_fixture_test_support;

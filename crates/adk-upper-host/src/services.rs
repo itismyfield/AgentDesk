@@ -1,4 +1,4 @@
-pub(crate) use agentdesk::services::*;
+pub(crate) use agentdesk::upper_host_test_support::{observability, tui_o};
 #[path = "discord.rs"]
 pub(crate) mod discord;
 

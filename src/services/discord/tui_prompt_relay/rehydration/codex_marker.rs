@@ -214,8 +214,10 @@ fn custody_source_matches(tmux: &str, path: &Path, session: Option<&str>) -> Opt
     Some(linked)
 }
 
-#[cfg(all(unix, test))]
-pub(crate) fn run_codex_rehydrate_pass_for_tests(
+macro_rules! __upper_host_vis_218 {
+    ($v0:vis) => {
+#[cfg(all(unix, any(test, feature = "test-support")))]
+$v0 fn run_codex_rehydrate_pass_for_tests(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
 ) -> Option<u64> {
@@ -232,6 +234,13 @@ pub(crate) fn run_codex_rehydrate_pass_for_tests(
         .owner_channel_for_tmux_session(tmux_session_name)
         .map(|channel| channel.get())
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_218!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_218!(pub(crate));
 
 #[cfg(all(unix, test))]
 pub(crate) async fn run_codex_rehydrate_pass_on_blocking_pool_for_tests(

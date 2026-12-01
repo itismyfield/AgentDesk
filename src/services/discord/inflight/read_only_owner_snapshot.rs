@@ -279,7 +279,7 @@ mod tests {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(any(test, feature = "test-support"), feature = "test-support"))]
 pub fn save_actual_episode_for_tests(
     channel: u64,
     tmux: &str,

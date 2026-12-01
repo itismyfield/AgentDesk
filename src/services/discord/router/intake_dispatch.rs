@@ -583,13 +583,22 @@ pub(crate) async fn dispatch_text_intake(
 }
 
 /// Channel opt-in retains source projection; final execution still needs its supported scope.
-pub(crate) fn checkpoint_waits_for_admission(channel_id: serenity::ChannelId) -> bool {
+macro_rules! __upper_host_vis_586 {
+    ($v0:vis) => {
+$v0 fn checkpoint_waits_for_admission(channel_id: serenity::ChannelId) -> bool {
     #[cfg(unix)]
     if super::herdr_consent::endpoint(channel_id.get()).is_some() {
         return true;
     }
     replay_admission::dormant_start(&channel_id.get().to_string()).is_none()
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_586!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_586!(pub(crate));
 
 /// A turn-selected Codex channel may queue a live input for turn mode, so its checkpoint waits too.
 pub(crate) fn live_checkpoint_waits(

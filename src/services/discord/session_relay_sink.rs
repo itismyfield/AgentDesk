@@ -61,7 +61,10 @@ pub(in crate::services::discord) mod journal;
 mod short_controller;
 #[path = "session_relay_sink/supervision.rs"]
 mod supervision;
+#[cfg(not(feature = "test-support"))]
 pub(crate) use supervision::run_session_bound_discord_relay_supervisor;
+#[cfg(feature = "test-support")]
+pub use supervision::run_session_bound_discord_relay_supervisor;
 #[cfg(test)]
 use supervision::{LegacySessionRelayConsumer, run_idle_jsonl_relay_loop};
 // #3960: orphaned `SessionBoundRelay` TUI-direct reclaim (producer-liveness TOCTOU).

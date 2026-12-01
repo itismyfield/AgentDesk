@@ -592,7 +592,9 @@ async fn intake_runtime_transition_with_guard(
     }
 }
 
-pub(crate) async fn try_intake_runtime_transition_after_redirect(
+macro_rules! __upper_host_vis_595 {
+    ($v0:vis) => {
+$v0 async fn try_intake_runtime_transition_after_redirect(
     shared: &Arc<SharedData>,
     effective_channel_id: ChannelId,
     fallback_state: (Option<String>, bool, String),
@@ -607,6 +609,13 @@ pub(crate) async fn try_intake_runtime_transition_after_redirect(
             .await,
     )
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_595!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_595!(pub(crate));
 
 pub(in crate::services::discord) async fn release_mailbox_after_placeholder_post_failure(
     shared: &Arc<SharedData>,

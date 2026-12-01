@@ -317,7 +317,12 @@ pub(in crate::services::discord) use self::headless_turn::{
     start_headless_turn, start_reserved_headless_turn, start_reserved_headless_turn_with_owner,
 };
 pub(in crate::services::discord) use self::intake_turn::IntakeDeps;
-pub(crate) use self::intake_turn::{IntakeRequest, execute_intake_turn_core, start_exact_retry};
+pub(crate) use self::intake_turn::IntakeRequest;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use self::intake_turn::execute_intake_turn_core;
+#[cfg(feature = "test-support")]
+pub use self::intake_turn::execute_intake_turn_core;
+pub(crate) use self::intake_turn::start_exact_retry;
 // #4270 — pre-teardown hosted-TUI readiness probe + live-dispatch defer for the
 // queued-turn promote entrypoints (idle kickoff in discord/mod.rs, live
 // dispatch in gateway.rs).

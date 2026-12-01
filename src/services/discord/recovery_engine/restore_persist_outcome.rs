@@ -162,7 +162,7 @@ pub use test_support::codex_restart_output_for_tests;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support {
     use super::*;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(any(test, feature = "test-support"), feature = "test-support"))]
     pub fn codex_restart_output_for_tests(
         tmux: &str,
         channel: u64,
