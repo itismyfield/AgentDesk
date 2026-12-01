@@ -106,7 +106,7 @@ export function buildStep2ProviderStatusItems(
   return providers.map((provider) => {
     const entry = providerStatuses[provider];
     const cliName = providerCliName(provider);
-    let status: ProviderHealth = "degraded";
+    let status: ProviderHealth = "unknown";
     let detail = tr("점검 대기 · 다시 확인을 눌러 점검하세요", "Pending check · run Re-check");
     let incident: ProviderIncident | undefined;
 
@@ -169,7 +169,7 @@ export function Step2ProviderVerification({
     [providers, providerStatuses, isKo, tr],
   );
   const statusLabels = useMemo(
-    () => providerStatusLabels(tr, { operational: tr("준비됨", "Ready"), degraded: tr("확인 필요", "Needs attention"), outage: tr("미설치", "Not installed") }),
+    () => providerStatusLabels(tr, { operational: tr("준비됨", "Ready"), degraded: tr("확인 필요", "Needs attention"), outage: tr("미설치", "Not installed"), unknown: tr("점검 전", "Not checked") }),
     [tr],
   );
   const orbitLabels = useMemo(() => ({

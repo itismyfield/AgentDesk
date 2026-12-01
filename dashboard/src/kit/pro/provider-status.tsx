@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  CircleHelp,
   ChevronDown,
   ChevronUp,
   Loader2,
@@ -23,7 +24,8 @@ import {
   XCircle,
 } from "lucide-react";
 
-export type ProviderHealth = "operational" | "degraded" | "outage";
+/** `unknown` means the host cannot tell, which must not look healthy. */
+export type ProviderHealth = "operational" | "degraded" | "outage" | "unknown";
 export type IncidentStage = "investigating" | "identified" | "monitoring" | "resolved";
 
 export interface ProviderDay {
@@ -81,7 +83,7 @@ export interface ProviderStatusLabels {
 }
 
 const DEFAULT_LABELS: ProviderStatusLabels = {
-  status: { operational: "Operational", degraded: "Degraded", outage: "Outage" },
+  status: { operational: "Operational", degraded: "Degraded", outage: "Outage", unknown: "Unknown" },
   count: (status, count) => `${count} ${status}`,
   provider: "Provider",
   statusHeading: "Status",
@@ -645,7 +647,8 @@ const STYLES = `
 }
 .aui-provider-status-tick[data-status="degraded"] { background: var(--aui-ps-tick-warn); }
 .aui-provider-status-tick[data-status="outage"] { background: var(--aui-ps-tick-err); }
-.aui-provider-status-tick[data-status="nodata"] { background: var(--aui-ps-tick-none); }
+.aui-provider-status-tick[data-status="nodata"],
+.aui-provider-status-tick[data-status="unknown"] { background: var(--aui-ps-tick-none); }
 .aui-provider-status-tick[data-active="true"] {
   transform: scaleY(1.18);
 }
@@ -909,7 +912,7 @@ export function ProviderStatus({
   } | null>(null);
 
   const hasRefresh = Boolean(onRefresh || isBuiltInSample);
-  const showLatency = items.length === 0 || items.some((item) => item.latencyMs !== undefined);
+  const showLatency = items.some((item) => item.latencyMs !== undefined);
   const columns = `minmax(170px, 1fr) 110px ${showLatency ? "66px " : ""}${history ? "176px 52px " : ""}20px`;
 
   const triggerRefresh = async () => {
@@ -962,19 +965,22 @@ export function ProviderStatus({
   const counts = useMemo(() => {
     let outage = 0;
     let degraded = 0;
+    let unknown = 0;
     let operational = 0;
     for (const p of items) {
       if (p.status === "outage") outage += 1;
       else if (p.status === "degraded") degraded += 1;
+      else if (p.status === "unknown") unknown += 1;
       else operational += 1;
     }
-    return { outage, degraded, operational };
+    return { outage, degraded, unknown, operational };
   }, [items]);
 
   const summaryText = [
     ...(counts.outage > 0 ? [copy.count("outage", counts.outage)] : []),
     ...(counts.degraded > 0 ? [copy.count("degraded", counts.degraded)] : []),
-    copy.count("operational", counts.operational),
+    ...(counts.unknown > 0 ? [copy.count("unknown", counts.unknown)] : []),
+    ...(counts.operational > 0 || items.length === counts.operational ? [copy.count("operational", counts.operational)] : []),
   ].join(" · ");
 
   const toggleRow = (id: string) => {
@@ -1093,6 +1099,16 @@ export function ProviderStatus({
                   size={13}
                   strokeWidth={2}
                   style={{ color: "var(--aui-ps-warn-icon)" }}
+                  aria-hidden="true"
+                />
+                <span>{summaryText}</span>
+              </>
+            ) : counts.unknown > 0 ? (
+              <>
+                <CircleHelp
+                  size={13}
+                  strokeWidth={2}
+                  style={{ color: "var(--aui-ps-faint)" }}
                   aria-hidden="true"
                 />
                 <span>{summaryText}</span>
@@ -1233,6 +1249,13 @@ export function ProviderStatus({
                           size={14}
                           strokeWidth={1.9}
                           style={{ color: "var(--aui-ps-warn-icon)", flexShrink: 0 }}
+                          aria-hidden="true"
+                        />
+                      ) : provider.status === "unknown" ? (
+                        <CircleHelp
+                          size={14}
+                          strokeWidth={1.9}
+                          style={{ color: "var(--aui-ps-faint)", flexShrink: 0 }}
                           aria-hidden="true"
                         />
                       ) : (

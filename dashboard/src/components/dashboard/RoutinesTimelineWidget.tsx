@@ -554,10 +554,10 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
                   endedAgo: (dur) =>
                     runWindowModel.dueTomorrowOrLater
                       ? m(
-                          `금일 창 ${dur} 전 경과 · 다음 예정 대기`,
-                          `Today's slot passed ${dur} ago · awaiting next due`,
-                          `本日の枠は${dur}前に経過 · 次回待機中`,
-                          `今日窗口已过 ${dur} · 等待下次运行`,
+                          `금일 창 ${dur} 전 경과 · 다음 ${dueWhen}`,
+                          `Today's slot passed ${dur} ago · next ${dueWhen}`,
+                          `本日の枠は${dur}前に経過 · 次回 ${dueWhen}`,
+                          `今日窗口已过 ${dur} · 下次 ${dueWhen}`,
                         )
                       : m(
                           `금일 창 ${dur} 전 종료`,

@@ -67,6 +67,16 @@ describe("SettingsProvidersPanel", () => {
       { id: "codex", status: "degraded", latencyMs: undefined, days: [] },
     ]);
 
+    const unreadable: ProviderAuthProvider[] = [
+      { id: "qwen", default_home: "~/.qwen", accounts: [{ id: "default", home: "~/.qwen", usage: { buckets: [], unsupported: true } }] },
+      { id: "grok", default_home: "~/.grok", accounts: [{ id: "default", home: "~/.grok", usage: null }] },
+      { id: "codex", default_home: "~/.codex", accounts: [{ id: "default", home: "~/.codex", usage: { buckets: [{ name: "7d", utilization: null }] } }] },
+      { id: "claude", default_home: "~/.claude", accounts: [{ id: "default", home: "~/.claude", usage: { buckets: [], stale: true } }] },
+    ];
+    const unreadableItems = buildSettingsProviderStatusItems(unreadable, 75, 90, ko);
+    expect(unreadableItems.map((i) => i.status)).toEqual(["unknown", "unknown", "unknown", "degraded"]);
+    expect(unreadableItems[0].incident?.title).toBe("Qwen 사용량 확인 불가");
+
     const slots = buildSettingsProviderSlots(SAMPLE_PROVIDERS, ko);
     expect(slots).toEqual([
       { providerId: "claude", connected: true, detail: "프로필 1개 · 기본 슬롯" },

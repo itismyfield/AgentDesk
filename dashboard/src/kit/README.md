@@ -9,6 +9,6 @@
 - Per-file imports: `pro/command-menu.tsx` from `b6d2ab1`, used by `components/CommandPalette.tsx` (⌘K); `pro/agent-state-machine.tsx`, `pro/breakdown-chart.tsx`, `pro/project-progress-card.tsx`, and `pro/gantt-timeline.tsx` synced from `8d013f6368` (`itismyfield/agentdesk-ui-kit` `main`).
 - Iteration 3 vendored additions & refreshes from `764099e82b` (`itismyfield/agentdesk-ui-kit` `main`):
   - `pro/`: `pro/tool-calls-network.tsx`, `pro/agent-flame-graph.tsx`, `pro/token-budget.tsx`, `pro/agent-loop.tsx`, `pro/petri-net.tsx`, `pro/handoff-relay.tsx`, `pro/agent-issue-stack.tsx`, `pro/run-transit.tsx`, `pro/tool-activity.tsx`, `pro/agent-time-split.tsx`, `pro/latency-range.tsx`, `pro/run-window.tsx`, `pro/decision-table.tsx`, `pro/provider-status.tsx`, `pro/pii-redaction.tsx`.
-  - `pro/provider-status.tsx` and `pro/petri-net.tsx` re-vendored from `e36e16f4aa` (labels, optional latency and history, `readOnly`).
+  - `pro/provider-status.tsx` and `pro/petri-net.tsx` re-vendored from `7efa6710f4` (labels, optional latency and history, `unknown` state, `readOnly`).
   - `illustrations/`: `illustrations/model-orbit.tsx`.
   - `free/` refreshes: `free/tool-call-card-clean.tsx`, `free/thinking-loader-clean.tsx`, `free/message-actions-clean.tsx`.
