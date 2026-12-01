@@ -393,12 +393,13 @@ impl ObligationWindowJudgment {
     }
 }
 
-pub(in crate::services::discord) async fn judge_obligation_window(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn judge_obligation_window(
     connection: &mut sqlx::PgConnection,
     obligation_id: Uuid,
 ) -> Result<ObligationWindowJudgment, sqlx::Error> {
     let loaded = pg_store::load_obligation_window(connection, obligation_id).await?;
     Ok(judge_loaded_obligation_window(loaded))
+}
 }
 
 #[cfg(test)]

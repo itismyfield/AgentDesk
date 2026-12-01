@@ -1,8 +1,9 @@
 use super::super::intake_queue_transaction::SoftInterventionSpec;
 use super::busy_inject::LiveText;
 
+crate::router_upper_measure_visibility! { [
 /// Live intake and a veto handback carry exactly the same queue payload.
-pub(super) fn spec(live: &LiveText<'_>) -> SoftInterventionSpec {
+], pub(super), fn spec(live: &LiveText<'_>) -> SoftInterventionSpec {
     SoftInterventionSpec {
         channel_id: live.channel_id,
         author_id: live.message.author.id,
@@ -15,4 +16,5 @@ pub(super) fn spec(live: &LiveText<'_>) -> SoftInterventionSpec {
         merge_consecutive: live.merge_consecutive,
         pending_uploads: live.uploads.to_vec(),
     }
+}
 }

@@ -3,8 +3,9 @@
 
 use serde_json::Value;
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Code {
+], pub(super), enum Code {
     RemoteGateway,
     ConsentStore,
     Custody,
@@ -16,6 +17,7 @@ pub(super) enum Code {
     Record,
     Card,
     Missing,
+}
 }
 
 impl Code {

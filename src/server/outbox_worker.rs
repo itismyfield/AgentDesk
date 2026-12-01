@@ -79,8 +79,9 @@ pub(super) async fn message_outbox_loop(
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// One claim/deliver/settle cycle with the production delivery; returns the rows claimed.
-pub(crate) async fn drain_message_outbox_once(
+], pub(crate), async fn drain_message_outbox_once(
     pg_pool: &Arc<PgPool>,
     health_registry: &Arc<HealthRegistry>,
     claim_owner: &str,
@@ -98,6 +99,7 @@ pub(crate) async fn drain_message_outbox_once(
         }
     })
     .await
+}
 }
 
 pub(super) async fn fence_delivery(

@@ -8,7 +8,7 @@ use crate::services::discord::{
 
 pub(crate) type AttachmentAdmissionGate = Result<LocalAdmissionPermit, IntakeAdmission>;
 
-fn resolve_attachment_admission_with<T>(
+crate::router_upper_measure_visibility! { [], , fn resolve_attachment_admission_with<T>(
     admission: IntakeAdmission,
     on_local: impl FnOnce(LocalAdmissionPermit) -> T,
 ) -> Result<T, IntakeAdmission> {
@@ -16,6 +16,7 @@ fn resolve_attachment_admission_with<T>(
         IntakeAdmission::Local(permit) => Ok(on_local(permit)),
         nonlocal => Err(nonlocal),
     }
+}
 }
 
 pub(crate) fn resolve_attachment_admission(admission: IntakeAdmission) -> AttachmentAdmissionGate {

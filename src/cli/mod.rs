@@ -1,4 +1,7 @@
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod args;
+#[cfg(feature = "test-support")]
+pub mod args;
 pub(crate) mod build_info;
 pub(crate) mod client;
 pub(crate) mod dcserver;
@@ -22,7 +25,10 @@ pub(crate) mod o;
 pub(crate) mod provider_cli;
 pub(crate) mod query;
 pub(crate) mod restart_terminal_proof;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod run;
+#[cfg(feature = "test-support")]
+pub mod run;
 pub(crate) mod turn_lease;
 pub(crate) mod utils;
 

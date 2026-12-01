@@ -263,10 +263,11 @@ pub(super) async fn resolve_direct_channel_runtime(
     Ok((http, shared))
 }
 
+crate::router_upper_measure_visibility! { [
 /// A provider queue may be polled by several bots. The claimant is not the
 /// channel owner: all execution state and REST credentials must come from the
 /// same channel-resolved runtime before the worker accepts the row.
-pub(crate) async fn resolve_intake_worker_runtime(
+], pub(crate), async fn resolve_intake_worker_runtime(
     claimant: &SharedData,
     channel_id: ChannelId,
 ) -> Result<IntakeWorkerRuntime<SharedData>, String> {
@@ -285,6 +286,7 @@ pub(crate) async fn resolve_intake_worker_runtime(
         shared,
         token,
     })
+}
 }
 
 pub(super) async fn resolve_direct_channel_shared(
@@ -498,10 +500,11 @@ mod direct_channel_candidate_tests {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// A lone runtime with REST credentials, registered under `provider`, that an intake worker
 /// resolves as any channel's owner.
-#[cfg(test)]
-pub(crate) mod owner_runtime_for_tests {
+#[cfg(any(test, feature = "test-support"))]
+], pub(crate), mod owner_runtime_for_tests {
     use super::super::HealthRegistry;
     use crate::services::discord::{SharedData, make_shared_data_for_tests};
     use std::sync::Arc;
@@ -520,4 +523,5 @@ pub(crate) mod owner_runtime_for_tests {
             .await;
         (registry, shared)
     }
+}
 }

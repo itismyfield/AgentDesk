@@ -60,9 +60,10 @@ pub(super) fn schedule_text_stop_pending_queue_drain(
     });
 }
 
+crate::router_upper_measure_visibility! { [
 /// Runs `!clear`, `!restart` and `!stop` and answers a removed command name with its
 /// replacement. `Ok(false)` means the text is not a command and is ordinary chat.
-pub(in crate::services::discord) async fn handle_text_command(
+], pub(in crate::services::discord), async fn handle_text_command(
     ctx: &serenity::Context,
     msg: &serenity::Message,
     data: &Data,
@@ -131,4 +132,5 @@ pub(in crate::services::discord) async fn handle_text_command(
             Ok(true)
         }
     }
+}
 }

@@ -28,12 +28,14 @@ pub(in crate::services::discord) fn tree_fingerprint(
     out
 }
 
+crate::router_upper_measure_visibility! { [
 /// Test entry points install the runtime ports they reach: the Codex row reader, the custody
 /// reads and (unix) the strict journal append. Each keeps its first value, so repeats are harmless.
-pub(in crate::services::discord) fn install_runtime_ports_for_tests() {
+], pub(in crate::services::discord), fn install_runtime_ports_for_tests() {
     crate::services::discord::terminal_delivery_custody::install_dl_ports_for_tests();
     #[cfg(unix)]
     crate::services::discord::install_exact_append();
+}
 }
 
 #[cfg(unix)]

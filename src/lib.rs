@@ -86,7 +86,10 @@
 )]
 
 mod bootstrap;
+#[cfg(not(feature = "test-support"))]
 mod cli;
+#[cfg(feature = "test-support")]
+pub mod cli;
 // Legacy path shims remain available while runtime-layout migrations settle.
 pub(crate) use adk_engine::compat;
 use adk_engine::dispatch;
@@ -131,7 +134,10 @@ pub(crate) use adk_runtime::receipt;
 pub(crate) use adk_engine::reconcile;
 // Runtime layout exposes migration helpers used by setup and repair commands.
 pub(crate) use adk_runtime::runtime_layout;
+#[cfg(not(feature = "test-support"))]
 mod server;
+#[cfg(feature = "test-support")]
+pub mod server;
 // Service modules contain provider, Discord, maintenance, and observability
 // feature surfaces that are enabled by runtime config rather than all targets.
 // #3034: the crate-wide dead_code blanket has been lowered into `services::mod`
@@ -310,8 +316,12 @@ mod ke_assembly_test_host;
 mod ke_auto_queue_test_host;
 #[cfg(all(test, unix))]
 mod ke_auto_queue_unix_test_host;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 mod ke_engine_test_host;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub mod ke_engine_test_host;
 #[cfg(all(test, unix))]
 mod ke_engine_unix_test_host;
 #[cfg(test)]
@@ -328,10 +338,18 @@ mod krx_config_tests;
 mod krx_config_unix_tests;
 #[cfg(test)]
 mod krx_db_b_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 mod krx_db_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub mod krx_db_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 mod krx_services_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub mod krx_services_tests;
 #[cfg(test)]
 mod krx_session_host_tests;
 #[cfg(test)]
@@ -382,4 +400,28 @@ pub mod imsg_reply {
         AckOutcome, Action, ActionAck, ClaimAction, Obligation, Purpose, ack_action, bind_consumed,
         claim_action, read_action, read_obligation,
     };
+}
+
+macro_rules! router_upper_measure_visibility {
+    ([$($attribute:tt)*], $original:vis, $($item:tt)*) => {
+        #[cfg(feature = "test-support")]
+        $($attribute)*
+        pub $($item)*
+        #[cfg(not(feature = "test-support"))]
+        $($attribute)*
+        $original $($item)*
+    };
+}
+pub(crate) use router_upper_measure_visibility;
+
+#[cfg(feature = "test-support")]
+pub mod router_upper_measure {
+    pub use crate::cli;
+    pub use crate::ke_engine_test_host;
+    pub use crate::krx_db_tests;
+    pub use crate::krx_services_tests;
+    pub use crate::server;
+    pub use crate::services::discord;
+    pub use crate::services::observability;
+    pub use crate::services::tui_o;
 }

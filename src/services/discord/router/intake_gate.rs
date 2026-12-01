@@ -6,18 +6,39 @@ use super::intake_queue_transaction::{
     SoftInterventionSpec, commit_soft_intervention_transaction,
 };
 
+#[cfg(not(feature = "test-support"))]
 mod busy_duplicate_notice;
+#[cfg(feature = "test-support")]
+pub mod busy_duplicate_notice;
+#[cfg(not(feature = "test-support"))]
 pub(super) mod busy_inject;
+#[cfg(feature = "test-support")]
+pub mod busy_inject;
+#[cfg(not(feature = "test-support"))]
 mod busy_queue;
+#[cfg(feature = "test-support")]
+pub mod busy_queue;
 mod component_events;
 #[cfg(all(test, unix))]
 mod decision_guard_tests;
+#[cfg(not(feature = "test-support"))]
 mod gate;
+#[cfg(feature = "test-support")]
+pub mod gate;
 #[cfg(all(test, unix))]
 mod live_entry_tests;
+#[cfg(not(feature = "test-support"))]
 mod queue_effects;
+#[cfg(feature = "test-support")]
+pub mod queue_effects;
+#[cfg(not(feature = "test-support"))]
 mod reply_context;
+#[cfg(feature = "test-support")]
+pub mod reply_context;
+#[cfg(not(feature = "test-support"))]
 pub(super) mod stale_turn;
+#[cfg(feature = "test-support")]
+pub mod stale_turn;
 
 pub(in crate::services::discord) use gate::{
     should_process_turn_message, should_skip_human_slash_message,
@@ -118,7 +139,7 @@ async fn can_route_unbound_direct_session(
     has_direct_runtime_session(data, channel_id, effective_channel_id).await
 }
 
-pub(in crate::services::discord) async fn handle_event(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn handle_event(
     ctx: &serenity::Context,
     event: &serenity::FullEvent,
     data: &Data,
@@ -1410,6 +1431,7 @@ pub(in crate::services::discord) async fn handle_event(
         _ => {}
     }
     Ok(())
+}
 }
 
 #[cfg(test)]

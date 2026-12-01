@@ -47,8 +47,9 @@ async fn invoke_as(
     replies
 }
 
+crate::router_upper_measure_visibility! { [
 /// Invokes the production slash action on the caller's runtime and canonical channel identity.
-pub(in crate::services::discord) async fn slash_clear_for_test(
+], pub(in crate::services::discord), async fn slash_clear_for_test(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
@@ -63,6 +64,7 @@ pub(in crate::services::discord) async fn slash_clear_for_test(
         "the authorized action must report the conversation clear: {replies:?}"
     );
     replies
+}
 }
 
 async fn seed_legacy(shared: &Arc<SharedData>, pool: &sqlx::PgPool, channel: ChannelId) -> String {

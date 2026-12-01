@@ -14,7 +14,7 @@ pub(super) struct Producer {
 }
 
 impl Producer {
-    pub(super) fn at(
+    crate::router_upper_measure_visibility! { [], pub(super), fn at(
         shared: Shared,
         mut key: TurnKey,
         actor: Option<std::sync::Arc<CancelToken>>,
@@ -41,6 +41,7 @@ impl Producer {
             #[cfg(test)]
             binding_root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
         }
+    }
     }
 
     fn unwind(&self) {
@@ -183,9 +184,10 @@ pub(super) fn submit(
 #[cfg(test)]
 mod tests;
 
+crate::router_upper_measure_visibility! { [
 /// A restarted owner re-adopts the channel's V2 queue, settles a head whose window passed,
 /// projects history and posts owed notices, then wakes its drive.
-pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
+], pub(super), async fn recover(shared: &Shared, channel: ChannelId) {
     use crate::services::discord::queue_io::input_owner::recovery;
     use crate::services::tui_input::human_frame::history::v2::Registry;
     let persistence = crate::services::discord::queue_dispatch::persistence_context;
@@ -213,6 +215,7 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
         }
         Err(error) => tracing::warn!(channel_id = channel.get(), %error, "owner recovery held"),
     }
+}
 }
 
 /// A cold source pin whose attempt boot settled as no-key gets the ACK its leaf could not give;

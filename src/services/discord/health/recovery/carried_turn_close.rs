@@ -554,7 +554,9 @@ fn same_source(left: &Path, right: &Path) -> bool {
 #[path = "carried_turn_close_tests.rs"]
 mod tests;
 
-#[cfg(all(test, unix))]
-pub(crate) fn before_carried_archive_for_tests(channel: u64, hook: impl FnOnce() + 'static) {
+crate::router_upper_measure_visibility! { [
+#[cfg(all(any(test, feature = "test-support"), unix))]
+], pub(crate), fn before_carried_archive_for_tests(channel: u64, hook: impl FnOnce() + 'static) {
     tests::on_archive(channel, hook);
+}
 }

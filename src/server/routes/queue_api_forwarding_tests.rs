@@ -11,7 +11,7 @@ use super::super::{AppState, domains};
 
 const TOKEN: &str = "home-stop-route-token";
 
-pub(crate) fn app_with(
+crate::router_upper_measure_visibility! { [], pub(crate), fn app_with(
     config: crate::config::Config,
     pool: Option<sqlx::PgPool>,
     registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
@@ -29,6 +29,7 @@ pub(crate) fn app_with(
     };
     domains::runtime::router(state.clone()).with_state(state)
 }
+}
 
 fn app() -> Router {
     let mut config = crate::config::Config::default();
@@ -36,13 +37,14 @@ fn app() -> Router {
     app_with(config, None, None, "holder-a")
 }
 
-pub(crate) async fn post(
+crate::router_upper_measure_visibility! { [], pub(crate), async fn post(
     app: &Router,
     uri: &str,
     headers: &[(&str, &str)],
     body: &str,
 ) -> (StatusCode, Value) {
     post_from_peer(app, uri, headers, body, "192.0.2.1:1234").await
+}
 }
 
 async fn post_from_peer(

@@ -11,10 +11,16 @@ use crate::runtime_layout;
 use crate::services::agent_protocol::DEFAULT_ALLOWED_TOOLS;
 use crate::services::provider::ProviderKind;
 
+#[cfg(not(feature = "test-support"))]
 mod content;
+#[cfg(feature = "test-support")]
+pub mod content;
 mod memory;
 mod read;
+#[cfg(not(feature = "test-support"))]
 mod validation;
+#[cfg(feature = "test-support")]
+pub mod validation;
 mod write;
 
 use super::DiscordBotSettings;

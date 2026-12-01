@@ -23,7 +23,7 @@ enum Settlement {
     Retain(&'static str),
 }
 
-pub(super) struct ProcessMailbox {
+crate::router_upper_measure_visibility! { [], pub(super), struct ProcessMailbox {
     shared: Arc<SharedData>,
     channel: ChannelId,
     token: Arc<CancelToken>,
@@ -31,20 +31,24 @@ pub(super) struct ProcessMailbox {
     observed: ClaimObservation,
     user_message_id: u64,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The surface a process routine turn runs on. Only the routine's own thread or DM actor may
 /// retire with its turn; the agent's shared primary actor stays, even idle with an empty queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProcessMailboxScope {
+], pub(super), enum ProcessMailboxScope {
     RoutineOwnedThread,
     RoutineOwnedDm,
     SharedPrimary,
 }
+}
 
 impl ProcessMailboxScope {
+    crate::router_upper_measure_visibility! { [
     /// Read from the start's own evidence, never from launch metadata: the DM reservation, the
     /// thread parent Discord resolved for the channel, and the isolated run's primary surface.
-    pub(super) fn of(isolated_run: bool, dm_reservation: bool, thread_resolved: bool) -> Self {
+    ], pub(super), fn of(isolated_run: bool, dm_reservation: bool, thread_resolved: bool) -> Self {
         match (isolated_run, dm_reservation, thread_resolved) {
             (true, ..) => Self::SharedPrimary,
             (false, true, _) => Self::RoutineOwnedDm,
@@ -52,14 +56,16 @@ impl ProcessMailboxScope {
             (false, false, false) => Self::SharedPrimary,
         }
     }
+    }
 
     fn retires(self) -> bool {
         self != Self::SharedPrimary
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Called with the admission transition guard held, before a provider can finish.
-pub(super) async fn capture(
+], pub(super), async fn capture(
     (shared, channel): (&Arc<SharedData>, ChannelId),
     token: &Arc<CancelToken>,
     metadata: Option<&serde_json::Value>,
@@ -88,6 +94,7 @@ pub(super) async fn capture(
         observed: snapshot.claim_observation,
         user_message_id: snapshot.active_user_message_id?.get(),
     })
+}
 }
 
 impl ProcessMailbox {

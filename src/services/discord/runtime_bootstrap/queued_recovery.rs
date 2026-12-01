@@ -332,8 +332,9 @@ mod draft_tests;
 #[path = "queued_recovery_consent_tests.rs"]
 mod consent_tests;
 
+crate::router_upper_measure_visibility! { [
 /// Opens intake only after this active runtime restored its queues and inflight work.
-pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
+], pub(in crate::services::discord), async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);
     #[cfg(unix)]
     for channel in
@@ -341,4 +342,5 @@ pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc
     {
         super::super::router::wake_installed_owner(shared, channel).await;
     }
+}
 }

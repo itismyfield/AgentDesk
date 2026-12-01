@@ -12,27 +12,32 @@ use crate::services::tui_prompt_control::{
     CODEX_LOCAL_CONTROLS, CodexInputClass, classify_codex_input, raw_slash_invocation_parts,
 };
 
+crate::router_upper_measure_visibility! { [
 /// Where one pre-admission input goes. Pure classification, no I/O.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum PreAdmissionRoute {
+], pub(super), enum PreAdmissionRoute {
     Continue(GoalCommandKind),
     GoalLifecycle(GoalLifecycleCommand),
     LocalControl { name: String, args: String },
     RejectControl { raw_name: String },
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// What [`resolve`] did with the input, as seen by the caller.
-pub(super) enum PreAdmission {
+], pub(super), enum PreAdmission {
     HandledLocally,
     Continue(GoalCommandKind),
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The routing table; the first matching branch wins and the order is the
 /// contract. `has_preloaded_uploads` describes the local `pending_uploads`
 /// vector at the gate, which after `[R1]` holds exactly the uploads this
 /// invocation was handed, plus session uploads for ordinary inputs. Locally
 /// completable inputs leave session state untouched until classification passes.
-pub(super) fn route(
+], pub(super), fn route(
     provider: &ProviderKind,
     channel_codex_goals_setting: Option<bool>,
     dispatch_reset: (bool, bool),
@@ -83,14 +88,16 @@ pub(super) fn route(
         CodexInputClass::ProviderPrompt => PreAdmissionRoute::Continue(GoalCommandKind::NotGoal),
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Sound over-approximation of "this text can finish without a provider turn".
 /// Lemma L: for every `(provider, goals, dispatch_reset, has_preloaded)` whose
 /// [`route`] result is not `Continue(_)`, this predicate is true. It takes no
 /// provider on purpose — R1 calls it before the final provider
 /// is resolved — so it over-includes. Over-inclusion leaves uploads in the
 /// channel; under-inclusion would hand them to a record that drops them.
-pub(super) fn may_complete_locally(user_text: &str) -> bool {
+], pub(super), fn may_complete_locally(user_text: &str) -> bool {
     match classify_codex_goal_command(user_text) {
         GoalCommandKind::Lifecycle(_) => true,
         GoalCommandKind::ChainedStart | GoalCommandKind::FreshStart => false,
@@ -100,12 +107,14 @@ pub(super) fn may_complete_locally(user_text: &str) -> bool {
         ),
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// `[R1]/[R2]`: takes ordinary input state early; locally completable input
 /// state is deferred until classification passes, so a locally completed input
 /// consumes nothing. Must be called with
 /// the ORIGINAL channel id, never a dispatch thread it was redirected to.
-pub(super) async fn take_channel_input_state(
+], pub(super), async fn take_channel_input_state(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
 ) -> (
@@ -121,6 +130,7 @@ pub(super) async fn take_channel_input_state(
             (std::mem::take(&mut s.pending_uploads), was_cleared)
         })
         .unwrap_or_default()
+}
 }
 
 /// Reason code and Discord text for a control that produced no provider turn.
@@ -187,8 +197,9 @@ pub(super) async fn handled_locally(owner: Option<OwnerTurn>) -> Result<IntakeEx
     Ok(IntakeExecution::Executed)
 }
 
+crate::router_upper_measure_visibility! { [
 /// Executes [`route`]'s decision; `HandledLocally` means the caller returns.
-pub(super) async fn resolve(
+], pub(super), async fn resolve(
     runtime: (
         &Arc<serenity::http::Http>,
         &Arc<SharedData>,
@@ -250,6 +261,7 @@ pub(super) async fn resolve(
             PreAdmission::HandledLocally
         }
     }
+}
 }
 
 #[cfg(test)]

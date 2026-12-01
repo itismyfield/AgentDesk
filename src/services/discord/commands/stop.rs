@@ -84,7 +84,7 @@ impl StopReply {
     }
 }
 
-pub(in crate::services::discord) async fn run_slash_stop(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn run_slash_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -94,6 +94,7 @@ pub(in crate::services::discord) async fn run_slash_stop(
             stop: turn_bridge::begin_user_stop(shared, provider, channel, false, "/stop").await,
         }
     }
+}
 }
 
 /// A non-forced cancel's `/stop` on a live Herdr turn of this runtime, as the holder answers it;

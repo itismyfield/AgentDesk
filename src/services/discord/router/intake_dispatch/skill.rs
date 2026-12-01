@@ -6,8 +6,9 @@ use super::{
 };
 use crate::services::provider::ProviderKind;
 
+crate::router_upper_measure_visibility! { [
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn dispatch_skill_intake(
+], pub(crate), async fn dispatch_skill_intake(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     provider: ProviderKind,
     channel_id: serenity::ChannelId,
@@ -54,4 +55,5 @@ pub(crate) async fn dispatch_skill_intake(
     } else {
         dispatch_text_intake(deps, submission).await
     }
+}
 }

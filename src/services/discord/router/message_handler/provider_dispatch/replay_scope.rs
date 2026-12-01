@@ -2,9 +2,10 @@
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::{self, ProviderSessionDriver};
 
-pub(in crate::services::discord::router::message_handler) struct Scope {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router::message_handler), struct Scope {
     pub driver: ProviderSessionDriver,
     pub runtime: &'static str,
+}
 }
 
 pub(in crate::services::discord::router::message_handler) fn selected(

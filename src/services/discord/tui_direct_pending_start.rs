@@ -47,7 +47,10 @@ mod watcher_cancel;
 
 mod restore_gate;
 
+#[cfg(not(feature = "test-support"))]
 mod state;
+#[cfg(feature = "test-support")]
+pub mod state;
 #[allow(unused_imports)]
 pub use state::turn_retirement;
 

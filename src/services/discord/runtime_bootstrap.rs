@@ -27,15 +27,20 @@ mod orphan_recovery;
 mod owner_cleanup;
 mod owner_execution;
 mod queued_placeholders;
+#[cfg(not(feature = "test-support"))]
 mod queued_recovery;
+#[cfg(feature = "test-support")]
+pub mod queued_recovery;
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
+crate::router_upper_measure_visibility! { [
+#[cfg(all(any(test, feature = "test-support"), unix))]
+], pub(in crate::services::discord), async fn restore_queued_and_inflight_for_tests(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
     queued_recovery::restore_queued_and_inflight_work(http, shared, provider).await
+}
 }
 
 pub(in crate::services::discord) use queued_recovery::complete_active_reconcile;
@@ -44,11 +49,17 @@ mod recovery_flush;
 mod relay_dlq_redelivery;
 mod restored_state;
 mod session_gc;
+#[cfg(not(feature = "test-support"))]
 mod shared_data;
+#[cfg(feature = "test-support")]
+pub mod shared_data;
 #[cfg(all(test, unix))]
 pub(crate) use shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
+#[cfg(not(feature = "test-support"))]
 mod spawns;
+#[cfg(feature = "test-support")]
+pub mod spawns;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use spawns::carried_restart_marked;
 #[cfg(test)]
@@ -473,8 +484,9 @@ pub(in crate::services::discord) async fn start_standby_runtime(
     .await;
 }
 
+crate::router_upper_measure_visibility! { [
 /// Registers a standby and settles the reconcile it skips; promotion remains a fenced restart.
-pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
+], pub(in crate::services::discord), async fn register_standby_and_settle_reconcile(
     health_registry: &Arc<health::HealthRegistry>,
     provider: &ProviderKind,
     shared: &Arc<SharedData>,
@@ -483,6 +495,7 @@ pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
         .register_standby(provider.as_str().to_string(), shared.clone())
         .await;
     mark_reconcile_complete(shared);
+}
 }
 
 #[cfg(test)]

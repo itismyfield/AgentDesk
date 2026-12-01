@@ -63,19 +63,23 @@ impl LivenessBinding {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) enum CoordinateStatus {
+], pub(in crate::services::discord), enum CoordinateStatus {
     Missing,
     Observed,
     MissingAfterObserved,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) struct CaptureCoordinateObservation {
+], pub(in crate::services::discord), struct CaptureCoordinateObservation {
     pub(in crate::services::discord) offset: Option<u64>,
     pub(in crate::services::discord) path_hash: u64,
     pub(in crate::services::discord) file_id: Option<(u64, u64)>,
     pub(in crate::services::discord) status: CoordinateStatus,
+}
 }
 
 impl CaptureCoordinateObservation {

@@ -22,7 +22,7 @@ pub(in crate::services::discord::router::message_handler) fn codex_goals_overrid
         None
     }
 }
-pub(in crate::services::discord::router::message_handler) async fn feature_key(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router::message_handler), async fn feature_key(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -35,6 +35,7 @@ pub(in crate::services::discord::router::message_handler) async fn feature_key(
             thread_parent.map(|(parent, _)| *parent),
         )
         .await
+}
 }
 
 #[cfg(test)]

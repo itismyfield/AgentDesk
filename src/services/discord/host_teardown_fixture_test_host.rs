@@ -6,16 +6,19 @@ use super::SharedData;
 use super::health::HealthRegistry;
 use crate::services::provider::ProviderKind;
 
+crate::router_upper_measure_visibility! { [
 /// A claude runtime on `pool`.
-pub(crate) async fn shared_on(pool: &PgPool) -> Arc<SharedData> {
+], pub(crate), async fn shared_on(pool: &PgPool) -> Arc<SharedData> {
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     shared.settings.write().await.provider = ProviderKind::Claude;
     shared
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// [`shared_on`], registered for the registry-keyed callers.
-pub(crate) async fn runtime(pool: &PgPool) -> (Arc<SharedData>, Arc<HealthRegistry>) {
+], pub(crate), async fn runtime(pool: &PgPool) -> (Arc<SharedData>, Arc<HealthRegistry>) {
     let shared = shared_on(pool).await;
     let registry = Arc::new(HealthRegistry::new());
     registry
@@ -23,10 +26,12 @@ pub(crate) async fn runtime(pool: &PgPool) -> (Arc<SharedData>, Arc<HealthRegist
         .await;
     (shared, registry)
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// A claude runtime on `pool` whose registry also holds a second claude bot hashed `other`.
 #[cfg(unix)]
-pub(crate) async fn with_second_bot(
+], pub(crate), async fn with_second_bot(
     pool: &PgPool,
     other: &str,
 ) -> (Arc<SharedData>, Arc<HealthRegistry>) {
@@ -43,4 +48,5 @@ pub(crate) async fn with_second_bot(
         .await;
     registry.register("claude".to_string(), second).await;
     (shared, registry)
+}
 }

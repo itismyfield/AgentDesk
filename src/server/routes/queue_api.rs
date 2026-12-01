@@ -1221,6 +1221,11 @@ mod cancel_queue_preserve_pg_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "queue_api_forwarding_tests.rs"]
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod forwarding_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "queue_api_forwarding_tests.rs"]
+#[cfg(feature = "test-support")]
+pub mod forwarding_tests;

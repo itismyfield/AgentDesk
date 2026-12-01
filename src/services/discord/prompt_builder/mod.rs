@@ -8,7 +8,10 @@ use crate::domain::memory::ResolvedMemorySettings;
 use crate::utils::discord::discord_token_hash;
 
 pub mod audit;
+#[cfg(not(feature = "test-support"))]
 mod channel_recent_context;
+#[cfg(feature = "test-support")]
+pub mod channel_recent_context;
 mod dispatch_contract;
 mod layer_rendering;
 mod manifest;

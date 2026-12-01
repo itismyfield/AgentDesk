@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::discord::router::turn_start::IntakeRuntimeTransition;
 
-pub(super) async fn acquire_after_redirect_or_requeue(
+crate::router_upper_measure_visibility! { [], pub(super), async fn acquire_after_redirect_or_requeue(
     runtime: (
         &Arc<serenity::http::Http>,
         &Arc<SharedData>,
@@ -104,6 +104,7 @@ pub(super) async fn acquire_after_redirect_or_requeue(
             Ok(None)
         }
     }
+}
 }
 
 #[cfg(test)]

@@ -209,12 +209,13 @@ pub(crate) fn set(channel_id: u64, mode: InjectMode, program: PathBuf) {
         .insert(channel_id, (mode, program));
 }
 
-pub(crate) fn set_queued_head(channel_id: u64, open: bool) {
+crate::router_upper_measure_visibility! { [], pub(crate), fn set_queued_head(channel_id: u64, open: bool) {
     let mut enabled = QUEUED_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
     enabled.retain(|channel| *channel != channel_id);
     if open {
         enabled.push(channel_id);
     }
+}
 }
 
 pub(crate) fn queued_head_enabled(channel_id: u64) -> bool {

@@ -68,7 +68,10 @@ mod held_range;
 mod phase1_sweep;
 mod phase2;
 mod phase2_sweep;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod retry_state;
+#[cfg(feature = "test-support")]
+pub mod retry_state;
 mod scan_progress;
 use checkpoint_retention::prune_stale_checkpoint_files;
 mod settled_frontier;

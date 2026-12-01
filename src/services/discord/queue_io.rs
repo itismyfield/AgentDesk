@@ -30,7 +30,10 @@ pub mod auto_queue_eligibility;
 pub mod decision_drain;
 pub mod queued_head_inject;
 pub mod transport;
+#[cfg(not(feature = "test-support"))]
 mod turn_admission;
+#[cfg(feature = "test-support")]
+pub mod turn_admission;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub mod v2_cold_fixture_test_support;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
@@ -47,7 +50,12 @@ tokio::task_local! {
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "queue_io/idle_queue_kick_hook_test_support.rs"]
+#[cfg(not(feature = "test-support"))]
 mod idle_queue_kick_hook_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "queue_io/idle_queue_kick_hook_test_support.rs"]
+#[cfg(feature = "test-support")]
+pub mod idle_queue_kick_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use idle_queue_kick_hook_tests::{
     IdleQueueKickHookResetForTests, set_idle_queue_kick_hook_for_tests,

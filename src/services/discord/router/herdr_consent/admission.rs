@@ -14,21 +14,32 @@ use refusal::Code;
 pub(in crate::services::discord) use refusal::Refusal;
 
 #[path = "admission_refusal.rs"]
+#[cfg(not(feature = "test-support"))]
 mod refusal;
+#[path = "admission_refusal.rs"]
+#[cfg(feature = "test-support")]
+pub mod refusal;
 #[path = "worker_handoff.rs"]
+#[cfg(not(feature = "test-support"))]
 mod worker_handoff;
+#[path = "worker_handoff.rs"]
+#[cfg(feature = "test-support")]
+pub mod worker_handoff;
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug, Clone)]
-pub(in crate::services::discord) struct Hold {
+], pub(in crate::services::discord), struct Hold {
     key: ConsentKey,
     preview: Preview,
     owner: u64,
     bot: u64,
     unreleased: Vec<IntentRef>,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// None is the unchanged path. The mode guard precedes rows, files, checker and Discord reads.
-pub(in crate::services::discord::router) async fn check(
+], pub(in crate::services::discord::router), async fn check(
     deps: &IntakeDeps<'_>,
     provider: &ProviderKind,
     request: &IntakeRequest,
@@ -64,10 +75,12 @@ pub(in crate::services::discord::router) async fn check(
         })),
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The launch host's policy cache, so a passing check also stands for the host's later permits
 /// and mutations; a registry without a launch host keeps a cache of its own.
-async fn observe(
+], , async fn observe(
     configured: &HerdrLaunchEndpoint,
     source: Arc<dyn PeerSource>,
 ) -> (
@@ -85,6 +98,7 @@ async fn observe(
     let observation =
         crate::services::session_host::policy::diagnostics::record(socket, proofs, &checked);
     (checked, observation)
+}
 }
 
 async fn assess(
@@ -340,7 +354,7 @@ async fn register_intents(
     Ok(())
 }
 
-pub(in crate::services::discord::router) fn register_mailbox<'a, 'b: 'a>(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router), fn register_mailbox<'a, 'b: 'a>(
     deps: &'a IntakeDeps<'b>,
     provider: &'a ProviderKind,
     request: &'a IntakeRequest,
@@ -351,6 +365,7 @@ pub(in crate::services::discord::router) fn register_mailbox<'a, 'b: 'a>(
         let intents = mailbox_intents(deps, provider, request).await?;
         register_intents(deps, provider, hold, intents, explicit).await
     })
+}
 }
 
 pub(in crate::services::discord::router) async fn restore_then_register(
@@ -384,7 +399,7 @@ pub(in crate::services::discord::router) async fn restore_then_register(
 }
 
 // Keep the custody enqueue future out of callers that take the unchanged Legacy branch.
-pub(in crate::services::discord::router) fn hold_live<'a, 'b: 'a>(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router), fn hold_live<'a, 'b: 'a>(
     deps: &'a IntakeDeps<'b>,
     mut submission: IntakeSubmission,
     hold: Result<Hold, Refusal>,
@@ -426,6 +441,7 @@ pub(in crate::services::discord::router) fn hold_live<'a, 'b: 'a>(
             })
     })
 }
+}
 
 /// A held input with no consent card names its cause once per original source and cause.
 async fn notify_unverified(deps: &IntakeDeps<'_>, request: &IntakeRequest, refusal: &Refusal) {
@@ -451,7 +467,7 @@ async fn notify_unverified(deps: &IntakeDeps<'_>, request: &IntakeRequest, refus
     }
 }
 
-pub(in crate::services::discord::router) async fn worker(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router), async fn worker(
     deps: &IntakeDeps<'_>,
     request: &IntakeRequest,
     proof: Option<crate::services::cluster::intake_worker::BeforeEffects>,
@@ -548,6 +564,7 @@ pub(in crate::services::discord::router) async fn worker(
         }
     }
     true
+}
 }
 
 #[derive(Debug)]

@@ -1,5 +1,6 @@
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-pub(in crate::services::discord::router::message_handler) fn observe_codex_tui_rollout_state_for_cwd(
+], pub(in crate::services::discord::router::message_handler), fn observe_codex_tui_rollout_state_for_cwd(
     current_path: Option<&str>,
     tmux_session_name: Option<&str>,
     provider_session_id: Option<&str>,
@@ -17,9 +18,11 @@ pub(in crate::services::discord::router::message_handler) fn observe_codex_tui_r
         runtime_binding.as_ref(),
     )
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-pub(in crate::services::discord::router::message_handler) fn observe_codex_tui_rollout_state_for_cwd_with_sessions(
+], pub(in crate::services::discord::router::message_handler), fn observe_codex_tui_rollout_state_for_cwd_with_sessions(
     current_path: Option<&str>,
     provider_session_id: Option<&str>,
     sessions_dir: Option<&std::path::Path>,
@@ -42,6 +45,7 @@ pub(in crate::services::discord::router::message_handler) fn observe_codex_tui_r
         Rollout::Absent => TuiTurnState::Idle,
         Rollout::Unresolved => TuiTurnState::Unknown,
     }
+}
 }
 
 /// The native end of the turn in Codex pane `tmux`, read from the rollout its binding or its

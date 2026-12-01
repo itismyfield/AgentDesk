@@ -12,7 +12,7 @@ pub(super) struct DispatchContextHints {
     pub(super) retry_resume_session_id: Option<String>,
 }
 
-pub(super) fn parse_dispatch_context_hints(
+crate::router_upper_measure_visibility! { [], pub(super), fn parse_dispatch_context_hints(
     dispatch_context: Option<&str>,
     dispatch_type: Option<&str>,
 ) -> DispatchContextHints {
@@ -64,6 +64,7 @@ pub(super) fn parse_dispatch_context_hints(
         retry_resume_session_id,
     }
 }
+}
 
 /// #762: Resolve a bootstrap fallback path for a dispatch without a usable
 /// `worktree_path`. When the context pins an external `target_repo`, the
@@ -92,6 +93,7 @@ pub(super) fn resolve_dispatch_target_repo_dir(target_repo: Option<&str>) -> Opt
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// #762 (B): Decide whether a dispatch's `dispatch_effective_path` should
 /// overwrite the active session's current_path.
 ///
@@ -106,7 +108,7 @@ pub(super) fn resolve_dispatch_target_repo_dir(target_repo: Option<&str>) -> Opt
 ///   the previous repo.
 ///
 /// Returns `true` when the effective path should overwrite the session path.
-pub(super) fn dispatch_session_path_should_update(
+], pub(super), fn dispatch_session_path_should_update(
     has_dispatch: bool,
     dispatch_type: Option<&str>,
     has_worktree_path: bool,
@@ -129,6 +131,7 @@ pub(super) fn dispatch_session_path_should_update(
         return false;
     }
     dispatch_effective_path != current_path
+}
 }
 
 pub(super) fn dispatch_should_recover_session_worktree(

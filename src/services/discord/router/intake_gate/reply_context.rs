@@ -80,7 +80,7 @@ fn truncate_reply_content(content: &str, max_len: usize) -> String {
     }
 }
 
-fn format_reply_context(
+crate::router_upper_measure_visibility! { [], , fn format_reply_context(
     ref_author: &str,
     ref_message_id: u64,
     content: &str,
@@ -132,12 +132,15 @@ fn format_reply_context(
         parts.join("\n\n")
     ))
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct AttachmentReplyItem {
+], , struct AttachmentReplyItem {
     filename: String,
     size: u32,
     description: Option<String>,
+}
 }
 
 impl From<&serenity::Attachment> for AttachmentReplyItem {

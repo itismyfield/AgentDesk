@@ -20,7 +20,7 @@ pub(super) fn execution_context(
     }
 }
 
-pub(super) fn metadata_parent_channel_id(
+crate::router_upper_measure_visibility! { [], pub(super), fn metadata_parent_channel_id(
     metadata: Option<&serde_json::Value>,
 ) -> Option<serenity::ChannelId> {
     metadata
@@ -29,6 +29,7 @@ pub(super) fn metadata_parent_channel_id(
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|id| *id > 0)
         .map(serenity::ChannelId::new)
+}
 }
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedThreadRoleBinding {
@@ -57,7 +58,7 @@ fn inheritable_thread_parent(
         )
     })
 }
-pub(super) fn resolve_thread_role_binding(
+crate::router_upper_measure_visibility! { [], pub(super), fn resolve_thread_role_binding(
     channel_id: ChannelId,
     channel_name: Option<&str>,
     thread_parent: Option<&(ChannelId, Option<String>)>,
@@ -76,7 +77,8 @@ pub(super) fn resolve_thread_role_binding(
         inherited_parent: inherited.map(|(_, parent)| parent),
     }
 }
-pub(super) fn resolve_thread_workspace(
+}
+crate::router_upper_measure_visibility! { [], pub(super), fn resolve_thread_workspace(
     channel_id: ChannelId,
     channel_name: Option<&str>,
     thread_parent: Option<&(ChannelId, Option<String>)>,
@@ -87,6 +89,7 @@ pub(super) fn resolve_thread_workspace(
         })
     })
 }
+}
 pub(super) fn metadata_delivery_bot(metadata: Option<&serde_json::Value>) -> Option<String> {
     metadata
         .and_then(|value| value.get("delivery_bot"))
@@ -94,8 +97,9 @@ pub(super) fn metadata_delivery_bot(metadata: Option<&serde_json::Value>) -> Opt
         .and_then(normalize_delivery_bot_name)
 }
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-pub(super) fn prelaunch_runtime_kind_for_managed_session(
+], pub(super), fn prelaunch_runtime_kind_for_managed_session(
     provider: &ProviderKind,
     has_tmux_session_name: bool,
     channel_id: Option<u64>,
@@ -123,6 +127,7 @@ pub(super) fn prelaunch_runtime_kind_for_managed_session(
     }
     Some(RuntimeHandoffKind::LegacyTmuxWrapper)
 }
+}
 
 #[cfg(not(unix))]
 pub(super) fn prelaunch_runtime_kind_for_managed_session(
@@ -136,9 +141,10 @@ pub(super) fn prelaunch_runtime_kind_for_managed_session(
 /// Tmux name, output path, input FIFO and start offset seeded into a new inflight row.
 pub(super) type RuntimeSeed = (Option<String>, Option<String>, Option<String>, u64);
 
+crate::router_upper_measure_visibility! { [
 /// Seeds the durable inflight runtime fields before runtime handoff binds the
 /// provider-owned transcript path.
-fn prelaunch_inflight_runtime_seed_from_paths(
+], , fn prelaunch_inflight_runtime_seed_from_paths(
     tmux_name: &str,
     output_path: String,
     input_fifo_path: String,
@@ -184,8 +190,9 @@ fn prelaunch_inflight_runtime_seed_from_paths(
         session_exists.then_some(last_offset).unwrap_or(0),
     )
 }
+}
 
-fn exact_codex_tui_raw_seed(
+crate::router_upper_measure_visibility! { [], , fn exact_codex_tui_raw_seed(
     marker: &crate::services::codex_tui::session::CodexTuiRolloutMarker,
     binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
 ) -> Option<(String, u64)> {
@@ -208,14 +215,17 @@ fn exact_codex_tui_raw_seed(
             .is_some_and(|start| start <= end))
     .then(|| (marker_path.display().to_string(), end))
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// An exact Codex raw seed and the rollout source it was read from, rechecked before the row is saved.
 #[derive(Debug, Clone)]
-pub(super) struct CodexRawSeed {
+], pub(super), struct CodexRawSeed {
     tmux: String,
     path: String,
     end: u64,
     session_id: String,
+}
 }
 
 fn codex_seed_inputs(
@@ -233,9 +243,10 @@ fn codex_seed_inputs(
     Some((marker, binding))
 }
 
+crate::router_upper_measure_visibility! { [
 /// Reads marker, binding and file length under one source-authority hold, so the seed never mixes
 /// two installs; `save_intake_inflight` rechecks that source before the row is written.
-fn observed_codex_tui_raw_seed(tmux_name: &str) -> Option<CodexRawSeed> {
+], , fn observed_codex_tui_raw_seed(tmux_name: &str) -> Option<CodexRawSeed> {
     crate::services::tmux_common::with_tmux_source_authority(tmux_name, |authority| {
         let (marker, binding) = codex_seed_inputs(authority)?;
         let (path, end) = exact_codex_tui_raw_seed(&marker, &binding)?;
@@ -246,6 +257,7 @@ fn observed_codex_tui_raw_seed(tmux_name: &str) -> Option<CodexRawSeed> {
             session_id: marker.session_id?.trim().to_string(),
         })
     })
+}
 }
 
 /// Whether the marker and binding still name the seed's rollout and session; offsets may advance.
@@ -267,9 +279,10 @@ fn codex_seed_still_installed(
         && names_seed(std::path::Path::new(&binding.output_path))
 }
 
+crate::router_upper_measure_visibility! { [
 /// Saves the intake row. A Codex raw seed is rechecked under the source authority, taken inside
 /// the row's sidecar lock as terminal admission does; a replaced source falls back to the wrapper end.
-pub(super) fn save_intake_inflight(
+], pub(super), fn save_intake_inflight(
     seed: Option<&CodexRawSeed>,
     state: &mut InflightTurnState,
 ) -> Result<(), super::super::super::inflight::CreateNewInflightError> {
@@ -285,6 +298,7 @@ pub(super) fn save_intake_inflight(
             publish(state)
         })
     })
+}
 }
 
 fn fall_back_to_wrapper_end(state: &mut InflightTurnState, seed: &CodexRawSeed) {
@@ -307,15 +321,16 @@ fn fall_back_to_wrapper_end(state: &mut InflightTurnState, seed: &CodexRawSeed) 
     state.turn_start_offset = Some(end);
 }
 
-pub(super) fn prelaunch_inflight_runtime_seed(
+crate::router_upper_measure_visibility! { [], pub(super), fn prelaunch_inflight_runtime_seed(
     provider: &ProviderKind,
     tmux_session_name: Option<&str>,
     prelaunch_runtime_kind: Option<RuntimeHandoffKind>,
 ) -> (RuntimeSeed, Option<CodexRawSeed>) {
     seed_runtime(provider, tmux_session_name, prelaunch_runtime_kind, true)
 }
+}
 
-pub(super) fn prelaunch_watcher_output_path(
+crate::router_upper_measure_visibility! { [], pub(super), fn prelaunch_watcher_output_path(
     tmux_session_name: Option<&str>,
     inflight_output_path: Option<&str>,
     runtime_kind: Option<RuntimeHandoffKind>,
@@ -328,13 +343,15 @@ pub(super) fn prelaunch_watcher_output_path(
             .or_else(|| tmux_session_name.map(|name| tmux_runtime_paths(name).0))
     }
 }
+}
 
-pub(super) fn prelaunch_inflight_runtime_seed_without_codex_raw(
+crate::router_upper_measure_visibility! { [], pub(super), fn prelaunch_inflight_runtime_seed_without_codex_raw(
     provider: &ProviderKind,
     tmux_session_name: Option<&str>,
     prelaunch_runtime_kind: Option<RuntimeHandoffKind>,
 ) -> (Option<String>, Option<String>, Option<String>, u64) {
     seed_runtime(provider, tmux_session_name, prelaunch_runtime_kind, false).0
+}
 }
 
 fn seed_runtime(
@@ -498,10 +515,11 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     None
 }
 
+crate::router_upper_measure_visibility! { [
 /// Kills a live session of the wrong runtime kind so the turn recreates it, only when
 /// the turn's own key reads a legacy row or no row yet with no trace of another host.
 #[cfg(unix)]
-pub(super) async fn reconcile_managed_tmux_runtime_kind_for_config(
+], pub(super), async fn reconcile_managed_tmux_runtime_kind_for_config(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
@@ -574,6 +592,7 @@ pub(super) async fn reconcile_managed_tmux_runtime_kind_for_config(
         "cleared stale tmux runtime binding after runtime kind mismatch"
     );
 }
+}
 
 #[cfg(test)]
 #[allow(dead_code)] // #3034: test-only runtime-kind mismatch classifier (no live caller).
@@ -587,7 +606,7 @@ pub(super) fn runtime_kind_mismatch_requires_recreate(
     )
 }
 
-pub(super) fn apply_prelaunch_runtime_kind(
+crate::router_upper_measure_visibility! { [], pub(super), fn apply_prelaunch_runtime_kind(
     state: &mut InflightTurnState,
     runtime_kind: Option<RuntimeHandoffKind>,
 ) {
@@ -608,6 +627,7 @@ pub(super) fn apply_prelaunch_runtime_kind(
             }
         }
     }
+}
 }
 
 pub(super) fn metadata_silent_flag(metadata: Option<&serde_json::Value>) -> bool {
@@ -645,17 +665,21 @@ pub(super) fn resolve_headless_workspace(
             })?
         })
 }
+#[cfg(not(feature = "test-support"))]
 mod feature_settings;
+#[cfg(feature = "test-support")]
+pub mod feature_settings;
 pub(super) use feature_settings::{
     codex_goals_override_for_turn, feature_key, native_fast_mode_override_for_turn,
 };
 
-pub(super) fn select_final_path<'a>(
+crate::router_upper_measure_visibility! { [], pub(super), fn select_final_path<'a>(
     dispatch: &'a str,
     workspace: Option<&'a str>,
     authoritative: bool,
 ) -> &'a str {
     workspace.filter(|_| !authoritative).unwrap_or(dispatch)
+}
 }
 
 pub(super) async fn apply_final_thread_workspace(
@@ -686,7 +710,7 @@ pub(super) fn dispatch_type_bypasses_provider_worktree_isolation(
         .is_some_and(|value| matches!(value.as_str(), "review" | "e2e-test" | "consultation"))
 }
 
-pub(super) fn should_force_provider_worktree_isolation(
+crate::router_upper_measure_visibility! { [], pub(super), fn should_force_provider_worktree_isolation(
     non_main_provider_channel: bool,
     isolate_override: Option<bool>,
     dispatch_type: Option<&str>,
@@ -696,6 +720,7 @@ pub(super) fn should_force_provider_worktree_isolation(
     }
     isolate_override.unwrap_or(non_main_provider_channel)
 }
+}
 
 #[derive(Debug, Default)]
 pub(super) struct ProviderWorktreeIsolationOutcome {
@@ -703,7 +728,7 @@ pub(super) struct ProviderWorktreeIsolationOutcome {
     stale_session_id: Option<String>,
 }
 
-fn reconstruct_unowned_managed_worktree(
+crate::router_upper_measure_visibility! { [], , fn reconstruct_unowned_managed_worktree(
     session: &mut DiscordSession,
     conflict: Option<&str>,
     provider: &ProviderKind,
@@ -715,6 +740,7 @@ fn reconstruct_unowned_managed_worktree(
     }
     reconstruct_managed_worktree_metadata(session, provider, channel_id, canonical);
     session.worktree.is_some()
+}
 }
 
 pub(super) async fn ensure_provider_worktree_isolation(

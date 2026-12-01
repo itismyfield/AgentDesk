@@ -14,7 +14,7 @@ pub(in crate::services::discord::router) async fn prepare_busy_inject_uploads(
     retain_busy_uploads(channel_id, prepared).await
 }
 
-pub(in crate::services::discord::router) async fn retain_busy_uploads(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router), async fn retain_busy_uploads(
     channel_id: serenity::ChannelId,
     prepared: MaterializedUploads,
 ) -> Result<Vec<String>, String> {
@@ -25,4 +25,5 @@ pub(in crate::services::discord::router) async fn retain_busy_uploads(
     tokio::task::spawn_blocking(move || prepared.copy_into(&directory))
         .await
         .map_err(|error| error.to_string())?
+}
 }

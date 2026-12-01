@@ -262,7 +262,11 @@ pub use self::delivery::{
 mod status_panel_v2_formatter_tests;
 
 #[path = "formatting/replace_long_message.rs"]
+#[cfg(not(feature = "test-support"))]
 mod replace_long_message;
+#[path = "formatting/replace_long_message.rs"]
+#[cfg(feature = "test-support")]
+pub mod replace_long_message;
 
 pub use self::replace_long_message::ReplaceLastChunkAnchor;
 pub use self::replace_long_message::{

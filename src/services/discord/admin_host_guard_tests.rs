@@ -22,18 +22,21 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use poise::serenity_prelude::{ChannelId, Http, HttpBuilder};
 
+crate::router_upper_measure_visibility! { [
 /// A local stand-in for Discord and the runtime API logging each request as `METHOD path body`.
-pub(crate) struct Recorder {
+], pub(crate), struct Recorder {
     pub(crate) http: Arc<Http>,
     pub(crate) port: u16,
     calls: Arc<Mutex<Vec<String>>>,
     server: tokio::task::AbortHandle,
 }
+}
 
 /// A recorder answer for one request, ahead of its default message body.
 type Answer = Arc<dyn Fn(&Method, &str) -> Option<serde_json::Value> + Send + Sync>;
-pub(crate) type StatusAnswer =
+crate::router_upper_measure_visibility! { [], pub(crate), type StatusAnswer =
     Arc<dyn Fn(&Method, &Uri) -> Option<(StatusCode, serde_json::Value)> + Send + Sync>;
+}
 
 impl Recorder {
     pub(crate) async fn start() -> Self {
@@ -102,9 +105,10 @@ impl Drop for Recorder {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Whether this process runs the test body: the parent re-runs `test` alone in a child, as
 /// the runtime API the body points at its recorder is process-global.
-pub(crate) fn api_child(test: &str) -> bool {
+], pub(crate), fn api_child(test: &str) -> bool {
     const CHILD: &str = "ADK_ADMIN_HOST_GUARD_API_CHILD";
     if std::env::var_os(CHILD).is_some() {
         return true;
@@ -125,14 +129,16 @@ pub(crate) fn api_child(test: &str) -> bool {
     assert!(passed, "{stderr}\n{stdout}");
     false
 }
+}
 
 async fn session_id(shared: &crate::services::discord::SharedData, channel: ChannelId) -> bool {
     let core = shared.core.lock().await;
     core.sessions[&channel].session_id.is_some()
 }
 
+crate::router_upper_measure_visibility! { [
 /// A live process session under `name` whose kill the returned flag observes.
-pub(crate) fn process(name: &str, pid: u32) -> Arc<AtomicBool> {
+], pub(crate), fn process(name: &str, pid: u32) -> Arc<AtomicBool> {
     let alive = Arc::new(AtomicBool::new(true));
     let handle = SessionHandle::TestProcess {
         pid,
@@ -140,6 +146,7 @@ pub(crate) fn process(name: &str, pid: u32) -> Arc<AtomicBool> {
     };
     insert_process_session(name.to_string(), handle);
     alive
+}
 }
 
 // `/clear` resets and kills the session whatever host the guard reads; a provider reset still
@@ -416,15 +423,17 @@ async fn a_refused_dispatch_reset_stops_before_the_turn_pg() {
     db.drop().await;
 }
 
+crate::router_upper_measure_visibility! { [
 /// One stored host case: the shared stored-row cases plus two `.host_kind` markers no
 /// tmux reading accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Host {
+], pub(crate), enum Host {
     Case(Case),
     /// The marker path is a directory, so the marker cannot be read.
     MarkerUnreadable,
     /// The marker names a host this build does not know.
     MarkerZellij,
+}
 }
 
 impl Host {
@@ -469,23 +478,27 @@ impl Host {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// What tmux answers: every session up, a server without the session, no binary, no server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tmux {
+], pub(crate), enum Tmux {
     Live,
     Dead,
     Missing,
     NoSocket,
+}
 }
 
 impl Tmux {
     pub(crate) const ALL: [Self; 4] = [Self::Live, Self::Dead, Self::Missing, Self::NoSocket];
 }
 
+crate::router_upper_measure_visibility! { [
 /// PATH-first tmux logging each call and answering as the current [`Tmux`] mode says.
-pub(crate) struct ModeTmux {
+], pub(crate), struct ModeTmux {
     dir: tempfile::TempDir,
     _env: crate::config::TestEnvVarGuard,
+}
 }
 
 impl ModeTmux {
@@ -1108,11 +1121,13 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
     db.drop().await;
 }
 
+crate::router_upper_measure_visibility! { [
 /// A bounded runtime for the replay kickoff fixtures.
-pub(in crate::services::discord) fn intake_replay_rt() -> tokio::runtime::Runtime {
+], pub(in crate::services::discord), fn intake_replay_rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap()
+}
 }

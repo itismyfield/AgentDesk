@@ -1,3 +1,4 @@
+crate::router_upper_measure_visibility! { [
 /// #5170: why this intake is being handed back to the durable queue.
 ///
 /// The two causes look identical downstream (same `Intervention`, same durable
@@ -13,9 +14,10 @@
 ///   armed an immediate re-kick, whose own transition wait then guaranteed the
 ///   next intake would fail the same way (#5170).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord::router::message_handler) enum QueuedIntakeCause {
+], pub(in crate::services::discord::router::message_handler), enum QueuedIntakeCause {
     RaceLoss,
     SessionTransitionBusy,
+}
 }
 
 impl QueuedIntakeCause {

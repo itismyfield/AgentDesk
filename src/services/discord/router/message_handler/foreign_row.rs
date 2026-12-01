@@ -32,9 +32,10 @@ fn held_by_another_turn(
     true
 }
 
+crate::router_upper_measure_visibility! { [
 /// Headless start: unwinds this turn's claim and answers Conflict, so the caller keeps the input.
 /// A row kept marked for its receipt is recorded and removed first, then the create retried.
-pub(super) async fn admit_headless(
+], pub(super), async fn admit_headless(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &InflightTurnState,
@@ -69,10 +70,12 @@ pub(super) async fn admit_headless(
         state.channel_id
     )))
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Intake turn: a marked row is recorded and removed, then `create` runs once more under the claim.
 /// A foreign row releases the claim and front-requeues the prompt. `Ok(false)` stops before spawn.
-pub(super) async fn admit(
+], pub(super), async fn admit(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &mut InflightTurnState,
@@ -96,6 +99,7 @@ pub(super) async fn admit(
         "another turn's durable inflight row holds channel {}; retry enqueue refused",
         state.channel_id
     ))
+}
 }
 
 #[cfg(test)]

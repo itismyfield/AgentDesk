@@ -9,8 +9,9 @@ use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::herdr_launch::retire::{self, RetireRefusal};
 use crate::services::session_host::PaneReading;
 
+crate::router_upper_measure_visibility! { [
 /// Why the recovery left the row as it was.
-pub(in crate::services::discord) enum DeadBound {
+], pub(in crate::services::discord), enum DeadBound {
     /// A later read may differ: no proof yet, a turn holds the channel, or the lease is taken.
     Reobserve(String),
     /// A dependency failed for now.
@@ -18,13 +19,16 @@ pub(in crate::services::discord) enum DeadBound {
     /// This owner can never recover the row.
     Refused(String),
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The transition exclusion held from the proof to the CAS.
-pub(in crate::services::discord) enum LeaseRef<'a> {
+], pub(in crate::services::discord), enum LeaseRef<'a> {
     /// Taken here and never waited for; a busy lock is a later look's business.
     Acquire,
     /// The intake guard a person's entry already holds; it cannot block itself.
     Borrow(&'a tokio::sync::OwnedMutexGuard<()>),
+}
 }
 
 /// Retires the channel's Bound execution of `provider` once proven ended; `Ok` means the row now
@@ -108,9 +112,10 @@ pub(in crate::services::discord) async fn recover<F: FnOnce()>(
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Whether the row is not this runtime's own Bound execution of the asking `provider` at the
 /// plan's endpoint.
-fn owner_differs(
+], , fn owner_differs(
     (record, at): (&HostedExecution, &HostedLocation),
     plan: &crate::services::turn_host::HerdrTurnPlan,
     (provider, token_hash, channel, logical): (&ProviderKind, &str, ChannelId, &str),
@@ -129,9 +134,11 @@ fn owner_differs(
         || at.socket_addr != plan.endpoint.socket_addr
         || at.named_session != plan.endpoint.herdr_session
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The channel transition lease from the proof to the CAS; a taken lock is a later look's.
-fn exclusion<'a>(
+], , fn exclusion<'a>(
     shared: &'a Shared,
     channel: ChannelId,
     lease: LeaseRef<'a>,
@@ -142,9 +149,11 @@ fn exclusion<'a>(
     }
     .map_err(|_| DeadBound::Reobserve("session transition busy".into()))
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// No turn token and an exactly absent inflight row; any other read leaves the row for later.
-async fn no_turn(
+], , async fn no_turn(
     provider: &ProviderKind,
     channel: ChannelId,
     mailbox: &ChannelMailboxHandle,
@@ -163,14 +172,16 @@ async fn no_turn(
         Err(error) => Err(DeadBound::Reobserve(format!("inflight unread: {error}"))),
     }
 }
+}
 
-fn classify(error: RetireRefusal) -> DeadBound {
+crate::router_upper_measure_visibility! { [], , fn classify(error: RetireRefusal) -> DeadBound {
     let reason = format!("retire: {error:?}");
     match error {
         RetireRefusal::Unproven(_) | RetireRefusal::ProviderRunning => DeadBound::Reobserve(reason),
         RetireRefusal::Changed(_) | RetireRefusal::NoLocalEndpoint => DeadBound::Retry(reason),
         RetireRefusal::NoRow(_) => DeadBound::Refused(reason),
     }
+}
 }
 
 #[cfg(test)]

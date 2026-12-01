@@ -4,7 +4,10 @@
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
+#[cfg(not(feature = "test-support"))]
 mod input;
+#[cfg(feature = "test-support")]
+pub mod input;
 #[cfg(any(test, feature = "test-support"))]
 pub use input::{InputProbe, install_probe};
 pub use input::{

@@ -16,7 +16,10 @@ mod cancel_queued;
 use super::super::settings::save_bot_settings;
 use super::super::{Context, Error, SharedData, check_auth, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
+#[cfg(not(feature = "test-support"))]
 mod clear_report;
+#[cfg(feature = "test-support")]
+pub mod clear_report;
 mod clear_teardown;
 pub(in crate::services::discord) use clear_teardown::execution_cleanup;
 #[cfg(unix)]
@@ -208,8 +211,12 @@ fn build_fallback_session_key_for_clear(
 
 #[cfg(test)]
 mod clear_wait_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod codex_clear_relaunch_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub mod codex_clear_relaunch_tests;
 #[cfg(test)]
 mod codex_clear_retirement_tests;
 #[cfg(test)]
@@ -526,7 +533,7 @@ fn choose_clear_session_key(
         .or(resolved_session_key)
 }
 
-pub(in crate::services::discord) async fn clear_channel_session_state(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn clear_channel_session_state(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -543,10 +550,12 @@ pub(in crate::services::discord) async fn clear_channel_session_state(
     )
     .await
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Discards the channel's queue, stops its turn, forgets its provider session and ends the
 /// session's process; anything it could not confirm is one warning line, never a refusal.
-pub(in crate::services::discord) async fn clear_channel_session_state_with_session_key(
+], pub(in crate::services::discord), async fn clear_channel_session_state_with_session_key(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -665,6 +674,7 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
 
     drop(first_pause);
     Ok(report)
+}
 }
 
 /// /stop — Cancel in-progress AI request

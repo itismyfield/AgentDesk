@@ -4,7 +4,10 @@ use crate::services::cluster::attachment_transfer::{
     uploads::{PendingUploads, Upload},
 };
 
+#[cfg(not(feature = "test-support"))]
 mod busy_inject;
+#[cfg(feature = "test-support")]
+pub mod busy_inject;
 pub(in crate::services::discord::router) use busy_inject::prepare_busy_inject_uploads;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord::router) use busy_inject::retain_busy_uploads;
@@ -15,7 +18,7 @@ const MAX_CONCURRENT_BUNDLE_DOWNLOADS: usize = 4;
 
 pub(super) const DISCORD_ATTACHMENT_HOSTS: &[&str] =
     &["cdn.discordapp.com", "media.discordapp.net"];
-pub(super) fn is_allowed_discord_attachment_url(raw_url: &str) -> bool {
+crate::router_upper_measure_visibility! { [], pub(super), fn is_allowed_discord_attachment_url(raw_url: &str) -> bool {
     let Ok(url) = Url::parse(raw_url) else {
         return false;
     };
@@ -28,6 +31,7 @@ pub(super) fn is_allowed_discord_attachment_url(raw_url: &str) -> bool {
     }
     url.host_str()
         .is_some_and(|host| DISCORD_ATTACHMENT_HOSTS.contains(&host))
+}
 }
 
 #[cfg(test)]
@@ -126,11 +130,13 @@ async fn download_all(
     Ok(entries)
 }
 
+crate::router_upper_measure_visibility! { [
 /// Side-effect-free attachment metadata captured at Discord intake.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord::router) struct AttachmentDescriptor {
+], pub(in crate::services::discord::router), struct AttachmentDescriptor {
     pub(in crate::services::discord::router) filename: String,
     pub(in crate::services::discord::router) url: String,
+}
 }
 
 impl From<&serenity::Attachment> for AttachmentDescriptor {
@@ -156,12 +162,13 @@ pub(in crate::services::discord::router) fn describe_attachments(
 pub(in crate::services::discord::router) struct LocalAttachmentPreparationPermit(());
 
 impl LocalAttachmentPreparationPermit {
-    pub(in crate::services::discord::router) fn after_local_admission() -> Self {
+    crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router), fn after_local_admission() -> Self {
         Self(())
+    }
     }
 }
 
-fn persist_attachment(
+crate::router_upper_measure_visibility! { [], , fn persist_attachment(
     save_dir: &Path,
     descriptor: &AttachmentDescriptor,
     bytes: &[u8],
@@ -181,9 +188,11 @@ fn persist_attachment(
     );
     Ok((dest, upload_record))
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Download and save attachments at the admitted-local side-effect boundary.
-pub(in crate::services::discord::router) async fn prepare_admitted_local_attachment(
+], pub(in crate::services::discord::router), async fn prepare_admitted_local_attachment(
     http: &Arc<serenity::http::Http>,
     channel_id: serenity::ChannelId,
     attachments: &[AttachmentDescriptor],
@@ -251,6 +260,7 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
     }
 
     Ok(upload_records)
+}
 }
 
 #[cfg(test)]

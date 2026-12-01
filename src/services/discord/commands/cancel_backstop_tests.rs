@@ -1,4 +1,7 @@
+#[cfg(not(feature = "test-support"))]
 mod slash_clear;
+#[cfg(feature = "test-support")]
+pub mod slash_clear;
 pub(in crate::services::discord) use slash_clear::slash_clear_for_test;
 
 use std::any::Any;

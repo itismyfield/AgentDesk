@@ -6,26 +6,56 @@ use crate::services::provider::ProviderRuntimeExt;
 use crate::services::provider::session_prompt;
 
 mod feature_settings;
+#[cfg(not(feature = "test-support"))]
 mod intake_dispatch;
+#[cfg(feature = "test-support")]
+pub mod intake_dispatch;
 use intake_dispatch::build_intake_inflight_state;
 
+#[cfg(not(feature = "test-support"))]
 mod adk_thread;
+#[cfg(feature = "test-support")]
+pub mod adk_thread;
+#[cfg(not(feature = "test-support"))]
 mod claim_bootstrap;
+#[cfg(feature = "test-support")]
+pub mod claim_bootstrap;
 mod dispatch_runtime;
 mod host_refusal;
 pub(crate) mod inflight_create_log;
 #[cfg(test)]
 #[path = "owned_turn_start_fixture_tests.rs"]
 pub(in crate::services::discord) mod owned_turn_start;
+#[cfg(not(feature = "test-support"))]
 mod placeholder_handoff;
+#[cfg(feature = "test-support")]
+pub mod placeholder_handoff;
+#[cfg(not(feature = "test-support"))]
 pub(super) mod race_loss;
+#[cfg(feature = "test-support")]
+pub mod race_loss;
+#[cfg(not(feature = "test-support"))]
 pub(super) mod replay_start;
+#[cfg(feature = "test-support")]
+pub mod replay_start;
+#[cfg(not(feature = "test-support"))]
 mod retry_prompt;
+#[cfg(feature = "test-support")]
+pub mod retry_prompt;
+#[cfg(not(feature = "test-support"))]
 mod runtime_transition;
+#[cfg(feature = "test-support")]
+pub mod runtime_transition;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod session_preparation;
+#[cfg(feature = "test-support")]
+pub mod session_preparation;
 mod stale_dispatch_guard;
 mod start_placeholder;
+#[cfg(not(feature = "test-support"))]
 mod worker_entry;
+#[cfg(feature = "test-support")]
+pub mod worker_entry;
 
 #[cfg(all(test, unix))]
 mod replay_start_tests;
@@ -161,7 +191,7 @@ mod intake_outbox_state_builder_tests {
     }
 }
 
-pub(super) async fn handle_text_message(
+crate::router_upper_measure_visibility! { [], pub(super), async fn handle_text_message(
     deps: &IntakeDeps<'_>,
     preserve_on_cancel: bool,
     request: IntakeRequest,
@@ -2238,6 +2268,7 @@ pub(super) async fn handle_text_message(
         Ok(IntakeExecution::Executed)
     })
     .await
+}
 }
 
 #[cfg(test)]

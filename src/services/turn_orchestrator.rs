@@ -21,14 +21,20 @@ mod dispatch_cleanup;
 mod dispatch_reservation;
 mod episode_identity;
 mod front_requeue;
+#[cfg(not(feature = "test-support"))]
 mod headless_start;
+#[cfg(feature = "test-support")]
+pub mod headless_start;
 mod herdr_user_stop;
 #[cfg(unix)]
 mod http_terminate;
 mod inbound_order;
 mod incarnation;
 mod injected_inputs;
+#[cfg(not(feature = "test-support"))]
 mod intervention;
+#[cfg(feature = "test-support")]
+pub mod intervention;
 mod lease_release;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "turn_orchestrator/mailbox_unreachable_tests/health_barrier_tests.rs"]

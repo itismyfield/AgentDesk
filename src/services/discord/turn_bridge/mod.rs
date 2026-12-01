@@ -4,7 +4,10 @@ pub mod bridge_entry_persist;
 pub mod bridge_latency_spans;
 mod cancel_finalize_policy;
 pub mod chunk_compose;
+#[cfg(not(feature = "test-support"))]
 mod completion_guard;
+#[cfg(feature = "test-support")]
+pub mod completion_guard;
 mod completion_postlude;
 mod context_window;
 pub mod current_message_anchor;
@@ -25,7 +28,11 @@ pub(crate) mod replay_policy;
 mod response_delivery;
 pub(super) use response_delivery::stream_body_ownership_peek;
 #[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 mod stream_trace_test_support;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub mod stream_trace_test_support;
 #[cfg(any(test, feature = "test-support"))]
 pub use stream_trace_test_support::{STREAM_TEST_EVENTS, record_stream_test_event};
 pub mod retry_prompt_store;
@@ -975,7 +982,11 @@ pub mod cancel_backstop_test_support;
 #[cfg(any(test, feature = "test-support"))]
 pub use terminal_outcome_delivery::custody_test_adapter;
 #[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
 mod resume_pin_hook_test_support;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub mod resume_pin_hook_test_support;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod resume_pin_tests {
     pub mod probes {

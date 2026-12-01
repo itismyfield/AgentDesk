@@ -8,7 +8,10 @@ use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, PreparedEffectProjection, ReplayStart, StartStop,
 };
 
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord::router::message_handler) mod common;
+#[cfg(feature = "test-support")]
+pub mod common;
 
 /// What the turn's start registers besides the inflight request itself.
 pub(super) struct StartRequest<'a> {

@@ -4,14 +4,16 @@
 use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::cluster::intake_worker::test_executor;
 
+crate::router_upper_measure_visibility! { [
 /// The production admission check and runtime resolver; only the executor is stood in.
-pub(crate) const PORT: crate::services::cluster::intake_worker::IntakeTurnPort<
+], pub(crate), const PORT: crate::services::cluster::intake_worker::IntakeTurnPort<
     crate::services::discord::SharedData,
 > = crate::services::cluster::intake_worker::IntakeTurnPort {
     checkpoint_waits: crate::services::discord::checkpoint_waits_for_admission,
     execute: boxed_execute,
     resolve_runtime: boxed_resolve,
 };
+}
 
 fn boxed_resolve<'a>(
     claimant: &'a crate::services::discord::SharedData,

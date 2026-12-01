@@ -39,6 +39,7 @@ pub(in crate::services::discord::tui_prompt_relay) enum NoteAnswer {
     Stall,
 }
 
+crate::router_upper_measure_visibility! { [
 /// Counters and gates over the mock endpoint. An intake placeholder body is the
 /// relay's placeholder post, which the harness uses as its dispatch witness;
 /// the first one parks until released (unless `park_first_placeholder` is off)
@@ -48,7 +49,7 @@ pub(in crate::services::discord::tui_prompt_relay) enum NoteAnswer {
 /// production call the mock cannot answer fails an assertion instead of
 /// silently degrading a scenario into a weaker one.
 #[derive(Clone)]
-pub(in crate::services::discord) struct DiscordMockState {
+], pub(in crate::services::discord), struct DiscordMockState {
     pub(super) placeholder_posts: Arc<AtomicUsize>,
     pub(in crate::services::discord) local_note_posts: Arc<AtomicUsize>,
     pub(super) first_placeholder_arrived: Arc<Notify>,
@@ -93,6 +94,7 @@ pub(in crate::services::discord) struct DiscordMockState {
     write_refusals: Arc<Mutex<(bool, Vec<String>)>>,
     next_response_id: Arc<AtomicU64>,
     pub(super) admission_probe: Arc<Mutex<Option<Arc<super::pending_admission_e2e::EffectProbe>>>>,
+}
 }
 
 impl DiscordMockState {

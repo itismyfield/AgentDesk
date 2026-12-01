@@ -14,18 +14,20 @@ pub(super) fn valid_routine_metadata(
         .filter(|value| !value.is_empty())?;
     Some(metadata)
 }
-pub(super) fn routine_metadata_agent_id(metadata: Option<&serde_json::Value>) -> Option<&str> {
+crate::router_upper_measure_visibility! { [], pub(super), fn routine_metadata_agent_id(metadata: Option<&serde_json::Value>) -> Option<&str> {
     valid_routine_metadata(metadata)?
         .get("agent_id")
         .and_then(|value| value.as_str())
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }
+}
+crate::router_upper_measure_visibility! { [
 /// #4658: the isolated session-key basis for a scheduled-snapshot turn. When
 /// present, the turn (a) derives its ADK session key from this label instead of
 /// the channel name and (b) severs provider/transcript continuity so the frozen
 /// snapshot is the only conversation context. Absent for every other caller.
-pub(super) fn scheduled_snapshot_session_label(
+], pub(super), fn scheduled_snapshot_session_label(
     metadata: Option<&serde_json::Value>,
 ) -> Option<String> {
     metadata?
@@ -35,11 +37,13 @@ pub(super) fn scheduled_snapshot_session_label(
         .filter(|value| !value.is_empty())
         .map(str::to_string)
 }
+}
+crate::router_upper_measure_visibility! { [
 /// Select the session-key basis for isolated headless turns. Fresh routine
 /// turns already receive a synthetic per-routine tmux label; using that same
 /// label for the persisted session key prevents an old agent-channel row from
 /// owning the new routine's heartbeat and model metadata.
-pub(super) fn session_key_basis_override<'a>(
+], pub(super), fn session_key_basis_override<'a>(
     scheduled_snapshot_label: Option<&'a str>,
     metadata: Option<&serde_json::Value>,
     tmux_session_label: Option<&'a str>,
@@ -50,11 +54,13 @@ pub(super) fn session_key_basis_override<'a>(
             .flatten()
     })
 }
+}
+crate::router_upper_measure_visibility! { [
 /// Whether an explicit routine turn must sever provider and transcript continuity.
 /// Only `persistent` routines retain continuity; absent strategy preserves the
 /// legacy routine default of `fresh`. Non-routine metadata must never reset a
 /// provider session.
-pub(super) fn fresh_routine_turn(metadata: Option<&serde_json::Value>) -> bool {
+], pub(super), fn fresh_routine_turn(metadata: Option<&serde_json::Value>) -> bool {
     let Some(metadata) = valid_routine_metadata(metadata) else {
         return false;
     };
@@ -62,6 +68,7 @@ pub(super) fn fresh_routine_turn(metadata: Option<&serde_json::Value>) -> bool {
         .get("execution_strategy")
         .and_then(|value| value.as_str())
         != Some("persistent")
+}
 }
 /// The session-key basis a headless turn's host judgement uses: the snapshot label, else a fresh
 /// routine's tmux label.
@@ -172,7 +179,7 @@ pub(super) fn routine_process_turn(metadata: Option<&serde_json::Value>) -> bool
             == Some("process")
 }
 
-pub(super) fn routine_tmux_session_name(
+crate::router_upper_measure_visibility! { [], pub(super), fn routine_tmux_session_name(
     provider: &ProviderKind,
     metadata: Option<&serde_json::Value>,
     label: Option<&str>,
@@ -186,8 +193,9 @@ pub(super) fn routine_tmux_session_name(
         })
         .flatten()
 }
+}
 
-pub(super) fn routine_metadata_role_binding(
+crate::router_upper_measure_visibility! { [], pub(super), fn routine_metadata_role_binding(
     metadata: Option<&serde_json::Value>,
     provider: &ProviderKind,
 ) -> Option<settings::RoleBinding> {
@@ -212,8 +220,9 @@ pub(super) fn routine_metadata_role_binding(
         memory: settings::memory_settings_for_role(agent_id),
     })
 }
+}
 
-pub(super) async fn persist_boundary_before_provider_clear<B, BFut, C, CFut, E>(
+crate::router_upper_measure_visibility! { [], pub(super), async fn persist_boundary_before_provider_clear<B, BFut, C, CFut, E>(
     persist_boundary: bool,
     clear_provider: bool,
     boundary: B,
@@ -232,6 +241,7 @@ where
         clear().await;
     }
     Ok(())
+}
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@ use super::*;
 #[cfg(test)]
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
-pub(in crate::services::discord) struct Restore<'a> {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), struct Restore<'a> {
     pub session_id: &'a mut Option<String>,
     pub memento_context_loaded: &'a mut bool,
     pub reason: &'a mut &'static str,
@@ -14,8 +14,9 @@ pub(in crate::services::discord) struct Restore<'a> {
     pub session_key: Option<&'a str>,
     pub tmux: Option<&'a str>,
 }
+}
 
-pub(in crate::services::discord) async fn restore(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn restore(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -108,13 +109,15 @@ pub(in crate::services::discord) async fn restore(
     super::super::unverified_thread_resume::apply(shared, provider, channel_id, target, selected)
         .await;
 }
+}
 
 #[cfg(test)]
 #[path = "session_preparation/restore_tests.rs"]
 mod tests;
 
-#[cfg(test)]
-pub(in crate::services::discord) async fn selected_reply(
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), async fn selected_reply(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -122,4 +125,5 @@ pub(in crate::services::discord) async fn selected_reply(
 ) -> (RetryPromptContext, Option<String>) {
     let prepared = super::retry_prompt::prepare(shared, provider, channel, context).await;
     (prepared.context, prepared.rendered)
+}
 }

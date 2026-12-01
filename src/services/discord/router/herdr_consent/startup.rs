@@ -18,9 +18,10 @@ use crate::services::session_host::policy::consent::boot_recovery::PROCESS as BO
 static RECOVERY: tokio::sync::Mutex<BTreeSet<(String, u64)>> =
     tokio::sync::Mutex::const_new(BTreeSet::new());
 
-struct Local {
+crate::router_upper_measure_visibility! { [], , struct Local {
     node: String,
     endpoints: Vec<(std::path::PathBuf, String)>,
+}
 }
 
 fn selected() -> Option<Local> {
@@ -49,7 +50,7 @@ fn selected() -> Option<Local> {
     })
 }
 
-fn interrupt(store: &ConsentStore, local: &Local, boot: &BootState) -> Result<(), String> {
+crate::router_upper_measure_visibility! { [], , fn interrupt(store: &ConsentStore, local: &Local, boot: &BootState) -> Result<(), String> {
     if let Some(authority) = boot.try_claim() {
         // SAFETY: geteuid has no preconditions and cannot fail.
         let user = unsafe { libc::geteuid() };
@@ -87,13 +88,15 @@ fn interrupt(store: &ConsentStore, local: &Local, boot: &BootState) -> Result<()
         .then_some(())
         .ok_or_else(|| "consent boot recovery unavailable; preserve held inputs and restart after repairing the policy store".into())
 }
+}
 
-pub(in crate::services::discord) async fn restore(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn restore(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Result<(), String> {
     restore_excluding(http, shared, provider, &BTreeSet::new()).await
+}
 }
 
 pub(in crate::services::discord) async fn restore_excluding(
@@ -126,9 +129,10 @@ pub(in crate::services::discord) async fn restore_excluding(
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Replays the Applied consents boot left for `channel` once its held queue merge lands.
 /// Boot interruption already ran for this process before any held retry started.
-pub(in crate::services::discord) async fn restore_only(
+], pub(in crate::services::discord), async fn restore_only(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -151,6 +155,7 @@ pub(in crate::services::discord) async fn restore_only(
         held: &still,
     };
     super::recover(http, shared, provider, replay).await
+}
 }
 
 #[cfg(test)]

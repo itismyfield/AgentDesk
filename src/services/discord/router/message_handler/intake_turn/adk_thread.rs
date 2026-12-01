@@ -17,7 +17,7 @@ pub(super) fn resolve_channel_id(
         })
 }
 
-pub(super) struct RedirectDispatch<'a> {
+crate::router_upper_measure_visibility! { [], pub(super), struct RedirectDispatch<'a> {
     pub http: &'a Arc<serenity::http::Http>,
     pub cache: Option<&'a Arc<serenity::cache::Cache>>,
     pub shared: &'a Arc<SharedData>,
@@ -37,10 +37,13 @@ pub(super) struct RedirectDispatch<'a> {
     pub queued_drain: bool,
     pub queued: Option<Route>,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Where a turn runs and the routing it owns. Nothing is written until its mailbox claim
 /// succeeds, so a turn that has not claimed cannot be taken for the channel's owner.
-pub(super) type Route = crate::services::turn_orchestrator::QueuedRoute;
+], pub(super), type Route = crate::services::turn_orchestrator::QueuedRoute;
+}
 
 /// The thread edge that points at `target` as read at resolve time.
 fn parent_of(shared: &SharedData, target: ChannelId) -> Option<ChannelId> {
@@ -77,7 +80,7 @@ pub(super) fn publish(route: &Route, shared: &Arc<SharedData>, provider: &Provid
     }
 }
 
-pub(super) async fn redirect_dispatch(
+crate::router_upper_measure_visibility! { [], pub(super), async fn redirect_dispatch(
     request: RedirectDispatch<'_>,
 ) -> Result<Option<(Route, bool)>, Error> {
     let RedirectDispatch {
@@ -292,6 +295,7 @@ pub(super) async fn redirect_dispatch(
     route_reached(route.target).await;
     Ok(Some((route, bootstrapped_fresh_thread_session)))
 }
+}
 
 #[cfg(all(test, unix))]
 #[path = "route_claim_tests.rs"]
@@ -306,10 +310,11 @@ type RouteHold = (
 #[cfg(test)]
 static ROUTE_HOLD: std::sync::Mutex<Option<RouteHold>> = std::sync::Mutex::new(None);
 
+crate::router_upper_measure_visibility! { [
 /// Test seam: holds the next route resolved to `target` before its claim; the first receiver fires
 /// there and the route resumes once the returned sender fires.
-#[cfg(test)]
-fn hold_route(
+#[cfg(any(test, feature = "test-support"))]
+], , fn hold_route(
     target: ChannelId,
 ) -> (
     tokio::sync::oneshot::Receiver<()>,
@@ -319,6 +324,7 @@ fn hold_route(
     let (release, resume) = tokio::sync::oneshot::channel();
     *ROUTE_HOLD.lock().unwrap() = Some((target, reached, resume));
     (at, release)
+}
 }
 
 #[cfg(test)]

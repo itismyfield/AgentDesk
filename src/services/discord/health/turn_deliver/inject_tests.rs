@@ -92,12 +92,14 @@ esac
 exit 0
 "##;
 
+crate::router_upper_measure_visibility! { [
 /// A scripted pane with a busy transcript, the TUI-direct row and Claude binding naming it, and
 /// the switch forced for its channel until dropped.
-pub(crate) struct InjectPane {
+], pub(crate), struct InjectPane {
     dir: tempfile::TempDir,
     channel: u64,
     stash_allowlist: Option<crate::services::claude_tui::busy_inject::StashChannelGuard>,
+}
 }
 
 impl InjectPane {
@@ -328,13 +330,15 @@ impl Drop for InjectPane {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// A Claude bot on `channels`, owner 100 and allowed author 200, with `pool` for the host guard.
-pub(crate) async fn register_inject_runtime(
+], pub(crate), async fn register_inject_runtime(
     registry: &HealthRegistry,
     channels: &[u64],
     pool: Option<sqlx::PgPool>,
 ) -> Arc<SharedData> {
     register_inject_runtime_for_provider(registry, channels, pool, ProviderKind::Claude).await
+}
 }
 
 pub(crate) async fn register_inject_runtime_for_provider(
@@ -477,8 +481,9 @@ async fn claim(shared: &SharedData, channel: u64) -> Arc<CancelToken> {
     claim_kinded(shared, channel, ActiveTurnKind::UserOrAgent).await
 }
 
+crate::router_upper_measure_visibility! { [
 /// A claim of `kind` on message `channel + 10`, as intake, a TUI-direct relay or a monitor takes it.
-pub(crate) async fn claim_kinded(
+], pub(crate), async fn claim_kinded(
     shared: &SharedData,
     channel: u64,
     kind: ActiveTurnKind,
@@ -489,6 +494,7 @@ pub(crate) async fn claim_kinded(
     let channel = ChannelId::new(channel);
     assert!(start(shared, channel, token.clone(), user, message, kind).await);
     token
+}
 }
 
 fn queued(message: u64) -> Intervention {

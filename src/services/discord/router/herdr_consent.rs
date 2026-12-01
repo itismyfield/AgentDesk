@@ -1,10 +1,22 @@
 //! Owner consent operates existing custody; intake producers are wired separately.
 
+#[cfg(not(feature = "test-support"))]
 pub(super) mod admission;
+#[cfg(feature = "test-support")]
+pub mod admission;
+#[cfg(not(feature = "test-support"))]
 pub(super) mod custody;
+#[cfg(feature = "test-support")]
+pub mod custody;
 mod return_input;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod startup;
+#[cfg(feature = "test-support")]
+pub mod startup;
+#[cfg(not(feature = "test-support"))]
 mod transport;
+#[cfg(feature = "test-support")]
+pub mod transport;
 
 use crate::config::session_hosts::{self, EndpointMode};
 use crate::services::discord::{Data, Error, SharedData};
@@ -23,10 +35,11 @@ use std::sync::Arc;
 
 pub(in crate::services::discord) use crate::services::discord::recovery_engine::consent_endpoint::endpoint;
 
-pub(in crate::services::discord) fn store() -> ConsentStore {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), fn store() -> ConsentStore {
     ConsentStore::new(
         crate::config::runtime_root().map(|r| r.join("runtime/herdr_policy/consents")),
     )
+}
 }
 
 fn require_local(endpoint: &HerdrLaunchEndpoint) -> Result<(), String> {
@@ -112,7 +125,7 @@ async fn run(
     .map(|_| ())
 }
 
-pub(super) async fn component(
+crate::router_upper_measure_visibility! { [], pub(super), async fn component(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,
@@ -188,9 +201,11 @@ pub(super) async fn component(
     }
     Ok(true)
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Owner consent commands; `return` also closes returns in the legacy channel it moved to.
-pub(in crate::services::discord) async fn retry(
+], pub(in crate::services::discord), async fn retry(
     ctx: &serenity::Context,
     msg: &serenity::Message,
     data: &Data,
@@ -343,10 +358,12 @@ pub(in crate::services::discord) async fn retry(
     }
     Ok(true)
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Which Applied consents one replay pass owns.
 #[derive(Clone, Copy)]
-pub(super) enum Replay<'a> {
+], pub(super), enum Replay<'a> {
     /// Consents with no releasable input in these still-held channels.
     Excluding(&'a std::collections::BTreeSet<u64>),
     /// Consents with releasable input in `channel` and none in a still-held channel.
@@ -354,6 +371,7 @@ pub(super) enum Replay<'a> {
         channel: u64,
         held: &'a std::collections::BTreeSet<u64>,
     },
+}
 }
 
 impl Replay<'_> {
@@ -372,7 +390,7 @@ impl Replay<'_> {
     }
 }
 
-pub(super) async fn recover(
+crate::router_upper_measure_visibility! { [], pub(super), async fn recover(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -432,19 +450,23 @@ pub(super) async fn recover(
         Err(failures.join("; "))
     }
 }
+}
 
-fn now() -> u64 {
+crate::router_upper_measure_visibility! { [], , fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
 }
 
 #[cfg(test)]
 #[path = "herdr_consent/service_tests.rs"]
 mod service_tests;
 
-#[cfg(test)]
-static STORE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], , static STORE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+}
 
 #[cfg(test)]
 thread_local! {

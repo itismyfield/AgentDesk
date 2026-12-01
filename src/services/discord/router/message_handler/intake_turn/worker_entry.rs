@@ -2,9 +2,10 @@ use super::*;
 
 use crate::services::cluster::intake_turn::IntakeRequest;
 
+crate::router_upper_measure_visibility! { [
 /// Claimed workers check canonical admission without routing another delivery row.
 /// Only their execution outcome may settle the original delivery.
-pub(crate) async fn execute_intake_turn_core(
+], pub(crate), async fn execute_intake_turn_core(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     token: &str,
@@ -89,9 +90,11 @@ pub(crate) async fn execute_intake_turn_core(
     )
     .await
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// A claimed delivery keeps its existing durable payload when canonical admission cannot start it.
-async fn worker_replay_admission(
+], , async fn worker_replay_admission(
     shared: &Arc<SharedData>,
     request: &IntakeRequest,
 ) -> Option<IntakeExecution> {
@@ -127,6 +130,7 @@ async fn worker_replay_admission(
         ReplayPreflight::ConsumeProtected(_) => Some(IntakeExecution::ConsumedProtected),
         ReplayPreflight::Defer(_) => Some(IntakeExecution::Deferred),
     }
+}
 }
 
 /// How long an exact retry waits for the stale turn to release its channel before it gives up.

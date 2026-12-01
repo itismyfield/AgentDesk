@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::services::discord::router::message_handler) fn claude_tui_busy_followup_refusal_notice(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router::message_handler), fn claude_tui_busy_followup_refusal_notice(
     reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
 ) -> &'static str {
     use crate::services::turn_orchestrator::EnqueueRefusalReason as E;
@@ -19,6 +19,7 @@ pub(in crate::services::discord::router::message_handler) fn claude_tui_busy_fol
         }
         None => CLAUDE_TUI_BUSY_FOLLOWUP_NOTICE,
     }
+}
 }
 
 #[cfg(test)]

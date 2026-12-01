@@ -11,27 +11,30 @@ use crate::services::session_host::policy::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+crate::router_upper_measure_visibility! { [
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Released {
+], , struct Released {
     #[serde(default)]
     consent: String,
     nonce: String,
     intent: IntentRef,
     woken: bool,
 }
+}
 
 static WAKES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub(super) struct LiveSink {
+crate::router_upper_measure_visibility! { [], pub(super), struct LiveSink {
     consent: String,
     shared: Arc<SharedData>,
     provider: ProviderKind,
     directory: Directory,
 }
+}
 
 impl LiveSink {
-    pub(super) fn new(
+    crate::router_upper_measure_visibility! { [], pub(super), fn new(
         shared: Arc<SharedData>,
         provider: ProviderKind,
         key: &ConsentKey,
@@ -45,6 +48,7 @@ impl LiveSink {
                     .map(|root| root.join("runtime/herdr_policy/consents/custody")),
             ),
         })
+    }
     }
 
     /// The exact original payload may pass admission after release, before consent acknowledgement.

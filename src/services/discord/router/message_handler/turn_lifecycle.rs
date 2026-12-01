@@ -11,7 +11,7 @@ pub(super) fn should_add_turn_pending_reaction(_dispatch_id: Option<&str>) -> bo
     true
 }
 
-pub(in crate::services::discord) async fn mailbox_try_start_turn_with_terminal_marker_cleanup(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn mailbox_try_start_turn_with_terminal_marker_cleanup(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     cancel_token: Arc<CancelToken>,
@@ -99,6 +99,7 @@ pub(in crate::services::discord) async fn mailbox_try_start_turn_with_terminal_m
         );
     }
     started
+}
 }
 
 pub(super) async fn cleanup_terminal_delivery_marker_after_turn_start(

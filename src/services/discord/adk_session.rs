@@ -276,7 +276,11 @@ pub async fn delete_adk_session(session_key: &str, _api_port: u16) {
 }
 
 #[path = "adk_session_selector.rs"]
+#[cfg(not(feature = "test-support"))]
 mod selector;
+#[path = "adk_session_selector.rs"]
+#[cfg(feature = "test-support")]
+pub mod selector;
 pub use selector::{
     clear_provider_session_id, clear_provider_session_id_pg, save_provider_session_id,
 };

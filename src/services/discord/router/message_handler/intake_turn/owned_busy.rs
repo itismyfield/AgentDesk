@@ -7,7 +7,11 @@ use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch
 mod missing_watch;
 pub(super) use missing_watch::guard as watch_guard;
 #[path = "owned_busy/dead_bound.rs"]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod dead_bound;
+#[path = "owned_busy/dead_bound.rs"]
+#[cfg(feature = "test-support")]
+pub mod dead_bound;
 
 const SOURCE_HELD: &str = "busy_source_unavailable";
 
@@ -25,8 +29,9 @@ fn source_hold(state: BusyState) -> HoldKind {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// A managed running turn keeps its inflight cursor while hooks move the verified native source.
-pub(super) async fn running(
+], pub(super), async fn running(
     shared: Option<&Shared>,
     mailbox: &ChannelMailboxHandle,
     (provider, origin): (&ProviderKind, InputOrigin),
@@ -89,6 +94,7 @@ pub(super) async fn running(
         }
     }
     Err(effect::unsent(SOURCE_HELD.into()))
+}
 }
 
 impl OwnerTurn {
@@ -516,7 +522,7 @@ fn decided(channel: ChannelId, decision: &str, reason: &str, observation: &BusyO
     );
 }
 
-fn recoverable_probe(
+crate::router_upper_measure_visibility! { [], , fn recoverable_probe(
     host: &TurnHost,
     observation: &BusyObservation,
     pool: Option<&sqlx::PgPool>,
@@ -525,6 +531,7 @@ fn recoverable_probe(
 ) -> Option<crate::services::claude_tui::host_input::busy::BusyProbe> {
     observation.herdr()?;
     watch_guard(pool, host, mailbox.clone(), front).map(|guard| guard(observation.probe()))
+}
 }
 
 fn recovery_probe(
@@ -551,12 +558,13 @@ fn recovery_probe(
     }))
 }
 
-fn same_front(expected: &Front, current: Option<&Front>) -> bool {
+crate::router_upper_measure_visibility! { [], , fn same_front(expected: &Front, current: Option<&Front>) -> bool {
     current.is_some_and(|current| {
         current.0 == expected.0
             && current.1.message_id == expected.1.message_id
             && current.1.queued_generation == expected.1.queued_generation
     })
+}
 }
 
 fn held_front(
@@ -587,9 +595,11 @@ fn held_front(
 
 #[cfg(test)]
 type DriveResults = std::collections::HashMap<u64, Vec<String>>;
-#[cfg(test)]
-static DRIVE_RESULTS: std::sync::LazyLock<Mutex<DriveResults>> =
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], , static DRIVE_RESULTS: std::sync::LazyLock<Mutex<DriveResults>> =
     std::sync::LazyLock::new(Default::default);
+}
 
 #[cfg(test)]
 pub(super) fn note_drive_result(channel: u64, result: &Result<(), String>) {

@@ -126,7 +126,7 @@ fn command_supports_json(command: &Commands) -> bool {
     }
 }
 
-pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
+crate::router_upper_measure_visibility! { [], pub(crate), fn execute(command: Commands, json: bool) -> Result<()> {
     // Global `--json` is accepted by clap on every command, so reject it up
     // front for commands that have no JSON output path — otherwise a script
     // passing `--json` would get plain text and exit 0 with no signal (#4372
@@ -722,6 +722,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             no_agentdesk,
         )),
     }
+}
 }
 
 fn handle_show(action: ShowAction) -> std::result::Result<(), String> {

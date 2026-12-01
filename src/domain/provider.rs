@@ -1,6 +1,9 @@
 mod capabilities;
 mod catalog;
+#[cfg(not(feature = "test-support"))]
 mod execution;
+#[cfg(feature = "test-support")]
+pub mod execution;
 pub mod naming;
 mod public_catalog;
 mod value_methods;

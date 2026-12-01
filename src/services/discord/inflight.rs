@@ -53,7 +53,10 @@ mod native_stop_pin_serde_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use native_stop_pin::{native_pin_observation_count, wait_native_pin_observations};
 pub mod read_only_owner_snapshot;
+#[cfg(not(feature = "test-support"))]
 mod runtime_view;
+#[cfg(feature = "test-support")]
+pub mod runtime_view;
 pub use runtime_view::{install_codex_absence_reader, install_engine_probes};
 pub(in crate::services::discord) mod terminal_delivery_evidence_loss;
 mod terminal_receipt_stamp;
@@ -79,14 +82,23 @@ impl InflightTurnState {
 #[cfg(test)]
 mod circuit_evidence_tests;
 mod circuit_removal;
+#[cfg(not(feature = "test-support"))]
 mod episode_guard;
+#[cfg(feature = "test-support")]
+pub mod episode_guard;
+#[cfg(not(feature = "test-support"))]
 mod managed_submission;
+#[cfg(feature = "test-support")]
+pub mod managed_submission;
 mod process_driver_start;
 pub mod relay_circuit_evidence;
 pub mod synthetic_claim;
 pub use process_driver_start::{StartEntry, stamp_process_driver_start};
 pub mod row_removed;
+#[cfg(not(feature = "test-support"))]
 mod store;
+#[cfg(feature = "test-support")]
+pub mod store;
 pub(super) use circuit_removal::InflightDeleteRequest;
 use circuit_removal::handoff_before_discard_locked;
 // #3479: the FS path layout + advisory-lock guard moved to `store.rs`.

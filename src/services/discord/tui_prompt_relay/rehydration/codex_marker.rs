@@ -233,8 +233,9 @@ pub(crate) fn run_codex_rehydrate_pass_for_tests(
         .map(|channel| channel.get())
 }
 
-#[cfg(all(unix, test))]
-pub(crate) async fn run_codex_rehydrate_pass_on_blocking_pool_for_tests(
+crate::router_upper_measure_visibility! { [
+#[cfg(all(unix, any(test, feature = "test-support")))]
+], pub(crate), async fn run_codex_rehydrate_pass_on_blocking_pool_for_tests(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
 ) -> Option<u64> {
@@ -256,6 +257,7 @@ pub(crate) async fn run_codex_rehydrate_pass_on_blocking_pool_for_tests(
     })
     .await
     .expect("Codex discovery pass")
+}
 }
 
 pub(super) fn restore_codex_owner_channel(

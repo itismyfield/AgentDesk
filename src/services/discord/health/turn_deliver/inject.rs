@@ -108,13 +108,14 @@ impl Origin {
             && queued_head_enabled(channel.get())
     }
 
-    pub(crate) fn queued_head_gate_enabled(
+    crate::router_upper_measure_visibility! { [], pub(crate), fn queued_head_gate_enabled(
         provider: &ProviderKind,
         channel: ChannelId,
         parent: Option<ChannelId>,
         gate: fn(ChannelId, Option<ChannelId>) -> bool,
     ) -> bool {
         Self::queued_head_ready(provider, channel) && gate(channel, parent)
+    }
     }
 }
 
@@ -964,8 +965,12 @@ fn pane(channel_id: u64, session: &str) -> Result<busy_inject::Pane, String> {
 }
 
 /// Per-channel mode and tmux program for tests, so parallel tests never share a switch.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod test_hook;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub mod test_hook;
 
 #[cfg(all(test, unix))]
 mod catch_up_race_tests;

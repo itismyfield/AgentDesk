@@ -2,9 +2,10 @@
 use super::*;
 use crate::services::cluster::{agent_execution_node, execution_capacity};
 
-const POLICY_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+crate::router_upper_measure_visibility! { [], , const POLICY_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+}
 
-pub(super) async fn resolve(
+crate::router_upper_measure_visibility! { [], pub(super), async fn resolve(
     deps: &IntakeDeps<'_>,
     pool: &sqlx::PgPool,
     channel: serenity::ChannelId,
@@ -59,6 +60,7 @@ pub(super) async fn resolve(
         return Ok(id);
     }
     Ok(parent.get().to_string())
+}
 }
 
 #[cfg(test)]

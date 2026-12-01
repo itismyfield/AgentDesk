@@ -2,9 +2,10 @@ use super::*;
 #[cfg(unix)]
 use crate::services::discord::tmux::{HostSnapshot, WatchHost};
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
 #[derive(Clone)]
-struct PausedTurnWatcherAttachRequest {
+], , struct PausedTurnWatcherAttachRequest {
     shared: Arc<SharedData>,
     http: Arc<serenity::Http>,
     provider: ProviderKind,
@@ -15,6 +16,7 @@ struct PausedTurnWatcherAttachRequest {
     source: &'static str,
     thread_parent_channel_id: Option<serenity::ChannelId>,
     host: Arc<HostSnapshot>,
+}
 }
 
 #[cfg(unix)]
@@ -43,12 +45,14 @@ static PENDING_PAUSED_WATCHER_ATTACHES: std::sync::LazyLock<
 const PAUSED_WATCHER_COLD_START_RETRY_ATTEMPTS: u32 = 180;
 #[cfg(test)]
 const PAUSED_WATCHER_COLD_START_RETRY_ATTEMPTS: u32 = 20;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const PAUSED_WATCHER_COLD_START_RETRY_DELAY: std::time::Duration =
     std::time::Duration::from_secs(1);
-#[cfg(test)]
-const PAUSED_WATCHER_COLD_START_RETRY_DELAY: std::time::Duration =
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], , const PAUSED_WATCHER_COLD_START_RETRY_DELAY: std::time::Duration =
     std::time::Duration::from_millis(10);
+}
 
 #[cfg(test)]
 static TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE: std::sync::OnceLock<
@@ -59,18 +63,22 @@ static TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE: std::sync::OnceLock<
 static TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(test)]
-fn set_test_paused_watcher_tmux_live_override(names: Option<&[&str]>) {
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], , fn set_test_paused_watcher_tmux_live_override(names: Option<&[&str]>) {
     let lock = TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE.get_or_init(|| std::sync::Mutex::new(None));
     let mut guard = lock
         .lock()
         .expect("paused watcher tmux-live override lock poisoned");
     *guard = names.map(|slice| slice.iter().map(|name| (*name).to_string()).collect());
 }
+}
 
-#[cfg(test)]
-fn set_test_suppress_paused_watcher_task_spawn(suppress: bool) {
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], , fn set_test_suppress_paused_watcher_task_spawn(suppress: bool) {
     TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN.store(suppress, std::sync::atomic::Ordering::Relaxed);
+}
 }
 
 #[cfg(unix)]
@@ -88,8 +96,9 @@ fn paused_watcher_tmux_session_has_live_pane(tmux_session_name: &str) -> bool {
     crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name)
 }
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-fn active_watcher_owner_for_tmux(
+], , fn active_watcher_owner_for_tmux(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
 ) -> Option<serenity::ChannelId> {
@@ -99,21 +108,26 @@ fn active_watcher_owner_for_tmux(
     let handle = shared.tmux_watchers.get(&owner_channel_id)?;
     (!handle.cancel.load(std::sync::atomic::Ordering::Relaxed)).then_some(owner_channel_id)
 }
+}
 
-#[cfg(all(unix, test))]
-fn pending_paused_watcher_attach_count_for_tests() -> usize {
+crate::router_upper_measure_visibility! { [
+#[cfg(all(unix, any(test, feature = "test-support")))]
+], , fn pending_paused_watcher_attach_count_for_tests() -> usize {
     PENDING_PAUSED_WATCHER_ATTACHES
         .lock()
         .expect("pending paused watcher attach lock poisoned")
         .len()
 }
+}
 
-#[cfg(all(unix, test))]
-fn clear_pending_paused_watcher_attaches_for_tests() {
+crate::router_upper_measure_visibility! { [
+#[cfg(all(unix, any(test, feature = "test-support")))]
+], , fn clear_pending_paused_watcher_attaches_for_tests() {
     PENDING_PAUSED_WATCHER_ATTACHES
         .lock()
         .expect("pending paused watcher attach lock poisoned")
         .clear();
+}
 }
 
 #[cfg(unix)]
@@ -199,9 +213,10 @@ fn schedule_pending_paused_turn_watcher_attach(request: PausedTurnWatcherAttachR
     );
 }
 
-#[cfg(all(test, unix))]
+crate::router_upper_measure_visibility! { [
+#[cfg(all(any(test, feature = "test-support"), unix))]
 #[allow(clippy::too_many_arguments)]
-fn attach_paused_turn_watcher(
+], , fn attach_paused_turn_watcher(
     shared: &Arc<SharedData>,
     http: Arc<serenity::Http>,
     provider: &ProviderKind,
@@ -230,11 +245,13 @@ fn attach_paused_turn_watcher(
     };
     attach_paused_turn_watcher_inner(request, true).expect("a legacy attach is never withheld")
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Attaches the paused turn watcher and records its owner on the inflight row; `None` when the
 /// pane is a Herdr execution no reconcile admitted, which leaves registry and row untouched.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn attach_paused_turn_watcher_for_inflight(
+], pub(super), async fn attach_paused_turn_watcher_for_inflight(
     shared: &Arc<SharedData>,
     http: Arc<serenity::Http>,
     provider: &ProviderKind,
@@ -295,9 +312,11 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
     }
     Some(owner_channel_id)
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-fn attach_paused_turn_watcher_inner(
+], , fn attach_paused_turn_watcher_inner(
     request: PausedTurnWatcherAttachRequest,
     allow_cold_start_retry: bool,
 ) -> Result<serenity::ChannelId, super::super::super::tmux::WatchWithheld> {
@@ -440,6 +459,7 @@ fn attach_paused_turn_watcher_inner(
     }
 
     Ok(watcher_owner_channel_id)
+}
 }
 
 #[cfg(all(test, unix))]

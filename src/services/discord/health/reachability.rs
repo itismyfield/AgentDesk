@@ -29,4 +29,7 @@ pub(in crate::services::discord) mod ledger_ttl;
 pub(in crate::services::discord) mod obligation;
 pub(in crate::services::discord) mod observation;
 pub(in crate::services::discord) mod tail;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod verdict;
+#[cfg(feature = "test-support")]
+pub mod verdict;

@@ -31,15 +31,18 @@ const QUEUE_UNKNOWN_NOTICE: &str = "⚠️ 메시지 큐 저장 중 오류가 �
 /// Prefixes intake handles as dispatches, never as typed input.
 const NOT_TYPED: [&str; 1] = ["DISPATCH:"];
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug, PartialEq, Eq)]
-enum Gate {
+], , enum Gate {
     Off,
     All,
     Channels(HashSet<u64>),
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// An unset, empty or unparsable value keeps the gate off.
-fn parse(value: Option<&str>) -> Gate {
+], , fn parse(value: Option<&str>) -> Gate {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Gate::Off;
     };
@@ -54,6 +57,7 @@ fn parse(value: Option<&str>) -> Gate {
         Ok(ids) => Gate::Channels(ids),
         Err(_) => Gate::Off,
     }
+}
 }
 
 /// Tests never read the process env; a channel is open only while a test opens it.
@@ -92,16 +96,19 @@ pub(in crate::services::discord) fn covers(channel: ChannelId, parent: Option<Ch
     !herdr(Some(channel.get())) && !parent.is_some_and(|id| herdr(Some(id.get())))
 }
 
+crate::router_upper_measure_visibility! { [
 /// Whether the queued head may be offered to the running pane, Herdr-hosted ones included.
-pub(in crate::services::discord) fn queued_head_covers(
+], pub(in crate::services::discord), fn queued_head_covers(
     channel: ChannelId,
     parent: Option<ChannelId>,
 ) -> bool {
     listed_target(channel, parent)
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// An owned Claude tmux input on an open gate displays its busy result once it is known.
-pub(in crate::services::discord::router) fn defer_owned_busy_view(
+], pub(in crate::services::discord::router), fn defer_owned_busy_view(
     owned: bool,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -109,6 +116,7 @@ pub(in crate::services::discord::router) fn defer_owned_busy_view(
 ) -> bool {
     !crate::services::session_host::thread_host::next_is_herdr(channel.get())
         && owned_busy_result(owned, provider, channel, parent)
+}
 }
 
 /// The owner shows a queued Claude input's busy result on either host, so no marker goes first.
@@ -121,8 +129,9 @@ fn owned_busy_result(
     owned && *provider == ProviderKind::Claude && queued_head_covers(channel, parent)
 }
 
-fn confirmed_owner_adoption(result: Result<bool, String>) -> bool {
+crate::router_upper_measure_visibility! { [], , fn confirmed_owner_adoption(result: Result<bool, String>) -> bool {
     result == Ok(true)
+}
 }
 
 async fn next_owned_input(shared: &SharedData, channel: ChannelId) -> bool {
@@ -143,7 +152,7 @@ async fn next_owned_input(shared: &SharedData, channel: ChannelId) -> bool {
         .unwrap_or(false)
 }
 
-pub(super) async fn queue_commit_options(
+crate::router_upper_measure_visibility! { [], pub(super), async fn queue_commit_options(
     data: &Data,
     live: &LiveText<'_>,
 ) -> super::super::intake_queue_transaction::IntakeQueueCommitOptions {
@@ -158,6 +167,7 @@ pub(super) async fn queue_commit_options(
             ),
         ..Default::default()
     }
+}
 }
 
 /// Re-read the exact waiting front and its merged originals before publishing a handback.
@@ -218,8 +228,9 @@ pub(super) fn already_taken(
     inject_disposition::taken(provider, message, now_ms, Instant::now())
 }
 
+crate::router_upper_measure_visibility! { [
 /// One live message as intake read it.
-pub(super) struct LiveText<'a> {
+], pub(super), struct LiveText<'a> {
     pub(super) channel_id: ChannelId,
     pub(super) parent: Option<ChannelId>,
     /// The message; a handback's queue entry carries its id and author, and the paste names the
@@ -231,6 +242,7 @@ pub(super) struct LiveText<'a> {
     pub(super) has_reply_boundary: bool,
     pub(super) uploads: &'a [crate::services::cluster::attachment_transfer::uploads::Upload],
     pub(super) merge_consecutive: bool,
+}
 }
 
 /// Admitted text and completed uploads outside recovery and restart drain may be offered.
@@ -244,7 +256,7 @@ fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
         && !restart.shutting_down.load(Relaxed)
 }
 
-fn readiness(live: &LiveText<'_>) -> Option<&'static str> {
+crate::router_upper_measure_visibility! { [], , fn readiness(live: &LiveText<'_>) -> Option<&'static str> {
     use crate::services::cluster::attachment_transfer::uploads::Upload;
     let completed: u64 = live
         .uploads
@@ -256,19 +268,22 @@ fn readiness(live: &LiveText<'_>) -> Option<&'static str> {
         .sum();
     (completed != live.message.attachments.len() as u64).then_some("uploads_not_ready")
 }
+}
 
-fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
+crate::router_upper_measure_visibility! { [], , fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
     super::super::message_handler::render_input_chunks(
         uploads,
         live.reply_context.map(str::to_string),
         live.text.to_string(),
     )
 }
+}
 
-fn handback(live: &LiveText<'_>) -> (crate::services::turn_orchestrator::Intervention, String) {
+crate::router_upper_measure_visibility! { [], , fn handback(live: &LiveText<'_>) -> (crate::services::turn_orchestrator::Intervention, String) {
     let spec = super::busy_queue::spec(live);
     let turn = format!("discord:{}:{}", live.channel_id, live.message.id);
     (spec.into_intervention(), turn)
+}
 }
 
 fn declined(live: &LiveText<'_>, veto: &'static str) {
@@ -309,7 +324,7 @@ pub(in crate::services::discord) async fn owner_takes(
         != Ok(false)
 }
 
-async fn attempt(
+crate::router_upper_measure_visibility! { [], , async fn attempt(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     live: &LiveText<'_>,
@@ -355,6 +370,7 @@ async fn attempt(
         name: shown_name(live.message).to_string(),
     };
     Some(inject_human_input(shared, &request, origin).await)
+}
 }
 
 /// The sender's name as this message shows it in Discord.

@@ -35,7 +35,12 @@ mod native_collector_tests;
 
 #[cfg(unix)]
 #[path = "watchers/lifecycle/watcher_install_fixture_tests.rs"]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod watcher_install_fixture;
+#[cfg(unix)]
+#[path = "watchers/lifecycle/watcher_install_fixture_tests.rs"]
+#[cfg(feature = "test-support")]
+pub mod watcher_install_fixture;
 
 #[cfg(test)]
 #[cfg(unix)]

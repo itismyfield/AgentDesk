@@ -1,11 +1,17 @@
 use super::*;
 
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord::router::message_handler) mod mailbox_reaction;
+#[cfg(feature = "test-support")]
+pub mod mailbox_reaction;
+#[cfg(not(feature = "test-support"))]
 mod queued_intake_cause;
+#[cfg(feature = "test-support")]
+pub mod queued_intake_cause;
 
 pub(in crate::services::discord::router::message_handler) use queued_intake_cause::QueuedIntakeCause;
 
-fn race_loss_persistence_failure(
+crate::router_upper_measure_visibility! { [], , fn race_loss_persistence_failure(
     channel_id: ChannelId,
     persistence_error: Option<&str>,
 ) -> Result<(), Error> {
@@ -17,6 +23,7 @@ fn race_loss_persistence_failure(
         channel_id.get()
     ))
     .into())
+}
 }
 
 fn input_refusal(reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>) -> bool {
@@ -39,7 +46,7 @@ fn race_loss_input_failure(
     .into())
 }
 
-async fn enqueue_race_loss_requeued_intervention(
+crate::router_upper_measure_visibility! { [], , async fn enqueue_race_loss_requeued_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -128,11 +135,13 @@ async fn enqueue_race_loss_requeued_intervention(
     }
     outcome
 }
+}
+crate::router_upper_measure_visibility! { [
 /// Runs the start-turn race-loss enqueue path (#3837): mailbox enqueue,
 /// queued-placeholder render, and queue-pending reaction lifecycle for a
 /// message that lost the mailbox start-turn claim.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn handle_race_loss_enqueue(
+], pub(super), async fn handle_race_loss_enqueue(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     token: &str,
@@ -618,6 +627,7 @@ pub(super) async fn handle_race_loss_enqueue(
         ),
     }
     return Ok(());
+}
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 use super::*;
 
+crate::router_upper_measure_visibility! { [
 /// Record the claimed request anchor and clear its previously stored idle card.
-pub(super) async fn bootstrap_claimed_turn(
+], pub(super), async fn bootstrap_claimed_turn(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     started: bool,
@@ -33,6 +34,7 @@ pub(super) async fn bootstrap_claimed_turn(
             http.clone(), pool, channel_id.get(),
         ).await;
     }
+}
 }
 
 #[cfg(test)]

@@ -16,9 +16,17 @@ use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, ReturnPlan, TurnHo
 use crate::services::{claude, claude_tui, codex, opencode, qwen};
 
 #[cfg(unix)]
+#[cfg(not(feature = "test-support"))]
 mod owner_input;
 #[cfg(unix)]
+#[cfg(feature = "test-support")]
+pub mod owner_input;
+#[cfg(unix)]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod start_failure;
+#[cfg(unix)]
+#[cfg(feature = "test-support")]
+pub mod start_failure;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use owner_input::hand_busy;
 #[cfg(unix)]
@@ -30,8 +38,14 @@ pub(in crate::services::discord) use owner_input::{
     install_root_recovery_launch, owner_drive as owner_drive_for_test, start_idle_for_test,
     wake_drive_for_test,
 };
+#[cfg(not(feature = "test-support"))]
 pub(super) mod replay_scope;
+#[cfg(feature = "test-support")]
+pub mod replay_scope;
+#[cfg(not(feature = "test-support"))]
 mod stream_json_turn;
+#[cfg(feature = "test-support")]
+pub mod stream_json_turn;
 pub(super) use stream_json_turn::AgyForeground;
 
 /// No input owner runs a turn off unix.
@@ -49,8 +63,9 @@ impl OwnerTurn {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone)]
-pub(super) struct StreamingTurn<'a> {
+], pub(super), struct StreamingTurn<'a> {
     pub pool: Option<&'a sqlx::PgPool>,
     pub registration_origin: Option<bool>,
     pub agy_foreground: Option<AgyForeground>,
@@ -84,6 +99,7 @@ pub(super) struct StreamingTurn<'a> {
     /// Pre-payload fence of a managed Claude TUI turn; only the Claude legacy driver reads it.
     pub submission: Option<&'a ManagedSubmission>,
 }
+}
 
 pub(super) async fn observe_codex_turn(
     provider: &ProviderKind,
@@ -106,38 +122,50 @@ pub(super) async fn observe_codex_turn(
     crate::services::discord::codex_absence::observe_turn(channel, tmux, token, episode).await
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) struct InputEffectProbe {
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), struct InputEffectProbe {
     pub channel: u64,
     /// Receives the thread the provider ran on, so a caller can tell it left the async task.
     pub entered: tokio::sync::oneshot::Sender<std::thread::ThreadId>,
     pub release: std::sync::mpsc::Receiver<()>,
     pub terminal_before_release: bool,
 }
-#[cfg(test)]
-pub(in crate::services::discord) static INPUT_EFFECT_PROBE: std::sync::Mutex<
+}
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), static INPUT_EFFECT_PROBE: std::sync::Mutex<
     Option<InputEffectProbe>,
 > = std::sync::Mutex::new(None);
+}
 #[cfg(test)]
 pub(super) type InputEffectObserver = Box<dyn FnOnce(String) + Send>;
-#[cfg(test)]
-pub(super) static INPUT_EFFECT_OBSERVER: std::sync::Mutex<Option<(u64, InputEffectObserver)>> =
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(super), static INPUT_EFFECT_OBSERVER: std::sync::Mutex<Option<(u64, InputEffectObserver)>> =
     std::sync::Mutex::new(None);
-#[cfg(test)]
-pub(super) struct SubmittedPrompt {
+}
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(super), struct SubmittedPrompt {
     pub prompt: String,
     pub system_prompt: Option<String>,
     pub session_id: Option<String>,
 }
-#[cfg(test)]
-pub(super) static INPUT_PROMPT_PROBE: std::sync::Mutex<
+}
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(super), static INPUT_PROMPT_PROBE: std::sync::Mutex<
     Option<(u64, tokio::sync::oneshot::Sender<SubmittedPrompt>)>,
 > = std::sync::Mutex::new(None);
+}
+crate::router_upper_measure_visibility! { [
 /// Provider dispatches a test counts on one channel; a counted dispatch with no effect probe left
 /// is refused, so a duplicate start never reaches the real provider.
-#[cfg(test)]
-pub(in crate::services::discord) static COUNTED_DISPATCHES: std::sync::Mutex<Option<(u64, usize)>> =
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), static COUNTED_DISPATCHES: std::sync::Mutex<Option<(u64, usize)>> =
     std::sync::Mutex::new(None);
+}
 #[cfg(test)]
 fn count_dispatch(channel: u64) -> Result<(), String> {
     let mut counted = COUNTED_DISPATCHES.lock().unwrap();
@@ -206,18 +234,24 @@ fn input_effect_probe(
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Stands in for the Claude driver inside the submission scope, on the real provider thread.
-#[cfg(test)]
-pub(in crate::services::discord) type ClaudeLegacyProbe =
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), type ClaudeLegacyProbe =
     Box<dyn FnOnce() -> Result<(), String> + Send>;
-#[cfg(test)]
-pub(in crate::services::discord) static CLAUDE_LEGACY_PROBE: std::sync::Mutex<
+}
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), static CLAUDE_LEGACY_PROBE: std::sync::Mutex<
     Option<(u64, ClaudeLegacyProbe)>,
 > = std::sync::Mutex::new(None);
-#[cfg(test)]
-pub(in crate::services::discord) static CLAUDE_LEGACY_DONE: std::sync::Mutex<
+}
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), static CLAUDE_LEGACY_DONE: std::sync::Mutex<
     Option<(u64, String)>,
 > = std::sync::Mutex::new(None);
+}
 #[cfg(test)]
 fn claude_legacy_probe(channel: u64) -> Option<Result<(), String>> {
     let mut slot = CLAUDE_LEGACY_PROBE.lock().unwrap();
@@ -245,9 +279,10 @@ pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// The bridge message for a provider `Err`. A prompt held before submit sends none, so the
 /// bridge keeps the Waiting row instead of finishing the turn as a provider failure.
-pub(super) fn producer_error(
+], pub(super), fn producer_error(
     submission: Option<&ManagedSubmission>,
     channel_id: u64,
     error: String,
@@ -283,8 +318,9 @@ pub(super) fn producer_error(
         exit_code: None,
     })
 }
+}
 
-pub(super) fn execute(
+crate::router_upper_measure_visibility! { [], pub(super), fn execute(
     turn: StreamingTurn<'_>,
     start: ReplayStart,
     sender: Sender<StreamMessage>,
@@ -298,6 +334,7 @@ pub(super) fn execute(
     {
         execute_inner(turn, start, sender, owner)
     }
+}
 }
 
 fn execute_inner(
@@ -585,8 +622,9 @@ fn herdr_turn(
     Err(refusal.to_string())
 }
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-mod herdr {
+], , mod herdr {
     use std::sync::{Arc, mpsc::Sender};
 
     use sqlx::PgPool;
@@ -694,10 +732,11 @@ mod herdr {
         })
     }
 
-    pub(super) struct BootPorts<'a> {
+    crate::router_upper_measure_visibility! { [], pub(super), struct BootPorts<'a> {
         pub(super) pool: &'a PgPool,
         pub(super) channel_id: u64,
         pub(super) shared: Option<&'a Arc<crate::services::discord::SharedData>>,
+    }
     }
 
     impl CodexHerdrPorts for BootPorts<'_> {
@@ -882,6 +921,7 @@ mod herdr {
             HerdrPaneReading::Unreadable("the pane gate did not confirm the execution".into())
         }
     }
+}
 }
 
 #[cfg(test)]

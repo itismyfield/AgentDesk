@@ -27,8 +27,9 @@ pub(super) enum ExecutionCleanup {
     Retired,
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(in crate::services::discord) struct ClearReport {
+], pub(in crate::services::discord), struct ClearReport {
     pub(super) execution: Option<ExecutionCleanup>,
     /// The durable next-launch fence was stored, independently of the old process cleanup.
     pub(super) conversation_reset: bool,
@@ -42,6 +43,7 @@ pub(in crate::services::discord) struct ClearReport {
     pub(super) end_unconfirmed: bool,
     /// The waiting messages the clear discarded; `None` when the mailbox could not say.
     pub(super) discarded: Option<BTreeSet<MessageId>>,
+}
 }
 
 impl ClearReport {

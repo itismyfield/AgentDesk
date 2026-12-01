@@ -111,6 +111,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "adk-router-upper-measure"
+version = "0.0.0"
+dependencies = [
+ "adk-base",
+ "adk-discord",
+ "adk-engine",
+ "adk-runtime",
+ "adk-store",
+ "adk-test-support",
+ "agentdesk",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "chrono",
+ "clap",
+ "dashmap 6.2.1",
+ "futures",
+ "hex",
+ "libc",
+ "notify",
+ "poise",
+ "regex",
+ "reqwest",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "serenity",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "adk-runtime"
 version = "0.1.3"
 dependencies = [

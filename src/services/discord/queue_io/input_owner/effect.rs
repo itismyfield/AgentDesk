@@ -330,7 +330,10 @@ pub(crate) fn cold_claude(
 }
 
 mod claude;
+#[cfg(not(feature = "test-support"))]
 mod codex;
+#[cfg(feature = "test-support")]
+pub mod codex;
 #[cfg(test)]
 #[path = "effect/herdr_fixture_tests.rs"]
 mod herdr;

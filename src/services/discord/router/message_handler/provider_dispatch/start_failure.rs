@@ -8,16 +8,18 @@ use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
 use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum Kind {
+], pub(in crate::services::discord), enum Kind {
     Opaque,
     ProviderUnsupported,
     EndpointNotLocal,
     ExecutorNotWired,
     HostedHerdrUnconfigured,
 }
-pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<Kind> {
+}
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), fn confirmed(refusal: &HerdrRefusal) -> Option<Kind> {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     match refusal {
         HerdrRefusal::ProviderUnsupported { .. } => Some(Kind::ProviderUnsupported),
@@ -29,13 +31,16 @@ pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<
         _ => None,
     }
 }
+}
 type Shared = Arc<crate::services::discord::SharedData>;
 
 /// A start whose recorded execution this owner can never recover: nothing was sent.
 pub(super) const RECOVERY_REFUSED: &str = "NotSent(\"hosted_recovery_refused\")";
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Default)]
-pub(super) struct MissingRecovery(Arc<std::sync::atomic::AtomicBool>);
+], pub(super), struct MissingRecovery(Arc<std::sync::atomic::AtomicBool>);
+}
 impl MissingRecovery {
     pub(super) fn repaired(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Acquire)
@@ -70,8 +75,9 @@ pub(super) async fn greeting_permit(
     Err("NotSent(\"owner_start_failed\")".into())
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone)]
-pub(super) struct Failure {
+], pub(super), struct Failure {
     mailbox: ChannelMailboxHandle,
     front: Front,
     number: u64,
@@ -79,8 +85,9 @@ pub(super) struct Failure {
     recovery: MissingRecovery,
     notice: Arc<tokio::sync::Mutex<Option<String>>>,
 }
+}
 impl Failure {
-    pub(super) fn claimed(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Self {
+    crate::router_upper_measure_visibility! { [], pub(super), fn claimed(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Self {
         Self {
             recovery: MissingRecovery::default(),
             notice: Arc::default(),
@@ -91,6 +98,7 @@ impl Failure {
                 .chain(claim.followers().iter().cloned())
                 .collect(),
         }
+    }
     }
     pub(super) fn owner(owner: &OwnerTurn) -> Self {
         Self::claimed(owner.mailbox(), owner.claim()).with_recovery(owner.recovery.clone())
@@ -597,13 +605,17 @@ type CommitGate = (
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
-#[cfg(test)]
-pub(in crate::services::discord) static COMMIT_GATE: std::sync::Mutex<Option<CommitGate>> =
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), static COMMIT_GATE: std::sync::Mutex<Option<CommitGate>> =
     std::sync::Mutex::new(None);
+}
 
-#[cfg(test)]
-pub(in crate::services::discord) static BRIDGE_GATE: std::sync::Mutex<Option<CommitGate>> =
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), static BRIDGE_GATE: std::sync::Mutex<Option<CommitGate>> =
     std::sync::Mutex::new(None);
+}
 
 async fn token_released(
     shared: &Shared,
@@ -640,9 +652,11 @@ type FactSender = (
     u64,
     tokio::sync::mpsc::UnboundedSender<(String, &'static str)>,
 );
-#[cfg(test)]
-pub(in crate::services::discord) static FACTS: std::sync::Mutex<Option<FactSender>> =
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), static FACTS: std::sync::Mutex<Option<FactSender>> =
     std::sync::Mutex::new(None);
+}
 #[cfg(test)]
 fn fact(channel: poise::serenity_prelude::ChannelId, nonce: &str, event: &'static str) {
     if let Some((_, sender)) = FACTS

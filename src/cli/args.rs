@@ -17,8 +17,9 @@ struct Cli {
     command: Option<Commands>,
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Subcommand)]
-pub(crate) enum Commands {
+], pub(crate), enum Commands {
     /// Start Discord bot server(s)
     Dcserver(DcserverArgs),
     /// Write an isolated instance credential from stdin
@@ -178,6 +179,7 @@ pub(crate) enum Commands {
     Herdr(crate::cli::herdr::HerdrArgs),
     /// Ask the operator to decide, and read a Decision request
     Decision(crate::cli::decision::DecisionArgs),
+}
 }
 
 /// Subcommands for `adk query` (issue #2651).

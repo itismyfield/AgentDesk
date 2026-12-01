@@ -635,8 +635,9 @@ impl OwnedRequest {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Waits for the previous owner to retire; beginning still needs the exact permit.
-pub(super) async fn wait_for_retry_owner(
+], pub(super), async fn wait_for_retry_owner(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -666,6 +667,7 @@ pub(super) async fn wait_for_retry_owner(
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+}
 }
 
 pub(super) fn retrying() -> bool {

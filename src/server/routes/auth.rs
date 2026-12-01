@@ -293,10 +293,12 @@ fn refuse_human_input_caller(
         .into_response()
 }
 
+crate::router_upper_measure_visibility! { [
 /// Loopback socket peer for tests that drive the HTTP routes in-process.
-#[cfg(test)]
-pub(crate) fn loopback_peer() -> axum::extract::ConnectInfo<SocketAddr> {
+#[cfg(any(test, feature = "test-support"))]
+], pub(crate), fn loopback_peer() -> axum::extract::ConnectInfo<SocketAddr> {
     axum::extract::ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0)))
+}
 }
 
 #[cfg(test)]

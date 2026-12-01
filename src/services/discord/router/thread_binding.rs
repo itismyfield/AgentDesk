@@ -2,9 +2,10 @@ use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 use std::sync::Arc;
 
+crate::router_upper_measure_visibility! { [
 /// Dispatch info returned by the card-thread internal API.
 #[derive(Debug, Clone, Default)]
-pub(super) struct DispatchInfo {
+], pub(super), struct DispatchInfo {
     pub(super) card_id: Option<String>,
     pub(super) card_title: Option<String>,
     pub(super) dispatch_title: Option<String>,
@@ -21,6 +22,7 @@ pub(super) struct DispatchInfo {
     pub(super) discord_channel_alt: Option<String>,
     /// #259: Dispatch context JSON — used to extract worktree_path for session CWD.
     pub(super) context: Option<String>,
+}
 }
 
 pub(super) async fn lookup_dispatch_info(api_port: u16, dispatch_id: &str) -> Option<DispatchInfo> {

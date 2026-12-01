@@ -7,5 +7,9 @@ mod epoch_tests;
 #[path = "engine/ops/exec_ops/exec_allowlist_tests.rs"]
 mod exec_allowlist_tests;
 #[path = "ke_engine_test_support.rs"]
+#[cfg(not(feature = "test-support"))]
 mod test_support;
+#[path = "ke_engine_test_support.rs"]
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub(crate) use test_support::policy_engine;

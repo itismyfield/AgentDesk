@@ -131,18 +131,20 @@ pub(in crate::services::discord) fn owner_headless_turn(
     }
 }
 
-pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReservation {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), fn reserve_headless_turn() -> HeadlessTurnReservation {
     HeadlessTurnReservation {
         user_msg_id: next_headless_turn_message_id(),
         placeholder_msg_id: next_headless_turn_message_id(),
         admission: TurnAdmissionOrder::Immediate,
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Waits out the channel's session transition, then claims the mailbox slot for a reserved
 /// headless turn in the reservation's admission order, or as the owner's granted `front`; the
 /// guard is held until the start ends.
-pub(in crate::services::discord) async fn claim_reserved_headless_turn(
+], pub(in crate::services::discord), async fn claim_reserved_headless_turn(
     shared: &SharedData,
     channel_id: ChannelId,
     request_owner: UserId,
@@ -179,6 +181,7 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
         return Err(HeadlessTurnStartError::Conflict(error));
     }
     Ok((transition, cancel_token))
+}
 }
 
 // idle/턴수와 무관하게 resume id를 보존한다. 명시적 초기화는 !clear 또는 /clear로 한다.
@@ -437,7 +440,7 @@ pub(super) async fn emit_session_strategy_lifecycle(
     }
 }
 
-pub(super) fn should_emit_session_strategy_lifecycle(
+crate::router_upper_measure_visibility! { [], pub(super), fn should_emit_session_strategy_lifecycle(
     provider_session_id: Option<&str>,
     reason: &str,
     cli_was_just_spawned: bool,
@@ -451,8 +454,9 @@ pub(super) fn should_emit_session_strategy_lifecycle(
     // in-memory session_id was None before fetching the persisted provider id.
     reason == "db_provider_session_restored"
 }
+}
 
-pub(super) fn session_strategy_lifecycle_event(
+crate::router_upper_measure_visibility! { [], pub(super), fn session_strategy_lifecycle_event(
     provider_session_id: Option<&str>,
     reason: &'static str,
     recovery_message_count: Option<usize>,
@@ -467,14 +471,16 @@ pub(super) fn session_strategy_lifecycle_event(
         TurnEvent::SessionFresh(details)
     }
 }
+}
 
-pub(super) fn cli_just_spawned_for_emit(tmux_session_name: Option<&str>) -> bool {
+crate::router_upper_measure_visibility! { [], pub(super), fn cli_just_spawned_for_emit(tmux_session_name: Option<&str>) -> bool {
     match tmux_session_name {
         Some(name) if !name.trim().is_empty() => {
             !crate::services::platform::tmux::has_session(name)
         }
         _ => true,
     }
+}
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -592,7 +598,7 @@ async fn intake_runtime_transition_with_guard(
     }
 }
 
-pub(crate) async fn try_intake_runtime_transition_after_redirect(
+crate::router_upper_measure_visibility! { [], pub(crate), async fn try_intake_runtime_transition_after_redirect(
     shared: &Arc<SharedData>,
     effective_channel_id: ChannelId,
     fallback_state: (Option<String>, bool, String),
@@ -606,6 +612,7 @@ pub(crate) async fn try_intake_runtime_transition_after_redirect(
         intake_runtime_transition_with_guard(shared, effective_channel_id, fallback_state, guard)
             .await,
     )
+}
 }
 
 pub(in crate::services::discord) async fn release_mailbox_after_placeholder_post_failure(

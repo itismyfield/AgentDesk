@@ -1,6 +1,6 @@
 use super::*;
 
-fn apply_bound_notice_edit_result(
+crate::router_upper_measure_visibility! { [], , fn apply_bound_notice_edit_result(
     provider: &ProviderKind,
     channel_id: ChannelId,
     user_msg_id: MessageId,
@@ -41,11 +41,13 @@ fn apply_bound_notice_edit_result(
         }
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Reuse the retry input's bound busy notice rather than posting a card per attempt.
 /// A confirmed-missing or released notice falls through to a replacement card, which the next
 /// bind adopts with the same retry budget.
-pub(super) async fn reuse_bound_busy_notice(
+], pub(super), async fn reuse_bound_busy_notice(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -107,6 +109,7 @@ pub(super) async fn reuse_bound_busy_notice(
         );
     }
     Some(existing)
+}
 }
 
 #[cfg(test)]

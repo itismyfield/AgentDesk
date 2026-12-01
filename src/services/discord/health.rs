@@ -24,14 +24,26 @@ pub(in crate::services::discord) mod boot_hold;
 mod consumer_ports;
 pub(super) use consumer_ports::registry_for;
 pub(crate) use consumer_ports::resume_ports;
+#[cfg(not(feature = "test-support"))]
 mod headless_turn;
+#[cfg(feature = "test-support")]
+pub mod headless_turn;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod liveness_authority;
+#[cfg(feature = "test-support")]
+pub mod liveness_authority;
 pub(in crate::services::discord) mod mailbox;
+#[cfg(not(feature = "test-support"))]
 mod managed_reset_port;
+#[cfg(feature = "test-support")]
+pub mod managed_reset_port;
 pub(crate) use managed_reset_port::slot_row_host_refusal;
 pub(crate) mod o_transition;
 mod provider_probe;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod runtime_registry;
+#[cfg(feature = "test-support")]
+pub mod runtime_registry;
 // #5071 T4-B2c (4987 S1): the relay-reachability observation library and
 // task. Unix-gated because its transcript coordinate is the `(dev, ino)`
 // file identity of 4987 §-1.3, and no stable Windows equivalent exists through
@@ -43,10 +55,17 @@ pub(crate) mod runtime_registry;
 // B6 remains the first slice allowed to compose any of it into a production
 // verdict, so production verdicts are unchanged.
 #[cfg(unix)]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod reachability;
+#[cfg(unix)]
+#[cfg(feature = "test-support")]
+pub mod reachability;
 #[path = "health/rebind_request.rs"]
 mod rebind_request;
+#[cfg(not(feature = "test-support"))]
 mod recovery;
+#[cfg(feature = "test-support")]
+pub mod recovery;
 mod redaction;
 mod relay_auto_heal;
 // Await the existing periodic pass without spawning an unowned test task.
@@ -68,15 +87,25 @@ mod routine_reset;
 pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
 pub(crate) use routine_process::cancel_routine_process_turn;
 mod channel_home_seed;
+#[cfg(not(feature = "test-support"))]
 mod runtime_resolve;
+#[cfg(feature = "test-support")]
+pub mod runtime_resolve;
 pub(crate) use channel_home_seed::inspect_at_boot as inspect_channel_home_seed_at_boot;
 mod session_enrichment;
+#[cfg(not(feature = "test-support"))]
 mod snapshot;
+#[cfg(feature = "test-support")]
+pub mod snapshot;
 mod stall_liveness;
 mod stall_verdict;
 pub(in crate::services::discord) mod tail_evidence;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub mod test_support;
 #[path = "health/recovery/tick_mailboxes.rs"]
 mod tick_mailboxes;
 pub(in crate::services::discord) use tail_evidence::TailObservation;
@@ -92,7 +121,10 @@ pub(in crate::services::discord) use transcript_binding_stall::o_owns;
 pub(in crate::services::discord) use transcript_binding_stall::o_witness_backdate_for_tests;
 mod thread_turn;
 pub(crate) use thread_turn::ThreadTurnRuntime;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services) mod turn_deliver;
+#[cfg(feature = "test-support")]
+pub mod turn_deliver;
 mod unbound_owners;
 mod unpaired_active_token;
 pub(in crate::services::discord) use super::shared_state::health_ports::UnboundRuntimeSnapshot;
@@ -193,7 +225,10 @@ pub(crate) use recovery::{
 pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
 #[cfg(test)]
 pub(crate) use runtime_resolve::owner_runtime_for_tests;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod routine_ports;
+#[cfg(feature = "test-support")]
+pub mod routine_ports;
 pub use runtime_resolve::resolve_bot_http;
 use runtime_resolve::{resolve_direct_channel_runtime, resolve_direct_channel_shared};
 pub(crate) use runtime_resolve::{resolve_intake_worker_runtime, resolve_utility_bot_http};
@@ -401,6 +436,7 @@ impl UtilityBotRuntime {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Result of resolving one utility bot's Discord user id.
 ///
 /// `Unconfigured` is a stable absence: there is no HTTP client for that bot, so
@@ -411,10 +447,11 @@ impl UtilityBotRuntime {
 /// sender-identity decision must defer rather than treating that transient miss
 /// as "not this utility bot".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UtilityBotUserIdResolution {
+], pub(crate), enum UtilityBotUserIdResolution {
     Resolved(u64),
     Unconfigured,
     Unavailable,
+}
 }
 
 impl UtilityBotUserIdResolution {

@@ -22,7 +22,10 @@ use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store};
 // the reconciler's private target store and persistence helpers.
 mod orphan_sweep;
 // #4554: mailbox-truth repair is isolated to keep this giant module net-zero.
+#[cfg(not(feature = "test-support"))]
 mod api;
+#[cfg(feature = "test-support")]
+pub mod api;
 mod apply;
 mod injected;
 pub use api::*;

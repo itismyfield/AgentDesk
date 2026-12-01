@@ -1,6 +1,9 @@
 //! Org read ownership. Auth readers receive only owned projections.
 mod auth_projection;
+#[cfg(not(feature = "test-support"))]
 mod document;
+#[cfg(feature = "test-support")]
+pub mod document;
 
 pub use auth_projection::{
     AuthCatalogSnapshot, PrimaryProfileMap, ProfileBindingInput, configured_auth_profile,

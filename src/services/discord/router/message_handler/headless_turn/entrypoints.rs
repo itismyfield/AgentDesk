@@ -1,7 +1,8 @@
 use super::*;
 
+crate::router_upper_measure_visibility! { [
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn start_reserved_headless_turn_with_owner(
+], pub(in crate::services::discord), async fn start_reserved_headless_turn_with_owner(
     ctx: &serenity::Context,
     channel_id: ChannelId,
     prompt: &str,
@@ -34,6 +35,7 @@ pub(in crate::services::discord) async fn start_reserved_headless_turn_with_owne
         false,
     ))
     .await
+}
 }
 
 /// An owner front kept with a start's provenance starts as its legacy start would, under the
@@ -97,9 +99,10 @@ async fn owner_start_context(
     context
 }
 
+crate::router_upper_measure_visibility! { [
 /// The session key a headless turn runs under: its snapshot's or fresh routine's own label names
 /// it, else the channel does.
-pub(super) async fn headless_session_key(
+], pub(super), async fn headless_session_key(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     provider: &ProviderKind,
@@ -108,6 +111,7 @@ pub(super) async fn headless_session_key(
 ) -> Option<String> {
     let basis = headless_session_basis(metadata, label);
     build_adk_session_key(shared, channel, provider, basis.as_deref()).await
+}
 }
 
 /// The session key a kept start's headless turn runs under, built as that turn builds it.
@@ -139,9 +143,10 @@ pub(in crate::services::discord) async fn owner_start_takes_channel(
 #[derive(Debug)]
 pub(in crate::services::discord) struct Unnamed;
 
+crate::router_upper_measure_visibility! { [
 /// The tmux pane a kept start's headless turn takes, named as that turn names it, and whether it is
 /// the channel's own pane; `None` for a process routine or a provider with no managed pane.
-pub(in crate::services::discord) async fn owner_start_pane(
+], pub(in crate::services::discord), async fn owner_start_pane(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     context: &serde_json::Value,
@@ -163,6 +168,7 @@ pub(in crate::services::discord) async fn owner_start_pane(
     };
     let own = named.is_some_and(|name| provider.build_tmux_session_name(name) == pane);
     Ok(Some((pane, own)))
+}
 }
 
 /// The channel name a headless start names its pane by: the session's, else its hint, else the

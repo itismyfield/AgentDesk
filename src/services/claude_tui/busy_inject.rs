@@ -10,7 +10,10 @@ pub use ownership::{
     draft_sighting_in_session,
 };
 mod receipt;
+#[cfg(not(feature = "test-support"))]
 mod submit;
+#[cfg(feature = "test-support")]
+pub mod submit;
 #[cfg(test)]
 pub(crate) use submit::inject;
 #[cfg(unix)]

@@ -181,7 +181,7 @@ pub(in crate::services::discord) async fn fallback_channel_name_for_feature_togg
         })
 }
 
-pub(in crate::services::discord) async fn channel_fast_mode_setting(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn channel_fast_mode_setting(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
 ) -> Option<bool> {
@@ -194,6 +194,7 @@ pub(in crate::services::discord) async fn channel_fast_mode_setting(
                 .and_then(|parent| settings.channel_fast_modes.get(&parent.get().to_string()))
         })
         .copied()
+}
 }
 
 pub(in crate::services::discord) async fn channel_codex_goals_setting(

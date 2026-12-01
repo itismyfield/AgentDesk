@@ -17,13 +17,23 @@ macro_rules! log_info_event {
 }
 
 pub(in crate::services::discord) mod autocomplete;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
 mod cancel_backstop_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub mod cancel_backstop_tests;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use cancel_backstop_tests::slash_clear_for_test;
 mod command_policy;
+#[cfg(not(feature = "test-support"))]
 mod config;
+#[cfg(feature = "test-support")]
+pub mod config;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod control;
+#[cfg(feature = "test-support")]
+pub mod control;
 mod diagnostics;
 mod fast_mode;
 mod goals;
@@ -37,9 +47,15 @@ mod restart;
 mod session;
 mod sidecar;
 mod skill;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod stop;
+#[cfg(feature = "test-support")]
+pub mod stop;
 mod system_prompt;
+#[cfg(not(feature = "test-support"))]
 mod text_commands;
+#[cfg(feature = "test-support")]
+pub mod text_commands;
 mod tmux_recreate;
 mod tool_call;
 mod tui_passthrough;

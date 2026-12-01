@@ -40,13 +40,15 @@ impl RuntimeRegistrySlot {
 
 static REGISTRY: RuntimeRegistrySlot = RuntimeRegistrySlot(Mutex::new(None));
 
-pub(crate) fn publish_runtime_registry(registry: &Arc<HealthRegistry>) {
+crate::router_upper_measure_visibility! { [], pub(crate), fn publish_runtime_registry(registry: &Arc<HealthRegistry>) {
     install_runtime_registry_accessor(registry_port);
     REGISTRY.publish(registry);
 }
+}
 
-pub(crate) fn runtime_registry() -> Option<Arc<HealthRegistry>> {
+crate::router_upper_measure_visibility! { [], pub(crate), fn runtime_registry() -> Option<Arc<HealthRegistry>> {
     REGISTRY.get()
+}
 }
 
 fn registry_port() -> Option<Arc<dyn RuntimeRegistryPort>> {

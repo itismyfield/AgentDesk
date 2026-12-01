@@ -31,13 +31,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-pub(in crate::services::discord) const NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), const NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
+}
 const PROMPT: &str = "canary clear before the first new input\n한글";
 const AFTER_CLEAR: &str = "first instruction after clear";
 pub(in crate::services::discord) const NEW_NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c744";
 const TEST_BOT: &str = "e51-isolated-test-bot";
 
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod absent_launch_tests;
+#[cfg(feature = "test-support")]
+pub mod absent_launch_tests;
 
 struct SourceMode(Option<CodexSourceMode>);
 
@@ -116,7 +120,7 @@ struct Isolation {
     _live: crate::config_live_reload::TestLiveGuard,
 }
 
-pub(in crate::services::discord) struct CanaryFixture {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), struct CanaryFixture {
     pub(in crate::services::discord) fake: FakeTmux,
     pub(in crate::services::discord) shared: Arc<SharedData>,
     pub(in crate::services::discord) context: BindingContext,
@@ -133,6 +137,7 @@ pub(in crate::services::discord) struct CanaryFixture {
     _binding_env: crate::config::TestEnvVarGuard,
     _hosting: Hosting,
     _isolation: Isolation,
+}
 }
 
 impl CanaryFixture {

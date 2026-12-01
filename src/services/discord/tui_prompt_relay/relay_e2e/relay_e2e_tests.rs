@@ -29,7 +29,11 @@ mod codex_o_handoff_replay;
 #[path = "consumed_command_guard_e2e_tests.rs"]
 mod consumed_command_guard_e2e;
 #[path = "discord_mock.rs"]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod discord_mock;
+#[path = "discord_mock.rs"]
+#[cfg(feature = "test-support")]
+pub mod discord_mock;
 #[cfg(unix)]
 #[path = "idle_phase_split_tests.rs"]
 mod idle_phase_split;

@@ -8,12 +8,21 @@ use crate::services::provider::ProviderRuntimeExt;
 mod admission;
 #[cfg(unix)]
 use admission::owner_start;
+#[cfg(not(feature = "test-support"))]
 mod replay_start;
+#[cfg(feature = "test-support")]
+pub mod replay_start;
 use replay_start::take_session_retry_context;
 
 mod isolated_context;
+#[cfg(not(feature = "test-support"))]
 mod process_mailbox;
+#[cfg(feature = "test-support")]
+pub mod process_mailbox;
+#[cfg(not(feature = "test-support"))]
 mod routine_metadata;
+#[cfg(feature = "test-support")]
+pub mod routine_metadata;
 use routine_metadata::{
     fresh_routine_turn, headless_session_basis, routine_metadata_agent_id,
     routine_metadata_role_binding, routine_tmux_session_name, scheduled_snapshot_session_label,
@@ -22,14 +31,19 @@ use routine_metadata::{
 
 use routine_metadata::persist_boundary_before_provider_clear;
 
+#[cfg(not(feature = "test-support"))]
 mod entrypoints;
+#[cfg(feature = "test-support")]
+pub mod entrypoints;
 pub(in crate::services::discord) use entrypoints::*;
 
+crate::router_upper_measure_visibility! { [
 /// Each start's resolved role, session key, tmux session, channel name, workspace, source and
 /// session.
-#[cfg(test)]
-pub(in crate::services::discord) static STARTS_RESOLVED: std::sync::Mutex<Vec<(u64, String)>> =
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), static STARTS_RESOLVED: std::sync::Mutex<Vec<(u64, String)>> =
     std::sync::Mutex::new(Vec::new());
+}
 
 #[allow(clippy::too_many_arguments)]
 async fn start_reserved_headless_turn_admitted(

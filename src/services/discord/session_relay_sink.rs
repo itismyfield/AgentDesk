@@ -57,7 +57,10 @@ mod delivery_outcome_classify;
 mod idle_jsonl;
 #[cfg(test)]
 pub(in crate::services::discord) use idle_jsonl::idle_range_is_committed;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod journal;
+#[cfg(feature = "test-support")]
+pub mod journal;
 mod short_controller;
 #[path = "session_relay_sink/supervision.rs"]
 mod supervision;
@@ -134,7 +137,7 @@ pub(in crate::services::discord) struct SessionBoundDiscordRelaySink {
 }
 
 impl SessionBoundDiscordRelaySink {
-    pub(in crate::services::discord) fn new(health_registry: Arc<HealthRegistry>) -> Self {
+    crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), fn new(health_registry: Arc<HealthRegistry>) -> Self {
         Self {
             health_registry,
             frames_total: AtomicU64::new(0),
@@ -151,6 +154,7 @@ impl SessionBoundDiscordRelaySink {
             #[cfg(test)]
             test_force_legacy_replace: false,
         }
+    }
     }
 
     /// Commit a confirmed idle/catch-up delivery in the frame's ordered JSONL

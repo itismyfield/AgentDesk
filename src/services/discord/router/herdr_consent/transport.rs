@@ -16,9 +16,10 @@ use crate::services::session_host::policy::{
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
-pub(super) struct LiveCards {
+crate::router_upper_measure_visibility! { [], pub(super), struct LiveCards {
     pub http: Arc<serenity::Http>,
     pub channel: serenity::ChannelId,
+}
 }
 fn components(card: &Card) -> Vec<serenity::CreateActionRow> {
     if card.buttons.is_empty() {

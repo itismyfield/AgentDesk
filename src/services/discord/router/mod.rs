@@ -1,19 +1,50 @@
 mod authorization;
+#[cfg(not(feature = "test-support"))]
 mod dispatch_trigger;
+#[cfg(feature = "test-support")]
+pub mod dispatch_trigger;
 mod enqueue_loss;
 #[cfg(unix)]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod herdr_consent;
+#[cfg(unix)]
+#[cfg(feature = "test-support")]
+pub mod herdr_consent;
+#[cfg(not(feature = "test-support"))]
 mod intake_dispatch;
+#[cfg(feature = "test-support")]
+pub mod intake_dispatch;
+#[cfg(not(feature = "test-support"))]
 mod intake_gate;
+#[cfg(feature = "test-support")]
+pub mod intake_gate;
+#[cfg(not(feature = "test-support"))]
 mod intake_queue_transaction;
+#[cfg(feature = "test-support")]
+pub mod intake_queue_transaction;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod message_handler;
+#[cfg(feature = "test-support")]
+pub mod message_handler;
 mod ports;
 use crate::services::discord::queue_reactions::queue_status_presentation;
 pub(in crate::services::discord) use message_handler::input_payload;
+#[cfg(not(feature = "test-support"))]
 mod response_format;
+#[cfg(feature = "test-support")]
+pub mod response_format;
+#[cfg(not(feature = "test-support"))]
 mod thread_binding;
+#[cfg(feature = "test-support")]
+pub mod thread_binding;
+#[cfg(not(feature = "test-support"))]
 mod transition_wake;
+#[cfg(feature = "test-support")]
+pub mod transition_wake;
+#[cfg(not(feature = "test-support"))]
 mod turn_start;
+#[cfg(feature = "test-support")]
+pub mod turn_start;
 
 pub(crate) use crate::services::cluster::intake_turn::IntakeExecution;
 pub(crate) use crate::services::cluster::intake_turn::TurnKind;

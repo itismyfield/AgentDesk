@@ -2,10 +2,12 @@
 use super::super::{ChannelId, SharedData};
 use std::sync::Arc;
 
+crate::router_upper_measure_visibility! { [
 /// Declared before the transition guard, so every return releases that guard first.
-pub(crate) struct SessionTransitionCompletion<'a> {
+], pub(crate), struct SessionTransitionCompletion<'a> {
     shared: &'a Arc<SharedData>,
     channel: ChannelId,
+}
 }
 
 impl<'a> SessionTransitionCompletion<'a> {

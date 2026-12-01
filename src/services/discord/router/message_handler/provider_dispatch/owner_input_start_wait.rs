@@ -4,7 +4,7 @@ use super::{
     claude_handoff, owned_busy::dead_bound, start_target,
 };
 
-pub(super) enum Observed {
+crate::router_upper_measure_visibility! { [], pub(super), enum Observed {
     Legacy,
     Refused,
     Native(Screen),
@@ -12,6 +12,7 @@ pub(super) enum Observed {
     Unrecovered(String),
     /// This owner can never recover the channel's Bound execution.
     Reject(String),
+}
 }
 
 impl Observed {
@@ -47,14 +48,16 @@ pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Scre
         .then_some(Screen::Blocked)
 }
 
+crate::router_upper_measure_visibility! { [
 /// Whether a start of `origin` runs under the channel's key; `None`: a routine's own context says.
 /// An effort continuation resumes the channel's own session.
-pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
+], pub(super), fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
     use super::InputOrigin::{EffortContinue, HttpStart, Routine};
     match origin {
         Routine => None,
         origin => Some(origin.is_person() || origin == HttpStart || origin == EffortContinue),
     }
+}
 }
 
 /// A Herdr start under the channel's key reads its current execution; a watch never reuses an old
@@ -152,17 +155,20 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// A rollout's Idle or Busy reads its last turn, never that the execution still runs: on a Bound
 /// row it counts only while that execution is alive.
-fn live_rollout(screen: Screen, bound: bool, alive: bool) -> Screen {
+], , fn live_rollout(screen: Screen, bound: bool, alive: bool) -> Screen {
     match screen {
         Screen::Ready | Screen::Blocked if bound && !alive => Screen::Unknown,
         screen => screen,
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Whether the host's Bound execution still runs at its exact endpoint; an unread one does not.
-async fn execution_alive(host: &TurnHost) -> bool {
+], , async fn execution_alive(host: &TurnHost) -> bool {
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
     use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
 
@@ -193,11 +199,13 @@ async fn execution_alive(host: &TurnHost) -> bool {
     .await
     .unwrap_or(false)
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// How a start that read its channel's execution waits: Ready goes on, a refusal is settled after
 /// claim, and anything else is watched by `observe` itself, so each look asks the recovery again.
 /// The watch carries the read that held the start, an unrecovered execution's as `Unknown`.
-pub(super) fn wait(
+], pub(super), fn wait(
     observed: Observed,
     shared: &Shared,
     channel: ChannelId,
@@ -225,6 +233,7 @@ pub(super) fn wait(
         })
     };
     super::Wait::Watch(cause, Box::new(read))
+}
 }
 
 /// A waiting recovery's reason reaches info once per change; a repeated one stays at debug.

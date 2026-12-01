@@ -2,9 +2,17 @@
 #[path = "tui_followup/busy_refusal_reply_tests.rs"]
 mod busy_refusal_reply_tests;
 #[path = "tui_followup/codex_observation.rs"]
+#[cfg(not(feature = "test-support"))]
 mod codex_observation;
+#[path = "tui_followup/codex_observation.rs"]
+#[cfg(feature = "test-support")]
+pub mod codex_observation;
 #[path = "tui_followup/nameless_gate.rs"]
+#[cfg(not(feature = "test-support"))]
 mod nameless_gate;
+#[path = "tui_followup/nameless_gate.rs"]
+#[cfg(feature = "test-support")]
+pub mod nameless_gate;
 #[cfg(all(test, unix))]
 pub(super) use codex_observation::observe_codex_tui_rollout_state_for_cwd_with_sessions;
 #[cfg(unix)]
@@ -24,7 +32,10 @@ pub(super) const CLAUDE_TUI_BUSY_FOLLOWUP_DEDUP_NOTICE: &str =
     "📬 방금 동일한 메시지가 큐에 적재되어 중복으로 무시했습니다. 큐 결과를 기다려 주세요.";
 pub(super) const CLAUDE_TUI_BUSY_FOLLOWUP_QUEUE_UNREACHABLE_NOTICE: &str =
     "⚠ 내부 처리 큐에 접근하지 못해 이 메시지를 적재하지 못했습니다. 잠시 후 다시 보내 주세요.";
+#[cfg(not(feature = "test-support"))]
 mod busy_notice;
+#[cfg(feature = "test-support")]
+pub mod busy_notice;
 pub(super) use busy_notice::claude_tui_busy_followup_refusal_notice;
 
 #[cfg(unix)]
@@ -62,8 +73,9 @@ impl ClaudeTuiBusyFollowupDiagnostic {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-pub(super) fn classify_inflight_diagnostic_state(
+], pub(super), fn classify_inflight_diagnostic_state(
     inflight: Option<&InflightTurnState>,
 ) -> &'static str {
     let Some(inflight) = inflight else {
@@ -95,20 +107,23 @@ pub(super) fn classify_inflight_diagnostic_state(
         "present"
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct HostedTuiPromptReadinessSnapshot {
+], pub(super), struct HostedTuiPromptReadinessSnapshot {
     pub(super) prompt_marker_detected: bool,
     pub(super) prompt_draft_detected: bool,
     pub(super) tmux_pane_alive: bool,
     pub(super) capture_available: bool,
     pub(super) pane_tail: String,
 }
+}
 
 #[cfg(unix)]
 impl HostedTuiPromptReadinessSnapshot {
-    pub(super) fn jsonl_authoritative(tmux_pane_alive: bool) -> Self {
+    crate::router_upper_measure_visibility! { [], pub(super), fn jsonl_authoritative(tmux_pane_alive: bool) -> Self {
         Self {
             prompt_marker_detected: false,
             prompt_draft_detected: false,
@@ -117,10 +132,12 @@ impl HostedTuiPromptReadinessSnapshot {
             pane_tail: "<not captured; JSONL turn state is authoritative>".to_string(),
         }
     }
+    }
 }
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-pub(super) fn classify_claude_tui_followup_submission(
+], pub(super), fn classify_claude_tui_followup_submission(
     snapshot: &HostedTuiPromptReadinessSnapshot,
     watcher_state: &'static str,
     watcher_owner_channel_id: Option<u64>,
@@ -148,9 +165,11 @@ pub(super) fn classify_claude_tui_followup_submission(
         pane_tail: snapshot.pane_tail.clone(),
     })
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-pub(super) fn hosted_tui_draft_should_enter_provider_recovery(
+], pub(super), fn hosted_tui_draft_should_enter_provider_recovery(
     provider: &ProviderKind,
     snapshot: &HostedTuiPromptReadinessSnapshot,
 ) -> bool {
@@ -159,7 +178,9 @@ pub(super) fn hosted_tui_draft_should_enter_provider_recovery(
         && snapshot.prompt_marker_detected
         && snapshot.prompt_draft_detected
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// #3208: resolve the JSONL transcript for the Claude TUI session that is
 /// *actually* serving this channel's tmux session.
 ///
@@ -203,9 +224,9 @@ pub(super) fn hosted_tui_draft_should_enter_provider_recovery(
 ///          (return `None`) rather than risk false-ready / false-busy.
 // #3034: transcript-path resolver exercised by the session-strategy lifecycle
 // tests; the live followup path resolves transcripts elsewhere. Test contract.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[cfg(unix)]
-pub(super) fn resolve_claude_followup_transcript_path(
+], pub(super), fn resolve_claude_followup_transcript_path(
     current_path: Option<&str>,
     session_id: Option<&str>,
     pane_cwd: Option<&std::path::Path>,
@@ -221,7 +242,9 @@ pub(super) fn resolve_claude_followup_transcript_path(
         &std::collections::HashSet::new(),
     )
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// #3212: identity-aware resolver. `runtime_binding` is the strongest per-session
 /// identity (the live watcher output transcript path); `launch_mtime_cutoff`
 /// floors the cwd-mtime fallback so a finished prior session's transcript is
@@ -246,7 +269,7 @@ pub(super) fn resolve_claude_followup_transcript_path(
 /// qualifies (after cutoff + exclude) with no stronger identity, we return
 /// `None` rather than fall through and adopt a single `current_path` candidate.
 #[cfg(unix)]
-pub(super) fn resolve_claude_followup_transcript_path_with_identity(
+], pub(super), fn resolve_claude_followup_transcript_path_with_identity(
     current_path: Option<&str>,
     session_id: Option<&str>,
     pane_cwd: Option<&std::path::Path>,
@@ -327,6 +350,7 @@ pub(super) fn resolve_claude_followup_transcript_path_with_identity(
         _ => None,
     }
 }
+}
 
 /// #3212 (codex P1-1): the launch-mtime cutoff for the cwd-fallback, sourced
 /// from the live Claude process's start time (the tmux pane PID's start time).
@@ -381,8 +405,9 @@ pub(super) fn claude_followup_transcript(
     )
 }
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-pub(super) fn tui_busy_followup_diagnostic(
+], pub(super), fn tui_busy_followup_diagnostic(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
@@ -556,6 +581,7 @@ pub(super) fn tui_busy_followup_diagnostic(
         tmux_session_name,
     )
 }
+}
 
 /// An unknown strict read keeps the older reader's positive busy evidence, so a legacy start
 /// cannot fall through to the composer while its turn runs. Only the readiness proof gives Idle.
@@ -597,14 +623,16 @@ impl Drop for HostedTuiPromoteBusyHookResetForTests {
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn set_hosted_tui_promote_busy_for_tests(
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), fn set_hosted_tui_promote_busy_for_tests(
     busy: bool,
 ) -> HostedTuiPromoteBusyHookResetForTests {
     *HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS
         .lock()
         .expect("hosted tui promote busy hook lock") = Some(busy);
     HostedTuiPromoteBusyHookResetForTests
+}
 }
 
 /// #4270 A — live-dispatch promote defer: the composite the
@@ -673,13 +701,14 @@ pub(in crate::services::discord) async fn defer_promoted_dispatch_if_hosted_tui_
     true
 }
 
+crate::router_upper_measure_visibility! { [
 /// Restore a dequeued hosted-TUI follow-up at the queue front.
 ///
 /// The item was the earliest dispatchable soft intervention before the busy
 /// pre-submit failure. Front restoration preserves its position relative to
 /// interventions that arrived later; a tail enqueue would reverse FIFO order.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn enqueue_busy_tui_followup_for_retry(
+], pub(super), async fn enqueue_busy_tui_followup_for_retry(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
@@ -708,6 +737,7 @@ pub(super) async fn enqueue_busy_tui_followup_for_retry(
         ),
     )
     .await
+}
 }
 
 #[cfg(test)]
@@ -927,8 +957,9 @@ mod busy_retry_fifo_tests {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-pub(super) fn recapture_inflight_offset_after_successful_busy_wait(
+], pub(super), fn recapture_inflight_offset_after_successful_busy_wait(
     output_path: Option<&str>,
     previous_offset: u64,
 ) -> u64 {
@@ -937,12 +968,14 @@ pub(super) fn recapture_inflight_offset_after_successful_busy_wait(
         .map(|metadata| metadata.len())
         .unwrap_or(previous_offset)
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// #4139: the enqueue-refusal branch restores the taken recovery context and
 /// rewrites the placeholder into the refusal notice. Lives here (non-baselined
 /// sibling) so the baselined intake root carries only the call.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn apply_tui_busy_enqueue_refusal(
+], pub(super), async fn apply_tui_busy_enqueue_refusal(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     provider: &crate::services::provider::ProviderKind,
@@ -1006,4 +1039,5 @@ pub(super) async fn apply_tui_busy_enqueue_refusal(
         notice,
     )
     .await;
+}
 }

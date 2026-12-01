@@ -1,4 +1,4 @@
-pub(in crate::services::discord) fn peek(pool: Option<&sqlx::PgPool>, key: &str) -> Option<String> {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), fn peek(pool: Option<&sqlx::PgPool>, key: &str) -> Option<String> {
     let Some(pool) = pool else {
         return crate::services::discord::internal_api::get_kv_value(key)
             .ok()
@@ -21,4 +21,5 @@ pub(in crate::services::discord) fn peek(pool: Option<&sqlx::PgPool>, key: &str)
     )
     .ok()
     .flatten()
+}
 }

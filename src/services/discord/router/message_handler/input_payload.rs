@@ -34,8 +34,9 @@ pub(in crate::services::discord) fn render_turn(input: TurnContext<'_>) -> Strin
     crate::utils::format::normalize_line_separators(&prompt)
 }
 
+crate::router_upper_measure_visibility! { [
 /// Input chunks have one ordering regardless of the transport's outer author frame.
-pub(in crate::services::discord) fn render_input_chunks(
+], pub(in crate::services::discord), fn render_input_chunks(
     uploads: &[String],
     context: impl IntoIterator<Item = String>,
     user_input: String,
@@ -50,24 +51,28 @@ pub(in crate::services::discord) fn render_input_chunks(
     }
     chunks.join("\n\n")
 }
+}
 
-pub(in crate::services::discord) async fn prepare_uploads(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn prepare_uploads(
     uploads: &[Upload],
     pool: Option<&sqlx::PgPool>,
 ) -> Result<materialize::MaterializedUploads, String> {
     materialize::prepare(uploads, pool).await
 }
+}
 
-pub(in crate::services::discord) async fn prepare_busy_uploads(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn prepare_busy_uploads(
     channel: ChannelId,
     uploads: &[Upload],
     pool: Option<&sqlx::PgPool>,
 ) -> Result<Vec<String>, String> {
     super::prepare_busy_inject_uploads(channel, uploads, pool).await
 }
+}
 
-#[cfg(test)]
-pub(in crate::services::discord) fn fresh_source(
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), fn fresh_source(
     original: &crate::services::turn_orchestrator::PendingQueueItem,
     context: &RetryPromptContext,
 ) -> Result<crate::services::turn_orchestrator::PendingQueueItem, String> {
@@ -90,8 +95,9 @@ pub(in crate::services::discord) fn fresh_source(
     original.reply_context = Some(encoded);
     Ok(original)
 }
+}
 
-pub(in crate::services::discord) fn owned_original(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), fn owned_original(
     request: &crate::services::cluster::intake_turn::IntakeRequest,
     author_is_bot: bool,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
@@ -133,6 +139,7 @@ pub(in crate::services::discord) fn owned_original(
     }
     original
 }
+}
 
 /// A queued original's body for a running turn, its uploads prepared first; a failed preparation
 /// leaves it queued, unsent.
@@ -146,9 +153,10 @@ pub(in crate::services::discord) async fn busy_body(
     Ok(member_body(item, &uploads))
 }
 
+crate::router_upper_measure_visibility! { [
 /// One queued original's prompt body as a single dispatch builds it before any channel prelude is
 /// selected: its uploads, the restored reply context, then its text.
-pub(in crate::services::discord) fn member_body(
+], pub(in crate::services::discord), fn member_body(
     item: &crate::services::turn_orchestrator::PendingQueueItem,
     uploads: &[String],
 ) -> String {
@@ -158,6 +166,7 @@ pub(in crate::services::discord) fn member_body(
         retry_prompt_context::render(&context),
         item.text.clone(),
     )
+}
 }
 
 #[cfg(test)]

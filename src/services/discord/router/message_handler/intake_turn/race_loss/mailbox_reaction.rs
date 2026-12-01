@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) async fn clear_rejected_attempt_pending(
+crate::router_upper_measure_visibility! { [], pub(super), async fn clear_rejected_attempt_pending(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -17,8 +17,9 @@ pub(super) async fn clear_rejected_attempt_pending(
     )
     .await;
 }
+}
 
-pub(in crate::services::discord::router::message_handler) async fn note_busy_tui_pre_submit_queue_pending(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router::message_handler), async fn note_busy_tui_pre_submit_queue_pending(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -37,8 +38,9 @@ pub(in crate::services::discord::router::message_handler) async fn note_busy_tui
     )
     .await;
 }
+}
 
-pub(super) async fn note_queue_pending(
+crate::router_upper_measure_visibility! { [], pub(super), async fn note_queue_pending(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -79,4 +81,5 @@ pub(super) async fn note_queue_pending(
         delivered,
     )
     .await;
+}
 }

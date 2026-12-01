@@ -1,14 +1,16 @@
 use super::*;
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StaleActiveTurnProofClassification {
+], , enum StaleActiveTurnProofClassification {
     LiveOrUnclear,
     RelayStalled,
     QueueBlockedOrphan,
     ExplicitBackgroundStatus,
 }
+}
 
-struct StaleActiveTurnProof {
+crate::router_upper_measure_visibility! { [], , struct StaleActiveTurnProof {
     classification: StaleActiveTurnProofClassification,
     snapshot: crate::services::discord::health::WatcherStateSnapshot,
     /// The row the verdict was computed from.
@@ -16,9 +18,14 @@ struct StaleActiveTurnProof {
     /// Taken before every evidence read.
     observed_before: std::time::Instant,
 }
+}
 
 #[path = "thread_guard_release.rs"]
+#[cfg(not(feature = "test-support"))]
 mod thread_guard_release;
+#[path = "thread_guard_release.rs"]
+#[cfg(feature = "test-support")]
+pub mod thread_guard_release;
 use thread_guard_release::{ThreadGuardStaleWitness, thread_guard_force_clean_stale_thread};
 
 /// Non-unix builds have no tmux reachability evidence source: every warrant
@@ -56,7 +63,7 @@ fn stale_turn_axis_b_warrants(provider: &ProviderKind, proof: &StaleActiveTurnPr
     destructive_warrant_bind.eligible
 }
 
-fn classify_stale_active_turn_proof(
+crate::router_upper_measure_visibility! { [], , fn classify_stale_active_turn_proof(
     inflight: &crate::services::discord::inflight::InflightTurnState,
     snapshot: &crate::services::discord::health::WatcherStateSnapshot,
     now_unix_secs: i64,
@@ -93,8 +100,9 @@ fn classify_stale_active_turn_proof(
 
     StaleActiveTurnProofClassification::LiveOrUnclear
 }
+}
 
-fn bind_stale_active_turn_proof(
+crate::router_upper_measure_visibility! { [], , fn bind_stale_active_turn_proof(
     inflight: &crate::services::discord::inflight::InflightTurnState,
     snapshot: crate::services::discord::health::WatcherStateSnapshot,
     now_unix_secs: i64,
@@ -106,6 +114,7 @@ fn bind_stale_active_turn_proof(
         inflight: inflight.clone(),
         observed_before,
     }
+}
 }
 
 async fn classify_channel_stale_active_turn_proof(
@@ -129,6 +138,7 @@ async fn classify_channel_stale_active_turn_proof(
     ))
 }
 
+crate::router_upper_measure_visibility! { [
 /// #1446 / #1456 — full force-clean predicate. Requires stale persisted
 /// inflight state plus either:
 ///   1. the watcher-state snapshot for the thread reports `desynced == true`
@@ -147,7 +157,7 @@ async fn classify_channel_stale_active_turn_proof(
 /// deferring cleanup costs nothing. A session whose host is not a confirmed
 /// legacy tmux one is never force-cleaned either.
 /// The verdict is the witness of the one episode the clean may release.
-pub(super) async fn thread_guard_should_force_clean_stale_thread(
+], pub(super), async fn thread_guard_should_force_clean_stale_thread(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     thread_id: serenity::ChannelId,
@@ -163,6 +173,7 @@ pub(super) async fn thread_guard_should_force_clean_stale_thread(
         return None;
     }
     ThreadGuardStaleWitness::bind(shared, thread_id, &proof)
+}
 }
 
 /// The THREAD-GUARD's stale-thread release: `true` when the witnessed episode was released and
@@ -196,6 +207,7 @@ async fn stale_turn_release_admitted(
     false
 }
 
+crate::router_upper_measure_visibility! { [
 /// #2044 F7 (P3 — documentation): invariant note.
 ///
 /// This recovery path delegates the `cancelled` flag + `global_active`
@@ -216,7 +228,7 @@ async fn stale_turn_release_admitted(
 /// `finalize_orphaned_clear` or makes either side-effect conditional,
 /// this comment and the comments in the bridge/tmux peer sites must
 /// move in lockstep.
-async fn release_queue_blocked_stale_active_turn(
+], , async fn release_queue_blocked_stale_active_turn(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
@@ -282,8 +294,9 @@ async fn release_queue_blocked_stale_active_turn(
     }
     true
 }
+}
 
-pub(super) async fn mailbox_has_live_active_turn_or_cleanup_stale_proof(
+crate::router_upper_measure_visibility! { [], pub(super), async fn mailbox_has_live_active_turn_or_cleanup_stale_proof(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
@@ -303,6 +316,7 @@ pub(super) async fn mailbox_has_live_active_turn_or_cleanup_stale_proof(
             || restarted_row_holds(shared, provider, channel_id).await;
     }
     true
+}
 }
 
 /// A prior process's Herdr row, or a row on a replaced herdr server, would refuse a start, so

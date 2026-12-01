@@ -6,8 +6,14 @@ use crate::services::turn_orchestrator::{
 };
 use std::sync::mpsc;
 
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod auxiliary_tests;
+#[cfg(feature = "test-support")]
+pub mod auxiliary_tests;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod custody_tests;
+#[cfg(feature = "test-support")]
+pub mod custody_tests;
 mod late_tests;
 mod negative_tests;
 mod source_boundary_tests;

@@ -2,7 +2,10 @@ use crate::services::engine_runtime::EngineRuntime;
 #[cfg(test)]
 use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod admin_host_guard;
+#[cfg(feature = "test-support")]
+pub mod admin_host_guard;
 pub(crate) mod agent_handoff;
 pub(crate) use adk_discord::services::discord::agentdesk_config;
 use adk_discord::services::discord::answer_flush_barrier;
@@ -13,9 +16,15 @@ pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
 #[cfg(all(test, unix))]
 pub(crate) mod session_locator_fixture_test_support;
 // #3479 item-2: restart-gap message recovery extracted to its catch-up sibling.
+#[cfg(not(feature = "test-support"))]
 mod catch_up;
+#[cfg(feature = "test-support")]
+pub mod catch_up;
 pub(crate) use adk_runtime::services::discord::codex_absence;
+#[cfg(not(feature = "test-support"))]
 mod commands;
+#[cfg(feature = "test-support")]
+pub mod commands;
 #[cfg(test)]
 use adk_discord::services::discord::compact_turn_authority;
 #[cfg(unix)]
@@ -35,12 +44,19 @@ use adk_discord::services::discord::footer_view_reconciler;
 pub(crate) use adk_discord::services::discord::formatting;
 use adk_discord::services::discord::gateway;
 pub use adk_discord::services::discord::gateway_tenure;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod health;
+#[cfg(feature = "test-support")]
+pub mod health;
 pub(crate) use adk_discord::services::discord::host_defer_gate;
 pub(crate) use adk_discord::services::discord::host_key_derivation;
 pub(crate) use adk_discord::services::discord::host_liveness;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod host_teardown_fixture_test_host;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub mod host_teardown_fixture_test_host;
 pub(crate) use adk_discord::services::discord::host_teardown_gate;
 pub(crate) use adk_discord::services::discord::http;
 mod idle_detector;
@@ -85,7 +101,11 @@ pub(crate) use adk_runtime::services::discord::response_sanitizer;
 // #3983 item4: one-shot top session banner emit + dual-path (sink/watcher) de-dup.
 use adk_discord::services::discord::session_banner;
 #[cfg(unix)]
+#[cfg(not(feature = "test-support"))]
 mod session_relay_sink;
+#[cfg(unix)]
+#[cfg(feature = "test-support")]
+pub mod session_relay_sink;
 #[cfg(unix)]
 pub(crate) use session_relay_sink::journal::append_exact_metadata;
 #[cfg(all(test, unix))]
@@ -111,9 +131,18 @@ use adk_discord::services::discord::receipt_settle;
 #[cfg(test)]
 pub(crate) use receipt_settle::settle_v2_drops;
 // #1074: session identity parsing SSoT (legacy + namespaced session_key forms).
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod restart_report;
+#[cfg(feature = "test-support")]
+pub mod restart_report;
+#[cfg(not(feature = "test-support"))]
 mod router;
+#[cfg(feature = "test-support")]
+pub mod router;
+#[cfg(not(feature = "test-support"))]
 mod runtime_bootstrap;
+#[cfg(feature = "test-support")]
+pub mod runtime_bootstrap;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
 #[cfg(all(test, unix))]
@@ -129,7 +158,10 @@ use adk_discord::services::discord::session_runtime;
 use adk_discord::services::discord::session_status_hook;
 pub(crate) use adk_discord::services::discord::settings;
 pub(super) use adk_runtime::services::discord::session_transition;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod shared_memory;
+#[cfg(feature = "test-support")]
+pub mod shared_memory;
 // #3038 S1/S2: extracted SharedData field clusters (named sub-structs + their
 // dedicated inherent impls). See `shared_state::{QueuedPlaceholderState, SessionOverrideState}`.
 use adk_discord::services::discord::shared_state;
@@ -190,8 +222,12 @@ mod dl_misc_unix_test_host;
 mod dl_recovery_engine_test_host;
 #[cfg(all(test, unix))]
 mod dl_recovery_engine_unix_test_host;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 mod dl_tmux_watcher_test_host;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub mod dl_tmux_watcher_test_host;
 #[cfg(all(test, unix))]
 mod dl_tmux_watcher_unix_test_host;
 #[cfg(test)]
@@ -220,7 +256,10 @@ use adk_discord::services::discord::tui_direct_abort_marker;
 use adk_discord::services::discord::tui_direct_pending_start;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
+#[cfg(not(feature = "test-support"))]
 mod tui_prompt_relay;
+#[cfg(feature = "test-support")]
+pub mod tui_prompt_relay;
 use adk_discord::services::discord::turn_bridge;
 use adk_discord::services::discord::turn_finalizer;
 pub(crate) use adk_runtime::services::discord::replay_policy;

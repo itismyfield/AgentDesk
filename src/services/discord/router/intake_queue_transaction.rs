@@ -9,14 +9,16 @@ use super::super::{Intervention, InterventionMode, MailboxEnqueueOutcome};
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IntakeQueueCommitSource {
+], pub(super), enum IntakeQueueCommitSource {
     BusyActiveTurn,
     ThreadGuard,
     DispatchGuard,
     ReconcileGate,
     DrainMode,
     IdleBacklog,
+}
 }
 
 impl IntakeQueueCommitSource {
@@ -32,11 +34,13 @@ impl IntakeQueueCommitSource {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IntakeQueueAuthorClass {
+], pub(super), enum IntakeQueueAuthorClass {
     Human,
     AllowedBot,
     OtherBot,
+}
 }
 
 impl IntakeQueueAuthorClass {
@@ -65,32 +69,39 @@ pub(super) enum IntakeQueueIdleKickoffPolicy {
     AlwaysAfterAttempt,
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IntakeQueuePendingReactionPolicy {
+], pub(super), enum IntakeQueuePendingReactionPolicy {
     QueueState,
     Static(char),
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PendingReactionRepair {
+], pub(super), struct PendingReactionRepair {
     pub(super) emoji: char,
     pub(super) delivered: bool,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct IntakeQueueCommitOptions {
+], pub(super), struct IntakeQueueCommitOptions {
     pub(super) pending_reaction: IntakeQueuePendingReactionPolicy,
     pub(super) defer_pending_reaction: bool,
     pub(super) advance_checkpoint: bool,
     pub(super) idle_kickoff: IntakeQueueIdleKickoffPolicy,
 }
+}
 
 impl IntakeQueueCommitOptions {
-    pub(super) fn idle_backlog() -> Self {
+    crate::router_upper_measure_visibility! { [], pub(super), fn idle_backlog() -> Self {
         Self {
             idle_kickoff: IntakeQueueIdleKickoffPolicy::AlwaysAfterAttempt,
             ..Self::default()
         }
+    }
     }
 }
 
@@ -105,8 +116,9 @@ impl Default for IntakeQueueCommitOptions {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Debug)]
-pub(super) struct SoftInterventionSpec {
+], pub(super), struct SoftInterventionSpec {
     pub(super) channel_id: serenity::ChannelId,
     pub(super) author_id: serenity::UserId,
     pub(super) author_is_bot: bool,
@@ -118,6 +130,7 @@ pub(super) struct SoftInterventionSpec {
     pub(super) merge_consecutive: bool,
     pub(super) pending_uploads:
         crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+}
 }
 
 impl SoftInterventionSpec {
@@ -147,12 +160,14 @@ impl SoftInterventionSpec {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Debug)]
-pub(super) struct SoftInterventionCommitRequest {
+], pub(super), struct SoftInterventionCommitRequest {
     pub(super) source: IntakeQueueCommitSource,
     pub(super) author_class: IntakeQueueAuthorClass,
     pub(super) intervention: SoftInterventionSpec,
     pub(super) options: IntakeQueueCommitOptions,
+}
 }
 
 impl SoftInterventionCommitRequest {
@@ -165,12 +180,14 @@ impl SoftInterventionCommitRequest {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IntakeQueueCommittedStep {
+], pub(super), enum IntakeQueueCommittedStep {
     MailboxEnqueued,
     PendingReactionApplied,
     CheckpointAdvanced,
     IdleKickoffScheduled,
+}
 }
 
 impl IntakeQueueCommittedStep {
@@ -184,11 +201,13 @@ impl IntakeQueueCommittedStep {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PendingReactionSkipReason {
+], pub(super), enum PendingReactionSkipReason {
     Disabled,
     Refused,
     Failed,
+}
 }
 
 impl PendingReactionSkipReason {
@@ -201,10 +220,12 @@ impl PendingReactionSkipReason {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PendingReactionDecision {
+], pub(super), enum PendingReactionDecision {
     Apply(char),
     Skip(PendingReactionSkipReason),
+}
 }
 
 impl PendingReactionDecision {
@@ -292,8 +313,9 @@ impl IntakeQueueCommitOutcome {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[async_trait]
-pub(super) trait IntakeQueueCommitEffects {
+], pub(super), trait IntakeQueueCommitEffects {
     async fn enqueue_soft_intervention(
         &mut self,
         intervention: SoftInterventionSpec,
@@ -327,6 +349,7 @@ pub(super) trait IntakeQueueCommitEffects {
 
     async fn schedule_idle_kickoff(&mut self) -> usize;
 }
+}
 
 pub(super) fn queue_pending_reaction_for(outcome: &MailboxEnqueueOutcome) -> char {
     if outcome.merged {
@@ -336,7 +359,7 @@ pub(super) fn queue_pending_reaction_for(outcome: &MailboxEnqueueOutcome) -> cha
     }
 }
 
-pub(super) async fn commit_soft_intervention_transaction<E>(
+crate::router_upper_measure_visibility! { [], pub(super), async fn commit_soft_intervention_transaction<E>(
     effects: &mut E,
     request: SoftInterventionCommitRequest,
 ) -> IntakeQueueCommitOutcome
@@ -479,6 +502,7 @@ where
 
     log_commit_outcome(&outcome);
     outcome
+}
 }
 
 fn classify_mailbox_outcome(outcome: &MailboxEnqueueOutcome) -> IntakeQueueCommitStatus {

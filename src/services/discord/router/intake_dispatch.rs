@@ -10,10 +10,12 @@ use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use poise::serenity_prelude as serenity;
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug)]
-pub(in crate::services::discord::router) struct QueuedTransitionBusyHandoff {
+], pub(in crate::services::discord::router), struct QueuedTransitionBusyHandoff {
     pub(in crate::services::discord::router) owned_uploads:
         crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+}
 }
 impl std::fmt::Display for QueuedTransitionBusyHandoff {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -24,22 +26,40 @@ impl std::error::Error for QueuedTransitionBusyHandoff {}
 
 use crate::services::cluster::intake_router_hook::owner_record::custody as routed;
 
+#[cfg(not(feature = "test-support"))]
 mod attachment;
+#[cfg(feature = "test-support")]
+pub mod attachment;
 mod boot_custody;
 #[cfg(test)]
 mod home_order_tests;
 #[cfg(test)]
 mod initial_fresh_tests;
 mod local_turn;
+#[cfg(not(feature = "test-support"))]
 mod notice;
+#[cfg(feature = "test-support")]
+pub mod notice;
+#[cfg(not(feature = "test-support"))]
 mod policy_channel;
+#[cfg(feature = "test-support")]
+pub mod policy_channel;
+#[cfg(not(feature = "test-support"))]
 mod queued;
+#[cfg(feature = "test-support")]
+pub mod queued;
 #[cfg(test)]
 pub(super) use queued::transition_busy_tests::after_upload_take;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod replay_admission;
+#[cfg(feature = "test-support")]
+pub mod replay_admission;
 #[cfg(test)]
 mod replay_admission_tests;
+#[cfg(not(feature = "test-support"))]
 mod skill;
+#[cfg(feature = "test-support")]
+pub mod skill;
 #[cfg(test)]
 mod tests;
 
@@ -54,13 +74,15 @@ pub(crate) use queued::{
 };
 pub(crate) use skill::dispatch_skill_intake;
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IntakeOrigin {
+], pub(crate), enum IntakeOrigin {
     LiveMessage,
     /// A queue item, carrying the route it resolved before it was queued.
     QueuedDrain(Option<crate::services::turn_orchestrator::QueuedRoute>),
     SlashSkill,
     RawAttachment,
+}
 }
 
 impl IntakeOrigin {
@@ -75,7 +97,7 @@ impl IntakeOrigin {
     }
 }
 
-pub(crate) struct IntakeSubmission {
+crate::router_upper_measure_visibility! { [], pub(crate), struct IntakeSubmission {
     pub(crate) provider: ProviderKind,
     pub(crate) request: IntakeRequest,
     pub(crate) origin: IntakeOrigin,
@@ -88,12 +110,15 @@ pub(crate) struct IntakeSubmission {
     /// The owner's claimed front this queued start runs; such a start is never admitted again.
     pub(in crate::services::discord) owner: Option<message_handler::OwnerTurn>,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug)]
-pub(crate) struct LocalAdmissionPermit {
+], pub(crate), struct LocalAdmissionPermit {
     channel_id: serenity::ChannelId,
     request_owner: serenity::UserId,
     prepared_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+}
 }
 
 impl LocalAdmissionPermit {
@@ -111,8 +136,9 @@ impl LocalAdmissionPermit {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug)]
-pub(crate) enum IntakeAdmission {
+], pub(crate), enum IntakeAdmission {
     #[cfg(unix)]
     ConsentHeld(
         Box<
@@ -148,6 +174,7 @@ pub(crate) enum IntakeAdmission {
     DeferredTurnMode(
         Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String>,
     ),
+}
 }
 
 #[cfg(all(test, unix))]
@@ -229,7 +256,7 @@ pub(in crate::services::discord::router) async fn turn_mode_uploads(
         .map_err(|reason| format!("{reason:?}"))
 }
 
-pub(crate) async fn admit_text_intake(
+crate::router_upper_measure_visibility! { [], pub(crate), async fn admit_text_intake(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {
@@ -515,8 +542,9 @@ pub(crate) async fn admit_text_intake(
     log_nonlocal_admission(&admission, &channel_id, &user_msg_id);
     admission
 }
+}
 
-fn admission_for_decision(
+crate::router_upper_measure_visibility! { [], , fn admission_for_decision(
     authority_channel_opt_in: OwnerAuthorityChannelOptIn,
     forward_pre_claim_timeout_secs: u64,
     decision: IntakeRouterDecision,
@@ -570,25 +598,30 @@ fn admission_for_decision(
         IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Common convenience path for producers that do not already own a durable
 /// queued Intervention. Queue drains call `admit_text_intake` first so they can
 /// preserve the original item before any marker/card teardown.
-pub(crate) async fn dispatch_text_intake(
+], pub(crate), async fn dispatch_text_intake(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
 ) -> Result<(), super::super::Error> {
     let admission = admit_text_intake(deps, &submission).await;
     finish_text_intake_admission(deps, admission, submission).await
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Channel opt-in retains source projection; final execution still needs its supported scope.
-pub(crate) fn checkpoint_waits_for_admission(channel_id: serenity::ChannelId) -> bool {
+], pub(crate), fn checkpoint_waits_for_admission(channel_id: serenity::ChannelId) -> bool {
     #[cfg(unix)]
     if super::herdr_consent::endpoint(channel_id.get()).is_some() {
         return true;
     }
     replay_admission::dormant_start(&channel_id.get().to_string()).is_none()
+}
 }
 
 /// A turn-selected Codex channel may queue a live input for turn mode, so its checkpoint waits too.
@@ -601,9 +634,10 @@ pub(crate) fn live_checkpoint_waits(
             && crate::services::tui_o::cutover::turn_selected(channel_id.get()))
 }
 
+crate::router_upper_measure_visibility! { [
 /// Advances the checkpoint before any effect, except that a deferred input advances it only once
 /// the queue holds it. Boxed so the caller's frame stays the size of a plain dispatch.
-pub(crate) fn dispatch_live_text_intake<'a, 'b: 'a>(
+], pub(crate), fn dispatch_live_text_intake<'a, 'b: 'a>(
     deps: &'a IntakeDeps<'b>,
     submission: IntakeSubmission,
     checkpoint: impl FnOnce() + Send + 'a,
@@ -631,6 +665,7 @@ pub(crate) fn dispatch_live_text_intake<'a, 'b: 'a>(
         }
         finish_deferred(deps, admission, submission, checkpoint).await
     })
+}
 }
 
 /// The gate's O-only pre-checkpoint path: only the new Hold outcomes defer its checkpoint.
@@ -715,7 +750,7 @@ async fn finish_deferred(
     Ok(())
 }
 
-pub(crate) async fn finish_text_intake_admission(
+crate::router_upper_measure_visibility! { [], pub(crate), async fn finish_text_intake_admission(
     deps: &IntakeDeps<'_>,
     admission: IntakeAdmission,
     mut submission: IntakeSubmission,
@@ -785,6 +820,7 @@ pub(crate) async fn finish_text_intake_admission(
     }
     Ok(())
 }
+}
 
 pub(crate) async fn finish_admitted_text_intake(
     deps: &IntakeDeps<'_>,
@@ -796,7 +832,7 @@ pub(crate) async fn finish_admitted_text_intake(
         .map(|_| ())
 }
 
-pub(crate) async fn finish_admitted_local(
+crate::router_upper_measure_visibility! { [], pub(crate), async fn finish_admitted_local(
     deps: &IntakeDeps<'_>,
     permit: LocalAdmissionPermit,
     submission: IntakeSubmission,
@@ -837,6 +873,7 @@ pub(crate) async fn finish_admitted_local(
         return intake.live();
     }
     local_turn::run(deps, submission, preserve_on_cancel).await
+}
 }
 
 type BoxedIntake<'a, T = ()> = std::pin::Pin<

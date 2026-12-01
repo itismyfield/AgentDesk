@@ -181,11 +181,12 @@ async fn page_o_stall(
         .await;
 }
 
+crate::router_upper_measure_visibility! { [
 /// Run a single stall-watchdog pass against one provider+SharedData.
 ///
 /// Iterates every attached watcher and cleans channels whose snapshot satisfies
 /// the watchdog predicates. Returns the number of channels cleaned this pass.
-pub(crate) async fn run_stall_watchdog_pass(
+], pub(crate), async fn run_stall_watchdog_pass(
     registry: &HealthRegistry,
     provider: &ProviderKind,
 ) -> usize {
@@ -707,6 +708,7 @@ pub(crate) async fn run_stall_watchdog_pass(
     watcher_respawn::sweep_and_retry_absences(registry, provider, &tick, &seen, now_unix_secs)
         .await;
     cleaned + relay_auto_heal::run_orphan_token_auto_heal_pass(registry, provider, &tick).await
+}
 }
 
 #[cfg(test)]

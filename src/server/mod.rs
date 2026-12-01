@@ -10,7 +10,10 @@ pub(crate) mod maintenance;
 pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod outbox_worker;
+#[cfg(feature = "test-support")]
+pub mod outbox_worker;
 mod policy_tick_logging;
 use outbox_worker::message_outbox_loop;
 mod rate_limit_profiles;

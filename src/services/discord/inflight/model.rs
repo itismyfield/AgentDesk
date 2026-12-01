@@ -13,7 +13,10 @@ mod identity;
 mod legacy_replay_coordinate;
 mod presence_identity;
 mod serde_adapters;
+#[cfg(not(feature = "test-support"))]
 mod turn_kinds;
+#[cfg(feature = "test-support")]
+pub mod turn_kinds;
 
 pub use identity::{InflightTurnIdentity, opt_channel_id, opt_message_id, transfer_end};
 pub(in crate::services::discord) use legacy_replay_coordinate::{

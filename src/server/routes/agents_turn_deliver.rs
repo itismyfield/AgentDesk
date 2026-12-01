@@ -42,12 +42,14 @@ struct DeliverTurnInputBody {
 
 type RouteResponse = (StatusCode, Json<Value>);
 
-#[cfg(test)]
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Default)]
-pub(crate) struct DeliveryProbe {
+], pub(crate), struct DeliveryProbe {
     pub calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub entered: Option<std::sync::Arc<tokio::sync::Notify>>,
     pub release: Option<std::sync::Arc<tokio::sync::Notify>>,
+}
 }
 
 #[cfg(test)]

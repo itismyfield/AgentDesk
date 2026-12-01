@@ -5,7 +5,7 @@ use crate::services::discord::replay_policy::RetryPermit;
 use crate::services::discord::router::intake_dispatch::replay_admission::ReplayAdmissionContext;
 use crate::services::provider_hosting::ProviderSessionDriver;
 
-pub(in crate::services::discord::router::message_handler) async fn begin(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router::message_handler), async fn begin(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     inflight: &mut InflightTurnState,
@@ -94,4 +94,5 @@ pub(in crate::services::discord::router::message_handler) async fn begin(
         })
         .map_err(|_| StartStop::Consumed)?;
     Ok((start, true))
+}
 }

@@ -4,7 +4,10 @@ pub mod agents;
 mod agents_crud;
 mod agents_input_result;
 mod agents_setup;
+#[cfg(not(feature = "test-support"))]
 mod agents_turn_deliver;
+#[cfg(feature = "test-support")]
+pub mod agents_turn_deliver;
 #[cfg(all(test, unix))]
 pub(crate) use agents_turn_deliver::{DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
 mod agents_turn_target;
@@ -55,7 +58,10 @@ mod prompt_audit;
 pub mod prompt_manifest_retention;
 pub mod provider_auth_profiles;
 pub mod provider_cli_api;
+#[cfg(not(feature = "test-support"))]
 mod queue_api;
+#[cfg(feature = "test-support")]
+pub mod queue_api;
 pub mod receipt;
 pub mod resume;
 pub mod review_verdict;
@@ -687,7 +693,7 @@ mod bind_security_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn api_router_with_pg(
     engine: PolicyEngine,
     config: crate::config::Config,

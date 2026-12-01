@@ -206,9 +206,10 @@ async fn deferred_restart_marked(provider: &ProviderKind) -> bool {
     true
 }
 
+crate::router_upper_measure_visibility! { [
 /// Background work each turn-executing runtime (gateway, confirmed standby, REST runner) starts
 /// once its role is settled; each posts placeholders, so each consumes its own orphan deletes.
-pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
+], pub(in crate::services::discord), fn run_bot_spawn_execution_runtime_tasks(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
@@ -218,11 +219,14 @@ pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
     run_bot_spawn_reachability_observation(shared, provider);
     run_bot_spawn_orphan_delete_retry(shared, provider);
 }
+}
 
-#[cfg(test)]
-pub(in crate::services::discord) static ORPHAN_RETRY_CADENCE_FOR_TESTS: std::sync::Mutex<
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), static ORPHAN_RETRY_CADENCE_FOR_TESTS: std::sync::Mutex<
     Option<(std::time::Duration, std::time::Duration)>,
 > = std::sync::Mutex::new(None);
+}
 
 fn orphan_retry_cadence() -> (std::time::Duration, std::time::Duration) {
     #[cfg(test)]

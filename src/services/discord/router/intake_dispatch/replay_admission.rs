@@ -12,23 +12,27 @@ use crate::services::provider::CancelToken;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProducerMode {
+], pub(crate), enum ProducerMode {
     Dormant,
     Active,
 }
+}
 
-pub(crate) struct ReplayAdmissionContext<'a> {
+crate::router_upper_measure_visibility! { [], pub(crate), struct ReplayAdmissionContext<'a> {
     pub(crate) pool: &'a PgPool,
     pub(crate) instance: &'a str,
     pub(crate) incarnation: &'a str,
     pub(crate) producers: ProducerMode,
     pub(crate) pass_registered: bool,
 }
+}
 
 impl<'a> ReplayAdmissionContext<'a> {
+    crate::router_upper_measure_visibility! { [
     /// A read context never enables a producer without its final execution scope.
-    pub(crate) fn production(pool: &'a PgPool, instance: &'a str, incarnation: &'a str) -> Self {
+    ], pub(crate), fn production(pool: &'a PgPool, instance: &'a str, incarnation: &'a str) -> Self {
         Self {
             pool,
             instance,
@@ -36,6 +40,7 @@ impl<'a> ReplayAdmissionContext<'a> {
             producers: ProducerMode::Dormant,
             pass_registered: false,
         }
+    }
     }
 
     /// A channel-only context reads prior custody without authorizing a new producer.
@@ -79,9 +84,11 @@ fn activation_supplied(channel: &str) -> bool {
     crate::services::discord::replay_policy::activation::requested(channel)
 }
 
+crate::router_upper_measure_visibility! { [
 /// The start of a dormant build: the legacy path, with no receipt and no permit.
-pub(crate) fn dormant_start(channel: &str) -> Option<ReplayStart> {
+], pub(crate), fn dormant_start(channel: &str) -> Option<ReplayStart> {
     (producers_for(channel) == ProducerMode::Dormant).then_some(ReplayStart(None, None))
+}
 }
 
 /// TUI input stays with its existing owner even in an active non-TUI channel.
@@ -107,14 +114,17 @@ pub(crate) fn dormant_start_for_scope(
     .then_some(ReplayStart(None, None))
 }
 
+crate::router_upper_measure_visibility! { [
 /// Hash of the prompt a start actually submits.
-pub(crate) fn input_hash(prompt: &str) -> String {
+], pub(crate), fn input_hash(prompt: &str) -> String {
     hex::encode(Sha256::digest(prompt.as_bytes()))
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The canonical identity of a Discord request: its first message keys it, every absorbed source
 /// stays with it, and a later re-entry keeps the same key.
-pub(crate) fn discord_input(
+], pub(crate), fn discord_input(
     provider: &str,
     channel: u64,
     user_msg_id: u64,
@@ -142,6 +152,7 @@ pub(crate) fn discord_input(
         reply_context: None,
         provenance: "new_input",
     }
+}
 }
 
 /// The right to make a provider start's first input: a dormant build's legacy start, or one
@@ -224,9 +235,10 @@ pub(crate) enum StartStop {
     Deferred(String),
 }
 
+crate::router_upper_measure_visibility! { [
 /// The replay check of one provider start: a dormant build keeps the legacy start without IO; an
 /// active one begins the request, or its exact continuation, and seals the permit.
-pub(crate) async fn admit_start(
+], pub(crate), async fn admit_start(
     ctx: &ReplayAdmissionContext<'_>,
     input: &CanonicalInput,
     projection: PreparedEffectProjection,
@@ -261,21 +273,26 @@ pub(crate) async fn admit_start(
         Err(refusal) => Err(StartStop::Deferred(format!("{refusal:?}"))),
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ReplayDefer {
+], pub(crate), enum ReplayDefer {
     IdentityUnknown,
     LookupFailed,
     UnknownDisposition,
     MixedSources,
     ProducerDormant,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Lookup result that lets a caller register and begin; it is not itself a start.
 #[derive(Debug)]
-pub(crate) struct ReplayCandidate {
+], pub(crate), struct ReplayCandidate {
     request_key: String,
     retry_receipt: Option<i64>,
+}
 }
 
 /// Every blocking receipt that covers the input's sources.
@@ -303,16 +320,19 @@ impl BlockingReceiptSet {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug)]
-pub(crate) enum ReplayPreflight {
+], pub(crate), enum ReplayPreflight {
     LegacyUnprotected,
     Admit(ReplayCandidate),
     ConsumeProtected(BlockingReceiptSet),
     Defer(ReplayDefer),
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Classifies the input against every receipt that names its key or any of its sources.
-pub(crate) async fn preflight_source(
+], pub(crate), async fn preflight_source(
     ctx: &ReplayAdmissionContext<'_>,
     input: &CanonicalInput,
 ) -> ReplayPreflight {
@@ -385,17 +405,21 @@ pub(crate) async fn preflight_source(
         (ProducerMode::Dormant, false) => ReplayPreflight::LegacyUnprotected,
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The effect a start prepares: its target, the prepared input hash and the owner binding to store.
-pub(crate) struct PreparedEffectProjection {
+], pub(crate), struct PreparedEffectProjection {
     pub(crate) target: EffectTarget,
     pub(crate) input_hash: String,
     pub(crate) binding: serde_json::Value,
     pub(crate) session_key: Option<String>,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug)]
-pub(crate) enum StartRefusal {
+], pub(crate), enum StartRefusal {
     ProducerDormant,
     CandidateMismatch,
     Protected(i64),
@@ -405,9 +429,11 @@ pub(crate) enum StartRefusal {
     Write(WriteError),
     PermitMismatch,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Registers or reuses the receipt, commits the begin with its projection and seals one permit.
-pub(crate) async fn prepare_effect_start(
+], pub(crate), async fn prepare_effect_start(
     ctx: &ReplayAdmissionContext<'_>,
     input: &CanonicalInput,
     candidate: ReplayCandidate,
@@ -477,6 +503,7 @@ pub(crate) async fn prepare_effect_start(
     let ack = test_activation::lose_ack(&input.channel, ack);
     let ack = ack.map_err(StartRefusal::Write)?;
     StartPermit::seal(ack, &projection.target).map_err(|_| StartRefusal::PermitMismatch)
+}
 }
 
 /// Lost acknowledgements for tests; activation itself is `replay_policy::activation::test_activation`.

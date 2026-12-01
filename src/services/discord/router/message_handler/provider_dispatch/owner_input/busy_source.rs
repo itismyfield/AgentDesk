@@ -4,8 +4,9 @@ use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::inflight::InflightTurnState;
 
+crate::router_upper_measure_visibility! { [
 /// The transcript path and native session a busy front on `session` registers with, owned.
-pub(super) fn live_source(
+], pub(super), fn live_source(
     provider: ProviderKind,
     host: &TurnHost,
     session: &str,
@@ -34,6 +35,7 @@ pub(super) fn live_source(
         .or(row.session_id.as_deref());
     let live = output.map(|path| (path, native));
     live.map(|(path, native)| (path.to_owned(), native.map(str::to_owned)))
+}
 }
 
 /// A Bound Herdr Codex row reads the binding its attach proved names the new source, so a binding

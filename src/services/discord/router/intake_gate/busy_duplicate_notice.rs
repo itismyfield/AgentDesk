@@ -17,13 +17,14 @@ pub(super) fn silence_if_already_queued(
     true
 }
 
-fn should_silence(reason: Option<EnqueueRefusalReason>) -> bool {
+crate::router_upper_measure_visibility! { [], , fn should_silence(reason: Option<EnqueueRefusalReason>) -> bool {
     matches!(
         reason,
         Some(EnqueueRefusalReason::AlreadyActiveTurn)
             | Some(EnqueueRefusalReason::AbsorbedByActiveTurn)
             | Some(EnqueueRefusalReason::SourceIdAlreadyQueued)
     )
+}
 }
 
 #[cfg(test)]

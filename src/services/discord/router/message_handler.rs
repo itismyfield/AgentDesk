@@ -40,17 +40,44 @@ use crate::services::observability::turn_lifecycle::TurnEvent;
 use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use url::Url;
+#[cfg(not(feature = "test-support"))]
 mod attachments;
+#[cfg(feature = "test-support")]
+pub mod attachments;
 mod busy_retry;
 mod control;
+#[cfg(not(feature = "test-support"))]
 mod foreign_row;
+#[cfg(feature = "test-support")]
+pub mod foreign_row;
+#[cfg(not(feature = "test-support"))]
 mod goal_lifecycle;
+#[cfg(feature = "test-support")]
+pub mod goal_lifecycle;
+#[cfg(not(feature = "test-support"))]
 mod headless_turn;
+#[cfg(feature = "test-support")]
+pub mod headless_turn;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod input_payload;
+#[cfg(feature = "test-support")]
+pub mod input_payload;
+#[cfg(not(feature = "test-support"))]
 mod intake_turn;
+#[cfg(feature = "test-support")]
+pub mod intake_turn;
+#[cfg(not(feature = "test-support"))]
 mod latency_spans;
+#[cfg(feature = "test-support")]
+pub mod latency_spans;
+#[cfg(not(feature = "test-support"))]
 mod pre_admission_control;
+#[cfg(feature = "test-support")]
+pub mod pre_admission_control;
+#[cfg(not(feature = "test-support"))]
 mod provider_dispatch;
+#[cfg(feature = "test-support")]
+pub mod provider_dispatch;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use self::provider_dispatch::hand_busy;
 #[cfg(all(test, unix))]
@@ -59,12 +86,27 @@ pub(in crate::services::discord) use self::provider_dispatch::{
 };
 #[cfg(all(test, unix))]
 pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as PrivateOldTmuxForTest;
+#[cfg(not(feature = "test-support"))]
 mod provider_isolation;
+#[cfg(feature = "test-support")]
+pub mod provider_isolation;
+#[cfg(not(feature = "test-support"))]
 mod tui_followup;
+#[cfg(feature = "test-support")]
+pub mod tui_followup;
+#[cfg(not(feature = "test-support"))]
 mod turn_lifecycle;
+#[cfg(feature = "test-support")]
+pub mod turn_lifecycle;
+#[cfg(not(feature = "test-support"))]
 mod unverified_thread_resume;
+#[cfg(feature = "test-support")]
+pub mod unverified_thread_resume;
 pub(in crate::services::discord) use crate::services::discord::turn_presence::typing_indicator;
+#[cfg(not(feature = "test-support"))]
 mod watchdog;
+#[cfg(feature = "test-support")]
+pub mod watchdog;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use watchdog::incident_attach;
 
@@ -82,8 +124,9 @@ pub(in crate::services::discord) use self::provider_dispatch::{
 };
 use self::provider_isolation::*;
 
-#[cfg(test)]
-pub(in crate::services::discord) fn thread_inheritance_for_tests(
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), fn thread_inheritance_for_tests(
     child: ChannelId,
     child_name: Option<&str>,
     parent: &(ChannelId, Option<String>),
@@ -94,6 +137,7 @@ pub(in crate::services::discord) fn thread_inheritance_for_tests(
         resolve_thread_workspace(child, child_name, Some(parent)),
         role.memory_channel_id(child),
     )
+}
 }
 use self::tui_followup::*;
 pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
@@ -208,7 +252,7 @@ struct LaunchState<'a> {
     reason: &'a mut &'static str,
 }
 
-async fn resolve_channel_runtime_for_launch(
+crate::router_upper_measure_visibility! { [], , async fn resolve_channel_runtime_for_launch(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
@@ -276,9 +320,11 @@ async fn resolve_channel_runtime_for_launch(
         tmux_session_name,
     )
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[cfg_attr(not(test), allow(dead_code))]
-async fn refresh_claimed_runtime_for_launch(
+], , async fn refresh_claimed_runtime_for_launch(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
@@ -299,6 +345,7 @@ async fn refresh_claimed_runtime_for_launch(
     *state.1 = runtime.1;
     *state.2 = runtime.2;
     *state.3 = runtime.3;
+}
 }
 
 #[cfg(test)]
@@ -350,9 +397,10 @@ pub(super) async fn finish_admitted_local(
     .await
 }
 
+crate::router_upper_measure_visibility! { [
 /// Test seam: holds the next provider effect on `channel` until the returned sender fires.
-#[cfg(test)]
-pub(in crate::services::discord) fn hold_input_effect_for_tests(
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), fn hold_input_effect_for_tests(
     channel: u64,
 ) -> (
     tokio::sync::oneshot::Receiver<std::thread::ThreadId>,
@@ -369,6 +417,7 @@ pub(in crate::services::discord) fn hold_input_effect_for_tests(
     *provider_dispatch::INPUT_EFFECT_PROBE.lock().unwrap() = Some(probe);
     (at, release)
 }
+}
 
 #[cfg(test)]
 mod session_strategy_lifecycle_tests;
@@ -382,7 +431,10 @@ mod turn_mark_admission_tests;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) mod codex_resume_companion_queue_tests;
 
+#[cfg(not(feature = "test-support"))]
 mod turn_context;
+#[cfg(feature = "test-support")]
+pub mod turn_context;
 use input_payload::TurnContext;
 pub(super) use turn_context::render_input_chunks;
 

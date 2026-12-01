@@ -1,13 +1,24 @@
 use super::*;
 
+#[cfg(not(feature = "test-support"))]
 mod live_state;
+#[cfg(feature = "test-support")]
+pub mod live_state;
 pub use self::live_state::load_session_runtime_state;
 #[path = "session_runtime/channel_routing.rs"]
+#[cfg(not(feature = "test-support"))]
 mod channel_routing;
+#[path = "session_runtime/channel_routing.rs"]
+#[cfg(feature = "test-support")]
+pub mod channel_routing;
 #[path = "session_runtime/restore_cwd.rs"]
 pub mod restore_cwd;
 #[path = "session_runtime/worktree.rs"]
+#[cfg(not(feature = "test-support"))]
 mod worktree;
+#[path = "session_runtime/worktree.rs"]
+#[cfg(feature = "test-support")]
+pub mod worktree;
 
 use self::channel_routing::choose_restore_channel_name;
 pub use self::channel_routing::{

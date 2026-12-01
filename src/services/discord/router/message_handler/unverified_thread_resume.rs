@@ -5,8 +5,10 @@ use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
+crate::router_upper_measure_visibility! { [
 /// The session strategy code of a turn that replaced its unverified stored session.
-pub(in crate::services::discord) const REASON: &str = "thread_unverified_provider_session";
+], pub(in crate::services::discord), const REASON: &str = "thread_unverified_provider_session";
+}
 
 /// The session a turn selected, as its caller holds it.
 pub(in crate::services::discord) struct Selected<'a> {

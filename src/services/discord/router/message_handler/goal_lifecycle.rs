@@ -1,18 +1,22 @@
 use super::*;
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GoalCommandKind {
+], pub(super), enum GoalCommandKind {
     NotGoal,
     ChainedStart,
     FreshStart,
     Lifecycle(GoalLifecycleCommand),
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GoalLifecycleCommand {
+], pub(super), enum GoalLifecycleCommand {
     Pause,
     Resume,
     Clear,
+}
 }
 
 impl GoalLifecycleCommand {
@@ -31,7 +35,7 @@ pub(super) const GOAL_LIFECYCLE_SUBCOMMANDS: &[(&str, GoalLifecycleCommand)] = &
     ("clear", GoalLifecycleCommand::Clear),
 ];
 
-pub(super) fn classify_codex_goal_command(text: &str) -> GoalCommandKind {
+crate::router_upper_measure_visibility! { [], pub(super), fn classify_codex_goal_command(text: &str) -> GoalCommandKind {
     let Some(first_line) = text.trim_start().lines().next() else {
         return GoalCommandKind::NotGoal;
     };
@@ -60,6 +64,7 @@ pub(super) fn classify_codex_goal_command(text: &str) -> GoalCommandKind {
         }
     }
     GoalCommandKind::ChainedStart
+}
 }
 
 pub(super) fn classify_codex_goal_command_for_provider(
@@ -93,7 +98,7 @@ pub(super) fn rewrite_fresh_goal_prompt(text: &str) -> String {
     }
 }
 
-pub(super) fn codex_goal_lifecycle_notice(
+crate::router_upper_measure_visibility! { [], pub(super), fn codex_goal_lifecycle_notice(
     command: GoalLifecycleCommand,
     active_turn: bool,
 ) -> &'static str {
@@ -112,6 +117,7 @@ pub(super) fn codex_goal_lifecycle_notice(
         }
     }
 }
+}
 
 pub(super) fn codex_goal_lifecycle_reason_code(
     command: GoalLifecycleCommand,
@@ -125,7 +131,7 @@ pub(super) fn codex_goal_lifecycle_reason_code(
     }
 }
 
-pub(super) async fn send_codex_goal_lifecycle_notice(
+crate::router_upper_measure_visibility! { [], pub(super), async fn send_codex_goal_lifecycle_notice(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -155,8 +161,9 @@ pub(super) async fn send_codex_goal_lifecycle_notice(
         );
     }
 }
+}
 
-pub(super) async fn consume_codex_goal_lifecycle_command(
+crate::router_upper_measure_visibility! { [], pub(super), async fn consume_codex_goal_lifecycle_command(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -193,8 +200,9 @@ pub(super) async fn consume_codex_goal_lifecycle_command(
         send_codex_goal_lifecycle_notice(http, shared, channel_id, command, active_turn).await;
     };
 }
+}
 
-pub(super) async fn record_fresh_session_context_boundary(
+crate::router_upper_measure_visibility! { [], pub(super), async fn record_fresh_session_context_boundary(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
 ) -> anyhow::Result<()> {
@@ -203,6 +211,7 @@ pub(super) async fn record_fresh_session_context_boundary(
         &channel_id.get().to_string(),
     )
     .await
+}
 }
 
 #[cfg(test)]

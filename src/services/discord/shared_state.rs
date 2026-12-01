@@ -110,7 +110,12 @@ impl SharedData {
 /// Lets a test stand a recording Discord REST client in for the runtime caches on its thread.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "shared_state_rest_hook_test_support.rs"]
+#[cfg(not(feature = "test-support"))]
 mod shared_state_rest_hook_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "shared_state_rest_hook_test_support.rs"]
+#[cfg(feature = "test-support")]
+pub mod shared_state_rest_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_rest {
     pub(super) use super::shared_state_rest_hook_tests::current;

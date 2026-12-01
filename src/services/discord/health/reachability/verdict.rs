@@ -11,11 +11,12 @@
 //! sets [`ReachabilityVerdict::requires_manual_redelivery_ban_notice`]; 4987
 //! §7.1/I15 denies destructive action to every variant regardless.
 
+crate::router_upper_measure_visibility! { [
 /// The reachability verdict, 4987 §-1.3b (which extends §4.1 with
 /// `TransportUnknown`). Payload fields are the ones 4987 names; they are
 /// carried, never interpreted, here.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum ReachabilityVerdict {
+], pub(in crate::services::discord), enum ReachabilityVerdict {
     /// Every obligation in the incarnation range is covered by a confirmed
     /// and committed receipt. 4987 §4.1's zero-obligation case still needs
     /// §-1.4's positive incarnation-alive evidence — "nothing observed" is
@@ -54,6 +55,7 @@ pub(in crate::services::discord) enum ReachabilityVerdict {
         /// Time since the last observation commit.
         unobserved_for_secs: u64,
     },
+}
 }
 
 /// Why a `TransportUnknown` believes a transport occurred (4987 §-1.3b).

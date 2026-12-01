@@ -28,16 +28,30 @@ use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_host::TurnHost;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use serde_json::{Value, json};
+#[cfg(not(feature = "test-support"))]
 mod native_input;
+#[cfg(feature = "test-support")]
+pub mod native_input;
 use native_input::submit;
 
+#[cfg(not(feature = "test-support"))]
 mod busy_source;
+#[cfg(feature = "test-support")]
+pub mod busy_source;
+#[cfg(not(feature = "test-support"))]
 mod busy_turn;
+#[cfg(feature = "test-support")]
+pub mod busy_turn;
 #[path = "../intake_turn/owned_busy.rs"]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod owned_busy;
+#[path = "../intake_turn/owned_busy.rs"]
+#[cfg(feature = "test-support")]
+pub mod owned_busy;
 
+crate::router_upper_measure_visibility! { [
 /// What the owner verified about a channel's target before its turn reached dispatch.
-pub(super) struct Registration {
+], pub(super), struct Registration {
     native: Option<native_input::Producer>,
     mailbox: ChannelMailboxHandle,
     execution: Execution,
@@ -62,15 +76,19 @@ pub(super) struct Registration {
     observation: Option<BusyObservation>,
     recovery: super::start_failure::MissingRecovery,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Reads an idle submit's AI turn to its end on the turn's sender and returns its outcome.
-pub(super) type UntilDone = Box<dyn FnOnce() -> Result<(), String> + Send>;
+], pub(super), type UntilDone = Box<dyn FnOnce() -> Result<(), String> + Send>;
+}
 
 impl Registration {
+    crate::router_upper_measure_visibility! { [
     /// A front's registration read from what its turn observes: host verdict, tmux spawn marker or
     /// Bound Herdr row, live transcript. Without a live execution under the channel's account it is
     /// Absent, whatever `busy`.
-    pub(super) fn observed(
+    ], pub(super), fn observed(
         mailbox: ChannelMailboxHandle,
         kind: (&str, InputOrigin, bool),
         at: (&TurnHost, &str, Option<(&str, Option<&str>)>),
@@ -78,6 +96,7 @@ impl Registration {
         until_done: Option<UntilDone>,
     ) -> Result<Self, String> {
         Self::read_as(mailbox, kind, at, original, (until_done, None))
+    }
     }
 
     /// As `observed`; a tmux pane whose liveness its caller already read is registered as read.
@@ -163,9 +182,10 @@ fn other_account(provider: &str, session: &str) -> bool {
     overlay.is_ok_and(|overlay| !matches(session, &overlay.profile_id))
 }
 
+crate::router_upper_measure_visibility! { [
 /// The channel's owner drive: a front goes into the turn that runs, else to `idle`, the start of
 /// a turn that claims it.
-pub(in crate::services::discord) fn owner_drive(
+], pub(in crate::services::discord), fn owner_drive(
     (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),
     (provider, channel): (ProviderKind, u64),
     idle: Handoff,
@@ -385,6 +405,7 @@ pub(in crate::services::discord) fn owner_drive(
         notice,
     })
 }
+}
 
 /// The context kept with the exact front; read failures stay unsent.
 async fn front_context(
@@ -410,9 +431,10 @@ async fn front_origin(
     Ok(InputOrigin::from_context(context.as_ref()))
 }
 
+crate::router_upper_measure_visibility! { [
 /// A front into the running turn whose inflight row names the pane; the grant is spent only for a
 /// live busy pane, and the drive waits for the input's settlement, not the AI turn.
-pub(in crate::services::discord) async fn hand_busy(
+], pub(in crate::services::discord), async fn hand_busy(
     (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),
     provider: ProviderKind,
     (channel, front): (u64, Front),
@@ -477,6 +499,7 @@ pub(in crate::services::discord) async fn hand_busy(
         (Err(_), Some(thread)) => thread.await.map_err(|error| error.to_string())?,
         (Err(_), None) => Err(unobserved()),
     }
+}
 }
 
 fn unobserved() -> String {
@@ -543,9 +566,10 @@ async fn paste_busy(
     }))
 }
 
+crate::router_upper_measure_visibility! { [
 /// A front the drive granted and the owner claimed, carried by value to the turn that starts it,
 /// with the drive's answer once that input settled.
-pub(in crate::services::discord) struct OwnerTurn {
+], pub(in crate::services::discord), struct OwnerTurn {
     mailbox: ChannelMailboxHandle,
     runtime: Option<Shared>,
     claim: FrontClaim,
@@ -556,6 +580,7 @@ pub(in crate::services::discord) struct OwnerTurn {
     late: LateRead,
     pub(super) recovery: super::start_failure::MissingRecovery,
     refusal: std::sync::Arc<Mutex<Option<crate::services::turn_host::HerdrRefusal>>>,
+}
 }
 
 /// Whether the start's session id names the pane it writes to, and whether its fresh or snapshot
@@ -665,11 +690,14 @@ impl OwnerTurn {
     }
 }
 
-type Shared = std::sync::Arc<crate::services::discord::SharedData>;
-type ChannelId = poise::serenity_prelude::ChannelId;
+crate::router_upper_measure_visibility! { [], , type Shared = std::sync::Arc<crate::services::discord::SharedData>;
+}
+crate::router_upper_measure_visibility! { [], , type ChannelId = poise::serenity_prelude::ChannelId;
+}
 
+crate::router_upper_measure_visibility! { [
 /// The channel's owner drive: a front goes into the running turn, else starts its own.
-fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
+], , fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
     let starts = std::sync::Arc::clone(shared);
     let idle: Handoff = std::sync::Arc::new(move |front| {
         Box::pin(start_idle(std::sync::Arc::clone(&starts), channel, front))
@@ -682,9 +710,11 @@ fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
         Some(shared.clone()),
     )
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Wakes the channel's owner drive.
-pub(in crate::services::discord) fn wake(shared: &Shared, channel: ChannelId) {
+], pub(in crate::services::discord), fn wake(shared: &Shared, channel: ChannelId) {
     #[cfg(test)]
     crate::services::discord::queue_io::cancel_backstop_test_support::record_owner_wake(channel);
     #[cfg(test)]
@@ -695,15 +725,19 @@ pub(in crate::services::discord) fn wake(shared: &Shared, channel: ChannelId) {
     }
     crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
 }
-
-#[cfg(test)]
-pub(in crate::services::discord) fn wake_drive_for_test(shared: &Shared, channel: ChannelId) {
-    crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
 }
 
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), fn wake_drive_for_test(shared: &Shared, channel: ChannelId) {
+    crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
+}
+}
+
+crate::router_upper_measure_visibility! { [
 /// A headless start on a target the owner takes: its reservation's original is admitted under
 /// that turn's ticket, then the drive wakes; `None` leaves the start to its legacy path.
-pub(in crate::services::discord) async fn admit_start(
+], pub(in crate::services::discord), async fn admit_start(
     shared: &Shared,
     channel: ChannelId,
     (turn_id, text): (&str, &str),
@@ -741,29 +775,38 @@ pub(in crate::services::discord) async fn admit_start(
     )
     .await
 }
+}
 
-pub(in crate::services::discord) async fn recover(shared: &Shared, channel: ChannelId) {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn recover(shared: &Shared, channel: ChannelId) {
     native_input::recover(shared, channel).await;
+}
 }
 
 mod pending_attached;
 mod preclaim_wait;
 #[path = "owner_input_start_wait.rs"]
+#[cfg(not(feature = "test-support"))]
 mod start_wait;
+#[path = "owner_input_start_wait.rs"]
+#[cfg(feature = "test-support")]
+pub mod start_wait;
 
+crate::router_upper_measure_visibility! { [
 /// Why a start waits unclaimed: a later event wakes it, or a read of its pane's native turn does.
 /// Either carries the read that holds it: only a live turn's (`Blocked`) stops its delay clock.
-enum Wait {
+], , enum Wait {
     Go,
     Event(Screen),
     Watch(Screen, held_watch::ScreenProbe),
     /// Its channel's Bound execution can never be recovered by this owner: settled after claim.
     Reject(String),
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Whether a start must wait for its pane's idle: a turn AgentDesk did not start holds the channel,
 /// or the pane the start would take runs a native turn, cannot be read or cannot be named yet.
-async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
+], , async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
     if !crate::services::discord::turn_finalizer::native_prepare::boot_ready(shared, channel).await
     {
         return Wait::Event(Screen::Unknown);
@@ -797,6 +840,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
         Ok(None) => Wait::Go,
         Err(_) => named_wait(shared, channel, context),
     }
+}
 }
 
 /// The pane a start's headless turn writes to and where its native turn is read from; `None` when
@@ -841,9 +885,10 @@ fn named_wait(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
     Wait::Watch(Screen::Unknown, Box::new(read))
 }
 
+crate::router_upper_measure_visibility! { [
 /// A start's read of its own pane: a running or unreadable native turn holds it with a watch of
 /// that pane; an idle or gone pane lets it go on.
-fn native_wait(provider: &ProviderKind, target: NativeTarget) -> Wait {
+], , fn native_wait(provider: &ProviderKind, target: NativeTarget) -> Wait {
     let provider = provider.clone();
     let read = move || native_read(&provider, &target);
     match read() {
@@ -851,13 +896,16 @@ fn native_wait(provider: &ProviderKind, target: NativeTarget) -> Wait {
         Screen::Ready | Screen::Gone => Wait::Go,
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The pane a start writes to; its session id is kept only when that pane is the channel's own.
-struct NativeTarget {
+], , struct NativeTarget {
     tmux: String,
     dir: Option<String>,
     session_id: Option<String>,
     own_pane: bool,
+}
 }
 
 /// One read of a start's pane: gone (dead, absent or another account's), a running native turn, an
@@ -918,9 +966,10 @@ fn codex_read(target: &NativeTarget) -> Screen {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// An idle channel's front: the owner claims it, then a queued start presenting that claim runs
 /// it; the drive hears the input's settlement, never the AI turn's.
-async fn start_idle(
+], , async fn start_idle(
     shared: std::sync::Arc<crate::services::discord::SharedData>,
     channel: poise::serenity_prelude::ChannelId,
     front: Front,
@@ -1108,6 +1157,7 @@ async fn start_idle(
         (Err(_), Ok(_)) => Err("NotSent(\"turn_not_started\")".into()),
     }
 }
+}
 
 /// A start's settlement while its pane's native turn runs or cannot be read: nothing was sent.
 const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
@@ -1115,9 +1165,10 @@ const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
 /// A start the turn host refused while the canary bootstrap may still unblock its writer.
 const BOOTSTRAP_WAITS: &str = "NotSent(\"herdr_bootstrap_waits\")";
 
+crate::router_upper_measure_visibility! { [
 /// The turn host's judgement on the key the refusal used: a kept start's own, else the channel's
 /// turn key that writer holds and user inputs are judged on. `None` off the bootstrap path.
-async fn bootstrap_probe(
+], , async fn bootstrap_probe(
     shared: Option<&Shared>,
     provider: &ProviderKind,
     channel: u64,
@@ -1152,6 +1203,7 @@ async fn bootstrap_probe(
         }
     }))
 }
+}
 
 /// Marks the start's front held so the drive watches the read a hold armed.
 async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelId, front: &Front) {
@@ -1163,13 +1215,15 @@ async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelId, front: &
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) async fn start_idle_for_test(
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), async fn start_idle_for_test(
     shared: Shared,
     channel: ChannelId,
     front: Front,
 ) -> Result<(), String> {
     start_idle(shared, channel, front).await
+}
 }
 
 #[cfg(test)]
@@ -1178,9 +1232,10 @@ pub(in crate::services::discord) use tests::idle::{
     install_root_recovery_launch,
 };
 
+crate::router_upper_measure_visibility! { [
 /// An owner front's turn, registered from this turn's own host and pane: a running Claude pane
 /// takes it through the busy entry, an idle pane's AI turn is read on this turn's sender.
-pub(super) fn execute_owned(
+], pub(super), fn execute_owned(
     turn: StreamingTurn<'_>,
     sender: std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
     owner: OwnerTurn,
@@ -1286,10 +1341,12 @@ pub(super) fn execute_owned(
         }
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The late hold's read of its pane: ready only once the held attempt's own unwind ended (its
 /// mailbox turn released, its inflight row gone), so the one wake is not spent on its leftovers.
-fn late_probe(
+], , fn late_probe(
     provider: ProviderKind,
     target: NativeTarget,
     mailbox: ChannelMailboxHandle,
@@ -1298,6 +1355,7 @@ fn late_probe(
     let kind = provider.clone();
     let read = Box::new(move || native_read(&provider, &target));
     owned_busy::unwound(kind, read, mailbox, (channel, nonce))
+}
 }
 
 /// The transcript of a Claude tmux pane whose turn is running now, resolved by the pane's identity.
@@ -1372,11 +1430,14 @@ fn observer(
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// The drive's answer for one front: its local settlement, never its AI completion.
-pub(super) type Settled = tokio::sync::oneshot::Sender<Result<(), String>>;
-pub(super) type Reply = std::sync::Arc<dyn Fn(&Result<(), String>) + Send + Sync>;
+], pub(super), type Settled = tokio::sync::oneshot::Sender<Result<(), String>>;
+}
+crate::router_upper_measure_visibility! { [], pub(super), type Reply = std::sync::Arc<dyn Fn(&Result<(), String>) + Send + Sync>;
+}
 
-fn reply_once(settled: Option<Settled>) -> Reply {
+crate::router_upper_measure_visibility! { [], , fn reply_once(settled: Option<Settled>) -> Reply {
     let slot = Mutex::new(settled);
     std::sync::Arc::new(move |result| {
         if let Some(settled) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -1384,24 +1445,31 @@ fn reply_once(settled: Option<Settled>) -> Reply {
         }
     })
 }
+}
 
-#[cfg(test)]
-static REGISTERED: Mutex<Vec<(u64, Registration)>> = Mutex::new(Vec::new());
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], , static REGISTERED: Mutex<Vec<(u64, Registration)>> = Mutex::new(Vec::new());
+}
 
+crate::router_upper_measure_visibility! { [
 /// The next turn on `channel` goes to the owner.
-#[cfg(test)]
-fn register(channel: u64, registration: Registration) {
+#[cfg(any(test, feature = "test-support"))]
+], , fn register(channel: u64, registration: Registration) {
     let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
     registered.retain(|(id, _)| *id != channel);
     registered.push((channel, registration));
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// How dispatch goes on after the owner looked at the turn.
-pub(super) enum Taken {
+], pub(super), enum Taken {
     /// The owner ran or refused the input; no driver runs.
     Done(Result<(), String>),
     /// The driver runs its launch, and the owner writes the created execution's first prompt.
     Launch(scope::LaunchGuard),
+}
 }
 
 /// `None` leaves the turn to its driver: the channel is not registered, or its execution is not
@@ -1418,9 +1486,10 @@ pub(super) fn take(turn: &StreamingTurn<'_>) -> Option<Taken> {
     take_owned(turn, None, registration, reply_once(None))
 }
 
+crate::router_upper_measure_visibility! { [
 /// The owner's front handoff, from its arguments alone: the drive hears `settled` once the input
 /// settled, while this thread runs on with the AI turn.
-pub(super) fn execute_front(
+], pub(super), fn execute_front(
     turn: StreamingTurn<'_>,
     sender: std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
     claim: FrontClaim,
@@ -1447,8 +1516,9 @@ pub(super) fn execute_front(
     reply(&result);
     result
 }
+}
 
-fn take_owned(
+crate::router_upper_measure_visibility! { [], , fn take_owned(
     turn: &StreamingTurn<'_>,
     front: Option<FrontClaim>,
     mut registration: Registration,
@@ -1562,21 +1632,25 @@ fn take_owned(
     drop(capacity);
     Some(Taken::Done(result))
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The lineage a route whose driver hands its observed execution over waits for; that driver
 /// writes the prompt as the owner's effect.
-fn handed_over(route: target::Route, provider: &str) -> Option<scope::Lineage> {
+], , fn handed_over(route: target::Route, provider: &str) -> Option<scope::Lineage> {
     match (route, provider) {
         (target::Route::Cold, "claude" | "codex") => Some(scope::Lineage::Created),
         (target::Route::HerdrIdle, "claude" | "codex") => Some(scope::Lineage::Existing),
         _ => None,
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Reserves the first prompt on the target of the execution its driver observed, runs the driver's
 /// submit as the effect, and refuses any lineage but `wanted` before reserving; a Claude Pending
 /// its driver attached is admitted only for the execution and the turn's `owner` its target names.
-fn created(
+], , fn created(
     r: Registration,
     frame: String,
     (wanted, owner): (scope::Lineage, Option<String>),
@@ -1617,9 +1691,11 @@ fn created(
         result
     })
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// The bytes a Codex write types for `prompt`: the text of its submit plan.
-fn codex_herdr_frame(prompt: &str) -> Result<String, String> {
+], , fn codex_herdr_frame(prompt: &str) -> Result<String, String> {
     use crate::services::codex_tui::input::{TuiInputAction, plan_prompt_submit};
     let plan = plan_prompt_submit(prompt)?;
     let typed = plan.iter().filter_map(|action| match action {
@@ -1627,6 +1703,7 @@ fn codex_herdr_frame(prompt: &str) -> Result<String, String> {
         TuiInputAction::Enter | TuiInputAction::Escape => None,
     });
     Ok(typed.collect())
+}
 }
 
 /// Writes the prepared input on `route`; `declared` says a reader set up before the write answers it.

@@ -1,6 +1,9 @@
 use super::super::*;
 
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod retry_prompt_context;
+#[cfg(feature = "test-support")]
+pub mod retry_prompt_context;
 
 /// Shared Agent Knowledge placement for a turn.
 ///
@@ -20,7 +23,7 @@ impl MemoryInjectionPlan {
     }
 }
 
-pub(super) fn build_memory_injection_plan(
+crate::router_upper_measure_visibility! { [], pub(super), fn build_memory_injection_plan(
     provider: &ProviderKind,
     has_session_id: bool,
     dispatch_profile: DispatchProfile,
@@ -46,6 +49,7 @@ pub(super) fn build_memory_injection_plan(
         shared_knowledge_for_system_prompt,
     }
 }
+}
 
 pub(super) fn dispatch_profile_label(dispatch_profile: DispatchProfile) -> &'static str {
     match dispatch_profile {
@@ -66,11 +70,12 @@ pub(super) fn format_session_retry_context(raw_context: &str) -> Option<String> 
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// #4307 PR-B: wraps the voluntary tool_feedback reminder stashed at the end of
 /// the previous turn into a labeled context block for the next turn's prompt.
 /// Returns `None` for an empty reminder so the prompt is byte-for-byte unchanged
 /// when nothing was stashed.
-pub(super) fn format_voluntary_feedback_reminder(reminder: &str) -> Option<String> {
+], pub(super), fn format_voluntary_feedback_reminder(reminder: &str) -> Option<String> {
     let reminder = reminder.trim();
     if reminder.is_empty() {
         None
@@ -80,13 +85,15 @@ pub(super) fn format_voluntary_feedback_reminder(reminder: &str) -> Option<Strin
         ))
     }
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// #4196: wraps the turn-end WIP (uncommitted-changes) warning stashed at the
 /// end of the previous turn into a labeled context block for the next turn's
 /// prompt, so the agent is reminded to commit/stash before the worktree state is
 /// lost. Returns `None` for an empty warning so the prompt is byte-for-byte
 /// unchanged when nothing was stashed (clean worktree at the previous turn end).
-pub(super) fn format_turn_end_wip_warning_injection(warning: &str) -> Option<String> {
+], pub(super), fn format_turn_end_wip_warning_injection(warning: &str) -> Option<String> {
     let warning = warning.trim();
     if warning.is_empty() {
         None
@@ -96,8 +103,9 @@ pub(super) fn format_turn_end_wip_warning_injection(warning: &str) -> Option<Str
         ))
     }
 }
+}
 
-pub(super) fn merge_reply_contexts(
+crate::router_upper_measure_visibility! { [], pub(super), fn merge_reply_contexts(
     primary: Option<String>,
     secondary: Option<String>,
 ) -> Option<String> {
@@ -107,6 +115,7 @@ pub(super) fn merge_reply_contexts(
         (None, Some(secondary)) => Some(secondary),
         (None, None) => None,
     }
+}
 }
 
 pub(super) fn build_headless_trigger_context(
@@ -158,7 +167,7 @@ pub(super) fn build_system_discord_context(
     }
 }
 
-pub(super) fn wrap_user_prompt_with_author(
+crate::router_upper_measure_visibility! { [], pub(super), fn wrap_user_prompt_with_author(
     request_owner_name: &str,
     request_owner: UserId,
     sanitized_prompt: String,
@@ -169,9 +178,11 @@ pub(super) fn wrap_user_prompt_with_author(
         &sanitized_prompt,
     )
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_race_requeued_intervention(
+], pub(super), fn build_race_requeued_intervention(
     request_owner: UserId,
     user_msg_id: MessageId,
     user_text: &str,
@@ -209,6 +220,7 @@ pub(super) fn build_race_requeued_intervention(
         merge_consecutive,
         pending_uploads,
     }
+}
 }
 
 #[cfg(test)]

@@ -45,10 +45,11 @@ pub(super) struct IntakeLatencySpans {
 }
 
 impl IntakeLatencySpans {
+    crate::router_upper_measure_visibility! { [
     /// Capture the turn-claimed anchor. Call once, right after the mailbox
     /// claim is confirmed (`started == true`).
     #[must_use]
-    pub(super) fn turn_claimed() -> Self {
+    ], pub(super), fn turn_claimed() -> Self {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Claim);
         Self {
             accepted_at: Instant::now(),
@@ -56,6 +57,7 @@ impl IntakeLatencySpans {
             prep_done_at: None,
             input_written_at: None,
         }
+    }
     }
 
     /// Mark the moment the intake placeholder POST returned a live id.
@@ -133,15 +135,18 @@ impl IntakeLatencySpans {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Truncate a `u128` millisecond count into the `u64` observability schema,
 /// saturating on the (practically impossible) overflow rather than wrapping.
-fn saturating_u64(value: u128) -> u64 {
+], , fn saturating_u64(value: u128) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// Render the `accept→placeholder=… →prep=… →input=… total=…` body. Pure and
 /// side-effect-free; missing segments render as `-`.
-fn format_spans(
+], , fn format_spans(
     accept_to_placeholder_ms: Option<u128>,
     placeholder_to_prep_ms: Option<u128>,
     prep_to_input_ms: Option<u128>,
@@ -157,6 +162,7 @@ fn format_spans(
         ms(prep_to_input_ms),
         ms(accept_to_input_ms),
     )
+}
 }
 
 #[cfg(test)]

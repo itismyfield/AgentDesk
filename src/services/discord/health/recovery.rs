@@ -63,12 +63,21 @@ pub use stop_result::{
     RuntimeTurnStopResult,
 };
 
+#[cfg(not(feature = "test-support"))]
 mod carried_turn_close;
+#[cfg(feature = "test-support")]
+pub mod carried_turn_close;
+#[cfg(not(feature = "test-support"))]
 mod channel_runtime;
+#[cfg(feature = "test-support")]
+pub mod channel_runtime;
 mod inflight_repair;
 mod runtime_lookup;
 mod runtime_stop;
+#[cfg(not(feature = "test-support"))]
 mod watchdog_pass;
+#[cfg(feature = "test-support")]
+pub mod watchdog_pass;
 
 pub use channel_runtime::{
     ProviderMailboxState, handle_rebind_inflight, handle_relay_recovery,

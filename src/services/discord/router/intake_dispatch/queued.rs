@@ -12,8 +12,9 @@ use crate::services::provider::ProviderKind;
 mod race_loss;
 pub(in crate::services::discord::router) use race_loss::hand_back_race_lost;
 
+crate::router_upper_measure_visibility! { [
 #[allow(clippy::large_enum_variant)]
-pub(crate) enum QueuedAdmissionDisposition {
+], pub(crate), enum QueuedAdmissionDisposition {
     Admitted(AdmittedQueuedIntake),
     Deferred,
     RejectedNonPortableAttachment,
@@ -23,14 +24,16 @@ pub(crate) enum QueuedAdmissionDisposition {
     /// A Decision original whose event is closed or never approved it: dropped unrun.
     ClosedDecision,
 }
+}
 
-pub(crate) struct AdmittedQueuedIntake {
+crate::router_upper_measure_visibility! { [], pub(crate), struct AdmittedQueuedIntake {
     submission: IntakeSubmission,
     local_permit: Option<LocalAdmissionPermit>,
     restore_owner: Option<QueuedRestoreOwner>,
     agy_input: Option<ClaimedInput>,
     /// The Decision event this start is journaled under, when the original is one.
     decision: Option<uuid::Uuid>,
+}
 }
 #[cfg(test)]
 impl AdmittedQueuedIntake {
@@ -43,11 +46,12 @@ impl AdmittedQueuedIntake {
             .map(|_| &self.submission.preloaded_uploads)
     }
 }
-struct QueuedRestoreOwner {
+crate::router_upper_measure_visibility! { [], , struct QueuedRestoreOwner {
     original: Intervention,
     provider: ProviderKind,
     channel_id: serenity::ChannelId,
     dispatch_lease: std::sync::Arc<crate::services::turn_orchestrator::DispatchLease>,
+}
 }
 impl QueuedRestoreOwner {
     async fn restore(
@@ -88,8 +92,9 @@ impl QueuedRestoreOwner {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn admit_queued_intake(
+], pub(crate), async fn admit_queued_intake(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     provider: ProviderKind,
     channel_id: serenity::ChannelId,
@@ -269,6 +274,7 @@ pub(crate) async fn admit_queued_intake(
         decision: journaled,
     })
 }
+}
 
 async fn queued_agy_input(
     deps: &super::super::message_handler::IntakeDeps<'_>,
@@ -414,9 +420,10 @@ fn queued_submission(
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Finishes an admitted queue start. A Decision start then records what it proved: a return to
 /// the queue waits again, a clear fails it, and an error after its journal closes it unknown.
-pub(crate) async fn finish_admitted_queued_intake(
+], pub(crate), async fn finish_admitted_queued_intake(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     admitted: AdmittedQueuedIntake,
 ) -> Result<super::super::IntakeExecution, super::super::super::Error> {
@@ -431,6 +438,7 @@ pub(crate) async fn finish_admitted_queued_intake(
     };
     decision_queue::end(deps.shared.pg_pool.as_ref(), decision, ended).await;
     result
+}
 }
 
 async fn finish_admitted(
@@ -497,8 +505,9 @@ mod decision_tests;
 #[cfg(test)]
 pub(in crate::services::discord::router) mod transition_busy_tests;
 
-#[cfg(test)]
-fn local_admission_config_after_shared_test_env_lock(
+crate::router_upper_measure_visibility! { [
+#[cfg(any(test, feature = "test-support"))]
+], , fn local_admission_config_after_shared_test_env_lock(
     root: &std::path::Path,
 ) -> crate::config::TestEnvVarGuard {
     crate::config::test_env_lock::assert_shared_test_env_lock_held();
@@ -507,6 +516,7 @@ fn local_admission_config_after_shared_test_env_lock(
     std::fs::create_dir_all(config.parent().expect("config dir")).expect("create config dir");
     std::fs::write(&config, "server: {}\ndata: {dir: data}\n").expect("write config");
     crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config)
+}
 }
 
 #[cfg(test)]

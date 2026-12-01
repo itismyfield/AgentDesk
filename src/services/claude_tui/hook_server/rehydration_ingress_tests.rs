@@ -62,8 +62,9 @@ pub(crate) fn claude_home() -> Option<PathBuf> {
     view(|v| v.home.clone())
 }
 
+crate::router_upper_measure_visibility! { [
 /// The real single-pane pass under the owner test's known live pane and account home.
-pub(in crate::services::discord) fn rehydrate_owner_pane_for_tests(
+], pub(in crate::services::discord), fn rehydrate_owner_pane_for_tests(
     shared: &Arc<SharedData>,
     tmux: &str,
     channel: u64,
@@ -79,6 +80,7 @@ pub(in crate::services::discord) fn rehydrate_owner_pane_for_tests(
     });
     let _reset = Reset;
     super::rehydrate_claude_tui_pane(shared, tmux)
+}
 }
 
 fn outer_failure(alias: bool, header: bool) {

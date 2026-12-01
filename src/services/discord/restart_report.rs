@@ -154,7 +154,7 @@ pub(crate) fn clear_restart_handoff(context: &RestartReportContext, attempt: &Re
         attempt,
     );
 }
-pub(super) fn announce_restart_in_root(
+crate::router_upper_measure_visibility! { [], pub(super), fn announce_restart_in_root(
     root: &Path,
     context: &RestartReportContext,
 ) -> Result<RestartAttempt, RestartReportError> {
@@ -172,6 +172,7 @@ pub(super) fn announce_restart_in_root(
         }
     }
     write_restart_report(&path, context, prior.as_ref(), &attempt, None)
+}
 }
 fn write_restart_report(
     path: &Path,

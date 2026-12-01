@@ -70,7 +70,11 @@ use self::idle_transcript_scan::{
 };
 
 #[cfg(unix)]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod rehydration;
+#[cfg(unix)]
+#[cfg(feature = "test-support")]
+pub mod rehydration;
 #[cfg(all(unix, test))]
 use self::rehydration::{
     claude_tui_session_is_dead_orphaned, evict_dead_orphaned_claude_tui_mirrors,
@@ -852,9 +856,14 @@ fn slash_command_control_turn_is_duplicate_external_replay(
 #[cfg(all(test, unix))]
 #[path = "tui_prompt_relay/local_model_queue_wake_e2e_tests.rs"]
 mod local_model_queue_wake_e2e;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "tui_prompt_relay/relay_e2e/relay_e2e_tests.rs"]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod relay_e2e;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[path = "tui_prompt_relay/relay_e2e/relay_e2e_tests.rs"]
+#[cfg(feature = "test-support")]
+pub mod relay_e2e;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, unix))]

@@ -130,7 +130,10 @@ pub async fn requeue_if_needed(
     );
 }
 
+#[cfg(not(feature = "test-support"))]
 mod attempt;
+#[cfg(feature = "test-support")]
+pub mod attempt;
 pub(in crate::services::discord) mod preparation_notice;
 pub use attempt::requeue_claude_tui_followup_pre_submit_timeout;
 

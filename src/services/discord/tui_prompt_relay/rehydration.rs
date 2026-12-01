@@ -25,7 +25,11 @@ use crate::services::tui_prompt_dedupe::pane_registration::{
 use std::collections::HashMap;
 
 #[cfg(unix)]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) mod codex_marker;
+#[cfg(unix)]
+#[cfg(feature = "test-support")]
+pub mod codex_marker;
 #[cfg(unix)]
 use codex_marker::{CodexTuiMarkerRehydrateDecision, codex_tui_marker_rehydrate_decision};
 #[cfg(unix)]
@@ -41,9 +45,14 @@ fn claude_session_names() -> Result<Vec<String>, String> {
 }
 #[cfg(all(test, unix))]
 use claude_pass_tests::{claude_channel, claude_pane_live, claude_session_names};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "../../claude_tui/hook_server/rehydration_ingress_tests.rs"]
+#[cfg(not(feature = "test-support"))]
 pub(super) mod claude_pass_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../../claude_tui/hook_server/rehydration_ingress_tests.rs"]
+#[cfg(feature = "test-support")]
+pub mod claude_pass_tests;
 
 #[cfg(unix)]
 pub(super) fn claude_tui_session_is_dead_orphaned(
@@ -500,18 +509,24 @@ fn wake_observed_source(
 
 #[cfg(all(test, unix))]
 type ObserverKickoff = Arc<dyn Fn() + Send + Sync>;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) static OBSERVER_KICKOFF_FOR_TESTS: std::sync::LazyLock<
+crate::router_upper_measure_visibility! { [
+#[cfg(all(any(test, feature = "test-support"), unix))]
+], pub(in crate::services::discord), static OBSERVER_KICKOFF_FOR_TESTS: std::sync::LazyLock<
     std::sync::Mutex<HashMap<u64, ObserverKickoff>>,
 > = std::sync::LazyLock::new(Default::default);
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) static OBSERVER_WAITING_FOR_TESTS: std::sync::LazyLock<
+}
+crate::router_upper_measure_visibility! { [
+#[cfg(all(any(test, feature = "test-support"), unix))]
+], pub(in crate::services::discord), static OBSERVER_WAITING_FOR_TESTS: std::sync::LazyLock<
     std::sync::Mutex<HashMap<u64, ObserverKickoff>>,
 > = std::sync::LazyLock::new(Default::default);
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) static OBSERVER_BUSY_FOR_TESTS: std::sync::LazyLock<
+}
+crate::router_upper_measure_visibility! { [
+#[cfg(all(any(test, feature = "test-support"), unix))]
+], pub(in crate::services::discord), static OBSERVER_BUSY_FOR_TESTS: std::sync::LazyLock<
     std::sync::Mutex<HashMap<u64, ObserverKickoff>>,
 > = std::sync::LazyLock::new(Default::default);
+}
 #[cfg(all(test, unix))]
 fn observer_busy_seen_for_tests(channel: u64) {
     let seen = OBSERVER_BUSY_FOR_TESTS
@@ -524,10 +539,12 @@ fn observer_busy_seen_for_tests(channel: u64) {
     }
 }
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) static OBSERVER_PUBLICATION_FOR_TESTS: std::sync::LazyLock<
+crate::router_upper_measure_visibility! { [
+#[cfg(all(any(test, feature = "test-support"), unix))]
+], pub(in crate::services::discord), static OBSERVER_PUBLICATION_FOR_TESTS: std::sync::LazyLock<
     std::sync::Mutex<HashMap<String, ObserverKickoff>>,
 > = std::sync::LazyLock::new(Default::default);
+}
 
 #[cfg(unix)]
 fn rehydrate_claude_tui_pane_inner(

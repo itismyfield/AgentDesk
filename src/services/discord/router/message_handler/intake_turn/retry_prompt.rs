@@ -10,7 +10,7 @@ pub(super) struct Prepared {
     pub rendered: Option<String>,
 }
 
-pub(super) fn ingress(reply: Option<String>, queued: bool, worker: bool) -> RetryPromptContext {
+crate::router_upper_measure_visibility! { [], pub(super), fn ingress(reply: Option<String>, queued: bool, worker: bool) -> RetryPromptContext {
     if queued || worker {
         RetryPromptContext::restore(reply)
     } else {
@@ -18,8 +18,9 @@ pub(super) fn ingress(reply: Option<String>, queued: bool, worker: bool) -> Retr
         RetryPromptContext::raw(reply)
     }
 }
+}
 
-pub(super) async fn prepare(
+crate::router_upper_measure_visibility! { [], pub(super), async fn prepare(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -72,6 +73,7 @@ pub(super) async fn prepare(
         recovery,
         rendered,
     }
+}
 }
 
 impl Prepared {

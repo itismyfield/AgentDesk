@@ -333,22 +333,25 @@ pub(crate) fn shared_data_without_policy_for_tests(
     shared
 }
 
+crate::router_upper_measure_visibility! { [
 /// `SharedData` fixtures over the ports this layer owns.
-#[cfg(test)]
-pub(in crate::services::discord) mod test_fixture {
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord), mod test_fixture {
     use crate::services::discord::SharedData;
     use crate::services::discord::router::ROUTER_PORTS;
     use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
     use std::sync::{Arc, atomic::AtomicUsize};
 
-    pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
+    crate::router_upper_measure_visibility! { [], pub(crate), fn make_shared_data_for_tests() -> Arc<SharedData> {
         make_shared_data_for_tests_with_storage(None)
     }
+    }
 
-    pub(crate) fn make_shared_data_for_tests_with_storage(
+    crate::router_upper_measure_visibility! { [], pub(crate), fn make_shared_data_for_tests_with_storage(
         pg_pool: Option<sqlx::PgPool>,
     ) -> Arc<SharedData> {
         make_shared_data_for_tests_with_barrier(pg_pool, Arc::new(AtomicUsize::new(0)))
+    }
     }
 
     /// One process's providers share `shutdown_remaining`; a test of that barrier injects it.
@@ -363,6 +366,7 @@ pub(in crate::services::discord) mod test_fixture {
             super::RUNTIME_PORTS,
         )
     }
+}
 }
 
 #[cfg(test)]

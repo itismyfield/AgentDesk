@@ -19,8 +19,9 @@ use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool, Imessag
 
 use super::StreamingTurn;
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone)]
-pub(in crate::services::discord::router::message_handler) struct AgyForeground {
+], pub(in crate::services::discord::router::message_handler), struct AgyForeground {
     destination: u64,
     logical_channel: u64,
     message: u64,
@@ -33,17 +34,20 @@ pub(in crate::services::discord::router::message_handler) struct AgyForeground {
     /// `None` starts the installed `agy acp`.
     acp_launch: Option<agy_acp::Launch>,
 }
+}
 
+crate::router_upper_measure_visibility! { [
 #[derive(Clone)]
-struct ReadyWriter {
+], , struct ReadyWriter {
     runtime_root: PathBuf,
     destination: u64,
     logical_channel: u64,
     generation: NonZeroU64,
 }
+}
 
 impl AgyForeground {
-    pub(in crate::services::discord::router::message_handler) fn stamp_http(
+    crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router::message_handler), fn stamp_http(
         state: &mut InflightTurnState,
     ) {
         if let Some(claim) = agy_input::claimed() {
@@ -52,8 +56,9 @@ impl AgyForeground {
             state.logical_channel_id = Some(claim.selection.logical_channel);
         }
     }
+    }
 
-    pub(in crate::services::discord::router::message_handler) fn from_claim(
+    crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router::message_handler), fn from_claim(
         source: Option<MessageId>,
         kind: TurnKind,
         inflight_saved: bool,
@@ -85,8 +90,9 @@ impl AgyForeground {
             acp_launch: None,
         })
     }
+    }
 
-    pub(in crate::services::discord::router::message_handler) fn from_http_claim(
+    crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router::message_handler), fn from_http_claim(
         inflight_saved: bool,
         state: &InflightTurnState,
         cancel: &CancelToken,
@@ -129,6 +135,7 @@ impl AgyForeground {
             human: exact,
             acp_launch: None,
         })
+    }
     }
 
     pub(super) fn requires_agy(&self) -> bool {
@@ -188,7 +195,7 @@ pub(super) fn execute(
     execute_request(dialect, turn, request(turn)?, sender)
 }
 
-fn execute_request(
+crate::router_upper_measure_visibility! { [], , fn execute_request(
     dialect: StreamJsonDialectId,
     turn: &StreamingTurn<'_>,
     request: ProviderTurnRequest,
@@ -220,6 +227,7 @@ fn execute_request(
     }
     execute_streaming(dialect, request, sender)
 }
+}
 
 /// The boot-time switch is read first, so a turn that stays on `-p` locks or spawns nothing extra.
 fn acp_selected(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool {
@@ -234,7 +242,7 @@ fn acp_selected(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool 
             .is_some_and(|input| input.human)
 }
 
-pub(super) fn request(turn: &StreamingTurn<'_>) -> Result<ProviderTurnRequest, String> {
+crate::router_upper_measure_visibility! { [], pub(super), fn request(turn: &StreamingTurn<'_>) -> Result<ProviderTurnRequest, String> {
     ProviderTurnRequest::for_discord_turn(
         turn.provider.clone(),
         turn.prompt.to_string(),
@@ -249,6 +257,7 @@ pub(super) fn request(turn: &StreamingTurn<'_>) -> Result<ProviderTurnRequest, S
         Some(Arc::clone(&turn.cancel)),
         Some(turn.channel_id),
     )
+}
 }
 
 #[cfg(test)]

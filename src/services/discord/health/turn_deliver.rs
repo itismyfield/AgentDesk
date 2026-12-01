@@ -2,11 +2,18 @@
 //! the input on the channel mailbox with the reason it could not start.
 
 pub(crate) mod decision_target;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services) mod inject;
+#[cfg(feature = "test-support")]
+pub mod inject;
 #[cfg(all(test, unix))]
 mod inject_codex_tests;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod inject_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub mod inject_tests;
 mod preflight;
 mod prepared;
 #[cfg(test)]
@@ -665,9 +672,10 @@ pub(crate) async fn set_human_input_auth_for_tests(
     settings.allow_all_users = allow_all_users;
 }
 
+crate::router_upper_measure_visibility! { [
 /// Persists the durable row of a TUI-direct turn that never claimed the mailbox.
-#[cfg(test)]
-pub(crate) fn seed_external_turn_row_for_tests(provider: &ProviderKind, channel_id: u64) {
+#[cfg(any(test, feature = "test-support"))]
+], pub(crate), fn seed_external_turn_row_for_tests(provider: &ProviderKind, channel_id: u64) {
     use crate::services::discord::inflight::{InflightTurnState, TurnSource};
     let mut row = InflightTurnState::new(
         provider.clone(),
@@ -686,6 +694,7 @@ pub(crate) fn seed_external_turn_row_for_tests(provider: &ProviderKind, channel_
     row.turn_source = TurnSource::ExternalInput;
     crate::services::discord::inflight::save_inflight_state_create_new(&row)
         .expect("external turn row");
+}
 }
 
 /// How many of `channels` hold an inflight row file on disk.

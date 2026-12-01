@@ -7,7 +7,7 @@ use crate::services::session_host::policy::{
 };
 use sqlx::PgPool;
 
-pub(super) async fn hold(
+crate::router_upper_measure_visibility! { [], pub(super), async fn hold(
     pool: &PgPool,
     proof: BeforeEffects,
     store: &ConsentStore,
@@ -24,6 +24,7 @@ pub(super) async fn hold(
     }
     let input = HoldInput::checked(&project(proof.row()), intent, durable::key(&current.key)?)?;
     consent_handoff::hold_before_effects(pool, proof, input).await
+}
 }
 
 #[cfg(test)]

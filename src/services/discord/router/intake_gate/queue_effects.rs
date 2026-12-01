@@ -6,14 +6,16 @@ use crate::services::discord::outbound::reaction_control::{
     ReactionControlReplyReason, ensure_queue_reaction_or_fallback_http, send_reaction_control_reply,
 };
 
+crate::router_upper_measure_visibility! { [
 /// Pick the queue-pending reaction emoji based on the enqueue outcome.
 /// Standalone queue head entries get `📬`; merged-into-previous entries get
 /// `➕` so users can tell merged from standalone at a glance (#1190 follow-up).
-#[cfg(test)]
-pub(in crate::services::discord::router) fn queue_pending_reaction_for(
+#[cfg(any(test, feature = "test-support"))]
+], pub(in crate::services::discord::router), fn queue_pending_reaction_for(
     outcome: crate::services::discord::MailboxEnqueueOutcome,
 ) -> char {
     super::super::intake_queue_transaction::queue_pending_reaction_for(&outcome)
+}
 }
 
 async fn queued_interventions(
@@ -128,7 +130,7 @@ pub(super) struct IntakeGateQueueEffects<'a> {
     pub(super) data: &'a Data,
 }
 
-async fn notify_pending_reaction_failure_http(
+crate::router_upper_measure_visibility! { [], , async fn notify_pending_reaction_failure_http(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
@@ -136,18 +138,21 @@ async fn notify_pending_reaction_failure_http(
 ) {
     ensure_queue_reaction_or_fallback_http(http, channel_id, shared, message_id, false).await;
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// #3903/#4024 — pure verdict for whether a post-enqueue deferred idle-queue
 /// drain must run after an intervention actually landed in the mailbox queue.
 ///
 /// Schedule when the enqueue was accepted and no REAL (blocking) turn currently
 /// owns the slot. A background/system-injection turn is intentionally treated as
 /// non-blocking so queued user work does not strand behind it.
-pub(in crate::services::discord::router) fn should_schedule_post_enqueue_idle_drain(
+], pub(in crate::services::discord::router), fn should_schedule_post_enqueue_idle_drain(
     enqueued: bool,
     has_blocking_active_turn: bool,
 ) -> bool {
     enqueued && !has_blocking_active_turn
+}
 }
 
 #[async_trait::async_trait]
@@ -230,7 +235,7 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
     }
 }
 
-async fn repair_queued_source_pending_reaction_from_mailbox(
+crate::router_upper_measure_visibility! { [], , async fn repair_queued_source_pending_reaction_from_mailbox(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: serenity::ChannelId,
@@ -304,6 +309,7 @@ async fn repair_queued_source_pending_reaction_from_mailbox(
         }
     }
     Some(PendingReactionRepair { emoji, delivered })
+}
 }
 
 #[cfg(test)]
@@ -595,6 +601,7 @@ mod duplicate_repair_interleaving_tests {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// #3009: when a follow-up message is *merged* into the previous queue head
 /// (`MailboxEnqueueOutcome::merged == true`), the head intervention's
 /// `message_id` is rewritten to this follow-up's id while the older ids are
@@ -614,7 +621,7 @@ mod duplicate_repair_interleaving_tests {
 /// waiting card that should be re-keyed under the new head id. Returns `None`
 /// when no earlier source id of the group owns a card yet (caller POSTs a fresh
 /// one). The follow-up's own id is excluded because it has no card yet.
-fn pick_reusable_merged_placeholder<F>(
+], , fn pick_reusable_merged_placeholder<F>(
     source_message_ids: &[serenity::MessageId],
     user_msg_id: serenity::MessageId,
     mut lookup: F,
@@ -627,6 +634,7 @@ where
         .copied()
         .filter(|id| *id != user_msg_id)
         .find_map(|id| lookup(id).map(|placeholder| (id, placeholder)))
+}
 }
 
 /// Outcome of the #3009 merged-placeholder reuse attempt. Distinguishes the
@@ -797,6 +805,7 @@ async fn reuse_merged_queued_placeholder(
     MergedPlaceholderReuse::Handled
 }
 
+crate::router_upper_measure_visibility! { [
 /// #3082 part A — pure decision helper: of the existing queued cards on a
 /// channel (`(owner_msg_id, placeholder_msg_id)` pairs), pick the single card to
 /// re-key onto `new_head` so the channel keeps AT MOST ONE visible queued card.
@@ -808,7 +817,7 @@ async fn reuse_merged_queued_placeholder(
 ///   (e.g. a stale owner whose intervention already drained but whose card has
 ///   not been cleaned up yet) so we coalesce rather than stack.
 /// * `None` when there is no other channel card to reuse → caller posts fresh.
-fn pick_channel_queued_placeholder(
+], , fn pick_channel_queued_placeholder(
     channel_cards: &[(serenity::MessageId, serenity::MessageId)],
     new_head: serenity::MessageId,
     queued_ids: &std::collections::HashSet<serenity::MessageId>,
@@ -825,10 +834,11 @@ fn pick_channel_queued_placeholder(
     }
     fallback
 }
+}
 
 // The mailbox actor can advance while this persist guard is held; the snapshot
 // is not an atomic queue/map transaction. Later consumers re-evaluate ownership.
-async fn rekey_channel_card_locked(
+crate::router_upper_measure_visibility! { [], , async fn rekey_channel_card_locked(
     shared: &SharedData,
     channel_id: serenity::ChannelId,
     user_msg_id: serenity::MessageId,
@@ -888,6 +898,7 @@ async fn rekey_channel_card_locked(
         .await;
 
     Some((prior_owner, placeholder_msg_id))
+}
 }
 
 /// #3082 part A — generalize "AT MOST ONE queued card per channel/active turn".

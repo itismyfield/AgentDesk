@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn build<'a>(
+crate::router_upper_measure_visibility! { [], pub(super), fn build<'a>(
     pool: Option<&'a sqlx::PgPool>,
     runtime: Option<&'a Shared>,
     provider: &'a ProviderKind,
@@ -38,4 +38,5 @@ pub(super) fn build<'a>(
         force_fresh: false,
         submission: None,
     }
+}
 }

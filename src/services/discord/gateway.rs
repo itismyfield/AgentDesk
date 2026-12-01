@@ -27,7 +27,10 @@ use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::provider::ProviderKind;
 use formatting::ReplaceLongMessageOutcome;
 
+#[cfg(not(feature = "test-support"))]
 mod outbound_messages;
+#[cfg(feature = "test-support")]
+pub mod outbound_messages;
 #[cfg(test)]
 use self::outbound_messages::await_answer_flush_if_queued_notice;
 pub use self::outbound_messages::{

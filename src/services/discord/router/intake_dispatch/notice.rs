@@ -6,10 +6,11 @@ use dashmap::DashMap;
 use super::{IntakeSubmission, message_handler};
 use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
 
-const BLOCK_NOTICE_INTERVAL: Duration = Duration::from_secs(60);
+crate::router_upper_measure_visibility! { [], , const BLOCK_NOTICE_INTERVAL: Duration = Duration::from_secs(60);
+}
 static BLOCK_NOTICE_AT: LazyLock<DashMap<(String, u64), Instant>> = LazyLock::new(DashMap::new);
 
-fn claim_blocked_notice_slot(key: (String, u64), now: Instant) -> bool {
+crate::router_upper_measure_visibility! { [], , fn claim_blocked_notice_slot(key: (String, u64), now: Instant) -> bool {
     match BLOCK_NOTICE_AT.entry(key) {
         dashmap::mapref::entry::Entry::Occupied(mut entry) => {
             if now.saturating_duration_since(*entry.get()) < BLOCK_NOTICE_INTERVAL {
@@ -22,6 +23,7 @@ fn claim_blocked_notice_slot(key: (String, u64), now: Instant) -> bool {
         }
     }
     true
+}
 }
 
 pub(super) async fn notify_blocked_intake(

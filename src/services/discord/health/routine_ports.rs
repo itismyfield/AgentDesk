@@ -61,7 +61,7 @@ impl RoutineFailureAdmissionPort for RoutineFailureAdmission {
     }
 }
 
-pub(crate) fn build_routine_agent_executor(
+crate::router_upper_measure_visibility! { [], pub(crate), fn build_routine_agent_executor(
     pool: Arc<PgPool>,
     registry: Option<Arc<HealthRegistry>>,
     default_completion_timeout_secs: u64,
@@ -81,13 +81,15 @@ pub(crate) fn build_routine_agent_executor(
     };
     RoutineAgentExecutor::new(pool, registry, ports, default_completion_timeout_secs)
 }
+}
 
-pub(crate) fn build_routine_discord_logger(
+crate::router_upper_measure_visibility! { [], pub(crate), fn build_routine_discord_logger(
     pool: Arc<PgPool>,
     registry: Option<Arc<HealthRegistry>>,
 ) -> RoutineDiscordLogger {
     let bot_http = registry.map(|registry| registry as Arc<dyn RoutineBotHttpPort>);
     RoutineDiscordLogger::new(pool, bot_http)
+}
 }
 
 struct RoutineStop(Option<Arc<HealthRegistry>>);

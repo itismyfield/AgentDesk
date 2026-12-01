@@ -2,7 +2,7 @@
 use super::*;
 use crate::services::discord::prompt_builder::ChannelRecentContextManifestInput;
 
-pub(in crate::services::discord) struct TurnContext<'a> {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), struct TurnContext<'a> {
     pub provider: &'a ProviderKind,
     pub session_id: Option<&'a str>,
     pub uploads: &'a [String],
@@ -13,6 +13,7 @@ pub(in crate::services::discord) struct TurnContext<'a> {
     pub author_name: &'a str,
     pub author_id: UserId,
     pub user_input: String,
+}
 }
 
 impl TurnContext<'_> {

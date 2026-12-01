@@ -7,9 +7,10 @@ use crate::services::turn_orchestrator::witnessed_release::{
     ReleaseWithdrawal, WitnessedEpisodeRelease,
 };
 
+crate::router_upper_measure_visibility! { [
 /// The stale episode a THREAD-GUARD verdict proved, and the parents that then pointed at it.
 #[derive(Clone)]
-pub(in crate::services::discord) struct ThreadGuardStaleWitness {
+], pub(in crate::services::discord), struct ThreadGuardStaleWitness {
     thread: serenity::ChannelId,
     anchor: serenity::MessageId,
     nonce: String,
@@ -18,11 +19,13 @@ pub(in crate::services::discord) struct ThreadGuardStaleWitness {
     row: InflightTurnIdentity,
     parents: Vec<serenity::ChannelId>,
 }
+}
 
 impl ThreadGuardStaleWitness {
+    crate::router_upper_measure_visibility! { [
     /// The mailbox anchor and nonce and the stale row filed under `thread` must name one
     /// episode; an unanchored (id 0) episode yields none.
-    pub(super) fn bind(
+    ], pub(super), fn bind(
         shared: &SharedData,
         thread: serenity::ChannelId,
         proof: &StaleActiveTurnProof,
@@ -47,6 +50,7 @@ impl ThreadGuardStaleWitness {
             row: InflightTurnIdentity::from_state(row),
             parents,
         })
+    }
     }
 
     /// A witness of the episode `row` names, filed under `thread`, as tests stage it.
@@ -91,9 +95,10 @@ impl ReleaseWithdrawal for ThreadParentWithdrawal {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Releases the witnessed episode, clears its row, finalizes it without a session kill and kicks;
 /// `false` (queue behind the thread) on a successor, a before-start receipt or a gone actor.
-pub(super) async fn thread_guard_force_clean_stale_thread(
+], pub(super), async fn thread_guard_force_clean_stale_thread(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     witness: ThreadGuardStaleWitness,
@@ -183,6 +188,7 @@ pub(super) async fn thread_guard_force_clean_stale_thread(
         );
     }
     true
+}
 }
 
 /// Test seam: a clean of an armed thread waits after its release until the test resumes it.

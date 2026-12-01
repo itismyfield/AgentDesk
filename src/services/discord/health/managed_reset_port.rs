@@ -23,7 +23,7 @@ impl ManagedResetPort for HealthRegistry {
     }
 }
 
-pub(crate) fn slot_row_host_refusal<'a>(
+crate::router_upper_measure_visibility! { [], pub(crate), fn slot_row_host_refusal<'a>(
     pool: &'a PgPool,
     stored_provider: Option<&'a str>,
     channel_id: Option<&'a str>,
@@ -39,4 +39,5 @@ pub(crate) fn slot_row_host_refusal<'a>(
         tmux_name,
         caller,
     ))
+}
 }
