@@ -11,7 +11,6 @@ mod migration;
 pub mod native;
 #[cfg(unix)]
 mod native_binding;
-pub mod native_delivery;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod native_support;
 #[cfg(all(test, unix))]
