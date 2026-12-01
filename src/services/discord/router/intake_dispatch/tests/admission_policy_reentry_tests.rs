@@ -188,15 +188,7 @@ async fn reentry(change: Change) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn owner_front_reentry_rechecks_changed_requirements_pg() {
-    reentry(Change::Requirements).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn owner_front_reentry_rechecks_changed_default_node_pg() {
-    reentry(Change::DefaultNode).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn owner_front_reentry_runs_unchanged_policy_once_pg() {
-    reentry(Change::Unchanged).await;
+    for change in [Change::Requirements, Change::DefaultNode, Change::Unchanged] {
+        reentry(change).await;
+    }
 }

@@ -84,32 +84,16 @@ async fn initial_fresh_probe_does_not_block_the_current_thread_runtime_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn initial_fresh_worker_discovers_and_checks_a_claimed_input_pg() {
-    admission_case(Case::Worker(WorkerCase::Ready)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn initial_fresh_worker_rechecks_absence_after_claim_pg() {
-    admission_case(Case::Worker(WorkerCase::PaneAppeared)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn initial_fresh_worker_rechecks_absence_before_final_accept_pg() {
-    admission_case(Case::Worker(WorkerCase::FinalPaneAppeared)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn initial_fresh_worker_preserves_a_claim_taken_by_another_owner_pg() {
-    admission_case(Case::Worker(WorkerCase::ClaimChanged)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn initial_fresh_worker_holds_an_unproved_successor_after_claim_pg() {
-    admission_case(Case::Worker(WorkerCase::UnprovedFirst)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn initial_fresh_worker_holds_an_unproved_successor_before_final_accept_pg() {
-    admission_case(Case::Worker(WorkerCase::UnprovedFinal)).await;
+    for case in [
+        WorkerCase::Ready,
+        WorkerCase::PaneAppeared,
+        WorkerCase::FinalPaneAppeared,
+        WorkerCase::ClaimChanged,
+        WorkerCase::UnprovedFirst,
+        WorkerCase::UnprovedFinal,
+    ] {
+        admission_case(Case::Worker(case)).await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -141,21 +125,14 @@ async fn initial_fresh_intake_requires_exact_absence_and_a_live_owned_writer_pg(
 #[tokio::test(flavor = "current_thread")]
 async fn initial_fresh_reason_observation_preserves_directory_modes_pg() {
     admission_case(Case::PureReason).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn explicit_clear_reason_observation_preserves_directory_modes_pg() {
     admission_case(Case::PureClearReason).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn retained_cursor_without_checkpoint_keeps_the_actual_host_pre_live_pg() {
-    admission_case(Case::Metadata(Metadata::Missing)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn retained_cursor_with_unreadable_checkpoint_keeps_the_actual_host_pre_live_pg() {
-    admission_case(Case::Metadata(Metadata::Unreadable)).await;
+    for metadata in [Metadata::Missing, Metadata::Unreadable] {
+        admission_case(Case::Metadata(metadata)).await;
+    }
 }
 
 #[derive(Clone, Copy)]

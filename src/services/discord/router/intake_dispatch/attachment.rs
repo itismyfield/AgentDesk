@@ -135,44 +135,35 @@ mod tests {
 
     #[test]
     fn nonlocal_attachment_admission_never_runs_local_materialization() {
-        for admission in nonlocal_admissions() {
+        let local = IntakeAdmission::Local(LocalAdmissionPermit {
+            channel_id: serenity::ChannelId::new(1),
+            request_owner: serenity::UserId::new(2),
+            prepared_uploads: Vec::new(),
+        });
+        let cases = nonlocal_admissions()
+            .into_iter()
+            .map(|admission| (admission, false))
+            .chain([(local, true)]);
+
+        for (admission, local) in cases {
             let root = tempfile::tempdir().expect("temporary attachment root");
             let marker = root.path().join("materialized");
             let mut local_sessions = Vec::new();
-
             let outcome = resolve_attachment_admission_with(admission, |permit| {
                 local_sessions.push("session");
                 std::fs::write(&marker, b"upload").expect("write materialization marker");
                 permit
             });
 
-            assert!(outcome.is_err());
-            assert!(local_sessions.is_empty());
-            assert!(!marker.exists());
+            if local {
+                assert!(outcome.is_ok());
+                assert_eq!(local_sessions, vec!["session"]);
+                assert_eq!(std::fs::read(marker).expect("read marker"), b"upload");
+            } else {
+                assert!(outcome.is_err());
+                assert!(local_sessions.is_empty());
+                assert!(!marker.exists());
+            }
         }
-    }
-
-    #[test]
-    fn local_attachment_admission_runs_materialization_once() {
-        let root = tempfile::tempdir().expect("temporary attachment root");
-        let marker = root.path().join("materialized");
-        let mut local_sessions = Vec::new();
-
-        let outcome = resolve_attachment_admission_with(
-            IntakeAdmission::Local(LocalAdmissionPermit {
-                channel_id: serenity::ChannelId::new(1),
-                request_owner: serenity::UserId::new(2),
-                prepared_uploads: Vec::new(),
-            }),
-            |permit| {
-                local_sessions.push("session");
-                std::fs::write(&marker, b"upload").expect("write materialization marker");
-                permit
-            },
-        );
-
-        assert!(outcome.is_ok());
-        assert_eq!(local_sessions, vec!["session"]);
-        assert_eq!(std::fs::read(marker).expect("read marker"), b"upload");
     }
 }
