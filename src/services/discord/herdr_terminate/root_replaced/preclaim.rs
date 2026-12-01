@@ -47,7 +47,7 @@ pub(in crate::services::discord) async fn before_idle(
     }
     let previous = candidate_for(&row);
     let server_replaced = if previous.is_none() {
-        match replaced::local_endpoint(channel.get()) {
+        match replaced::local_endpoint(shared, channel.get()) {
             Some(launch) => matches!(
                 replaced::granted_server(&launch, &record.execution_nonce).await,
                 Some(GrantedServer::Replaced(_))

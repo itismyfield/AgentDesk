@@ -53,7 +53,8 @@ RED configuration rather than describing the fixed production path.
 Paths below are relative to `src/services/`. Raw `git grep` output is retained in
 `/home/adk/adk/lane-runs/i8091/logs/entrypoints-3.txt`. Calls inside test modules
 are omitted: `foreign_row.rs:90`, `catch_up.rs:631`, `queue_effects.rs:320` and
-`discord/mod.rs:848` begin relevant test modules.
+`discord/mod_tests/followup_retry_requeue_tests.rs` (module `followup_retry_requeue_tests`)
+begin relevant test modules.
 
 | Production code coordinate | Model action / role |
 |---|---|

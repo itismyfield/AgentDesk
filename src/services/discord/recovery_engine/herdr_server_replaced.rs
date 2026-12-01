@@ -24,22 +24,25 @@ use crate::services::session_host::autostart::spawn::{self as autostart, Ensured
 use crate::services::session_host::{GrantedServer, PaneProvider, PaneReading, herdr_endpoints};
 
 /// The channel's user_default endpoint, only when this node executes it.
-pub(in crate::services::discord) fn local_endpoint(channel: u64) -> Option<HerdrLaunchEndpoint> {
-    let launch = crate::services::discord::router::herdr_consent::endpoint(channel)?;
+pub(in crate::services::discord) fn local_endpoint(
+    shared: &SharedData,
+    channel: u64,
+) -> Option<HerdrLaunchEndpoint> {
+    let launch = (shared.runtime_ports.consent_endpoint)(channel)?;
     let local = crate::config::session_hosts::local_node();
     (local.as_deref() == Some(launch.execution_node.as_str())).then_some(launch)
 }
 
 /// Starts the channel's server if it is absent, without waiting.
-pub(in crate::services::discord) fn demand(channel: u64) {
-    if let Some(launch) = local_endpoint(channel) {
+pub(in crate::services::discord) fn demand(shared: &SharedData, channel: u64) {
+    if let Some(launch) = local_endpoint(shared, channel) {
         autostart::demand(&launch);
     }
 }
 
 /// Starts the channel's server if it is absent and waits for the start to settle.
-pub(in crate::services::discord) async fn ensure_server(channel: u64) {
-    if let Some(launch) = local_endpoint(channel) {
+pub(in crate::services::discord) async fn ensure_server(shared: &SharedData, channel: u64) {
+    if let Some(launch) = local_endpoint(shared, channel) {
         autostart::ensure(&launch).await;
     }
 }
@@ -174,7 +177,7 @@ async fn recover(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<(), String> {
-    let launch = local_endpoint(channel.get()).ok_or("not a local user_default channel")?;
+    let launch = local_endpoint(shared, channel.get()).ok_or("not a local user_default channel")?;
     if let Ensured::Refused(why) = autostart::ensure(&launch).await {
         return Err(format!("server_unavailable: {why}"));
     }
