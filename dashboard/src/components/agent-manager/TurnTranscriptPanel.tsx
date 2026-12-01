@@ -14,9 +14,16 @@ import {
 } from "../../lib/agentObservability";
 import { Badge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
-import { AgentTiming, type TimingActor, type TimingKind, type TimingSpan } from "../../kit/pro/agent-timing";
-import { AgentToolCalls, type CallStatus, type DeskCall, type DeskTool } from "../../kit/screens/agent-tool-calls";
+import type { TimingActor, TimingKind, TimingSpan } from "../../kit/pro/agent-timing";
+import type { DeskCall, DeskTool } from "../../kit/screens/agent-tool-calls";
 import { CopyWell, DetailHeading, KIT_TOUCH_BUTTON, PropList } from "./CardDetailParts";
+import {
+  TurnTokenBudgetSection,
+  TurnTraceViewsSection,
+  pairTranscriptToolEvents,
+  resolveTranscriptCallStatus,
+  type TranscriptTraceViewMode,
+} from "./TurnTranscriptTraceViews";
 import {
   formatTranscriptTimestamp,
   normalizeActiveEventIndex,
@@ -83,14 +90,6 @@ export function buildTurnTiming(
   return { actors: [{ id: actorId, name: actorName, kind: "agent" }], spans, duration };
 }
 
-function resolveCallStatus(event: api.SessionTranscriptEvent, result?: api.SessionTranscriptEvent | null): CallStatus {
-  const raw = `${event.status ?? ""} ${result?.status ?? ""}`.toLowerCase();
-  if (event.is_error || result?.is_error || event.kind === "error" || /fail|error|err|reject|denied|timeout/.test(raw)) return "failed";
-  if (/wait|ask|pending|approval|confirm|queued/.test(raw)) return "waiting";
-  if (/run|active|in_progress|progress|working/.test(raw)) return "running";
-  return "done";
-}
-
 /** Aggregates tool_use/tool_result events for AgentToolCalls summary inspection. */
 export function buildTurnToolSummary(
   transcript: api.SessionTranscript,
@@ -99,65 +98,9 @@ export function buildTurnToolSummary(
 ): { tools: DeskTool[]; calls: DeskCall[] } {
   const parsed = parseTranscriptDate(transcript.created_at);
   const timePrefix = parsed ? parsed.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : null;
-  const n = events.length;
-  const pairedResultForUse = new Int32Array(n).fill(-1);
-  const usedResult = new Uint8Array(n);
-  const prevOpen = new Int32Array(n).fill(-1);
-  const nextOpen = new Int32Array(n).fill(-1);
-  let openHead = -1;
-  let openTail = -1;
-  const openByName = new Map<string | null | undefined, number>();
-
-  const appendOpen = (idx: number) => {
-    prevOpen[idx] = openTail;
-    nextOpen[idx] = -1;
-    if (openTail !== -1) nextOpen[openTail] = idx;
-    else openHead = idx;
-    openTail = idx;
-  };
-
-  const removeOpen = (idx: number) => {
-    const p = prevOpen[idx];
-    const nx = nextOpen[idx];
-    if (p !== -1) nextOpen[p] = nx;
-    else openHead = nx;
-    if (nx !== -1) prevOpen[nx] = p;
-    else openTail = p;
-    prevOpen[idx] = -1;
-    nextOpen[idx] = -1;
-  };
-
-  // Single O(N) pass: each tool_use stays open until matched or superseded by a same-name tool_use.
-  for (let i = 0; i < n; i += 1) {
-    const event = events[i];
-    if (event.kind === "tool_use") {
-      const prevIdx = openByName.get(event.tool_name);
-      if (prevIdx !== undefined) removeOpen(prevIdx);
-      openByName.set(event.tool_name, i);
-      appendOpen(i);
-    } else if (event.kind === "tool_result") {
-      let matchedIdx = -1;
-      if (!event.tool_name) {
-        matchedIdx = openHead;
-      } else {
-        for (const key of [event.tool_name, null, undefined, ""] as const) {
-          const candidateIdx = openByName.get(key);
-          if (candidateIdx !== undefined && (matchedIdx === -1 || candidateIdx < matchedIdx)) {
-            matchedIdx = candidateIdx;
-          }
-        }
-      }
-      if (matchedIdx !== -1) {
-        pairedResultForUse[matchedIdx] = i;
-        usedResult[i] = 1;
-        openByName.delete(events[matchedIdx].tool_name);
-        removeOpen(matchedIdx);
-      }
-    }
-  }
-
+  const { pairedResultForUse, usedResult } = pairTranscriptToolEvents(events);
   const calls: DeskCall[] = [];
-  for (let i = 0; i < n; i += 1) {
+  for (let i = 0; i < events.length; i += 1) {
     const event = events[i];
     if (event.kind === "tool_use") {
       const resultIndex = pairedResultForUse[i];
@@ -168,7 +111,7 @@ export function buildTurnToolSummary(
         id: `${transcript.turn_id}-call-${calls.length + 1}`,
         toolId: name,
         at: timePrefix ? `${timePrefix} #${calls.length + 1}` : `#${calls.length + 1}`,
-        status: resolveCallStatus(event, paired),
+        status: resolveTranscriptCallStatus(event, paired),
         input,
         run: transcript.turn_id,
       });
@@ -179,7 +122,7 @@ export function buildTurnToolSummary(
         id: `${transcript.turn_id}-call-${calls.length + 1}`,
         toolId: name,
         at: timePrefix ? `${timePrefix} #${calls.length + 1}` : `#${calls.length + 1}`,
-        status: resolveCallStatus(event),
+        status: resolveTranscriptCallStatus(event),
         input,
         run: transcript.turn_id,
       });
@@ -306,6 +249,7 @@ export default function TurnTranscriptPanel({
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [activeEventIndex, setActiveEventIndex] = useState<number | null>(null);
   const [showToolCalls, setShowToolCalls] = useState(false);
+  const [traceView, setTraceView] = useState<TranscriptTraceViewMode>("timing");
   const [stepQuery, setStepQuery] = useState("");
   const [matchCursor, setMatchCursor] = useState(0);
   const requestSeqRef = useRef(0);
@@ -597,6 +541,8 @@ export default function TurnTranscriptPanel({
             </ul>
           </section>
 
+          <TurnTokenBudgetSection transcripts={transcripts} isKo={isKo} tr={tr} />
+
           {selectedTranscript && (
             <section className="flex min-w-0 flex-col gap-4" aria-labelledby={`${id}-run`} data-testid="turn-transcript-run">
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
@@ -685,84 +631,18 @@ export default function TurnTranscriptPanel({
 
               {prompt && <CopyWell title={tr("사용자 요청", "Prompt")} value={prompt} tr={tr} testId="turn-transcript-prompt" />}
 
-              {timing && events.length > 0 && (
-                <div data-testid="turn-transcript-timing" className="min-w-0">
-                  <AgentTiming
-                    title={tr("실행 타이밍", "Execution timing")}
-                    labels={{
-                      title: tr("실행 타이밍", "Execution timing"),
-                      idle: tr("대기", "Idle"),
-                      active: tr("진행 중", "Running"),
-                    }}
-                    actors={timing.actors}
-                    spans={timing.spans}
-                    duration={timing.duration}
-                    className="mt-0!"
-                  />
-                </div>
-              )}
-
-              {toolSummary.calls.length > 0 && (
-                <section className="flex min-w-0 flex-col gap-2" data-testid="turn-transcript-tool-calls-section">
-                  <DetailHeading
-                    aside={
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className={KIT_TOUCH_BUTTON}
-                        icon={<Wrench />}
-                        iconRight={<ChevronDown className={showToolCalls ? "rotate-180 transition-transform" : "transition-transform"} />}
-                        aria-expanded={showToolCalls}
-                        data-testid="turn-transcript-tool-calls-toggle"
-                        onClick={() => setShowToolCalls((prev) => !prev)}
-                      >
-                        {tr(`도구 호출 요약 (${toolSummary.calls.length})`, `Tool call summary (${toolSummary.calls.length})`)}
-                      </Button>
-                    }
-                  >
-                    {tr("도구 호출", "Tool calls")}
-                  </DetailHeading>
-                  {showToolCalls && (
-                    <div data-testid="turn-transcript-tool-calls" className="min-w-0">
-                      <AgentToolCalls
-                        embedded
-                        live={false}
-                        workspace="AgentDesk"
-                        agent={selectedTranscript.agent_id || transcriptSelectionLabel(selectedTranscript, isKo)}
-                        model={(selectedTranscript.provider ?? "unknown").toUpperCase()}
-                        tools={toolSummary.tools}
-                        calls={toolSummary.calls}
-                        labels={{
-                          loading: tr("불러오는 중", "Loading"),
-                          empty: tr("연결된 도구와 호출이 없습니다.", "No connected tools or calls."),
-                          callsCount: (n) => tr(`${n}회 호출`, `${n} calls`),
-                          noCalls: tr("호출 없음", "No calls"),
-                          askFirst: tr("먼저 확인", "Ask first"),
-                          colTime: tr("시각", "TIME"),
-                          colTool: tr("도구", "TOOL"),
-                          colInput: tr("입력", "INPUT"),
-                          colStatus: tr("상태", "STATUS"),
-                          colDuration: tr("소요", "DURATION"),
-                          colTokens: tr("토큰", "TOKENS"),
-                          colRun: tr("실행", "RUN"),
-                          status: {
-                            running: tr("실행 중", "Running"),
-                            done: tr("완료", "Done"),
-                            failed: tr("실패", "Failed"),
-                            waiting: tr("대기", "Waiting"),
-                          },
-                          open: tr("열기", "Open"),
-                          close: tr("닫기", "Close"),
-                          approve: tr("승인", "Approve"),
-                          reject: tr("거절", "Reject"),
-                          failedOnly: (n) => tr(`실패만 ${n}`, `Failed only ${n}`),
-                          detailAria: tr("호출 상세", "Call details"),
-                        }}
-                      />
-                    </div>
-                  )}
-                </section>
-              )}
+              <TurnTraceViewsSection
+                transcript={selectedTranscript}
+                events={events}
+                timing={timing}
+                toolSummary={toolSummary}
+                showToolCalls={showToolCalls}
+                onToggleToolCalls={() => setShowToolCalls((prev) => !prev)}
+                view={traceView}
+                onViewChange={setTraceView}
+                isKo={isKo}
+                tr={tr}
+              />
 
               <section className="flex min-w-0 flex-col gap-1.5" aria-labelledby={`${id}-steps`}>
                 <DetailHeading id={`${id}-steps`} aside={

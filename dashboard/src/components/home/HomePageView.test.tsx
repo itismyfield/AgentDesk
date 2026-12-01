@@ -5,22 +5,25 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDispatchedSessions } from "../../api/agentActivity";
-import type { Agent, DispatchedSession } from "../../types";
+import type { Agent, DispatchedSession, KanbanCard } from "../../types";
+import { HomeActiveWorkCard } from "./HomeActivityCards";
 import HomePageView from "./HomePageView";
 import { cleanupStaleIdleSession, loadHomeCampaigns, loadHomeHealth, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
 
 const setSessionsMock = vi.fn();
 let mockSessions: DispatchedSession[] = [];
+let mockKanbanCards: KanbanCard[] = [];
+let mockWorkspaceAgents: Agent[] = [];
 const usePolledMock = vi.hoisted(() => vi.fn((_load?: unknown) => ({ data: null as unknown, failed: false, at: 1 })));
 
 vi.mock("../../api/agentActivity", () => ({
   getDispatchedSessions: vi.fn(async () => mockSessions),
 }));
 vi.mock("../../contexts/KanbanContext", () => ({
-  useKanban: () => ({ kanbanCards: [], kanbanCardsState: "ready" }),
+  useKanban: () => ({ kanbanCards: mockKanbanCards, kanbanCardsState: "ready" }),
 }));
 vi.mock("../../contexts/WorkspaceContext", () => ({
-  useWorkspaceAgents: () => [],
+  useWorkspaceAgents: () => mockWorkspaceAgents,
   useWorkspace: () => ({
     sessions: mockSessions,
     setSessions: setSessionsMock,
@@ -45,9 +48,12 @@ const TEN_DAYS_AGO = new Date(Date.now() - 10 * 86_400_000).toISOString();
 
 describe("HomePageView stale session cleanup", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.clearAllMocks();
     usePolledMock.mockImplementation(() => ({ data: null, failed: false, at: 1 }));
     mockSessions = [];
+    mockKanbanCards = [];
+    mockWorkspaceAgents = [];
     document.body.innerHTML = "";
   });
 
@@ -227,5 +233,128 @@ describe("HomePageView stale session cleanup", () => {
     expect(container.querySelector('[data-testid="home-system-reasons-toggle"]')).toBeTruthy();
 
     await act(async () => root.unmount());
+  });
+
+  it("hides AgentIssueStack and RunTransit when no active work exists, and renders them with zero extra timers when active cards/dispatches run", async () => {
+    vi.useFakeTimers();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    const ada = { id: "ada", name: "Ada", name_ko: "아다", status: "working" } as Agent;
+    mockWorkspaceAgents = [ada];
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <HomePageView isKo={false} isMobileViewport={false} agents={[ada]} onOpenAgent={vi.fn()} />
+        </MemoryRouter>,
+      );
+    });
+    expect(container.querySelector('[data-testid="home-active-work"]')).toBeNull();
+    expect(container.querySelector('[data-testid="home-issue-stack"]')).toBeNull();
+    expect(container.querySelector('[data-testid="home-run-transit"]')).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(300); });
+    const baselineTimers = vi.getTimerCount();
+    mockKanbanCards = [
+      {
+        id: "card-101",
+        title: "Streamline dispatch retries",
+        description: null,
+        status: "in_progress",
+        github_repo: "itismyfield/AgentDesk",
+        owner_agent_id: "ada",
+        requester_agent_id: "pm",
+        assignee_agent_id: "ada",
+        parent_card_id: null,
+        latest_dispatch_id: "disp-9",
+        sort_order: 1,
+        priority: "urgent",
+        depth: 0,
+        blocked_reason: null,
+        review_notes: null,
+        github_issue_number: 712,
+        github_issue_url: null,
+        metadata_json: null,
+        pipeline_stage_id: "implement",
+        review_status: null,
+        created_at: "2026-11-30T00:00:00Z",
+        updated_at: "2026-11-30T01:00:00Z",
+        started_at: "2026-11-30T00:30:00Z",
+        requested_at: "2026-11-30T00:10:00Z",
+        completed_at: null,
+        latest_dispatch_status: "in_progress",
+        latest_dispatch_title: "Implement bounded backoff",
+        latest_dispatch_type: "implementation",
+      },
+      {
+        id: "card-102",
+        title: "Verify audit schema",
+        description: null,
+        status: "review",
+        github_repo: "itismyfield/AgentDesk",
+        owner_agent_id: "ada",
+        requester_agent_id: "pm",
+        assignee_agent_id: "ada",
+        parent_card_id: null,
+        latest_dispatch_id: null,
+        sort_order: 2,
+        priority: "high",
+        depth: 0,
+        blocked_reason: null,
+        review_notes: null,
+        github_issue_number: 713,
+        github_issue_url: null,
+        metadata_json: null,
+        pipeline_stage_id: "review",
+        review_status: null,
+        created_at: "2026-11-30T00:00:00Z",
+        updated_at: "2026-11-30T01:00:00Z",
+        started_at: "2026-11-30T00:20:00Z",
+        requested_at: "2026-11-30T00:05:00Z",
+        completed_at: null,
+      },
+    ];
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <HomePageView isKo={false} isMobileViewport={false} agents={[ada]} onOpenAgent={vi.fn()} />
+        </MemoryRouter>,
+      );
+    });
+
+    const activeCard = container.querySelector('[data-testid="home-active-work"]');
+    expect(activeCard).not.toBeNull();
+    expect(container.querySelector('[data-testid="home-issue-stack"] .aui-agent-issue-stack')).not.toBeNull();
+    expect(container.querySelector('[data-testid="home-run-transit"] .aui-run-transit')).not.toBeNull();
+    expect(activeCard?.textContent).toContain("Streamline dispatch retries");
+    expect(activeCard?.textContent).toContain("Implement bounded backoff");
+    expect(activeCard?.textContent).toContain("#712");
+    expect(activeCard?.textContent).toContain("Ada");
+    await act(async () => { vi.advanceTimersByTime(300); });
+    expect(vi.getTimerCount()).toBe(baselineTimers);
+
+    const nextBtn = container.querySelector<HTMLButtonElement>('[data-testid="home-issue-stack"] button[aria-label="Next issue"]');
+    expect(nextBtn).not.toBeNull();
+    await act(async () => { nextBtn!.click(); });
+    expect(activeCard?.textContent).toContain("Verify audit schema");
+    expect(vi.getTimerCount()).toBe(baselineTimers);
+
+    await act(async () => root.unmount());
+
+    // Isolated HomeActiveWorkCard schedules zero timers of its own
+    const isolated = document.createElement("div");
+    const isolatedRoot = createRoot(isolated);
+    await act(async () => {
+      isolatedRoot.render(
+        <MemoryRouter>
+          <HomeActiveWorkCard cards={mockKanbanCards} agents={mockWorkspaceAgents} tr={(_ko, en) => en} />
+        </MemoryRouter>,
+      );
+    });
+    expect(isolated.querySelector(".aui-agent-issue-stack")).not.toBeNull();
+    expect(isolated.querySelector(".aui-run-transit")).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    await act(async () => isolatedRoot.unmount());
   });
 });

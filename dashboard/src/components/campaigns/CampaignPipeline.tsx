@@ -14,6 +14,7 @@ import { WidgetState } from "../common/WidgetState";
 import { campaignStageStep } from "./campaignModel";
 import { legacyTask, type OverviewTask } from "./campaignOverviewModel";
 import type { Tr } from "./campaignPresentation";
+import CampaignLoopPetriSection from "./CampaignLoopPetriSection";
 import PipelineCanvas, { type PinDrop, type StateNodeData } from "./PipelineCanvas";
 import { changesText, connect, connectNew, diagnosticState, draftChanges, insertStateBetween, spliceStateBetween } from "./pipelineEdit";
 import PipelineEditPanel, { PipelineChecks } from "./PipelineEditor";
@@ -261,6 +262,9 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
           stations={stations}
           className="[&_.aui-agent-metro-map-head]:flex-wrap [&_.aui-agent-metro-map-head_strong]:shrink-0 [&_.aui-agent-metro-map-head_strong]:whitespace-nowrap"
         />
+      )}
+      {resolved.length > 0 && (
+        <CampaignLoopPetriSection campaign={campaign} tasks={resolved} tr={tr} />
       )}
     </div>
   );
@@ -534,6 +538,11 @@ export default function CampaignPipeline({ source, title, campaign, tasks: ledge
               ? { name: stateName(edit.draft.states.find((state) => state.id === picking.from!.state), picking.from.state, tr), label: pinLabel(picking.from) }
               : null} />}
       </PipelineCanvas>}
+      {detail && !edit && ledgerTasks && ledgerTasks.length > 0 && (
+        <div className="border-t border-[var(--line-soft)] p-3 sm:p-4">
+          <CampaignLoopPetriSection campaign={campaign} tasks={ledgerTasks} tr={tr} />
+        </div>
+      )}
     </div>
     <Dialog open={editor.leaving !== null} onOpenChange={(open) => { if (!open) editor.decide(false); }} size="md"
       title={tr("저장하지 않은 변경이 있어요", "You have unsaved changes")}

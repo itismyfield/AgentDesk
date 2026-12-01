@@ -1,6 +1,7 @@
 import { useId, useMemo, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import {
   ArrowRightLeft,
+  ChevronDown,
   Gavel,
   Hammer,
   MessageSquare,
@@ -18,6 +19,13 @@ import { Badge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { TextField } from "../../kit/free/text-field-clean";
+import {
+  HandoffRelay,
+  type HandoffRelayLabels,
+  type RelayAgent,
+  type RelayEndStatus,
+  type RelayEvent,
+} from "../../kit/pro/handoff-relay";
 import {
   CARD_ACTIVITY_SOURCES,
   buildCardActivity,
@@ -51,6 +59,192 @@ const RESULT_TONE_CLASS = {
   warn: "bg-[color-mix(in_oklch,var(--warn)_14%,transparent)] text-[color-mix(in_oklch,var(--warn)_72%,var(--th-text-primary))]",
   danger: "bg-[color-mix(in_oklch,var(--err)_14%,transparent)] text-[color-mix(in_oklch,var(--err)_72%,var(--th-text-primary))]",
 } as const;
+
+
+const RELAY_STEP_MS = 800;
+
+export interface CardRelayModel {
+  agents: RelayAgent[];
+  events: RelayEvent[];
+  transitionCount: number;
+  summary: string;
+}
+
+export function buildCardRelayModel({
+  records,
+  dispatches,
+  auditLog,
+  getAgentLabel,
+  locale,
+  tr,
+}: {
+  records: readonly CardActivityRecord[];
+  dispatches: readonly TaskDispatch[];
+  auditLog: readonly CardAuditLogEntry[];
+  getAgentLabel: (agentId: string | null | undefined) => string;
+  locale: UiLanguage;
+  tr: Tr;
+}): CardRelayModel | null {
+  if (records.length < 2) return null;
+
+  const dispatchById = new Map(dispatches.map((d) => [`dispatch:${d.id}`, d]));
+  const auditById = new Map(auditLog.map((a) => [`status:${a.id}`, a]));
+
+  const resolveName = (rawId: string): string => {
+    if (rawId === "pipeline") return tr("파이프라인", "Pipeline");
+    if (rawId === "system") return tr("시스템", "System");
+    const resolved = getAgentLabel(rawId)?.trim();
+    return resolved || rawId;
+  };
+
+  const agentMap = new Map<string, RelayAgent>();
+  const ensureAgent = (id: string, name: string, role?: string, doing?: string) => {
+    const existing = agentMap.get(id);
+    if (!existing) {
+      agentMap.set(id, { id, name, role, doing });
+    } else {
+      if (!existing.role && role) existing.role = role;
+      if (doing) existing.doing = doing;
+    }
+  };
+
+  const chronological = [...records].reverse();
+  const events: RelayEvent[] = [];
+  let currentHolder: string | null = null;
+  let transitionCount = 0;
+
+  chronological.forEach((rec, idx) => {
+    const clockNote = rec.at != null ? cardActivityClock(rec.at, locale) : undefined;
+    let fromId: string;
+    let toId: string | undefined;
+
+    if (rec.source === "dispatch") {
+      const raw = dispatchById.get(rec.id);
+      fromId = raw?.from_agent_id?.trim() || currentHolder || "pipeline";
+      const targetId = raw?.to_agent_id?.trim() || rec.actor?.trim() || undefined;
+      ensureAgent(
+        fromId,
+        resolveName(fromId),
+        fromId === "pipeline" ? tr("오케스트레이터", "Orchestrator") : tr("발신", "Sender"),
+      );
+      if (targetId && targetId !== fromId) {
+        toId = targetId;
+        ensureAgent(
+          targetId,
+          resolveName(targetId),
+          raw?.dispatch_type || tr("담당 에이전트", "Assignee"),
+          rec.text,
+        );
+        currentHolder = targetId;
+        transitionCount += 1;
+      } else {
+        currentHolder = fromId;
+      }
+    } else if (rec.source === "status") {
+      const raw = auditById.get(rec.id);
+      const actorRaw = raw?.source?.trim() || rec.actor?.trim() || "pipeline";
+      ensureAgent(
+        actorRaw,
+        resolveName(actorRaw),
+        cardActivitySourceLabel("status", tr),
+        rec.text,
+      );
+      if (currentHolder && currentHolder !== actorRaw) {
+        fromId = currentHolder;
+        toId = actorRaw;
+      } else {
+        fromId = actorRaw;
+      }
+      currentHolder = actorRaw;
+      transitionCount += 1;
+    } else {
+      const actorRaw = rec.actor?.trim() || `source:${rec.source}`;
+      const actorName = rec.actor?.trim() || cardActivitySourceLabel(rec.source, tr);
+      ensureAgent(
+        actorRaw,
+        actorName,
+        cardActivitySourceLabel(rec.source, tr),
+        rec.text,
+      );
+      if (currentHolder && currentHolder !== actorRaw) {
+        fromId = currentHolder;
+        toId = actorRaw;
+        if (rec.source === "review" || rec.source === "pm" || rec.source === "work") {
+          transitionCount += 1;
+        }
+      } else {
+        fromId = actorRaw;
+      }
+      currentHolder = actorRaw;
+    }
+
+    const isLast = idx === chronological.length - 1;
+    let end: RelayEndStatus | undefined;
+    if (isLast) {
+      const rawAudit = auditById.get(rec.id);
+      if (rec.badge?.tone === "danger" || rawAudit?.to_status === "qa_failed") {
+        end = "failed";
+      } else if (rawAudit?.to_status === "done" || rec.badge?.tone === "success") {
+        end = "approved";
+      }
+    }
+
+    events.push({
+      at: idx * RELAY_STEP_MS,
+      agent: fromId,
+      to: toId,
+      text: rec.text,
+      note: [clockNote, rec.sub].filter(Boolean).join(" · ") || undefined,
+      end,
+    });
+  });
+
+  const agents = Array.from(agentMap.values());
+  if (agents.length < 2 && transitionCount === 0) {
+    return null;
+  }
+
+  const summary = tr(
+    `참여 ${agents.length} · 이벤트 ${events.length}건`,
+    `${agents.length} participants · ${events.length} events`,
+  );
+
+  return {
+    agents,
+    events,
+    transitionCount,
+    summary,
+  };
+}
+
+function buildRelayLabels(tr: Tr): Partial<HandoffRelayLabels> {
+  return {
+    title: tr("핸드오프 릴레이", "Handoff relay"),
+    empty: tr("연결된 릴레이 참여자가 없어요.", "No relay participants."),
+    emptyLog: tr("기록된 실행 이벤트가 없어요.", "No recorded events."),
+    waitingLog: tr("재생 버튼을 누르면 인계 흐름을 순서대로 다시 볼 수 있어요.", "Press play to replay the handoff sequence."),
+    restart: tr("처음으로 되감기", "Restart"),
+    pause: tr("일시정지", "Pause"),
+    resume: tr("재생", "Play"),
+    replay: tr("다시 재생", "Replay"),
+    close: tr("상세 닫기", "Close card"),
+    jumpTo: tr("수신 시점으로 이동", "Jump to handoff"),
+    toWord: "→",
+    approved: tr("완료", "Completed"),
+    failed: tr("실패", "Failed"),
+    stateActive: tr("보유 중", "Active"),
+    stateDone: tr("전달 완료", "Handed off"),
+    stateWaiting: tr("대기", "Waiting"),
+    stateFailed: tr("실패", "Failed"),
+    holdingBaton: (name, doing) => (doing ? `${name} · ${doing}` : tr(`${name} 진행 시점`, `${name} holding`)),
+    finishedStatus: (status, text) =>
+      status === "approved"
+        ? tr(`완료: ${text}`, `Completed: ${text}`)
+        : tr(`실패: ${text}`, `Failed: ${text}`),
+    logLabel: tr("릴레이 실행 로그", "Relay event log"),
+    agentsLabel: tr("릴레이 참여 체인", "Relay participant chain"),
+  };
+}
 
 function SourceMark({ source }: { source: CardActivitySource }) {
   const { icon: Icon, color } = SOURCE_MARK[source];
@@ -95,6 +289,11 @@ export default function CardTimeline({
   const [sourceFilter, setSourceFilter] = useState<"status" | "dispatch" | null>(null);
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [relayOpen, setRelayOpen] = useState(true);
+  const resolveAgentLabel = useMemo(
+    () => getAgentLabel ?? ((agentId: string | null | undefined) => agentId ?? ""),
+    [getAgentLabel],
+  );
   const records = useMemo(
     () => buildCardActivity({
       card: card ?? { id: "", latest_dispatch_id: null },
@@ -102,10 +301,22 @@ export default function CardTimeline({
       auditLog: auditLog ?? [],
       ghComments,
       tr,
-      getAgentLabel: getAgentLabel ?? ((agentId) => agentId ?? ""),
+      getAgentLabel: resolveAgentLabel,
     }),
-    [auditLog, card, dispatches, getAgentLabel, ghComments, tr],
+    [auditLog, card, dispatches, resolveAgentLabel, ghComments, tr],
   );
+  const relayModel = useMemo(
+    () => buildCardRelayModel({
+      records,
+      dispatches: card ? dispatches ?? [] : [],
+      auditLog: auditLog ?? [],
+      getAgentLabel: resolveAgentLabel,
+      locale,
+      tr,
+    }),
+    [auditLog, card, dispatches, locale, records, resolveAgentLabel, tr],
+  );
+  const relayLabels = useMemo(() => buildRelayLabels(tr), [tr]);
   const counts = countCardActivity(records);
   const filter: CardActivityFilter = sourceFilter ?? timelineFilter ?? "all";
   const visible = filterCardActivity(records, filter, query, tr);
@@ -146,6 +357,46 @@ export default function CardTimeline({
           </Button>
         </div>
       </div>
+
+      {relayModel && (
+        <div
+          data-testid="card-handoff-relay"
+          className="min-w-0 overflow-hidden rounded-[12px] border border-[var(--line-soft)] bg-surface-subtle"
+        >
+          <button
+            type="button"
+            data-testid="card-handoff-relay-toggle"
+            aria-expanded={relayOpen}
+            aria-controls={`${id}-relay-body`}
+            onClick={() => setRelayOpen((prev) => !prev)}
+            className="flex min-h-11 w-full min-w-0 items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-th-text-primary transition-colors hover:bg-surface-light focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <ArrowRightLeft size={14} className="shrink-0 text-th-text-secondary" aria-hidden="true" />
+              <span className="truncate">{tr("에이전트 핸드오프 릴레이", "Agent handoff relay")}</span>
+              <span className="shrink-0 text-th-text-muted">· {relayModel.summary}</span>
+            </span>
+            <ChevronDown
+              size={15}
+              aria-hidden="true"
+              className={`shrink-0 text-th-text-muted transition-transform motion-reduce:transition-none ${relayOpen ? "rotate-0" : "-rotate-90"}`}
+            />
+          </button>
+          {relayOpen && (
+            <div id={`${id}-relay-body`} className="min-w-0 border-t border-[var(--line-soft)] p-2.5 sm:p-3">
+              <HandoffRelay
+                autoPlay={false}
+                title={tr("핸드오프 릴레이", "Handoff relay")}
+                task={relayModel.summary}
+                agents={relayModel.agents}
+                events={relayModel.events}
+                formatCost={() => tr(`${relayModel.transitionCount}회 전이`, `${relayModel.transitionCount} transitions`)}
+                labels={relayLabels}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {records.length > 0 && (
         <div className="flex min-w-0 flex-col gap-2">

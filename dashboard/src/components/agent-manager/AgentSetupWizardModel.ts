@@ -252,7 +252,7 @@ export function useAgentSetupWizardState({
           name: draft.name.trim(),
           name_ko: draft.nameKo.trim() || draft.name.trim(),
           cli_provider: draft.provider,
-          prompt_content: draft.promptContent,
+          ...(draft.promptContent.trim() ? { prompt_content: draft.promptContent } : {}),
           auto_commit: false,
         });
       }

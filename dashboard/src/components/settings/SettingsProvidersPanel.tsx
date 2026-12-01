@@ -1,6 +1,17 @@
-import { Check, Plus, RefreshCw, Terminal } from "lucide-react";
+import { Check, ChevronDown, Plus, RefreshCw, Terminal } from "lucide-react";
+import { useId, useMemo, useState, type ReactNode } from "react";
+import {
+  AnthropicMark,
+  GeminiColorMark,
+  OpenaiMark,
+  ProviderStatus,
+  type ProviderHealth,
+  type ProviderIncident,
+  type ProviderStatusItem,
+} from "../../kit/pro/provider-status";
+import { providerStatusLabels } from "../common/providerStatusLabels";
 import { ActionMenu } from "../common/ActionMenu";
-import { Cap, CardNote, CardSkeleton, Chip, KitCard, MeterBar, Num, Well } from "../common/KitPrimitives";
+import { Cap, CardNote, CardSkeleton, Chip, KitCard, MeterBar, Num, Row, Well } from "../common/KitPrimitives";
 import { providerDisplayName, usageBucketLabel } from "./SettingsCopy";
 import { SettingsAction, SettingsNotice } from "./SettingsPrimitives";
 import {
@@ -23,9 +34,148 @@ interface SettingsProvidersPanelProps {
   tr: Tr;
 }
 
+function providerMark(providerId: string): ReactNode {
+  const normalized = providerId.toLowerCase();
+  if (normalized === "claude") return <AnthropicMark />;
+  if (normalized === "codex") return <OpenaiMark />;
+  if (normalized === "gemini" || normalized === "antigravity") return <GeminiColorMark />;
+  return <span className="text-[11px] font-semibold leading-none">{providerDisplayName(providerId).slice(0, 2).toUpperCase()}</span>;
+}
+
+function accountMaxUsagePercent(account: ProviderAuthAccount | undefined): number | null {
+  let max: number | null = null;
+  for (const bucket of account?.usage?.buckets ?? []) {
+    const pct = usageBarPercent(bucket);
+    if (pct !== null && (max === null || pct > max)) max = pct;
+  }
+  return max;
+}
+
+export function buildSettingsProviderStatusItems(
+  providers: ProviderAuthProvider[],
+  warningPct: number,
+  dangerPct: number,
+  tr: Tr,
+): ProviderStatusItem[] {
+  return providers.map((provider) => {
+    const name = providerDisplayName(provider.id);
+    const list = provider.accounts ?? [];
+    const accountCount = list.length;
+    const primaryId = provider.primary_profile_id ?? "default";
+    const primaryAccount = list.find((item) => item.id === primaryId) ?? list[0];
+    const primaryLabel = primaryId === "default" ? tr("기본 로그인", "default") : primaryId;
+    const primaryMaxPct = accountMaxUsagePercent(primaryAccount);
+    const allExhausted = accountCount > 0 && list.every((acc) => (accountMaxUsagePercent(acc) ?? 0) >= 100);
+    const boundAgentsCount = new Set(list.flatMap((acc) => acc.bound_agents ?? [])).size;
+
+    let status: ProviderHealth = "operational";
+    let incident: ProviderIncident | undefined;
+
+    if (accountCount === 0) {
+      status = "outage";
+      incident = {
+        id: `settings-provider-empty-${provider.id}`,
+        title: tr(`${name} 연결된 계정 없음`, `No connected ${name} accounts`),
+        startedAt: provider.default_home,
+        updates: [{ stage: "identified", at: tr("조치 필요", "Action needed"), message: tr("터미널에서 CLI 로그인을 마친 뒤 다시 불러오거나 계정을 추가해 주세요.", "Sign in with the CLI in a terminal, then reload or add an account.") }],
+      };
+    } else if (allExhausted) {
+      status = "outage";
+      incident = {
+        id: `settings-provider-exhausted-${provider.id}`,
+        title: tr(`${name} 사용 한도 소진`, `${name} usage limit reached`),
+        startedAt: `${primaryLabel} · 100%`,
+        updates: [{ stage: "monitoring", at: tr("한도 상태", "Quota status"), message: tr("연결된 모든 계정의 사용량이 100%에 도달했어요. 초기화 시각을 기다리거나 추가 계정을 연결하세요.", "All connected accounts have reached 100% usage. Wait for reset or add another account.") }],
+      };
+    } else if ((primaryMaxPct !== null && (primaryMaxPct >= dangerPct || primaryMaxPct >= warningPct)) || Boolean(primaryAccount?.usage?.stale)) {
+      status = "degraded";
+      const isDanger = primaryMaxPct !== null && primaryMaxPct >= dangerPct;
+      const reasonText = isDanger
+        ? tr(`기본 계정(${primaryLabel}) 사용량 ${primaryMaxPct}% (위험 기준 ${dangerPct}% 이상) — 다른 계정으로 전환을 권장합니다.`, `Primary account (${primaryLabel}) usage is ${primaryMaxPct}% (above ${dangerPct}% danger threshold) — switch primary if possible.`)
+        : primaryMaxPct !== null && primaryMaxPct >= warningPct
+          ? tr(`기본 계정(${primaryLabel}) 최대 사용량 ${primaryMaxPct}% — 여유 계정 전환을 검토하세요.`, `Primary account (${primaryLabel}) peak usage is ${primaryMaxPct}% — consider switching primary.`)
+          : tr("사용량 수집 시각이 오래되어 곧 갱신됩니다.", "Usage telemetry is stale and will refresh shortly.");
+      incident = {
+        id: `settings-provider-warn-${provider.id}`,
+        title: isDanger ? tr(`${name} 한도 위험 구간`, `${name} quota near limit`) : tr(`${name} 한도·상태 주의`, `${name} usage attention`),
+        startedAt: primaryLabel,
+        updates: [{ stage: "monitoring", at: tr("프로필 점검", "Profile check"), message: reasonText }],
+      };
+    }
+
+    // A provider whose usage cannot be read must not look available.
+    const usageUnsupported = primaryAccount?.usage?.unsupported === true;
+    if (status === "operational" && (usageUnsupported || primaryMaxPct === null)) {
+      status = "unknown";
+      incident = {
+        id: `settings-provider-unknown-${provider.id}`,
+        title: tr(`${name} 사용량 확인 불가`, `${name} usage unknown`),
+        startedAt: primaryLabel,
+        updates: [{
+          stage: "monitoring",
+          at: tr("사용량", "Usage"),
+          message: usageUnsupported
+            ? tr("이 서비스는 사용량 조회를 지원하지 않아서 남은 한도를 알 수 없어요.", "This service does not report usage, so the remaining limit is unknown.")
+            : tr("사용량을 아직 읽지 못해서 남은 한도를 알 수 없어요.", "Usage has not been read yet, so the remaining limit is unknown."),
+        }],
+      };
+    }
+
+    const detail = [
+      tr(`계정 ${accountCount}개`, `${accountCount} ${accountCount === 1 ? "account" : "accounts"}`),
+      accountCount > 0 ? `${tr("기본", "primary")}: ${primaryLabel}` : null,
+      boundAgentsCount > 0 ? tr(`에이전트 ${boundAgentsCount}개`, `${boundAgentsCount} ${boundAgentsCount === 1 ? "agent" : "agents"}`) : null,
+    ].filter(Boolean).join(" · ");
+
+    return {
+      id: provider.id,
+      name,
+      mark: providerMark(provider.id),
+      detail,
+      status,
+      days: [],
+      incident,
+    };
+  });
+}
+
+export interface SettingsProviderSlot {
+  providerId: string;
+  connected: boolean;
+  detail: string;
+}
+
+/** CLI profile slots per provider: counts and profile ids only, login validity is not checked. */
+export function buildSettingsProviderSlots(providers: ProviderAuthProvider[], tr: Tr): SettingsProviderSlot[] {
+  return providers.map((provider) => {
+    const accountCount = (provider.accounts ?? []).length;
+    const primaryId = provider.primary_profile_id ?? "default";
+    const primaryDesc = primaryId === "default" ? tr("기본 슬롯", "default slot") : tr(`기본: ${primaryId}`, `primary: ${primaryId}`);
+    return {
+      providerId: provider.id,
+      connected: accountCount > 0,
+      detail: accountCount === 0
+        ? tr("등록된 프로필이 없어요", "No profiles yet")
+        : tr(`프로필 ${accountCount}개 · ${primaryDesc}`, `${accountCount} ${accountCount === 1 ? "profile" : "profiles"} · ${primaryDesc}`),
+    };
+  });
+}
+
 export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: SettingsProvidersPanelProps) {
   const { providers, loading, error, pendingLogin } = accounts;
   const extras = extraAccountCount(providers);
+  const [summaryOpen, setSummaryOpen] = useState(true);
+  const summaryBodyId = useId();
+
+  const statusItems = useMemo(
+    () => buildSettingsProviderStatusItems(providers, warningPct, dangerPct, tr),
+    [providers, warningPct, dangerPct, tr],
+  );
+  const statusLabels = useMemo(
+    () => providerStatusLabels(tr, { operational: tr("사용 가능", "Available"), degraded: tr("주의", "Attention"), outage: tr("사용 불가", "Unavailable"), unknown: tr("확인 불가", "Unknown") }),
+    [tr],
+  );
+  const slots = useMemo(() => buildSettingsProviderSlots(providers, tr), [providers, tr]);
 
   return (
     <div className="space-y-4" data-testid="settings-providers-panel">
@@ -82,6 +232,76 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
           <SettingsAction className="mt-3 self-start" onClick={() => void accounts.completeLogin()} data-testid="settings-providers-login-complete">
             {tr("로그인 완료 확인", "Check sign-in")}
           </SettingsAction>
+        </KitCard>
+      ) : null}
+
+      {providers.length > 0 ? (
+        <KitCard as="section" data-testid="settings-providers-summary" aria-label={tr("프로바이더 가용성 및 인증 요약", "Provider availability and auth summary")}>
+          <button
+            type="button"
+            aria-expanded={summaryOpen}
+            aria-controls={summaryBodyId}
+            onClick={() => setSummaryOpen((open) => !open)}
+            data-testid="settings-providers-summary-toggle"
+            className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"
+          >
+            <span className="min-w-0">
+              <span className="block text-sm leading-5 font-semibold text-[var(--fg)]">
+                {tr("프로바이더 가용성 및 인증 준비 요약", "Provider availability & auth readiness")}
+              </span>
+              <Cap className="mt-0.5 block break-keep">
+                {tr(
+                  "로컬 CLI 프로필 가용 상태와 인증 슬롯 연결 현황",
+                  "Local CLI profile availability and auth slot readiness",
+                )}
+              </Cap>
+            </span>
+            <ChevronDown size={16} aria-hidden className={`shrink-0 text-[var(--fg-muted)] transition-transform motion-reduce:transition-none ${summaryOpen ? "rotate-180" : ""}`} />
+          </button>
+
+          {summaryOpen ? (
+            <div id={summaryBodyId} className="grid min-w-0 gap-3 border-t border-[var(--line-soft)] p-3 sm:p-4 xl:grid-cols-2">
+              <div className="min-w-0" data-testid="settings-provider-status-kit">
+                <ProviderStatus
+                  providers={statusItems}
+                  loading={loading && providers.length === 0}
+                  error={error}
+                  refreshInterval={null}
+                  onRefresh={async () => { accounts.reload(); }}
+                  title={tr("프로바이더 가용 상태", "Provider availability")}
+                  history={false}
+                  labels={statusLabels}
+                  footnote={tr(
+                    "연결된 CLI 프로필과 현재 사용량을 기준으로 한 요약이에요. 서비스 장애를 뜻하지 않아요.",
+                    "Based on connected CLI profiles and current usage. It does not report service outages.",
+                  )}
+                />
+              </div>
+
+              <div className="min-w-0" data-testid="settings-provider-slots">
+                <p className="m-0 text-sm font-semibold">{tr("인증 슬롯 연결 현황 (읽기 전용)", "Auth slot readiness (read-only)")}</p>
+                <Cap className="mt-1 block break-keep">
+                  {tr(
+                    "이 기기에 있는 CLI 프로필만 보여요(로그인이 유효한지는 확인하지 않아요).",
+                    "Lists the CLI profiles on this host. It does not check whether their sign-in still works.",
+                  )}
+                </Cap>
+                <ul className="m-0 mt-2 list-none p-0">
+                  {slots.map((slot) => (
+                    <Row as="li" key={slot.providerId}>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-medium">{providerDisplayName(slot.providerId)}</span>
+                        <Cap className="block break-words">{slot.detail}</Cap>
+                      </span>
+                      <Chip tone={slot.connected ? "ok" : "neutral"} dot>
+                        {slot.connected ? tr("프로필 있음", "Profile found") : tr("없음", "None")}
+                      </Chip>
+                    </Row>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          ) : null}
         </KitCard>
       ) : null}
 
