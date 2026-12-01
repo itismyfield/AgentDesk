@@ -234,7 +234,7 @@ mod server {
         #[path = ""]
         mod campaigns {
             use agentdesk::server::routes::campaigns::*;
-            agentdesk::__adk_upper_server_routes_campaigns_tests!("../../src/server/routes/campaigns/tests/patch_tests.rs");
+            agentdesk::__adk_upper_server_routes_campaigns_tests!("", "../../src/server/routes/campaigns/tests/patch_tests.rs");
         }
         #[path = ""]
         mod cluster {

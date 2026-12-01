@@ -317,8 +317,9 @@ async fn saved_with_handoff(state: &AppState, pool: &sqlx::PgPool, campaign: Cam
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_campaigns_tests {
-    ($__attachment:literal) => {
+    ($__tests_dir:literal, $__attachment:literal) => {
 #[cfg(test)]
+#[path = $__tests_dir]
 mod tests {
     #[path = $__attachment]
     mod patch_tests;
@@ -848,4 +849,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_campaigns_tests!("patch_tests.rs");
+__adk_upper_server_routes_campaigns_tests!("campaigns/tests", "patch_tests.rs");
