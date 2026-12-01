@@ -363,7 +363,7 @@ pub async fn evaluate(
         return DestructiveCancelGate::Denied("tmux_readiness_evidence_missing");
     };
     if !snapshot.output_is_headless_sdk
-        && !super::relay_recovery::idle_tmux_repair_ready_for_input(
+        && !(shared.runtime_ports.idle_tmux_repair_ready_for_input)(
             provider,
             channel.get(),
             tmux_session,
