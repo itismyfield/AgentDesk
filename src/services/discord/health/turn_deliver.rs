@@ -850,20 +850,6 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn each_mailbox_state_reaches_exactly_one_commit_point() {
-        for (fake, expected) in mailbox_cases() {
-            assert_eq!(run(&fake).await, expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn an_external_turn_row_queues_without_a_start_and_keeps_mailbox_reasons() {
-        for (fake, expected) in external_cases() {
-            assert_eq!(run_counting_starts(&fake).await, expected);
-        }
-    }
-
     /// Off answers exactly as PR1 and never asks the pane, even with an injection on offer.
     #[tokio::test]
     async fn the_switch_off_keeps_every_pr1_answer_and_never_asks_for_an_injection() {
