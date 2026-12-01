@@ -3,34 +3,13 @@ use crate::services::tui_o::channel_policy::BootChannels;
 use crate::services::tui_o::cutover::test_override;
 
 fn shared() -> Arc<SharedData> {
-    run_bot_build_shared_data(
-        DiscordBotSettings::default(),
+    crate::services::discord::runtime_bootstrap::test_fixture::build_shared_data(
         &ProviderKind::Antigravity,
-        RuntimeServices {
-            initial_skills: Vec::new(),
-            token_hash: "thread-lookup-fixture".into(),
-            api_port: 9,
-            health_registry: Arc::new(health::HealthRegistry::new()),
-            pg_pool: None,
-            engine: None,
-        },
-        ProcessLifecycleCounters {
-            global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
-        },
-        UiFeatureFlags {
-            two_message_panel_enabled: false,
-        },
-        RestoredSessionState {
-            model_overrides: &[],
-            node_overrides: &[],
-            fast_mode_channels: &[],
-            fast_mode_reset_entries: &[],
-            fast_mode_reset_channels: &[],
-            codex_goals_channels: &[],
-            codex_goals_reset_channels: &[],
-        },
+        "thread-lookup-fixture",
+        Arc::new(health::HealthRegistry::new()),
+        None,
+        None,
+        Arc::new(std::sync::atomic::AtomicUsize::new(1)),
     )
 }
 

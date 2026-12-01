@@ -65,34 +65,13 @@ fn credential_watcher_plan_keeps_installed_dedupe_and_default() {
 }
 
 fn shared_with_configured_placeholder() -> Arc<SharedData> {
-    run_bot_build_shared_data(
-        DiscordBotSettings::default(),
+    crate::services::discord::runtime_bootstrap::test_fixture::build_shared_data(
         &ProviderKind::Claude,
-        RuntimeServices {
-            initial_skills: Vec::new(),
-            token_hash: "snapshot-reader-shared".to_string(),
-            api_port: 9,
-            health_registry: Arc::new(health::HealthRegistry::new()),
-            pg_pool: None,
-            engine: None,
-        },
-        ProcessLifecycleCounters {
-            global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
-        },
-        UiFeatureFlags {
-            two_message_panel_enabled: false,
-        },
-        RestoredSessionState {
-            model_overrides: &[],
-            node_overrides: &[],
-            fast_mode_channels: &[],
-            fast_mode_reset_entries: &[],
-            fast_mode_reset_channels: &[],
-            codex_goals_channels: &[],
-            codex_goals_reset_channels: &[],
-        },
+        "snapshot-reader-shared",
+        Arc::new(health::HealthRegistry::new()),
+        None,
+        None,
+        Arc::new(std::sync::atomic::AtomicUsize::new(1)),
     )
 }
 

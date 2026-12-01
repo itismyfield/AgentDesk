@@ -916,35 +916,13 @@ mod restart_lifecycle_characterization_tests {
     fn build_shared_with_injected_shutdown_remaining(
         shutdown_remaining: &Arc<AtomicUsize>,
     ) -> Arc<SharedData> {
-        let health_registry = Arc::new(health::HealthRegistry::new());
-        run_bot_build_shared_data(
-            DiscordBotSettings::default(),
+        crate::services::discord::runtime_bootstrap::test_fixture::build_shared_data(
             &ProviderKind::Claude,
-            RuntimeServices {
-                initial_skills: Vec::new(),
-                token_hash: "s3-restart-characterization-token-hash".to_string(),
-                api_port: 9,
-                health_registry,
-                pg_pool: None,
-                engine: None,
-            },
-            ProcessLifecycleCounters {
-                global_active: Arc::new(AtomicUsize::new(0)),
-                global_finalizing: Arc::new(AtomicUsize::new(0)),
-                shutdown_remaining: shutdown_remaining.clone(),
-            },
-            UiFeatureFlags {
-                two_message_panel_enabled: false,
-            },
-            RestoredSessionState {
-                model_overrides: &[],
-                node_overrides: &[],
-                fast_mode_channels: &[],
-                fast_mode_reset_entries: &[],
-                fast_mode_reset_channels: &[],
-                codex_goals_channels: &[],
-                codex_goals_reset_channels: &[],
-            },
+            "s3-restart-characterization-token-hash",
+            Arc::new(health::HealthRegistry::new()),
+            None,
+            None,
+            shutdown_remaining.clone(),
         )
     }
 
