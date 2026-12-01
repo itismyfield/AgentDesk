@@ -77,7 +77,7 @@ fn staged(drive: &Drive) -> bool {
 
 /// The owner's wall clock in milliseconds; a test pins it to its paused Tokio clock.
 fn wall_ms(channel: u64) -> u64 {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(now) = test_clock::now(channel) {
         return now;
     }
@@ -282,8 +282,8 @@ pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64
 }
 
 /// Pins a test channel's owner wall clock to the paused Tokio clock, from `start_ms`.
-#[cfg(test)]
-pub(crate) mod test_clock {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_clock {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
 

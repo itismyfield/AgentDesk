@@ -79,8 +79,8 @@
 
 pub(crate) use adk_engine::dispatch;
 pub(crate) use adk_engine::engine;
-#[cfg(test)]
-pub(crate) use adk_engine::supervisor;
+#[cfg(any(test, feature = "test-support"))]
+pub use adk_engine::supervisor;
 pub(crate) use adk_engine::ui;
 pub(crate) use adk_runtime::config;
 pub(crate) use adk_runtime::config_live_reload;
@@ -93,23 +93,23 @@ pub(crate) use adk_runtime::utils;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use adk_test_support::test_support;
 
-#[cfg(test)]
-pub(crate) use adk_runtime::config::test_env::panic_probe as test_env_panic_probe;
+#[cfg(any(test, feature = "test-support"))]
+pub use adk_runtime::config::test_env::panic_probe as test_env_panic_probe;
 
 pub mod services {
     pub(crate) use adk_engine::services::agent_channels;
     pub(crate) use adk_engine::services::agents;
     pub(crate) use adk_engine::services::api_friction;
     pub(crate) use adk_engine::services::auto_queue;
-    #[cfg(test)]
-    pub(crate) use adk_engine::services::discord_config_audit;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use adk_engine::services::discord_config_audit;
     pub(crate) use adk_engine::services::discord_dm_reply_store;
     pub(crate) use adk_engine::services::dispatched_sessions;
     pub(crate) use adk_engine::services::dispatches;
     pub(crate) use adk_engine::services::dispatches_followup;
     pub(crate) use adk_engine::services::engine_runtime;
-    #[cfg(test)]
-    pub(crate) use adk_engine::services::hang_forensics;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use adk_engine::services::hang_forensics;
     pub(crate) use adk_engine::services::imsg_reply;
     pub(crate) use adk_engine::services::maintenance;
     pub(crate) use adk_engine::services::message_outbox_circuit_authority;
@@ -117,21 +117,21 @@ pub mod services {
     pub(crate) use adk_engine::services::qwen;
     pub(crate) use adk_engine::services::review_decision;
     pub(crate) use adk_engine::services::scheduled_messages;
-    #[cfg(test)]
-    pub(crate) use adk_engine::services::session_activity;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use adk_engine::services::session_activity;
     pub(crate) use adk_engine::services::stale_turn_reconciler;
     pub(crate) use adk_engine::services::tmux_turn_liveness;
     pub(crate) use adk_engine::services::tool_output_guard;
-    #[cfg(test)]
-    pub(crate) use adk_engine::services::turn_lifecycle;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use adk_engine::services::turn_lifecycle;
     pub(crate) use adk_engine::services::turn_orchestrator;
     pub(crate) use adk_runtime::services::agent_identity;
     pub(crate) use adk_runtime::services::agent_protocol;
     pub(crate) use adk_runtime::services::agent_recovery;
     pub(crate) use adk_runtime::services::channel_roles;
     pub(crate) use adk_runtime::services::claude;
-    #[cfg(test)]
-    pub(crate) use adk_runtime::services::claude_command;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use adk_runtime::services::claude_command;
     pub(crate) use adk_runtime::services::claude_compact_context;
     pub(crate) use adk_runtime::services::claude_compact_trigger;
     pub(crate) use adk_runtime::services::claude_tui;
@@ -153,29 +153,29 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
-    #[cfg(test)]
-    pub(crate) use adk_runtime::services::provider_auth_profile;
-    #[cfg(test)]
-    pub(crate) use adk_runtime::services::provider_cli;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use adk_runtime::services::provider_auth_profile;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use adk_runtime::services::provider_cli;
     pub(crate) use adk_runtime::services::provider_hosting;
     pub(crate) use adk_runtime::services::provider_output_guard;
-    #[cfg(test)]
-    pub(crate) use adk_runtime::services::provider_teardown;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use adk_runtime::services::provider_teardown;
     pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_host;
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use adk_runtime::services::session_identity_metadata;
     pub(crate) use adk_runtime::services::settings;
-    #[cfg(test)]
-    pub(crate) use adk_runtime::services::stream_json_cli;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use adk_runtime::services::stream_json_cli;
     pub(crate) use adk_runtime::services::terminal_status_formatting;
     pub(crate) use adk_runtime::services::termination_audit;
     pub(crate) use adk_runtime::services::tmux_common;
     pub(crate) use adk_runtime::services::tmux_diagnostics;
     pub(crate) use adk_runtime::services::tui_input;
     pub(crate) use adk_runtime::services::tui_o;
-    #[cfg(test)]
-    pub(crate) use adk_runtime::services::tui_prompt_control;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use adk_runtime::services::tui_prompt_control;
     pub(crate) use adk_runtime::services::tui_prompt_dedupe;
     pub(crate) use adk_runtime::services::tui_turn_state;
     pub(crate) use adk_runtime::services::turn_host;
@@ -189,7 +189,6 @@ pub mod services {
         use adk_engine::services::discord::synthetic_headless_message_id;
         #[cfg(unix)]
         use adk_engine::services::discord::tmux_error_detect;
-        pub(in crate::services::discord) use adk_runtime::domain::message_split::semantic_boundaries;
         pub(in crate::services::discord) use adk_runtime::domain::session_identity;
         pub(crate) use adk_runtime::services::discord::codex_absence;
         pub(crate) use adk_runtime::services::discord::org_schema;
@@ -199,8 +198,8 @@ pub mod services {
         pub(crate) use adk_runtime::services::discord::session_notice;
         pub(super) use adk_runtime::services::discord::session_transition;
         use adk_runtime::services::discord::tui_task_card;
-        #[cfg(test)]
-        pub(crate) use shared_data::test_fixture::{
+        #[cfg(any(test, feature = "test-support"))]
+        pub use shared_data::test_fixture::{
             make_shared_data_for_tests, make_shared_data_for_tests_with_storage,
         };
 
@@ -295,6 +294,7 @@ pub mod services {
         pub mod replace_outcome_policy;
         pub mod routine_presentation;
         pub mod scheduled_turn;
+        pub mod semantic_boundaries;
         pub mod session_banner;
         pub mod session_canonical_identity;
         pub mod session_idle_cleanup;
@@ -340,8 +340,8 @@ pub mod services {
         pub mod zombie_foreground_release;
 
         use crate::services::agent_protocol::{DEFAULT_ALLOWED_TOOLS, StreamMessage};
-        #[cfg(test)]
-        pub(crate) use crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg;
         use crate::services::engine_runtime::EngineRuntime;
         #[cfg(any(test, feature = "test-support"))]
         pub(super) use crate::services::engine_runtime::session::CoreState;
@@ -350,8 +350,8 @@ pub mod services {
         #[cfg(any(test, feature = "test-support"))]
         pub(super) use crate::services::turn_orchestrator::ChannelMailboxRegistry;
         use crate::services::turn_orchestrator::HasPendingSoftQueueResult;
-        #[cfg(test)]
-        use crate::services::turn_orchestrator::load_pending_queues;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use crate::services::turn_orchestrator::load_pending_queues;
         use crate::services::turn_orchestrator::{
             ActiveTurnKind, CancelActiveTurnResult, CancelQueuedMessageResult,
             ChannelMailboxSnapshot, HydratePendingQueueResult,
@@ -360,8 +360,8 @@ pub mod services {
             load_channel_pending_dispatch_marker,
         };
         pub(super) use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-        #[cfg(test)]
-        use crate::ui::ai_screen::{HistoryItem, HistoryType};
+        #[cfg(any(test, feature = "test-support"))]
+        pub use crate::ui::ai_screen::{HistoryItem, HistoryType};
         use adk_session::{
             build_adk_session_key, derive_adk_session_info, lookup_pending_dispatch_for_thread,
             parse_dispatch_id,
@@ -371,16 +371,16 @@ pub mod services {
         pub(super) use bot_runtime::IdleQueueKickoffChannelOutcome;
         use bot_runtime::SESSION_CLEANUP_INTERVAL;
         use bot_runtime::SESSION_MAX_IDLE;
-        #[cfg(test)]
-        pub(in crate::services::discord) use bot_runtime::advance_last_message_checkpoint;
-        #[cfg(test)]
-        pub(super) use bot_runtime::check_deferred_restart;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use bot_runtime::advance_last_message_checkpoint;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use bot_runtime::check_deferred_restart;
         pub(crate) use bot_runtime::has_fresh_inflight_for_channel;
-        #[cfg(test)]
-        use bot_runtime::increment_counter;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use bot_runtime::increment_counter;
         pub(in crate::services::discord) use bot_runtime::increment_global_active;
-        #[cfg(all(test, target_os = "linux"))]
-        pub(crate) use bot_runtime::mark_reconcile_complete_for_test;
+        #[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
+        pub use bot_runtime::mark_reconcile_complete_for_test;
         pub(in crate::services::discord) use bot_runtime::saturating_decrement_counter;
         pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_active;
         pub(super) use bot_runtime::single_message_panel_enabled;
@@ -411,19 +411,17 @@ pub mod services {
         use inflight::InflightTurnState;
         #[cfg(any(test, feature = "test-support"))]
         pub(crate) use inflight::install_codex_absence_reader;
-        #[cfg(test)]
-        pub(crate) use inflight::install_engine_probes;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use inflight::install_engine_probes;
         pub(crate) use inflight::policy_op;
-        #[cfg(test)]
-        pub(crate) use inflight::read_only_owner_snapshot::{
+        #[cfg(any(test, feature = "test-support"))]
+        pub use inflight::read_only_owner_snapshot::{
             CodexEpisodeOwnerSnapshot, codex_episode_snapshot, save_actual_episode_for_tests,
         };
-        #[cfg(test)]
-        use inflight::save_inflight_state;
-        #[cfg(test)]
-        pub(in crate::services::discord) use mailbox_finish::{
-            mailbox_clear_channel, mailbox_finish_judged_turn,
-        };
+        #[cfg(any(test, feature = "test-support"))]
+        pub use inflight::save_inflight_state;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use mailbox_finish::{mailbox_clear_channel, mailbox_finish_judged_turn};
         pub(in crate::services::discord) use mailbox_finish::{
             mailbox_clear_recovery_marker, mailbox_finish_turn, mailbox_finish_turn_if_matches,
             mailbox_finish_turn_if_matches_episode_started_before,
@@ -456,8 +454,8 @@ pub mod services {
         use poise::serenity_prelude as serenity;
         pub(crate) use prompt_builder::DispatchProfile;
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
-        #[cfg(test)]
-        pub(in crate::services::discord) use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
         use queue_dispatch::kickoff::{kickoff_idle_queue_channel, kickoff_idle_queues_with_deps};
         use queue_dispatch::persistence_context as queue_persistence_context;
         use queue_dispatch::{
@@ -471,11 +469,11 @@ pub mod services {
         use queue_exit::apply_queue_exit_feedback;
         pub(in crate::services::discord) use queue_exit::enqueue_internal_followup;
         use queue_exit::queue_exit_card_body;
-        #[cfg(test)]
-        pub(in crate::services::discord) use queue_exit::queue_exit_feedback_emoji;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use queue_exit::queue_exit_feedback_emoji;
         pub(crate) use queue_io::decision_drain;
-        #[cfg(all(test, unix))]
-        pub(crate) use queue_io::input_owner::claude_handoff::observe_busy as observe_owned_claude_busy_for_test;
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        pub use queue_io::input_owner::claude_handoff::observe_busy as observe_owned_claude_busy_for_test;
         use queue_io::mailbox_recovery_kickoff;
         pub(in crate::services::discord) use queue_io::{
             arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
@@ -488,10 +486,10 @@ pub mod services {
         #[allow(unused_imports)]
         pub(in crate::services) use relay_coord::TmuxRelayCoord;
         use serenity::{ChannelId, MessageId, UserId};
-        #[cfg(test)]
-        use session_idle_cleanup::mark_session_disconnected_for_idle_cleanup;
-        #[cfg(test)]
-        pub(crate) use session_notice::input_notice::input_notice_content;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use session_idle_cleanup::mark_session_disconnected_for_idle_cleanup;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use session_notice::input_notice::input_notice_content;
         use session_runtime::{
             DiscordSession, WorktreeInfo, resolve_thread_parent, select_restored_session_path,
             validate_live_channel_routing,
@@ -526,13 +524,13 @@ pub mod services {
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
         pub(in crate::services::discord) use synthetic_headless_message_id::INTERNAL_MESSAGE_ID_START;
-        #[cfg(test)]
-        pub(in crate::services::discord) use synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;
         pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
         #[cfg(any(test, feature = "test-support"))]
         pub(crate) use test_fixtures::register_resume_watcher_for_tests;
-        #[cfg(all(test, unix))]
-        pub(crate) use tmux::first_terminal_plan;
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        pub use tmux::first_terminal_plan;
         #[allow(unused_imports)]
         pub(in crate::services::discord) use tmux_watcher_registry::{
             TMUX_WATCHER_STALE_HEARTBEAT_MS, TmuxWatcherBinding, TmuxWatcherHandle,
@@ -549,7 +547,7 @@ pub mod services {
         use turn_bridge::{TurnBridgeContext, spawn_turn_bridge, tmux_runtime_paths};
         pub(in crate::services::discord) use {
             crate::services::engine_runtime::relay_state::lease::DeliveryLeaseKey,
-            relay_health::{RelayFrontierMutationGuard, RelayFrontierToken},
+            relay_health::RelayFrontierMutationGuard,
         };
     }
 }

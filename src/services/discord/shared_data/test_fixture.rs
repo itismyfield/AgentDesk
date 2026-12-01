@@ -50,11 +50,11 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     consent_endpoint: super::super::recovery_engine::consent_endpoint::endpoint,
 };
 
-pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
+pub fn make_shared_data_for_tests() -> Arc<SharedData> {
     make_shared_data_for_tests_with_storage(None)
 }
 
-pub(crate) fn make_shared_data_for_tests_with_storage(
+pub fn make_shared_data_for_tests_with_storage(
     pg_pool: Option<sqlx::PgPool>,
 ) -> Arc<SharedData> {
     make_shared_data_for_tests_with_barrier(pg_pool, Arc::new(AtomicUsize::new(0)))

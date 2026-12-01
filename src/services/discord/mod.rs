@@ -113,12 +113,11 @@ pub(crate) use receipt_settle::settle_v2_drops;
 pub(crate) mod restart_report;
 mod router;
 mod runtime_bootstrap;
+use adk_discord::services::discord::skills_scan;
+use adk_discord::services::discord::turn_presence;
 #[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::shared_data_without_policy_for_tests;
 pub(crate) use runtime_bootstrap::{GatewayReleaseError, request_gateway_release};
-pub(in crate::services::discord) mod semantic_boundaries;
-use adk_discord::services::discord::skills_scan;
-use adk_discord::services::discord::turn_presence;
 mod turn_teardown_clearance;
 // #1446 stall-deadlock recovery: shared post-clear bookkeeping for the THREAD-GUARD
 // + stall-watchdog cleanup paths so neither leaks `global_active` / cancel tokens.

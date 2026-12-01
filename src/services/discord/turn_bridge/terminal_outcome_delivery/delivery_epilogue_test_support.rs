@@ -362,16 +362,16 @@ pub struct TerminalDeliveryDriver {
 }
 
 impl TerminalDeliveryDriver {
-    #[cfg(all(test, unix))]
-    pub(super) fn input_fixture(
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub fn input_fixture(
         &self,
     ) -> crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture {
         let _guard = &self._env_lock;
         crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture::after_shared_test_env_lock()
     }
 
-    #[cfg(test)]
-    pub(super) fn new(replace: ReplaceBehaviour, yields_per_call: usize) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(replace: ReplaceBehaviour, yields_per_call: usize) -> Self {
         Self::new_on(
             crate::services::discord::make_shared_data_for_tests,
             replace,
@@ -472,21 +472,21 @@ impl TerminalDeliveryDriver {
     /// Swap the answer body. A body that needs several Discord messages routes
     /// the same driver down the legacy long-chunk arm instead of the inline
     /// replace.
-    #[cfg(test)]
-    pub(super) fn with_body(mut self, body: String) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_body(mut self, body: String) -> Self {
         self.body = body;
         self
     }
 
-    #[cfg(test)]
-    pub(super) fn marker(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn marker(&self) -> bool {
         self.marker.load(Ordering::Acquire)
     }
 
     /// How many publishing calls have RESOLVED successfully. This — not the
     /// entry observations — is what "an answer is already on Discord" means.
-    #[cfg(test)]
-    pub(super) fn completed_publications(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn completed_publications(&self) -> usize {
         self.completed_publications.load(Ordering::Acquire)
     }
 

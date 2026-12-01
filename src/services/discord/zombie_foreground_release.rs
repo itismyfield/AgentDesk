@@ -37,11 +37,7 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::{CancelToken, ProviderKind};
 pub use crate::services::stale_turn_reconciler::{InflightEpisodeIdentity, InflightEpisodeLookup};
-#[cfg(test)]
-use crate::services::tmux_turn_liveness::IndependentTmuxReadiness;
 
-#[cfg(test)]
-use super::host_liveness::readiness_is_structurally_idle;
 pub(in crate::services::discord) use super::host_liveness::terminal_evidence_allows_mailbox_release;
 pub use super::host_liveness::tui_structurally_idle;
 
@@ -364,6 +360,8 @@ mod cancel_backstop_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::discord::host_liveness::readiness_is_structurally_idle;
+    use crate::services::tmux_turn_liveness::IndependentTmuxReadiness;
 
     fn zombie() -> ZombieForegroundEvidence {
         ZombieForegroundEvidence {

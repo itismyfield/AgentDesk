@@ -30,13 +30,13 @@ pub(super) struct Server {
     pub(super) path: PathBuf,
     conns: Arc<Mutex<BTreeMap<usize, Seen>>>,
     stop: Arc<AtomicBool>,
-    #[cfg(test)]
-    pub(super) version: Arc<Mutex<String>>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub version: Arc<Mutex<String>>,
     pub(super) close_reply: Scripted,
     pub(super) process_info: Scripted,
     /// How many next `pane.process_info` requests get no reply until the caller hangs up.
-    #[cfg(test)]
-    pub(super) withheld: Arc<AtomicUsize>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub withheld: Arc<AtomicUsize>,
     /// Once set, a close removes the pane from every later snapshot, as a last-pane close does.
     pub(super) vanish_on_close: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -92,11 +92,11 @@ pub(super) fn serve() -> Server {
         path,
         conns,
         stop,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         version,
         close_reply,
         process_info,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         withheld,
         vanish_on_close,
         thread: Some(thread),
@@ -221,8 +221,8 @@ impl Server {
     }
 
     /// The writes that reached the pane, in order.
-    #[cfg(test)]
-    pub(super) fn sends(&self) -> Vec<Value> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn sends(&self) -> Vec<Value> {
         let requests = self.conns().into_iter().filter_map(|seen| seen.request);
         requests
             .filter(|r| {
