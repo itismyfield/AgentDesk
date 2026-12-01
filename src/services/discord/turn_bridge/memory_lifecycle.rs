@@ -413,45 +413,30 @@ mod background_memory_task_tests {
 
     #[tokio::test]
     async fn observes_reflect_and_capture_background_memory_tasks() {
-        let mut input_tokens = 0;
-        let mut output_tokens = 0;
-
-        observe_background_memory_tasks(
-            ChannelId::new(42),
-            vec![
-                completed_task(BackgroundMemoryTaskKind::Reflect, 3, 5),
-                completed_task(BackgroundMemoryTaskKind::Capture, 7, 11),
-            ],
-            &mut input_tokens,
-            &mut output_tokens,
-        )
-        .await;
-
-        assert_eq!(
-            (input_tokens, output_tokens),
-            (10, 16),
-            "reflect and capture handles must both be awaited and token-accounted"
-        );
-    }
-
-    #[tokio::test]
-    async fn observes_single_background_memory_task() {
-        let mut input_tokens = 0;
-        let mut output_tokens = 0;
-
-        observe_background_memory_tasks(
-            ChannelId::new(42),
-            vec![completed_task(BackgroundMemoryTaskKind::Capture, 13, 17)],
-            &mut input_tokens,
-            &mut output_tokens,
-        )
-        .await;
-
-        assert_eq!(
-            (input_tokens, output_tokens),
-            (13, 17),
-            "single-task behavior must keep token accounting unchanged"
-        );
+        for (tasks, expected) in [
+            (
+                vec![
+                    completed_task(BackgroundMemoryTaskKind::Reflect, 3, 5),
+                    completed_task(BackgroundMemoryTaskKind::Capture, 7, 11),
+                ],
+                (10, 16),
+            ),
+            (
+                vec![completed_task(BackgroundMemoryTaskKind::Capture, 13, 17)],
+                (13, 17),
+            ),
+        ] {
+            let mut input_tokens = 0;
+            let mut output_tokens = 0;
+            observe_background_memory_tasks(
+                ChannelId::new(42),
+                tasks,
+                &mut input_tokens,
+                &mut output_tokens,
+            )
+            .await;
+            assert_eq!((input_tokens, output_tokens), expected);
+        }
     }
 
     #[tokio::test]
