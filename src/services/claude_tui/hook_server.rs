@@ -43,15 +43,6 @@ pub fn prompt_ready_notify() -> Arc<Notify> {
     PROMPT_READY_NOTIFY.clone()
 }
 
-/// Internal entry point used by `receive_hook` to wake `prompt_ready_notify`
-/// waiters. Exposed (crate-visible) for unit tests that exercise the wake path
-/// without spinning up the full HTTP receiver.
-// #3034: test-only wake hook (consumed by input.rs end-to-end wiring tests).
-#[allow(dead_code)]
-pub(crate) fn signal_prompt_ready_for_test() {
-    PROMPT_READY_NOTIFY.notify_waiters();
-}
-
 fn should_signal_prompt_ready(provider: &str, kind: &HookEventKind) -> bool {
     matches!(
         (provider, kind),

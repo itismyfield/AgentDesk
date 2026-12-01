@@ -479,21 +479,6 @@ impl crate::services::tui_o::writer::host::Readiness {
         self.with_submission(channel, |port| port.take_prepared(reply))
     }
 
-    /// Rechecks this run under Live through one synchronous source-guarded effect.
-    pub(crate) fn with_current_prepared<T>(
-        &self,
-        channel: u64,
-        prepared: &Prepared,
-        effect: impl FnOnce() -> T,
-    ) -> Result<T, &'static str> {
-        self.with_submission(channel, |port| {
-            if !port.accepts_prepared(prepared) {
-                return Err("stale_actor_reply");
-            }
-            Ok(effect())
-        })
-    }
-
     /// Consumers must be bounded and synchronous, without re-entering Readiness.
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_prepared_reply<T>(

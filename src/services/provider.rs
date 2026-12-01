@@ -467,14 +467,6 @@ impl CancelToken {
         }
     }
 
-    pub(crate) fn set_cancel_source_if_absent(&self, source: impl Into<String>) {
-        let _publication = self
-            .cancellation_publication
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        self.set_cancel_source_if_absent_locked(source);
-    }
-
     fn set_cancel_source_locked(&self, source: impl Into<String>) {
         let label = source.into();
         let classified = CancelSource::classify(&label);
@@ -875,13 +867,6 @@ pub struct ReadyForInputIdleTracker {
 }
 
 impl ReadyForInputIdleTracker {
-    pub(crate) fn primed_for_recovery() -> Self {
-        Self {
-            recovery_primed: true,
-            ..Self::default()
-        }
-    }
-
     pub fn record_output(&mut self) {
         self.recovery_primed = false;
         self.reset();

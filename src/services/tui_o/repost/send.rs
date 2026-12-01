@@ -10,7 +10,6 @@ use poise::serenity_prelude as serenity;
 use serenity::{CreateEmbed, CreateEmbedFooter, CreateMessage};
 use sha2::{Digest, Sha256};
 
-use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 
 /// Discord rejects a longer nonce.
 const NONCE_LEN: usize = 25;
@@ -285,15 +284,6 @@ pub fn hand_over(
         live,
     };
     (transport.create(envelope, guard), DispatchCounts(count))
-}
-
-/// Sends `envelope` once under the writer's POST timeout, which also bounds every 429 wait.
-pub(crate) async fn send_bounded(
-    transport: &impl BoundedTransport,
-    envelope: &RepostEnvelope,
-    live: Arc<dyn Fn() -> bool + Send + Sync>,
-) -> DispatchReport {
-    send_within(transport, envelope, live, POST_TIMEOUT).await
 }
 
 pub async fn send_within(

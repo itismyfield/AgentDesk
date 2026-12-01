@@ -79,14 +79,6 @@ impl UnitDeriver {
         }
     }
 
-    pub(crate) fn with_output_origin(
-        mut self,
-        origin: crate::services::cluster::intake_router_hook::owner_record::output::Origin,
-    ) -> Self {
-        self.output_origin = Some(origin);
-        self
-    }
-
     /// Delivery actors opt in; identity and fork-boundary scratch derivation stays unchanged.
     pub fn with_tool_cards(mut self, inputs: ToolCardInputs) -> Self {
         self.cards = Some(ToolCardRun::new(inputs));

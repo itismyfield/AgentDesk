@@ -847,37 +847,6 @@ pub fn clear_external_input_relay_lease_if_generation_matches(
     true
 }
 
-/// Compare-and-clear an external-input lease by generation without requiring a
-/// channel binding. Direct prompt observation records an initially unassigned
-/// lease before relay ownership has been resolved, so a consumed machine
-/// control needs this exact unscoped cleanup path.
-fn clear_external_input_relay_lease_if_generation_matches_unscoped(
-    provider: &str,
-    tmux_session_name: &str,
-    expected_generation: u64,
-) -> bool {
-    if expected_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
-        return false;
-    }
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    if state
-        .external_input_relay_lease_by_tmux
-        .get(&key)
-        .is_none_or(|entry| entry.value.generation != expected_generation)
-    {
-        return false;
-    }
-    state.external_input_relay_lease_by_tmux.remove(&key);
-    true
-}
-
 /// True when an SSH-direct prompt has been observed for this
 /// `(provider, tmux_session)` pair within `SSH_DIRECT_OBSERVATION_TTL` and
 /// the matching anchor has not yet been consumed. Watchers use this to keep
