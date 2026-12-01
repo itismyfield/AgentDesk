@@ -190,3 +190,58 @@ async fn queued_input_routes_are_mounted_and_documented() {
         );
     }
 }
+
+#[tokio::test]
+async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
+    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
+    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+    use poise::serenity_prelude::{ChannelId, MessageId};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(7_849_847);
+    let message = MessageId::new(1_000_000_000_000_849_747);
+    sqlx::query(
+        "INSERT INTO sessions (session_key, status, channel_id, instance_id, last_heartbeat)
+                 VALUES ('queued-input-owner', 'turn_active', $1, 'holder-b', NOW())",
+    )
+    .bind(channel.get().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let owner = Arc::new(HealthRegistry::new());
+    let shared = register_inject_runtime(&owner, &[channel.get()], Some(pool.clone())).await;
+    let pending = serde_json::from_value(serde_json::json!({
+        "author_id": 7, "message_id": message.get(), "source_message_ids": [message.get()],
+        "channel_id": channel.get(), "queued_generation": 5, "text": "remote input"
+    }))
+    .unwrap();
+    let queued = pending_queue_item_to_intervention(
+        pending,
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+    );
+    let mailbox = shared.mailbox(channel);
+    let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
+        &shared,
+        &crate::services::provider::ProviderKind::Claude,
+        channel,
+    );
+    assert!(mailbox.enqueue(queued, persistence).await.enqueued);
+
+    let other = app_with(
+        crate::config::Config::default(),
+        Some(pool.clone()),
+        Some(Arc::new(HealthRegistry::new())),
+        "holder-a",
+    );
+    let path = format!("/channels/{}/queued-inputs/cancel", channel.get());
+    let request = serde_json::json!({"message_id": message.get().to_string()});
+    let (status, body) = call_queued_inputs(&other, "POST", &path, Some(request)).await;
+    assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["owner_instance_id"], "holder-b", "{body}");
+    pool.close().await;
+    db.drop().await;
+}

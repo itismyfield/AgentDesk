@@ -1469,6 +1469,132 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn waiting_input_clear_closes_unsubmitted_effort_continuation_pg() {
+        use crate::services::turn_orchestrator::queued_head::effort_intent::Request;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let rig = busy_rig_of(7_849_840, Some(pool.clone()), &[]).await;
+        let mailbox = rig.shared.mailbox(rig.channel);
+        let request = Request {
+            operation: "effort-before-submit".into(),
+            native_session: "effort-native".into(),
+            interrupted_episode: Some("effort-interrupted".into()),
+            desired_revision: 1,
+            ready: false,
+            cut: None,
+        };
+        let staged = request.clone();
+        let channel = rig.channel.get();
+        assert!(
+            mailbox
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().unwrap();
+                    owner
+                        .prepare_effort(Some(staged), channel, 5)
+                        .map(|intent| intent.pending().is_some())
+                })
+                .await
+                .unwrap()
+        );
+        let (status, body) = rig.post(&pool, "{}").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let ready = Request {
+            ready: true,
+            ..request
+        };
+        let reopened = mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().unwrap();
+                Ok(owner.prepare_effort(Some(ready), channel, 5).err())
+            })
+            .await
+            .unwrap();
+        assert_eq!(reopened.as_deref(), Some("effort continuation cancelled"));
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn waiting_input_owner_conflict_is_visible_on_get_and_post_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let rig = legacy_rig(7_849_841, Some(pool.clone())).await;
+        let _other =
+            register_inject_runtime(&rig.registry, &[rig.channel.get()], Some(pool.clone())).await;
+        let path = format!(
+            "/channels/{}/queued-inputs?provider=claude",
+            rig.channel.get()
+        );
+        let (get_status, get_body) = rig.call(&pool, "GET", path, "", None).await;
+        let (post_status, post_body) = rig.post(&pool, r#"{"provider":"claude"}"#).await;
+        assert_eq!(rig.queued().await, [MERGED.to_vec()]);
+        assert_eq!(
+            (get_status, post_status),
+            (StatusCode::CONFLICT, StatusCode::CONFLICT),
+            "GET {get_body}, POST {post_body}"
+        );
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn waiting_input_clear_reports_failed_audit_insert_for_one_and_all_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query("ALTER TABLE relay_dead_letter ADD CHECK (kind <> 'cancel_queue_discard')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let [first, second] = MERGED;
+        let inputs = [(7, first, false), (8, second, false)];
+        let rig = busy_rig_of(7_849_842, Some(pool.clone()), &inputs).await;
+        let single = format!(r#"{{"message_id":"{first}"}}"#);
+        let (single_status, one) = rig.post(&pool, &single).await;
+        assert_eq!(rig.ids().await, [second]);
+        let (clear_status, rest) = rig.post(&pool, "{}").await;
+        assert!(rig.ids().await.is_empty());
+        assert!(rig.discarded_rows(&pool).await.is_empty());
+        for (status, body, id) in [(single_status, &one, first), (clear_status, &rest, second)] {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["outcome"], "cancelled", "{body}");
+            assert_eq!(removed_ids(body), [id], "{body}");
+        }
+        assert_eq!(
+            (&one["audit_missing"], &rest["audit_missing"]),
+            (
+                &serde_json::json!([first.to_string()]),
+                &serde_json::json!([second.to_string()])
+            )
+        );
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn waiting_input_slash_clear_can_replace_corrupt_v1_queue() {
+        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let rig = legacy_rig(7_849_843, None).await;
+        let path =
+            pending_queue_file_path(&rig.shared.provider, &rig.shared.token_hash, rig.channel);
+        let path = path.unwrap();
+        std::fs::write(&path, b"[{").unwrap();
+        let cleared =
+            mailbox_cancel_all_waiting(&rig.shared, &rig.shared.provider, rig.channel).await;
+        assert!(cleared.error.is_none(), "{:?}", cleared.error);
+        assert!(cleared.count_unknown);
+        assert!(rig.queued().await.is_empty());
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(disk, serde_json::json!([]));
+    }
+
     /// Two runtimes under one provider name both hold a mailbox for the channel; the one whose
     /// channels include it is cancelled through, not refused as ambiguous.
     #[tokio::test(flavor = "current_thread")]
@@ -1625,6 +1751,75 @@ mod waiting_input_cancel {
         slash.assert_turn_runs().await;
         pool.close().await;
         db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn waiting_input_clear_takes_v1_marker_during_restore_grace_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (rig, lease) = reserved_rig(7_849_844, Some(pool.clone())).await;
+        let marker = dispatch_marker_path(&rig);
+        assert!(marker.is_file());
+        drop(lease);
+        let mailbox = rig.shared.mailbox(rig.channel);
+        mailbox
+            .age_inbound_waits_for_test(Duration::from_secs(60))
+            .await;
+        for id in 1..=5 {
+            let attempt = mailbox_try_start_turn_kinded_with_feedback(
+                &rig.shared,
+                rig.channel,
+                Arc::new(CancelToken::new()),
+                UserId::new(7),
+                MessageId::new(id),
+                ActiveTurnKind::Background,
+            )
+            .await;
+            assert!(!attempt);
+        }
+        assert!(mailbox.snapshot().await.pending_user_dispatch.is_none());
+        assert!(marker.is_file());
+        let (status, body) = rig.post(&pool, "{}").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(removed_ids(&body), [RESERVED]);
+        assert!(!marker.exists());
+        assert_eq!(rig.discarded_rows(&pool).await, [RESERVED]);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn waiting_input_clear_reports_unreadable_v1_marker_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (mut rig, lease) = reserved_rig(7_849_845, Some(pool.clone())).await;
+        let marker = dispatch_marker_path(&rig);
+        assert!(marker.is_file());
+        drop(lease);
+        // A symlink loop fails the open while leaving an entry the clear can unlink.
+        std::fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink(marker.file_name().unwrap(), &marker).unwrap();
+        let restarted = Arc::new(HealthRegistry::new());
+        rig.shared =
+            register_inject_runtime(&restarted, &[rig.channel.get()], Some(pool.clone())).await;
+        rig.registry = restarted;
+        assert_eq!(dispatch_marker_path(&rig), marker);
+        assert!(rig.shared.mailboxes.peek(rig.channel).is_none());
+        let (status, body) = rig.post(&pool, "{}").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["outcome"], "unconfirmed", "{body}");
+        assert!(std::fs::symlink_metadata(marker).is_err());
+        pool.close().await;
+        db.drop().await;
+    }
+
+    fn dispatch_marker_path(rig: &Rig) -> std::path::PathBuf {
+        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+        pending_queue_file_path(&rig.shared.provider, &rig.shared.token_hash, rig.channel)
+            .unwrap()
+            .with_extension("dispatch")
     }
 
     /// A V1 mailbox whose last input was dequeued for dispatch but not yet claimed, holding only the
@@ -1815,6 +2010,44 @@ mod waiting_input_cancel {
         let kinds: Vec<_> = queue_exit_events.iter().map(|event| event.kind).collect();
         assert_eq!(kinds, [QueueExitKind::Superseded]);
         assert!(handle.snapshot().await.intervention_queue.is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn waiting_input_clear_does_not_count_injection_that_was_delivered_pg() {
+        use crate::services::discord::inject_disposition::InjectionOutcome;
+        use crate::services::turn_orchestrator::{
+            InjectionSettlement, ReserveOutcome, SettleOutcome,
+        };
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (rig, ReserveOutcome::Reserved(ticket)) = injection_rig(
+            7_849_846,
+            Some(pool.clone()),
+            Some(MessageId::new(INJECTED)),
+        )
+        .await
+        else {
+            panic!("the paste needs a reservation");
+        };
+        let (status, body) = rig.post(&pool, "{}").await;
+        let persistence = queue_persistence_context(&rig.shared, &rig.shared.provider, rig.channel);
+        let mailbox = rig.shared.mailbox(rig.channel);
+        let settle = mailbox.settle_injected_input(
+            ticket,
+            InjectionSettlement::Delivered(InjectionOutcome::Observed),
+            persistence,
+        );
+        assert!(matches!(settle.await, SettleOutcome::Committed { .. }));
+        assert!(
+            removed_ids(&body).is_empty(),
+            "delivered input was counted: {status} {body}"
+        );
+        assert_eq!(body["removed_count"], 0);
+        assert!(rig.discarded_rows(&pool).await.is_empty());
+        pool.close().await;
+        db.drop().await;
     }
 
     /// A busy-injection reservation is all the mailbox holds: the HTTP clear discards it as the
