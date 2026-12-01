@@ -459,6 +459,75 @@ async fn single_opener_only_replies_on_the_first_body_piece() {
     assert!(harness.port.joined.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn claude_thinking_reply_eligibility_follows_the_recorded_version() {
+    use crate::services::tui_o::shadow::{
+        CaptureOutcome, CaptureSource, MAX_READ_BYTES, capture::SourceCapture,
+    };
+
+    let subtext = "-# 💭 생각\nsame words";
+    let plain = format!("same words\n{}", "x".repeat(2001));
+    let fenced = format!("```{}", "x".repeat(1988));
+    for (version, has_answer, thinking, has_label) in [
+        (9, true, &plain, true),
+        (8, true, &plain, false),
+        (9, false, &plain, true),
+        (9, true, &fenced, false),
+    ] {
+        let f = Fixture::new();
+        f.register("a", "hello A");
+        let mut content = vec![json!({"type":"thinking", "thinking":thinking})];
+        if has_answer {
+            content.extend([
+                json!({"type":"text", "text":subtext}),
+                json!({"type":"text", "text":"later"}),
+            ]);
+        }
+        f.append(&[
+            user("ua", "hello A"),
+            json!({"type":"assistant", "uuid":"output", "apiBlockIndex":0,
+                "message":{"id":"output", "content":content}}),
+            close(),
+        ]);
+        let harness = Harness::build_channel(f.binding.channel_id, |_| Vec::new());
+        harness.gate.acquired();
+        let (mut writer, anchors) = (harness.writer(), Anchors::default());
+        writer.attach_reply_anchors(anchors.clone());
+        settle(&f, &anchors, &registrations(&f, &[("a", A)]));
+
+        let source = &f.binding.source;
+        let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+        let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+            panic!("transcript capture failed");
+        };
+        let mut deriver = UnitDeriver::new(harness.channel_id, ShadowProvider::Claude);
+        let mut thinking_pieces = 0;
+        for record in &batch.records {
+            for item in deriver.derive_scoped(record, source, version, Err(String::new()), || None)
+            {
+                if matches!(&item, Derived::Piece(piece) if piece.unit_key.native_key == "output:0")
+                {
+                    thinking_pieces += 1;
+                }
+                assert_eq!(writer.deliver(&item).await, Step::Done, "{item:?}");
+            }
+        }
+        let case = format!("v{version}, has_answer={has_answer}, has_label={has_label}");
+        assert!(thinking_pieces > 1, "{case}");
+        let mut expected = vec![None; thinking_pieces];
+        if version == 8 {
+            expected[0] = Some(A);
+        }
+        let posts = harness.port.posts();
+        assert_eq!(posts[0].starts_with("-# 💭 생각\n"), has_label, "{case}");
+        if has_answer {
+            assert_eq!(&posts[thinking_pieces..], [subtext, "later"], "{case}");
+            expected.extend([(version == 9).then_some(A), None]);
+        }
+        assert_eq!(*harness.port.reply_to.lock().unwrap(), expected, "{case}");
+    }
+}
+
 /// An untagged idle opener and a tagged input absorbed into its turn: the answer replies to the
 /// opener even when it is derived before analysis settles, and only the joined input is marked.
 #[tokio::test]

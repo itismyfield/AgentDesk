@@ -179,7 +179,7 @@ impl Fixture {
     ) -> Self {
         Self::new_with_terminal(channel, provider, bodies, uncertain, None).await
     }
-    async fn new_with_terminal(
+    pub(in crate::services::discord::outbound) async fn new_with_terminal(
         channel: u64,
         provider: ProviderKind,
         bodies: &[&str],

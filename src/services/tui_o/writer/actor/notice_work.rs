@@ -228,8 +228,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 if let Some(origin) = &mut piece.notice_origin {
                     remap(&mut origin.record.source);
                 }
-                if let Some(ReplyRef::At(coord)) = &mut piece.reply {
-                    remap(&mut coord.source);
+                if let Some(ReplyRef::At(at) | ReplyRef::Thinking(Some(at), _)) = &mut piece.reply {
+                    remap(&mut at.source);
                 }
             }
             self.writer.notice_owners = Default::default();

@@ -1,10 +1,12 @@
 //! Immutable source-to-body manifests. A query never borrows the current inflight row.
 
+use crate::services::tui_o::shadow::identity::UnitContent::{Payload, Thinking};
+use crate::services::tui_o::writer::reply_anchor::ReplyRef;
 use crate::services::{
     provider::ProviderKind,
     tui_o::{
         shadow::capture::FileMatch,
-        shadow::identity::{self, RecordFact, UnitContent},
+        shadow::identity::{self, RecordFact, THINKING_LABEL},
         shadow::{self, CapturedRecord, ShadowProvider, SourceId, UnitKey, UnitKind},
         store::delivery_evidence,
         writer::pieces::{Derived, UnitDeriver},
@@ -33,6 +35,8 @@ pub(super) struct Piece {
     pub index: u32,
     pub payload: String,
     pub body_end: usize,
+    #[serde(default)]
+    pub thinking_label: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,7 +203,8 @@ impl BodyComposer {
         let mut wrote = false;
         if self.producer == BodyProducer::Watcher {
             for fact in identity::classify(self.kind, value) {
-                let RecordFact::Unit(_, UnitKind::Body, UnitContent::Payload(text)) = fact else {
+                let RecordFact::Unit(_, UnitKind::Body, Payload(text) | Thinking(text)) = fact
+                else {
                     continue;
                 };
                 let composed = &mut self.bodies[0];
@@ -504,7 +509,7 @@ fn derive_lines(
                     manifest.input = Some(text.clone());
                 }
                 RecordFact::Blocked(_) => return None,
-                RecordFact::Unit(native, UnitKind::Body, UnitContent::Payload(text)) => {
+                RecordFact::Unit(native, UnitKind::Body, Payload(text) | Thinking(text)) => {
                     if !manifest.body.is_empty()
                         && super::super::semantic_boundaries::semantic_chunk_separator_needed(
                             &manifest.body,
@@ -540,13 +545,17 @@ fn derive_lines(
                 Derived::Piece(piece) if piece.unit_key.kind == UnitKind::Body => {
                     let (unit_start, text) = unit_spans.get(&piece.unit_key)?;
                     let through = consumed.entry(piece.unit_key.clone()).or_insert(0);
-                    let end = piece_end(text.trim(), *through, &piece.payload)?;
+                    let thinking_label = matches!(piece.reply, Some(ReplyRef::Thinking(_, true)));
+                    let label = thinking_label.then_some(THINKING_LABEL).unwrap_or("");
+                    let payload = piece.payload.strip_prefix(label).unwrap_or(&piece.payload);
+                    let end = piece_end(text.trim(), *through, payload)?;
                     *through = end;
                     manifest.pieces.push(Piece {
                         key: piece.unit_key,
                         index: piece.index,
                         payload: piece.payload,
                         body_end: unit_start + text.len() - text.trim_start().len() + end,
+                        thinking_label,
                     });
                 }
                 _ => {}
