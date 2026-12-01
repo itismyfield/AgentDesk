@@ -65,7 +65,7 @@ export default function HomePageView({
   const readMemento = useCallback(() => loadHomeMemento(agentsRef.current), [mementoKey]);
   const memento = usePolled(readMemento, 60_000);
 
-  const [reconciledKeys, setReconciledKeys] = useState<Set<string>>(() => new Set());
+  const [reconciledAt, setReconciledAt] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [stopTarget, setStopTarget] = useState<Agent | null>(null);
 
@@ -100,12 +100,12 @@ export default function HomePageView({
         sessions,
         agentEntries: entries,
         turns: liveTurns,
-        reconciledKeys,
+        reconciledAt,
         health: health.failed ? null : health.data,
         tr,
         isKo,
       }),
-    [usageRows, rule, sessions, entries, liveTurns, reconciledKeys, health.failed, health.data, tr, isKo],
+    [usageRows, rule, sessions, entries, liveTurns, reconciledAt, health.failed, health.data, tr, isKo],
   );
   const hasHealthTriage = useMemo(() => triageAlerts.some((alert) => alert.kind === "health"), [triageAlerts]);
 
@@ -133,7 +133,7 @@ export default function HomePageView({
       } else {
         const result = await reconcileStaleSessionTurn(sessionKey);
         if (result.reconciled) {
-          setReconciledKeys((prev) => new Set(prev).add(sessionKey));
+          setReconciledAt((prev) => new Map(prev).set(sessionKey, Date.now()));
           setSessions((prev) =>
             prev.map((session) =>
               session.session_key === sessionKey
