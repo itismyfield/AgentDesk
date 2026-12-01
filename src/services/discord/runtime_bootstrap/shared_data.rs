@@ -334,16 +334,24 @@ pub(crate) fn shared_data_without_policy_for_tests(
 }
 
 /// `SharedData` fixtures over the ports this layer owns.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod test_fixture {
     use crate::services::discord::SharedData;
     use crate::services::discord::router::ROUTER_PORTS;
     use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
     use std::sync::{Arc, atomic::AtomicUsize};
 
-    pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
+    macro_rules! __adk_probe_item_344_5 {
+        ($__vis0:vis) => {
+    $__vis0 fn make_shared_data_for_tests() -> Arc<SharedData> {
         make_shared_data_for_tests_with_storage(None)
     }
+        };
+    }
+    #[cfg(not(feature = "test-support"))]
+    __adk_probe_item_344_5!(pub(crate));
+    #[cfg(feature = "test-support")]
+    __adk_probe_item_344_5!(pub);
 
     pub(crate) fn make_shared_data_for_tests_with_storage(
         pg_pool: Option<sqlx::PgPool>,

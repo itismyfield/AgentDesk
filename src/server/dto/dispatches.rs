@@ -60,15 +60,23 @@ pub(crate) struct DispatchErrorResponse {
     pub(crate) dispatch_id: Option<String>,
 }
 
+macro_rules! __adk_probe_item_65_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(untagged)]
-pub(crate) enum DispatchRouteResponse {
+$__vis0 enum DispatchRouteResponse {
     List(DispatchListResponse),
     Dispatch(DispatchResponse),
     DeliveryEvents(DispatchDeliveryEventsResponse),
     Create(DispatchCreateResponse),
     Error(DispatchErrorResponse),
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_65_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_65_1!(pub);
 
 impl DispatchRouteResponse {
     pub(crate) fn list(dispatches: Vec<DispatchListItem>) -> Self {

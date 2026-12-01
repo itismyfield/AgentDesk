@@ -48,7 +48,7 @@ $__vis0 struct HostAllowlist {
     $__vis1 ips_refreshed: Mutex<Instant>,
     tailscale_queried: Mutex<Option<Instant>>,
     discover: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     tailscale_responses: Mutex<Option<std::collections::VecDeque<Option<serde_json::Value>>>>,
 }
     };
@@ -86,7 +86,7 @@ impl HostAllowlist {
             ips_refreshed: Mutex::new(Instant::now()),
             tailscale_queried: Mutex::new(None),
             discover: true,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             tailscale_responses: Mutex::new(None),
         });
         allowlist.query_tailscale();

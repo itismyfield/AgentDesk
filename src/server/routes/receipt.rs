@@ -85,14 +85,22 @@ __adk_probe_item_55_1!(pub);
 
 static TOKEN_ANALYTICS_COLLECT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
 
+macro_rules! __adk_probe_item_62_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CacheState {
+$__vis0 enum CacheState {
     Hit,
     /// Served past the TTL while a background collect refreshes the entry.
     Stale,
     Miss,
     Bypass,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_62_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_62_1!(pub);
 
 impl CacheState {
     fn as_header_value(self) -> &'static str {

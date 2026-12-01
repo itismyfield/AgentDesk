@@ -87,10 +87,18 @@ impl session_notice::ChannelRuntimeHttp for HealthRegistry {
     }
 }
 
-#[cfg(test)]
-pub(crate) struct TestProviderHttp {
+macro_rules! __adk_probe_item_75_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 struct TestProviderHttp {
     _rest: super::shared_state::test_rest::Guard,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_75_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_75_1!(pub);
 
 macro_rules! __adk_probe_item_80_1 {
     ($__vis0:vis) => {

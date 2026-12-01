@@ -28,7 +28,15 @@ mod headless_turn;
 pub(in crate::services::discord) mod liveness_authority;
 pub(in crate::services::discord) mod mailbox;
 mod managed_reset_port;
-pub(crate) use managed_reset_port::slot_row_host_refusal;
+macro_rules! __adk_probe_item_31_1 {
+    ($__vis0:vis) => {
+$__vis0 use managed_reset_port::slot_row_host_refusal;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_31_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_31_1!(pub);
 pub(crate) mod o_transition;
 mod provider_probe;
 pub(crate) mod runtime_registry;

@@ -23,7 +23,10 @@ mod dto;
 #[cfg(feature = "test-support")]
 pub mod dto;
 pub(super) mod pipeline;
+#[cfg(not(feature = "test-support"))]
 mod protocol;
+#[cfg(feature = "test-support")]
+pub mod protocol;
 use dto::*;
 use protocol::{body, id, store_error};
 

@@ -88,12 +88,20 @@ __adk_probe_item_40_1!();
 #[cfg(feature = "test-support")]
 __adk_probe_item_40_1!(pub);
 
+macro_rules! __adk_probe_item_44_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WorkerLocalTerminalReason {
+$__vis0 enum WorkerLocalTerminalReason {
     Returned,
     Panicked,
     Cancelled,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_44_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_44_1!(pub);
 
 impl WorkerLocalTerminalReason {
     pub(super) const fn as_doc_str(self) -> &'static str {
@@ -107,8 +115,10 @@ impl WorkerLocalTerminalReason {
 
 /// #4515 PR2: classification of a worker-local recovery observation, driving
 /// how it maps onto `/api/health`.
+macro_rules! __adk_probe_item_63_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RecoveryClassification {
+$__vis0 enum RecoveryClassification {
     /// Restartable worker was re-spawned at least once inside the window but
     /// still has budget left. Informational only — must NOT worsen HTTP status
     /// (§9.3: an in-band Degraded here would trip deploy gates).
@@ -120,6 +130,12 @@ enum RecoveryClassification {
     /// silent-wedge (`session_discovery` / `watcher_supervisor`) surfaces.
     LoopOwnedTerminated,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_63_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_63_1!(pub);
 
 impl RecoveryClassification {
     const fn as_doc_str(self) -> &'static str {
@@ -157,11 +173,19 @@ impl WorkerRecoveryState {
 }
 
 /// #4515 PR2: severity a recovery reason contributes to `/api/health`.
+macro_rules! __adk_probe_item_105_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RecoveryReasonSeverity {
+$__vis0 enum RecoveryReasonSeverity {
     Degraded,
     Unhealthy,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_105_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_105_1!(pub);
 
 /// #4515 PR2: a status-worsening recovery reason for `/api/health`. Flapping is
 /// deliberately excluded (surfaced via [`recovery_flapping_info`] instead).
@@ -575,11 +599,19 @@ pub(crate) fn production_fatal_hook(shutdown: Arc<AtomicBool>) -> FatalHook {
     Arc::new(move |record| commit_fatal_exit(record, &shutdown))
 }
 
+macro_rules! __adk_probe_item_467_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CrossProcessDecision {
+$__vis0 enum CrossProcessDecision {
     Exit,
     HoldWithoutExit { recent_fatal_exits: usize },
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_467_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_467_1!(pub);
 
 fn commit_fatal_exit(record: &FatalExhaustionRecord, shutdown: &Arc<AtomicBool>) {
     let ledger_path = fatal_exit_ledger_path();

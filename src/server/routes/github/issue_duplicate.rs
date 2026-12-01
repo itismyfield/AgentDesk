@@ -62,11 +62,19 @@ __adk_probe_item_36_1!(pub(super));
 #[cfg(feature = "test-support")]
 __adk_probe_item_36_1!(pub);
 
+macro_rules! __adk_probe_item_42_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, PartialEq)]
-pub(super) enum DuplicateCheck {
+$__vis0 enum DuplicateCheck {
     Proceed(DuplicateCheckMeta),
     Candidate(DuplicateCandidate),
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_42_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_42_1!(pub);
 
 fn proceed(outcome: &'static str, reason: &'static str) -> DuplicateCheck {
     DuplicateCheck::Proceed(DuplicateCheckMeta { outcome, reason })

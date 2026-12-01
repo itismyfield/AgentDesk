@@ -81,10 +81,18 @@ pub(crate) trait MaintenanceJob: Send + Sync {
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a>;
 }
 
+macro_rules! __adk_probe_item_82_1 {
+    ($__vis0:vis) => {
 #[derive(Clone)]
-pub(crate) struct MaintenanceJobRegistry {
+$__vis0 struct MaintenanceJobRegistry {
     jobs: Arc<Vec<Arc<dyn MaintenanceJob>>>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_82_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_82_1!(pub);
 
 impl MaintenanceJobRegistry {
     pub(crate) fn new(jobs: Vec<Arc<dyn MaintenanceJob>>) -> Self {

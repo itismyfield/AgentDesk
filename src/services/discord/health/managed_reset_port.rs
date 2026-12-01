@@ -23,7 +23,9 @@ impl ManagedResetPort for HealthRegistry {
     }
 }
 
-pub(crate) fn slot_row_host_refusal<'a>(
+macro_rules! __adk_probe_item_26_1 {
+    ($__vis0:vis) => {
+$__vis0 fn slot_row_host_refusal<'a>(
     pool: &'a PgPool,
     stored_provider: Option<&'a str>,
     channel_id: Option<&'a str>,
@@ -40,3 +42,9 @@ pub(crate) fn slot_row_host_refusal<'a>(
         caller,
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_26_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_26_1!(pub);

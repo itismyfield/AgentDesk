@@ -398,7 +398,10 @@ pub mod __adk_upper_server_support {
     }
     pub mod services {
         pub mod discord {
+            pub use crate::services::discord::e2e_control;
             pub use crate::services::discord::health;
+            pub use crate::services::discord::make_shared_data_for_tests;
+            pub use crate::services::discord::relay_recovery;
             pub use crate::services::discord::session_notice_delivery;
         }
         pub mod tui_o {

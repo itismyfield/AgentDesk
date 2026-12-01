@@ -475,11 +475,19 @@ pub(super) use bot_settings_state::ModelPickerPendingState;
 pub(super) use crate::services::engine_runtime::session::CoreState;
 
 use adk_discord::services::discord::shared_data;
-#[cfg(test)]
-pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests;
+macro_rules! __adk_probe_item_467_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 use runtime_bootstrap::test_fixture::make_shared_data_for_tests;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_467_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_467_1!(pub);
 #[cfg(test)]
 pub(super) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_barrier;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_storage;
 pub(crate) use shared_data::SharedData;
 

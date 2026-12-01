@@ -28,11 +28,19 @@ use crate::services::memory::MementoRememberRequest;
 // ── Backend detection ────────────────────────────────────────────
 
 /// Resolved backend selection for a single `/api/memory/*` request.
+macro_rules! __adk_probe_item_32_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemoryBackend {
+$__vis0 enum MemoryBackend {
     Memento,
     Local,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_32_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_32_1!(pub);
 
 impl MemoryBackend {
     fn as_str(self) -> &'static str {

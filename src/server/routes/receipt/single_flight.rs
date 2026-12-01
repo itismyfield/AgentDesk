@@ -7,10 +7,18 @@ use tokio::sync::Mutex as AsyncMutex;
 
 /// Async locks keyed by a resolved period for the token-analytics and receipt
 /// collectors; idle locks are dropped so the map only holds keys in use.
+macro_rules! __adk_probe_item_11_1 {
+    ($__vis0:vis) => {
 #[derive(Default)]
-pub(super) struct KeyedLocks {
+$__vis0 struct KeyedLocks {
     locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_11_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_11_1!(pub);
 
 impl KeyedLocks {
     fn lock_for(&self, key: &str) -> Arc<AsyncMutex<()>> {

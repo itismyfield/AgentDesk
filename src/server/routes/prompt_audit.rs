@@ -18,15 +18,26 @@ use crate::services::{
 use super::{AppState, agents_turn_target::resolve_agent_turn_target};
 
 mod anchors;
+#[cfg(not(feature = "test-support"))]
 mod projection;
+#[cfg(feature = "test-support")]
+pub mod projection;
 #[cfg(test)]
 mod tests;
 
 /// A saved session copy whose structured anchors were decoded once.
-pub(super) struct Snapshot {
+macro_rules! __adk_probe_item_26_1 {
+    ($__vis0:vis) => {
+$__vis0 struct Snapshot {
     saved: SessionPrompt,
     anchors: Option<Vec<AnchorRecord>>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_26_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_26_1!(pub);
 
 impl Snapshot {
     fn decode(saved: SessionPrompt) -> Result<Self, serde_json::Error> {

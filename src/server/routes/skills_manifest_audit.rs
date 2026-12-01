@@ -71,11 +71,19 @@ $__vis0 const NESTED_ID_MISMATCH: &str = "nested_workspace_id_mismatch";
 __adk_probe_item_25_1!();
 #[cfg(feature = "test-support")]
 __adk_probe_item_25_1!(pub);
+macro_rules! __adk_probe_item_27_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DirectoryScope {
+$__vis0 enum DirectoryScope {
     OwnManifest,
     AnyManifest,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_27_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_27_1!(pub);
 
 /// `None` means "source failed", which is not an empty set and never becomes one.
 #[derive(Debug, Default)]

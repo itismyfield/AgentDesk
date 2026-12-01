@@ -61,13 +61,16 @@ mod services {
         pub use adk_discord::services::discord::shared_data::SharedData;
         pub use adk_discord::services::discord::agentdesk_config;
         pub use adk_discord::services::discord::dispatch_policy;
+        pub use agentdesk::__adk_upper_server_support::services::discord::e2e_control;
         pub use agentdesk::__adk_upper_server_support::services::discord::health;
         pub use adk_discord::services::discord::herdr_terminate;
         pub use adk_discord::services::discord::host_defer_gate;
         pub use adk_discord::services::discord::host_teardown_gate;
         pub use adk_discord::services::discord::krx_session_host_test_host;
+        pub use agentdesk::__adk_upper_server_support::services::discord::make_shared_data_for_tests;
         pub use adk_discord::services::discord::outbound;
         pub use adk_discord::services::discord::prompt_builder;
+        pub use agentdesk::__adk_upper_server_support::services::discord::relay_recovery;
         pub use adk_runtime::services::discord::runtime_store;
         pub use adk_runtime::services::discord::session_notice;
         pub use agentdesk::__adk_upper_server_support::services::discord::session_notice_delivery;
@@ -268,6 +271,7 @@ mod server {
         pub(crate) use agentdesk::server::routes::*;
         #[cfg(test)]
         pub(crate) use std::sync::Arc;
+        pub(crate) use crate::server::routes::ExplicitAuthMutationRoute as AuthRoute;
         pub(crate) use axum::http::header::CONTENT_TYPE;
         #[cfg(all(test, unix))]
         pub(crate) use agents_turn_deliver::DELIVERY_PROBE_FOR_TEST;
@@ -1032,6 +1036,7 @@ mod server {
         pub(crate) use tokio::time::Instant;
         pub(crate) use std::sync::atomic::Ordering;
         pub(crate) use crate::server::worker_registry::WorkerRestartBudget;
+        pub(crate) use crate::server::worker_registry::WorkerRestartPolicy;
         pub(crate) use crate::server::worker_registry::WorkerSpec;
         agentdesk::__adk_upper_server_worker_recovery_tests!();
         agentdesk::__adk_upper_server_worker_recovery_windows_contract!();
