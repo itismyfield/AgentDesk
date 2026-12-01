@@ -432,7 +432,7 @@ fn compact_completion_does_not_release_unknown_foreign_source_or_newer_reservati
 }
 
 #[test]
-fn compact_completion_preserves_root_continuation_and_accepts_unowned_manual_completion() {
+fn compact_completion_preserves_root_continuation_and_rejects_unowned_commands() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     for owned in [false, true] {
         let r = Rig::new();
@@ -467,7 +467,7 @@ fn compact_completion_preserves_root_continuation_and_accepts_unowned_manual_com
             assert_eq!(poll(&mut pending, &r.session), Outcome::Completed);
         }
         tmux.show(&view("", false));
-        assert_eq!(r.ready(), !owned);
+        assert!(!r.ready());
         assert_eq!(tmux.sends().len(), if owned { 2 } else { 0 });
     }
 }
@@ -547,9 +547,7 @@ fn compact_receipt_does_not_survive_a_new_start_on_the_same_file() {
     compact_records(&r, false);
     assert_eq!(poll(&mut pending, &r.session), Outcome::Completed);
     assert!(r.ready());
-    let history = fs::read(&r.path).unwrap();
     r.hook("clear");
-    assert_eq!(fs::read(&r.path).unwrap(), history);
     assert!(!r.ready());
     assert_eq!(tmux.sends(), ["/compact", "Enter"]);
     r.assistant("new current turn");

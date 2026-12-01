@@ -39,8 +39,6 @@ struct Entry {
     revision: u64,
     start: bool,
     clear_start: bool,
-    /// Transcript length observed by the clear hook. A restored certificate has no offset.
-    cleared: Option<u64>,
     #[cfg(unix)]
     launch_start: Option<HookSignal>,
     pending: Option<(u64, u64)>,
@@ -278,7 +276,6 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
             .chain(entry.recovery.map(|(floor, _)| floor))
             .chain(blocked.map(|(floor, _)| floor))
             .chain(entry.resumed.map(|(floor, _)| floor))
-            .chain(entry.cleared)
             .max();
         if let Some(floor) = floor
             && tail.activity <= floor
@@ -314,14 +311,16 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
             && entry.compact_ticket.is_none()
             && match &tail {
                 Some(tail) => {
-                    let ends_after = |floor| {
+                    let recovered = entry.recovery.is_none_or(|(floor, _)| {
                         tail.activity_start >= floor
                             && tail.activity > floor
                             && tail.terminal >= tail.activity
-                    };
-                    let recovered = entry.recovery.is_none_or(|(floor, _)| ends_after(floor));
-                    let after_pending = entry.pending.is_none_or(|(floor, _)| ends_after(floor));
-                    let after_clear = !entry.clear_start || entry.cleared.is_some_and(ends_after);
+                    });
+                    let after_pending = entry.pending.is_none_or(|(floor, _)| {
+                        tail.activity_start >= floor
+                            && tail.activity > floor
+                            && tail.terminal >= tail.activity
+                    });
                     // Finishing an old partial row is not activity from the requested continuation.
                     let after_continuation = blocked.is_none_or(|(floor, at)| {
                         tail.activity_start >= floor
@@ -332,14 +331,10 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
                     let terminal = matches!(tail.end, End::Hard | End::Reply)
                         || (tail.end == End::Summary
                             && final_stop.is_some_and(|floor| tail.activity <= floor));
-                    (terminal && after_clear && recovered && after_pending && after_continuation)
+                    (terminal && recovered && after_pending && after_continuation)
                         || (entry.start_open() && tail.empty && blocked.is_none())
                 }
-                None => {
-                    entry.start_open()
-                        && entry.file.is_none()
-                        && matches!(source.path.try_exists(), Ok(false))
-                }
+                None => entry.start_open() && entry.file.is_none() && !source.path.exists(),
             })
             // A resumed run's terminal is its own; the old history's never settles it.
             && entry.resumed.is_none_or(|(floor, _)| {
@@ -425,9 +420,6 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
         drop(state);
         clear::release(&proof.source, proof.clear.as_ref());
         return None;
-    }
-    if entry.clear_start && current.stamp.is_none_or(|s| s.len == 0) && entry.cleared.is_none() {
-        entry.cleared = Some(0);
     }
     entry.revision += 1;
     entry.pending = Some((proof.stamp.as_ref().map_or(0, |s| s.len), entry.revision));
@@ -639,7 +631,6 @@ pub fn note_hook(
             entry.start = true;
             entry.resumed = resumed;
             entry.clear_start = payload["source"] == "clear";
-            entry.cleared = stamp.filter(|_| entry.clear_start).map(|stamp| stamp.len);
             #[cfg(unix)]
             {
                 entry.launch_start = (payload["source"] == "startup" && ctx.launch_mode == "fresh")

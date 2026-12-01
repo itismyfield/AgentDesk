@@ -430,23 +430,3 @@ fn authenticated_pending_after_restart_needs_no_volatile_binding_and_sends_once(
         "{result:?}"
     );
 }
-
-#[test]
-fn a_restored_clear_cannot_use_a_transcript_end_without_the_clear_offset() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let r = ClearRig::new();
-    let native = uuid::Uuid::new_v4().to_string();
-    let path = r.path(&native);
-    r.pending(&native, r.channel, &path);
-    r.start(&native, "clear");
-    tui_prompt_dedupe::clear_tmux_runtime_binding(&r.rig.session);
-    super::forget_session(&r.rig.session);
-
-    let end = json!({"type":"system","subtype":"turn_duration","sessionId":native});
-    fs::write(&path, format!("{end}\n")).unwrap();
-    let source = Source::current(&r.rig.session, Some(&path)).unwrap();
-    assert_eq!(source.native, native);
-    assert!(ledger().entries.get(&source).unwrap().clear_start);
-    assert_eq!(evidence::read(&path).unwrap().end, End::Hard);
-    assert!(observe(&r.rig.session, Some(&path)).is_none());
-}

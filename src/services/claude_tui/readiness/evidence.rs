@@ -1,4 +1,4 @@
-//! Bounded transcript evidence, including the terminal and activity before a completed compact.
+//! Complete, bounded transcript evidence; shared turn-state classification stays unchanged.
 use crate::services::tui_turn_state::{
     CompactionStep, IdleCompaction, claude_completed_reply, claude_idle_metadata,
 };
@@ -60,13 +60,6 @@ pub(super) struct Tail {
     pub cleared_by: Option<String>,
 }
 impl Tail {
-    fn unlisted(&mut self, record: &Value) {
-        self.empty = false;
-        if !IdleCompaction::bookkeeping(record) {
-            self.end = End::None;
-        }
-    }
-
     /// A resumed start stays open while nothing after `floor` is a turn record or a barrier:
     /// exit and resume metadata is not activity, and history older than `launched` is not ours.
     pub(super) fn quiet_from(&self, floor: u64, launched: chrono::DateTime<chrono::Utc>) -> bool {
@@ -77,13 +70,9 @@ impl Tail {
     }
 }
 pub(super) fn read(path: &Path) -> Option<Tail> {
-    read_window(path, 256 * 1024)
-}
-
-fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
     let mut file = std::fs::File::open(path).ok()?;
     let stamp = Stamp::of(&file.metadata().ok()?)?;
-    let start = stamp.len.saturating_sub(bytes);
+    let start = stamp.len.saturating_sub(256 * 1024);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
@@ -115,6 +104,18 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             return None;
         }
         let record: Value = serde_json::from_slice(&line).ok()?;
+        // A compaction its idle notice closes leaves the tail as it was before the boundary.
+        match compaction.step(&record) {
+            CompactionStep::Open => before = Some(tail.clone()),
+            CompactionStep::Closed => {
+                // Only the turn state goes back; a session id read inside still binds the notice.
+                let native = tail.native.take();
+                tail = before.take().unwrap_or(tail);
+                tail.native = native;
+            }
+            CompactionStep::Broken => before = None,
+            CompactionStep::Outside | CompactionStep::Inside => {}
+        }
         if let Some(native) = record["sessionId"]
             .as_str()
             .or_else(|| record["session_id"].as_str())
@@ -123,34 +124,6 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 return None;
             }
             tail.native = Some(native.into());
-        }
-        let step = compaction.step(&record);
-        if start > 0
-            && bytes == 256 * 1024
-            && tail.terminal == 0
-            && (step == CompactionStep::Open
-                || (step == CompactionStep::Outside && IdleCompaction::fragment(&record)))
-        {
-            let wider = read_window(path, 1024 * 1024)?;
-            return (wider.stamp == tail.stamp).then_some(wider);
-        }
-        match step {
-            CompactionStep::Open => before = Some(tail.clone()),
-            CompactionStep::Closed | CompactionStep::ManualClosed => {
-                let native = tail.native.take();
-                tail = before.take()?;
-                tail.native = native;
-                after_mode = false;
-                line.clear();
-                continue;
-            }
-            CompactionStep::Quiet if record["type"] != "permission-mode" => {
-                after_mode = record["type"] == "mode";
-                line.clear();
-                continue;
-            }
-            CompactionStep::Broken => before = None,
-            _ => {}
         }
         let ended = tail.end != End::None;
         match record["type"].as_str()? {
@@ -174,7 +147,10 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                     tail.end = End::None;
                 }
                 _ if claude_idle_metadata(&record) => {}
-                _ => tail.unlisted(&record),
+                _ => {
+                    tail.end = End::None;
+                    tail.empty = false;
+                }
             },
             kind if kind != "permission-mode" && claude_idle_metadata(&record) => {}
             "user" | "assistant" => {
@@ -232,7 +208,10 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 tail.activity_at = timestamp(&record);
                 tail.end = End::None;
             }
-            _ => tail.unlisted(&record),
+            _ => {
+                tail.end = End::None;
+                tail.empty = false;
+            }
         }
         if ended && tail.end == End::None {
             let kind = |key: &str| record[key].as_str().unwrap_or("-").to_owned();

@@ -2,9 +2,7 @@ use super::*;
 use crate::services::claude_tui::busy_inject::Request;
 use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
-use crate::services::tui_turn_state::idle_compaction_tests::{
-    compacted_tail, end_turn, manual_compaction, tail,
-};
+use crate::services::tui_turn_state::idle_compaction_tests::{compacted_tail, end_turn, tail};
 
 struct ReadinessScope;
 
@@ -16,17 +14,6 @@ impl Drop for ReadinessScope {
 
 #[test]
 fn a_captured_busy_source_admits_after_idle_compaction_metadata() {
-    check_idle_after(compacted_tail(), false);
-}
-
-#[test]
-fn a_manual_compact_agentdesk_did_not_type_reads_verified_idle() {
-    let mut records = vec![json!({"type":"system","subtype":"turn_duration"})];
-    records.extend(manual_compaction());
-    check_idle_after(records, true);
-}
-
-fn check_idle_after(records: Vec<serde_json::Value>, compact_start: bool) {
     let fx = BindingFixture::new();
     readiness::test_support::forget_session(LOGICAL);
     let readiness_scope = ReadinessScope;
@@ -94,20 +81,9 @@ fn check_idle_after(records: Vec<serde_json::Value>, compact_start: bool) {
         matches!(probe(), Screen::Unknown),
         "metadata without a completed reply cannot wake the captured probe"
     );
-    for mut record in std::iter::once(end_turn()).chain(records) {
+    for mut record in std::iter::once(end_turn()).chain(compacted_tail()) {
         record["sessionId"] = json!(source.session_id);
         writeln!(file, "{record}").unwrap();
-    }
-    if compact_start {
-        readiness::note_hook(
-            "claude",
-            &HookEventKind::SessionStart,
-            LOGICAL,
-            &json!({"session_id":source.session_id,"transcript_path":source.path,"source":"compact"}),
-            Some(&launch),
-            Some(chrono::Utc::now()),
-            false,
-        );
     }
     assert_eq!(current(context).unwrap().id_for_test(), source);
     let reading = context.read_for_test();

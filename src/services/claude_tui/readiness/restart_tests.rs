@@ -227,51 +227,6 @@ fn trailing_data_flow_records_keep_the_hard_terminal() {
 }
 
 #[test]
-fn unlisted_kinds_preserve_an_existing_end_without_creating_one() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for closed in [false, true] {
-        let r = Rig::new();
-        r.assistant("counting rows");
-        if closed {
-            r.terminal();
-        }
-        for record in [
-            json!({"type":"attachment","timestamp":Utc::now()}),
-            json!({"type":"attachment","attachment":{"type":"orchard-note"}}),
-            json!({"type":"system","subtype":"orchard-info"}),
-            json!({"type":"something-new"}),
-            json!({"type":"mode"}),
-            json!({"type":"permission-mode"}),
-        ] {
-            r.append(record.clone());
-            assert_eq!(r.ready(), closed, "{record}");
-        }
-    }
-}
-
-#[test]
-fn unlisted_kind_telemetry_reports_only_the_kind_once() {
-    let transcript = tempfile::NamedTempFile::new().unwrap();
-    let log = tempfile::NamedTempFile::new().unwrap();
-    let writer = log.reopen().unwrap();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.try_clone().unwrap())
-        .finish();
-    let kind = "telemetry-orchard-attachment";
-    let body = "do not log this orchard inventory";
-    let row = json!({"type":"attachment","attachment":{"type":kind,"content":body}});
-    fs::write(transcript.path(), format!("{row}\n{row}\n")).unwrap();
-    tracing::subscriber::with_default(subscriber, || {
-        assert!(evidence::read(transcript.path()).is_some());
-        assert!(evidence::read(transcript.path()).is_some());
-    });
-    let logged = fs::read_to_string(log.path()).unwrap();
-    assert_eq!(logged.matches(kind).count(), 1);
-    assert!(!logged.contains(body));
-}
-
-#[test]
 fn turn_records_after_the_metadata_still_run() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     for (name, record) in [
@@ -286,9 +241,14 @@ fn turn_records_after_the_metadata_still_run() {
             "message":{"role":"user","content":"next"}}),
         ),
         (
+            "an attachment",
+            json!({"type":"attachment","timestamp":Utc::now()}),
+        ),
+        (
             "an api request",
             json!({"type":"api-request","timestamp":Utc::now()}),
         ),
+        ("an unknown record", json!({"type":"something-new"})),
         (
             "a task",
             json!({"type":"system","subtype":"scheduled_task_fire"}),

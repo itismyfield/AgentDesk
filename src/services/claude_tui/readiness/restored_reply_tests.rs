@@ -382,17 +382,3 @@ fn restored_reply_tracks_the_current_native_after_clear_in_the_same_execution() 
         "an optional launch hint cannot veto the verified current native"
     );
 }
-
-#[test]
-fn restored_reply_crosses_only_a_completed_manual_compact_of_its_pinned_source() {
-    use crate::services::tui_turn_state::idle_compaction_tests::manual_compaction;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let r = pinned();
-    r.terminal();
-    for record in manual_compaction() {
-        r.append(record);
-    }
-    assert!(candidate(&r).is_some());
-    r.append(json!({"type":"api-request"}));
-    assert!(candidate(&r).is_none());
-}
