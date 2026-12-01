@@ -477,9 +477,9 @@ mod tests {
         use crate::services::provider::{CancelToken, ProviderKind};
         use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
-        #[cfg(unix)]
-        use super::super::cancel_backstop_test_support::missing_tmux_fixture;
         use super::super::{ZombieForegroundVerdict, release_zombie_foreground_turn};
+        #[cfg(unix)]
+        use crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture;
 
         const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 

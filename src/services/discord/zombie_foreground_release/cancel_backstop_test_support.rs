@@ -108,15 +108,3 @@ pub fn finish_status(channel: ChannelId) -> Option<&'static str> {
         .get(&channel.get())
         .copied()
 }
-
-pub fn missing_tmux_fixture(tmp: &tempfile::TempDir) -> crate::config::TestEnvVarGuard {
-    use std::os::unix::fs::PermissionsExt;
-    let binary = tmp.path().join("tmux");
-    std::fs::write(
-        &binary,
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\necho 'no server running on test socket' >&2\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-    crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(tmp.path())
-}

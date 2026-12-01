@@ -14,7 +14,7 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::server::routes::AppState;
 use crate::server::routes::dispatched_sessions::reconcile_stale_turn;
 use crate::services::discord::queue_io::cancel_backstop_test_support as observed;
-use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::missing_tmux_fixture;
+use crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture;
 use crate::services::discord::{self, health::HealthRegistry, inflight};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
