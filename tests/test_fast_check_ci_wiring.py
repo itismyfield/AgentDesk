@@ -6,11 +6,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
+from unittest.mock import patch
 
 import yaml
 
@@ -2397,11 +2399,30 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
                     self.assertIn("forbids vars.MACOS_RUNNER references", result.stderr)
 
     def test_hardening_accepts_every_repository_workflow(self) -> None:
-        result = self.run_hardening_fixture(
-            PR_WORKFLOW.read_text(encoding="utf-8"),
-            {path.name: path.read_text(encoding="utf-8") for path in workflow_paths()},
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        ruby = shutil.which("ruby")
+        if ruby is None:
+            self.fail("Ruby is required to run the hardening fixture")
+        with tempfile.TemporaryDirectory() as temp:
+            shim = Path(temp) / "ruby"
+            starts = Path(temp) / "starts"
+            shim.write_text(
+                '#!/usr/bin/env bash\n'
+                'printf "ruby\\n" >> "$HARDENING_TEST_STARTS"\n'
+                'exec "$HARDENING_TEST_RUBY" "$@"\n',
+                encoding="utf-8",
+            )
+            shim.chmod(0o755)
+            with patch.dict(os.environ, {
+                "PATH": f"{temp}{os.pathsep}{os.environ['PATH']}",
+                "HARDENING_TEST_STARTS": str(starts),
+                "HARDENING_TEST_RUBY": ruby,
+            }):
+                result = self.run_hardening_fixture(
+                    PR_WORKFLOW.read_text(encoding="utf-8"),
+                    {path.name: path.read_text(encoding="utf-8") for path in workflow_paths()},
+                )
+            ruby_starts = len(starts.read_text(encoding="utf-8").splitlines()) if starts.exists() else 0
+        self.assertEqual((result.returncode, ruby_starts), (0, 1), result.stderr)
 
     def test_windows_warm_times_out_steps_before_advisory_job(self) -> None:
         job = yaml.safe_load(WARM_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["windows_cache_warm"]
