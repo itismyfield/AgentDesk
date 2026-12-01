@@ -76,10 +76,7 @@ pub(crate) fn prepare_with_permissions<'a>(
 }
 
 fn create_temp(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
+    fs::File::create(path)
 }
 
 fn prepare_file<'a>(
