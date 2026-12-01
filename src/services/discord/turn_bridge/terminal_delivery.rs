@@ -1196,21 +1196,22 @@ mod tests {
 
     #[test]
     fn bridge_non_skip_normal_completion_clears_and_marks_delivered() {
-        // A normal committed turn (preserve = false, no delegation, not a
-        // restart-cancel) DOES clear inflight and DOES mark the watcher delivered.
-        assert!(bridge_epilogue_clears_inflight(false, false, false));
-        assert!(bridge_epilogue_marks_watcher_delivered(false, false));
-    }
-
-    #[test]
-    fn bridge_delegation_and_restart_cancel_never_clear_inflight() {
-        // Output delegated to another owner → preserve (save), never clear.
-        assert!(!bridge_epilogue_clears_inflight(false, true, false));
-        // A restart-mode cancel saves inflight on its own branch → never clear here.
-        assert!(!bridge_epilogue_clears_inflight(false, false, true));
-        // Relay delegated to the watcher → the watcher relays itself; the bridge
-        // must not also sign it off as delivered.
-        assert!(!bridge_epilogue_marks_watcher_delivered(false, true));
+        for (delegated, restart_cancel, should_clear) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            assert_eq!(
+                bridge_epilogue_clears_inflight(false, delegated, restart_cancel),
+                should_clear
+            );
+        }
+        for delegated in [false, true] {
+            assert_eq!(
+                bridge_epilogue_marks_watcher_delivered(false, delegated),
+                !delegated
+            );
+        }
     }
 
     /// #3089 A1 r3 pin — terminal_delivery does NOT commit a fallback-after-
@@ -1279,23 +1280,6 @@ mod tests {
             replace_outcome_commits_terminal_delivery(&outcome),
             false,
         ));
-    }
-
-    #[test]
-    fn long_terminal_response_uses_new_chunk_messages() {
-        let body = format!(
-            "[E2E:E15:BEGIN]\n{}\n[E2E:E15:MID]\n{}\n[E2E:E15:END]",
-            "E15-LINE-010\n".repeat(90),
-            "E15-LINE-150\n".repeat(90)
-        );
-
-        assert!(body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT);
-        assert!(terminal_delivery_should_send_new_chunks(true, &body));
-        assert!(!terminal_delivery_should_send_new_chunks(
-            true,
-            "[E2E:E15:BEGIN]\nE15-LINE-150\n[E2E:E15:END]"
-        ));
-        assert!(!terminal_delivery_should_send_new_chunks(false, &body));
     }
 
     /// Korean is ~3 UTF-8 bytes per character, so the old `formatted_response
@@ -2122,34 +2106,37 @@ mod tests {
 
         #[test]
         fn a0_terminal_delivery_predicate_gates_on_can_chain_and_over_limit() {
-            let over = "x".repeat(DISCORD_MSG_LIMIT + 1); // 2001 bytes
-            let under = "x".repeat(DISCORD_MSG_LIMIT); // exactly 2000 bytes
+            let body = format!(
+                "[E2E:E15:BEGIN]\n{}\n[E2E:E15:MID]\n{}\n[E2E:E15:END]",
+                "E15-LINE-010\n".repeat(90),
+                "E15-LINE-150\n".repeat(90)
+            );
 
-            // Both conditions required: can_deliver_directly AND len > 2000.
-            assert!(
-                should_send(true, &over),
-                "chainable AND over-limit => send new chunks"
-            );
-            assert!(
-                !should_send(false, &over),
-                "not chainable suppresses new chunks even when over-limit"
-            );
-            assert!(
-                !should_send(true, &under),
-                "exactly at the 2000 limit is NOT over-limit (strict >)"
-            );
-            assert!(
-                !should_send(false, &under),
-                "neither condition => no new chunks"
-            );
+            assert!(body.len() > DISCORD_MSG_LIMIT);
+            let ascii_over = "x".repeat(DISCORD_MSG_LIMIT + 1);
+            let ascii_at_limit = "x".repeat(DISCORD_MSG_LIMIT);
+            let literal_at_limit = "a".repeat(2000);
+            let literal_over = "a".repeat(2001);
+            for (can_chain, response, expected) in [
+                (true, ascii_over.as_str(), true),
+                (false, ascii_over.as_str(), false),
+                (true, ascii_at_limit.as_str(), false),
+                (false, ascii_at_limit.as_str(), false),
+                (true, literal_at_limit.as_str(), false),
+                (true, literal_over.as_str(), true),
+                (true, body.as_str(), true),
+                (true, "[E2E:E15:BEGIN]\nE15-LINE-150\n[E2E:E15:END]", false),
+                (false, body.as_str(), false),
+            ] {
+                assert_eq!(
+                    should_send(can_chain, response),
+                    expected,
+                    "can_chain={can_chain}, response_len={}",
+                    response.len()
+                );
+            }
         }
 
-        #[test]
-        fn a0_terminal_delivery_predicate_boundary_is_strictly_greater_than_2000() {
-            // The cliff is strict `>`: 2000 stays single, 2001 splits.
-            assert!(!should_send(true, &"a".repeat(2000)));
-            assert!(should_send(true, &"a".repeat(2001)));
-        }
     }
 
     // #3089 A0 — I2 invariant (design §5 A0 item 3): the committed relay offset
