@@ -248,7 +248,7 @@ pub use store::{record_commit_tombstone_at, root};
 pub(in crate::services::discord) use sweep::sweep_expired;
 #[cfg(any(test, feature = "test-support"))]
 pub use sweep::sweep_expired_for_test;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use sweep::sweep_expired_with_applier;
 pub use tombstone::{cover_from_commit_tombstone, post_abort_commit_tombstone, record_for_abort};
 

@@ -365,7 +365,7 @@ impl PlaceholderController {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn ensure_active_incarnation<G: TurnGateway + ?Sized>(
+    pub(super) async fn ensure_active_incarnation<G: TurnGateway + ?Sized>(
         &self,
         gateway: &G,
         incarnation: &PlaceholderIncarnation,

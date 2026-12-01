@@ -629,7 +629,9 @@ impl NoticeReaderProbe {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn resumed_notice_observations(root: &Path) -> (NoticeObservation, usize, NoticeObservation) {
+pub fn resumed_notice_observations(
+    root: &Path,
+) -> (NoticeObservation, usize, NoticeObservation) {
     let (probe, path) = codex_probe(root, &[codex("task_started", "A")]);
     assert_eq!(probe.settle(), (Activity::Busy, "open"));
     let blocked = json!({"type":"response_item","payload":{"type":"unknown_item","id":"x"}});
@@ -644,6 +646,6 @@ pub fn resumed_notice_observations(root: &Path) -> (NoticeObservation, usize, No
 #[path = "activity_tests/native_input_tests.rs"]
 mod native_input_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::observation_hook_test_support::ReadTrace;
 pub use super::observation_hook_test_support::ReadyPane;

@@ -10,7 +10,7 @@ use crate::services::provider::session_probe::SessionLiveness;
 /// rebinds to survive restarts). Only a *runtime* probe can tell them apart,
 /// tests inject the runtime verdict through this trait.
 #[cfg(any(test, feature = "test-support"))]
-pub trait WatcherLiveness {
+pub(super) trait WatcherLiveness {
     /// True only when the watcher owning `state` is *provably* dead **or
     /// idle-stuck**: no runtime activity has advanced within
     /// [`DEAD_WATCHER_PROVEN_DEAD_SECS`], regardless of tmux pane state
@@ -79,7 +79,7 @@ pub(super) fn watcher_runtime_activity_recent(session: &str) -> bool {
 /// `(structural, liveness)` combination. Same gate the production sweeper
 /// uses (see [`sweep_reap_dead_watcher_rebind_origin`]).
 #[cfg(any(test, feature = "test-support"))]
-pub fn should_reap_dead_watcher_rebind_origin(
+pub(super) fn should_reap_dead_watcher_rebind_origin(
     state: &InflightTurnState,
     age_secs: u64,
     current_generation: u64,

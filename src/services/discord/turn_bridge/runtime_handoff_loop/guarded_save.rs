@@ -12,7 +12,7 @@ std::thread_local! {
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub struct AtomicStampFailureGuard;
+pub(super) struct AtomicStampFailureGuard;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 impl Drop for AtomicStampFailureGuard {

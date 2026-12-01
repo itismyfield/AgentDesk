@@ -882,7 +882,7 @@ pub mod test_turn {
     }
 
     /// Whether the channel's registered mailbox actor still answers a read.
-    pub async fn answers(shared: &SharedData, channel: ChannelId) -> bool {
+    pub(crate) async fn answers(shared: &SharedData, channel: ChannelId) -> bool {
         let Some(mailbox) = shared.mailboxes.peek(channel) else {
             return false;
         };

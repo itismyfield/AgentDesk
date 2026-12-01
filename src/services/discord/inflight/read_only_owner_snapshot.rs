@@ -46,12 +46,12 @@ impl CodexEpisodeOwnerSnapshot {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn token(&self) -> &Arc<CancelToken> {
+    pub(crate) fn token(&self) -> &Arc<CancelToken> {
         &self.token
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn recheck(&self) -> Result<(), &'static str> {
+    pub(crate) async fn recheck(&self) -> Result<(), &'static str> {
         (self.observe().await? == self.episode)
             .then_some(())
             .ok_or("episode_row_changed")

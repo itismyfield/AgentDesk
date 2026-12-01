@@ -61,7 +61,7 @@ pub struct LegacyReplayCoordinate {
 
 #[cfg(any(test, feature = "test-support"))]
 impl LegacyReplayCoordinate {
-    pub fn is_installed(&self) -> bool {
+    pub(in crate::services::discord) fn is_installed(&self) -> bool {
         self.phase == CoordinateInstallPhase::Installed && self.installed.is_some()
     }
 }

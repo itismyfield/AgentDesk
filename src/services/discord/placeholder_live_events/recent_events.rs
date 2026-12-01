@@ -79,7 +79,7 @@ impl RecentPlaceholderEvent {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn render_line(&self) -> String {
+    pub(super) fn render_line(&self) -> String {
         // #3477 item 1: the summary may span several lines. Put the prefix on the
         // first line and indent the continuation lines so the entry stays visually
         // grouped inside the fenced block. Each line is sanitized (fence-safe) and
@@ -252,7 +252,7 @@ fn tool_result_content(block: &Value) -> String {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn render_events<'a>(
+pub(super) fn render_events<'a>(
     events: impl DoubleEndedIterator<Item = &'a RecentPlaceholderEvent>,
 ) -> Option<String> {
     let mut lines = Vec::new();

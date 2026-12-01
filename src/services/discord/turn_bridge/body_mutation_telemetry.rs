@@ -169,7 +169,7 @@ impl<'a> BodyMutationCorrelation<'a> {
     /// correlation that CAN move the bucket and [`Self::unavailable`], which
     /// cannot, without standing up an `InflightTurnState` for each one.
     #[cfg(any(test, feature = "test-support"))]
-    pub const fn new(
+    pub(in crate::services::discord::turn_bridge) const fn new(
         provider: &'a str,
         channel_id: u64,
     ) -> Self {

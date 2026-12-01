@@ -120,7 +120,7 @@ impl DeferredIdleQueueKickoffProfile {
 /// Completion events bypass this helper and kick their channel immediately.
 /// Every other caller keeps the 2s delay to avoid restart-window spin.
 #[cfg(any(test, feature = "test-support"))]
-pub fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std::time::Duration {
+pub(super) fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std::time::Duration {
     if immediate_once {
         DeferredIdleQueueKickoffProfile::ImmediateOnce.initial_presleep()
     } else {

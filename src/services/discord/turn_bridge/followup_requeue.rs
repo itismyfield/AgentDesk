@@ -136,7 +136,7 @@ pub use attempt::requeue_claude_tui_followup_pre_submit_timeout;
 
 pub mod draft_release;
 use draft_release::watch_draft_release;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use draft_release::{DRAFT_RELEASE_POLL, draft_release_watches};
 
 /// Re-protects saved panes, resolving legacy holds through the current watcher binding.

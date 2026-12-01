@@ -42,7 +42,7 @@ pub struct Mock {
     pub(super) seen: Seen,
     // Read only by the unix-gated local retry test.
     #[cfg(unix)]
-    pub probes: Arc<AtomicUsize>,
+    pub(super) probes: Arc<AtomicUsize>,
 }
 
 impl Mock {

@@ -132,7 +132,7 @@ impl InputOrigin {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Discord,
         Self::Imessage,
         Self::Decision,
@@ -146,7 +146,7 @@ impl InputOrigin {
 
 impl Execution {
     #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 4] = [
         Self::LocalTui,
         Self::RemoteTui,
         Self::Process,

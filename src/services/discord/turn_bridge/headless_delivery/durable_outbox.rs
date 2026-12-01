@@ -18,7 +18,7 @@ impl<'a, const MAX_BYTES: usize> HeadlessSessionRoutingKey<'a, MAX_BYTES> {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn as_str(self) -> &'a str {
+    fn as_str(self) -> &'a str {
         self.0
     }
 }

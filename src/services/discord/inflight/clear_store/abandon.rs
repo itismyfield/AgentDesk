@@ -259,7 +259,7 @@ fn request_inflight_abandon_matching_in_root(
 /// guards, then enqueues an abandon-request (if the row anchors a finalizable
 /// placeholder) and deletes the row.
 #[cfg(any(test, feature = "test-support"))]
-pub fn request_inflight_abandon_if_matches_zero_owned(
+pub(crate) fn request_inflight_abandon_if_matches_zero_owned(
     provider: &ProviderKind,
     channel_id: u64,
     token_hash: &str,

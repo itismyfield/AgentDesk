@@ -5,15 +5,15 @@ pub struct HandoffObservation {
     pub outcome: Option<GuardedSaveOutcome>,
     pub retry_message: Option<RuntimeHandoffLoopMessage>,
     pub terminal_control_ready_observed: bool,
-    pub tmux_last_offset: Option<u64>,
+    pub(super) tmux_last_offset: Option<u64>,
     pub watcher_owner_channel_id: ChannelId,
-    pub terminal_control_drain_until: Option<std::time::Instant>,
+    pub(super) terminal_control_drain_until: Option<std::time::Instant>,
     pub claim_outcome: WatcherHandoffClaimOutcome,
     pub tmux_handed_off: bool,
     pub watcher_relay_available: bool,
     pub watcher_delivery_pin: Option<WatcherClaimIncarnation>,
     pub watcher_slots: usize,
-    pub adopted_after_done: bool,
+    pub(super) adopted_after_done: bool,
 }
 
 pub(super) async fn dispatch_process_handoff_with_pin(

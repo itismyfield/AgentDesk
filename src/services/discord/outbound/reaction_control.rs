@@ -17,7 +17,7 @@ pub enum ReactionControlReplyReason {
 }
 
 impl ReactionControlReplyReason {
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Self::QueuedCardPostFailed => "queued_card_post_failed",
             Self::QueueReactionFailed => "queue_reaction_failed",
@@ -102,7 +102,7 @@ pub fn take_test_reply_deliveries() -> Vec<ReactionControlReplyReason> {
     TEST_REPLY_DELIVERIES.with(|deliveries| std::mem::take(&mut *deliveries.borrow_mut()))
 }
 
-pub fn reaction_control_reply_delivery_ids(
+fn reaction_control_reply_delivery_ids(
     channel_id: serenity::ChannelId,
     message_id: serenity::MessageId,
     reason: ReactionControlReplyReason,

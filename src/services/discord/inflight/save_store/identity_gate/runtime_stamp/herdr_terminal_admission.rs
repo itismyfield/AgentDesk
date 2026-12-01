@@ -288,7 +288,7 @@ pub(in crate::services::discord) mod test_hooks {
         std::sync::Mutex::new(Vec::new());
 
     /// Runs `hook` once between the Source judgement and the commit of `channel`'s admission.
-    pub fn after_source_check_once(channel: u64, hook: Hook) {
+    pub(in crate::services::discord) fn after_source_check_once(channel: u64, hook: Hook) {
         let mut hooks = AFTER_SOURCE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
         hooks.push((channel, hook));
     }

@@ -56,7 +56,7 @@ pub async fn start(channel_id: u64) -> DiscordRecorder {
 }
 
 /// Also hands each request's content to `check` as it arrives.
-pub async fn start_watching(
+pub(in crate::services::discord) async fn start_watching(
     channel_id: u64,
     check: BodyCheck,
     gone_messages: bool,
