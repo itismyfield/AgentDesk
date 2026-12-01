@@ -41,10 +41,10 @@ fn kind_only_note(tmux: &str, kind: &str, prompt: &str) -> String {
 }
 
 #[test]
-fn real_rows_are_the_command_and_its_output() {
-    let (kind, prompt) = observed_control(COMMAND_ROW);
-    assert_eq!(kind, "/model");
-    assert!(prompt.starts_with("<command-name>/model</command-name>"));
+fn output_row_is_shown_under_the_command_that_printed_it() {
+    let (command_kind, command_prompt) = observed_control(COMMAND_ROW);
+    assert_eq!(command_kind, "/model");
+    assert!(command_prompt.starts_with("<command-name>/model</command-name>"));
     assert_eq!(
         observed_control(STDOUT_ROW),
         (
@@ -57,12 +57,8 @@ fn real_rows_are_the_command_and_its_output() {
         unpaired.starts_with("-# ⚙️ 머신 슬래시 명령 (tmux: t)"),
         "{unpaired}"
     );
-}
 
-#[test]
-fn output_row_is_shown_under_the_command_that_printed_it() {
     let tmux = "AgentDesk-claude-i8142-slash-paired";
-    let (command_kind, command_prompt) = observed_control(COMMAND_ROW);
 
     assert_eq!(
         note_for_row(tmux, COMMAND_ROW),
