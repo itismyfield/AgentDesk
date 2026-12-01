@@ -249,6 +249,16 @@ impl SupervisedWorkerRegistry {
                 });
                 Ok(None)
             }
+            ServerWorkerId::TerminalCustody => {
+                let Some(health_registry) = self.health_registry.clone() else {
+                    self.log_skip(spec, "health registry unavailable");
+                    return Ok(None);
+                };
+                self.register_leader_tokio(spec, move || {
+                    super::super::outbox_worker::terminal_custody_loop(health_registry.clone())
+                });
+                Ok(None)
+            }
             ServerWorkerId::DelegationResultCards => {
                 let Some(pool) = self.pg_pool.clone() else {
                     self.log_skip(spec, "postgres pool unavailable");

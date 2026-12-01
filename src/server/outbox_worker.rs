@@ -35,8 +35,6 @@ pub(super) async fn message_outbox_loop(
     loop {
         tokio::time::sleep(poll_interval).await;
 
-        crate::services::discord::terminal_delivery_custody::drain(health_registry.as_ref()).await;
-
         // #3651: the message outbox drain delivers headless terminal responses
         // — foreground turns enqueue here and synchronously block on the row
         // becoming `sent` — so this loop is NOT backpressured. Yielding it under
@@ -76,6 +74,19 @@ pub(super) async fn message_outbox_loop(
         }
         // Work found: reset to fast polling
         poll_interval = Duration::from_millis(500);
+    }
+}
+
+/// Settles the detached terminal custody files this node recorded.
+pub(super) async fn terminal_custody_loop(health_registry: Arc<HealthRegistry>) {
+    use std::time::Duration;
+    crate::services::legacy_body_census::ensure_ready().await;
+
+    // Give Discord runtime bootstrap a brief head start before the first attempt.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    loop {
+        crate::services::discord::terminal_delivery_custody::drain(health_registry.as_ref()).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 

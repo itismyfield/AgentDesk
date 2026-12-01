@@ -66,6 +66,7 @@ enum ServerWorkerId {
     RateLimitSync,
     MaintenanceScheduler,
     MessageOutbox,
+    TerminalCustody,
     DelegationResultCards,
     ScheduledMessages,
     KakaoCalendar,
@@ -194,7 +195,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -269,6 +270,21 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
         execution_scope: WorkerExecutionScope::LeaderOnly,
         health_owner: "message_outbox row state and delivery tracing",
         notes: "Waits three seconds for Discord runtime readiness before polling with adaptive backoff",
+    },
+    WorkerSpec {
+        id: ServerWorkerId::TerminalCustody,
+        name: "terminal_custody_loop",
+        kind: WorkerKind::TokioTask,
+        target: "terminal_custody_loop",
+        responsibility: "Settle detached terminal custody records kept in this node's runtime root",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 41,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::LeaderOnly,
+        health_owner: "retained custody files and delivery tracing",
+        notes: "Skipped without a HealthRegistry; waits three seconds and then retries every 5 seconds",
     },
     WorkerSpec {
         id: ServerWorkerId::DelegationResultCards,
