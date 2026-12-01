@@ -582,44 +582,12 @@ fn bridge_entry_abort_notice(
 
 #[cfg(test)]
 mod tests {
+    use super::entry_abort_mailbox_tests::seed_context;
     use super::*;
     use crate::services::discord::inflight::{
         GuardedSaveOutcome, InflightTurnState, RelayOwnerKind,
     };
     use crate::services::provider::ProviderKind;
-
-    fn seed_context(seed: &str, row: InflightTurnState) -> TurnBridgeContext {
-        let gateway: std::sync::Arc<dyn TurnGateway> =
-            std::sync::Arc::new(crate::services::discord::gateway::HeadlessGateway);
-        TurnBridgeContext {
-            provider: ProviderKind::Codex,
-            gateway,
-            channel_id: ChannelId::new(row.channel_id),
-            user_msg_id: None,
-            user_text_owned: String::new(),
-            request_owner_name: String::new(),
-            role_binding: None,
-            adk_session_key: None,
-            adk_session_name: None,
-            adk_session_info: None,
-            adk_cwd: None,
-            dispatch_id: None,
-            dispatch_kind: None,
-            memory_recall_usage: TokenUsage::default(),
-            context_window_tokens: 0,
-            context_compact_percent: 0,
-            current_msg_id: None,
-            response_sent_offset: 0,
-            full_response: seed.to_string(),
-            tmux_last_offset: None,
-            new_session_id: None,
-            defer_watcher_resume: false,
-            reuse_status_panel_message: false,
-            completion_tx: None,
-            is_external_input_tui_direct: false,
-            inflight_state: row,
-        }
-    }
 
     fn seed_row() -> InflightTurnState {
         let mut row = InflightTurnState::new(
@@ -709,32 +677,6 @@ mod tests {
             "if this ever starts emitting, the seed record is redundant — until \
              then it is the ONLY record of those bytes; got: {logs}"
         );
-    }
-
-    #[test]
-    fn bridge_entry_failure_outcomes_abort_without_arming_cleanup() {
-        for outcome in [
-            GuardedSaveOutcome::AuthorityPinned,
-            GuardedSaveOutcome::Unnameable,
-            GuardedSaveOutcome::SuccessorOwned,
-            GuardedSaveOutcome::IoError,
-        ] {
-            for anchor_present in [false, true] {
-                assert!(!bridge_entry_disposition_continues(outcome, anchor_present));
-            }
-        }
-        assert!(!bridge_entry_disposition_continues(
-            GuardedSaveOutcome::RowAbsent,
-            false
-        ));
-        assert!(bridge_entry_disposition_continues(
-            GuardedSaveOutcome::Saved,
-            false
-        ));
-        assert!(bridge_entry_disposition_continues(
-            GuardedSaveOutcome::Saved,
-            true
-        ));
     }
 
     /// The shipped entry gate over its whole input domain (outcome x anchor):
@@ -860,22 +802,20 @@ mod tests {
     }
 
     #[test]
-    fn saved_reconciliation_preserves_existing_anchor_edit_cache() {
-        let current = MessageId::new(42_590_001);
-        let mut last_edit_text = "already rendered".to_string();
-        clear_last_edit_text_if_current_message_changed(current, current, &mut last_edit_text);
-        assert_eq!(last_edit_text, "already rendered");
-    }
-
-    #[test]
     fn saved_competing_bind_reconciliation_invalidates_candidate_edit_cache() {
-        let mut last_edit_text = "candidate render".to_string();
-        clear_last_edit_text_if_current_message_changed(
-            MessageId::new(42_590_001),
-            MessageId::new(42_590_002),
-            &mut last_edit_text,
-        );
-        assert!(last_edit_text.is_empty());
+        let current = MessageId::new(42_590_001);
+        for (new_anchor, rendered, expected) in [
+            (current, "already rendered", "already rendered"),
+            (MessageId::new(42_590_002), "candidate render", ""),
+        ] {
+            let mut last_edit_text = rendered.to_string();
+            clear_last_edit_text_if_current_message_changed(
+                current,
+                new_anchor,
+                &mut last_edit_text,
+            );
+            assert_eq!(last_edit_text, expected, "new_anchor={new_anchor}");
+        }
     }
 
     #[test]
