@@ -122,6 +122,7 @@ enum Read {
     RestartedRow,
     MarkedRow,
     EarlierBound,
+    CancelledBootFront,
 }
 
 use crate::services::session_host::herdr_socket_rig_tests as herdr;
@@ -254,19 +255,70 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             .await
             .unwrap();
         let (_probe, launches) = install_root_recovery_drive_probe(rig.channel);
-        discord::queue_io::input_owner::drive::wake(drive.clone());
+        let successor = if case == Read::CancelledBootFront {
+            use discord::queue_io::input_owner::{ingress::Intake, routine, start};
+            let text = "queued successor";
+            fs::write(rig.renderer.join("own"), view(text, true)).unwrap();
+            let turn = format!("discord:{id}:{}", original.1.message_id + 1);
+            let (item, ticket) = routine::synthetic_original(&turn, id, text, 1).unwrap();
+            let expected = (Some(ticket.as_str().to_owned()), item.clone());
+            // Admission of B supplies the initial production wake. A still leads.
+            let accepted = start::admit_synthetic(
+                drive.clone(),
+                (Execution::LocalTui, InputOrigin::HttpStart),
+                (&item, ticket),
+                json!({"origin":"headless","source":"http","turn_id":turn}),
+                async { Ok(()) },
+            )
+            .await;
+            assert!(matches!(accepted, Some(Intake::Accepted)));
+            Some(expected)
+        } else {
+            discord::queue_io::input_owner::drive::wake(drive.clone());
+            None
+        };
         assert_eq!(
             next_settle(&mut settled, &rig.trace).await,
             Err(START_WAITS.into())
         );
         orphan.lose_pane();
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        let expected = if let Some(successor) = successor {
+            use discord::queue_io::{
+                input_owner::held_watch, mailbox_cancel_queued_primary_message,
+            };
+            use poise::serenity_prelude::MessageId;
+            assert!(held_watch::has_watch(id));
+            let before = rig.state().await;
+            assert_eq!(before["items"][0]["message_id"], original.1.message_id);
+            assert_eq!(before["items"][1]["message_id"], successor.1.message_id);
+            let cancel = mailbox_cancel_queued_primary_message(
+                &rig.shared,
+                &ProviderKind::Claude,
+                rig.channel,
+                MessageId::new(original.1.message_id),
+            )
+            .await;
+            assert!(cancel.persistence_error.is_none() && cancel.removed.is_some());
+            assert_eq!(origin_receipts(&pool, ORIGIN).await, ["cancelled"]);
+            // Keep the provider alive through the moved-front look. On the broken path that
+            // watch ends silently; still open the gate below and check actual delivery.
+            if let Ok(result) = tokio::time::timeout(Duration::from_secs(10), settled.recv()).await
+            {
+                assert_eq!(result, Some(Err(START_WAITS.into())));
+            }
+            successor
+        } else {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            original
+        };
         assert!(events(&rig.renderer).is_empty());
         assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
         orphan.assert_bound().await;
+        let mut held_expected = false;
         for event in launches.try_iter() {
             match event {
-                RootRecoveryDriveEvent::Handoff(_, held) => {
+                RootRecoveryDriveEvent::Handoff(message, held) => {
+                    held_expected |= message == expected.1.message_id;
                     assert_eq!(held, Err(START_WAITS.into()))
                 }
                 RootRecoveryDriveEvent::Launch { .. } => {
@@ -277,6 +329,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         orphan.exit_provider();
         assert!(native_prepare::boot_ready(&rig.shared, rig.channel).await);
         let transcript = rig.transcript.clone();
+        let prompt = expected.1.text.clone();
         tokio::task::spawn_blocking(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(30);
             loop {
@@ -288,9 +341,9 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
                         assert_eq!(held, Err(START_WAITS.into()))
                     }
                     RootRecoveryDriveEvent::Launch { owner, text, reply } => {
-                        assert_eq!(owner.front().0, original.0);
-                        assert_eq!(owner.front().1.message_id, original.1.message_id);
-                        assert_eq!(text, PROMPT);
+                        assert_eq!(owner.front().0, expected.0);
+                        assert_eq!(owner.front().1.message_id, expected.1.message_id);
+                        assert_eq!(text, expected.1.text);
                         let hook =
                             claimed_root_recovery_launch(*owner, &text, InputOrigin::HttpStart);
                         let sent = submit_on_created_pane(hook, &name, &transcript);
@@ -304,10 +357,14 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         .await
         .unwrap();
         assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()));
+        assert!(
+            held_expected,
+            "the delivered front must first receive its own boot hold"
+        );
         assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
         assert_eq!(
             fs::read_to_string(rig.renderer.join("body")).unwrap(),
-            PROMPT
+            prompt
         );
         assert!(rig.state().await["items"].as_array().unwrap().is_empty());
         orphan.assert_bound().await;
@@ -691,6 +748,20 @@ fn i8457r_a_bound_provider_exits_without_retire_and_the_waiting_start_is_deliver
     )) {
         return;
     }
+    earlier_bound_pg(8_457_104, Read::EarlierBound);
+}
+
+#[test]
+fn i8457_md_cancelling_the_boot_watched_front_delivers_only_its_successor_pg() {
+    if creator_child(concat!(
+        module_path!(),
+        "::i8457_md_cancelling_the_boot_watched_front_delivers_only_its_successor_pg"
+    )) {
+        earlier_bound_pg(8_457_106, Read::CancelledBootFront);
+    }
+}
+
+fn earlier_bound_pg(id: u64, case: Read) {
     let host = herdr::HerdrRig::start();
     let _registry = host.registry_on_this_thread();
     let install = host.thread_installer(herdr::NODE, herdr::KEY, host.socket(), herdr::SESSION);
@@ -700,7 +771,7 @@ fn i8457r_a_bound_provider_exits_without_retire_and_the_waiting_start_is_deliver
         .on_thread_start(install)
         .build()
         .unwrap()
-        .block_on(start_meets(8_457_104, Read::EarlierBound, Some(host)));
+        .block_on(start_meets(id, case, Some(host)));
 }
 
 /// Runs `start_meets` in its own child process, as its tmux and Postgres fixtures need.
