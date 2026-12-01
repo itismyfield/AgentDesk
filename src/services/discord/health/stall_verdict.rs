@@ -648,86 +648,6 @@ mod tests {
     }
 
     #[test]
-    fn pretripped_token_without_active_turn_is_control_plane_desync() {
-        let assessment = classify_stall(StallSignalSnapshot {
-            mailbox_cancel_token_present: true,
-            active_turn: RelayActiveTurn::None,
-            ..quiet_signals()
-        });
-        assert_eq!(assessment.verdict, StallVerdict::ControlPlaneDesync);
-        assert_eq!(
-            assessment.reasons,
-            vec![StallVerdictReason::MailboxCancelTokenPresent]
-        );
-    }
-
-    #[test]
-    fn unknown_watcher_ownership_skips_phantom_rule_and_records_reason() {
-        let assessment = classify_stall(StallSignalSnapshot {
-            producer_activity_recent: true,
-            watcher_attached: true,
-            watcher_owns_live_relay: None,
-            ..quiet_signals()
-        });
-        assert_eq!(assessment.verdict, StallVerdict::ProducerLive);
-        assert_eq!(
-            assessment.reasons,
-            vec![
-                StallVerdictReason::ProducerActivityRecent,
-                StallVerdictReason::WatcherLiveRelayOwnershipUnknown,
-            ]
-        );
-    }
-
-    #[test]
-    fn deploy_restart_first_turn_window_is_not_producer_proof() {
-        let assessment = classify_stall(StallSignalSnapshot {
-            restart_grace_active: true,
-            ..quiet_signals()
-        });
-        assert_eq!(assessment.verdict, StallVerdict::ControlPlaneDesync);
-        assert_eq!(
-            assessment.reasons,
-            vec![StallVerdictReason::RestartGraceActive]
-        );
-    }
-
-    #[test]
-    fn producer_activity_advancing_while_desynced_is_control_plane_desync() {
-        let assessment = classify_stall(StallSignalSnapshot {
-            producer_activity_recent: true,
-            desynced: true,
-            ..quiet_signals()
-        });
-        assert_eq!(assessment.verdict, StallVerdict::ControlPlaneDesync);
-        assert_eq!(
-            assessment.reasons,
-            vec![
-                StallVerdictReason::Desynced,
-                StallVerdictReason::ProducerActivityRecent,
-            ]
-        );
-    }
-
-    #[test]
-    fn delivered_then_idle_is_delivered_idle() {
-        let assessment = classify_stall(StallSignalSnapshot {
-            delivery_committed: true,
-            idle: true,
-            producer_known_dead: true,
-            ..quiet_signals()
-        });
-        assert_eq!(assessment.verdict, StallVerdict::DeliveredIdle);
-        assert_eq!(
-            assessment.reasons,
-            vec![
-                StallVerdictReason::DeliveryCommitted,
-                StallVerdictReason::Idle,
-            ]
-        );
-    }
-
-    #[test]
     fn truth_table_covers_frontier_desync_dead_and_desync_only() {
         let cases = [
             (
@@ -756,6 +676,68 @@ mod tests {
         ];
         for (signals, expected) in cases {
             assert_eq!(classify_stall(signals).verdict, expected);
+        }
+
+        for (signals, verdict, reasons) in [
+            (
+                StallSignalSnapshot {
+                    mailbox_cancel_token_present: true,
+                    active_turn: RelayActiveTurn::None,
+                    ..quiet_signals()
+                },
+                StallVerdict::ControlPlaneDesync,
+                &[StallVerdictReason::MailboxCancelTokenPresent][..],
+            ),
+            (
+                StallSignalSnapshot {
+                    producer_activity_recent: true,
+                    watcher_attached: true,
+                    watcher_owns_live_relay: None,
+                    ..quiet_signals()
+                },
+                StallVerdict::ProducerLive,
+                &[
+                    StallVerdictReason::ProducerActivityRecent,
+                    StallVerdictReason::WatcherLiveRelayOwnershipUnknown,
+                ][..],
+            ),
+            (
+                StallSignalSnapshot {
+                    restart_grace_active: true,
+                    ..quiet_signals()
+                },
+                StallVerdict::ControlPlaneDesync,
+                &[StallVerdictReason::RestartGraceActive][..],
+            ),
+            (
+                StallSignalSnapshot {
+                    producer_activity_recent: true,
+                    desynced: true,
+                    ..quiet_signals()
+                },
+                StallVerdict::ControlPlaneDesync,
+                &[
+                    StallVerdictReason::Desynced,
+                    StallVerdictReason::ProducerActivityRecent,
+                ][..],
+            ),
+            (
+                StallSignalSnapshot {
+                    delivery_committed: true,
+                    idle: true,
+                    producer_known_dead: true,
+                    ..quiet_signals()
+                },
+                StallVerdict::DeliveredIdle,
+                &[
+                    StallVerdictReason::DeliveryCommitted,
+                    StallVerdictReason::Idle,
+                ][..],
+            ),
+        ] {
+            let assessment = classify_stall(signals);
+            assert_eq!(assessment.verdict, verdict);
+            assert_eq!(assessment.reasons, reasons);
         }
     }
 
