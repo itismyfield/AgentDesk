@@ -644,67 +644,6 @@ fn worktree_path_belongs_to_repo(worktree_path: &str, repo_dir: &str) -> bool {
     }
 }
 
-/// #682: Exact-HEAD check — returns true only when the worktree's current
-/// HEAD resolves to `commit_sha`. Git's object store is shared across
-/// worktrees of the same repo, so `git cat-file -e` (git_commit_exists)
-/// is satisfied by any commit anywhere in the repo; `merge-base --is-ancestor`
-/// additionally accepts any descendant HEAD, which means a path that was
-/// recycled for follow-up work still passes — but the filesystem state the
-/// reviewer sees is the descendant, not the reviewed commit. Exact HEAD
-/// match is the only way to guarantee the on-disk state matches the
-/// reviewed commit.
-// reason: worktree HEAD validation helper for the review-target resolver cluster;
-// callers are cfg/test-gated in the default lib build. See #3034.
-#[allow(dead_code)]
-fn worktree_head_matches_commit(dir: &str, commit_sha: &str) -> bool {
-    let Ok(output) = GitCommand::new()
-        .repo(dir)
-        .args(["rev-parse", "HEAD"])
-        .run_output()
-    else {
-        return false;
-    };
-    let head = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    head == commit_sha
-}
-
-/// #2237 item 3: `git_tracked_change_paths*` shells out to `git status` and
-/// can block for a meaningful amount of time on a large monorepo worktree.
-/// Every async review-target resolver path that calls it must move the
-/// invocation onto a blocking thread so the tokio worker that drives every
-/// other dispatch task is not stalled.
-///
-/// Returns an empty `Vec` both when the worktree is genuinely clean and
-/// when the underlying git invocation or the join handle fails. The
-/// failure case is logged at warn level for observability so it does not
-/// silently look like "clean worktree" without any trace.
-// reason: async clean-worktree probe for the review-target resolver paths;
-// invoked from cfg/test-gated resolver flows in the default lib build. See #3034.
-#[allow(dead_code)]
-async fn dirty_tracked_change_paths_async(path: &str) -> Vec<String> {
-    let path_owned = path.to_string();
-    let join_result = tokio::task::spawn_blocking(move || {
-        crate::services::platform::shell::git_tracked_change_paths(&path_owned)
-    })
-    .await;
-    match join_result {
-        // `git_tracked_change_paths` returns `Some(empty)` for a clean
-        // worktree and `None` when the git invocation itself fails — both
-        // are mapped to "no dirty paths visible" here, matching the
-        // pre-change `.unwrap_or_default()` semantics.
-        Ok(maybe_paths) => maybe_paths.unwrap_or_default(),
-        Err(join_err) => {
-            tracing::warn!(
-                "[dispatch] spawn_blocking join failed for git_tracked_change_paths '{}': {}. \
-                 Treating as clean; runtime may be shutting down.",
-                path,
-                join_err
-            );
-            Vec::new()
-        }
-    }
-}
-
 /// Outcome of a single clean-worktree probe. Lets callers (e.g. the
 /// pr_tracking resolver) distinguish a transient dirty state — worth a short
 /// retry per #2254 item 4 — from a genuinely contaminated or git-broken
@@ -840,26 +779,6 @@ async fn clean_exact_review_worktree_path(
         | ReviewWorktreeProbe::DirtyTransient(_)
         | ReviewWorktreeProbe::GitFailure(_) => None,
     }
-}
-
-// reason: work-dispatch classifier shared with the outbox route; lib-build
-// callers are cfg/test-gated. See #3034.
-#[allow(dead_code)]
-fn is_work_dispatch_type(dispatch_type: Option<&str>) -> bool {
-    matches!(dispatch_type, Some("implementation") | Some("rework"))
-}
-
-// reason: work-completion-evidence predicate for the dispatch-result gate;
-// lib-build callers are cfg/test-gated. See #3034.
-#[allow(dead_code)]
-fn result_has_work_completion_evidence(result: &serde_json::Value) -> bool {
-    json_string_field(result, "completed_commit").is_some()
-        || json_string_field(result, "assistant_message").is_some()
-        || result
-            .get("agent_response_present")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        || json_string_field(result, "work_outcome").is_some()
 }
 
 fn apply_review_target_context(

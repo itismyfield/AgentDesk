@@ -700,34 +700,6 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
 
     // ── Thread reuse: every dispatch now resolves into a slot thread ──
     let client = reqwest::Client::new();
-    if !crate::dispatch::dispatch_type_uses_thread_routing(dispatch_type.as_deref()) {
-        let channel_id_text = channel_id_num.to_string();
-        let outcome = post_dispatch_message_to_channel_with_delivery(
-            &client,
-            token,
-            &discord_api_base,
-            &channel_id_text,
-            &message,
-            &minimal_message,
-            Some(dispatch_id),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        persist_dispatch_message_target_and_add_pending_reaction_with_pg(
-            &client,
-            token,
-            &discord_api_base,
-            dispatch_id,
-            &channel_id_text,
-            &outcome.message_id,
-            Some(pool),
-        )
-        .await?;
-        tracing::info!(
-            "[dispatch] Sent primary-channel dispatch {dispatch_id} to {agent_id} (channel {channel_id_text})"
-        );
-        return Ok(outcome.delivery);
-    }
     let independent_slot_thread =
         dispatch_type_requires_independent_slot_thread(dispatch_type.as_deref());
     let mut slot_binding = resolve_slot_thread_binding_pg(

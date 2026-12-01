@@ -85,29 +85,6 @@ async fn skip_live_auto_queue_entries_for_card_on_pg_tx(
     Ok(changed)
 }
 
-#[allow(dead_code)]
-async fn count_live_auto_queue_entries_for_card_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    card_id: &str,
-) -> anyhow::Result<usize> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)
-         FROM auto_queue_entries
-         WHERE kanban_card_id = $1
-           AND status IN ('pending', 'dispatched')
-           AND run_id IN (
-               SELECT id FROM auto_queue_runs WHERE status IN ('active', 'paused')
-           )",
-    )
-    .bind(card_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| {
-        anyhow::anyhow!("count postgres live auto-queue entries for {card_id}: {error}")
-    })?;
-    Ok(count.max(0) as usize)
-}
-
 async fn clear_force_transition_terminalized_links_on_pg_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     card_id: &str,

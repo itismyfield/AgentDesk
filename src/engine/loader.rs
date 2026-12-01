@@ -476,28 +476,7 @@ pub(crate) fn load_single_policy_with_deadline(
     Ok(policy)
 }
 
-/// Read an optional `string[]` property from a JS object. Missing or wrongly
-/// typed values return an empty Vec (permissive — annotations are optional).
-#[allow(dead_code)]
-fn extract_string_array(obj: &rquickjs::Object<'_>, key: &str) -> Vec<String> {
-    let Ok(val) = obj.get::<_, rquickjs::Value>(key) else {
-        return Vec::new();
-    };
-    let Some(arr) = val.into_array() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for i in 0..arr.len() {
-        if let Ok(item) = arr.get::<rquickjs::Value>(i) {
-            if let Some(s) = item.as_string().and_then(|s| s.to_string().ok()) {
-                out.push(s);
-            }
-        }
-    }
-    out
-}
-
-/// Strict variant of `extract_string_array`: any `Err` from a property
+/// Any `Err` from a property
 /// access or array element read (e.g. a deadline-interrupted JS getter or
 /// Proxy trap) propagates as a load failure rather than being treated as
 /// an empty annotation list (#2378). Missing properties and wrong-type
