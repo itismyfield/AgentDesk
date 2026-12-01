@@ -332,7 +332,7 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
                     let terminal = matches!(tail.end, End::Hard | End::Reply)
                         || (tail.end == End::Summary
                             && final_stop.is_some_and(|floor| tail.activity <= floor));
-                    (terminal && after_clear && recovered && after_pending && after_continuation)
+                    (terminal && recovered && after_pending && after_continuation)
                         || (entry.start_open() && tail.empty && blocked.is_none())
                 }
                 None => {
