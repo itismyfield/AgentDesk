@@ -984,7 +984,7 @@ host_parity:
     herdr: 정확한 Herdr 재입력·취소 및 owner 승인 상태 정산
     verdict: 같음
     owner: '검증된 channel의 세션 연속 계약, #8077 구현. 양쪽 실제 세대 및 Cancel 입증 #8120'
-    evidence: '`src/services/herdr_launch.rs:64,410`, `src/services/discord/router/herdr_consent.rs:128,206,388`, `src/services/discord/commands/stop.rs:98`.
+    evidence: '`src/services/herdr_launch.rs:64,410`, `src/services/discord/router/herdr_consent.rs:115,193,375`, `src/services/discord/commands/stop.rs:98`.
       E-19/E-30의 기존 identity는 Herdr에 그대로 적용할 수 없음'
   - feature_id: herdr-handoff
     scope: 사용자 소유 Herdr 서버 동의/복귀
@@ -994,7 +994,7 @@ host_parity:
     reason: 사용자 소유 Herdr 서버 접근 동의
     approval: unrecorded
     owner: '#8128의 사용자 소유 서버 동의 경계'
-    evidence: '`src/services/discord/commands/command_policy.rs:110`, `src/services/discord/router/herdr_consent.rs:31,128,206,388`,
+    evidence: '`src/services/discord/commands/command_policy.rs:110`, `src/services/discord/recovery_engine/consent_endpoint.rs:7`, `src/services/discord/router/herdr_consent.rs:115,193,375`,
       `src/services/discord/router/herdr_consent/return_input.rs:8,47,160`. #8118 child 대상 상속'
   - feature_id: herdr-handoff
     scope: 터미널 UI 배치

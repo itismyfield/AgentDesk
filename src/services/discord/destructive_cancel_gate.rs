@@ -5,6 +5,7 @@ use std::time::Duration;
 // the ratcheted discord/mod.rs; this gate is its only consumer.
 #[path = "destructive_cancel_capture.rs"]
 mod destructive_cancel_capture;
+pub mod idle_tmux_readiness;
 use super::{DeliveryLeaseKey, SharedData, inflight, mailbox_snapshot};
 use destructive_cancel_capture::{CaptureProgressEvidence, fresh_watcher_heartbeat_blocks_rebind};
 use poise::serenity_prelude::{ChannelId, MessageId};

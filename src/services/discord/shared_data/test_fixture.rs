@@ -44,9 +44,10 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     clear_restart_report_for_orphan: |_, _| unexpected_port("clear_restart_report_for_orphan"),
     load_restart_report: |_, _| unexpected_port("load_restart_report"),
     clear_loaded_restart_report: |_| unexpected_port("clear_loaded_restart_report"),
-    idle_tmux_repair_ready_for_input: |_, _, _| unexpected_port("idle_tmux_repair_ready_for_input"),
+    idle_tmux_repair_ready_for_input:
+        super::super::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input,
     #[cfg(unix)]
-    consent_endpoint: |_| unexpected_port("consent_endpoint"),
+    consent_endpoint: super::super::recovery_engine::consent_endpoint::endpoint,
 };
 
 pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
