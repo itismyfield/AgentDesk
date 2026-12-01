@@ -821,7 +821,7 @@ async fn off_entries_do_not_register_wait_or_block_existing_recovery() {
     );
     assert!(!is_live(&provider, channel));
     assert!(retain_original(&provider, channel, &token).is_none());
-    assert!(try_recovery(&provider, channel).unwrap().slot.is_none());
+    assert!(!try_recovery(&provider, channel).unwrap().is_guarded());
     drop(held);
     let shared = discord::make_shared_data_for_tests();
     let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
@@ -1009,12 +1009,11 @@ async fn other_providers_do_not_register_or_block_recovery() {
             .unwrap()
             .is_none()
     );
-    assert!(try_recovery(&provider, 655_213_001).unwrap().slot.is_none());
+    assert!(!try_recovery(&provider, 655_213_001).unwrap().is_guarded());
     assert!(
-        try_respawn_recovery(&provider, 655_213_001)
+        !try_respawn_recovery(&provider, 655_213_001)
             .unwrap()
-            .slot
-            .is_none()
+            .is_guarded()
     );
     assert!(!is_live(&provider, 655_213_001));
 }
@@ -1030,7 +1029,7 @@ async fn a_claude_original_blocks_only_watcher_respawn() {
         .expect("a Claude original registers");
     assert!(is_live(&provider, 655_213_002));
     assert!(retain_original(&provider, 655_213_002, &token).is_some());
-    assert!(try_recovery(&provider, 655_213_002).unwrap().slot.is_none());
+    assert!(!try_recovery(&provider, 655_213_002).unwrap().is_guarded());
     assert!(try_respawn_recovery(&provider, 655_213_002).is_err());
     drop(original);
     assert!(!is_live(&provider, 655_213_002));
@@ -1055,10 +1054,9 @@ async fn a_claude_original_blocks_only_watcher_respawn() {
             .is_none()
     );
     assert!(
-        try_respawn_recovery(&provider, 655_213_002)
+        !try_respawn_recovery(&provider, 655_213_002)
             .unwrap()
-            .slot
-            .is_none()
+            .is_guarded()
     );
     drop(held);
 }
