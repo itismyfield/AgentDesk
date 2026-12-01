@@ -60,6 +60,13 @@ pub(super) struct Tail {
     pub cleared_by: Option<String>,
 }
 impl Tail {
+    fn unlisted(&mut self, record: &Value) {
+        self.empty = false;
+        if !IdleCompaction::bookkeeping(record) {
+            self.end = End::None;
+        }
+    }
+
     /// A resumed start stays open while nothing after `floor` is a turn record or a barrier:
     /// exit and resume metadata is not activity, and history older than `launched` is not ours.
     pub(super) fn quiet_from(&self, floor: u64, launched: chrono::DateTime<chrono::Utc>) -> bool {
@@ -167,10 +174,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                     tail.end = End::None;
                 }
                 _ if claude_idle_metadata(&record) => {}
-                _ => {
-                    tail.end = End::None;
-                    tail.empty = false;
-                }
+                _ => tail.unlisted(&record),
             },
             kind if kind != "permission-mode" && claude_idle_metadata(&record) => {}
             "user" | "assistant" => {
@@ -228,10 +232,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 tail.activity_at = timestamp(&record);
                 tail.end = End::None;
             }
-            _ => {
-                tail.end = End::None;
-                tail.empty = false;
-            }
+            _ => tail.unlisted(&record),
         }
         if ended && tail.end == End::None {
             let kind = |key: &str| record[key].as_str().unwrap_or("-").to_owned();

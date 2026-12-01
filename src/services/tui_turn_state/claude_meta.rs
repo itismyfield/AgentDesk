@@ -239,6 +239,15 @@ impl IdleCompaction {
                 || compact_stdout(text))
     }
 
+    /// Unknown bookkeeping can preserve an existing end, but cannot supply one.
+    pub(crate) fn bookkeeping(record: &Value) -> bool {
+        if opens_turn(record) {
+            return false;
+        }
+        note_unlisted(record);
+        true
+    }
+
     pub(crate) fn step(&mut self, record: &Value) -> CompactionStep {
         use CompactionStep as Step;
         let text = user_text(record);
@@ -282,16 +291,15 @@ impl IdleCompaction {
                 Step::ManualClosed
             }
             Self::Quiet { after_mode }
-                if !opens_turn(record) || (*after_mode && record["type"] == "permission-mode") =>
+                if (*after_mode && record["type"] == "permission-mode")
+                    || Self::bookkeeping(record) =>
             {
                 *after_mode = record["type"] == "mode";
-                note_unlisted(record);
                 Step::Quiet
             }
             Self::Boundary { .. } | Self::Summary { .. } | Self::Command { .. }
-                if !opens_turn(record) && record["type"] != "user" =>
+                if record["type"] != "user" && Self::bookkeeping(record) =>
             {
-                note_unlisted(record);
                 Step::Inside
             }
             _ => {
@@ -330,14 +338,16 @@ fn opens_turn(record: &Value) -> bool {
     }
 }
 
-/// Logs each kind inside a compaction that `idle_metadata` does not list, once per process: its
-/// type, subtype and attachment kind, never its body.
+/// Log an unlisted kind once per process, without its body.
 fn note_unlisted(record: &Value) {
+    if idle_metadata(record) {
+        return;
+    }
     static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let name = |at: &str| record.pointer(at).and_then(Value::as_str).unwrap_or("-");
     let kind = [name("/type"), name("/subtype"), name("/attachment/type")].join("/");
-    if !idle_metadata(record) && SEEN.lock().is_ok_and(|mut seen| seen.insert(kind.clone())) {
-        tracing::info!(kind, "unlisted Claude record inside an idle compaction");
+    if SEEN.lock().is_ok_and(|mut seen| seen.insert(kind.clone())) {
+        tracing::info!(kind, "unlisted Claude transcript record");
     }
 }
 
@@ -356,8 +366,7 @@ pub(crate) fn completed_reply(record: &Value) -> bool {
         && !requests_tool(record)
 }
 
-/// Only known non-conversation records may preserve a reply; user meta can itself start work.
-/// Compact completion reads past the same records, so a new metadata type is added only here.
+/// The strict reply and reserved-command walks recognize these records as metadata.
 pub(crate) fn idle_metadata(record: &Value) -> bool {
     match record["type"].as_str() {
         Some(
