@@ -57,6 +57,16 @@ describe("unlinked sessions after a cleanup", () => {
     expect(panel()).toContain("작업 중");
   });
 
+  it("does not bring a dropped cleanup result back when the same row returns", async () => {
+    mocks.reconcile.mockResolvedValue({ reconciled: true });
+    await show(row({}));
+    await open();
+    await press("reconcile-session-s1");
+    await show(row({ last_seen_at: Date.now() }));
+    await show(row({}));
+    expect(panel()).not.toContain("정리됨");
+  });
+
   it("lists a new session that reuses a cleaned-up key", async () => {
     mocks.cleanup.mockResolvedValue({ disconnected: true });
     await show(row({ status: "idle" }));

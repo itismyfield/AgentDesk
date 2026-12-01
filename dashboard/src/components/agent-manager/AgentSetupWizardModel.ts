@@ -91,11 +91,23 @@ export function useAgentSetupWizardState({
   const [providerAuto, setProviderAuto] = useState<string | null>(null);
   const [channelName, setChannelName] = useState<string | null>(null);
   const providerTouchedRef = useRef(false);
+  /** The draft as opened; a source that arrives later replaces only the fields still equal to it. */
+  const openedDraft = useRef<WizardDraft | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    const opened = openedDraft.current;
+    openedDraft.current = open ? buildDefaultDraft(sourceAgent) : null;
+    const next = openedDraft.current;
+    if (!next) return;
+    if (opened) {
+      setDraft((draft) => {
+        const untouched = (Object.keys(next) as Array<keyof WizardDraft>).filter((key) => draft[key] === opened[key]);
+        return { ...draft, ...Object.fromEntries(untouched.map((key) => [key, next[key]])) };
+      });
+      return;
+    }
     setStepIndex(0);
-    setDraft(buildDefaultDraft(sourceAgent));
+    setDraft(next);
     setPreview(null);
     setLiveValidation(null);
     setLiveValidationError(null);

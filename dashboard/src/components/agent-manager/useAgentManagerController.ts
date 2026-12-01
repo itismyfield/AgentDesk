@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { Agent, DispatchedSession } from "../../types";
 import type { UiLanguage } from "../../i18n";
 import * as api from "../../api";
@@ -72,7 +72,9 @@ export function useAgentManagerController({
     setSetupWizard({ open: true, mode: "create", sourceAgent: null });
   }, []);
 
+  const latestEdit = useRef(0);
   const openEditAgent = useCallback((agent: Agent) => {
+    const edit = ++latestEdit.current;
     const applyAgentToForm = (target: Agent) => setForm({
       ...BLANK,
       name: target.name,
@@ -89,6 +91,7 @@ export function useAgentManagerController({
     setAgentModal({ open: true, editAgent: agent });
     api.getAgent(agent.id)
       .then((detail) => {
+        if (edit !== latestEdit.current) return;
         applyAgentToForm(detail);
         setAgentModal((current) =>
           current.open && current.editAgent?.id === agent.id

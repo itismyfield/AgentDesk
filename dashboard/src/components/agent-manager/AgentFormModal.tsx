@@ -44,7 +44,8 @@ export default function AgentFormModal({
   const [confirmMaskedSave, setConfirmMaskedSave] = useState(false);
   const [confirmAuditOpen, setConfirmAuditOpen] = useState(false);
 
-  useEffect(() => { reset(form); setConfirmMaskedSave(false); setConfirmAuditOpen(false); }, [form, reset]);
+  // The detail can arrive while the operator is typing: fill only the untouched fields.
+  useEffect(() => { reset(form, { keepDirtyValues: true }); setConfirmMaskedSave(false); setConfirmAuditOpen(false); }, [form, reset]);
 
   const maskGuardActive = isEdit && hasMaskedPromptValue(formValues.prompt_content) && formValues.prompt_content !== form.prompt_content;
   const saveBlockedByMask = maskGuardActive && !confirmMaskedSave;
