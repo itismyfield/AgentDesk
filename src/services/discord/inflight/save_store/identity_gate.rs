@@ -51,9 +51,7 @@ pub fn save_inflight_state_if_identity_unchanged<T: GuardedStampTarget>(
     save_inflight_state_if_identity_unchanged_in_root(&root, state, caller)
 }
 
-pub fn save_inflight_state_if_identity_unchanged_in_root<
-    T: GuardedStampTarget,
->(
+pub fn save_inflight_state_if_identity_unchanged_in_root<T: GuardedStampTarget>(
     root: &Path,
     state: T,
     caller: &'static str,

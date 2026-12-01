@@ -340,12 +340,7 @@ pub fn root(harness: &Harness) -> PathBuf {
 
 pub type Hosts = Vec<tokio::task::JoinHandle<()>>;
 
-pub fn hosted(
-    harness: &Harness,
-    io: &Arc<TestIo>,
-    pg: bool,
-    ready: &Arc<Readiness>,
-) -> Hosts {
+pub fn hosted(harness: &Harness, io: &Arc<TestIo>, pg: bool, ready: &Arc<Readiness>) -> Hosts {
     hosted_as(ShadowProvider::Claude, harness, io, (pg, ready))
 }
 
@@ -508,14 +503,7 @@ impl ProducerPane {
     }
 
     /// Sends hook `event` naming `session`'s transcript, published `secs` after the launch.
-    pub fn send(
-        &self,
-        event: &str,
-        source: Option<&str>,
-        session: &str,
-        path: &Path,
-        secs: i64,
-    ) {
+    pub fn send(&self, event: &str, source: Option<&str>, session: &str, path: &Path, secs: i64) {
         use crate::services::claude_tui::hook_server::adoption_retry::adopt_from_hook;
         let payload = serde_json::json!({ "source": source, "transcript_path": path });
         let hook = p5::HookSignal {

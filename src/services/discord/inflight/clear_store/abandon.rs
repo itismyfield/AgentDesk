@@ -15,9 +15,7 @@ use std::fs;
 /// Mirrors the placeholder sweeper's abandon-eligibility gate so partial-output
 /// failure rows keep their delivered text (no "중단됨" clobber) exactly as the
 /// pre-#3859 path did.
-pub fn row_has_finalizable_placeholder(
-    state: &InflightTurnState,
-) -> bool {
+pub fn row_has_finalizable_placeholder(state: &InflightTurnState) -> bool {
     if state.current_msg_id == 0
         || (state.user_msg_id != 0 && state.current_msg_id == state.user_msg_id)
     {

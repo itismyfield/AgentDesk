@@ -25,9 +25,7 @@ pub struct CapturedFinish {
 
 impl CapturedFinish {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn snapshot_for_test(
-        &self,
-    ) -> Option<&SyntheticClaimSnapshot> {
+    pub fn snapshot_for_test(&self) -> Option<&SyntheticClaimSnapshot> {
         self.snapshot.as_ref()
     }
 

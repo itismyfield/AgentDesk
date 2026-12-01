@@ -54,9 +54,7 @@ pub fn make_shared_data_for_tests() -> Arc<SharedData> {
     make_shared_data_for_tests_with_storage(None)
 }
 
-pub fn make_shared_data_for_tests_with_storage(
-    pg_pool: Option<sqlx::PgPool>,
-) -> Arc<SharedData> {
+pub fn make_shared_data_for_tests_with_storage(pg_pool: Option<sqlx::PgPool>) -> Arc<SharedData> {
     make_shared_data_for_tests_with_barrier(pg_pool, Arc::new(AtomicUsize::new(0)))
 }
 
