@@ -276,9 +276,7 @@ pub async fn v2_attempted_front(
 }
 
 /// Writes `state` as a row file without its finalizer id, so the writing loader rewrites it.
-pub(in crate::services::discord) fn seed_backfill_row(
-    state: &super::inflight::InflightTurnState,
-) -> std::path::PathBuf {
+pub fn seed_backfill_row(state: &super::inflight::InflightTurnState) -> std::path::PathBuf {
     let root = crate::services::discord::runtime_store::discord_inflight_root().unwrap();
     let provider =
         crate::services::provider::ProviderKind::from_str_or_unsupported(&state.provider);
@@ -292,4 +290,4 @@ pub(in crate::services::discord) fn seed_backfill_row(
     path
 }
 
-pub(in crate::services::discord) mod discord_http;
+pub mod discord_http;

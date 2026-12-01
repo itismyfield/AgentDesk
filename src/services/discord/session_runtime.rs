@@ -1,7 +1,7 @@
 use super::*;
 
 mod live_state;
-pub(crate) use self::live_state::load_session_runtime_state;
+pub use self::live_state::load_session_runtime_state;
 #[path = "session_runtime/channel_routing.rs"]
 mod channel_routing;
 #[path = "session_runtime/restore_cwd.rs"]

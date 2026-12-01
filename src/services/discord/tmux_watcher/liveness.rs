@@ -493,7 +493,7 @@ pub fn reacquire_under_transition(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn reacquire_watcher_inflight_for_active_stream(
+pub fn reacquire_watcher_inflight_for_active_stream(
     provider: &ProviderKind,
     channel_id: ChannelId,
     tmux_session_name: &str,

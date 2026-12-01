@@ -71,7 +71,7 @@ async fn reconcile_once(shared: &Arc<SharedData>) {
     let tmp = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     let _tmux =
-        crate::services::discord::zombie_foreground_release::tests::fixtures::missing_tmux_fixture(
+        crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::missing_tmux_fixture(
             &tmp,
         );
     let mut ledger = HashMap::new();
@@ -106,7 +106,7 @@ async fn seed_owner(
     #[cfg(unix)]
     {
         let tmp = tempfile::tempdir().unwrap();
-        let _tmux = crate::services::discord::zombie_foreground_release::tests::fixtures::missing_tmux_fixture(&tmp);
+        let _tmux = crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::missing_tmux_fixture(&tmp);
         assert_eq!(
             crate::services::discord::host_liveness::tui_structurally_idle(
                 &ProviderKind::Claude,

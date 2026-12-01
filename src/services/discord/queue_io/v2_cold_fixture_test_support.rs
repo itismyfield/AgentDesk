@@ -1,6 +1,6 @@
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
-pub(crate) async fn v2_cold_fixture(
+pub async fn v2_cold_fixture(
     mailbox: &ChannelMailboxHandle,
     path: std::path::PathBuf,
     attempt: serde_json::Value,

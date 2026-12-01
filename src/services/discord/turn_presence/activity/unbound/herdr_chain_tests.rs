@@ -43,7 +43,13 @@ async fn restarted(
     reconnect: bool,
     closed: bool,
 ) -> (ReconnectCounts, &'static str, bool) {
-    let rig = Rig::new(id, true, false).await;
+    let rig = Rig::new_on(
+        crate::services::discord::make_shared_data_for_tests_with_storage,
+        id,
+        true,
+        false,
+    )
+    .await;
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     let provider = ProviderKind::Claude;
     let name = provider.build_tmux_session_name(&format!("s1e-{id}"));

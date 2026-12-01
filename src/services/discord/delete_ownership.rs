@@ -28,7 +28,7 @@ pub(in crate::services::discord) enum DeleteOwnership {
 
 /// Which materials a check reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum Extent {
+pub enum Extent {
     /// Terminal cleanup, pending start, abort marker and inflight row.
     Base,
     /// Base, response anchor and bound notice, for the gate under the queue persist lock; the
@@ -39,7 +39,7 @@ pub(in crate::services::discord) enum Extent {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) struct DeleteTarget<'a> {
+pub struct DeleteTarget<'a> {
     pub provider: &'a ProviderKind,
     pub token_hash: &'a str,
     pub channel_id: u64,
@@ -73,7 +73,7 @@ pub(in crate::services::discord) fn reach_for_target(
 
 /// The last check before an unlocked cleanup DELETE. O or unknown reach reads `OReach`; Legacy
 /// reads `legacy`, and `None` leaves the caller's own check final. A kept message is observed.
-pub(in crate::services::discord) fn delete_permitted(
+pub fn delete_permitted(
     shared: &SharedData,
     target: DeleteTarget<'_>,
     legacy: Option<Extent>,

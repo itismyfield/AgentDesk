@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use super::cancel_backstop_test_support as release_support;
-use super::tests::fixtures::missing_tmux_fixture;
+use super::cancel_backstop_test_support::missing_tmux_fixture;
 use super::{ZombieForegroundVerdict, release_zombie_foreground_turn};
 use crate::services::discord::mailbox_finish::MailboxLookup;
 use crate::services::discord::{self as discord, inflight};

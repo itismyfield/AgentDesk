@@ -50,7 +50,7 @@ const INFLIGHT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const COMPLETED_SIGNAL_DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct StandbyRelayTurnBinding {
+pub struct StandbyRelayTurnBinding {
     identity: InflightTurnIdentity,
     turn_nonce: Option<String>,
     dispatch_id: Option<String>,
@@ -73,7 +73,7 @@ impl std::fmt::Debug for StandbyRelayTurnBinding {
 }
 
 impl StandbyRelayTurnBinding {
-    pub(in crate::services::discord) fn from_state(state: &InflightTurnState) -> Self {
+    pub fn from_state(state: &InflightTurnState) -> Self {
         Self {
             identity: InflightTurnIdentity::from_state(state),
             turn_nonce: state.turn_nonce.clone(),
@@ -106,7 +106,7 @@ impl StandbyRelayTurnBinding {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn run_standby_relay(
+pub async fn run_standby_relay(
     http: Arc<serenity::http::Http>,
     channel_id: ChannelId,
     placeholder_msg_id: Option<MessageId>,

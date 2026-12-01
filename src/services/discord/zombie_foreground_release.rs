@@ -36,17 +36,14 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::{CancelToken, ProviderKind};
-pub(crate) use crate::services::stale_turn_reconciler::{
-    InflightEpisodeIdentity, InflightEpisodeLookup,
-};
+pub use crate::services::stale_turn_reconciler::{InflightEpisodeIdentity, InflightEpisodeLookup};
 #[cfg(test)]
 use crate::services::tmux_turn_liveness::IndependentTmuxReadiness;
 
 #[cfg(test)]
 use super::host_liveness::readiness_is_structurally_idle;
-pub(in crate::services::discord) use super::host_liveness::{
-    terminal_evidence_allows_mailbox_release, tui_structurally_idle,
-};
+pub(in crate::services::discord) use super::host_liveness::terminal_evidence_allows_mailbox_release;
+pub use super::host_liveness::tui_structurally_idle;
 
 use super::SharedData;
 
@@ -55,19 +52,19 @@ use super::SharedData;
 /// zombie / keep the live turn) are unit-testable without a tmux pane, a
 /// mailbox actor, or an inflight file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) struct ZombieForegroundEvidence {
+pub struct ZombieForegroundEvidence {
     /// The mailbox still anchors a foreground turn (`cancel_token.is_some()`).
-    pub(in crate::services::discord) mailbox_holds_active_turn: bool,
+    pub mailbox_holds_active_turn: bool,
     /// The anchored token has already been flipped to `cancelled`.
-    pub(in crate::services::discord) active_turn_cancelled: bool,
+    pub active_turn_cancelled: bool,
     /// A persistent inflight-turn record exists for this provider/channel.
-    pub(in crate::services::discord) inflight_state_present: bool,
+    pub inflight_state_present: bool,
     /// Some(true) proves a terminal pane; None means no usable session was measured.
-    pub(in crate::services::discord) tui_structurally_idle: Option<bool>,
+    pub tui_structurally_idle: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ZombieForegroundVerdict {
+pub enum ZombieForegroundVerdict {
     /// All three independent terminal evidences agree: release the anchor.
     Release,
     /// Nothing to release — the mailbox is already idle.
@@ -82,7 +79,7 @@ pub(crate) enum ZombieForegroundVerdict {
 }
 
 impl ZombieForegroundVerdict {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Release => "release",
             Self::HoldNoActiveTurn => "hold_no_active_turn",
@@ -92,7 +89,7 @@ impl ZombieForegroundVerdict {
         }
     }
 
-    pub(crate) const fn is_release(self) -> bool {
+    pub const fn is_release(self) -> bool {
         matches!(self, Self::Release)
     }
 }
@@ -141,20 +138,20 @@ pub(in crate::services::discord) fn classify_zombie_foreground(
 
 /// What a cancel surface actually accomplished at the mailbox.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ZombieForegroundReleaseOutcome {
-    pub(crate) verdict: Option<ZombieForegroundVerdict>,
+pub struct ZombieForegroundReleaseOutcome {
+    pub verdict: Option<ZombieForegroundVerdict>,
     /// `true` only when this call took the foreground anchor away from the
     /// mailbox. This — not "an interrupt was sent" — is cancel success.
-    pub(crate) released: bool,
+    pub released: bool,
     /// Queued interventions still parked behind the released anchor.
-    pub(crate) queue_depth_after: usize,
+    pub queue_depth_after: usize,
     /// A deferred kickoff was armed so the survived queue is promoted rather
     /// than left parked behind a now-idle mailbox.
-    pub(crate) queue_kickoff_scheduled: bool,
+    pub queue_kickoff_scheduled: bool,
 }
 
 impl ZombieForegroundReleaseOutcome {
-    pub(crate) fn verdict_str(&self) -> &'static str {
+    pub fn verdict_str(&self) -> &'static str {
         self.verdict
             .map_or("not_probed", ZombieForegroundVerdict::as_str)
     }
@@ -180,7 +177,7 @@ impl ZombieForegroundReleaseOutcome {
 /// unlinks: a row its verdict would retire is hidden, so it reads `Unclaimed`
 /// here until the boot reaper retires it. The reconciler reads that as
 /// `Absent`, a named I20 violation until hidden rows report as unknown.
-pub(crate) fn inflight_episode_lookup_for_tmux_name(
+pub fn inflight_episode_lookup_for_tmux_name(
     provider: &ProviderKind,
     tmux_name: &str,
 ) -> InflightEpisodeLookup {
@@ -211,7 +208,7 @@ pub(crate) fn inflight_episode_lookup_for_tmux_name(
     })
 }
 
-pub(in crate::services::discord) fn collect_zombie_foreground_evidence(
+pub fn collect_zombie_foreground_evidence(
     provider: &ProviderKind,
     channel_id: ChannelId,
     active_token: Option<&Arc<CancelToken>>,
@@ -236,7 +233,7 @@ pub(in crate::services::discord) fn collect_zombie_foreground_evidence(
 }
 
 /// Terminal evidence and exact token identity must agree before releasing the anchor.
-pub(crate) async fn release_zombie_foreground_turn(
+pub async fn release_zombie_foreground_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -280,7 +277,7 @@ pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded
         };
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     cancel_backstop_test_support::pause_after_evidence(channel_id).await;
     if !before_finish(&snapshot) {
         tracing::debug!(
@@ -303,7 +300,7 @@ pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded
         super::mailbox_finish::MailboxLookup::Peek,
     )
     .await;
-    #[cfg(all(test, unix))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     cancel_backstop_test_support::record_finish(channel_id, &finish);
     let finish_status = match &finish {
         crate::services::turn_orchestrator::TokenFinish::Finished(_) => "finished",
@@ -357,15 +354,15 @@ pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 #[path = "zombie_foreground_release/cancel_backstop_test_support.rs"]
-pub(in crate::services::discord) mod cancel_backstop_test_support;
+pub mod cancel_backstop_test_support;
 #[cfg(all(test, unix))]
 #[path = "zombie_foreground_release/cancel_backstop_tests.rs"]
 mod cancel_backstop_tests;
 
 #[cfg(test)]
-pub(in crate::services::discord) mod tests {
+mod tests {
     use super::*;
 
     fn zombie() -> ZombieForegroundEvidence {
@@ -471,7 +468,7 @@ pub(in crate::services::discord) mod tests {
         );
     }
 
-    pub(in crate::services::discord) mod fixtures {
+    mod fixtures {
         use std::sync::Arc;
         use std::sync::atomic::Ordering;
         use std::time::Instant;
@@ -482,6 +479,8 @@ pub(in crate::services::discord) mod tests {
         use crate::services::provider::{CancelToken, ProviderKind};
         use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
+        #[cfg(unix)]
+        use super::super::cancel_backstop_test_support::missing_tmux_fixture;
         use super::super::{ZombieForegroundVerdict, release_zombie_foreground_turn};
 
         const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
@@ -492,21 +491,6 @@ pub(in crate::services::discord) mod tests {
         /// stays set across the awaits without a bare lock guard on the stack.
         fn isolated_runtime_root(tmp: &tempfile::TempDir) -> crate::config::TestEnvVarGuard {
             crate::config::TestEnvVarGuard::set_path(AGENTDESK_ROOT_DIR_ENV, tmp.path())
-        }
-
-        #[cfg(unix)]
-        pub(in crate::services::discord) fn missing_tmux_fixture(
-            tmp: &tempfile::TempDir,
-        ) -> crate::config::TestEnvVarGuard {
-            use std::os::unix::fs::PermissionsExt;
-            let binary = tmp.path().join("tmux");
-            std::fs::write(
-                &binary,
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\necho 'no server running on test socket' >&2\nexit 1\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-            crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(tmp.path())
         }
 
         fn queued_user_message(message_id: u64) -> Intervention {

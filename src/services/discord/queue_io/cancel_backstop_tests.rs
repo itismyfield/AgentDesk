@@ -17,7 +17,7 @@ use crate::services::discord::health::{HealthRegistry, schedule_pending_queue_dr
 use crate::services::discord::inflight::{
     InflightTurnState, inflight_runtime_root, inflight_state_path, save_inflight_state,
 };
-use crate::services::discord::zombie_foreground_release::tests::fixtures::missing_tmux_fixture;
+use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::missing_tmux_fixture;
 use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 

@@ -7,7 +7,13 @@ use crate::services::herdr_launch::{HerdrLaunchError, retire_unsent_for_test as 
 #[tokio::test(flavor = "current_thread")]
 async fn presence_waiting_routine_proceeds_after_unsent_retire_pg() {
     let id = 71_340_190;
-    let rig = Rig::new(id, true, false).await;
+    let rig = Rig::new_on(
+        crate::services::discord::make_shared_data_for_tests_with_storage,
+        id,
+        true,
+        false,
+    )
+    .await;
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("s1e-{id}"));
     let mut owner = None;
