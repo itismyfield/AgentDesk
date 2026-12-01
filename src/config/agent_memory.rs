@@ -25,8 +25,6 @@ pub struct AgentDef {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub peer_directory: bool,
     #[serde(default)]
-    pub department: Option<String>,
-    #[serde(default)]
     pub avatar_emoji: Option<String>,
     /// Cluster intake node-affinity labels (#3667). When set and non-empty,
     /// intake for this agent's channels is routed to an online worker node whose
@@ -86,6 +84,18 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_department_is_ignored_in_existing_agent_config() {
+        let agent: AgentDef = serde_yaml::from_str("id: a\nname: Agent\ndepartment: ops").unwrap();
+        assert_eq!(agent.id, "a");
+        assert!(
+            serde_yaml::to_value(agent)
+                .unwrap()
+                .get("department")
+                .is_none()
+        );
+    }
 
     #[test]
     fn memory_group_parsing_and_round_trip_preserve_old_formats() {

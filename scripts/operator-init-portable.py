@@ -111,7 +111,6 @@ agents:
     keywords:
       - "architecture"
       - "code"
-    department: engineering
 
 github:
   repos: []

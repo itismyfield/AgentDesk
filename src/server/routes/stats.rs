@@ -20,14 +20,12 @@ pub struct MementoStatsQuery {
 
 struct AgentStatsRow {
     id: String,
-    department_id: Option<String>,
     status: Option<String>,
 }
 
 async fn load_agent_stats_pg(pool: &PgPool) -> Result<Vec<AgentStatsRow>, String> {
     let sql = "
         SELECT a.id,
-               a.department,
                a.status
           FROM agents a
          ORDER BY a.id";
@@ -41,10 +39,6 @@ async fn load_agent_stats_pg(pool: &PgPool) -> Result<Vec<AgentStatsRow>, String
         .into_iter()
         .map(|row| AgentStatsRow {
             id: row.try_get::<String, _>("id").unwrap_or_default(),
-            department_id: row
-                .try_get::<Option<String>, _>("department")
-                .ok()
-                .flatten(),
             status: row.try_get::<Option<String>, _>("status").ok().flatten(),
         })
         .collect())
@@ -93,53 +87,6 @@ async fn load_working_session_rows_pg(
                     .ok()
                     .flatten(),
             )
-        })
-        .collect())
-}
-
-async fn load_departments_pg(
-    pool: &PgPool,
-    agent_rows: &[AgentStatsRow],
-    working_session_agents: &HashSet<String>,
-) -> Result<Vec<serde_json::Value>, String> {
-    let mut stats_by_dept: HashMap<String, (i64, i64)> = HashMap::new();
-    for agent in agent_rows {
-        let Some(dept_id) = agent.department_id.as_ref() else {
-            continue;
-        };
-        let entry = stats_by_dept.entry(dept_id.clone()).or_insert((0, 0));
-        entry.0 += 1;
-        let effective_working = working_session_agents.contains(&agent.id)
-            || agent.status.as_deref().is_some_and(is_active_status);
-        if effective_working {
-            entry.1 += 1;
-        }
-    }
-
-    let sql = "
-        SELECT id, name, name_ko, icon, color
-          FROM departments
-         ORDER BY sort_order, id";
-
-    let rows = sqlx::query(sql)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| format!("query postgres stats departments: {error}"))?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let dept_id = row.try_get::<String, _>("id").unwrap_or_default();
-            let stats = stats_by_dept.get(&dept_id).copied().unwrap_or((0, 0));
-            json!({
-                "id": dept_id,
-                "name": row.try_get::<Option<String>, _>("name").ok().flatten(),
-                "name_ko": row.try_get::<Option<String>, _>("name_ko").ok().flatten(),
-                "icon": row.try_get::<Option<String>, _>("icon").ok().flatten(),
-                "color": row.try_get::<Option<String>, _>("color").ok().flatten(),
-                "total_agents": stats.0,
-                "working_agents": stats.1,
-            })
         })
         .collect())
 }
@@ -339,7 +286,6 @@ async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
         }
     }
 
-    let departments = load_departments_pg(pool, &agent_rows, &working_session_agents).await?;
     let kanban = load_kanban_stats_pg(pool).await?;
     let github_closed_today = load_github_closed_today_pg(pool).await?;
 
@@ -351,7 +297,6 @@ async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
             "break": on_break,
             "offline": offline,
         },
-        "departments": departments,
         "dispatched_count": dispatched_count,
         "kanban": kanban,
         "github_closed_today": github_closed_today,
@@ -583,10 +528,9 @@ mod memento_feedback_stats_pg_tests {
             .expect("insert card");
         }
 
-        let stats = super::load_kanban_stats_pg(&pool)
-            .await
-            .expect("kanban stats");
-        assert_eq!(stats["blocked"], 1);
+        let stats = super::get_stats_pg(&pool).await.expect("dashboard stats");
+        assert_eq!(stats["kanban"]["blocked"], 1);
+        assert!(stats.get("departments").is_none());
 
         pool.close().await;
         pg_db.drop().await;

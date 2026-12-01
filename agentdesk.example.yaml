@@ -160,7 +160,6 @@ agents:
     keywords:
       - "아키텍처"
       - "코드"
-    department: engineering
 
   # ─── Multi-provider Discord E2E cells ────────────────────────────────
   # Each worker owns one (provider, runtime) cell and one channel under
@@ -181,7 +180,6 @@ agents:
         prompt_file: "~/.adk/release/config/agents/adk-claude-pipe-e2e.prompt.md"
         runtime: pipe
     keywords: ["e2e", "claude", "pipe"]
-    department: devsecops
 
   - id: adk-claude-tui-e2e
     peer_directory: false
@@ -196,7 +194,6 @@ agents:
         prompt_file: "~/.adk/release/config/agents/adk-claude-tui-e2e.prompt.md"
         runtime: tui
     keywords: ["e2e", "claude", "tui"]
-    department: devsecops
 
   # claude-tui's tmux worker; adk-claude-tui-e2e above serves claude-herdr once
   # its channel is mapped under session_hosts.herdr.
@@ -213,7 +210,6 @@ agents:
         prompt_file: "~/.adk/release/config/agents/adk-claude-tui-2-e2e.prompt.md"
         runtime: tui
     keywords: ["e2e", "claude", "tui"]
-    department: devsecops
 
   - id: adk-codex-pipe-e2e
     peer_directory: false
@@ -228,7 +224,6 @@ agents:
         prompt_file: "~/.adk/release/config/agents/adk-codex-pipe-e2e.prompt.md"
         runtime: pipe
     keywords: ["e2e", "codex", "pipe"]
-    department: devsecops
 
   - id: adk-codex-tui-e2e
     peer_directory: false
@@ -243,7 +238,6 @@ agents:
         prompt_file: "~/.adk/release/config/agents/adk-codex-tui-e2e.prompt.md"
         runtime: tui
     keywords: ["e2e", "codex", "tui"]
-    department: devsecops
 
   - id: adk-e2e-orchestrator
     peer_directory: false
@@ -260,7 +254,6 @@ agents:
         # only dispatches to workers. Pick pipe so the channel stays light.
         runtime: pipe
     keywords: ["e2e", "orchestrator", "전체"]
-    department: devsecops
 
 github:
   repos:

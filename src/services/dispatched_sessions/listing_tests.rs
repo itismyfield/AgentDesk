@@ -495,6 +495,26 @@ async fn session_rows(pool: &PgPool) -> Vec<Value> {
         .unwrap()
 }
 
+async fn expected_listing_pg(pool: &PgPool, include_all: bool) -> Vec<Value> {
+    let mut rows = legacy_list_dispatched_sessions_pg(pool, include_all)
+        .await
+        .unwrap();
+    for row in &mut rows {
+        let fields = row.as_object_mut().expect("frozen session object");
+        for retired in [
+            "department_id",
+            "department_name",
+            "department_name_ko",
+            "department_color",
+        ] {
+            fields
+                .remove(retired)
+                .expect("field in the frozen response");
+        }
+    }
+    rows
+}
+
 fn assert_same_bytes(actual: &[Value], expected: &[Value]) {
     assert_eq!(
         serde_json::to_vec(actual).unwrap(),
@@ -552,9 +572,7 @@ async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
         .unwrap();
     let before = session_rows(&pool).await;
     for include_all in [false, true] {
-        let expected = legacy_list_dispatched_sessions_pg(&pool, include_all)
-            .await
-            .unwrap();
+        let expected = expected_listing_pg(&pool, include_all).await;
         let actual = list_dispatched_sessions_pg(&pool, include_all)
             .await
             .unwrap();
@@ -619,9 +637,7 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
     }
     let before = session_rows(&pool).await;
     for include_all in [false, true] {
-        let expected = legacy_list_dispatched_sessions_pg(&pool, include_all)
-            .await
-            .unwrap();
+        let expected = expected_listing_pg(&pool, include_all).await;
         let actual = list_dispatched_sessions_pg(&pool, include_all)
             .await
             .unwrap();
@@ -640,9 +656,7 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
     );
     let local_key = format!("{host}:AgentDesk-claude-listing-legacy-absent");
     seed_session(&pool, &local_key, "turn_active", Some(RECENT), true).await;
-    let expected = legacy_list_dispatched_sessions_pg(&pool, true)
-        .await
-        .unwrap();
+    let expected = expected_listing_pg(&pool, true).await;
     let actual = list_dispatched_sessions_pg(&pool, true).await.unwrap();
     assert_same_bytes(&actual, &expected);
     assert!(
@@ -699,9 +713,7 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
     let before = session_rows(&pool).await;
     let state = app_state(&pool, runtime_root.path());
     for include_all in [false, true] {
-        let mut expected = legacy_list_dispatched_sessions_pg(&pool, include_all)
-            .await
-            .unwrap();
+        let mut expected = expected_listing_pg(&pool, include_all).await;
         crate::services::cluster::session_routing::enrich_session_owner_routing(
             &mut expected,
             Some("listing-node"),

@@ -833,7 +833,6 @@ src/
 │   │   ├── cron_api.rs
 │   │   ├── decisions.rs
 │   │   ├── decisions_tests.rs
-│   │   ├── departments.rs
 │   │   ├── discord.rs
 │   │   ├── dispatched_sessions.rs
 │   │   ├── dispatched_sessions_tests.rs

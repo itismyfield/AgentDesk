@@ -537,7 +537,6 @@ agents:
     channels:
       claude: "td-cc"
       codex: "td-cdx"
-    department: engineering
     avatar_emoji: "🔧"
 
   - id: ch-dd
@@ -546,7 +545,6 @@ agents:
     provider: claude
     channels:
       claude: "dd-cc"
-    department: design
     avatar_emoji: "🎨"
 
 github:

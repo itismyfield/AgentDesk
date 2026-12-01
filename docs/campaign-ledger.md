@@ -21,7 +21,7 @@ the durability boundary; no dashboard cache is authoritative.
 ## API
 
 All routes are under `/api` and use the same protected admin middleware as
-`/departments` and `/settings`, including the configured server Bearer token.
+`/settings`, including the configured server Bearer token.
 
 | Method | Route | Result |
 | --- | --- | --- |

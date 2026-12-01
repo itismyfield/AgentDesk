@@ -50,7 +50,6 @@ validation/body builders in `setupWizardHelpers.ts`. The step IDs are stable
 | `agent_id`        | yes      | 2–64 chars, regex `^[a-zA-Z0-9_-]+$`. Becomes the canonical id everywhere (DB, workspace path, prompt destination). |
 | `name`            | yes      | English display name shown in the dashboard header.                     |
 | `name_ko`         | no       | Korean display name for Discord embeds. Defaults to `name`.             |
-| `department_id`   | no       | Department badge / grouping; `null` means "no department".              |
 | `avatar_emoji`    | no       | One-char emoji used in Discord avatars; not validated server-side.      |
 
 ### Step 2 — Discord
@@ -220,7 +219,7 @@ check a rollback by hand.
 ## 6. Duplicate
 
 `POST /api/agents/<id>/duplicate` takes a small allow-listed body
-(`new_agent_id`, `channel_id`, optional `name`/`name_ko`/`department_id`/
+(`new_agent_id`, `channel_id`, optional `name`/`name_ko`/
 `provider`/`skills`) and:
 
 1. Loads the source agent's metadata.
@@ -228,7 +227,7 @@ check a rollback by hand.
    `config/agents/<source_id>/IDENTITY.md`).
 3. Calls `agents_setup::setup_agent` internally with the new id + new
    channel.
-4. Updates `agentdesk.yaml` `name` / `name_ko` / `department` /
+4. Updates `agentdesk.yaml` `name` / `name_ko` /
    `avatar_emoji` to match the request body.
 
 Sensitive fields **explicitly excluded** from duplication, even if the

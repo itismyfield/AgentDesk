@@ -83,7 +83,6 @@ pub fn ensure_agent_setup_config(
         peer_keywords: Vec::new(),
         peer_directory: true,
         keywords: Vec::new(),
-        department: None,
         avatar_emoji: None,
         preferred_intake_node_labels: None,
         memory_group: None,
