@@ -6,6 +6,8 @@ use crate::services::discord::dl_tmux_watcher_test_host::watcher_install_fixture
 use crate::services::discord::health::test_support;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::task_supervisor::watcher_spawn_observation::Scope;
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::services::discord::test_fixtures::seed_backfill_row;
 use crate::services::discord::tmux::restore_tmux_watchers;
 use crate::services::discord::tmux::watcher_install_fixture::{isolated, list_sessions};
 use crate::services::provider::ProviderKind;
@@ -36,13 +38,10 @@ fn seed_row(fixture: &InstallFixture) -> PathBuf {
             &fixture.session,
         ),
     );
-    test_support::seed_backfill_row(&row)
+    seed_backfill_row(&row)
 }
 
-async fn pair(
-    pool: &sqlx::PgPool,
-    channel: u64,
-) -> (InstallFixture, InstallFixture, test_support::MockDiscord) {
+async fn pair(pool: &sqlx::PgPool, channel: u64) -> (InstallFixture, InstallFixture, MockDiscord) {
     let (protected, discord) =
         fixture_with_pool(ProviderKind::Claude, channel, Some(pool.clone())).await;
     let mut sibling =

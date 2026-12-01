@@ -5108,8 +5108,9 @@ mod legacy_channel_backfill_tests {
 
     use super::super::HealthRegistry;
     use crate::config::TestEnvVarGuard;
-    use crate::services::discord::health::test_support::{fingerprint, seed_backfill_row};
+    use crate::services::discord::health::test_support::fingerprint;
     use crate::services::discord::inflight::InflightTurnState;
+    use crate::services::discord::test_fixtures::seed_backfill_row;
     use crate::services::provider::ProviderKind;
 
     // The whole watchdog pass still loads and backfills a normal Legacy row.

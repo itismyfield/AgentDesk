@@ -11,3 +11,9 @@ mod notification_policy_tests;
 
 #[path = "recovery_engine/restore_inflight/host_probe_tests.rs"]
 mod host_probe_tests;
+
+#[path = "inflight/native_stop_pin/tests.rs"]
+mod native_stop_pin_tests;
+
+#[path = "inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_restart_tests.rs"]
+mod herdr_terminal_restart_tests;

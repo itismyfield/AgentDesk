@@ -464,7 +464,7 @@ pub(in crate::services::discord) fn reap_dead_watcher_rebind_origin_locked(
 ///
 /// Not called from the boot path: a just-restarted watcher's session reads
 /// as dead at cold start, so the liveness gate only fires in the warm sweeper.
-pub(in crate::services::discord) async fn sweep_reap_dead_watcher_rebind_origin(
+pub async fn sweep_reap_dead_watcher_rebind_origin(
     shared: &crate::services::discord::SharedData,
     provider: &ProviderKind,
     state: &InflightTurnState,

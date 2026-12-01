@@ -1,4 +1,4 @@
-use crate::services::discord::health::test_support::MockDiscord;
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::discord::test_fixtures::{age_file, fingerprint};
 use crate::services::discord::tui_direct_abort_marker::*;
 

@@ -97,18 +97,18 @@ pub fn mark_watcher_terminal_delivery_committed(
     ) && !herdr_held
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct WatcherTerminalCommitSideEffects {
-    pub(super) advance_runtime_binding: bool,
-    pub(super) advance_confirmed_end: bool,
-    pub(super) clear_inflight: bool,
-    pub(super) finish_restored_turn: bool,
-    pub(super) late_output_retry_possible: bool,
+pub struct WatcherTerminalCommitSideEffects {
+    pub advance_runtime_binding: bool,
+    pub advance_confirmed_end: bool,
+    pub clear_inflight: bool,
+    pub finish_restored_turn: bool,
+    pub late_output_retry_possible: bool,
 }
 
-#[cfg(test)]
-pub(super) fn watcher_terminal_commit_side_effects_for_test(
+#[cfg(any(test, feature = "test-support"))]
+pub fn watcher_terminal_commit_side_effects_for_test(
     terminal_output_committed: bool,
     gate_outcome: TuiCompletionGateOutcome,
     terminal_delivery_committed: bool,

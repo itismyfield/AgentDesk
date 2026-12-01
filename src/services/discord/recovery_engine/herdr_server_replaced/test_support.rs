@@ -26,7 +26,7 @@ pub(super) const LOGICAL: &str = "replaced-server-session";
 pub struct Fx {
     db: crate::db::auto_queue::test_support::TestPostgresDb,
     pool: sqlx::PgPool,
-    pub(super) shared: Arc<SharedData>,
+    pub shared: Arc<SharedData>,
     #[cfg(test)]
     pub(super) home: PathBuf,
     pub(super) runtime_root: String,
@@ -135,7 +135,7 @@ impl Fx {
         self.launch.socket_addr.clone()
     }
 
-    pub(super) fn socket(&self) -> PathBuf {
+    pub fn socket(&self) -> PathBuf {
         PathBuf::from(&self.launch.socket_addr)
     }
 

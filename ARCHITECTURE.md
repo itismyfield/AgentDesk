@@ -1825,8 +1825,9 @@ src/
 │   │   │   ├── exact_lease_tests.rs
 │   │   │   └── source_epoch_observer.rs
 │   │   ├── destructive_cancel_gate/
-│   │   │   └── tests/
-│   │   │       └── destructive_cancel_heartbeat_tests.rs
+│   │   │   ├── tests/
+│   │   │   │   └── destructive_cancel_heartbeat_tests.rs
+│   │   │   └── idle_tmux_readiness.rs
 │   │   ├── execution_identity/
 │   │   │   ├── herdr_agent_hint.rs
 │   │   │   ├── herdr_agent_hint_tests.rs
@@ -2097,6 +2098,7 @@ src/
 │   │   │   │   ├── boot_custody_tests.rs
 │   │   │   │   ├── boot_reaper.rs
 │   │   │   │   ├── custody_notice.rs
+│   │   │   │   ├── custody_notice_test_support.rs
 │   │   │   │   ├── custody_notice_tests.rs
 │   │   │   │   ├── input_fence_reaper_tests.rs
 │   │   │   │   ├── native_custody_wait_tests.rs
@@ -2465,7 +2467,8 @@ src/
 │   │   │   ├── retained_notice_tests.rs
 │   │   │   ├── transport.rs
 │   │   │   ├── turn_admission.rs
-│   │   │   └── turn_admission_tests.rs
+│   │   │   ├── turn_admission_tests.rs
+│   │   │   └── v2_cold_fixture_test_support.rs
 │   │   ├── queue_reactions/
 │   │   │   └── queue_status_presentation.rs
 │   │   ├── recovery_engine/
@@ -2526,6 +2529,7 @@ src/
 │   │   │   │   └── anchor_identity.rs
 │   │   │   ├── analytics_transcript.rs
 │   │   │   ├── completion_delivery.rs
+│   │   │   ├── consent_endpoint.rs
 │   │   │   ├── crash_resume_guard.rs
 │   │   │   ├── footer_retirement_tests.rs
 │   │   │   ├── herdr_admitted_restart.rs
@@ -3052,7 +3056,6 @@ src/
 │   │   ├── session_canonical_identity/
 │   │   │   ├── krx_services_dl_tests/
 │   │   │   │   ├── intake_worker_executor_tests.rs
-│   │   │   │   ├── krx_dedupe_dl_tests.rs
 │   │   │   │   └── message_outbox_source_contract_tests.rs
 │   │   │   └── krx_services_dl_tests.rs
 │   │   ├── session_notice/
@@ -3092,6 +3095,7 @@ src/
 │   │   │   └── turn_parser.rs
 │   │   ├── session_runtime/
 │   │   │   ├── channel_routing.rs
+│   │   │   ├── live_state.rs
 │   │   │   ├── restore_cwd.rs
 │   │   │   └── worktree.rs
 │   │   ├── session_transition/
@@ -3104,6 +3108,8 @@ src/
 │   │   │   ├── read.rs
 │   │   │   ├── validation.rs
 │   │   │   └── write.rs
+│   │   ├── shared_data/
+│   │   │   └── test_fixture.rs
 │   │   ├── shared_state/
 │   │   │   ├── catch_up_retry.rs
 │   │   │   ├── g7_host.rs
@@ -3162,6 +3168,8 @@ src/
 │   │   ├── terminal_delivery_custody/
 │   │   │   ├── pg_tests.rs
 │   │   │   └── tests.rs
+│   │   ├── test_fixtures/
+│   │   │   └── discord_http.rs
 │   │   ├── tmux/
 │   │   │   ├── monitor_auto_turn_inflight.rs
 │   │   │   ├── monitor_auto_turn_inflight_tests.rs

@@ -525,7 +525,7 @@ impl Fixture {
 
     async fn turn_start_session(&self) -> Option<Option<String>> {
         let mut core = self.shared.core.lock().await;
-        crate::services::discord::router::load_session_runtime_state(
+        crate::services::discord::session_runtime::load_session_runtime_state(
             &mut core.sessions,
             self.channel,
         )

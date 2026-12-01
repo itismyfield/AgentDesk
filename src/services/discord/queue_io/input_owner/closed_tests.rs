@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use poise::serenity_prelude::ChannelId;
 
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
+use crate::services::discord::queue_io::input_owner::closed::owned;
 use crate::services::discord::{self as discord, inflight};
 use crate::services::provider::ProviderKind;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
@@ -49,7 +50,7 @@ async fn check_repair_resume(owner: bool, first_channel: u64) {
                 .await
                 .unwrap();
         }
-        assert_eq!(super::owned(&shared, channel).await, owner);
+        assert_eq!(owned(&shared, channel).await, owner);
         if row {
             let state = inflight::InflightTurnState::new(
                 provider.clone(),

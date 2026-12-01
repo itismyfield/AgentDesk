@@ -311,8 +311,9 @@ mod legacy_channel_tests {
 
     use super::run_heartbeat_sweep_pass_inner;
     use crate::config::TestEnvVarGuard;
-    use crate::services::discord::health::test_support::{fingerprint, seed_backfill_row};
+    use crate::services::discord::health::test_support::fingerprint;
     use crate::services::discord::inflight::InflightTurnState;
+    use crate::services::discord::test_fixtures::seed_backfill_row;
     use crate::services::provider::ProviderKind;
 
     fn stale_watcher(

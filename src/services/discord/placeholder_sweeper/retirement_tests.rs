@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::http::Method;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::health::test_support::{MockDiscord, age_file, fingerprint};
+use crate::services::discord::health::test_support::{age_file, fingerprint};
 use crate::services::discord::inflight::{inflight_state_path, save_inflight_state};
 use crate::services::discord::placeholder_sweeper::*;
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 
 fn row(channel: u64, panel: bool) -> InflightTurnState {
     let mut row = InflightTurnState::new(
@@ -451,13 +452,15 @@ mod placeholder_sweeper_tick_tests {
     use crate::services::discord::abandon_request_store::{
         self, AbandonEpisodeIdentity, AbandonRecord,
     };
-    use crate::services::discord::health::test_support::{
-        Answer, MockDiscord, age_file, message_json, seed_backfill_row, tree_fingerprint,
-    };
+    use crate::services::discord::health::test_support::{age_file, tree_fingerprint};
     use crate::services::discord::inflight::{InflightTurnState, save_inflight_state};
     use crate::services::discord::placeholder_sweeper::{
         StalledEditTracker, tick::run_placeholder_sweeper_tick,
     };
+    use crate::services::discord::test_fixtures::discord_http::{
+        Answer, MockDiscord, message_json,
+    };
+    use crate::services::discord::test_fixtures::seed_backfill_row;
     use crate::services::discord::{SharedData, runtime_store};
     use crate::services::provider::ProviderKind;
 

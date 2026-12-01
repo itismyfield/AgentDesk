@@ -1,4 +1,15 @@
-use super::*;
+use std::sync::Arc;
+use std::time::Duration;
+
+use poise::serenity_prelude::ChannelId;
+
+use crate::services::discord::SharedData;
+use crate::services::discord::inflight::InflightTurnState;
+use crate::services::discord::live_bridge::{
+    START_WAIT, is_live, register_or_requeue, register_original, retain_original, slot,
+    try_recovery, try_respawn_recovery,
+};
+use crate::services::provider::{CancelToken, ProviderKind};
 
 #[tokio::test]
 async fn same_slot_originals_overlap_and_both_exclude_recovery() {

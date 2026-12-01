@@ -36,4 +36,4 @@ pub mod controller_cutover;
 #[cfg(all(test, unix))]
 mod o_anchor_repost_tests;
 pub(super) mod restart;
-pub(super) mod shared;
+pub mod shared;

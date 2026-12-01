@@ -14,3 +14,7 @@ mod queued_head_inject_tests;
 
 #[path = "turn_finalizer/native_input_tests.rs"]
 mod native_input_tests;
+
+#[cfg(unix)]
+#[path = "queue_io/input_owner/restart_gate_tests.rs"]
+mod restart_gate_tests;

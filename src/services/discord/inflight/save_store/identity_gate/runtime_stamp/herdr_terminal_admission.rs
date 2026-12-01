@@ -281,10 +281,6 @@ fn replay(
 #[path = "herdr_terminal_admission_tests.rs"]
 mod tests;
 
-#[cfg(all(test, unix))]
-#[path = "herdr_terminal_restart_tests.rs"]
-mod restart_tests;
-
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod test_hooks {
     type Hook = Box<dyn FnMut() + Send>;

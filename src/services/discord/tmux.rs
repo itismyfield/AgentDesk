@@ -1587,7 +1587,7 @@ fn persist_watcher_stream_progress(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn finish_restored_watcher_active_turn(
+pub async fn finish_restored_watcher_active_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,

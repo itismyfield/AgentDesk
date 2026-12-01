@@ -69,16 +69,12 @@ impl Env {
         }
     }
 
-    pub(in crate::services::discord) fn dir(&self) -> PathBuf {
+    pub fn dir(&self) -> PathBuf {
         self.root.path().join("runtime").join("discord_inflight")
     }
 
     #[cfg(unix)]
-    pub(in crate::services::discord) async fn with_root<T>(
-        &self,
-        root: &Path,
-        run: impl std::future::Future<Output = T>,
-    ) -> T {
+    pub async fn with_root<T>(&self, root: &Path, run: impl std::future::Future<Output = T>) -> T {
         let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "AGENTDESK_ROOT_DIR",
             root,

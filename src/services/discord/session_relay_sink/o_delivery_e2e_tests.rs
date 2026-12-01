@@ -539,7 +539,7 @@ async fn unretired_supervisor_consumer_preserves_legacy_decode_and_backfill() {
     );
     row.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
     row.current_msg_id = 88010;
-    let row_path = test_support::seed_backfill_row(&row);
+    let row_path = crate::services::discord::test_fixtures::seed_backfill_row(&row);
     let before = test_support::fingerprint(&row_path);
     let payload = transcript(Turn::Claude);
     std::fs::write(&leg.binding.expected_rollout_path, &payload).unwrap();

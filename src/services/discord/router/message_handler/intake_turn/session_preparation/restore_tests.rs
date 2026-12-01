@@ -200,7 +200,7 @@ async fn rebound_session_binding_reaches_claude_resume_launch_args() {
     let (launch_session_id, launch_cwd) = {
         let mut data = shared.core.lock().await;
         let (session_id, _, current_path) =
-            crate::services::discord::router::load_session_runtime_state(
+            crate::services::discord::session_runtime::load_session_runtime_state(
                 &mut data.sessions,
                 channel_id,
             )
@@ -251,11 +251,12 @@ fn absent_resume_binding_keeps_existing_launch_selection() {
         },
     );
 
-    let (session_id, _, cwd) = crate::services::discord::router::load_session_runtime_state(
-        &mut sessions,
-        ChannelId::new(4_794_002),
-    )
-    .expect("existing runtime state");
+    let (session_id, _, cwd) =
+        crate::services::discord::session_runtime::load_session_runtime_state(
+            &mut sessions,
+            ChannelId::new(4_794_002),
+        )
+        .expect("existing runtime state");
     assert_eq!(session_id, None);
     assert_eq!(cwd, expected_cwd);
 }

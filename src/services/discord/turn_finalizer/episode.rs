@@ -3,7 +3,7 @@ use super::*;
 
 mod claim_rejection;
 use claim_rejection::ClaimRejection;
-mod row_retirement;
+pub mod row_retirement;
 use row_retirement::episode_row_miss;
 #[cfg(test)]
 mod row_retirement_tests;

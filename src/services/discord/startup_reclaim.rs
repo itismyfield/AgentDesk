@@ -831,8 +831,8 @@ mod tests {
 
     /// Answers the bot identity and one page per channel holding an old frozen panel and an
     /// old exact placeholder.
-    fn reclaim_answer() -> super::super::health::test_support::Answer {
-        use super::super::health::test_support::message_json;
+    fn reclaim_answer() -> super::super::test_fixtures::discord_http::Answer {
+        use super::super::test_fixtures::discord_http::message_json;
         Arc::new(move |method: &axum::http::Method, path: &str| {
             if method != axum::http::Method::GET {
                 return None;
@@ -860,10 +860,10 @@ mod tests {
     /// per-channel delete budget; the unprotected placeholder behind them is deleted and observed.
     #[test]
     fn orphan_reclaim_skips_terminal_cleanup_protected_placeholders() {
-        use super::super::health::test_support::{Answer, MockDiscord, message_json};
         use super::super::placeholder_cleanup::{
             PlaceholderCleanupOperation, PlaceholderCleanupOutcome, PlaceholderCleanupRecord,
         };
+        use super::super::test_fixtures::discord_http::{Answer, MockDiscord, message_json};
         use crate::test_support::wait::{WAIT_CAP, await_within};
         let _locks = crate::services::observability::lock_env_then_runtime();
         let temp = tempfile::tempdir().unwrap();
@@ -974,7 +974,7 @@ mod tests {
     /// Both startup passes claim a Legacy channel and finalize its frozen panel and placeholder.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn startup_passes_claim_and_reclaim_legacy_channels() {
-        use super::super::health::test_support::MockDiscord;
+        use super::super::test_fixtures::discord_http::MockDiscord;
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let temp = tempfile::tempdir().unwrap();
         let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -1018,9 +1018,9 @@ mod tests {
 
     #[tokio::test]
     async fn startup_outer_sweep_builds_durable_plan_and_keeps_linked_placeholders() {
-        use super::super::health::test_support::{
-            MockDiscord, fingerprint, message_json, seed_backfill_row,
-        };
+        use super::super::health::test_support::fingerprint;
+        use super::super::test_fixtures::discord_http::{MockDiscord, message_json};
+        use super::super::test_fixtures::seed_backfill_row;
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let temp = tempfile::tempdir().unwrap();
         let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

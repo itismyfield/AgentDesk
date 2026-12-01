@@ -1,6 +1,11 @@
-use super::*;
 use crate::config::TestRuntimeRootGuard;
+use crate::services::discord::ChannelId;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
+use crate::services::discord::queue_io::input_owner::restart_gate::{
+    Gate, completed, held, inflight, remember, wait_completed,
+};
+use crate::services::turn_orchestrator::restart_operation::Operation;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct WakeHook(ChannelId);
