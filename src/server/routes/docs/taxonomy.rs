@@ -18,7 +18,9 @@ pub(super) struct SubcategorySummary<'a> {
     pub(super) description: &'static str,
 }
 
-pub(super) const CANONICAL_CATEGORIES: [&str; 8] = [
+macro_rules! __adk_probe_item_21_1 {
+    ($__vis0:vis) => {
+$__vis0 const CANONICAL_CATEGORIES: [&str; 8] = [
     "agents",
     "kanban",
     "dispatches",
@@ -28,6 +30,12 @@ pub(super) const CANONICAL_CATEGORIES: [&str; 8] = [
     "integrations",
     "admin",
 ];
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_21_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_21_1!(pub);
 
 pub(super) fn canonical_category(category: &str) -> &'static str {
     match category {
@@ -63,7 +71,9 @@ pub(super) fn is_canonical_category(category: &str) -> bool {
 // but the default root response now reflects the new GROUP_NAMES hierarchy.
 // ---------------------------------------------------------------------------
 
-pub(super) const GROUP_NAMES: [&str; 8] = [
+macro_rules! __adk_probe_item_66_1 {
+    ($__vis0:vis) => {
+$__vis0 const GROUP_NAMES: [&str; 8] = [
     "runtime",
     "kanban",
     "agents",
@@ -73,11 +83,19 @@ pub(super) const GROUP_NAMES: [&str; 8] = [
     "observability",
     "internal",
 ];
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_66_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_66_1!(pub);
 
 /// Maps a fine-grained endpoint category (the value stored on
 /// `EndpointDoc.subcategory` when present, otherwise `EndpointDoc.category`)
 /// to its owning top-level group.
-pub(super) fn category_to_group(category: &str) -> &'static str {
+macro_rules! __adk_probe_item_80_1 {
+    ($__vis0:vis) => {
+$__vis0 fn category_to_group(category: &str) -> &'static str {
     match category {
         // runtime — turns, sessions, dispatches, server lifecycle, messages
         "dispatches" | "dispatched-sessions" | "sessions" | "messages" => "runtime",
@@ -106,6 +124,12 @@ pub(super) fn category_to_group(category: &str) -> &'static str {
         _ => "internal",
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_80_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_80_1!(pub);
 
 /// Short human-readable description for one of the top-level groups.
 pub(super) fn group_description(group: &str) -> &'static str {
@@ -132,16 +156,26 @@ pub(super) fn group_description(group: &str) -> &'static str {
 
 /// Returns the effective fine-grained category for an endpoint (subcategory if
 /// present, otherwise canonical category).
-pub(super) fn effective_category(endpoint: &EndpointDoc) -> &str {
+macro_rules! __adk_probe_item_135_1 {
+    ($__vis0:vis) => {
+$__vis0 fn effective_category(endpoint: &EndpointDoc) -> &str {
     endpoint
         .subcategory
         .as_deref()
         .unwrap_or(&endpoint.category)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_135_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_135_1!(pub);
 
 /// For a given top-level group, return the list of distinct fine-grained
 /// categories under it plus their endpoint counts, in a deterministic order.
-pub(super) fn categories_for_group<'a>(
+macro_rules! __adk_probe_item_144_1 {
+    ($__vis0:vis) => {
+$__vis0 fn categories_for_group<'a>(
     endpoints: &'a [EndpointDoc],
     group: &str,
 ) -> Vec<(&'a str, usize)> {
@@ -154,6 +188,12 @@ pub(super) fn categories_for_group<'a>(
     }
     counts.into_iter().collect()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_144_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_144_1!(pub);
 
 pub(super) fn category_description(category: &str) -> &'static str {
     match category {

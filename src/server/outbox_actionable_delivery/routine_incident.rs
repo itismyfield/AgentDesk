@@ -32,7 +32,9 @@ const PRE_POST_REFUSALS: [&str; 6] = [
     "invalid_attachment",
 ];
 
-fn outcome(status: &str, body: &str) -> Outcome {
+macro_rules! __adk_probe_item_27_1 {
+    ($__vis0:vis) => {
+$__vis0 fn outcome(status: &str, body: &str) -> Outcome {
     if status == "200 OK" {
         let response = serde_json::from_str::<serde_json::Value>(body).ok();
         let skipped = response
@@ -57,6 +59,12 @@ fn outcome(status: &str, body: &str) -> Outcome {
         Outcome::MayHaveSent
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_27_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_27_1!(pub);
 
 macro_rules! __adk_probe_item_53_1 {
     ($__vis0:vis) => {

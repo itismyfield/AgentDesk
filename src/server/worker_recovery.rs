@@ -131,13 +131,21 @@ impl RecoveryClassification {
     }
 }
 
+macro_rules! __adk_probe_item_87_1 {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis) => {
 #[derive(Debug, Clone)]
 struct WorkerRecoveryState {
-    recent_restart_count: usize,
-    last_reason: &'static str,
-    classification: RecoveryClassification,
-    observed_at: Instant,
+    $__vis0 recent_restart_count: usize,
+    $__vis1 last_reason: &'static str,
+    $__vis2 classification: RecoveryClassification,
+    $__vis3 observed_at: Instant,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_87_1!(, , , );
+#[cfg(feature = "test-support")]
+__adk_probe_item_87_1!(pub, pub, pub, pub);
 
 impl WorkerRecoveryState {
     /// #4515 PR2 (§9.5): informational states expire on read; the fatal
@@ -157,11 +165,19 @@ pub(crate) enum RecoveryReasonSeverity {
 
 /// #4515 PR2: a status-worsening recovery reason for `/api/health`. Flapping is
 /// deliberately excluded (surfaced via [`recovery_flapping_info`] instead).
+macro_rules! __adk_probe_item_113_1 {
+    ($__vis0:vis, $__vis1:vis) => {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryHealthReason {
-    pub(crate) reason: String,
-    pub(crate) severity: RecoveryReasonSeverity,
+    $__vis0 reason: String,
+    $__vis1 severity: RecoveryReasonSeverity,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_113_1!(pub(crate), pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_113_1!(pub, pub);
 
 /// #4515 PR3: context handed to the fatal hook when a restart budget is
 /// exhausted.
@@ -600,18 +616,18 @@ fn commit_fatal_exit(record: &FatalExhaustionRecord, shutdown: &Arc<AtomicBool>)
 }
 
 macro_rules! __adk_probe_item_507_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis) => {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 $__vis0 struct FatalExitLedgerEntry {
-    worker: String,
+    $__vis1 worker: String,
     observed_unix_ms: i64,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_507_1!();
+__adk_probe_item_507_1!(, );
 #[cfg(feature = "test-support")]
-__adk_probe_item_507_1!(pub);
+__adk_probe_item_507_1!(pub, pub);
 
 fn fatal_exit_ledger_path() -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join(FATAL_EXIT_LEDGER_FILE))

@@ -350,7 +350,9 @@ pub async fn create_issue(
     .await
 }
 
-async fn create_issue_with_check<F, Fut>(
+macro_rules! __adk_probe_item_326_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn create_issue_with_check<F, Fut>(
     State(state): State<AppState>,
     Json(body): Json<CreateIssueBody>,
     check: F,
@@ -587,6 +589,12 @@ where
         )),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_326_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_326_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

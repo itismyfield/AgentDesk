@@ -187,7 +187,9 @@ fn bearer_token_matches(config: &crate::config::Config, headers: &HeaderMap) -> 
     crate::utils::auth::constant_time_token_eq(expected_token, supplied)
 }
 
-fn discord_control_endpoints_allowed(
+macro_rules! __adk_probe_item_164_1 {
+    ($__vis0:vis) => {
+$__vis0 fn discord_control_endpoints_allowed(
     config: &crate::config::Config,
     peer_addr: Option<SocketAddr>,
     headers: &HeaderMap,
@@ -198,8 +200,16 @@ fn discord_control_endpoints_allowed(
 
     bearer_token_matches(config, headers)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_164_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_164_1!(pub);
 
-fn discord_send_caller_class(peer_addr: SocketAddr, headers: &HeaderMap) -> SendCallerClass {
+macro_rules! __adk_probe_item_176_1 {
+    ($__vis0:vis) => {
+$__vis0 fn discord_send_caller_class(peer_addr: SocketAddr, headers: &HeaderMap) -> SendCallerClass {
     let source_header = headers.get(X_AGENTDESK_SOURCE);
     let header_class = source_header
         .and_then(|value| value.to_str().ok())
@@ -215,6 +225,12 @@ fn discord_send_caller_class(peer_addr: SocketAddr, headers: &HeaderMap) -> Send
         None => SendCallerClass::Unknown,
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_176_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_176_1!(pub);
 
 fn with_latest_startup_doctor(mut json: serde_json::Value, detailed: bool) -> serde_json::Value {
     let doctor = crate::cli::doctor::startup::latest_startup_doctor_health_json(detailed);
@@ -312,13 +328,21 @@ fn delivery_record_rollout_health_json() -> serde_json::Value {
     outbound::delivery_record_rollout_health_json()
 }
 
-fn stale_mailbox_repair_applied(
+macro_rules! __adk_probe_item_289_1 {
+    ($__vis0:vis) => {
+$__vis0 fn stale_mailbox_repair_applied(
     removed_token: bool,
     inflight_cleared: bool,
     session_disconnected_count: usize,
 ) -> bool {
     removed_token || inflight_cleared || session_disconnected_count > 0
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_289_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_289_1!(pub);
 
 /// Whether the optional mailbox-registry purge may run after a stale-mailbox
 /// repair, and the skip reason to report when it may not.

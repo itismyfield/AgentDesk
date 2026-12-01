@@ -83,7 +83,9 @@ struct DiscoveryResult {
     any_root_errored: bool,
 }
 
-pub(super) fn skill_roots(
+macro_rules! __adk_probe_item_86_1 {
+    ($__vis0:vis) => {
+$__vis0 fn skill_roots(
     runtime_root: Option<PathBuf>,
     home: Option<PathBuf>,
 ) -> Vec<(PathBuf, SkillRootKind)> {
@@ -127,6 +129,12 @@ pub(super) fn skill_roots(
     }
     roots
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_86_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_86_1!(pub);
 
 fn discover_skills_from_disk() -> DiscoveryResult {
     let runtime_root = crate::config::runtime_root();

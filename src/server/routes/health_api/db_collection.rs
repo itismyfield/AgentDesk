@@ -17,9 +17,17 @@ use super::runtime_profile::cluster_standby_without_gateway;
 /// Every database read of one health request ends by the request start plus this.
 pub(super) const HEALTH_DB_BUDGET: Duration = Duration::from_millis(1_500);
 
-pub(super) fn deadline() -> Instant {
+macro_rules! __adk_probe_item_20_1 {
+    ($__vis0:vis) => {
+$__vis0 fn deadline() -> Instant {
     Instant::now() + HEALTH_DB_BUDGET
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_20_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_20_1!(pub);
 
 /// A read that waits on the snapshot: never started once the deadline has passed.
 enum Late<T> {

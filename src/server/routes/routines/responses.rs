@@ -117,12 +117,20 @@ pub(super) async fn routine_view(store: &RoutineStore, routine: RoutineRecord) -
     Ok(view)
 }
 
-pub(super) fn store_error(error: anyhow::Error) -> AppError {
+macro_rules! __adk_probe_item_112_1 {
+    ($__vis0:vis) => {
+$__vis0 fn store_error(error: anyhow::Error) -> AppError {
     if is_resume_routine_requires_next_due_at(&error) {
         return AppError::conflict(error.to_string());
     }
     AppError::internal(error.to_string()).with_code(ErrorCode::Database)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_112_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_112_1!(pub);
 
 pub(super) fn session_control_error(error: anyhow::Error) -> AppError {
     let message = error.to_string();

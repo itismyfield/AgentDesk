@@ -120,13 +120,21 @@ impl WorkerStartStage {
     }
 }
 
+macro_rules! __adk_probe_item_113_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WorkerRestartBudget {
+$__vis0 struct WorkerRestartBudget {
     pub(crate) max_restarts: u32,
     pub(crate) window: Duration,
     pub(crate) initial_backoff: Duration,
     pub(crate) max_backoff: Duration,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_113_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_113_1!(pub);
 
 macro_rules! __adk_probe_item_120_1 {
     ($__vis0:vis) => {
@@ -181,11 +189,19 @@ impl WorkerShutdownPolicy {
     }
 }
 
+macro_rules! __adk_probe_item_166_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WorkerExecutionScope {
+$__vis0 enum WorkerExecutionScope {
     LeaderOnly,
     WorkerLocal,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_166_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_166_1!(pub);
 
 impl WorkerExecutionScope {
     pub(crate) const fn as_doc_str(self) -> &'static str {
@@ -221,7 +237,9 @@ __adk_probe_item_181_1!(pub(crate));
 #[cfg(feature = "test-support")]
 __adk_probe_item_181_1!(pub);
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
+macro_rules! __adk_probe_item_197_1 {
+    ($__vis0:vis) => {
+$__vis0 const WORKER_SPECS: [WorkerSpec; 14] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -453,6 +471,12 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
         notes: "Starts after the broadcast sender exists because it owns the shared batch buffer",
     },
 ];
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_197_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_197_1!(pub);
 
 enum WorkerHandle {
     Tokio {
@@ -535,7 +559,9 @@ struct RunningWorker {
     _handle: WorkerHandle,
 }
 
-pub(crate) struct SupervisedWorkerRegistry {
+macro_rules! __adk_probe_item_495_1 {
+    ($__vis0:vis) => {
+$__vis0 struct SupervisedWorkerRegistry {
     config: Config,
     engine: PolicyEngine,
     health_registry: Option<Arc<HealthRegistry>>,
@@ -544,6 +570,12 @@ pub(crate) struct SupervisedWorkerRegistry {
     shutdown: Arc<AtomicBool>,
     running: Vec<RunningWorker>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_495_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_495_1!(pub);
 
 impl Drop for SupervisedWorkerRegistry {
     fn drop(&mut self) {

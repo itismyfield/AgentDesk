@@ -27,7 +27,9 @@ const MAX_WARN_KEYS: usize = 1024;
 
 /// Handlers that take the body as raw `Bytes` and parse JSON themselves, so no
 /// `Json` extractor checks the media type. `{}` matches one path segment.
-pub(crate) const RAW_JSON_ROUTES: &[&str] = &[
+macro_rules! __adk_probe_item_30_1 {
+    ($__vis0:vis) => {
+$__vis0 const RAW_JSON_ROUTES: &[&str] = &[
     "/api/agents/{}/turn/deliver",
     "/api/inflight/rebind",
     "/api/doctor/stale-mailbox/repair",
@@ -41,14 +43,28 @@ pub(crate) const RAW_JSON_ROUTES: &[&str] = &[
     "/api/queue/reset-global",
     "/api/queue/pause",
 ];
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_30_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_30_1!(pub);
 
+macro_rules! __adk_probe_item_46_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Violation {
+$__vis0 enum Violation {
     HostNotAllowed,
     CrossSite,
     OriginNotAllowed,
     JsonBodyRequired,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_46_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_46_1!(pub);
 
 impl Violation {
     pub(crate) fn code(self) -> &'static str {
@@ -68,13 +84,21 @@ impl Violation {
     }
 }
 
+macro_rules! __adk_probe_item_72_1 {
+    ($__vis0:vis) => {
 #[derive(Clone)]
-pub(crate) struct BrowserGuard {
+$__vis0 struct BrowserGuard {
     mode: BrowserGuardMode,
     hosts: Arc<HostAllowlist>,
     flagged_total: Arc<AtomicU64>,
     last_warned: Arc<Mutex<HashMap<String, Instant>>>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_72_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_72_1!(pub);
 
 impl BrowserGuard {
     pub(crate) fn new(config: &Config) -> Self {
@@ -228,7 +252,9 @@ fn is_json(headers: &HeaderMap) -> bool {
         .is_some_and(|media| media == "application/json" || media.ends_with("+json"))
 }
 
-pub(crate) fn is_raw_json_route(path: &str) -> bool {
+macro_rules! __adk_probe_item_231_1 {
+    ($__vis0:vis) => {
+$__vis0 fn is_raw_json_route(path: &str) -> bool {
     RAW_JSON_ROUTES.iter().any(|template| {
         let mut want = template.split('/');
         let mut got = path.split('/');
@@ -242,3 +268,9 @@ pub(crate) fn is_raw_json_route(path: &str) -> bool {
         }
     })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_231_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_231_1!(pub);

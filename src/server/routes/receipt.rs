@@ -106,17 +106,17 @@ impl CacheState {
 }
 
 macro_rules! __adk_probe_item_81_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis) => {
 $__vis0 struct TokenAnalyticsCacheResult {
-    pub(crate) data: Arc<receipt::TokenAnalyticsData>,
-    pub(crate) cache_state: CacheState,
+    $__vis1 data: Arc<receipt::TokenAnalyticsData>,
+    $__vis2 cache_state: CacheState,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_81_1!(pub(crate));
+__adk_probe_item_81_1!(pub(crate), pub(crate), pub(crate));
 #[cfg(feature = "test-support")]
-__adk_probe_item_81_1!(pub);
+__adk_probe_item_81_1!(pub, pub, pub);
 
 /// The cached entry and whether it is still within the TTL.
 macro_rules! __adk_probe_item_87_1 {

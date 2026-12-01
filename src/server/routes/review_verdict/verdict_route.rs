@@ -64,7 +64,9 @@ fn request_suppresses_followup_outbox(headers: &HeaderMap) -> bool {
 /// misconfiguration) or when the resolved commit is not a valid SHA (#3863).
 /// Git or filesystem failures are logged but not fatal — the marker is
 /// best-effort when commit is not explicitly provided.
-fn stamp_review_passed_marker(reviewed_commit: Option<&str>) -> Result<(), String> {
+macro_rules! __adk_probe_item_67_1 {
+    ($__vis0:vis) => {
+$__vis0 fn stamp_review_passed_marker(reviewed_commit: Option<&str>) -> Result<(), String> {
     let commit = if let Some(c) = reviewed_commit {
         c.to_string()
     } else {
@@ -100,6 +102,12 @@ fn stamp_review_passed_marker(reviewed_commit: Option<&str>) -> Result<(), Strin
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_67_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_67_1!(pub);
 
 fn normalize_review_notes(text: &str) -> String {
     text.split_whitespace()

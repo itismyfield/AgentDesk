@@ -86,22 +86,24 @@ pub(crate) struct ManifestAuditRequest {
 }
 
 macro_rules! __adk_probe_item_41_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis) => {
 #[derive(Debug, Default)]
 $__vis0 struct ManifestAuditReport {
-    findings: Vec<Value>,
-    skipped: BTreeSet<&'static str>,
+    $__vis1 findings: Vec<Value>,
+    $__vis2 skipped: BTreeSet<&'static str>,
     inspection_errors: Vec<Value>,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_41_1!(pub(crate));
+__adk_probe_item_41_1!(pub(crate), , );
 #[cfg(feature = "test-support")]
-__adk_probe_item_41_1!(pub);
+__adk_probe_item_41_1!(pub, pub, pub);
 
+macro_rules! __adk_probe_item_47_1 {
+    ($__vis0:vis, $__vis1:vis) => {
 impl ManifestAuditReport {
-    pub(crate) fn to_json(&self) -> Value {
+    $__vis0 fn to_json(&self) -> Value {
         json!({
             // False while any premise is unconfirmed, so empty `findings` never reads as clean.
             "audited": self.skipped.is_empty(),
@@ -111,7 +113,7 @@ impl ManifestAuditReport {
         })
     }
 
-    pub(crate) fn warning(&self) -> Option<String> {
+    $__vis1 fn warning(&self) -> Option<String> {
         if self.findings.is_empty() && self.skipped.is_empty() {
             return None;
         }
@@ -129,6 +131,12 @@ impl ManifestAuditReport {
             .push(json!({"reason": reason, "path": path.display().to_string()}));
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_47_1!(pub(crate), pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_47_1!(pub, pub);
 
 /// `version` and `global_core_skills` are declared, as in `runtime_layout::skill_sync`,
 /// so `#[serde(flatten)]` does not sweep them into the legacy map and fail to type them.

@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 mod group_response;
 #[cfg(feature = "test-support")]
 pub mod group_response;
+#[cfg(not(feature = "test-support"))]
 mod guides;
+#[cfg(feature = "test-support")]
+pub mod guides;
 #[cfg(not(feature = "test-support"))]
 mod inventory;
 #[cfg(feature = "test-support")]

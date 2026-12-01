@@ -9,12 +9,20 @@ mod thread;
 
 use crate::services::discord::health::{HealthRegistry, ThreadTurnRuntime};
 
+macro_rules! __adk_probe_item_12_1 {
+    ($__vis0:vis, $__vis1:vis) => {
 pub(super) struct AgentTurnTarget {
-    pub(super) provider: ProviderKind,
+    $__vis0 provider: ProviderKind,
     pub(super) primary_channel: String,
-    pub(super) channel_id: u64,
+    $__vis1 channel_id: u64,
     pub(super) thread: Option<ThreadTurnRuntime>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_12_1!(pub(super), pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_12_1!(pub, pub);
 
 impl AgentTurnTarget {
     pub(super) fn logical_channel(&self) -> u64 {

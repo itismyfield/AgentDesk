@@ -62,7 +62,10 @@ pub(crate) async fn run_orphan_token_auto_heal_pass_for_tests(
 }
 mod relay_dead_reattach;
 mod relay_progress;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod role_expected;
+#[cfg(feature = "test-support")]
+pub mod role_expected;
 mod routine_process;
 mod routine_reset;
 pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
@@ -193,7 +196,10 @@ pub(crate) use recovery::{
 pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
 #[cfg(test)]
 pub(crate) use runtime_resolve::owner_runtime_for_tests;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod routine_ports;
+#[cfg(feature = "test-support")]
+pub mod routine_ports;
 pub use runtime_resolve::resolve_bot_http;
 use runtime_resolve::{resolve_direct_channel_runtime, resolve_direct_channel_shared};
 pub(crate) use runtime_resolve::{resolve_intake_worker_runtime, resolve_utility_bot_http};
@@ -426,6 +432,8 @@ impl UtilityBotUserIdResolution {
     }
 }
 
+macro_rules! __adk_probe_item_429_1 {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis, $__vis4:vis) => {
 impl HealthRegistry {
     #[cfg(test)]
     pub(in crate::services::discord) fn age_for_tests(&mut self, seconds: i64) {
@@ -495,17 +503,17 @@ impl HealthRegistry {
         self.utility_bot_http_clone(UtilityBotRole::Announce).await
     }
 
-    pub(crate) async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
+    $__vis0 async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Standby)
             .await;
     }
 
-    pub(crate) async fn register_worker(&self, name: String, shared: Arc<SharedData>) {
+    $__vis1 async fn register_worker(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Worker)
             .await;
     }
 
-    pub(crate) async fn all_providers_are_standby(&self) -> bool {
+    $__vis2 async fn all_providers_are_standby(&self) -> bool {
         let providers = self.providers.lock().await;
         !providers.is_empty()
             && providers
@@ -522,7 +530,7 @@ impl HealthRegistry {
             .collect()
     }
 
-    pub(crate) async fn register(&self, name: String, shared: Arc<SharedData>) {
+    $__vis3 async fn register(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Gateway)
             .await;
     }
@@ -682,7 +690,7 @@ impl HealthRegistry {
     }
 
     /// Bot token hashes of the runtimes registered under `provider`, sorted and deduplicated.
-    pub(crate) async fn registered_token_hashes(&self, provider: &ProviderKind) -> Vec<String> {
+    $__vis4 async fn registered_token_hashes(&self, provider: &ProviderKind) -> Vec<String> {
         let mut hashes: Vec<String> = self
             .providers
             .lock()
@@ -994,6 +1002,12 @@ impl HealthRegistry {
         true
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_429_1!(pub(crate), pub(crate), pub(crate), pub(crate), pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_429_1!(pub, pub, pub, pub, pub);
 
 #[cfg(test)]
 #[path = "health/registry_tests.rs"]

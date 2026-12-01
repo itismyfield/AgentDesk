@@ -37,7 +37,9 @@ __adk_probe_item_30_1!();
 #[cfg(feature = "test-support")]
 __adk_probe_item_30_1!(pub);
 
-fn validate_update_card_fields(body: &UpdateCardBody) -> Result<bool, String> {
+macro_rules! __adk_probe_item_32_1 {
+    ($__vis0:vis) => {
+$__vis0 fn validate_update_card_fields(body: &UpdateCardBody) -> Result<bool, String> {
     let has_non_status_updates = body.title.is_some()
         || body.priority.is_some()
         || body.assignee_agent_id.is_some()
@@ -68,6 +70,12 @@ fn validate_update_card_fields(body: &UpdateCardBody) -> Result<bool, String> {
 
     Ok(has_non_status_updates)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_32_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_32_1!(pub);
 
 fn apply_deferred_dod_changes(current: Option<String>, body: DeferDodBody) -> serde_json::Value {
     let mut dod: serde_json::Value = current

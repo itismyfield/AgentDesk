@@ -21,6 +21,8 @@ pub struct FailedQuery {
     ids: String,
 }
 
+macro_rules! __adk_probe_item_26_1 {
+    ($__vis0:vis) => {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RedriveRequest {
@@ -28,8 +30,14 @@ pub struct RedriveRequest {
     idempotency_key: String,
     reason: String,
     #[serde(default = "default_dry_run")]
-    dry_run: bool,
+    $__vis0 dry_run: bool,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_26_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_26_1!(pub);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,7 +53,9 @@ fn default_dry_run() -> bool {
     true
 }
 
-fn exact_ids(ids: Vec<i64>) -> Result<Vec<i64>, &'static str> {
+macro_rules! __adk_probe_item_48_1 {
+    ($__vis0:vis) => {
+$__vis0 fn exact_ids(ids: Vec<i64>) -> Result<Vec<i64>, &'static str> {
     if ids.is_empty() {
         return Err("ids must contain at least one exact message_outbox id");
     }
@@ -61,8 +71,16 @@ fn exact_ids(ids: Vec<i64>) -> Result<Vec<i64>, &'static str> {
     }
     Ok(unique.into_iter().collect())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_48_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_48_1!(pub);
 
-fn query_ids(value: &str) -> Result<Vec<i64>, &'static str> {
+macro_rules! __adk_probe_item_65_1 {
+    ($__vis0:vis) => {
+$__vis0 fn query_ids(value: &str) -> Result<Vec<i64>, &'static str> {
     if value.trim().is_empty() {
         return Err("ids query parameter is required");
     }
@@ -73,6 +91,12 @@ fn query_ids(value: &str) -> Result<Vec<i64>, &'static str> {
         .map_err(|_| "ids must be a comma-separated list of positive integers")?;
     exact_ids(parsed)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_65_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_65_1!(pub);
 
 #[allow(clippy::result_large_err)]
 fn control_allowed(state: &AppState, peer: SocketAddr) -> Result<(), Response> {
@@ -87,7 +111,9 @@ fn control_allowed(state: &AppState, peer: SocketAddr) -> Result<(), Response> {
     }
 }
 
-fn normalized_monitor_alert(
+macro_rules! __adk_probe_item_90_1 {
+    ($__vis0:vis) => {
+$__vis0 fn normalized_monitor_alert(
     request: MonitorAlertRequest,
 ) -> Result<(String, String, String, &'static str, &'static str), &'static str> {
     let target = request.target.trim();
@@ -141,6 +167,12 @@ fn normalized_monitor_alert(
         bot,
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_90_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_90_1!(pub);
 
 pub async fn enqueue_monitor_alert(
     State(state): State<AppState>,

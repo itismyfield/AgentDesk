@@ -437,7 +437,9 @@ pub(super) async fn list_agents(
     ))
 }
 
-pub(super) async fn get_agent(
+macro_rules! __adk_probe_item_416_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn get_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
@@ -459,8 +461,16 @@ pub(super) async fn get_agent(
         "postgres pool unavailable",
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_416_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_416_1!(pub);
 
-pub(super) async fn create_agent(
+macro_rules! __adk_probe_item_439_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn create_agent(
     State(state): State<AppState>,
     Json(body): Json<CreateAgentBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
@@ -523,9 +533,17 @@ pub(super) async fn create_agent(
         "postgres pool unavailable",
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_439_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_439_1!(pub);
 
+macro_rules! __adk_probe_item_504_1 {
+    ($__vis0:vis) => {
 #[allow(clippy::type_complexity)]
-pub(super) async fn update_agent(
+$__vis0 async fn update_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateAgentBody>,
@@ -750,6 +768,12 @@ pub(super) async fn update_agent(
         "postgres pool unavailable",
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_504_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_504_1!(pub);
 
 async fn load_duplicate_source_pg(
     pool: &sqlx::PgPool,
@@ -795,7 +819,9 @@ __adk_probe_item_737_1!();
 #[cfg(feature = "test-support")]
 __adk_probe_item_737_1!(pub);
 
-pub(super) async fn duplicate_agent(
+macro_rules! __adk_probe_item_766_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn duplicate_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<DuplicateAgentBody>,
@@ -948,8 +974,16 @@ pub(super) async fn duplicate_agent(
         })),
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_766_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_766_1!(pub);
 
-pub(super) async fn delete_agent(
+macro_rules! __adk_probe_item_920_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn delete_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
@@ -983,6 +1017,12 @@ pub(super) async fn delete_agent(
         "postgres pool unavailable",
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_920_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_920_1!(pub);
 
 #[derive(Deserialize)]
 pub(super) struct ListSessionsQuery {

@@ -27,7 +27,15 @@ mod protocol;
 use dto::*;
 use protocol::{body, id, store_error};
 
-pub(super) const BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
+macro_rules! __adk_probe_item_27_1 {
+    ($__vis0:vis) => {
+$__vis0 const BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_27_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_27_1!(pub);
 
 fn pool(state: &AppState) -> AppResult<&sqlx::PgPool> {
     state.pg_pool_ref().ok_or_else(|| {

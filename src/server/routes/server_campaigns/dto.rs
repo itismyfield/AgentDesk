@@ -24,12 +24,20 @@ pub(in crate::server::routes) struct Edit {
     pub change: Option<ChangeReason>,
 }
 
+macro_rules! __adk_probe_item_29_1 {
+    ($__vis0:vis) => {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::server::routes) struct CommandRequest {
+$__vis0 struct CommandRequest {
     pub idempotency_key: String,
     pub command: PublicCommand,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_29_1!(pub(in crate::server::routes));
+#[cfg(feature = "test-support")]
+__adk_probe_item_29_1!(pub);
 
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]

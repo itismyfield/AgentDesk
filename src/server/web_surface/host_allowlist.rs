@@ -38,14 +38,14 @@ const TAILSCALE_CLI: &[&str] = &[
 ];
 
 macro_rules! __adk_probe_item_24_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis) => {
 $__vis0 struct HostAllowlist {
     names: RwLock<HashSet<String>>,
     // First label of `<label>.<tailnet>.ts.net` when the CLI cannot be queried.
     ts_net_label: Option<String>,
     configured_ips: HashSet<IpAddr>,
     local_ips: RwLock<HashSet<IpAddr>>,
-    ips_refreshed: Mutex<Instant>,
+    $__vis1 ips_refreshed: Mutex<Instant>,
     tailscale_queried: Mutex<Option<Instant>>,
     discover: bool,
     #[cfg(test)]
@@ -54,12 +54,14 @@ $__vis0 struct HostAllowlist {
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_24_1!(pub(crate));
+__adk_probe_item_24_1!(pub(crate), );
 #[cfg(feature = "test-support")]
-__adk_probe_item_24_1!(pub);
+__adk_probe_item_24_1!(pub, pub);
 
+macro_rules! __adk_probe_item_37_1 {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis) => {
 impl HostAllowlist {
-    pub(crate) fn from_config(config: &Config) -> Arc<Self> {
+    $__vis0 fn from_config(config: &Config) -> Arc<Self> {
         let mut names: HashSet<String> = ["localhost"].into_iter().map(String::from).collect();
         let os_name = sysinfo::System::host_name().map(|name| normalize_name(&name));
         let short = os_name
@@ -91,8 +93,8 @@ impl HostAllowlist {
         allowlist
     }
 
-    #[cfg(test)]
-    pub(crate) fn fixed(names: &[&str], ips: &[IpAddr], ts_net_label: Option<&str>) -> Arc<Self> {
+    #[cfg(any(test, feature = "test-support"))]
+    $__vis1 fn fixed(names: &[&str], ips: &[IpAddr], ts_net_label: Option<&str>) -> Arc<Self> {
         Arc::new(Self {
             names: RwLock::new(names.iter().map(|name| normalize_name(name)).collect()),
             ts_net_label: ts_net_label.map(str::to_string),
@@ -106,7 +108,7 @@ impl HostAllowlist {
     }
 
     /// `host` is a Host header value or URI authority (`name[:port]`, `[v6][:port]`).
-    pub(crate) fn host_allowed(self: &Arc<Self>, host: &str) -> bool {
+    $__vis2 fn host_allowed(self: &Arc<Self>, host: &str) -> bool {
         let Some((name, _)) = split_authority(host) else {
             return false;
         };
@@ -118,7 +120,7 @@ impl HostAllowlist {
 
     /// Same origin as the validated Host, or an exact allowlisted origin host. The
     /// `*.ts.net` fallback is not used here: it only guards Host against rebinding.
-    pub(crate) fn origin_allowed(self: &Arc<Self>, origin: &str, host: Option<&str>) -> bool {
+    $__vis3 fn origin_allowed(self: &Arc<Self>, origin: &str, host: Option<&str>) -> bool {
         let Ok(url) = url::Url::parse(origin) else {
             return false;
         };
@@ -238,6 +240,12 @@ impl HostAllowlist {
         tailscale_status().await
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_37_1!(pub(crate), pub(crate), pub(crate), pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_37_1!(pub, pub, pub, pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
@@ -366,7 +374,9 @@ mod tests {
 #[cfg(test)]
 __adk_upper_server_web_surface_host_allowlist_tests!();
 
-pub(crate) fn configured_hosts(config: &Config) -> (Vec<String>, HashSet<IpAddr>) {
+macro_rules! __adk_probe_item_345_1 {
+    ($__vis0:vis) => {
+$__vis0 fn configured_hosts(config: &Config) -> (Vec<String>, HashSet<IpAddr>) {
     let mut names = Vec::new();
     let mut ips = HashSet::new();
     let host = config.server.host.trim();
@@ -403,6 +413,12 @@ pub(crate) fn configured_hosts(config: &Config) -> (Vec<String>, HashSet<IpAddr>
     ips.retain(|ip| !ip.is_unspecified());
     (names, ips)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_345_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_345_1!(pub);
 
 /// `(name, port)` with the name lowercased and any trailing dot removed.
 fn split_authority(value: &str) -> Option<(String, Option<u16>)> {
@@ -457,7 +473,9 @@ async fn tailscale_status() -> Option<serde_json::Value> {
     None
 }
 
-pub(crate) fn parse_tailscale_self(status: &serde_json::Value) -> (Vec<String>, Vec<IpAddr>) {
+macro_rules! __adk_probe_item_436_1 {
+    ($__vis0:vis) => {
+$__vis0 fn parse_tailscale_self(status: &serde_json::Value) -> (Vec<String>, Vec<IpAddr>) {
     let own = &status["Self"];
     let mut names = Vec::new();
     if let Some(dns) = own["DNSName"]
@@ -478,3 +496,9 @@ pub(crate) fn parse_tailscale_self(status: &serde_json::Value) -> (Vec<String>, 
         .collect();
     (names, ips)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_436_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_436_1!(pub);

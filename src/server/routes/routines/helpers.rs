@@ -152,7 +152,9 @@ pub(super) fn fallback_name(script_ref: &str) -> String {
         .to_string()
 }
 
-pub(super) fn initial_attach_status(script_ref: &str) -> &'static str {
+macro_rules! __adk_probe_item_147_1 {
+    ($__vis0:vis) => {
+$__vis0 fn initial_attach_status(script_ref: &str) -> &'static str {
     if script_ref == PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF {
         "enabled"
     } else if is_migrated_launchd_script_ref(script_ref) {
@@ -161,14 +163,28 @@ pub(super) fn initial_attach_status(script_ref: &str) -> &'static str {
         "enabled"
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_147_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_147_1!(pub);
 
-pub(super) fn normalize_script_ref(script_ref: &str) -> AppResult<String> {
+macro_rules! __adk_probe_item_157_1 {
+    ($__vis0:vis) => {
+$__vis0 fn normalize_script_ref(script_ref: &str) -> AppResult<String> {
     let normalized = script_ref.trim().replace('\\', "/");
     if normalized.is_empty() {
         return Err(AppError::bad_request("script_ref is required"));
     }
     Ok(normalized)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_157_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_157_1!(pub);
 
 pub(super) fn validate_execution_strategy_request(strategy: &str) -> AppResult<()> {
     match strategy {
@@ -189,13 +205,21 @@ pub(super) fn validate_run_status_filter(status: &str) -> AppResult<()> {
 }
 
 /// Applies the public routine-run paging policy before store-level clamping.
-pub(super) fn normalize_routine_run_limit(limit: Option<i64>) -> i64 {
+macro_rules! __adk_probe_item_184_1 {
+    ($__vis0:vis) => {
+$__vis0 fn normalize_routine_run_limit(limit: Option<i64>) -> i64 {
     const DEFAULT_LIMIT: i64 = 20;
 
     let requested = limit.unwrap_or(DEFAULT_LIMIT).max(0);
     let requested = usize::try_from(requested).unwrap_or(usize::MAX);
     clamp_api_limit(Some(requested)) as i64
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_184_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_184_1!(pub);
 
 pub(super) fn validate_schedule_request(schedule: Option<&str>) -> AppResult<()> {
     let Some(schedule) = schedule else {

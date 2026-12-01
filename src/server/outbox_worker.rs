@@ -1,6 +1,9 @@
 //! Background drain for durable message outbox and detached terminal custody.
 
+#[cfg(not(feature = "test-support"))]
 pub(super) mod claim;
+#[cfg(feature = "test-support")]
+pub mod claim;
 
 use super::{drain_message_outbox_batch_once, outbox_actionable_delivery};
 use crate::services::discord::health::HealthRegistry;

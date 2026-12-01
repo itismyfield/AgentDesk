@@ -29,7 +29,10 @@ mod delivery_lease_key;
 use adk_discord::services::discord::destructive_cancel_gate;
 use adk_discord::services::discord::discord_io;
 pub(crate) use adk_discord::services::discord::dispatch_policy;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod e2e_control;
+#[cfg(feature = "test-support")]
+pub mod e2e_control;
 use adk_discord::services::discord::footer_retirement;
 use adk_discord::services::discord::footer_view_reconciler;
 pub(crate) use adk_discord::services::discord::formatting;
@@ -82,7 +85,10 @@ use adk_discord::services::discord::readopted_mailbox_ledger;
 use adk_discord::services::discord::relay_coord;
 use adk_discord::services::discord::relay_health;
 use adk_engine::services::discord::recovery_known_ids;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod relay_recovery;
+#[cfg(feature = "test-support")]
+pub mod relay_recovery;
 use adk_discord::services::discord::replace_outcome_policy;
 pub(crate) use adk_runtime::services::discord::response_sanitizer;
 // #3983 item4: one-shot top session banner emit + dual-path (sink/watcher) de-dup.

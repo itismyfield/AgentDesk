@@ -28,7 +28,9 @@ mod routing_notice;
 #[path = "outbox_actionable_delivery/session_notice.rs"]
 mod session_notice;
 
-fn should_fallback_to_notify(
+macro_rules! __adk_probe_item_27_1 {
+    ($__vis0:vis) => {
+$__vis0 fn should_fallback_to_notify(
     status: &str,
     primary_bot: &str,
     source: &str,
@@ -38,6 +40,12 @@ fn should_fallback_to_notify(
         && primary_bot == crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
         && crate::services::message_outbox::is_actionable_ops_alert(source, reason_code)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_27_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_27_1!(pub);
 
 macro_rules! __adk_probe_item_38_1 {
     ($__vis0:vis) => {

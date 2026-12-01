@@ -131,14 +131,22 @@ impl Drop for PolicyTickHookGuard {
     }
 }
 
+macro_rules! __adk_probe_item_84_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PolicyTickHookOutcome {
+$__vis0 enum PolicyTickHookOutcome {
     Ok,
     Error,
     Timeout,
     SkippedInFlight,
     JoinError,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_84_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_84_1!(pub);
 
 impl PolicyTickHookOutcome {
     fn status(self) -> &'static str {
@@ -241,9 +249,17 @@ __adk_probe_item_173_1!();
 #[cfg(feature = "test-support")]
 __adk_probe_item_173_1!(pub);
 
-fn should_run_slo_api_friction_aggregation(count: u64, leader_epoch_pending: bool) -> bool {
+macro_rules! __adk_probe_item_177_1 {
+    ($__vis0:vis) => {
+$__vis0 fn should_run_slo_api_friction_aggregation(count: u64, leader_epoch_pending: bool) -> bool {
     leader_epoch_pending || is_five_min_policy_tick(count)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_177_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_177_1!(pub);
 
 async fn run_slo_api_friction_aggregation_tick(
     engine: &PolicyEngine,
@@ -874,7 +890,9 @@ async fn fire_tick_hook_by_name_with_timeout(
     }
 }
 
-async fn record_tick_hook_execution_pg(
+macro_rules! __adk_probe_item_810_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn record_tick_hook_execution_pg(
     pg_pool: &PgPool,
     tick_logging: &mut policy_tick_logging::TickLogging,
     label: &str,
@@ -947,6 +965,12 @@ async fn record_tick_hook_execution_pg(
             .ok();
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_810_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_810_1!(pub);
 
 async fn upsert_kv_meta_pg_ignore(pg_pool: &PgPool, key: &str, value: &str) {
     sqlx::query(
@@ -1188,12 +1212,20 @@ fn parse_header_reset(headers: &reqwest::header::HeaderMap, name: &str) -> i64 {
         .unwrap_or(0)
 }
 
-fn parse_rate_limit_reset_value(value: &str, now: i64) -> Option<i64> {
+macro_rules! __adk_probe_item_1124_1 {
+    ($__vis0:vis) => {
+$__vis0 fn parse_rate_limit_reset_value(value: &str, now: i64) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(value)
         .ok()
         .map(|dt| dt.timestamp())
         .or_else(|| parse_rate_limit_duration_seconds(value).map(|seconds| now + seconds))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_1124_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_1124_1!(pub);
 
 macro_rules! __adk_probe_item_1131_1 {
     ($__vis0:vis) => {
@@ -1633,16 +1665,16 @@ async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64) {
 
 /// A `message_outbox` row claimed (up to 10 per batch) for in-process Discord delivery.
 macro_rules! __adk_probe_item_1553_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis, $__vis4:vis, $__vis5:vis, $__vis6:vis, $__vis7:vis) => {
 #[derive(Clone, Debug)]
 $__vis0 struct PendingMessageOutboxRow {
-    id: i64,
-    target: String,
-    content: String,
-    bot: String,
-    source: String,
-    reason_code: Option<String>,
-    session_key: Option<String>,
+    $__vis1 id: i64,
+    $__vis2 target: String,
+    $__vis3 content: String,
+    $__vis4 bot: String,
+    $__vis5 source: String,
+    $__vis6 reason_code: Option<String>,
+    $__vis7 session_key: Option<String>,
     retry_count: i64,
     attachment:
         Result<Option<Arc<crate::services::message_outbox::StoredOutboxAttachment>>, &'static str>,
@@ -1652,9 +1684,9 @@ $__vis0 struct PendingMessageOutboxRow {
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_1553_1!();
+__adk_probe_item_1553_1!(, , , , , , , );
 #[cfg(feature = "test-support")]
-__adk_probe_item_1553_1!(pub);
+__adk_probe_item_1553_1!(pub, pub, pub, pub, pub, pub, pub, pub);
 
 macro_rules! __adk_probe_item_1569_1 {
     ($__vis0:vis) => {
@@ -1671,9 +1703,11 @@ __adk_probe_item_1569_1!();
 __adk_probe_item_1569_1!(pub);
 
 // reason: callers branch on the variant only; the fields are kept for `Debug` diagnostics.
+macro_rules! __adk_probe_item_1577_1 {
+    ($__vis0:vis) => {
 #[allow(dead_code)]
 #[derive(Debug)]
-enum MessageOutboxLeaseUpdateError {
+$__vis0 enum MessageOutboxLeaseUpdateError {
     Db(sqlx::Error),
     StaleLeaseLost {
         outbox_id: i64,
@@ -1681,13 +1715,29 @@ enum MessageOutboxLeaseUpdateError {
         claimed_at: chrono::DateTime<chrono::Utc>,
     },
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_1577_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_1577_1!(pub);
 
-fn is_terminal_turn_delivery_outbox_source(source: &str) -> bool {
+macro_rules! __adk_probe_item_1586_1 {
+    ($__vis0:vis) => {
+$__vis0 fn is_terminal_turn_delivery_outbox_source(source: &str) -> bool {
     matches!(source, "headless_turn" | "turn_bridge_tmux_handoff")
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_1586_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_1586_1!(pub);
 
-#[cfg(test)]
-fn session_can_be_released_for_terminal_outbox_failure(
+macro_rules! __adk_probe_item_1591_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 fn session_can_be_released_for_terminal_outbox_failure(
     session_key: Option<&str>,
     failed_outbox_session_key: Option<&str>,
     active_turn_delivery_outbox_id: Option<i64>,
@@ -1703,6 +1753,12 @@ fn session_can_be_released_for_terminal_outbox_failure(
 
     session_key_matches && active_turn_delivery_outbox_id == Some(failed_outbox_id)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_1591_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_1591_1!(pub);
 
 async fn release_session_for_terminal_outbox_failure(
     pg_pool: &PgPool,
@@ -1741,7 +1797,9 @@ async fn release_session_for_terminal_outbox_failure(
     Ok(result.rows_affected())
 }
 
-fn message_outbox_failure_action(retry_count: i64) -> MessageOutboxFailureAction {
+macro_rules! __adk_probe_item_1645_1 {
+    ($__vis0:vis) => {
+$__vis0 fn message_outbox_failure_action(retry_count: i64) -> MessageOutboxFailureAction {
     let next_retry_count = retry_count.saturating_add(1);
     if next_retry_count > MESSAGE_OUTBOX_MAX_RETRY_COUNT {
         return MessageOutboxFailureAction::Fail {
@@ -1759,6 +1817,12 @@ fn message_outbox_failure_action(retry_count: i64) -> MessageOutboxFailureAction
         backoff_secs,
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_1645_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_1645_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

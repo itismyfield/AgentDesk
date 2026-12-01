@@ -32,7 +32,9 @@ fn audit_agent_label(agent_id: Option<&str>, empty_label: &'static str) -> Strin
         .to_string()
 }
 
-fn routine_delete_audit_record(
+macro_rules! __adk_probe_item_27_1 {
+    ($__vis0:vis) => {
+$__vis0 fn routine_delete_audit_record(
     routine_id: &str,
     result: &DeleteRoutineResult,
 ) -> RoutineDeleteAuditRecord {
@@ -93,6 +95,12 @@ fn routine_delete_audit_record(
         },
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_27_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_27_1!(pub);
 
 pub(super) fn audit_routine_delete(routine_id: &str, result: &DeleteRoutineResult) {
     let record = routine_delete_audit_record(routine_id, result);

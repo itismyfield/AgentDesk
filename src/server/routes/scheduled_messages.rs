@@ -21,7 +21,10 @@ use crate::db::scheduled_messages::{
 };
 use crate::error::{AppError, AppResult, ErrorCode};
 
+#[cfg(not(feature = "test-support"))]
 mod create;
+#[cfg(feature = "test-support")]
+pub mod create;
 #[cfg(not(feature = "test-support"))]
 mod discord_mentions;
 #[cfg(feature = "test-support")]

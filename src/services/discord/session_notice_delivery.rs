@@ -6,7 +6,9 @@ use poise::serenity_prelude::{ChannelId, Http};
 
 use super::{ProviderKind, health::HealthRegistry, session_notice};
 
-pub(crate) async fn channel_provider(
+macro_rules! __adk_probe_item_9_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn channel_provider(
     registry: &HealthRegistry,
     channel: ChannelId,
     hint: Option<&str>,
@@ -49,14 +51,28 @@ pub(crate) async fn channel_provider(
     session_notice::provider_http(registry, &provider, channel).await?;
     Ok(provider)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_9_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_9_1!(pub);
 
-pub(crate) async fn channel_http(
+macro_rules! __adk_probe_item_53_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn channel_http(
     registry: &HealthRegistry,
     channel: ChannelId,
 ) -> Result<Arc<Http>, String> {
     let provider = channel_provider(registry, channel, None).await?;
     session_notice::provider_http(registry, &provider, channel).await
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_53_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_53_1!(pub);
 
 impl session_notice::ChannelRuntimeHttp for HealthRegistry {
     async fn channel_runtime_http(
@@ -76,8 +92,10 @@ pub(crate) struct TestProviderHttp {
     _rest: super::shared_state::test_rest::Guard,
 }
 
-#[cfg(test)]
-pub(crate) async fn register_test_provider(
+macro_rules! __adk_probe_item_80_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 async fn register_test_provider(
     registry: &super::health::HealthRegistry,
     provider: &str,
     channel: u64,
@@ -91,3 +109,9 @@ pub(crate) async fn register_test_provider(
         _rest: super::shared_state::test_rest::install(http),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_80_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_80_1!(pub);

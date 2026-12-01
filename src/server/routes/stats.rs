@@ -413,7 +413,9 @@ async fn append_memento_feedback_stats(snapshot: &mut serde_json::Value, state: 
     }
 }
 
-async fn load_memento_feedback_counts(state: &AppState) -> Option<(i64, i64)> {
+macro_rules! __adk_probe_item_408_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn load_memento_feedback_counts(state: &AppState) -> Option<(i64, i64)> {
     if let Some(pool) = state.pg_pool_ref() {
         let row = sqlx::query(
             "SELECT
@@ -432,6 +434,12 @@ async fn load_memento_feedback_counts(state: &AppState) -> Option<(i64, i64)> {
 
     load_memento_feedback_counts_legacy(state)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_408_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_408_1!(pub);
 
 fn load_memento_feedback_counts_legacy(_state: &AppState) -> Option<(i64, i64)> {
     None

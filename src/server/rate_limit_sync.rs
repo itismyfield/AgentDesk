@@ -23,7 +23,9 @@ use super::{
 type Buckets = Vec<serde_json::Value>;
 
 /// Classifies one Claude sync result for the backoff schedule.
-fn classify_claude_sync_result(
+macro_rules! __adk_probe_item_23_1 {
+    ($__vis0:vis) => {
+$__vis0 fn classify_claude_sync_result(
     result: &Result<usize, anyhow::Error>,
 ) -> backoff::ClaudeSyncOutcome {
     use backoff::{ClaudeSyncOutcome, ClaudeUsageRateLimited};
@@ -37,9 +39,17 @@ fn classify_claude_sync_result(
         },
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_23_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_23_1!(pub);
 
 /// One tick's resolver → pressure → hold decision, shared by the loop and its regression test.
-async fn claude_tick_should_attempt(
+macro_rules! __adk_probe_item_39_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn claude_tick_should_attempt(
     backoff: &mut backoff::ClaudeSyncBackoff,
     now: std::time::Instant,
     pg_pool: &PgPool,
@@ -51,6 +61,12 @@ async fn claude_tick_should_attempt(
     }
     (backoff.should_attempt(now), danger)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_39_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_39_1!(pub);
 
 pub(super) async fn rate_limit_sync_loop(pg_pool: Arc<PgPool>) {
     use backoff::{
@@ -205,7 +221,9 @@ async fn sync_claude_rate_limit_cache_once(pg_pool: &PgPool) -> Result<usize, an
 }
 
 /// Builds the typed 429 error, carrying any pressure buckets the response advertised.
-fn claude_usage_rate_limited_error(
+macro_rules! __adk_probe_item_205_1 {
+    ($__vis0:vis) => {
+$__vis0 fn claude_usage_rate_limited_error(
     headers: &reqwest::header::HeaderMap,
     buckets: Buckets,
 ) -> backoff::ClaudeUsageRateLimited {
@@ -218,6 +236,12 @@ fn claude_usage_rate_limited_error(
         buckets,
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_205_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_205_1!(pub);
 
 /// Maps one `count_tokens` response onto buckets. A 429 keeps its telemetry in the typed error;
 /// every other non-2xx is an error too, so the loop reads it as `OtherError` (preserving a 429

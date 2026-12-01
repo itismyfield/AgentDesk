@@ -42,13 +42,21 @@ struct DeliverTurnInputBody {
 
 type RouteResponse = (StatusCode, Json<Value>);
 
-#[cfg(test)]
+macro_rules! __adk_probe_item_47_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Default)]
-pub(crate) struct DeliveryProbe {
+$__vis0 struct DeliveryProbe {
     pub calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub entered: Option<std::sync::Arc<tokio::sync::Notify>>,
     pub release: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_47_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_47_1!(pub);
 
 #[cfg(test)]
 tokio::task_local! {

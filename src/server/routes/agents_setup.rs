@@ -47,21 +47,29 @@ struct MutationRecord {
     validation: String,
 }
 
+macro_rules! __adk_probe_item_43_1 {
+    ($__vis0:vis, $__vis1:vis) => {
 #[derive(Clone, Debug, Serialize)]
 struct SetupError {
     step: String,
-    message: String,
-    kind: String,
+    $__vis0 message: String,
+    $__vis1 kind: String,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_43_1!(, );
+#[cfg(feature = "test-support")]
+__adk_probe_item_43_1!(pub, pub);
 
 macro_rules! __adk_probe_item_50_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis) => {
 #[derive(Clone, Debug)]
 $__vis0 struct SetupContext {
-    agent_id: String,
+    $__vis1 agent_id: String,
     channel_id: String,
     provider: String,
-    prompt_template_path: PathBuf,
+    $__vis2 prompt_template_path: PathBuf,
     prompt_dest_path: PathBuf,
     workspace_path: PathBuf,
     runtime_root: PathBuf,
@@ -75,9 +83,9 @@ $__vis0 struct SetupContext {
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_50_1!();
+__adk_probe_item_50_1!(, , );
 #[cfg(feature = "test-support")]
-__adk_probe_item_50_1!(pub);
+__adk_probe_item_50_1!(pub, pub, pub);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PlannedStatus {
@@ -133,7 +141,9 @@ __adk_probe_item_102_1!();
 __adk_probe_item_102_1!(pub);
 
 /// POST /api/agents/setup
-pub(super) async fn setup_agent(
+macro_rules! __adk_probe_item_112_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn setup_agent(
     State(state): State<AppState>,
     Json(body): Json<AgentSetupBody>,
 ) -> (StatusCode, Json<Value>) {
@@ -193,6 +203,12 @@ pub(super) async fn setup_agent(
     };
     setup_json_response(status, ok, false, report)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_112_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_112_1!(pub);
 
 impl ExecutionReport {
     fn from_errors(errors: Vec<SetupError>) -> Self {
@@ -207,8 +223,10 @@ impl ExecutionReport {
     }
 }
 
+macro_rules! __adk_probe_item_186_1 {
+    ($__vis0:vis) => {
 impl SetupContext {
-    fn from_body(body: AgentSetupBody) -> Result<Self, Vec<SetupError>> {
+    $__vis0 fn from_body(body: AgentSetupBody) -> Result<Self, Vec<SetupError>> {
         let mut errors = Vec::new();
         let agent_id = body.agent_id.trim().to_string();
         let channel_id = body.channel_id.trim().to_string();
@@ -303,6 +321,12 @@ impl SetupContext {
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_186_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_186_1!(pub);
 
 async fn build_setup_plan(state: &AppState, ctx: &SetupContext) -> SetupPlan {
     let mut records = Vec::new();

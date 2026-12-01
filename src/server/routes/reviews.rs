@@ -57,7 +57,9 @@ fn validate_review_decision(decision: &str) -> bool {
 /// write — and so the guard is unit-testable without a live database. Shares the
 /// `is_valid_commit_sha` predicate with the verdict route (single source of
 /// truth), keeping the same HTTP 400 error shape for an invalid commit.
-fn validate_recovery_target_commit(commit: &str) -> Result<(), (StatusCode, String)> {
+macro_rules! __adk_probe_item_60_1 {
+    ($__vis0:vis) => {
+$__vis0 fn validate_recovery_target_commit(commit: &str) -> Result<(), (StatusCode, String)> {
     if is_valid_commit_sha(commit) {
         Ok(())
     } else {
@@ -67,6 +69,12 @@ fn validate_recovery_target_commit(commit: &str) -> Result<(), (StatusCode, Stri
         ))
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_60_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_60_1!(pub);
 
 fn trimmed_optional(value: Option<String>) -> Option<String> {
     value
@@ -475,7 +483,9 @@ pub(crate) async fn recover_review_target_pg_for_test(
     recover_review_target_pg(pool, body).await
 }
 
-async fn update_decisions_pg(
+macro_rules! __adk_probe_item_478_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn update_decisions_pg(
     pool: &sqlx::PgPool,
     dispatch_id: &str,
     decisions: &[DecisionItem],
@@ -537,8 +547,16 @@ async fn update_decisions_pg(
         })
         .collect())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_478_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_478_1!(pub);
 
-async fn resolve_review_card_id_pg(
+macro_rules! __adk_probe_item_541_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn resolve_review_card_id_pg(
     pool: &sqlx::PgPool,
     dispatch_id: &str,
 ) -> Result<Option<String>, String> {
@@ -578,6 +596,12 @@ async fn resolve_review_card_id_pg(
         None => Ok(None),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_541_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_541_1!(pub);
 
 // ── Handlers ───────────────────────────────────────────────────
 

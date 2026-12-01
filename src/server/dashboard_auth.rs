@@ -25,24 +25,26 @@ struct Ticket {
 }
 
 macro_rules! __adk_probe_item_20_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis) => {
 #[derive(Clone)]
 $__vis0 struct DashboardAccess {
     // Same boot snapshot as REST auth. A token change requires the existing
     // server restart, which also invalidates tickets and existing sockets.
     token: Option<Arc<str>>,
-    tickets: Arc<Mutex<HashMap<[u8; 32], Ticket>>>,
+    $__vis1 tickets: Arc<Mutex<HashMap<[u8; 32], Ticket>>>,
     browser_guard: Option<super::web_surface::browser_guard::BrowserGuard>,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_20_1!(pub(crate));
+__adk_probe_item_20_1!(pub(crate), );
 #[cfg(feature = "test-support")]
-__adk_probe_item_20_1!(pub);
+__adk_probe_item_20_1!(pub, pub);
 
+macro_rules! __adk_probe_item_28_1 {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis) => {
 impl DashboardAccess {
-    pub(crate) fn new(config: &crate::config::Config) -> Self {
+    $__vis0 fn new(config: &crate::config::Config) -> Self {
         Self {
             token: config.server.auth_token.as_deref().map(Arc::from),
             tickets: Arc::default(),
@@ -71,7 +73,7 @@ impl DashboardAccess {
         request_origin(headers)
     }
 
-    pub(crate) fn issue(&self, headers: &HeaderMap) -> Result<(String, u64), StatusCode> {
+    $__vis1 fn issue(&self, headers: &HeaderMap) -> Result<(String, u64), StatusCode> {
         let origin = self.request_origin(headers)?;
         let now = Instant::now();
         let mut tickets = self
@@ -97,7 +99,7 @@ impl DashboardAccess {
         Ok((value, TICKET_TTL.as_secs()))
     }
 
-    pub(crate) fn authorize_ws(&self, headers: &HeaderMap, ticket: Option<&str>) -> bool {
+    $__vis2 fn authorize_ws(&self, headers: &HeaderMap, ticket: Option<&str>) -> bool {
         if let Some(value) = ticket {
             let Ok(origin) = self.request_origin(headers) else {
                 return false;
@@ -121,6 +123,12 @@ impl DashboardAccess {
         )
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_28_1!(pub(crate), pub(crate), pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_28_1!(pub, pub, pub);
 
 pub(super) fn ws_token_authorized(expected: Option<&str>, supplied: &str) -> bool {
     match expected {

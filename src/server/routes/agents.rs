@@ -945,8 +945,12 @@ fn metadata_with_parent_channel_id(
     }
 }
 
+#[cfg(not(feature = "test-support"))]
 #[path = "agents_stop.rs"]
 mod stop;
+#[cfg(feature = "test-support")]
+#[path = "agents_stop.rs"]
+pub mod stop;
 pub use stop::stop_agent_turn;
 
 /// GET /api/agents/:id/timeline?limit=30

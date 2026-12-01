@@ -105,14 +105,22 @@ pub struct ResumeRoutineBody {
     next_due_at: PatchField<Option<DateTime<Utc>>>,
 }
 
+macro_rules! __adk_probe_item_100_1 {
+    ($__vis0:vis) => {
 impl ResumeRoutineBody {
-    fn next_due_at_update(&self) -> Option<Option<DateTime<Utc>>> {
+    $__vis0 fn next_due_at_update(&self) -> Option<Option<DateTime<Utc>>> {
         match &self.next_due_at {
             PatchField::Missing => None,
             PatchField::Present(value) => Some(*value),
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_100_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_100_1!(pub);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PatchField<T> {
@@ -150,9 +158,11 @@ where
     T::deserialize(deserializer).map(PatchField::Present)
 }
 
+macro_rules! __adk_probe_item_145_1 {
+    ($__vis0:vis, $__vis1:vis) => {
 impl PatchRoutineBody {
     /// Omitted fields stay `None`; an explicit null is `Some(None)` and is rejected downstream.
-    fn execution_definition_patch(
+    $__vis0 fn execution_definition_patch(
         &self,
         current: &StoredExecutionDefinition,
     ) -> Result<(Option<ExecutionDefinition>, Option<i32>), String> {
@@ -182,7 +192,7 @@ impl PatchRoutineBody {
         choice_for_patch(provider, model, current).map(Some)
     }
 
-    fn into_patch(
+    $__vis1 fn into_patch(
         self,
         execution_definition: Option<ExecutionDefinition>,
         headless_failure_notice_limit: Option<i32>,
@@ -204,6 +214,12 @@ impl PatchRoutineBody {
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_145_1!(, );
+#[cfg(feature = "test-support")]
+__adk_probe_item_145_1!(pub, pub);
 
 #[cfg(not(feature = "test-support"))]
 #[path = "routines/audit.rs"]

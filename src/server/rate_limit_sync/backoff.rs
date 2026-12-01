@@ -34,18 +34,18 @@ __adk_probe_item_14_1!(pub);
 /// `anthropic-ratelimit-*` telemetry the 429 itself advertised, so scheduling a retry never costs
 /// that observation.
 macro_rules! __adk_probe_item_21_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis) => {
 #[derive(Debug, Clone, PartialEq)]
 $__vis0 struct ClaudeUsageRateLimited {
-    pub(crate) retry_after: Option<Duration>,
+    $__vis1 retry_after: Option<Duration>,
     pub(crate) buckets: Vec<serde_json::Value>,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_21_1!(pub(crate));
+__adk_probe_item_21_1!(pub(crate), pub(crate));
 #[cfg(feature = "test-support")]
-__adk_probe_item_21_1!(pub);
+__adk_probe_item_21_1!(pub, pub);
 
 impl std::fmt::Display for ClaudeUsageRateLimited {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -120,8 +120,10 @@ __adk_probe_item_66_1!(pub(crate));
 #[cfg(feature = "test-support")]
 __adk_probe_item_66_1!(pub);
 
+macro_rules! __adk_probe_item_75_1 {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis, $__vis4:vis, $__vis5:vis) => {
 impl ClaudeSyncBackoff {
-    pub(crate) fn new(base: Duration, max: Duration) -> Self {
+    $__vis0 fn new(base: Duration, max: Duration) -> Self {
         Self {
             base,
             max: max.max(base),
@@ -132,31 +134,31 @@ impl ClaudeSyncBackoff {
     }
 
     /// Whether the loop should attempt the Claude fetch on this tick.
-    pub(crate) fn should_attempt(&self, now: Instant) -> bool {
+    $__vis1 fn should_attempt(&self, now: Instant) -> bool {
         self.not_before.is_none_or(|not_before| now >= not_before)
     }
 
     /// Remaining hold-off from `now`, for log lines. Zero when not backing off.
-    pub(crate) fn remaining(&self, now: Instant) -> Duration {
+    $__vis2 fn remaining(&self, now: Instant) -> Duration {
         self.not_before.map_or(Duration::ZERO, |not_before| {
             not_before.saturating_duration_since(now)
         })
     }
 
-    pub(crate) fn consecutive_rate_limits(&self) -> u32 {
+    $__vis3 fn consecutive_rate_limits(&self) -> u32 {
         self.consecutive_rate_limits
     }
 
     /// Drops an in-progress hold so this tick attempts: never creates one, and leaves the 429
     /// streak and the ladder alone. The caller does this while the cached telemetry still defers,
     /// since below the base cadence that pressure cannot be re-observed at all (#5727).
-    pub(crate) fn release_hold(&mut self) {
+    $__vis4 fn release_hold(&mut self) {
         self.not_before = None;
     }
 
     /// Records a fetch outcome and returns the delay applied before the next Claude attempt (the
     /// base interval on success / other errors).
-    pub(crate) fn record(&mut self, outcome: ClaudeSyncOutcome, now: Instant) -> Duration {
+    $__vis5 fn record(&mut self, outcome: ClaudeSyncOutcome, now: Instant) -> Duration {
         match outcome {
             ClaudeSyncOutcome::Success => {
                 self.next_exponential = self.base;
@@ -186,6 +188,12 @@ impl ClaudeSyncBackoff {
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_75_1!(pub(crate), pub(crate), pub(crate), pub(crate), pub(crate), pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_75_1!(pub, pub, pub, pub, pub, pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
