@@ -113,7 +113,10 @@ use adk_discord::services::discord::placeholder_live_events;
 use adk_discord::services::discord::placeholder_sweeper;
 pub(crate) use adk_discord::services::discord::prompt_builder;
 use adk_discord::services::discord::queue_dispatch;
+#[cfg(not(feature = "test-support"))]
 pub(crate) use adk_discord::services::discord::queue_io;
+#[cfg(feature = "test-support")]
+pub use adk_discord::services::discord::queue_io;
 use adk_discord::services::discord::queue_marker;
 use adk_discord::services::discord::queue_reactions;
 // #5191: catch-up recovery dedup identity set (queue + active + reservation).
@@ -212,7 +215,10 @@ __upper_host_vis_116!(pub);
 #[cfg(not(feature = "test-support"))]
 __upper_host_vis_116!();
 use adk_discord::services::discord::skills_scan;
+#[cfg(not(feature = "test-support"))]
 use adk_discord::services::discord::turn_presence;
+#[cfg(feature = "test-support")]
+pub use adk_discord::services::discord::turn_presence;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[cfg(not(feature = "test-support"))]
 pub(crate) use runtime_bootstrap::shared_data_without_policy_for_tests;

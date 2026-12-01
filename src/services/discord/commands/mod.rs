@@ -23,7 +23,16 @@ mod cancel_backstop_tests;
 pub(in crate::services::discord) use cancel_backstop_tests::slash_clear_for_test;
 mod command_policy;
 mod config;
-pub(in crate::services::discord) mod control;
+macro_rules! __upper_host_vis_26 {
+    ($v0:vis) => {
+$v0 mod control;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_26!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_26!(pub(in crate::services::discord));
 mod diagnostics;
 mod fast_mode;
 mod goals;
@@ -37,7 +46,16 @@ mod restart;
 mod session;
 mod sidecar;
 mod skill;
-pub(in crate::services::discord) mod stop;
+macro_rules! __upper_host_vis_40 {
+    ($v0:vis) => {
+$v0 mod stop;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_40!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_40!(pub(in crate::services::discord));
 mod system_prompt;
 mod text_commands;
 mod tmux_recreate;
@@ -45,12 +63,48 @@ mod tool_call;
 mod tui_passthrough;
 mod usage_footer;
 
-pub(super) const STOPPING_RESPONSE: &str = "중지하고 있어요...";
+macro_rules! __upper_host_vis_48 {
+    ($v0:vis) => {
+$v0 const STOPPING_RESPONSE: &str = "중지하고 있어요...";
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_48!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_48!(pub(super));
 pub(super) const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
-pub(super) const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
-pub(super) const HOST_REFUSED_STOP_RESPONSE: &str =
+macro_rules! __upper_host_vis_50 {
+    ($v0:vis) => {
+$v0 const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_50!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_50!(pub(super));
+macro_rules! __upper_host_vis_51 {
+    ($v0:vis) => {
+$v0 const HOST_REFUSED_STOP_RESPONSE: &str =
     "이 세션의 호스트를 확인하지 못해 중지하지 않았어요. 턴은 계속 진행돼요.";
-pub(super) const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_51!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_51!(pub(super));
+macro_rules! __upper_host_vis_53 {
+    ($v0:vis) => {
+$v0 const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_53!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_53!(pub(super));
 
 #[cfg(test)]
 pub(in crate::services::discord) use super::formatting::owner_error_response;
@@ -99,7 +153,10 @@ pub(super) use session::{cmd_pwd, cmd_resume};
 pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;
 pub(super) use system_prompt::cmd_system_prompt;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use text_commands::handle_text_command;
+#[cfg(feature = "test-support")]
+pub use text_commands::handle_text_command;
 pub(super) use tool_call::cmd_tool_call;
 pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
 pub(super) use usage_footer::cmd_usage_footer;
@@ -177,12 +234,35 @@ pub(in crate::services::discord) mod effort_restart;
 
 #[cfg(unix)]
 pub(in crate::services::discord) use restart::herdr_seed_permit;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use restart::restart_channel_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use restart::restart_channel_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use restart::SayProbe;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use restart::SayProbe;
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use restart::{SayProbe, restart_channel_probed_for_tests};
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use restart::{
-    probe_restart_disconnect_for_tests, probe_restart_seed_admitted_for_tests,
-    probe_restart_seed_for_tests,
-};
+pub(in crate::services::discord) use restart::restart_channel_probed_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use restart::probe_restart_disconnect_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use restart::probe_restart_disconnect_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use restart::probe_restart_seed_admitted_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use restart::probe_restart_seed_admitted_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use restart::probe_restart_seed_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use restart::probe_restart_seed_for_tests;

@@ -7,7 +7,7 @@ pub(crate) use adk_discord::services::discord::bot_runtime::clear_inflight_state
 pub(crate) use adk_discord::services::discord::bot_runtime::has_fresh_inflight_for_channel;
 pub(crate) use adk_discord::services::discord::bot_runtime::increment_global_active;
 pub(crate) use adk_discord::services::discord::bot_runtime::mark_reconcile_complete;
-pub(crate) use adk_discord::services::discord::bot_runtime::mark_reconcile_complete_for_test;
+pub(crate) use adk_discord::services::discord::bot_runtime::mark_reconcile_complete as mark_reconcile_complete_for_test;
 pub(crate) use adk_discord::services::discord::bot_runtime::saturating_decrement_global_active;
 pub(crate) use adk_discord::services::discord::compact_turn_authority::ManagedCompactTurnIdentity;
 pub(crate) use adk_discord::services::discord::discord_io::check_auth;
@@ -40,7 +40,7 @@ pub(crate) use adk_discord::services::discord::queue_exit::QueueExitVisibleCard;
 pub(crate) use adk_discord::services::discord::queue_exit::apply_queue_exit_feedback;
 pub(crate) use adk_discord::services::discord::queue_exit::drain_pending_queue_exit_placeholder_clears_with;
 pub(crate) use adk_discord::services::discord::queue_exit::queue_exit_drain_queued_placeholders;
-pub(crate) use adk_discord::services::discord::queue_io::input_ingress as OwnerHoldForTest;
+pub(crate) use adk_discord::services::discord::queue_io::input_ingress::Hold as OwnerHoldForTest;
 pub(crate) use adk_discord::services::discord::queue_io::input_owner::drive as owner_drive_for_test;
 pub(crate) use adk_discord::services::discord::queue_io::input_owner::effect as owner_effect_for_test;
 pub(crate) use adk_discord::services::discord::queue_io::input_owner::held_watch as owner_held_watch_for_test;
@@ -64,9 +64,9 @@ pub(crate) use adk_discord::services::discord::tmux::tmux_output_stream::native_
 pub(crate) use adk_discord::services::discord::tmux::watcher_lifecycle::codex_restore::commit_codex_watcher_restore_for_tests;
 pub(crate) use adk_discord::services::discord::tmux::watcher_lifecycle::codex_restore::commit_codex_watcher_restore_to_empty_registry_for_tests;
 pub(crate) use adk_engine::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg;
-pub(crate) use adk_engine::services::engine_runtime::relay_state::lease as DeliveryLeaseCell;
-pub(crate) use adk_engine::services::engine_runtime::relay_state::lease as DeliveryLeaseKey;
-pub(crate) use adk_engine::services::engine_runtime::relay_state::lease as LeaseHolder;
+pub(crate) use adk_engine::services::engine_runtime::relay_state::lease::DeliveryLeaseCell;
+pub(crate) use adk_engine::services::engine_runtime::relay_state::lease::DeliveryLeaseKey;
+pub(crate) use adk_engine::services::engine_runtime::relay_state::lease::LeaseHolder;
 pub(crate) use adk_engine::services::engine_runtime::relay_state::registry::TmuxWatcherHandle;
 pub(crate) use adk_engine::services::engine_runtime::relay_state::registry::tmux_watcher_now_ms;
 pub(crate) use adk_engine::services::engine_runtime::session::EngineSession as DiscordSession;
@@ -74,9 +74,9 @@ pub(crate) use adk_engine::services::turn_orchestrator::Intervention;
 pub(crate) use adk_engine::services::turn_orchestrator::InterventionMode;
 pub(crate) use adk_runtime::services::agent_protocol::StreamMessage;
 pub(crate) use adk_runtime::services::cluster::intake_turn::TurnKind;
-pub(crate) use serenity::ChannelId;
-pub(crate) use serenity::MessageId;
-pub(crate) use serenity::UserId;
+pub(crate) use serenity::all::ChannelId;
+pub(crate) use serenity::all::MessageId;
+pub(crate) use serenity::all::UserId;
 pub(crate) use std::sync::Arc;
 
 #[cfg(test)]

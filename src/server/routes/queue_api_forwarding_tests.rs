@@ -11,7 +11,9 @@ use super::super::{AppState, domains};
 
 const TOKEN: &str = "home-stop-route-token";
 
-pub(crate) fn app_with(
+macro_rules! __upper_host_vis_14 {
+    ($v0:vis) => {
+$v0 fn app_with(
     config: crate::config::Config,
     pool: Option<sqlx::PgPool>,
     registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
@@ -29,6 +31,13 @@ pub(crate) fn app_with(
     };
     domains::runtime::router(state.clone()).with_state(state)
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_14!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_14!(pub(crate));
 
 fn app() -> Router {
     let mut config = crate::config::Config::default();
@@ -36,7 +45,9 @@ fn app() -> Router {
     app_with(config, None, None, "holder-a")
 }
 
-pub(crate) async fn post(
+macro_rules! __upper_host_vis_39 {
+    ($v0:vis) => {
+$v0 async fn post(
     app: &Router,
     uri: &str,
     headers: &[(&str, &str)],
@@ -44,6 +55,13 @@ pub(crate) async fn post(
 ) -> (StatusCode, Value) {
     post_from_peer(app, uri, headers, body, "192.0.2.1:1234").await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_39!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_39!(pub(crate));
 
 async fn post_from_peer(
     app: &Router,

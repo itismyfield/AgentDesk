@@ -9,8 +9,9 @@ pub(in crate::services::discord) struct StopReply {
     stop: CommandStop,
 }
 
-impl StopReply {
-    pub(in crate::services::discord) fn text(&self) -> &'static str {
+macro_rules! __upper_host_vis_13 {
+    ($v0:vis) => {
+$v0 fn text(&self) -> &'static str {
         match &self.stop {
             CommandStop::Native(stop) => stop.text(),
             CommandStop::Observed(sent) => turn_bridge::NativeStop::observed_text(*sent),
@@ -22,34 +23,12 @@ impl StopReply {
             CommandStop::NoActiveTurn => super::NO_ACTIVE_TURN_RESPONSE,
         }
     }
+    };
+}
 
-    /// The typed result a holder answers a forwarded stop with.
-    fn wire(&self) -> serde_json::Value {
-        let outcome =
-            |outcome: &str| serde_json::json!({"outcome": outcome, "effect_started": false});
-        match &self.stop {
-            CommandStop::Native(stop) => stop.wire(),
-            CommandStop::Observed(sent) => {
-                serde_json::json!({"outcome": if *sent {"native_pending"} else {"unconfirmed"}, "effect_started": sent})
-            }
-            CommandStop::Session(_) | CommandStop::Stop(_) => {
-                serde_json::json!({"outcome": "stopping", "effect_started": true})
-            }
-            #[cfg(unix)]
-            CommandStop::Herdr(stop) => {
-                let seen = stop.observation();
-                serde_json::json!({"outcome": "herdr", "intent": seen.intent,
-                    "delivery": seen.delivery, "reason": seen.reason,
-                    "settlement": seen.settlement, "effect_started": seen.delivery != "not_sent"})
-            }
-            CommandStop::AlreadyStopping => outcome("already_stopping"),
-            CommandStop::HostRefused => outcome("host_refused"),
-            CommandStop::NoActiveTurn => outcome("no_active_turn"),
-        }
-    }
-
-    /// Called after the Discord acknowledgement, just as for legacy slash stop.
-    pub(in crate::services::discord) async fn finish(
+macro_rules! __upper_host_vis_52 {
+    ($v0:vis) => {
+$v0 async fn finish(
         self,
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
@@ -82,6 +61,45 @@ impl StopReply {
             }
         }
     }
+    };
+}
+
+impl StopReply {
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_13!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_13!(pub(in crate::services::discord));
+
+    /// The typed result a holder answers a forwarded stop with.
+    fn wire(&self) -> serde_json::Value {
+        let outcome =
+            |outcome: &str| serde_json::json!({"outcome": outcome, "effect_started": false});
+        match &self.stop {
+            CommandStop::Native(stop) => stop.wire(),
+            CommandStop::Observed(sent) => {
+                serde_json::json!({"outcome": if *sent {"native_pending"} else {"unconfirmed"}, "effect_started": sent})
+            }
+            CommandStop::Session(_) | CommandStop::Stop(_) => {
+                serde_json::json!({"outcome": "stopping", "effect_started": true})
+            }
+            #[cfg(unix)]
+            CommandStop::Herdr(stop) => {
+                let seen = stop.observation();
+                serde_json::json!({"outcome": "herdr", "intent": seen.intent,
+                    "delivery": seen.delivery, "reason": seen.reason,
+                    "settlement": seen.settlement, "effect_started": seen.delivery != "not_sent"})
+            }
+            CommandStop::AlreadyStopping => outcome("already_stopping"),
+            CommandStop::HostRefused => outcome("host_refused"),
+            CommandStop::NoActiveTurn => outcome("no_active_turn"),
+        }
+    }
+
+    /// Called after the Discord acknowledgement, just as for legacy slash stop.
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_52!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_52!(pub(in crate::services::discord));
 }
 
 pub(in crate::services::discord) async fn run_slash_stop(

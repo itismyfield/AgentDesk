@@ -11,12 +11,19 @@ pub(super) use pending_claim::{
     defer_synthetic_turn_start, pending_start_claim_fn, pending_start_view_fn,
 };
 mod stale_reclaim;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use claim::build_tui_direct_synthetic_inflight_state;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use claim::build_tui_direct_synthetic_inflight_state;
 #[cfg(test)]
 pub(super) use claim::claim_tui_direct_synthetic_turn;
 pub(super) use claim::claim_tui_direct_synthetic_turn_inner;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use ownership::synthetic_start_offset_carry_forward;
+#[cfg(feature = "test-support")]
+pub use ownership::synthetic_start_offset_carry_forward;
 #[cfg(test)]
 pub(super) use ownership::tui_direct_synthetic_non_bridge_owner_matches;
 pub(super) use ownership::{

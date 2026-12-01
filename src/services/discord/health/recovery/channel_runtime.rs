@@ -87,7 +87,9 @@ pub(crate) fn clear_resume_runtime_owner_after_death(shared: &SharedData, tmux_s
 /// the authoritative owner-only registry entry is re-established before the
 /// channel session is changed, so direct-pane output remains delayed/routable
 /// without promoting the diagnostic dedupe mirror to routing authority.
-pub(crate) async fn rebind_channel_provider_session(
+macro_rules! __upper_host_vis_90 {
+    ($v0:vis) => {
+$v0 async fn rebind_channel_provider_session(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -116,6 +118,13 @@ pub(crate) async fn rebind_channel_provider_session(
         "  [{ts}] ↻ /resume: rebound in-memory session to previous provider session",
     );
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_90!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_90!(pub(crate));
 
 /// #4790 `/resume` guard: report whether `channel_id` has an active or
 /// recovery-blocking turn for `provider_name`. The rebind path refuses to

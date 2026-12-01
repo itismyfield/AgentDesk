@@ -68,7 +68,16 @@ mod held_range;
 mod phase1_sweep;
 mod phase2;
 mod phase2_sweep;
-pub(in crate::services::discord) mod retry_state;
+macro_rules! __upper_host_vis_71 {
+    ($v0:vis) => {
+$v0 mod retry_state;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_71!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_71!(pub(in crate::services::discord));
 mod scan_progress;
 use checkpoint_retention::prune_stale_checkpoint_files;
 mod settled_frontier;
@@ -401,7 +410,9 @@ fn catch_up_intervention_created_at(
 /// Startup catch-up polling: fetch messages that arrived during the catch-up
 /// gap. Uses saved last_message_ids to query Discord REST API, classifies
 /// sender eligibility/age/duplicates, and enqueues only safe recoveries.
-pub(in crate::services::discord) async fn catch_up_missed_messages(
+macro_rules! __upper_host_vis_404 {
+    ($v0:vis) => {
+$v0 async fn catch_up_missed_messages(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -409,6 +420,13 @@ pub(in crate::services::discord) async fn catch_up_missed_messages(
     let api = SerenityCatchUpDiscordApi { http };
     catch_up_missed_messages_with_api(&api, shared, provider).await;
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_404!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_404!(pub(in crate::services::discord));
 
 async fn catch_up_missed_messages_with_api<A: CatchUpDiscordApi + ?Sized>(
     api: &A,

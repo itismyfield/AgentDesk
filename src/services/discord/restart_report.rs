@@ -1,7 +1,11 @@
-pub(crate) use super::outbound::restart_report_types::{
-    RestartAttempt, RestartCompletionReport, RestartFailure, RestartReportContext,
-    RestartReportState,
-};
+pub(crate) use super::outbound::restart_report_types::RestartAttempt;
+pub(crate) use super::outbound::restart_report_types::RestartCompletionReport;
+pub(crate) use super::outbound::restart_report_types::RestartFailure;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use super::outbound::restart_report_types::RestartReportContext;
+#[cfg(feature = "test-support")]
+pub use super::outbound::restart_report_types::RestartReportContext;
+pub(crate) use super::outbound::restart_report_types::RestartReportState;
 use super::runtime_store::{atomic_write, discord_restart_reports_root, fsync_parent_dir};
 use super::settings::{BotChannelRoutingGuardFailure, validate_bot_channel_routing};
 use super::{SharedData, mailbox_snapshot};
@@ -99,7 +103,9 @@ fn load_report(path: &Path) -> Result<Option<RestartCompletionReport>, String> {
     if fs::rename(path, &quarantine).is_ok() { tracing::warn!("quarantined corrupt or unsupported restart report {}", path.display()); }
     Ok(None)
 }
-pub(crate) fn announce_restart(
+macro_rules! __upper_host_vis_102 {
+    ($v0:vis) => {
+$v0 fn announce_restart(
     context: &RestartReportContext,
 ) -> Result<RestartAttempt, RestartReportError> {
     announce_restart_in_root(
@@ -107,6 +113,13 @@ pub(crate) fn announce_restart(
         context,
     )
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_102!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_102!(pub(crate));
 pub(crate) fn prepare_restart_handoff(
     context: &RestartReportContext,
     claim: Option<&RestartAttempt>,
@@ -272,7 +285,9 @@ fn settle_restart_path(
     save_report(path, &report)?;
     Ok(SettleOutcome::Settled)
 }
-pub(crate) fn load_restart_report(
+macro_rules! __upper_host_vis_275 {
+    ($v0:vis) => {
+$v0 fn load_restart_report(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> Option<RestartCompletionReport> {
@@ -284,6 +299,13 @@ pub(crate) fn load_restart_report(
         .flatten()
         .filter(|report| report.provider_kind().as_ref() == Some(provider))
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_275!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_275!(pub(crate));
 pub(crate) fn clear_restart_report(
     provider: &ProviderKind,
     channel_id: u64,

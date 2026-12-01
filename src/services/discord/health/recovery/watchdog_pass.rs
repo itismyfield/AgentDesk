@@ -185,7 +185,9 @@ async fn page_o_stall(
 ///
 /// Iterates every attached watcher and cleans channels whose snapshot satisfies
 /// the watchdog predicates. Returns the number of channels cleaned this pass.
-pub(crate) async fn run_stall_watchdog_pass(
+macro_rules! __upper_host_vis_188 {
+    ($v0:vis) => {
+$v0 async fn run_stall_watchdog_pass(
     registry: &HealthRegistry,
     provider: &ProviderKind,
 ) -> usize {
@@ -708,6 +710,13 @@ pub(crate) async fn run_stall_watchdog_pass(
         .await;
     cleaned + relay_auto_heal::run_orphan_token_auto_heal_pass(registry, provider, &tick).await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_188!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_188!(pub(crate));
 
 #[cfg(test)]
 mod o_stall_tests;

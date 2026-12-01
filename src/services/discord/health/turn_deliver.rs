@@ -631,8 +631,10 @@ async fn deliver_resolved(
 }
 
 /// Registers a bot runtime bound to `channel_id` with the given auth settings.
-#[cfg(test)]
-pub(crate) async fn register_bot_auth_for_tests(
+macro_rules! __upper_host_vis_635 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 async fn register_bot_auth_for_tests(
     registry: &HealthRegistry,
     provider: &str,
     channel_id: u64,
@@ -650,10 +652,19 @@ pub(crate) async fn register_bot_auth_for_tests(
     }
     registry.register(provider.to_string(), shared).await;
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_635!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_635!(pub(crate));
 
 /// Changes fixture authorization without opening the runtime settings lock to route tests.
-#[cfg(test)]
-pub(crate) async fn set_human_input_auth_for_tests(
+macro_rules! __upper_host_vis_656 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 async fn set_human_input_auth_for_tests(
     shared: &SharedData,
     owner_user_id: Option<u64>,
     allowed_user_ids: Vec<u64>,
@@ -664,6 +675,13 @@ pub(crate) async fn set_human_input_auth_for_tests(
     settings.allowed_user_ids = allowed_user_ids;
     settings.allow_all_users = allow_all_users;
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_656!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_656!(pub(crate));
 
 /// Persists the durable row of a TUI-direct turn that never claimed the mailbox.
 #[cfg(test)]

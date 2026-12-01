@@ -467,13 +467,22 @@ async fn recover_review_target_pg(
 }
 
 /// Runs the real recovery body so run-owner contention tests outside this module reach it.
-#[cfg(test)]
-pub(crate) async fn recover_review_target_pg_for_test(
+macro_rules! __upper_host_vis_471 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 async fn recover_review_target_pg_for_test(
     pool: &sqlx::PgPool,
     body: ReviewTargetRecoveryBody,
 ) -> Result<serde_json::Value, (StatusCode, String)> {
     recover_review_target_pg(pool, body).await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_471!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_471!(pub(crate));
 
 async fn update_decisions_pg(
     pool: &sqlx::PgPool,

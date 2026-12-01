@@ -347,7 +347,7 @@ pub fn commit_live_direct_resume_fallback(
     }
 }
 
-#[cfg(all(any(any(test, feature = "test-support"), feature = "test-support"), unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn commit_codex_watcher_restore_for_tests(
     tmux_session_name: &str,
     channel_id: ChannelId,
@@ -483,7 +483,7 @@ mod codex_direct_resume_args_tests {
     }
 }
 
-#[cfg(all(any(any(test, feature = "test-support"), feature = "test-support"), unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn commit_codex_watcher_restore_to_empty_registry_for_tests(
     tmux: &str,
     channel: ChannelId,

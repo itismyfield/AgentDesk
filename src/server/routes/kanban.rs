@@ -171,7 +171,9 @@ async fn cancel_turn_targets(
     }
 }
 
-pub(crate) async fn transition_card_to_backlog_with_cleanup(
+macro_rules! __upper_host_vis_174 {
+    ($v0:vis) => {
+$v0 async fn transition_card_to_backlog_with_cleanup(
     state: &AppState,
     card_id: &str,
     source: &str,
@@ -224,6 +226,13 @@ pub(crate) async fn transition_card_to_backlog_with_cleanup(
     cancel_turn_targets(state, verdicts, "kanban backlog revert").await;
     Ok(result)
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_174!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_174!(pub(crate));
 
 fn pg_pool_required_error() -> AppError {
     AppError::new(

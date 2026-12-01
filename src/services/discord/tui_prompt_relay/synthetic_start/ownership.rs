@@ -27,12 +27,21 @@ pub(in crate::services::discord::tui_prompt_relay) struct TuiDirectSyntheticTurn
 /// than the original ERROR-only bug). On mismatch the frontier is `None` and we
 /// fall back to pre-fix seeding (`relay_last_offset` only): the rare monotonicity
 /// ERROR beats a skip, and backward writes outside this handover stay guarded.
-pub(in crate::services::discord) fn synthetic_start_offset_carry_forward(
+macro_rules! __upper_host_vis_30 {
+    ($v0:vis) => {
+$v0 fn synthetic_start_offset_carry_forward(
     relay_last_offset: u64,
     committed_relay_offset: Option<u64>,
 ) -> u64 {
     relay_last_offset.max(committed_relay_offset.unwrap_or(0))
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_30!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_30!(pub(in crate::services::discord));
 
 pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_watcher_can_own_output(
     watchers: &super::super::super::TmuxWatcherRegistry,

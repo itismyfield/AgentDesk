@@ -4,6 +4,10 @@
 pub(crate) use agentdesk::*;
 pub(crate) use adk_test_support::test_support;
 pub(crate) use agentdesk::{bootstrap, cli, server};
+include!("../../../src/config/runtime_root_guard/test_process.rs");
+
+pub(crate) use agentdesk::upper_host_test_support::force_server_parse_outcome_for_test;
+
 pub(crate) mod services;
 pub(crate) mod launch;
 pub(crate) use ke_services_test_host::high_risk_recovery;

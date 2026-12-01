@@ -70,8 +70,9 @@ async fn redrive_undelivered_backlog(
         .await
 }
 
-impl HealthRegistry {
-    pub(in crate::services::discord) async fn redrive_undelivered_backlog_at(
+macro_rules! __upper_host_vis_74 {
+    ($v0:vis) => {
+$v0 async fn redrive_undelivered_backlog_at(
         &self,
         provider: &ProviderKind,
         shared: Arc<SharedData>,
@@ -172,6 +173,14 @@ impl HealthRegistry {
         }
         Ok(applied)
     }
+    };
+}
+
+impl HealthRegistry {
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_74!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_74!(pub(in crate::services::discord));
 }
 
 fn redrive_shield_channel_for_action(

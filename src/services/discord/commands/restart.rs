@@ -520,14 +520,29 @@ mod seed_tests;
 #[path = "restart/host_hold_tests.rs"]
 mod host_hold_tests;
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use herdr::{
-    probe_restart_disconnect_for_tests, probe_restart_seed_admitted_for_tests,
-    probe_restart_seed_for_tests,
-};
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use herdr::probe_restart_disconnect_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use herdr::probe_restart_disconnect_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use herdr::probe_restart_seed_admitted_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use herdr::probe_restart_seed_admitted_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use herdr::probe_restart_seed_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use herdr::probe_restart_seed_for_tests;
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn restart_channel_for_tests(
+macro_rules! __upper_host_vis_530 {
+    ($v0:vis) => {
+#[cfg(all(any(test, feature = "test-support"), unix))]
+$v0 async fn restart_channel_for_tests(
     http: &Arc<serenity::Http>,
     data: &Data,
     channel: serenity::ChannelId,
@@ -536,10 +551,26 @@ pub(in crate::services::discord) async fn restart_channel_for_tests(
     let quiet: SayProbe = Arc::new(|_| Box::pin(async {}));
     restart_channel_probed_for_tests(http, data, channel, identity, quiet).await
 }
+    };
+}
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) type SayProbe =
+#[cfg(feature = "test-support")]
+__upper_host_vis_530!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_530!(pub(in crate::services::discord));
+
+macro_rules! __upper_host_vis_541 {
+    ($v0:vis) => {
+#[cfg(all(any(test, feature = "test-support"), unix))]
+$v0 type SayProbe =
     Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_541!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_541!(pub(in crate::services::discord));
 
 /// Runs the common restart and lets `probe` observe the channel as each reply is said.
 #[cfg(all(test, unix))]

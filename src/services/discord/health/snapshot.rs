@@ -59,6 +59,8 @@ pub enum HealthStatus {
 /// `has_pending_queue`, and `mailbox_active_user_msg_id`. All new fields
 /// are scalar (no message text, no user IDs, no transcripts) so the
 /// response remains safe for non-privileged operator dashboards.
+macro_rules! __upper_host_vis_63 {
+    ($v0:vis) => {
 #[derive(Clone, Serialize)]
 pub struct WatcherStateSnapshot {
     pub provider: String,
@@ -175,8 +177,15 @@ pub struct WatcherStateSnapshot {
     pub(in crate::services::discord) relay_stall_state: RelayStallState,
     /// #1455: Focused relay-health model shared with the detailed health
     /// endpoint and future recovery/UI code.
-    pub(in crate::services::discord) relay_health: RelayHealthSnapshot,
+    $v0 relay_health: RelayHealthSnapshot,
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_63!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_63!(pub(in crate::services::discord));
 
 impl WatcherStateSnapshot {
     #[cfg(unix)]
@@ -388,35 +397,9 @@ fn authoritative_tmux_session(
         .map(str::to_string)
 }
 
-impl HealthRegistry {
-    /// #964 / #1133: Snapshot per-channel watcher/relay state for
-    /// observability.
-    ///
-    /// Scans every registered provider and returns the first entry that
-    /// knows about this `channel_id`. When no watcher, no relay-coord, no
-    /// inflight state, and no mailbox active-turn / queue entry exist,
-    /// returns `None` so the handler can emit 404. #1133 widens the
-    /// "knows about" criteria to include the mailbox so that a channel
-    /// with a queued intervention (but no live tmux yet) still surfaces.
-    ///
-    /// All new #1133 fields are derived from the same in-memory snapshot
-    /// or a single inflight-JSON read (no extra IO per provider). The
-    /// `tmux_session_alive` probe shells out to `tmux has-session`; the
-    /// call is wrapped in `spawn_blocking` so it never stalls the axum
-    /// runtime even if tmux is wedged.
-    pub async fn snapshot_watcher_state(&self, channel_id: u64) -> Option<WatcherStateSnapshot> {
-        self.snapshot_watcher_state_filtered(channel_id, None).await
-    }
-
-    /// #1446 — provider-scoped variant of `snapshot_watcher_state`. Used by
-    /// the stall watchdog so a multi-provider deployment that shares a
-    /// single Discord channel never has provider B's pass skip cleanup
-    /// because provider A happened to be the first registered entry that
-    /// "knew" the channel.
-    ///
-    /// `provider_filter == None` preserves the legacy behaviour
-    /// (first-match across all providers).
-    pub(crate) async fn snapshot_watcher_state_for_provider(
+macro_rules! __upper_host_vis_419 {
+    ($v0:vis) => {
+$v0 async fn snapshot_watcher_state_for_provider(
         &self,
         provider: &ProviderKind,
         channel_id: u64,
@@ -451,6 +434,41 @@ impl HealthRegistry {
         self.snapshot_watcher_state_filtered(channel_id, Some(provider))
             .await
     }
+    };
+}
+
+impl HealthRegistry {
+    /// #964 / #1133: Snapshot per-channel watcher/relay state for
+    /// observability.
+    ///
+    /// Scans every registered provider and returns the first entry that
+    /// knows about this `channel_id`. When no watcher, no relay-coord, no
+    /// inflight state, and no mailbox active-turn / queue entry exist,
+    /// returns `None` so the handler can emit 404. #1133 widens the
+    /// "knows about" criteria to include the mailbox so that a channel
+    /// with a queued intervention (but no live tmux yet) still surfaces.
+    ///
+    /// All new #1133 fields are derived from the same in-memory snapshot
+    /// or a single inflight-JSON read (no extra IO per provider). The
+    /// `tmux_session_alive` probe shells out to `tmux has-session`; the
+    /// call is wrapped in `spawn_blocking` so it never stalls the axum
+    /// runtime even if tmux is wedged.
+    pub async fn snapshot_watcher_state(&self, channel_id: u64) -> Option<WatcherStateSnapshot> {
+        self.snapshot_watcher_state_filtered(channel_id, None).await
+    }
+
+    /// #1446 — provider-scoped variant of `snapshot_watcher_state`. Used by
+    /// the stall watchdog so a multi-provider deployment that shares a
+    /// single Discord channel never has provider B's pass skip cleanup
+    /// because provider A happened to be the first registered entry that
+    /// "knew" the channel.
+    ///
+    /// `provider_filter == None` preserves the legacy behaviour
+    /// (first-match across all providers).
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_419!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_419!(pub(crate));
 
     /// Snapshot a channel against a specific runtime.
     ///

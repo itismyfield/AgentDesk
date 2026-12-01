@@ -10,7 +10,16 @@ pub(crate) mod maintenance;
 pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
-pub(crate) mod outbox_worker;
+macro_rules! __upper_host_vis_13 {
+    ($v0:vis) => {
+$v0 mod outbox_worker;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_13!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_13!(pub(crate));
 mod policy_tick_logging;
 use outbox_worker::message_outbox_loop;
 mod rate_limit_profiles;
@@ -19,7 +28,16 @@ use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cach
 pub(crate) mod resource_locks;
 pub mod routes;
 mod routine_script_audit;
-pub(crate) mod routine_services;
+macro_rules! __upper_host_vis_22 {
+    ($v0:vis) => {
+$v0 mod routine_services;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_22!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_22!(pub(crate));
 mod startup_preflight;
 pub(crate) mod task_dispatch_claims;
 pub(crate) mod test_phase_runs;
@@ -248,7 +266,9 @@ async fn run_leader_epoch_slo_api_friction_kickstart(
     true
 }
 
-pub(crate) async fn run(
+macro_rules! __upper_host_vis_251 {
+    ($v0:vis) => {
+$v0 async fn run(
     config: Config,
     engine: PolicyEngine,
     health_registry: Option<Arc<HealthRegistry>>,
@@ -400,6 +420,13 @@ pub(crate) async fn run(
     .await?;
     Ok(())
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_251!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_251!(pub(crate));
 
 /// Fires OnTick30s each tick, OnTick1min every 2nd and OnTick5min every 10th, but a tick that
 /// misses the advisory lock skips all three. Tiers run in turn: a slow one delays the next tick.
@@ -692,8 +719,10 @@ async fn policy_tick_loop(
     }
 }
 
-#[cfg(test)]
-pub(crate) async fn run_five_min_policy_tiers_for_test(
+macro_rules! __upper_host_vis_696 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 async fn run_five_min_policy_tiers_for_test(
     pool: &PgPool,
     engine: &PolicyEngine,
 ) -> Result<()> {
@@ -704,6 +733,13 @@ pub(crate) async fn run_five_min_policy_tiers_for_test(
     crate::reconcile::reconcile_completed_queue_review_drift_pg(pool, engine).await?;
     Ok(())
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_696!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_696!(pub(crate));
 
 async fn fire_tick_hook_by_name_with_pg(
     engine: &PolicyEngine,

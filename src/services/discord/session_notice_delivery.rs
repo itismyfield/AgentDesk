@@ -76,8 +76,10 @@ pub(crate) struct TestProviderHttp {
     _rest: super::shared_state::test_rest::Guard,
 }
 
-#[cfg(test)]
-pub(crate) async fn register_test_provider(
+macro_rules! __upper_host_vis_80 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 async fn register_test_provider(
     registry: &super::health::HealthRegistry,
     provider: &str,
     channel: u64,
@@ -91,3 +93,10 @@ pub(crate) async fn register_test_provider(
         _rest: super::shared_state::test_rest::install(http),
     }
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_80!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_80!(pub(crate));

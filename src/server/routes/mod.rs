@@ -74,7 +74,16 @@ mod session_evidence;
 pub mod settings;
 mod skill_usage_analytics;
 pub mod skills_api;
-pub(crate) mod skills_manifest_audit;
+macro_rules! __upper_host_vis_77 {
+    ($v0:vis) => {
+$v0 mod skills_manifest_audit;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_77!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_77!(pub(crate));
 pub mod stats;
 pub mod termination_events;
 mod transcript_rotation;
@@ -687,7 +696,7 @@ mod bind_security_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn api_router_with_pg(
     engine: PolicyEngine,
     config: crate::config::Config,
@@ -811,5 +820,9 @@ pub(crate) use queue_api::forwarding_tests::{
     app_with as cancel_route_test_app, post as cancel_route_test_post,
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use agents_turn_target::codex_replacement_start_conflict_for_test;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use agents_turn_target::codex_replacement_start_conflict_for_test;

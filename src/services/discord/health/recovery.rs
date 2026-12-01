@@ -52,10 +52,22 @@ pub(crate) use zombie_reclaim::release_zombie_foreground_turn_by_tmux_name;
 mod stop_judgement;
 mod stop_result;
 use stop_judgement::host_guard_preserved;
-pub(crate) use stop_judgement::{
-    judge_provider_channel_stop, stop_channel_runtime, stop_judged_provider_channel,
-    stop_provider_channel_runtime_with_policy,
-};
+#[cfg(not(feature = "test-support"))]
+pub(crate) use stop_judgement::judge_provider_channel_stop;
+#[cfg(feature = "test-support")]
+pub use stop_judgement::judge_provider_channel_stop;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use stop_judgement::stop_channel_runtime;
+#[cfg(feature = "test-support")]
+pub use stop_judgement::stop_channel_runtime;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use stop_judgement::stop_judged_provider_channel;
+#[cfg(feature = "test-support")]
+pub use stop_judgement::stop_judged_provider_channel;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use stop_judgement::stop_provider_channel_runtime_with_policy;
+#[cfg(feature = "test-support")]
+pub use stop_judgement::stop_provider_channel_runtime_with_policy;
 #[cfg(test)]
 pub use stop_result::TOKEN_SUPERSEDED_PATH;
 pub use stop_result::{
@@ -75,11 +87,14 @@ pub use channel_runtime::{
     resolve_tmux_session_for_cancel, schedule_pending_queue_drain_after_cancel,
     snapshot_pending_queue_state,
 };
-pub(crate) use channel_runtime::{
-    channel_has_active_turn, clear_resume_runtime_owner_after_death,
-    rebind_channel_provider_session, resume_runtime_for_channel,
-    retain_resume_runtime_owner_before_teardown,
-};
+pub(crate) use channel_runtime::channel_has_active_turn;
+pub(crate) use channel_runtime::clear_resume_runtime_owner_after_death;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use channel_runtime::rebind_channel_provider_session;
+#[cfg(feature = "test-support")]
+pub use channel_runtime::rebind_channel_provider_session;
+pub(crate) use channel_runtime::resume_runtime_for_channel;
+pub(crate) use channel_runtime::retain_resume_runtime_owner_before_teardown;
 use channel_runtime::{
     hydrate_pending_queue_from_disk, owning_runtime_http_for_channel, shared_for_provider,
 };
@@ -103,7 +118,10 @@ pub use runtime_stop::force_kill_provider_channel_runtime;
 #[cfg(test)]
 use runtime_stop::preserve_cancel_should_skip_provider_interrupt_for_idle_tui;
 use runtime_stop::stop_judged_channel_runtime;
+#[cfg(not(feature = "test-support"))]
 pub(crate) use watchdog_pass::run_stall_watchdog_pass;
+#[cfg(feature = "test-support")]
+pub use watchdog_pass::run_stall_watchdog_pass;
 use watchdog_pass::stop_hard_stop_cleanup_watcher_if_current;
 #[cfg(test)]
 use watchdog_pass::{
@@ -2449,7 +2467,7 @@ mod stall_watchdog_pure_tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 mod stale_sweep_witness_support {
     use std::os::unix::fs::MetadataExt;
     use std::sync::Arc;
@@ -2471,7 +2489,9 @@ mod stale_sweep_witness_support {
     /// Fields drop in declaration order. Keep `env_guard`, `temp_dir`, then
     /// `env_lock` in that order so the environment is restored, the isolated root
     /// is removed, and the shared environment lock E is released last.
-    pub(crate) struct StaleSweepWarrantFixture {
+    macro_rules! __upper_host_vis_2474 {
+    ($v0:vis) => {
+$v0 struct StaleSweepWarrantFixture {
         registry: HealthRegistry,
         session_key: String,
         ledger_path: std::path::PathBuf,
@@ -2479,6 +2499,13 @@ mod stale_sweep_witness_support {
         _temp_dir: tempfile::TempDir,
         _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
     }
+    };
+}
+
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_2474!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_2474!(pub(crate));
 
     impl StaleSweepWarrantFixture {
         pub(crate) async fn transport_unknown(channel_id: u64) -> Result<Self, String> {
@@ -2585,8 +2612,12 @@ mod stale_sweep_witness_support {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(not(feature = "test-support"))]
 pub(crate) use stale_sweep_witness_support::StaleSweepWarrantFixture;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(feature = "test-support")]
+pub use stale_sweep_witness_support::StaleSweepWarrantFixture;
 
 #[cfg(test)]
 mod stall_watchdog_auto_heal_tests {

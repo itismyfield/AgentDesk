@@ -53,17 +53,35 @@ fn registry_port() -> Option<Arc<dyn RuntimeRegistryPort>> {
     REGISTRY.port()
 }
 
-#[cfg(test)]
-pub(crate) struct RestoreRuntimeRegistry(Option<Weak<HealthRegistry>>);
-
-#[cfg(test)]
-impl RestoreRuntimeRegistry {
-    pub(crate) fn capture() -> Self {
-        Self(REGISTRY.0.lock().unwrap().clone())
-    }
+macro_rules! __upper_host_vis_57 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 struct RestoreRuntimeRegistry(Option<Weak<HealthRegistry>>);
+    };
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
+__upper_host_vis_57!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_57!(pub(crate));
+
+macro_rules! __upper_host_vis_61 {
+    ($v0:vis) => {
+$v0 fn capture() -> Self {
+        Self(REGISTRY.0.lock().unwrap().clone())
+    }
+    };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl RestoreRuntimeRegistry {
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_61!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_61!(pub(crate));
+}
+
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for RestoreRuntimeRegistry {
     fn drop(&mut self) {
         *REGISTRY.0.lock().unwrap() = self.0.take();

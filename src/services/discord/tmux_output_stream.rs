@@ -169,8 +169,17 @@ pub fn build_watcher_placeholder_status_block(
     status_block
 }
 
+macro_rules! __upper_host_vis_173 {
+    ($v0:vis) => {
 #[path = "tmux_output_stream/native_codex.rs"]
-mod native_codex;
+$v0 mod native_codex;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_173!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_173!();
 use native_codex::process_native_codex_messages;
 pub use native_codex::{is_native_codex_payload, read_native_codex_state, watcher_source_witness};
 

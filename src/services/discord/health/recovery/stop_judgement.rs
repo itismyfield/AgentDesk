@@ -54,7 +54,9 @@ impl ProviderChannelStop {
     }
 }
 
-pub(crate) async fn judge_provider_channel_stop(
+macro_rules! __upper_host_vis_57 {
+    ($v0:vis) => {
+$v0 async fn judge_provider_channel_stop(
     registry: &HealthRegistry,
     provider_name: &str,
     channel: ChannelId,
@@ -74,9 +76,18 @@ pub(crate) async fn judge_provider_channel_stop(
     };
     ProviderChannelStop(judged.await)
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_57!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_57!(pub(crate));
 
 /// Stops the judged turn on the runtime the verdict resolved; `None` with no runtime.
-pub(crate) async fn stop_judged_provider_channel(
+macro_rules! __upper_host_vis_79 {
+    ($v0:vis) => {
+$v0 async fn stop_judged_provider_channel(
     judged: ProviderChannelStop,
     reason: &str,
     cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
@@ -98,8 +109,17 @@ pub(crate) async fn stop_judged_provider_channel(
     );
     Some(stop.await)
 }
+    };
+}
 
-pub(crate) async fn stop_provider_channel_runtime_with_policy(
+#[cfg(feature = "test-support")]
+__upper_host_vis_79!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_79!(pub(crate));
+
+macro_rules! __upper_host_vis_102 {
+    ($v0:vis) => {
+$v0 async fn stop_provider_channel_runtime_with_policy(
     registry: &HealthRegistry,
     provider_name: &str,
     channel_id: ChannelId,
@@ -109,10 +129,19 @@ pub(crate) async fn stop_provider_channel_runtime_with_policy(
     let judged = judge_provider_channel_stop(registry, provider_name, channel_id).await;
     stop_judged_provider_channel(judged, reason, cleanup_policy).await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_102!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_102!(pub(crate));
 
 /// A turn stop on `shared`'s channel; a force-kill passes the session its verdict approved
 /// (`Some(None)`: a process turn) so the stop never judges the host again.
-pub(crate) async fn stop_channel_runtime(
+macro_rules! __upper_host_vis_115 {
+    ($v0:vis) => {
+$v0 async fn stop_channel_runtime(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -125,6 +154,13 @@ pub(crate) async fn stop_channel_runtime(
     let run = super::stop_judged_channel_runtime;
     run(shared, provider, channel_id, stop, reason, policy, approved).await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_115!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_115!(pub(crate));
 
 /// The result of a stop the host guard kept before its first write.
 pub(super) async fn host_guard_preserved(

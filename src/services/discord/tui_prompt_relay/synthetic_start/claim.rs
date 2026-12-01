@@ -253,8 +253,10 @@ impl SyntheticClaimIdentity<'_> {
     }
 }
 
+macro_rules! __upper_host_vis_257 {
+    ($v0:vis) => {
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn build_tui_direct_synthetic_inflight_state(
+$v0 fn build_tui_direct_synthetic_inflight_state(
     provider: ProviderKind,
     channel_id: ChannelId,
     user_msg_id: MessageId,
@@ -294,11 +296,20 @@ pub(in crate::services::discord) fn build_tui_direct_synthetic_inflight_state(
     state.injected_prompt_message_id = Some(user_msg_id.get());
     state
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_257!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_257!(pub(in crate::services::discord));
 
 /// Test seam: the production TUI-direct synthetic claim, for the watcher's
 /// terminal-commit tests outside this module.
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn claim_tui_direct_synthetic_turn_for_tests(
+macro_rules! __upper_host_vis_301 {
+    ($v0:vis) => {
+#[cfg(all(any(test, feature = "test-support"), unix))]
+$v0 async fn claim_tui_direct_synthetic_turn_for_tests(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -319,6 +330,13 @@ pub(in crate::services::discord) async fn claim_tui_direct_synthetic_turn_for_te
     .await
     .claimed
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_301!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_301!(pub(in crate::services::discord));
 
 #[cfg(test)]
 mod n1a_tests {

@@ -72,7 +72,16 @@ mod orphan_reclaim;
 mod relay_format;
 pub(in crate::services::discord) mod task_notification_context;
 mod terminal_handoff;
-pub(in crate::services::discord) mod turn_parser;
+macro_rules! __upper_host_vis_72 {
+    ($v0:vis) => {
+$v0 mod turn_parser;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_72!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_72!(pub(in crate::services::discord));
 use self::idle_jsonl::IdlePending::{Deferred, RetainedForRetry, SentUnconfirmed};
 use self::idle_jsonl::{
     IdleCursor, IdleJsonlSessionInitRearm, IdleJsonlSuppression, IdlePending, IdleRelayRangeAction,
@@ -117,7 +126,9 @@ fn session_bound_terminal_delivery_route_decision(
     )
 }
 
-pub(in crate::services::discord) struct SessionBoundDiscordRelaySink {
+macro_rules! __upper_host_vis_117 {
+    ($v0:vis) => {
+$v0 struct SessionBoundDiscordRelaySink {
     health_registry: Arc<HealthRegistry>,
     frames_total: AtomicU64,
     delivered_total: AtomicU64,
@@ -135,9 +146,17 @@ pub(in crate::services::discord) struct SessionBoundDiscordRelaySink {
     #[cfg(test)]
     test_force_legacy_replace: bool,
 }
+    };
+}
 
-impl SessionBoundDiscordRelaySink {
-    pub(in crate::services::discord) fn new(health_registry: Arc<HealthRegistry>) -> Self {
+#[cfg(feature = "test-support")]
+__upper_host_vis_117!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_117!(pub(in crate::services::discord));
+
+macro_rules! __upper_host_vis_137 {
+    ($v0:vis) => {
+$v0 fn new(health_registry: Arc<HealthRegistry>) -> Self {
         Self {
             health_registry,
             frames_total: AtomicU64::new(0),
@@ -155,6 +174,14 @@ impl SessionBoundDiscordRelaySink {
             test_force_legacy_replace: false,
         }
     }
+    };
+}
+
+impl SessionBoundDiscordRelaySink {
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_137!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_137!(pub(in crate::services::discord));
 
     /// Commit a confirmed idle/catch-up delivery in the frame's ordered JSONL
     /// coordinate space. The wrapper generation and current EOF are rechecked

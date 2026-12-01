@@ -213,7 +213,7 @@ impl MailboxTakeNextSoftOutcome {
     }
 }
 
-#[cfg(any(any(test, feature = "test-support"), feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn mailbox_take_next_soft_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

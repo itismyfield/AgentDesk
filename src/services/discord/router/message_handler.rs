@@ -46,7 +46,16 @@ mod control;
 mod foreign_row;
 mod goal_lifecycle;
 mod headless_turn;
-pub(in crate::services::discord) mod input_payload;
+macro_rules! __upper_host_vis_49 {
+    ($v0:vis) => {
+$v0 mod input_payload;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_49!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_49!(pub(in crate::services::discord));
 mod intake_turn;
 mod latency_spans;
 mod pre_admission_control;
@@ -70,8 +79,12 @@ pub(in crate::services::discord) use watchdog::incident_attach;
 
 use self::goal_lifecycle::*;
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use self::provider_dispatch::producer_error_test_support::producer_error_frame;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use self::provider_dispatch::producer_error_test_support::producer_error_frame;
 #[cfg(test)]
 pub(in crate::services::discord) use self::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
@@ -326,11 +339,17 @@ pub(crate) use self::intake_turn::start_exact_retry;
 // #4270 — pre-teardown hosted-TUI readiness probe + live-dispatch defer for the
 // queued-turn promote entrypoints (idle kickoff in discord/mod.rs, live
 // dispatch in gateway.rs).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use self::tui_followup::set_hosted_tui_promote_busy_for_tests;
-pub(in crate::services::discord) use self::tui_followup::{
-    defer_promoted_dispatch_if_hosted_tui_busy, hosted_tui_promote_readiness_blocked,
-};
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use self::tui_followup::set_hosted_tui_promote_busy_for_tests;
+pub(in crate::services::discord) use self::tui_followup::defer_promoted_dispatch_if_hosted_tui_busy;
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use self::tui_followup::hosted_tui_promote_readiness_blocked;
+#[cfg(feature = "test-support")]
+pub use self::tui_followup::hosted_tui_promote_readiness_blocked;
 
 pub(super) async fn finish_admitted_local(
     deps: &IntakeDeps<'_>,

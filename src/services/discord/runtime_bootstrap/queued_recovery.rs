@@ -333,7 +333,9 @@ mod draft_tests;
 mod consent_tests;
 
 /// Opens intake only after this active runtime restored its queues and inflight work.
-pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
+macro_rules! __upper_host_vis_336 {
+    ($v0:vis) => {
+$v0 async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);
     #[cfg(unix)]
     for channel in
@@ -342,3 +344,10 @@ pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc
         super::super::router::wake_installed_owner(shared, channel).await;
     }
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_336!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_336!(pub(in crate::services::discord));

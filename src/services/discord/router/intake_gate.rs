@@ -118,7 +118,9 @@ async fn can_route_unbound_direct_session(
     has_direct_runtime_session(data, channel_id, effective_channel_id).await
 }
 
-pub(in crate::services::discord) async fn handle_event(
+macro_rules! __upper_host_vis_121 {
+    ($v0:vis) => {
+$v0 async fn handle_event(
     ctx: &serenity::Context,
     event: &serenity::FullEvent,
     data: &Data,
@@ -1411,6 +1413,13 @@ pub(in crate::services::discord) async fn handle_event(
     }
     Ok(())
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_121!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_121!(pub(in crate::services::discord));
 
 #[cfg(test)]
 pub(super) use queue_effects::queue_pending_reaction_for;

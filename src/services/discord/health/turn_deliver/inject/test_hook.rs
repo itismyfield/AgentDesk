@@ -70,11 +70,20 @@ pub(super) fn owner_crash(channel_id: u64) {
 
 /// Lets the channel's deliver start run without a gateway context: the headless start's own
 /// transition wait and mailbox claim, nothing after. The signal fires as each start begins.
-pub(crate) fn start_without_gateway(channel_id: u64) -> Arc<Notify> {
+macro_rules! __upper_host_vis_73 {
+    ($v0:vis) => {
+$v0 fn start_without_gateway(channel_id: u64) -> Arc<Notify> {
     let mut starts = GATEWAYLESS.lock().unwrap_or_else(|e| e.into_inner());
     let starts = starts.get_or_insert_with(HashMap::new);
     starts.entry(channel_id).or_default().clone()
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_73!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_73!(pub(crate));
 
 pub(in crate::services::discord::health::turn_deliver) fn start<'a>(
     shared: &'a crate::services::discord::SharedData,

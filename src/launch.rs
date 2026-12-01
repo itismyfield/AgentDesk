@@ -76,7 +76,9 @@ async fn serve(config: &crate::config::Config, pg_pool: Option<sqlx::PgPool>) ->
     Ok(())
 }
 
-pub(crate) async fn after_database_ready<F, Fut>(
+macro_rules! __upper_host_vis_79 {
+    ($v0:vis) => {
+$v0 async fn after_database_ready<F, Fut>(
     config: &crate::config::Config,
     pool: Option<&sqlx::PgPool>,
     serve: F,
@@ -92,6 +94,13 @@ where
     );
     serve().await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_79!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_79!(pub(crate));
 
 #[cfg(test)]
 mod ke_engine_tests;

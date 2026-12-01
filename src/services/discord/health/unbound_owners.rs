@@ -4,18 +4,9 @@ use std::sync::Arc;
 use super::{HealthRegistry, UnboundRuntimeSnapshot};
 use crate::services::discord::SharedData;
 
-impl HealthRegistry {
-    /// Every registered runtime, including multiple instances of the same provider.
-    pub(in crate::services::discord) async fn all_registered_shared(&self) -> Vec<Arc<SharedData>> {
-        self.providers
-            .lock()
-            .await
-            .iter()
-            .map(|entry| entry.shared.clone())
-            .collect()
-    }
-
-    pub(in crate::services::discord) async fn unbound_runtime_snapshot(
+macro_rules! __upper_host_vis_18 {
+    ($v0:vis) => {
+$v0 async fn unbound_runtime_snapshot(
         &self,
     ) -> UnboundRuntimeSnapshot {
         let providers = self.providers.lock().await;
@@ -27,9 +18,12 @@ impl HealthRegistry {
                 .collect(),
         }
     }
+    };
+}
 
-    /// Keep registration and its generation update outside the synchronous publication.
-    pub(in crate::services::discord) fn with_unbound_membership<R>(
+macro_rules! __upper_host_vis_32 {
+    ($v0:vis) => {
+$v0 fn with_unbound_membership<R>(
         &self,
         expected_generation: u64,
         publish: impl FnOnce() -> R,
@@ -40,6 +34,30 @@ impl HealthRegistry {
         }
         Ok(publish())
     }
+    };
+}
+
+impl HealthRegistry {
+    /// Every registered runtime, including multiple instances of the same provider.
+    pub(in crate::services::discord) async fn all_registered_shared(&self) -> Vec<Arc<SharedData>> {
+        self.providers
+            .lock()
+            .await
+            .iter()
+            .map(|entry| entry.shared.clone())
+            .collect()
+    }
+
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_18!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_18!(pub(in crate::services::discord));
+
+    /// Keep registration and its generation update outside the synchronous publication.
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_32!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_32!(pub(in crate::services::discord));
 }
 
 #[cfg(test)]

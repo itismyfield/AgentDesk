@@ -55,7 +55,9 @@ fn saturating_decrement_global_active(shared: &SharedData) -> bool {
 ///
 /// `reason` is purely diagnostic; it is passed through to
 /// `cancel_active_token` for log attribution.
-pub(super) fn finalize_orphaned_clear(
+macro_rules! __upper_host_vis_58 {
+    ($v0:vis) => {
+$v0 fn finalize_orphaned_clear(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     removed_token: Option<Arc<CancelToken>>,
@@ -80,6 +82,13 @@ pub(super) fn finalize_orphaned_clear(
         counter_decremented
     );
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_58!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_58!(pub(super));
 
 /// Finalize an orphaned mailbox clear without terminating any tmux session.
 ///

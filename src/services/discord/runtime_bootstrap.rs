@@ -29,16 +29,28 @@ mod owner_execution;
 mod queued_placeholders;
 mod queued_recovery;
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
+macro_rules! __upper_host_vis_33 {
+    ($v0:vis) => {
+#[cfg(all(any(test, feature = "test-support"), unix))]
+$v0 async fn restore_queued_and_inflight_for_tests(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
     queued_recovery::restore_queued_and_inflight_work(http, shared, provider).await
 }
+    };
+}
 
+#[cfg(feature = "test-support")]
+__upper_host_vis_33!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_33!(pub(in crate::services::discord));
+
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use queued_recovery::complete_active_reconcile;
+#[cfg(feature = "test-support")]
+pub use queued_recovery::complete_active_reconcile;
 
 mod recovery_flush;
 mod relay_dlq_redelivery;
@@ -72,11 +84,25 @@ use self::gateway_lease_recovery::spawn_standby_gateway_retry;
 use self::gateway_runtime::run_bot_start_gateway_runtime;
 use self::intake::run_bot_maybe_spawn_intake_worker;
 #[allow(unused_imports)]
-pub(in crate::services::discord) use self::queued_placeholders::{
-    FilteredQueuedPlaceholders, StalePlaceholderDeleter, collect_live_queue_message_ids,
-    delete_stale_queued_placeholder_cards, delete_stale_queued_placeholder_cards_with,
-    filter_restored_queued_placeholders,
-};
+pub(in crate::services::discord) use self::queued_placeholders::FilteredQueuedPlaceholders;
+#[allow(unused_imports)]
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use self::queued_placeholders::StalePlaceholderDeleter;
+#[allow(unused_imports)]
+#[cfg(feature = "test-support")]
+pub use self::queued_placeholders::StalePlaceholderDeleter;
+#[allow(unused_imports)]
+pub(in crate::services::discord) use self::queued_placeholders::collect_live_queue_message_ids;
+#[allow(unused_imports)]
+pub(in crate::services::discord) use self::queued_placeholders::delete_stale_queued_placeholder_cards;
+#[allow(unused_imports)]
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use self::queued_placeholders::delete_stale_queued_placeholder_cards_with;
+#[allow(unused_imports)]
+#[cfg(feature = "test-support")]
+pub use self::queued_placeholders::delete_stale_queued_placeholder_cards_with;
+#[allow(unused_imports)]
+pub(in crate::services::discord) use self::queued_placeholders::filter_restored_queued_placeholders;
 pub(in crate::services::discord) use self::restored_state::{
     restore_model_overrides, restored_model_overrides,
 };

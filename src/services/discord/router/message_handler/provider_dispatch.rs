@@ -900,7 +900,7 @@ mod submission_tests;
 #[path = "provider_dispatch_idle_stash_tests.rs"]
 mod idle_stash_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) mod producer_error_test_support;
 
 #[cfg(test)]

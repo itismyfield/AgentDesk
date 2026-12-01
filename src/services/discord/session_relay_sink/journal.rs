@@ -5,7 +5,7 @@ use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::BodySite;
 use poise::serenity_prelude::{ChannelId, MessageId};
 use serde_json::Value;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use serde_json::json;
 use serenity::http::Http;
 use sha2::{Digest, Sha256};

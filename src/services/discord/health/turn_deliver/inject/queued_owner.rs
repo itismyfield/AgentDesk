@@ -366,9 +366,11 @@ struct EffectCompletion<K> {
     outcome: Result<bool, String>,
 }
 
-#[cfg(test)]
+macro_rules! __upper_host_vis_371 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
 /// Uses the real mailbox and durable permit; production admission is intentionally absent.
-pub(crate) async fn v2_effect(
+$v0 async fn v2_effect(
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     now: u64,
     effect: impl FnOnce(String) -> Result<bool, String> + Send + 'static,
@@ -387,6 +389,13 @@ pub(crate) async fn v2_effect(
     )
     .await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_371!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_371!(pub(crate));
 
 #[cfg(test)]
 pub(crate) async fn v2_effect_clock(

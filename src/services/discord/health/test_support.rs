@@ -2,12 +2,20 @@
 
 use std::path::{Path, PathBuf};
 
-pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
-    TestOverrideGuard, age_file, fingerprint,
-};
+pub(in crate::services::discord) use crate::services::discord::test_fixtures::TestOverrideGuard;
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use crate::services::discord::test_fixtures::age_file;
+#[cfg(feature = "test-support")]
+pub use crate::services::discord::test_fixtures::age_file;
+#[cfg(not(feature = "test-support"))]
+pub(in crate::services::discord) use crate::services::discord::test_fixtures::fingerprint;
+#[cfg(feature = "test-support")]
+pub use crate::services::discord::test_fixtures::fingerprint;
 
 /// Fingerprints of every file under `dir`, keyed by path.
-pub(in crate::services::discord) fn tree_fingerprint(
+macro_rules! __upper_host_vis_10 {
+    ($v0:vis) => {
+$v0 fn tree_fingerprint(
     dir: &Path,
 ) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
     let mut out = std::collections::BTreeMap::new();
@@ -27,6 +35,13 @@ pub(in crate::services::discord) fn tree_fingerprint(
     }
     out
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_10!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_10!(pub(in crate::services::discord));
 
 /// Test entry points install the runtime ports they reach: the Codex row reader, the custody
 /// reads and (unix) the strict journal append. Each keeps its first value, so repeats are harmless.

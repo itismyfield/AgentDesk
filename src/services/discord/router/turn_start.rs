@@ -553,10 +553,29 @@ pub(super) async fn refresh_session_strategy_after_pending_reset(
     }
 }
 
+macro_rules! __upper_host_vis_556 {
+    ($v0:vis) => {
 pub(crate) struct IntakeRuntimeTransition {
-    pub(crate) state: (Option<String>, bool, String),
+    $v0 state: (Option<String>, bool, String),
     pub(crate) recovered_fresh: bool,
     _guard: tokio::sync::OwnedMutexGuard<()>,
+}
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_556!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_556!(pub(crate));
+
+macro_rules! __upper_host_vis_572 {
+    ($v0:vis) => {
+$v0 async fn complete_mailbox_claim<T>(self, claim: impl Future<Output = T>) -> T {
+        let output = claim.await;
+        drop(self);
+        output
+    }
+    };
 }
 
 impl IntakeRuntimeTransition {
@@ -569,11 +588,10 @@ impl IntakeRuntimeTransition {
         &self._guard
     }
 
-    pub(crate) async fn complete_mailbox_claim<T>(self, claim: impl Future<Output = T>) -> T {
-        let output = claim.await;
-        drop(self);
-        output
-    }
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_572!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_572!(pub(crate));
 }
 
 async fn intake_runtime_transition_with_guard(

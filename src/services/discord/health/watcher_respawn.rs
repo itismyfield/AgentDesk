@@ -93,15 +93,24 @@ static WATCHER_ABSENCE: LazyLock<dashmap::DashMap<WatcherAbsenceKey, WatcherAbse
 
 /// Held by every test that reads, writes or GCs [`WATCHER_ABSENCE`]: the GC retains over the
 /// whole map, so a sibling test on another clock would expire this test's entries mid-run.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static WATCHER_ABSENCE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Take it before any other test lock, the shared env lock included, so lock order stays acyclic.
-#[cfg(test)]
-pub(in crate::services::discord) async fn lock_watcher_absence_for_test()
+macro_rules! __upper_host_vis_101 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 async fn lock_watcher_absence_for_test()
 -> tokio::sync::MutexGuard<'static, ()> {
     WATCHER_ABSENCE_TEST_LOCK.lock().await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_101!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_101!(pub(in crate::services::discord));
 
 /// Sync-test form of [`lock_watcher_absence_for_test`].
 #[cfg(test)]
@@ -733,7 +742,7 @@ async fn retry_pending_watcher_respawn_admitted(
     // No owner: snapshot from any runtime to read the provider+channel-global
     // inflight/tmux liveness. A `None` snapshot does NOT clear the absence — it
     // is "not yet resolvable", and the channel-aware respawn below still runs.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(mut counts) = RESPAWN_TEST_COUNTS.get_mut(&channel_id.get()) {
         counts[0] += 1;
     }
@@ -844,7 +853,7 @@ pub(in crate::services::discord) async fn reclaim_watcherless_session_bound_rela
         channel_id.get(),
         "legacy_reclaim_enter",
     );
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(mut counts) = RESPAWN_TEST_COUNTS.get_mut(&channel_id.get()) {
         counts[1] += 1;
     }
@@ -2509,13 +2518,15 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static RESPAWN_TEST_COUNTS: LazyLock<dashmap::DashMap<u64, [usize; 2]>> =
     LazyLock::new(dashmap::DashMap::new);
 
 /// Retries `channel` on a tick of its own, for tests outside the watchdog pass.
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn retry_pending_watcher_respawn_for_tests(
+macro_rules! __upper_host_vis_2518 {
+    ($v0:vis) => {
+#[cfg(all(any(test, feature = "test-support"), unix))]
+$v0 async fn retry_pending_watcher_respawn_for_tests(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     runtimes: &[Arc<SharedData>],
@@ -2525,6 +2536,13 @@ pub(in crate::services::discord) async fn retry_pending_watcher_respawn_for_test
     let tick = TickMailboxes::enumerate(provider, runtimes.to_vec()).await;
     retry_pending_watcher_respawn(registry, provider, &tick, channel_id, now_unix_secs).await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_2518!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_2518!(pub(in crate::services::discord));
 
 /// Seeds an absence due at `now_unix_secs` and zeroes the channel's retry counters.
 #[cfg(all(test, unix))]
@@ -2553,17 +2571,28 @@ pub(in crate::services::discord::health) fn retry_trace_for_test(
     (counts, absence)
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn seed_live_bridge_respawn_test(channel: ChannelId) {
+macro_rules! __upper_host_vis_2557 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 fn seed_live_bridge_respawn_test(channel: ChannelId) {
     WATCHER_ABSENCE.insert(
         WatcherAbsenceKey::new(&ProviderKind::Codex, channel),
         WatcherAbsenceState::newly_absent(0),
     );
     RESPAWN_TEST_COUNTS.insert(channel.get(), [0, 0]);
 }
+    };
+}
 
-#[cfg(test)]
-pub(in crate::services::discord) fn live_bridge_respawn_test_counts(
+#[cfg(feature = "test-support")]
+__upper_host_vis_2557!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_2557!(pub(in crate::services::discord));
+
+macro_rules! __upper_host_vis_2566 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 fn live_bridge_respawn_test_counts(
     channel: ChannelId,
 ) -> [usize; 3] {
     let counts = *RESPAWN_TEST_COUNTS.get(&channel.get()).unwrap();
@@ -2573,3 +2602,10 @@ pub(in crate::services::discord) fn live_bridge_respawn_test_counts(
         .unwrap_or(0);
     [counts[0], counts[1], attempts]
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_2566!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_2566!(pub(in crate::services::discord));

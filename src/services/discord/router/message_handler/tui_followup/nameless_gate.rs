@@ -63,7 +63,9 @@ pub(super) fn named_blocked(
 
 /// Probe hosted readiness before teardown; host-kept sessions not moving back to tmux, verified
 /// Codex holds and busy panes defer. The post-claim path keeps message preservation and defer UX.
-pub(in crate::services::discord) async fn hosted_tui_promote_readiness_blocked(
+macro_rules! __upper_host_vis_66 {
+    ($v0:vis) => {
+$v0 async fn hosted_tui_promote_readiness_blocked(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
@@ -165,6 +167,13 @@ pub(in crate::services::discord) async fn hosted_tui_promote_readiness_blocked(
     }
     blocked
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_66!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_66!(pub(in crate::services::discord));
 
 /// Whether the channel's next turn first moves its Herdr execution back to tmux, as its turn host
 /// judges it; that turn starts, while any other kept Herdr row still holds the queue.

@@ -26,7 +26,16 @@ pub(crate) struct Seen {
 }
 
 /// Opens the gate for `channel` until the guard drops.
-pub(crate) struct OpenGate(u64);
+macro_rules! __upper_host_vis_29 {
+    ($v0:vis) => {
+$v0 struct OpenGate(u64);
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_29!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_29!(pub(crate));
 
 impl Drop for OpenGate {
     fn drop(&mut self) {
@@ -35,9 +44,18 @@ impl Drop for OpenGate {
     }
 }
 
-pub(crate) fn open_gate(channel: u64) -> OpenGate {
+macro_rules! __upper_host_vis_38 {
+    ($v0:vis) => {
+$v0 fn open_gate(channel: u64) -> OpenGate {
     open_gate_with(channel, GateFixture::Platform)
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_38!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_38!(pub(crate));
 
 /// Stubs flock support for a gate decision on this fixture channel.
 pub(super) fn open_gate_with_flock(channel: u64) -> OpenGate {

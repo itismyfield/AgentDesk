@@ -55,7 +55,10 @@ mod auto_heal_attempts;
 mod auto_heal_confirm;
 #[path = "relay_recovery_circuit_breaker.rs"]
 mod circuit_breaker;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use super::inflight::relay_circuit_evidence as circuit_evidence;
+#[cfg(feature = "test-support")]
+pub use super::inflight::relay_circuit_evidence as circuit_evidence;
 #[path = "relay_recovery_completion_footer.rs"]
 mod completion_footer;
 mod decision;
@@ -68,8 +71,17 @@ pub(in crate::services::discord) use destructive_warrant::{
 };
 #[path = "relay_recovery/idle_tmux.rs"]
 mod idle_tmux;
+macro_rules! __upper_host_vis_72 {
+    ($v0:vis) => {
 #[path = "relay_recovery_leaked_row_sweep.rs"]
-pub(super) mod leaked_row_sweep;
+$v0 mod leaked_row_sweep;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_72!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_72!(pub(super));
 #[path = "relay_recovery_reattach_apply.rs"]
 mod reattach_apply;
 #[path = "relay_recovery_circuit_alert_producer.rs"]

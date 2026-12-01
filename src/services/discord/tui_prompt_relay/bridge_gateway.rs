@@ -243,8 +243,10 @@ impl TurnGateway for TuiDirectBridgeGateway {
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn terminal_notice_test_gateway(
+macro_rules! __upper_host_vis_247 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 fn terminal_notice_test_gateway(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
 ) -> Arc<dyn TurnGateway> {
@@ -254,3 +256,10 @@ pub(in crate::services::discord) fn terminal_notice_test_gateway(
         provider: ProviderKind::Claude,
     })
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_247!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_247!(pub(in crate::services::discord));

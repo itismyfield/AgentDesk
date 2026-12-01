@@ -482,8 +482,10 @@ pub(in crate::services::discord) fn discard_cleared_backlog(
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn arm_catch_up_retry_for_tests(
+macro_rules! __upper_host_vis_486 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 fn arm_catch_up_retry_for_tests(
     shared: &SharedData,
     channel_id: ChannelId,
     checkpoint: u64,
@@ -491,3 +493,10 @@ pub(in crate::services::discord) fn arm_catch_up_retry_for_tests(
     let state = super::new_retry_state(checkpoint);
     shared.catch_up_retry_pending.insert(channel_id, state);
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_486!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_486!(pub(in crate::services::discord));

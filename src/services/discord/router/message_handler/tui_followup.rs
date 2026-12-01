@@ -11,7 +11,10 @@ pub(super) use codex_observation::observe_codex_tui_rollout_state_for_cwd_with_s
 pub(super) use codex_observation::{
     codex_native_end, codex_verdict, observe_codex_tui_rollout_state_for_cwd,
 };
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use nameless_gate::hosted_tui_promote_readiness_blocked;
+#[cfg(feature = "test-support")]
+pub use nameless_gate::hosted_tui_promote_readiness_blocked;
 
 use super::*;
 
@@ -597,8 +600,10 @@ impl Drop for HostedTuiPromoteBusyHookResetForTests {
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn set_hosted_tui_promote_busy_for_tests(
+macro_rules! __upper_host_vis_601 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 fn set_hosted_tui_promote_busy_for_tests(
     busy: bool,
 ) -> HostedTuiPromoteBusyHookResetForTests {
     *HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS
@@ -606,6 +611,13 @@ pub(in crate::services::discord) fn set_hosted_tui_promote_busy_for_tests(
         .expect("hosted tui promote busy hook lock") = Some(busy);
     HostedTuiPromoteBusyHookResetForTests
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_601!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_601!(pub(in crate::services::discord));
 
 /// #4270 A — live-dispatch promote defer: the composite the
 /// `DiscordGateway::dispatch_queued_turn` gate runs when

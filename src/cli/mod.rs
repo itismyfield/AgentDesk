@@ -1,23 +1,95 @@
-pub(crate) mod args;
-pub(crate) mod build_info;
-pub(crate) mod client;
-pub(crate) mod dcserver;
+macro_rules! __upper_host_vis_1 {
+    ($v0:vis) => {
+$v0 mod args;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_1!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_1!(pub(crate));
+macro_rules! __upper_host_vis_2 {
+    ($v0:vis) => {
+$v0 mod build_info;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_2!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_2!(pub(crate));
+macro_rules! __upper_host_vis_3 {
+    ($v0:vis) => {
+$v0 mod client;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_3!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_3!(pub(crate));
+macro_rules! __upper_host_vis_4 {
+    ($v0:vis) => {
+$v0 mod dcserver;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_4!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_4!(pub(crate));
 pub(crate) mod dcserver_pg_bootstrap;
 pub(crate) mod dcserver_restart_marker;
 mod dcserver_restart_wait;
 pub(crate) mod decision;
 pub(crate) mod dev_instance;
-pub(crate) mod direct;
+macro_rules! __upper_host_vis_10 {
+    ($v0:vis) => {
+$v0 mod direct;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_10!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_10!(pub(crate));
 pub(crate) mod discord;
 pub(crate) mod discord_channel_create;
 pub(crate) mod discord_thread_create;
 pub(crate) mod discord_thread_create_lock;
-pub(crate) mod doctor;
-pub(crate) mod herdr;
+macro_rules! __upper_host_vis_15 {
+    ($v0:vis) => {
+$v0 mod doctor;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_15!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_15!(pub(crate));
+macro_rules! __upper_host_vis_16 {
+    ($v0:vis) => {
+$v0 mod herdr;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_16!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_16!(pub(crate));
 pub(crate) mod init;
 pub(crate) mod intake_outbox;
 pub(crate) mod json_output;
-pub(crate) mod monitoring;
+macro_rules! __upper_host_vis_20 {
+    ($v0:vis) => {
+$v0 mod monitoring;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_20!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_20!(pub(crate));
 pub(crate) mod o;
 pub(crate) mod provider_cli;
 pub(crate) mod query;

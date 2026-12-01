@@ -44,6 +44,22 @@ pub(crate) struct ManifestAuditReport {
     inspection_errors: Vec<Value>,
 }
 
+macro_rules! __upper_host_vis_58 {
+    ($v0:vis) => {
+$v0 fn warning(&self) -> Option<String> {
+        if self.findings.is_empty() && self.skipped.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "skill manifest audit: findings={} skipped={} sample={}",
+            self.findings.len(),
+            json!(&self.skipped),
+            json!(self.findings.iter().take(5).collect::<Vec<_>>()),
+        ))
+    }
+    };
+}
+
 impl ManifestAuditReport {
     pub(crate) fn to_json(&self) -> Value {
         json!({
@@ -55,17 +71,10 @@ impl ManifestAuditReport {
         })
     }
 
-    pub(crate) fn warning(&self) -> Option<String> {
-        if self.findings.is_empty() && self.skipped.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "skill manifest audit: findings={} skipped={} sample={}",
-            self.findings.len(),
-            json!(&self.skipped),
-            json!(self.findings.iter().take(5).collect::<Vec<_>>()),
-        ))
-    }
+    #[cfg(feature = "test-support")]
+    __upper_host_vis_58!(pub);
+    #[cfg(not(feature = "test-support"))]
+    __upper_host_vis_58!(pub(crate));
 
     fn unavailable(&mut self, reason: &'static str, path: &std::path::Path) {
         self.skipped.insert(reason);

@@ -294,10 +294,19 @@ fn refuse_human_input_caller(
 }
 
 /// Loopback socket peer for tests that drive the HTTP routes in-process.
-#[cfg(test)]
-pub(crate) fn loopback_peer() -> axum::extract::ConnectInfo<SocketAddr> {
+macro_rules! __upper_host_vis_298 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 fn loopback_peer() -> axum::extract::ConnectInfo<SocketAddr> {
     axum::extract::ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0)))
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_298!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_298!(pub(crate));
 
 #[cfg(test)]
 mod tests {

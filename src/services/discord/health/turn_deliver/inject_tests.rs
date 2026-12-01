@@ -8,8 +8,16 @@ use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
+#[cfg(not(feature = "test-support"))]
 pub(crate) use super::inject::test_hook as inject_hook;
-use super::inject::{self, InjectMode, test_hook};
+#[cfg(feature = "test-support")]
+pub use super::inject::test_hook as inject_hook;
+use super::inject;
+use super::inject::InjectMode;
+#[cfg(not(feature = "test-support"))]
+use super::inject::test_hook;
+#[cfg(feature = "test-support")]
+pub use super::inject::test_hook;
 use super::{HumanInputRequest, deliver_human_input};
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -18,7 +26,10 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::inflight::{InflightTurnState, TurnSource};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{ActiveTurnKind, ChannelMailboxSnapshot, Intervention};
+#[cfg(not(feature = "test-support"))]
 pub(crate) use test_hook::start_without_gateway;
+#[cfg(feature = "test-support")]
+pub use test_hook::start_without_gateway;
 use tokio::sync::Notify;
 
 const BORDER: &str = "────────────────────────────────────────────────────────────";
@@ -94,11 +105,20 @@ exit 0
 
 /// A scripted pane with a busy transcript, the TUI-direct row and Claude binding naming it, and
 /// the switch forced for its channel until dropped.
-pub(crate) struct InjectPane {
+macro_rules! __upper_host_vis_97 {
+    ($v0:vis) => {
+$v0 struct InjectPane {
     dir: tempfile::TempDir,
     channel: u64,
     stash_allowlist: Option<crate::services::claude_tui::busy_inject::StashChannelGuard>,
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_97!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_97!(pub(crate));
 
 impl InjectPane {
     /// The pane's Claude session, which names its transcript file as Claude does.
@@ -329,13 +349,22 @@ impl Drop for InjectPane {
 }
 
 /// A Claude bot on `channels`, owner 100 and allowed author 200, with `pool` for the host guard.
-pub(crate) async fn register_inject_runtime(
+macro_rules! __upper_host_vis_332 {
+    ($v0:vis) => {
+$v0 async fn register_inject_runtime(
     registry: &HealthRegistry,
     channels: &[u64],
     pool: Option<sqlx::PgPool>,
 ) -> Arc<SharedData> {
     register_inject_runtime_for_provider(registry, channels, pool, ProviderKind::Claude).await
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_332!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_332!(pub(crate));
 
 pub(crate) async fn register_inject_runtime_for_provider(
     registry: &HealthRegistry,
@@ -435,13 +464,22 @@ async fn deliver_text(registry: &HealthRegistry, channel: u64, text: &str) -> St
 }
 
 /// Ends the turn holding the channel's mailbox slot.
-pub(crate) async fn end_turn(shared: &SharedData, channel: u64) {
+macro_rules! __upper_host_vis_438 {
+    ($v0:vis) => {
+$v0 async fn end_turn(shared: &SharedData, channel: u64) {
     shared
         .mailboxes
         .handle(ChannelId::new(channel))
         .hard_stop()
         .await;
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_438!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_438!(pub(crate));
 
 pub(crate) async fn queue_texts(shared: &SharedData, channel: u64) -> Vec<String> {
     let snapshot =

@@ -544,18 +544,45 @@ struct RestartProbes {
 thread_local! {
     static PROBES: std::cell::RefCell<RestartProbes> = std::cell::RefCell::new(RestartProbes::default());
 }
-#[cfg(test)]
-pub(in crate::services::discord) fn probe_restart_seed_admitted_for_tests(probe: DisconnectProbe) {
+macro_rules! __upper_host_vis_548 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 fn probe_restart_seed_admitted_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().seed_admitted = Some(probe));
 }
-#[cfg(test)]
-pub(in crate::services::discord) fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_548!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_548!(pub(in crate::services::discord));
+macro_rules! __upper_host_vis_552 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().before_seed = Some(probe));
 }
-#[cfg(test)]
-pub(in crate::services::discord) fn probe_restart_disconnect_for_tests(probe: DisconnectProbe) {
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_552!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_552!(pub(in crate::services::discord));
+macro_rules! __upper_host_vis_556 {
+    ($v0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$v0 fn probe_restart_disconnect_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().before_disconnect = Some(probe));
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_556!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_556!(pub(in crate::services::discord));
 
 async fn apply(held: &RetiredExclusion, pool: &PgPool, id: i64, epoch: &Epoch) -> Applied {
     if !epoch.unchanged() {

@@ -503,8 +503,10 @@ fn map_turn_start_result(
 /// so the handoff is an authoritative, synchronous turn reservation rather than
 /// "post and hope". Because no announce message lands on the cc channel, the
 /// #3576 announce-trigger branch cannot start an unintended second turn.
+macro_rules! __upper_host_vis_507 {
+    ($v0:vis) => {
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn start_agent_handoff_turn(
+$v0 async fn start_agent_handoff_turn(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
     from_agent_id: &str,
@@ -554,6 +556,13 @@ pub(crate) async fn start_agent_handoff_turn(
 
     map_turn_start_result(&target, result)
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_507!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_507!(pub(crate));
 
 fn channel_for_kind(
     bindings: &AgentChannelBindings,

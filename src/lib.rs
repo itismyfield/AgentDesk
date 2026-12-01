@@ -298,11 +298,18 @@ pub(crate) use ke_services_test_host::high_risk_recovery;
 
 use anyhow::{Context, Result};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_PARSE_OUTCOME: std::cell::RefCell<Option<cli::args::ParseOutcome>> = const {
         std::cell::RefCell::new(None)
     };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn force_server_parse_outcome_for_test() {
+    TEST_PARSE_OUTCOME.with(|slot| {
+        *slot.borrow_mut() = Some(cli::args::ParseOutcome::RunServer);
+    });
 }
 
 pub fn run_from_args() -> Result<()> {
@@ -320,9 +327,9 @@ pub fn run_from_args() -> Result<()> {
     {
         return worker_result.map_err(anyhow::Error::msg);
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let outcome = cli::args::parse();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let outcome = TEST_PARSE_OUTCOME
         .with(|slot| slot.borrow_mut().take())
         .unwrap_or_else(cli::args::parse);
@@ -423,4 +430,8 @@ pub mod imsg_reply {
 #[cfg(feature = "test-support")]
 pub mod upper_host_test_support {
     pub use crate::services::{discord, observability, tui_o};
+
+    pub fn force_server_parse_outcome_for_test() {
+        crate::force_server_parse_outcome_for_test();
+    }
 }

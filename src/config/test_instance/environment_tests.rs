@@ -91,9 +91,7 @@ fn instance_backend_refuses_foreign_files_before_create_or_spawn() {
     ) {
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
         initialize().unwrap();
-        crate::TEST_PARSE_OUTCOME.with(|slot| {
-            *slot.borrow_mut() = Some(crate::cli::args::ParseOutcome::RunServer);
-        });
+        crate::force_server_parse_outcome_for_test();
         assert!(crate::run_from_args().is_err());
         use crate::services::session_backend::{ProcessBackend, SessionBackend, SessionConfig};
         let root = &current().unwrap().unwrap().root;

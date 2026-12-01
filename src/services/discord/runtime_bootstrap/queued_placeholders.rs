@@ -131,7 +131,9 @@ impl StalePlaceholderDeleter for SerenityStalePlaceholderDeleter {
     }
 }
 
-pub(in crate::services::discord) async fn delete_stale_queued_placeholder_cards_with(
+macro_rules! __upper_host_vis_134 {
+    ($v0:vis) => {
+$v0 async fn delete_stale_queued_placeholder_cards_with(
     deleter: &dyn StalePlaceholderDeleter,
     shared: &SharedData,
     stale_cards: &[(ChannelId, MessageId, MessageId)],
@@ -185,6 +187,13 @@ pub(in crate::services::discord) async fn delete_stale_queued_placeholder_cards_
         stale_cards.len(),
     );
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_134!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_134!(pub(in crate::services::discord));
 
 pub(in crate::services::discord) use super::super::mailbox_ops::collect_live_queue_message_ids;
 

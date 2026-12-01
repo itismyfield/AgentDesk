@@ -69,8 +69,17 @@ use self::idle_transcript_scan::{
     scan_codex_idle_rollout_for_latest_prompt_matching,
 };
 
+macro_rules! __upper_host_vis_73 {
+    ($v0:vis) => {
 #[cfg(unix)]
-pub(in crate::services::discord) mod rehydration;
+$v0 mod rehydration;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_73!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_73!(pub(in crate::services::discord));
 #[cfg(all(unix, test))]
 use self::rehydration::{
     claude_tui_session_is_dead_orphaned, evict_dead_orphaned_claude_tui_mirrors,
@@ -91,7 +100,16 @@ pub(crate) use rehydration::run_codex_rehydrate_pass_for_tests;
 pub use rehydration::run_codex_rehydrate_pass_for_tests;
 
 mod bridge_completion;
-pub(in crate::services::discord) mod bridge_gateway;
+macro_rules! __upper_host_vis_90 {
+    ($v0:vis) => {
+$v0 mod bridge_gateway;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_90!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_90!(pub(in crate::services::discord));
 use self::bridge_completion::ensure_tui_direct_bridge_delivery_committed;
 use self::bridge_gateway::TuiDirectBridgeGateway;
 use super::turn_view_reconciler::anchor_completion::{
@@ -135,14 +153,27 @@ use self::relay_ownership::{
 };
 
 mod synthetic_orphan_reclaim; // #3982 orphan-at-birth reclaim trigger (see module doc)
-pub(in crate::services::discord) mod synthetic_start;
+macro_rules! __upper_host_vis_134 {
+    ($v0:vis) => {
+$v0 mod synthetic_start;
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_134!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_134!(pub(in crate::services::discord));
 #[cfg(unix)]
 pub(in crate::services::discord) use synthetic_start::bridge_handoff::capture_dormant_partial;
 mod synthetic_start_wiring; // #4002 shared Path-X wiring with #4082 neutral-note gate
 #[cfg(test)]
 use self::synthetic_start::build_tui_direct_synthetic_inflight_state;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use self::synthetic_start::synthetic_start_offset_carry_forward;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
+pub use self::synthetic_start::synthetic_start_offset_carry_forward;
 #[cfg(unix)]
 #[allow(unused_imports)]
 use self::synthetic_start::{
@@ -284,7 +315,9 @@ impl Drop for CodexIdleTailDoneGuard {
     }
 }
 
-pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: ProviderKind) {
+macro_rules! __upper_host_vis_283 {
+    ($v0:vis) => {
+$v0 fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: ProviderKind) {
     #[cfg(unix)]
     if matches!(provider, ProviderKind::Codex) {
         spawn_codex_idle_rollout_relay(shared.clone());
@@ -308,6 +341,13 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
         relay,
     );
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_283!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_283!(pub(super));
 
 async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: ObservedTuiPrompt) {
     let _unannounced_prompt_id = synthetic_start_wiring::UnannouncedPromptIdGuard(&prompt);
