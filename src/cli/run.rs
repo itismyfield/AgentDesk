@@ -6,9 +6,9 @@ use super::args::{
     CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs,
     DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs,
     DoctorProfileArg, ForceKillArgs, GithubSyncArgs, IntakeOutboxAction, IsmcptoolArgs,
-    MonitoringAction, PhaseAction, PhaseArgs, QueryAction, QueryArgs, QwenTmuxWrapperArgs,
-    ReportProvider, RestartDcserverArgs, ReviewDecisionArgs, ReviewVerdictArgs, SendArgs,
-    SendToAgentArgs, ShowAction, TerminationsArgs, TmuxWrapperArgs,
+    MonitoringAction, QueryAction, QueryArgs, QwenTmuxWrapperArgs, ReportProvider,
+    RestartDcserverArgs, ReviewDecisionArgs, ReviewVerdictArgs, SendArgs, SendToAgentArgs,
+    ShowAction, TerminationsArgs, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -82,7 +82,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Dispatch(..)
         | Commands::Advance(_)
         | Commands::Query(_)
-        | Commands::Phase(_)
         | Commands::Agents
         | Commands::Diag(_)
         | Commands::Config { .. }
@@ -574,18 +573,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 Ok(opts) => super::query::cmd_query(section, opts),
                 Err(err) => Err(err),
             };
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
-        Commands::Phase(PhaseArgs { action, detailed }) => {
-            // Default + explicit `status` are identical for now; PhaseAction
-            // is left as a Subcommand so future verbs (`watch`, `clear`) can
-            // attach without breaking call sites.
-            let _ = action.unwrap_or(PhaseAction::Status);
-            let invoke = super::client::cmd_phase_status(json, detailed);
             if json {
                 exit_for_json_cli(invoke)
             } else {

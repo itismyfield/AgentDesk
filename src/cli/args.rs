@@ -118,12 +118,6 @@ pub(crate) enum Commands {
     /// pending dispatches, and phase-gate snapshot into one structured
     /// response. Pass `--json` for machine-readable output.
     Query(QueryArgs),
-    /// Phase-gate violation snapshot (issue #2657).
-    ///
-    /// Read-only inspector that flags auto-queue entries dispatched at a
-    /// higher `batch_phase` than the run's live phase pointer. Same data as
-    /// `GET /api/queue/phase-gates/violations`.
-    Phase(PhaseArgs),
     /// Build + deploy dev + promote to release
     Deploy,
     /// Print this binary's build switches as JSON (read by deploy scripts)
@@ -185,13 +179,6 @@ pub(crate) enum QueryAction {
     PhaseGate,
     /// All sections in one shot (default).
     All,
-}
-
-/// Subcommands for `adk phase` (issue #2657).
-#[derive(Subcommand)]
-pub(crate) enum PhaseAction {
-    /// Show current violations (default).
-    Status,
 }
 
 #[derive(Subcommand)]
@@ -697,7 +684,7 @@ mod tests {
     #[test]
     fn removed_top_level_commands_are_rejected_by_clap() {
         let mut recognized = Vec::new();
-        for name in ["review-recover-target", "cards", "resume", "queue"] {
+        for name in ["review-recover-target", "cards", "resume", "queue", "phase"] {
             match Cli::try_parse_from(["agentdesk", name]) {
                 Err(error) if error.kind() == ErrorKind::InvalidSubcommand => {}
                 _ => recognized.push(name),
@@ -750,7 +737,6 @@ mod tests {
             "dispatch",
             "advance",
             "query",
-            "phase",
             "deploy",
             "build-info",
             "agents",

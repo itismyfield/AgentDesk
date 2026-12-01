@@ -5,7 +5,7 @@ use clap::Args;
 
 use super::{
     AgentHandoffChannelKindArg, DoctorProfileArg, FastModeStateArg, FeatureStateArg, InputModeArg,
-    PhaseAction, QueryAction, ReportProvider,
+    QueryAction, ReportProvider,
 };
 
 #[derive(Args)]
@@ -352,15 +352,6 @@ pub(crate) struct QueryArgs {
     /// Maximum rows to render per section (0 = unlimited).
     #[arg(long, global = true, default_value_t = 0)]
     pub(crate) limit: usize,
-}
-
-#[derive(Args)]
-pub(crate) struct PhaseArgs {
-    #[command(subcommand)]
-    pub(crate) action: Option<PhaseAction>,
-    /// Show full per-entry detail.
-    #[arg(long, global = true)]
-    pub(crate) detailed: bool,
 }
 
 #[derive(Args)]

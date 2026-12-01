@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 52
-- Commands including nested subcommands: 100
+- Top-level commands: 51
+- Commands including nested subcommands: 98
 
 ## Global options
 
@@ -87,8 +87,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk query dispatches`](#agentdesk-query-dispatches) | Pending dispatches across all agents (calls `/api/dispatches/pending`). |  |
 | [`agentdesk query phase-gate`](#agentdesk-query-phase-gate) | Phase-gate catalog + active gate state (calls `/api/queue/phase-gates/catalog`). |  |
 | [`agentdesk query all`](#agentdesk-query-all) | All sections in one shot (default). |  |
-| [`agentdesk phase`](#agentdesk-phase) | Phase-gate violation snapshot (issue #2657). |  |
-| [`agentdesk phase status`](#agentdesk-phase-status) | Show current violations (default). |  |
 | [`agentdesk deploy`](#agentdesk-deploy) | Build + deploy dev + promote to release |  |
 | [`agentdesk build-info`](#agentdesk-build-info) | Print this binary's build switches as JSON (read by deploy scripts) |  |
 | [`agentdesk agents`](#agentdesk-agents) | List agents and their status |  |
@@ -845,28 +843,6 @@ Usage: `agentdesk query phase-gate`
 All sections in one shot (default).
 
 Usage: `agentdesk query all`
-
-## `agentdesk phase`
-
-Phase-gate violation snapshot (issue #2657).
-
-Read-only inspector that flags auto-queue entries dispatched at a higher `batch_phase` than the run's live phase pointer. Same data as `GET /api/queue/phase-gates/violations`.
-
-Usage: `agentdesk phase [COMMAND] [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--detailed` | flag |  | Show full per-entry detail. (accepted before or after the subcommand) |
-
-Subcommands:
-
-- `status` — Show current violations (default).
-
-### `agentdesk phase status`
-
-Show current violations (default).
-
-Usage: `agentdesk phase status`
 
 ## `agentdesk deploy`
 
