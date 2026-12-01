@@ -142,6 +142,7 @@ pub mod tui_o {
     pub mod cutover {
         pub use adk_runtime::services::tui_o::cutover::*;
         #[cfg(all(test, unix))]
+        #[path = "child_funnel_root_tests.rs"]
         mod child_funnel_tests;
     }
     pub use adk_runtime::services::tui_o::{

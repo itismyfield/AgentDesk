@@ -252,11 +252,12 @@ exit 0
                 .without_time()
                 .with_env_filter(
                     "agentdesk::relay_flight_recorder=info,agentdesk::inflight_remove=warn,\
-                     agentdesk::services::discord::tmux::tmux_watcher::cancel_handoff=info,\
+                     adk_discord::services::discord::tmux::tmux_watcher::cancel_handoff=info,\
+                     adk_discord::services::discord::tmux::tmux_watcher::turn_stream_collector=info,\
                      agentdesk::services::discord::tmux::tmux_watcher::turn_stream_collector=info,\
-                     agentdesk::services::discord::host_liveness=info,\
-                     agentdesk::services::discord::tmux::tmux_watcher::post_stream_exit::host_gate=debug,\
-                     agentdesk::services::discord::tmux::watcher_lifecycle::watch_host=debug",
+                     adk_discord::services::discord::host_liveness=info,\
+                     adk_discord::services::discord::tmux::tmux_watcher::post_stream_exit::host_gate=debug,\
+                     adk_discord::services::discord::tmux::watcher_lifecycle::watch_host=debug",
                 )
                 .with_writer(|| Capture)
                 .finish();

@@ -1154,7 +1154,15 @@ fn test_only_files(files: &BTreeMap<std::path::PathBuf, String>) -> BTreeSet<std
     let mut production = BTreeMap::new();
     for (path, text) in files {
         let (prod, tests) = production_text(text);
-        candidates.extend(module_files(path, tests));
+        for (name, file) in tests {
+            let found = module_files(path, vec![(name.clone(), file.clone())]);
+            if !found.iter().any(|child| files.contains_key(child)) {
+                // Gated inside an inline module of a crate root, whose directory is not modeled here.
+                let file = file.unwrap_or(format!("{name}.rs"));
+                candidates.extend(files.keys().filter(|child| child.ends_with(&file)).cloned());
+            }
+            candidates.extend(found);
+        }
         production.insert(path.clone(), module_files(path, external_modules(&prod)));
     }
     let mut queue: Vec<_> = candidates.iter().cloned().collect();

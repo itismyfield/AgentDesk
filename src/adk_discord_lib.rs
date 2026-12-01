@@ -173,13 +173,24 @@ pub mod services {
     pub(crate) use adk_runtime::services::tmux_common;
     pub(crate) use adk_runtime::services::tmux_diagnostics;
     pub(crate) use adk_runtime::services::tui_input;
-    pub(crate) use adk_runtime::services::tui_o;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::tui_prompt_control;
     pub(crate) use adk_runtime::services::tui_prompt_dedupe;
     pub(crate) use adk_runtime::services::tui_turn_state;
     pub(crate) use adk_runtime::services::turn_host;
     pub(crate) use adk_runtime::services::turn_summary_line;
+    // A module rather than a re-export so the child re-runs sit beside the tests they start.
+    pub(crate) mod tui_o {
+        pub(crate) mod cutover {
+            pub(crate) use adk_runtime::services::tui_o::cutover::*;
+            #[cfg(all(test, unix))]
+            mod child_funnel_tests;
+        }
+        pub(crate) use adk_runtime::services::tui_o::{
+            alarm, channel_policy, exact_episode, exact_pg, exact_submission, ownership, repost,
+            shadow, store, topology, turn_mode, writer,
+        };
+    }
 
     pub mod discord {
         pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
