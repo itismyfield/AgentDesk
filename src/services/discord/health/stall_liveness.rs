@@ -1241,6 +1241,7 @@ mod tests {
             StallWatchdogLivenessAction::ProceedNoEvidence
         );
         assert!(!decision.should_defer());
+        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
     }
 
     #[test]
@@ -1716,149 +1717,79 @@ mod tests {
     #[test]
     fn deploy_restart_40min_turn_survives() {
         let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(3372);
-        let tmux_session = "AgentDesk-codex-liveness-deploy-restart";
-        let _root = isolated_runtime_root();
-        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-        let file = tempfile::NamedTempFile::new().expect("temp transcript");
-        let inflight = inflight_with_output(
-            channel.get(),
-            tmux_session,
-            Some(file.path().display().to_string()),
-        );
-        let now = chrono::Utc::now().timestamp();
-        let mut snap = snapshot(channel.get(), tmux_session, Some(20));
-        // `parse_updated_at_unix` interprets the stamp as LOCAL time, so build it
-        // in Local to round-trip to exactly `now - 2400` (see judgment_basis test).
-        let started_at = chrono::Local
-            .timestamp_opt(now - 2400, 0)
-            .single()
-            .expect("valid started_at")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        snap.inflight_started_at = Some(started_at);
-        let basis = StallWatchdogJudgmentBasis::from_snapshot(&snap, now, now);
-        // Boot-floored anchor (threshold-gate grace) is ~0 after the restart...
-        assert!(
-            basis.inflight_age_secs.is_some_and(|age| age < 60),
-            "post-restart boot-floored anchor ⇒ age is ~0, got {:?}",
-            basis.inflight_age_secs
-        );
-        // Diagnostics retain the raw age across a restart.
-        assert!(
-            basis
-                .turn_age_secs
-                .is_some_and(|age| (2340..=2460).contains(&age)),
-            "raw turn age must be ~40 minutes regardless of restart, got {:?}",
-            basis.turn_age_secs
-        );
+        for (channel_id, tmux_session, raw_age_secs, expected_age) in [
+            (
+                3372,
+                "AgentDesk-codex-liveness-deploy-restart",
+                2400,
+                2340..=2460,
+            ),
+            (
+                3373,
+                "AgentDesk-codex-liveness-forever-spinner-restart",
+                9 * 3600,
+                (8 * 3600)..=u64::MAX,
+            ),
+        ] {
+            let channel = ChannelId::new(channel_id);
+            let _root = isolated_runtime_root();
+            clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
+            let file = tempfile::NamedTempFile::new().expect("temp transcript");
+            let inflight = inflight_with_output(
+                channel.get(),
+                tmux_session,
+                Some(file.path().display().to_string()),
+            );
+            let now = chrono::Utc::now().timestamp();
+            let mut snap = snapshot(channel.get(), tmux_session, Some(20));
+            // `parse_updated_at_unix` interprets the stamp as LOCAL time, so build it
+            // in Local to round-trip to exactly `now - raw_age_secs` (see judgment_basis test).
+            let started_at = chrono::Local
+                .timestamp_opt(now - raw_age_secs, 0)
+                .single()
+                .expect("valid started_at")
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            snap.inflight_started_at = Some(started_at);
+            let basis = StallWatchdogJudgmentBasis::from_snapshot(&snap, now, now);
+            // Boot-floored anchor (threshold-gate grace) is ~0 after the restart...
+            assert!(
+                basis.inflight_age_secs.is_some_and(|age| age < 60),
+                "post-restart boot-floored anchor ⇒ age is ~0, got {:?}",
+                basis.inflight_age_secs
+            );
+            // Diagnostics retain the raw age across a restart.
+            assert!(
+                basis
+                    .turn_age_secs
+                    .is_some_and(|age| expected_age.contains(&age)),
+                "raw turn age must survive the restart ({raw_age_secs}s), got {:?}",
+                basis.turn_age_secs
+            );
 
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
-        assert!(
-            decision.should_defer(),
-            "a live ~40-minute deploy turn that survived a restart must keep deferring, got {:?}",
-            decision.action
-        );
+            let decision = evaluate_stall_watchdog_liveness(
+                &provider,
+                channel,
+                &snap,
+                Some(&inflight),
+                now,
+                STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
+                STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
+            );
+            assert!(
+                decision.should_defer(),
+                "a live turn that survived a restart must keep deferring ({raw_age_secs}s), got {:?}",
+                decision.action
+            );
 
-        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-    }
-
-    /// Restart grace and total turn age cannot override fresh producer evidence.
-    #[test]
-    fn long_active_turn_survives_restart_without_age_limit() {
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(3373);
-        let tmux_session = "AgentDesk-codex-liveness-forever-spinner-restart";
-        let _root = isolated_runtime_root();
-        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-        let file = tempfile::NamedTempFile::new().expect("temp transcript");
-        let inflight = inflight_with_output(
-            channel.get(),
-            tmux_session,
-            Some(file.path().display().to_string()),
-        );
-        let now = chrono::Utc::now().timestamp();
-        let mut snap = snapshot(channel.get(), tmux_session, Some(20));
-        // A nine-hour turn has just survived a control-plane restart.
-        let raw_age_secs = (8 * 3600) + 3600;
-        // Built in Local so it round-trips through `parse_updated_at_unix`.
-        let started_at = chrono::Local
-            .timestamp_opt(now - raw_age_secs, 0)
-            .single()
-            .expect("valid started_at")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        snap.inflight_started_at = Some(started_at);
-        let basis = StallWatchdogJudgmentBasis::from_snapshot(&snap, now, now);
-        // The boot-floored anchor hides the true age (this is the bug surface)...
-        assert!(
-            basis.inflight_age_secs.is_some_and(|age| age < 60),
-            "boot-floored anchor resets to ~0 on restart, got {:?}",
-            basis.inflight_age_secs
-        );
-        // Raw age remains available independently of restart grace.
-        assert!(
-            basis.turn_age_secs.is_some_and(|age| age >= (8 * 3600)),
-            "raw turn age must survive the restart, got {:?}",
-            basis.turn_age_secs
-        );
-
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
-        assert!(
-            matches!(decision.action, StallWatchdogLivenessAction::Defer { .. }),
-            "fresh liveness must defer cleanup even after an eight-hour turn and restart, got {:?}",
-            decision.action
-        );
-
-        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-    }
-
-    /// A turn without liveness evidence remains eligible for recovery.
-    #[test]
-    fn no_liveness_still_proceeds_immediately_under_raised_cap() {
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(3369);
-        let tmux_session = "AgentDesk-codex-liveness-dead-relay";
-        let _root = isolated_runtime_root();
-        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-        // No transcript path => no transcript mtime signal; stale inflight =>
-        // no other positive signal either.
-        let snap = snapshot(channel.get(), tmux_session, None);
-        let mut inflight = inflight_with_output(channel.get(), tmux_session, None);
-        inflight.updated_at = "2026-06-12 00:00:00".to_string();
-
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            1_800_000_000,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
-        assert_eq!(
-            decision.action,
-            StallWatchdogLivenessAction::ProceedNoEvidence,
-            "a dead relay must be cleaned on the first tick even with a raised cap"
-        );
-
-        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
+            if raw_age_secs == 9 * 3600 {
+                assert!(matches!(
+                    decision.action,
+                    StallWatchdogLivenessAction::Defer { .. }
+                ));
+            }
+            clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
+        }
     }
 
     #[test]
