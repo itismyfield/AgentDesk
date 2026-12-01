@@ -535,10 +535,7 @@ mod pending_delivery_outcome_tests {
                 );
             }
         }
-    }
 
-    #[test]
-    fn pending_delivery_replaces_only_neutral_success_labels() {
         for primary in [
             "completed",
             "tmux_handoff",
