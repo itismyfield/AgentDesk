@@ -239,12 +239,16 @@ impl RestoredRecord {
 
 /// Returns no work for historical envelopes; a v3 read must succeed before any boot deletion.
 pub fn boot_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(error) => return Err(error.to_string()),
-    };
-    let snapshot = match migration::decode(&raw)? {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => boot_records_in(&raw, provider),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// `boot_records` over registry text the caller already read.
+pub(super) fn boot_records_in(raw: &str, provider: &str) -> Result<Vec<Value>, String> {
+    let snapshot = match migration::decode(raw)? {
         migration::Decoded::Legacy(_) => return Ok(vec![]),
         migration::Decoded::V2(snapshot) => snapshot,
     };
