@@ -6,7 +6,6 @@ import {
   GeminiColorMark,
   OpenaiMark,
   ProviderStatus,
-  type ProviderDay,
   type ProviderHealth,
   type ProviderIncident,
   type ProviderStatusItem,
@@ -19,6 +18,7 @@ import {
   providerLoginCommand,
   providerLoginHint,
 } from "./providerConfig";
+import { providerStatusLabels } from "../common/providerStatusLabels";
 import { ChecklistPanel, type ChecklistItem } from "./OnboardingWizardSections";
 
 type Tr = (ko: string, en: string) => string;
@@ -41,8 +41,6 @@ interface Step2ProviderVerificationProps {
   tr: Tr;
 }
 
-const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
-const todayKstIso = (nowMs = Date.now()) => new Date(nowMs + KST_OFFSET_MS).toISOString().slice(0, 10);
 const orbitSpecById = (id: string) => defaultOrbitModels.find((item) => item.id === id);
 
 function providerStatusMark(provider: CommandBotEntry["provider"]): ReactNode {
@@ -104,16 +102,12 @@ export function buildStep2ProviderStatusItems(
   providerStatuses: Record<string, OnboardingProviderStatus>,
   isKo: boolean,
   tr: Tr,
-  nowMs?: number,
 ): ProviderStatusItem[] {
-  const dateIso = todayKstIso(nowMs);
-
   return providers.map((provider) => {
     const entry = providerStatuses[provider];
     const cliName = providerCliName(provider);
     let status: ProviderHealth = "degraded";
     let detail = tr("점검 대기 · 다시 확인을 눌러 점검하세요", "Pending check · run Re-check");
-    let days: ProviderDay[] = [];
     let incident: ProviderIncident | undefined;
 
     if (entry) {
@@ -122,7 +116,6 @@ export function buildStep2ProviderStatusItems(
         detail = tr("설치되지 않음", "Not installed");
         const installMsg = providerInstallHint(provider, isKo);
         const loginMsg = providerLoginHint(provider, isKo);
-        days = [{ date: dateIso, uptime: 0, status: "outage", note: installMsg }];
         incident = {
           id: `step2-install-${provider}`,
           title: tr(`${cliName} CLI 설치 필요`, `${cliName} CLI installation required`),
@@ -133,7 +126,6 @@ export function buildStep2ProviderStatusItems(
         status = "degraded";
         detail = (entry.version ? `${entry.version} · ` : "") + tr("로그인 필요", "Login required");
         const cmd = providerLoginCommand(provider);
-        days = [{ date: dateIso, uptime: 50, status: "degraded", note: `${tr("터미널 로그인:", "Terminal login:")} ${cmd}` }];
         incident = {
           id: `step2-login-${provider}`,
           title: tr(`${cliName} 터미널 인증 필요`, `${cliName} terminal sign-in required`),
@@ -143,11 +135,10 @@ export function buildStep2ProviderStatusItems(
       } else {
         status = "operational";
         detail = (entry.version ? `${entry.version} · ` : "") + tr("설치·로그인 확인됨", "Installed & logged in");
-        days = [{ date: dateIso, uptime: 100, status: "operational", note: detail }];
       }
     }
 
-    return { id: provider, name: cliName, mark: providerStatusMark(provider), detail, status, latencyMs: 0, days, incident };
+    return { id: provider, name: cliName, mark: providerStatusMark(provider), detail, status, days: [], incident };
   });
 }
 
@@ -176,6 +167,10 @@ export function Step2ProviderVerification({
   const statusItems = useMemo(
     () => buildStep2ProviderStatusItems(providers, providerStatuses, isKo, tr),
     [providers, providerStatuses, isKo, tr],
+  );
+  const statusLabels = useMemo(
+    () => providerStatusLabels(tr, { operational: tr("준비됨", "Ready"), degraded: tr("확인 필요", "Needs attention"), outage: tr("미설치", "Not installed") }),
+    [tr],
   );
   const orbitLabels = useMemo(() => ({
     prev: tr("이전 항목", "Previous item"),
@@ -230,10 +225,9 @@ export function Step2ProviderVerification({
             refreshInterval={null}
             onRefresh={async () => { await onCheckProviders(); }}
             title={tr("CLI 프로바이더 준비 현황", "CLI provider readiness")}
-            footnote={tr(
-              "로컬 CLI 설치·인증 점검 요약입니다(외부 API 지연시간·30일 가동 이력은 온보딩에서 수집하지 않아 0 ms로 표시됩니다).",
-              "Local CLI install and sign-in summary (external API latency and 30-day history are not collected during onboarding).",
-            )}
+            history={false}
+            labels={statusLabels}
+            footnote={tr("로컬 CLI 설치·인증 점검 요약이에요.", "Summary of local CLI install and sign-in checks.")}
             notice={checkingProviders ? tr("프로바이더 CLI 상태를 확인하고 있습니다.", "Checking provider CLI status.") : undefined}
           />
         </div>

@@ -77,6 +77,8 @@ export interface PetriNetProps {
   loop?: boolean;
   pace?: number;
   onFire?: (transitionId: string) => void;
+  /** Show the net without fire, pause or reset controls, for data the viewer cannot change. */
+  readOnly?: boolean;
   labels?: Partial<PetriNetLabels>;
   className?: string;
   style?: CSSProperties;
@@ -239,6 +241,7 @@ export function PetriNet({
   loop = true,
   pace = 650,
   onFire,
+  readOnly = false,
   labels: labelOverrides,
   className,
   style,
@@ -530,7 +533,7 @@ export function PetriNet({
           <span className="aui-petri-net-summary">{copy.tokensUnit(totalTokens)}</span>
         </div>
 
-        {(hasRun || firedIds.size > 0 || workingIds.size > 0) && (
+        {!readOnly && (hasRun || firedIds.size > 0 || workingIds.size > 0) && (
           <div className="aui-petri-net-controls">
             {hasRun && (
               <button
@@ -772,7 +775,7 @@ export function PetriNet({
             </div>
           </div>
 
-          {selectedCanFire && (
+          {selectedCanFire && !readOnly && (
             <div className="aui-petri-net-detail-actions">
               <button
                 type="button"

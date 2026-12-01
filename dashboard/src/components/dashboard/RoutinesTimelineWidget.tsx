@@ -104,6 +104,8 @@ export interface RoutineRunWindowModel {
   isSelected: boolean;
   isLiveRunning: boolean;
   dueTomorrowOrLater: boolean;
+  /** Next due time in epoch ms. The ruler clamps `startMin`, so text uses this instead. */
+  dueMs: number | null;
 }
 
 /** Builds a read-only [0, 1440] KST daily RunWindow summary from the selected or nearest enabled routine. */
@@ -184,6 +186,7 @@ export function buildRoutineRunWindowModel(
     isSelected: picked.isSelected,
     isLiveRunning: picked.liveRunning,
     dueTomorrowOrLater: picked.dueTomorrowOrLater,
+    dueMs: picked.dueMs,
   };
 }
 
@@ -479,9 +482,10 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
   ) : null;
 
   const refreshLabel = m("루틴 새로고침", "Refresh routines", "ルーチンを再読み込み", "刷新例程");
-  const dueClock = runWindowModel ? `${String(Math.floor(runWindowModel.startMin / 60)).padStart(2, "0")}:${String(runWindowModel.startMin % 60).padStart(2, "0")}` : "";
-  // The ruler shows only the clock position, so a run due on a later day must say so instead of counting hours from today.
-  const dueLaterNote = m(`내일 이후 예정 · ${dueClock} KST`, `Due a later day · ${dueClock} KST`, `明日以降の予定 · ${dueClock} KST`, `明天或之后 · ${dueClock} KST`);
+  const dueIso = runWindowModel?.dueMs != null ? new Date(runWindowModel.dueMs + KST_OFFSET_MS).toISOString() : "";
+  const dueWhen = `${dueIso.slice(5, 7)}/${dueIso.slice(8, 10)} ${dueIso.slice(11, 16)} KST`;
+  // The ruler shows only a clock position and clamps late starts, so a run due on a later day states its real date and time.
+  const dueLaterNote = m(`내일 이후 예정 · ${dueWhen}`, `Due ${dueWhen}`, `明日以降の予定 · ${dueWhen}`, `明天或之后 · ${dueWhen}`);
   const runWindowTitle = runWindowModel?.isSelected
     ? m("선택한 루틴 일간 실행 창 (KST · 읽기 전용)", "Selected routine daily window (KST · read-only)", "選択ルーチンの日次実行枠（KST · 読み取り専用）", "所选例程日间运行窗口（KST · 只读）")
     : m("다음 활성 루틴 일간 실행 창 (KST · 읽기 전용)", "Next active routine daily window (KST · read-only)", "次回有効ルーチンの日次実行枠（KST · 読み取り専用）", "下次活跃例程日间运行窗口（KST · 只读）");

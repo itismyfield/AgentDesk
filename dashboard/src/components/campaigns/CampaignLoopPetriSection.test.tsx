@@ -176,9 +176,7 @@ describe("CampaignLoopPetriSection", () => {
       (btn) => btn.textContent?.includes("Merge gate"),
     )!;
     await act(async () => { gateStep.click(); });
-    const fire = container.querySelector(".aui-petri-net-fire-btn");
-    expect(fire).not.toBeNull();
+    expect(container.querySelector(".aui-petri-net-detail-actions, .aui-petri-net-fire-btn, .aui-petri-net-ctrl-btn")).toBeNull();
     expect(container.textContent).not.toMatch(/Approve/);
-    expect(fire!.closest('[class*="aui-petri-net-detail-actions]:hidden!"]')).not.toBeNull();
   });
 });

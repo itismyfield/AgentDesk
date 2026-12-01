@@ -61,11 +61,10 @@ describe("SettingsProvidersPanel", () => {
       75,
       90,
       ko,
-      Date.UTC(2026, 11, 1, 0, 0, 0),
     );
-    expect(statusItems.map((s) => ({ id: s.id, status: s.status, latencyMs: s.latencyMs }))).toEqual([
-      { id: "claude", status: "operational", latencyMs: 0 },
-      { id: "codex", status: "degraded", latencyMs: 0 },
+    expect(statusItems.map((s) => ({ id: s.id, status: s.status, latencyMs: s.latencyMs, days: s.days }))).toEqual([
+      { id: "claude", status: "operational", latencyMs: undefined, days: [] },
+      { id: "codex", status: "degraded", latencyMs: undefined, days: [] },
     ]);
 
     const slots = buildSettingsProviderSlots(SAMPLE_PROVIDERS, ko);
@@ -114,7 +113,10 @@ describe("SettingsProvidersPanel", () => {
 
     const statusKit = container.querySelector<HTMLElement>('[data-testid="settings-provider-status-kit"]');
     expect(statusKit?.textContent).toContain("프로바이더 가용 상태");
-    expect(statusKit?.textContent).not.toContain("Refresh in");
+    statusKit!.querySelectorAll("style").forEach((el) => el.remove());
+    expect(statusKit!.textContent).toContain("주의 1 · 사용 가능 1");
+    expect(statusKit!.textContent).not.toMatch(/Refresh in|Operational|Degraded|Outage|uptime|\d ms|%/i);
+    expect(statusKit!.querySelector(".aui-provider-status-bar")).toBeNull();
 
     const slotList = container.querySelector<HTMLElement>('[data-testid="settings-provider-slots"]')!;
     expect(slotList.textContent).toContain("인증 슬롯 연결 현황 (읽기 전용)");

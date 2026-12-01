@@ -670,11 +670,7 @@ export default function CampaignLoopPetriSection({
             />
           </div>
         ) : (
-          // PetriNet only simulates tokens on screen, so its fire and reset controls stay hidden: they would read as a real approval.
-          <div
-            data-testid="campaign-petri-net-view"
-            className="min-w-0 [&_.aui-petri-net-detail-actions]:hidden! [&_.aui-petri-net-ctrl-btn]:hidden!"
-          >
+          <div data-testid="campaign-petri-net-view" className="min-w-0">
             <PetriNet
               name={
                 campaign?.title
@@ -684,6 +680,7 @@ export default function CampaignLoopPetriSection({
               places={petriModel.places}
               transitions={petriModel.transitions}
               loop={false}
+              readOnly
               labels={petriLabels}
             />
           </div>

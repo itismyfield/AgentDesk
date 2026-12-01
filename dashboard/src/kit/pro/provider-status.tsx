@@ -53,10 +53,58 @@ export interface ProviderStatusItem {
   mark?: ReactNode;
   detail?: string;
   status: ProviderHealth;
-  latencyMs: number;
+  /** Omit when latency is not measured; the cell shows a dash. */
+  latencyMs?: number;
   days: ProviderDay[];
   incident?: ProviderIncident;
 }
+
+export interface ProviderStatusLabels {
+  status: Record<ProviderHealth, string>;
+  count: (status: ProviderHealth, count: number) => string;
+  provider: string;
+  statusHeading: string;
+  latency: string;
+  last30Days: string;
+  refreshNow: string;
+  checking: string;
+  refreshIn: (seconds: number) => string;
+  refreshed: string;
+  refreshFailed: (message: string) => string;
+  today: string;
+  noData: string;
+  dayTip: (label: string, status: string, uptime: string | null, note: string | undefined) => string;
+  uptimeLabel: (name: string, percent: string, outageDays: number, degradedDays: number) => string;
+  incidentToggle: (name: string, status: string, open: boolean, title: string) => string;
+  statusPage: string;
+  stage: Record<IncidentStage, string>;
+}
+
+const DEFAULT_LABELS: ProviderStatusLabels = {
+  status: { operational: "Operational", degraded: "Degraded", outage: "Outage" },
+  count: (status, count) => `${count} ${status}`,
+  provider: "Provider",
+  statusHeading: "Status",
+  latency: "p50",
+  last30Days: "Last 30 days",
+  refreshNow: "Refresh now",
+  checking: "Checking…",
+  refreshIn: (seconds) => `Refresh in ${seconds}s`,
+  refreshed: "Provider status refreshed.",
+  refreshFailed: (message) => `Refresh failed: ${message}`,
+  today: "Today",
+  noData: "No data",
+  dayTip: (label, status, uptime, note) => `${label} · ${status}${uptime ? ` (${uptime}%)` : ""}${note ? ` — ${note}` : ""}`,
+  uptimeLabel: (name, percent, outageDays, degradedDays) => {
+    const parts = [`${percent}%`];
+    if (outageDays > 0) parts.push(`${outageDays} ${outageDays === 1 ? "day" : "days"} with an outage`);
+    if (degradedDays > 0) parts.push(`${degradedDays} degraded`);
+    return `${name} uptime over the last 30 days: ${parts.join(", ")}. Use the arrow keys to inspect each day.`;
+  },
+  incidentToggle: (name, status, open, title) => `${name}, ${status}. ${open ? "Hide" : "Show"} incident: ${title}`,
+  statusPage: "Status page",
+  stage: { investigating: "Investigating", identified: "Identified", monitoring: "Monitoring", resolved: "Resolved" },
+};
 
 export interface ProviderStatusProps {
   providers?: ProviderStatusItem[];
@@ -71,6 +119,9 @@ export interface ProviderStatusProps {
   onOpenIncident?: (provider: ProviderStatusItem, incident: ProviderIncident) => void;
   footnote?: ReactNode;
   notice?: string;
+  /** Set false when no uptime history exists: hides the 30-day bar, uptime percentage and column heads. */
+  history?: boolean;
+  labels?: Partial<ProviderStatusLabels>;
   className?: string;
   style?: CSSProperties;
 }
@@ -335,10 +386,6 @@ function deriveDayStatus(day: ProviderDay): ProviderHealth | "nodata" {
   return "operational";
 }
 
-function capitalize(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
-
 const STYLES = `
 .aui-provider-status-root {
   --aui-ps-bg: #ffffff;
@@ -465,7 +512,7 @@ const STYLES = `
 }
 .aui-provider-status-col-head {
   display: grid;
-  grid-template-columns: minmax(170px, 1fr) 110px 66px 176px 52px 20px;
+  grid-template-columns: var(--aui-ps-cols, minmax(170px, 1fr) 110px 66px 176px 52px 20px);
   align-items: center;
   column-gap: 8px;
   margin-top: 8px;
@@ -495,7 +542,7 @@ const STYLES = `
 .aui-provider-status-row {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(170px, 1fr) 110px 66px 176px 52px 20px;
+  grid-template-columns: var(--aui-ps-cols, minmax(170px, 1fr) 110px 66px 176px 52px 20px);
   align-items: center;
   column-gap: 8px;
   min-height: 54px;
@@ -812,9 +859,17 @@ export function ProviderStatus({
   onOpenIncident,
   footnote,
   notice,
+  history = true,
+  labels,
   className = "",
   style,
 }: ProviderStatusProps) {
+  const copy: ProviderStatusLabels = {
+    ...DEFAULT_LABELS,
+    ...labels,
+    status: { ...DEFAULT_LABELS.status, ...labels?.status },
+    stage: { ...DEFAULT_LABELS.stage, ...labels?.stage },
+  };
   const uid = useId().replace(/:/g, "");
   const rootRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -854,6 +909,8 @@ export function ProviderStatus({
   } | null>(null);
 
   const hasRefresh = Boolean(onRefresh || isBuiltInSample);
+  const showLatency = items.length === 0 || items.some((item) => item.latencyMs !== undefined);
+  const columns = `minmax(170px, 1fr) 110px ${showLatency ? "66px " : ""}${history ? "176px 52px " : ""}20px`;
 
   const triggerRefresh = async () => {
     abortRef.current?.abort();
@@ -867,7 +924,7 @@ export function ProviderStatus({
         const res = await onRefresh(ctrl.signal);
         if (ctrl.signal.aborted) return;
         if (res) setFetchedProviders(res);
-        setLiveStatus("Provider status refreshed.");
+        setLiveStatus(copy.refreshed);
       } else {
         await new Promise((r) => setTimeout(r, 260));
         if (ctrl.signal.aborted) return;
@@ -880,7 +937,7 @@ export function ProviderStatus({
       const msg = err instanceof Error ? err.message : "Failed to refresh";
       setRefreshError(msg);
       setSecondsLeft(Math.min(10, totalSec));
-      setLiveStatus(`Refresh failed: ${msg}`);
+      setLiveStatus(copy.refreshFailed(msg));
     } finally {
       setChecking(false);
     }
@@ -914,13 +971,11 @@ export function ProviderStatus({
     return { outage, degraded, operational };
   }, [items]);
 
-  const summaryText = useMemo(() => {
-    const parts: string[] = [];
-    if (counts.outage > 0) parts.push(`${counts.outage} outage`);
-    if (counts.degraded > 0) parts.push(`${counts.degraded} degraded`);
-    parts.push(`${counts.operational} operational`);
-    return parts.join(" · ");
-  }, [counts]);
+  const summaryText = [
+    ...(counts.outage > 0 ? [copy.count("outage", counts.outage)] : []),
+    ...(counts.degraded > 0 ? [copy.count("degraded", counts.degraded)] : []),
+    copy.count("operational", counts.operational),
+  ].join(" · ");
 
   const toggleRow = (id: string) => {
     const next = expandedId === id ? null : id;
@@ -939,7 +994,7 @@ export function ProviderStatus({
     const status = deriveDayStatus(day);
     const dayLabel =
       idx === 29
-        ? "Today"
+        ? copy.today
         : new Intl.DateTimeFormat("en-US", {
             month: "short",
             day: "numeric",
@@ -947,10 +1002,8 @@ export function ProviderStatus({
           }).format(new Date(`${day.date}T00:00:00Z`));
     const labelText =
       status === "nodata"
-        ? `${dayLabel} · No data`
-        : `${dayLabel} · ${capitalize(status)}${
-            day.uptime !== null ? ` (${day.uptime.toFixed(2)}%)` : ""
-          }${day.note ? ` — ${day.note}` : ""}`;
+        ? `${dayLabel} · ${copy.noData}`
+        : copy.dayTip(dayLabel, copy.status[status], day.uptime !== null ? day.uptime.toFixed(2) : null, day.note);
 
     setActiveTip({
       providerId: provider.id,
@@ -1003,7 +1056,7 @@ export function ProviderStatus({
       ref={rootRef}
       aria-labelledby={`${uid}-heading`}
       className={`aui-provider-status-root ${className}`.trim()}
-      style={style}
+      style={{ "--aui-ps-cols": columns, ...style } as CSSProperties}
       onPointerLeave={() => setActiveTip(null)}
     >
       <style>{STYLES}</style>
@@ -1062,12 +1115,12 @@ export function ProviderStatus({
           <div className="aui-provider-status-refresh-wrap">
             {checking ? (
               <>
-                <span>Checking…</span>
+                <span>{copy.checking}</span>
                 <Loader2 size={14} className="aui-provider-status-spin" aria-hidden="true" />
               </>
             ) : effectiveInterval !== null ? (
               <>
-                <span>Refresh in {secondsLeft}s</span>
+                <span>{copy.refreshIn(secondsLeft)}</span>
                 <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
                   <circle
                     cx="7"
@@ -1095,7 +1148,7 @@ export function ProviderStatus({
             <button
               type="button"
               data-hit-slop="8"
-              aria-label="Refresh now"
+              aria-label={copy.refreshNow}
               className="aui-provider-status-refresh-btn"
               onClick={() => void triggerRefresh()}
             >
@@ -1106,11 +1159,11 @@ export function ProviderStatus({
       </header>
 
       <div aria-hidden="true" className="aui-provider-status-col-head">
-        <span>Provider</span>
-        <span>Status</span>
-        <span style={{ textAlign: "right" }}>p50</span>
-        <span>Last 30 days</span>
-        <span />
+        <span>{copy.provider}</span>
+        <span>{copy.statusHeading}</span>
+        {showLatency ? <span style={{ textAlign: "right" }}>{copy.latency}</span> : null}
+        {history ? <span>{copy.last30Days}</span> : null}
+        {history ? <span /> : null}
         <span />
       </div>
 
@@ -1121,9 +1174,9 @@ export function ProviderStatus({
                 <div className="aui-provider-status-row">
                   <div className="aui-provider-status-bone" style={{ width: 120, maxWidth: "100%" }} />
                   <div className="aui-provider-status-bone aui-provider-status-bone-desk" style={{ width: 80 }} />
-                  <div className="aui-provider-status-bone aui-provider-status-bone-desk" style={{ width: 48 }} />
-                  <div className="aui-provider-status-bone aui-provider-status-bone-desk" style={{ width: "100%" }} />
-                  <div className="aui-provider-status-bone" style={{ width: 46 }} />
+                  {showLatency ? <div className="aui-provider-status-bone aui-provider-status-bone-desk" style={{ width: 48 }} /> : null}
+                  {history ? <div className="aui-provider-status-bone aui-provider-status-bone-desk" style={{ width: "100%" }} /> : null}
+                  {history ? <div className="aui-provider-status-bone" style={{ width: 46 }} /> : null}
                   <span />
                 </div>
               </li>
@@ -1135,16 +1188,6 @@ export function ProviderStatus({
               const degradedDays = padded.filter((d) => deriveDayStatus(d) === "degraded").length;
               const hasInc = Boolean(provider.incident);
               const isOpen = hasInc && expandedId === provider.id;
-
-              const daySummaryParts: string[] = [`${avgPct}%`];
-              if (outageDays > 0) {
-                daySummaryParts.push(
-                  `${outageDays} ${outageDays === 1 ? "day" : "days"} with an outage`
-                );
-              }
-              if (degradedDays > 0) {
-                daySummaryParts.push(`${degradedDays} degraded`);
-              }
 
               return (
                 <li
@@ -1158,9 +1201,7 @@ export function ProviderStatus({
                         type="button"
                         aria-expanded={isOpen}
                         aria-controls={`${uid}-inc-${provider.id}`}
-                        aria-label={`${provider.name}, ${capitalize(provider.status)}. ${
-                          isOpen ? "Hide" : "Show"
-                        } incident: ${provider.incident.title}`}
+                        aria-label={copy.incidentToggle(provider.name, copy.status[provider.status], isOpen, provider.incident.title)}
                         className="aui-provider-status-row-btn"
                         onClick={() => toggleRow(provider.id)}
                       />
@@ -1202,20 +1243,22 @@ export function ProviderStatus({
                           aria-hidden="true"
                         />
                       )}
-                      <span>{capitalize(provider.status)}</span>
+                      <span>{copy.status[provider.status]}</span>
                     </div>
 
-                    <div className="aui-provider-status-latency">
-                      {formatLatency(provider.latencyMs)}
-                    </div>
+                    {showLatency ? (
+                      <div className="aui-provider-status-latency">
+                        {provider.latencyMs !== undefined ? formatLatency(provider.latencyMs) : "—"}
+                      </div>
+                    ) : null}
 
+                    {history ? (
+                    <>
                     <div
                       role="group"
                       tabIndex={0}
                       data-hit-slop="8"
-                      aria-label={`${provider.name} uptime over the last 30 days: ${daySummaryParts.join(
-                        ", "
-                      )}. Use the arrow keys to inspect each day.`}
+                      aria-label={copy.uptimeLabel(provider.name, avgPct, outageDays, degradedDays)}
                       className="aui-provider-status-bar"
                       onKeyDown={(e) => handleBarKeyDown(e, provider)}
                       onBlur={() => setActiveTip(null)}
@@ -1246,6 +1289,8 @@ export function ProviderStatus({
                     </div>
 
                     <div className="aui-provider-status-pct">{avgPct}%</div>
+                    </>
+                    ) : null}
 
                     <div className="aui-provider-status-chevron" aria-hidden="true">
                       {hasInc ? (
@@ -1297,7 +1342,7 @@ export function ProviderStatus({
                               }
                             }}
                           >
-                            <span>Status page</span>
+                            <span>{copy.statusPage}</span>
                             <ArrowUpRight size={13} strokeWidth={1.9} aria-hidden="true" />
                           </button>
                         ) : null}
@@ -1314,7 +1359,7 @@ export function ProviderStatus({
                           return (
                             <li key={uIdx} className="aui-provider-status-update">
                               <div className="aui-provider-status-update-head">
-                                <strong>{capitalize(upd.stage)}</strong>
+                                <strong>{copy.stage[upd.stage]}</strong>
                                 <span>{atText}</span>
                               </div>
                               <p className="aui-provider-status-update-msg">{upd.message}</p>

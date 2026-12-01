@@ -190,7 +190,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     const enT: TFunction = (translations) => translations.en;
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-01T01:00:00Z")); // 10:00 KST
-    api.getRoutines.mockResolvedValue([{ ...routine("rt-later", "enabled"), next_due_at: "2026-12-02T06:00:00Z" }]);
+    api.getRoutines.mockResolvedValue([{ ...routine("rt-later", "enabled"), next_due_at: "2026-12-02T14:55:00Z" }]);
     await act(async () => {
       root.render(
         <ToastProvider>
@@ -201,7 +201,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await flush();
 
     const note = container.querySelector("[data-testid='routines-run-window']")!.textContent;
-    expect(note).toContain("Due a later day · 15:00 KST");
+    expect(note).toContain("Due 12/02 23:55 KST");
     expect(note).not.toContain("Starts in");
     vi.useRealTimers();
   });
