@@ -338,7 +338,7 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
                 None => {
                     entry.start_open()
                         && entry.file.is_none()
-                        && matches!(source.path.try_exists(), Ok(false))
+                        && !source.path.exists()
                 }
             })
             // A resumed run's terminal is its own; the old history's never settles it.
