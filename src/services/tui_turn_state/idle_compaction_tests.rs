@@ -267,6 +267,16 @@ fn an_unlisted_record_cannot_close_a_compaction_no_notice_closed() {
 }
 
 #[test]
+fn manual_compact_cannot_restore_a_terminal_across_an_api_request() {
+    let mut rows = vec![
+        json!({"type":"system","subtype":"turn_duration"}),
+        json!({"type":"api-request"}),
+    ];
+    rows.extend_from_slice(&manual_compaction()[..6]);
+    assert_ne!(observe(rows), TuiTurnState::Idle);
+}
+
+#[test]
 fn cleanup_readers_require_a_consumed_idle_turn_behind_manual_compact() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let manual = manual_compaction();

@@ -384,7 +384,9 @@ fn manual_compact_output_preserves_the_prior_activity_and_terminal_offsets() {
     use crate::services::tui_turn_state::idle_compaction_tests::manual_compaction;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
-    r.append(end_turn());
+    let mut reply = end_turn();
+    reply["timestamp"] = json!(Utc::now());
+    r.append(reply);
     r.terminal();
     let before = evidence::read(&r.path).unwrap();
     for record in manual_compaction() {
