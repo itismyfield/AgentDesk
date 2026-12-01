@@ -59,7 +59,13 @@ fn notice_action(notice: &Notice, wanted: bool, warning: &str, already_verified:
             Action::Keep
         };
     }
-    if notice.kind.is_some() || notice.input_executed || previous == WarningKind::Output {
+    if notice.kind.is_none() && notice.input_executed {
+        return match previous {
+            WarningKind::Input => Action::Cancel,
+            WarningKind::Output => Action::Unresolved,
+        };
+    }
+    if notice.kind.is_some() || previous == WarningKind::Output {
         Action::Cancel
     } else {
         Action::Unresolved
