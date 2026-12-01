@@ -218,21 +218,23 @@ mod tests {
 
     #[test]
     fn wrap_user_prompt_with_author_keeps_single_line_body_inline() {
-        let prompt = wrap_user_prompt_with_author(
-            "  Alice [ops]\nteam  ",
-            UserId::new(77),
-            "deploy it".to_string(),
-        );
-
-        assert_eq!(prompt, "[User: Alice (ops) team (ID: 77)] deploy it");
-    }
-
-    #[test]
-    fn wrap_user_prompt_with_author_preserves_multiline_body() {
-        let prompt =
-            wrap_user_prompt_with_author("Alice", UserId::new(77), "line 1\r\nline 2".to_string());
-
-        assert_eq!(prompt, "[User: Alice (ID: 77)]\nline 1\nline 2");
+        for (author, body, expected) in [
+            (
+                "  Alice [ops]\nteam  ",
+                "deploy it",
+                "[User: Alice (ops) team (ID: 77)] deploy it",
+            ),
+            (
+                "Alice",
+                "line 1\r\nline 2",
+                "[User: Alice (ID: 77)]\nline 1\nline 2",
+            ),
+        ] {
+            assert_eq!(
+                wrap_user_prompt_with_author(author, UserId::new(77), body.to_string()),
+                expected,
+            );
+        }
     }
 
     #[test]
