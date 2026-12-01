@@ -2244,7 +2244,7 @@ pub async fn open() { TestPostgresDb::create().await; }
                                        "#[test]\nfn pure() {}\n"})
         pg, problems = pgc.classify(self.root, exempt={})
         self.assertEqual(problems, ["unresolved-test-support-item: krx_tests::opens_macro_fixture: "
-                                    "rt::services::cluster::snapshot::tests::open_fixture: names a dependency's "
+                                    "rt::services::cluster::snapshot::tests::open_fixture: names a "
                                     "test-support item the classifier cannot resolve"])
         self.assertFalse({"krx_tests::production_and_enum", "krx_tests::pure"} & set(pg))
         rc, err = self.run_cli()
@@ -2295,6 +2295,71 @@ pub async fn open() { TestPostgresDb::create().await; }
         self.assertEqual(problems, [])
         self.assertLessEqual({"relay::tests::nested", "relay::tests::renamed", "relay::tests::module_self"}, set(pg))
         self.assertNotIn("relay::tests::sibling_only", pg)
+
+    def scoped_import_tree(self, cases):
+        self.tree({
+            "src/lib.rs": """mod owner {
+    pub mod plan { pub fn seal() {} }
+    pub mod snapshot {
+        #[cfg(test)]
+        pub mod tests {
+            pub struct Fixture;
+            impl Fixture { pub fn new() -> Self { connect_test_pool(); Self } }
+            fn connect_test_pool() {}
+            pub fn plain() {}
+            macro_rules! fixture {
+                ($name:ident) => {
+                    pub struct $name;
+                    impl $name { pub fn new() -> Self { connect_test_pool(); Self } }
+                };
+            }
+            fixture!(OpaqueFixture);
+        }
+    }
+}
+#[cfg(test)]
+mod caller;
+""",
+            "src/caller.rs": "use crate::owner as record;\n" + cases,
+        })
+
+    def test_body_import_resolves_a_module_scope_alias(self):
+        self.scoped_import_tree("""
+#[test]
+fn opens_fixture() {
+    use record::{plan, snapshot as view};
+    let _fixture = view::tests::Fixture::new();
+    plan::seal();
+}
+#[test]
+fn pure_pg() {
+    use record::snapshot as view;
+    view::tests::plain();
+}
+""")
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual(problems, [])
+        self.assertEqual(pg, {"caller::opens_fixture": "src/caller.rs"})
+
+    def test_unresolved_receiver_from_a_body_import_blocks_native_selection(self):
+        self.scoped_import_tree("""
+#[test]
+fn opens_opaque_fixture() {
+    use record::{plan, snapshot as view};
+    let _fixture = view::tests::OpaqueFixture::new();
+    plan::seal();
+}
+""")
+        listed = {"rust-suites": {"x": {"binary-id": "x", "kind": "lib", "testcases": {
+            "caller::opens_opaque_fixture": {"ignored": False}}}}}
+        (self.root / "list.json").write_text(json.dumps(listed))
+        rc, err = self.cli("classify", "--list", self.root / "list.json", "--json-out", self.root / "out.json")
+        self.assertEqual(rc, 1, err)
+        result = json.loads((self.root / "out.json").read_text())
+        self.assertEqual(len(result["problems"]), 1)
+        self.assertIn("unresolved-test-support-item: caller::opens_opaque_fixture: "
+                      "owner::snapshot::tests::OpaqueFixture", result["problems"][0])
+        self.assertFalse({"non_pg", "non_pg_ids"} & result.keys())
 
     def test_impl_helpers_follow_pg_references_and_preserve_local_item_boundaries(self):
         self.tree({"src/lib.rs": "#[cfg(test)]\nmod fixtures;\n",
