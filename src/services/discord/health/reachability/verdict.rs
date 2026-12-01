@@ -239,7 +239,7 @@ impl ReachabilityVerdict {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// Every variant, once, so the polarity tables below are exhaustive by
@@ -319,7 +319,9 @@ mod tests {
 
     /// No `_` arm, so a seventh variant stops this module compiling until
     /// someone names it (#5942).
-    fn verdict_index(verdict: &ReachabilityVerdict) -> usize {
+    pub(in crate::services::discord::health::reachability) fn verdict_index(
+        verdict: &ReachabilityVerdict,
+    ) -> usize {
         match verdict {
             ReachabilityVerdict::Reachable => 0,
             ReachabilityVerdict::Degraded { .. } => 1,

@@ -685,21 +685,7 @@ mod tests {
     use crate::services::provider::ProviderKind;
 
     use super::*;
-
-    #[must_use]
-    fn isolated_runtime_root() -> (
-        crate::config::TestEnvVarGuard,
-        tempfile::TempDir,
-        crate::config::test_env_lock::SharedTestEnvLockGuard,
-    ) {
-        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let dir = tempfile::tempdir().expect("temp runtime root");
-        let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            dir.path(),
-        );
-        (env, dir, lock)
-    }
+    use crate::services::discord::health::test_support::isolated_runtime_root;
 
     const ENV_FIXTURES: &[fn()] = &[
         stale_clear_preserves_successor_episode_baseline_4181,

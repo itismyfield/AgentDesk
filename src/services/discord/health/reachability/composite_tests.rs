@@ -467,17 +467,6 @@ fn in_band_ladder() -> Vec<ReachabilityVerdict> {
 
 /// No `_` arm: a seventh `ReachabilityVerdict` stops this file compiling until
 /// someone decides whether the composition sweeps it.
-fn ladder_verdict_index(verdict: &ReachabilityVerdict) -> usize {
-    match verdict {
-        ReachabilityVerdict::Reachable => 0,
-        ReachabilityVerdict::Degraded { .. } => 1,
-        ReachabilityVerdict::TransportUnknown { .. } => 2,
-        ReachabilityVerdict::Unreachable { .. } => 3,
-        ReachabilityVerdict::Unknown { .. } => 4,
-        ReachabilityVerdict::Expired { .. } => 5,
-    }
-}
-
 /// `in_band_ladder()` is what every composition test sweeps, so a variant
 /// missing from it is a variant those tests never compose — which is precisely
 /// how #5942 r1's `Expired` reached the composition untested. r3 (P2-4) gives
@@ -489,7 +478,7 @@ fn the_composition_ladder_covers_every_verdict_variant() {
     const VERDICT_COUNT: usize = 6;
     let mut seen = [false; VERDICT_COUNT];
     for verdict in in_band_ladder() {
-        seen[ladder_verdict_index(&verdict)] = true;
+        seen[super::super::verdict::tests::verdict_index(&verdict)] = true;
     }
     for (index, seen) in seen.iter().enumerate() {
         assert!(

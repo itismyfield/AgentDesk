@@ -15,6 +15,7 @@ use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::health::test_support::LogSink;
 use crate::services::discord::inflight::{InflightTurnState, TurnSource};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{ActiveTurnKind, ChannelMailboxSnapshot, Intervention};
@@ -2002,19 +2003,6 @@ async fn an_injection_without_a_discord_message_records_no_disposition_pg() {
     );
     let injected = "Ok(Injected { turn_id: None })".to_string();
     assert_eq!(observed, (injected, true, false, false));
-}
-
-#[derive(Clone, Default)]
-pub(super) struct LogSink(pub(super) Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogSink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 /// Delivers `secret-6484 body` to `channel` through the real entry and returns its result with

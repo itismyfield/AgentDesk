@@ -196,10 +196,10 @@ fn reattach_lane_outcome(applied: bool, apply_status: Option<&str>) -> ReattachL
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::discord::health::test_support::local_string;
     use crate::services::discord::relay_health::{
         DurableFrontierObservation, RelayActiveTurn, RelayHealthSnapshot,
     };
-    use chrono::TimeZone;
     use std::sync::atomic::Ordering;
 
     struct ReattachHookGuard {
@@ -223,15 +223,6 @@ mod tests {
             .unwrap_or_else(|poison| poison.into_inner());
         let previous = slot.replace(hook);
         ReattachHookGuard { previous }
-    }
-
-    fn local_string(unix: i64) -> String {
-        chrono::Local
-            .timestamp_opt(unix, 0)
-            .single()
-            .expect("valid local time")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string()
     }
 
     fn snapshot(started_at: &str) -> WatcherStateSnapshot {

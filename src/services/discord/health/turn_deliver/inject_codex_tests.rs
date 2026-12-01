@@ -10,6 +10,7 @@ use poise::serenity_prelude::ChannelId;
 use super::HumanInputRequest;
 use super::inject::{self, InjectAttempt, InjectMode, test_hook};
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::discord::health::test_support::LogSink;
 use crate::services::discord::inflight::{InflightTurnState, TurnSource};
 use crate::services::provider::ProviderKind;
 
@@ -117,7 +118,7 @@ async fn expanded_contract_false_turn_logs_its_reason_without_pane_io() {
         &(steerable() + &ended),
         RuntimeHandoffKind::CodexTui,
     );
-    let sink = super::inject_tests::LogSink::default();
+    let sink = LogSink::default();
     let writer = sink.clone();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
@@ -1140,7 +1141,7 @@ async fn expanded_contract_counts_every_scan_through_the_real_owner_pg() {
     assert_eq!(rollout.len(), budget);
     let pane = CodexPane::new(channel, &rollout, RuntimeHandoffKind::CodexTui);
     test_hook::enable_codex(channel);
-    let sink = super::inject_tests::LogSink::default();
+    let sink = LogSink::default();
     let writer = sink.clone();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)

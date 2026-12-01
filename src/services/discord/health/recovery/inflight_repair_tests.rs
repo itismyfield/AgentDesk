@@ -8,6 +8,7 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::recovery::stall_watchdog_auto_heal_tests::{
     result_line, seed_idle_inflight,
 };
+use crate::services::discord::health::test_support::WakeHook;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::relay_recovery::tests::orphan_token_finish::v2_attempted_front;
 use crate::services::provider::ProviderKind;
@@ -43,15 +44,6 @@ async fn unpinned_stale_turn_repair_reports_the_v2_owner_waiting_input() {
         let result = repair.await.expect("the unpinned repair runs");
         assert!(!result.had_active_turn);
         assert_eq!(result.has_pending_queue, waiting);
-    }
-}
-
-/// Unhooks the channel's owner wake when the case ends.
-struct WakeHook(ChannelId);
-
-impl Drop for WakeHook {
-    fn drop(&mut self) {
-        support::set_owner_wake_for_tests(self.0, None);
     }
 }
 
