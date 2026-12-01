@@ -28,6 +28,18 @@ pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> Ap
     }
 }
 
+pub(super) fn pg_policy_engine(pool: sqlx::PgPool) -> PolicyEngine {
+    let mut config = crate::config::Config::default();
+    config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
+    config.policies.hot_reload = false;
+    PolicyEngine::new_with_pg(
+        &config,
+        Some(pool),
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .unwrap()
+}
+
 fn app(root: &std::path::Path, pool: sqlx::PgPool, token: Option<&str>, host: &str) -> Router {
     let mut config = crate::config::Config::default();
     config.server.host = host.into();
