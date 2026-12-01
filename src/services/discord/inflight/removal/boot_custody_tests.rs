@@ -645,14 +645,14 @@ async fn delivered_message_withdraws_its_input_notice_before_send_pg() {
     let (env, db, pool) = harness("input notice against delivery evidence")
         .await
         .expect("mandatory PostgreSQL fixture");
-    let mock = Discord::new().await;
+    let (delivered, undelivered, lost) = (72_285_100, 72_285_200, 72_285_300);
+    let mock = Discord::for_channels(&[delivered, undelivered, lost]).await;
     let registry = mock.registry().await;
     let http = registry
         .utility_bot_http_clone(UtilityBotRole::Notify)
         .await
         .unwrap();
     let runtime = env.dir().with_file_name("");
-    let (delivered, undelivered, lost) = (72_285_100, 72_285_200, 72_285_300);
     let mut providers = Vec::new();
     for channel in [delivered, undelivered, lost] {
         let (http, pool) = (http.clone(), pool.clone());
