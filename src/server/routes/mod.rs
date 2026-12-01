@@ -108,10 +108,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::Arc;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::engine::PolicyEngine;
 use crate::error::{AppError, ErrorCode};
 use crate::services::discord::health::HealthRegistry;

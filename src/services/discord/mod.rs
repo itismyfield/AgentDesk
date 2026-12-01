@@ -154,7 +154,7 @@ __upper_host_vis_88!(pub);
 __upper_host_vis_88!();
 #[cfg(unix)]
 pub(crate) use session_relay_sink::journal::append_exact_metadata;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use session_relay_sink::journal::install_exact_append;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[cfg(not(feature = "test-support"))]
@@ -281,7 +281,7 @@ use adk_discord::services::discord::task_notification_delivery;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 use adk_engine::services::discord::synthetic_headless_message_id;
 mod terminal_coordinate;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use adk_discord::services::discord::test_fixtures;
 #[cfg(unix)]
 use adk_discord::services::discord::tmux;

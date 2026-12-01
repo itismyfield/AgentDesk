@@ -76,7 +76,9 @@ impl InjectMode {
 
 /// Where the input came from. A Discord message carries its id, the queue entry a vetoed paste
 /// becomes, and the claim the owner holds on it until the injection ends.
-pub(crate) enum Origin {
+macro_rules! __upper_host_vis_79 {
+    ($v79_0:vis) => {
+$v79_0 enum Origin {
     External,
     /// An admitted iMessage: its paste carries the reply contract, and its GUID is bound to the
     /// holder's episode before any pane effect.
@@ -94,6 +96,13 @@ pub(crate) enum Origin {
         name: String,
     },
 }
+    };
+}
+
+#[cfg(feature = "test-support")]
+__upper_host_vis_79!(pub);
+#[cfg(not(feature = "test-support"))]
+__upper_host_vis_79!(pub(crate));
 
 macro_rules! __upper_host_vis_111 {
     ($v111_0:vis) => {

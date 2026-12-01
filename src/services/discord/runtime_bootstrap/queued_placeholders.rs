@@ -109,7 +109,10 @@ pub(in crate::services::discord) async fn delete_stale_queued_placeholder_cards(
     delete_stale_queued_placeholder_cards_with(&deleter, shared, stale_cards).await;
 }
 
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use crate::services::discord::placeholder_controller::queued_card_gate::StalePlaceholderDeleter;
+#[cfg(feature = "test-support")]
+pub use crate::services::discord::placeholder_controller::queued_card_gate::StalePlaceholderDeleter;
 
 pub(in crate::services::discord) struct SerenityStalePlaceholderDeleter {
     pub(in crate::services::discord) http: Arc<serenity::Http>,

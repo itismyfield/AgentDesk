@@ -38,7 +38,10 @@ pub(crate) use self::worker_entry::start_exact_retry;
 pub(crate) use crate::services::cluster::intake_turn::IntakeRequest;
 
 mod context;
+#[cfg(not(feature = "test-support"))]
 pub(in crate::services::discord) use context::IntakeDeps;
+#[cfg(feature = "test-support")]
+pub use context::IntakeDeps;
 
 #[cfg(test)]
 mod intake_outbox_state_builder_tests {

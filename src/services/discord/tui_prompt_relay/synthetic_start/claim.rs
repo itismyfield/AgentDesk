@@ -28,7 +28,7 @@ pub(super) struct SyntheticClaimPreparation<'a> {
     pub(super) relay_owner_kind: RelayOwnerKind,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::tui_prompt_relay) async fn claim_tui_direct_synthetic_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

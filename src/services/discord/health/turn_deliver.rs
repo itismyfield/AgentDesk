@@ -32,9 +32,13 @@ use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, SourceMessageQueuedGeneration,
 };
 use inject::InjectMode;
-pub(crate) use inject::{
-    InjectAttempt, Origin as InjectOrigin, SOURCE_OWNED, attempt as inject_human_input,
-};
+pub(crate) use inject::InjectAttempt;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use inject::Origin as InjectOrigin;
+#[cfg(feature = "test-support")]
+pub use inject::Origin as InjectOrigin;
+pub(crate) use inject::SOURCE_OWNED;
+pub(crate) use inject::attempt as inject_human_input;
 
 /// Stricter than Discord intake auth: an explicit owner is required and
 /// `allow_all_users` is never honored for remote input.
