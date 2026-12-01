@@ -301,4 +301,4 @@ impl super::OwnerTurn {
 
 #[cfg(test)]
 #[path = "owner_input_start_wait_tests.rs"]
-mod tests;
+pub(super) mod tests;
