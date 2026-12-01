@@ -674,7 +674,6 @@ export function buildTriageAlerts({
   sessions,
   agentEntries,
   turns,
-  reconciledKeys,
   health,
   tr,
   isKo,
@@ -685,7 +684,6 @@ export function buildTriageAlerts({
   sessions: DispatchedSession[];
   agentEntries?: ReadonlyArray<HomeAgent>;
   turns?: ReadonlyMap<string, HomeTurn>;
-  reconciledKeys?: ReadonlySet<string>;
   health: HomeHealth | null;
   tr: Tr;
   isKo: boolean;
@@ -762,7 +760,6 @@ export function buildTriageAlerts({
   }
 
   for (const session of sessions) {
-    if (reconciledKeys?.has(session.session_key)) continue;
     if (!isStaleUnlinkedSession(session, now)) continue;
     const last = sessionLastSeenMs(session);
     const ageLabel = last !== null && now - last >= STALE_SESSION_IDLE_MS

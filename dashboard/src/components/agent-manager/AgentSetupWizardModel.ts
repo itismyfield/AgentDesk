@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, CliProvider, Department } from "../../types";
+import type { DetailPending } from "./AgentOverlay";
 import type { Translator } from "./types";
 import * as api from "../../api";
 import {
@@ -21,6 +22,8 @@ export interface AgentSetupWizardProps {
   open: boolean;
   mode: WizardMode;
   sourceAgent?: Agent | null;
+  pending?: DetailPending;
+  onRetry?: () => void;
   departments?: Department[];
   locale: string;
   tr: Translator;

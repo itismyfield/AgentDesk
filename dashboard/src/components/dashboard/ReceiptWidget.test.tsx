@@ -139,6 +139,22 @@ describe("ReceiptWidget slow aggregation", () => {
     expect(view.textContent).not.toContain("1 models");
   });
 
+  it("keeps a cached period's amounts and says so when their refresh fails", async () => {
+    let answers = 0;
+    const fetchMock = receiptServer(() => answers++ === 0
+      ? new Response(JSON.stringify(receipt))
+      : new Response(JSON.stringify({ error: "gateway timeout" }), { status: 504 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const view = await mount();
+    await advance(0);
+    expect(view.textContent).not.toContain("Refresh failed");
+
+    while (receiptCalls(fetchMock).length < 2) await advance(60_000);
+    await advance(5_000);
+    expect(view.textContent).toContain("1 models");
+    expect(view.textContent).toContain("Refresh failed");
+  });
+
   it("triggers an immediate /api/receipt fetch when clicking Retry after a failed load", async () => {
     let attempts = 0;
     const fetchMock = receiptServer(() => {

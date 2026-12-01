@@ -1,12 +1,38 @@
 import { useEffect, useLayoutEffect, useRef, type BaseSyntheticEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { Cap } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
+import { SectionErrorRetry, SectionLoading } from "./AgentInfoCardSections";
 import { AgentManagerStyles } from "./AgentManagerStyles";
+import type { Translator } from "./types";
 
 const FOCUSABLE =
   'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
 
 export type AgentOverlayVariant = "sheet" | "drawer";
+
+/** What an open dialog still waits for: its agent's detail, or a retry after that read failed. */
+export type DetailPending = "loading" | "failed";
+
+export function AgentDetailGate({ pending, tr, onRetry }: { pending?: DetailPending; tr: Translator; onRetry?: () => void }) {
+  const loading = tr("에이전트 설정을 불러오는 중이에요.", "Loading the agent's settings…");
+  return (
+    <div className="flex min-h-40 flex-col gap-3">
+      {pending === "failed" ? (
+        <SectionErrorRetry
+          message={tr("에이전트 설정을 불러오지 못했어요.", "Could not load the agent's settings.")}
+          retryLabel={tr("다시 시도", "Retry")}
+          onRetry={onRetry}
+        />
+      ) : (
+        <>
+          <Cap aria-hidden>{loading}</Cap>
+          <SectionLoading label={loading} />
+        </>
+      )}
+    </div>
+  );
+}
 
 interface AgentOverlayProps {
   /** sheet: a centred card that becomes a bottom sheet below 900px; drawer: a centred card that becomes a full-screen page below 900px. */
@@ -18,6 +44,9 @@ interface AgentOverlayProps {
   header: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
+  /** While set, `gate` stands in for the body and the footer. */
+  pending?: DetailPending;
+  gate?: ReactNode;
   /** Max width of the centred card from 900px up. */
   widthClassName?: string;
   /** Element that gets the focus on open; defaults to the first control. */
@@ -41,6 +70,8 @@ export function AgentOverlay({
   header,
   footer,
   children,
+  pending,
+  gate,
   widthClassName = "sm:max-w-3xl",
   initialFocusRef,
   as = "div",
@@ -70,11 +101,6 @@ export function AgentOverlay({
         child.inert = true;
       }
     }
-    const target = initialFocusRef?.current
-      ?? panelRef.current?.querySelector<HTMLElement>("[data-autofocus]")
-      ?? panelRef.current?.querySelector<HTMLElement>(FOCUSABLE)
-      ?? panelRef.current;
-    target?.focus({ preventScroll: true });
     const opener = openerRef.current;
     return () => {
       restore.forEach(([element, inert]) => {
@@ -82,9 +108,17 @@ export function AgentOverlay({
       });
       if (opener?.isConnected) window.setTimeout(() => opener.focus({ preventScroll: true }), 0);
     };
-    // Mount-only: re-running would steal the focus back while the user works inside.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useLayoutEffect(() => {
+    const target = initialFocusRef?.current
+      ?? panelRef.current?.querySelector<HTMLElement>("[data-autofocus]")
+      ?? panelRef.current?.querySelector<HTMLElement>(FOCUSABLE)
+      ?? panelRef.current;
+    target?.focus({ preventScroll: true });
+    // Only when the body is swapped: re-running otherwise would steal the focus back while the user works inside.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending]);
 
   useEffect(() => {
     const previous = document.body.style.overflow;
@@ -178,12 +212,12 @@ export function AgentOverlay({
       >
         <div className="shrink-0 border-b border-(--line-soft) px-4 py-3 sm:px-5">{header}</div>
         <div
-          className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${flushBody ? "" : "px-4 py-4 sm:px-5"}`}
-          style={!footer && (fullScreen || sheet) ? { paddingBottom: "max(1rem, env(safe-area-inset-bottom))" } : undefined}
+          className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${flushBody && !pending ? "" : "px-4 py-4 sm:px-5"}`}
+          style={(!footer || pending) && (fullScreen || sheet) ? { paddingBottom: "max(1rem, env(safe-area-inset-bottom))" } : undefined}
         >
-          {children}
+          {pending ? gate : children}
         </div>
-        {footer ? (
+        {footer && !pending ? (
           <div
             className="shrink-0 border-t border-(--line-soft) px-4 py-3 sm:px-5"
             style={fullScreen || sheet ? { paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" } : undefined}
