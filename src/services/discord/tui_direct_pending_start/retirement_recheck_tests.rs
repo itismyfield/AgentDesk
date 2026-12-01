@@ -84,7 +84,7 @@ async fn check_reclaim(site: &'static str, channel_id: u64, pending_start: bool)
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_vec_pretty(&row).unwrap()).unwrap();
     if site == "leaked_row_after_runtime" {
-        discord::health::test_support::seed_backfill_row(&row);
+        discord::test_fixtures::seed_backfill_row(&row);
     }
     let before = discord::health::test_support::fingerprint(&path);
     let record = TuiDirectPendingStart {

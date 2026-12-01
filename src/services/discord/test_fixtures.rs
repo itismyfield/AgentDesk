@@ -66,6 +66,17 @@ impl serenity::framework::Framework for NoopFramework {
     async fn dispatch(&self, _ctx: serenity::Context, _event: serenity::FullEvent) {}
 }
 
+#[cfg(unix)]
+pub async fn serenity_context(proxy: String, gateway_url: String) -> serenity::Context {
+    let http = Arc::new(
+        serenity::HttpBuilder::new("test-token")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+    gateway_context_for_test(http, gateway_url).await
+}
+
 /// A real context whose REST calls go through `http` and whose shard dials `gateway_url`.
 #[cfg(unix)]
 pub async fn gateway_context_for_test(
@@ -222,3 +233,22 @@ pub fn fingerprint(path: &std::path::Path) -> Option<(Vec<u8>, std::time::System
     let bytes = std::fs::read(path).ok()?;
     Some((bytes, std::fs::metadata(path).ok()?.modified().ok()?))
 }
+
+/// Writes `state` as a row file without its finalizer id, so the writing loader rewrites it.
+pub(in crate::services::discord) fn seed_backfill_row(
+    state: &super::inflight::InflightTurnState,
+) -> std::path::PathBuf {
+    let root = crate::services::discord::runtime_store::discord_inflight_root().unwrap();
+    let provider =
+        crate::services::provider::ProviderKind::from_str_or_unsupported(&state.provider);
+    let path =
+        crate::services::discord::inflight::inflight_state_path(&root, &provider, state.channel_id);
+    let mut raw = serde_json::to_value(state).unwrap();
+    raw.as_object_mut().unwrap().remove("finalizer_turn_id");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+    age_file(&path, 3_600);
+    path
+}
+
+pub(in crate::services::discord) mod discord_http;

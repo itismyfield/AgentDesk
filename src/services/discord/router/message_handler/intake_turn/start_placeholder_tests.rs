@@ -4,7 +4,7 @@
 use super::super::super::provider_dispatch::{COUNTED_DISPATCHES, INPUT_PROMPT_PROBE};
 use super::*;
 use crate::services::discord::admin_host_guard::tests::api_child;
-use crate::services::discord::health::test_support::{MockDiscord, message_json};
+use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
 use crate::services::discord::{
     busy_followup_retry_store, inflight, queue_dispatch, status_panel_orphan_store,
 };

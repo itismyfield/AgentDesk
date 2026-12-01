@@ -202,7 +202,7 @@ fn an_owned_paste_beside_an_unparkable_draft_notices_its_original_once() {
 
 #[test]
 fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
-    use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
+    use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
     let root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -278,7 +278,7 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
 fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: bool) {
     use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view};
     use crate::services::claude_tui::readiness::tests::{Rig, after_first_look, daemon_restart};
-    use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
+    use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
     use std::io::Write;
     use std::time::Duration;
 
@@ -437,7 +437,7 @@ fn a_claude_busy_pane_failure_is_a_timed_hold_and_a_modal_or_copy_mode_waits_unt
 // a person's screen ends that episode, and the next grant starts one its first reserve records.
 #[test]
 fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
-    use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
+    use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
     let root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

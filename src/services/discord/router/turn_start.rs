@@ -1,5 +1,6 @@
 use super::super::*;
 use super::response_format::retry_prompt_context::store;
+use crate::services::discord::session_runtime::load_session_runtime_state;
 use crate::services::discord::turn_bridge::retry_prompt_store;
 use crate::services::observability::recovery_audit::RecoveryAuditRecord;
 use crate::services::observability::turn_lifecycle::{
@@ -550,21 +551,6 @@ pub(super) async fn refresh_session_strategy_after_pending_reset(
         *session_id = refreshed_session_id;
         *memento_context_loaded = refreshed_memento_context_loaded;
     }
-}
-
-pub(crate) fn load_session_runtime_state(
-    sessions: &mut std::collections::HashMap<ChannelId, DiscordSession>,
-    channel_id: ChannelId,
-) -> Option<(Option<String>, bool, String)> {
-    sessions.get_mut(&channel_id).and_then(|session| {
-        let current_path =
-            crate::services::discord::session_runtime::validated_path(session, channel_id)?;
-        Some((
-            session.session_id.clone(),
-            session.memento_context_loaded,
-            current_path,
-        ))
-    })
 }
 
 pub(crate) struct IntakeRuntimeTransition {

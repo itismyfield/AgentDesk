@@ -1,7 +1,7 @@
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::health::test_support::MockDiscord;
 use crate::services::discord::inflight::o_seed_observation::{Guard, Snapshot};
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::discord::tmux::watcher_install_fixture::{list_sessions, pane};
 use crate::services::discord::{SharedData, TmuxWatcherHandle};
 use crate::services::provider::ProviderKind;

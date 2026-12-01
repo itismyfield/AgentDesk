@@ -1,6 +1,6 @@
 use super::*;
-use crate::services::discord::health::test_support::MockDiscord;
 use crate::services::discord::router::enqueue_loss::test_logs::Logs;
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 
 #[tokio::test(flavor = "current_thread")]
 async fn skill_dispatch_rejects_a_mismatched_local_permit() {

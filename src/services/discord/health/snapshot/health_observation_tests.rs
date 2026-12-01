@@ -440,7 +440,7 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
         None,
         0,
     );
-    super::super::super::test_support::seed_backfill_row(&row);
+    crate::services::discord::test_fixtures::seed_backfill_row(&row);
     let files_before = super::super::super::test_support::tree_fingerprint(&root);
     let json = main.block_on(async {
         claude.mailboxes.handle(row_channel);

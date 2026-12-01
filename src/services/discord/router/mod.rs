@@ -53,7 +53,6 @@ pub(crate) use message_handler::{IntakeRequest, execute_intake_turn_core, start_
 #[cfg(test)]
 pub(super) use turn_start::claim_reserved_headless_turn;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use turn_start::load_session_runtime_state;
 pub(super) use turn_start::reserve_headless_turn;
 #[cfg(test)]
 pub(crate) use turn_start::try_intake_runtime_transition_after_redirect;

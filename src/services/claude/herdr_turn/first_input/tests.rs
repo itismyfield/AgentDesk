@@ -4,7 +4,7 @@ use crate::services::claude::herdr_turn::{
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::discord::health::v2_cold_bootstrap;
-use crate::services::discord::health::v2_cold_fixture;
+use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::krx_claude_tests::claude_herdr_first_input::{NONCE, bound_target};
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};

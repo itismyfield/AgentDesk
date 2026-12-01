@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::services::discord::admin_host_guard::tests::api_child;
-use crate::services::discord::health::test_support::{MockDiscord, message_json};
 use crate::services::discord::inflight;
+use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
 use axum::http::Method;
 use std::sync::atomic::{AtomicU64, Ordering};
 

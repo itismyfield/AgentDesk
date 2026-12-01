@@ -880,7 +880,7 @@ async fn a_pending_open_route_deferral_keeps_its_ticket_without_a_lost_notice() 
     let _root = crate::config::TestRuntimeRootGuard::new();
     seed_generation();
     let (channel, message) = (ChannelId::new(8_515_121), 8_515_122_u64);
-    let mock = crate::services::discord::health::test_support::MockDiscord::start().await;
+    let mock = crate::services::discord::test_fixtures::discord_http::MockDiscord::start().await;
     let (logs, _logs) = crate::services::discord::router::enqueue_loss::test_logs::Logs::install();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (handle, path) = adopt(&shared, channel).await;

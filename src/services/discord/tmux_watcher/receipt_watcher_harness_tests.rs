@@ -807,7 +807,7 @@ mod committed_placeholder_cleanup {
         use crate::services::discord::tmux::tmux_watcher::terminal_send::committed_placeholder_cleanup::{
             CommittedEditFailureReconcileCtx, reconcile_already_committed_after_edit_failure,
         };
-        use crate::services::discord::health::test_support::MockDiscord;
+        use crate::services::discord::test_fixtures::discord_http::MockDiscord;
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
         let root = tempfile::tempdir().expect("runtime root");
         let _root_guard = crate::config::set_agentdesk_root_for_test(root.path());

@@ -31,6 +31,8 @@ pub mod decision_drain;
 pub mod queued_head_inject;
 pub mod transport;
 mod turn_admission;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub(crate) mod v2_cold_fixture_test_support;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
 pub use turn_admission::{
