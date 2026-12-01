@@ -1,4 +1,4 @@
-//! Complete, bounded transcript evidence; shared turn-state classification stays unchanged.
+//! Bounded transcript evidence, including the terminal and activity before a completed compact.
 use crate::services::tui_turn_state::{
     CompactionStep, IdleCompaction, claude_completed_reply, claude_idle_metadata,
 };

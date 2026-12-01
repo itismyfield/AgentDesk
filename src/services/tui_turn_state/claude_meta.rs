@@ -139,7 +139,7 @@ fn completed_tail(window: &JsonlTailWindow) -> bool {
 struct CompactionScan {
     open: bool,
     manual: bool,
-    // Once work follows a manual closure, older terminals cannot decide the raw walk.
+    // A terminal before this turn opener cannot settle the raw transcript walk.
     floor: usize,
 }
 
@@ -328,7 +328,7 @@ fn opens_turn(record: &Value) -> bool {
                     | "init"
             )
         ),
-        // The one hook output the metadata list refuses is a Stop that adds context.
+        // Stop can publish additional context before the next user record arrives.
         Some("attachment") => {
             (record["attachment"]["type"] == "hook_success" && !idle_metadata(record))
                 || (record["attachment"]["type"] == "hook_additional_context"
