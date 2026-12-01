@@ -27,6 +27,7 @@ rules = [
   { prefix = "services::discord", root = "src/adk_runtime_lib.rs", layer = "discord", reason = "부모 services::discord 규칙과 같은 층이다. 자기 규칙이 없는 런타임 discord 하위 모듈을 같은 경계로 분류한다.", evidence = ["src/adk_runtime_lib.rs:188"] },
   { prefix = "", root = "src/adk_engine_lib.rs", layer = "assembly", reason = "엔진 모듈을 부모 없이 빌드하는 Cargo 라이브러리 root이며 모듈 선언과 하위 crate 재노출만 둔다. 부모 root 규칙과 같은 층이다.", evidence = ["src/adk_engine_lib.rs:95"] },
   { prefix = "services::discord", root = "src/adk_engine_lib.rs", layer = "discord", reason = "부모 services::discord 규칙과 같은 층이다. 자기 규칙이 없는 엔진 discord 하위 모듈을 같은 경계로 분류한다.", evidence = ["src/adk_engine_lib.rs:221"] },
+  { prefix = "services::discord", root = "src/adk_discord_lib.rs", layer = "discord", reason = "부모 services::discord 규칙과 같은 층이다. Discord 크레이트의 하위 모듈을 같은 경계로 분류한다.", evidence = ["src/adk_discord_lib.rs:184"] },
   { prefix = "", root = "src/adk_base_lib.rs", layer = "vocabulary", reason = "공유 값 계약과 순수 helper를 부모 없이 빌드하는 Cargo 라이브러리 root이며 모듈 선언만 둔다.", evidence = ["src/adk_base_lib.rs:8", "src/adk_base_lib.rs:27"] },
   { prefix = "domain", root = "src/adk_base_lib.rs", layer = "vocabulary", reason = "부모가 같은 경로로 재노출하는 seed 값 계약 모듈만 등록한다.", evidence = ["src/adk_base_lib.rs:8", "src/domain/mod.rs:2"] },
   { prefix = "utils", root = "src/adk_base_lib.rs", layer = "foundation", reason = "주어진 값의 DAG·문자열·링크·비밀값 제거 계산 helper를 제공한다.", evidence = ["src/adk_base_lib.rs:27", "src/utils/dag.rs:11"] },
