@@ -228,6 +228,46 @@ async fn slot_missed_during_startup_grace_runs_exactly_once_after_it_pg() {
         .unwrap();
     assert_eq!(runs, 1);
 
+    let mut one_shot = new_routine("grace-slot-once", None, None);
+    one_shot.script_ref = routine.script_ref;
+    one_shot.schedule = None;
+    let past_due = store.attach_routine(one_shot).await.unwrap();
+    let first = tick(150).await.unwrap().expect("grace over");
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].status, "succeeded");
+    assert_eq!(
+        store
+            .get_routine(&past_due.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_due_at,
+        None,
+    );
+    assert!(tick(180).await.unwrap().expect("grace over").is_empty());
+
+    let mut one_shot = new_routine("grace-slot-future", None, None);
+    one_shot.script_ref = past_due.script_ref;
+    one_shot.schedule = None;
+    one_shot.next_due_at = Some(Utc::now() + Duration::hours(1));
+    let future_due = store.attach_routine(one_shot).await.unwrap();
+    let run = store.claim_run_now(&future_due.id).await.unwrap().unwrap();
+    assert!(
+        store
+            .finish_run(&run.run_id, None, None, None, None)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .get_routine(&future_due.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_due_at,
+        future_due.next_due_at,
+    );
+
     pool.close().await;
     db.drop().await;
 }

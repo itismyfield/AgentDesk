@@ -3347,8 +3347,9 @@ impl RoutineStore {
         } else {
             None
         };
-        let should_update_next_due_at =
-            close.next_due_at.should_update() || scheduled_next_due_at.is_some();
+        let should_update_next_due_at = close.next_due_at.should_update()
+            || scheduled_next_due_at.is_some()
+            || (schedule.is_none() && current_next_due_at.is_some_and(|due| due <= started_at));
 
         let routine_updated = sqlx::query(
             r#"
