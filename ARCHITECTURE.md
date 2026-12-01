@@ -1239,6 +1239,7 @@ src/
 │   │   │   │       ├── session_start_retry_tests.rs
 │   │   │   │       ├── too_early_tests.rs
 │   │   │   │       └── tq_tests.rs
+│   │   │   ├── failure_sweep.rs
 │   │   │   ├── ordered_queue.rs
 │   │   │   ├── queue_retention.rs
 │   │   │   ├── reaping_tests.rs
