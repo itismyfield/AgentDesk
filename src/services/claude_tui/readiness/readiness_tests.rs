@@ -207,6 +207,7 @@ fn startup_and_clear_need_current_session_start_and_reserve_only_once() {
     }
 }
 
+#[cfg(test)]
 fn completed_clear_with_large_assistant() -> Rig {
     let r = Rig::new();
     r.hook("clear");
