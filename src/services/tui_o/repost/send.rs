@@ -10,7 +10,6 @@ use poise::serenity_prelude as serenity;
 use serenity::{CreateEmbed, CreateEmbedFooter, CreateMessage};
 use sha2::{Digest, Sha256};
 
-
 /// Discord rejects a longer nonce.
 const NONCE_LEN: usize = 25;
 /// Discord's embed footer limit, which the note and marker share.
