@@ -50,7 +50,7 @@ use super::{AbortedAnchorMarker, MarkerDisposition, MarkerOrigin};
 /// DeferredClaim-kind hold predicate: the live row IS the marker's pinned own
 /// turn (`user_msg_id` / `started_at` / tmux session name all match).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct LiveInflightProbe {
+pub struct LiveInflightProbe {
     pub defers: bool,
     pub is_pinned_turn: bool,
 }

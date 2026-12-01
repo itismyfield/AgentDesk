@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(any(test, feature = "test-support"))]
-pub use crate::domain::memory::MemoryBackendKind;
 use crate::domain::memory::ResolvedMemorySettings;
 
 pub fn memory_settings_for_binding(role_binding: Option<&RoleBinding>) -> ResolvedMemorySettings {
@@ -12,6 +10,7 @@ pub fn memory_settings_for_binding(role_binding: Option<&RoleBinding>) -> Resolv
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::memory::MemoryBackendKind;
 
     #[test]
     fn issue_4310_unbound_channel_resolves_global_memory_backend() {

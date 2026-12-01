@@ -10,8 +10,6 @@ use super::tmux_runtime_paths;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
 use crate::services::tui_turn_state::TuiTurnState;
-#[cfg(any(test, feature = "test-support"))]
-pub use std::path::Path;
 use std::sync::Arc;
 
 pub(super) use super::claude_stop_identity::ClaudeStopTurnIdentity;
@@ -770,6 +768,7 @@ pub(super) mod herdr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use std::sync::{Arc, Barrier};
     use std::thread;
 

@@ -10,7 +10,7 @@ pub mod bot_http;
 
 pub mod completed_turn_ledger; // #4564
 pub mod confirmation;
-pub(crate) mod decision;
+pub mod decision;
 pub mod delivery;
 pub(in crate::services::discord) mod delivery_frontier_probe;
 pub mod delivery_record; // #3089 B0

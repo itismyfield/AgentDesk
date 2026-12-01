@@ -16,6 +16,7 @@ pub(crate) mod session_locator_fixture_test_support;
 mod catch_up;
 pub(crate) use adk_runtime::services::discord::codex_absence;
 mod commands;
+#[cfg(test)]
 use adk_discord::services::discord::compact_turn_authority;
 #[cfg(unix)]
 pub(crate) use commands::stop::run_herdr_agent_stop;
@@ -146,7 +147,7 @@ use adk_discord::services::discord::task_notification_delivery;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 use adk_engine::services::discord::synthetic_headless_message_id;
 mod terminal_coordinate;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) use adk_discord::services::discord::test_fixtures;
 #[cfg(unix)]
 use adk_discord::services::discord::tmux;
@@ -216,11 +217,6 @@ use adk_discord::services::discord::tui_direct_abort_marker;
 use adk_discord::services::discord::tui_direct_pending_start;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
-#[cfg(any(test, feature = "test-support"))]
-pub use tui_direct_pending_start::turn_retirement::claude::{
-    confirmed_now as claude_takeover_confirmed_now,
-    test_support::seed_takeover as seed_claude_takeover,
-};
 mod tui_prompt_relay;
 use adk_discord::services::discord::turn_bridge;
 use adk_discord::services::discord::turn_finalizer;
@@ -253,7 +249,7 @@ pub(in crate::services::discord) use tmux_watcher_registry::{
 };
 pub(in crate::services::discord) use {
     crate::services::engine_runtime::relay_state::lease::DeliveryLeaseKey,
-    relay_health::{RelayFrontierMutationGuard, RelayFrontierToken},
+    relay_health::RelayFrontierToken,
 };
 // Bootstrap uses this entry point for the startup sweep.
 pub(in crate::services::discord) use catch_up::catch_up_missed_messages;

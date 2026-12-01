@@ -9,7 +9,7 @@ mod herdr_gate;
 pub mod herdr_termination_rig;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 #[path = "fixtures/herdr_termination_rig_socket.rs"]
-mod herdr_termination_rig_socket;
+pub mod herdr_termination_rig_socket;
 #[cfg(unix)]
 #[cfg(all(test, unix))]
 #[path = "../session_host/herdr/launch_host_t19_real_tests.rs"]

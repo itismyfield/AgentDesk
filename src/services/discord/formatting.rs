@@ -136,7 +136,7 @@ pub mod rollback_transport_test_hook {
 /// changes which requests the other intercepts. Yields `(returned channel,
 /// message id)` so a channel mismatch is expressible.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod chunk_transport_test_hook {
+pub mod chunk_transport_test_hook {
     use super::*;
 
     type ChunkEditHook = Box<

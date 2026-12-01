@@ -41,7 +41,7 @@ use tokio::sync::Notify;
 /// jsonl path under watch changes. Drop the handle to stop the watcher
 /// thread (the underlying `notify::RecommendedWatcher` is dropped along
 /// with the spawn closure).
-pub(in crate::services::discord) struct JsonlWatcher {
+pub struct JsonlWatcher {
     notify: Arc<Notify>,
     _stop: Arc<std::sync::atomic::AtomicBool>,
     /// Set once the parent directory is under watch, so a test can create a file after it.

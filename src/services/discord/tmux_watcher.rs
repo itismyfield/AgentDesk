@@ -67,7 +67,7 @@ pub mod placeholder_reclaim;
 mod single_message_footer;
 
 #[path = "tmux_watcher/completion_producer.rs"]
-pub(in crate::services::discord) mod completion_producer;
+pub mod completion_producer;
 
 #[cfg(test)]
 #[path = "tmux_watcher/single_message_footer_tests.rs"]

@@ -707,7 +707,7 @@ pub fn build_system_prompt_with_manifest(
     }
 }
 
-mod section_dedupe;
+pub mod section_dedupe;
 
 #[cfg(test)]
 mod dispatch_contract_tests;

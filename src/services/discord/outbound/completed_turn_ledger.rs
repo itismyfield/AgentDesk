@@ -36,7 +36,7 @@
 pub mod o_pending;
 
 #[cfg(any(test, feature = "test-support"))]
-pub use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 #[cfg(unix)]
@@ -395,6 +395,7 @@ pub(in crate::services::discord) fn append_before_publish_for_tests(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 

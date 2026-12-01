@@ -4,8 +4,6 @@ pub(crate) use crate::services::engine_runtime::relay_state::FrontierPublication
 pub use crate::services::engine_runtime::relay_state::RelayFrontierToken;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
-pub use std::sync::atomic::Ordering;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 thread_local! {
     static BEFORE_GENERATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -190,6 +188,7 @@ impl TmuxRelayCoord {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[tokio::test(flavor = "current_thread")]
     async fn reset_yields_to_pending_mutation_on_same_thread_without_deadlock() {

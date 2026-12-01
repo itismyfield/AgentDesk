@@ -21,7 +21,7 @@ use super::*;
 
 pub mod adoption;
 mod codex_tui_replay;
-mod coordinate_adoption;
+pub mod coordinate_adoption;
 #[cfg(test)]
 mod coordinate_adoption_tests;
 mod episode_handoff;

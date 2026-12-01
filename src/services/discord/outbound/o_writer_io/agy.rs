@@ -89,7 +89,7 @@ pub use projection::AgyProjection;
 
 // No production caller drives the dormant agy delivery yet; only its tests build the projection.
 #[cfg(any(test, feature = "test-support"))]
-mod projection {
+pub mod projection {
     use std::sync::Arc;
     use std::time::Instant;
 

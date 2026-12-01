@@ -106,7 +106,7 @@ pub(super) async fn adopt_coordinates(
 
 /// Stops one channel's blocking adoption before it takes the episode lock.
 #[cfg(any(test, feature = "test-support"))]
-pub(super) mod adoption_gap {
+pub mod adoption_gap {
     use crate::test_support::wait::WAIT_CAP;
     use std::collections::HashMap;
     use std::sync::Mutex;

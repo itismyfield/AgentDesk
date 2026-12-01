@@ -153,7 +153,7 @@ const SELF_DUPLICATION_SEPARATORS: [&str; 3] = ["", "\n", "\n\n"];
 /// `inflight::turn_id_for_state` already uses, including its `user_msg_id != 0`
 /// guard.
 #[derive(Debug, Clone, Copy, Default)]
-pub(in crate::services::discord::turn_bridge) struct BodyMutationCorrelation<'a> {
+pub struct BodyMutationCorrelation<'a> {
     pub(in crate::services::discord::turn_bridge) provider: Option<&'a str>,
     pub(in crate::services::discord::turn_bridge) channel_id: Option<u64>,
     pub(in crate::services::discord::turn_bridge) dispatch_id: Option<&'a str>,
@@ -169,10 +169,7 @@ impl<'a> BodyMutationCorrelation<'a> {
     /// correlation that CAN move the bucket and [`Self::unavailable`], which
     /// cannot, without standing up an `InflightTurnState` for each one.
     #[cfg(any(test, feature = "test-support"))]
-    pub const fn new(
-        provider: &'a str,
-        channel_id: u64,
-    ) -> Self {
+    pub const fn new(provider: &'a str, channel_id: u64) -> Self {
         Self {
             provider: Some(provider),
             channel_id: Some(channel_id),

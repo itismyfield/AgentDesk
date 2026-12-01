@@ -26,7 +26,7 @@ pub(super) struct Seen {
     pub(super) after_reply: usize,
 }
 
-pub(super) struct Server {
+pub struct Server {
     pub(super) path: PathBuf,
     conns: Arc<Mutex<BTreeMap<usize, Seen>>>,
     stop: Arc<AtomicBool>,

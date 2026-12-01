@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use super::ObsSeverity;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct CapturedInvariant {
+pub struct CapturedInvariant {
     pub(super) invariant: &'static str,
     pub(super) severity: ObsSeverity,
 }

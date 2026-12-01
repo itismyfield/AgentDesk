@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use poise::serenity_prelude::{ChannelId, HttpBuilder, MessageId, UserId};
-use tokio::sync::Notify;
 
 use super::retirement_await::{HELD, HeldAwait};
 use crate::services::discord;

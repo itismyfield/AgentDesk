@@ -1,5 +1,5 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord::placeholder_live_events) enum CompletedKind {
+pub enum CompletedKind {
     Foreground,
     Background,
 }

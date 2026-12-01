@@ -198,7 +198,7 @@ fn kept(state: &inflight::InflightTurnState, why: &'static str) -> BeforeStartRe
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) mod test_hooks {
+pub mod test_hooks {
     use std::cell::{Cell, RefCell};
     use std::future::Future;
     use std::pin::Pin;

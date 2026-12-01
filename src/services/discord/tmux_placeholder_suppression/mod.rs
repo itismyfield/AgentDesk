@@ -13,8 +13,6 @@ use crate::services::discord;
 use super::super::outbound::delivery_frontier_probe;
 #[cfg(test)]
 use super::super::placeholder_cleanup::committed_terminal_anchor_protects_delete;
-#[cfg(any(test, feature = "test-support"))]
-pub use serenity::ChannelId;
 
 mod evidence;
 mod ops;
@@ -363,6 +361,7 @@ fn suppressed_placeholder_action(
 #[cfg(test)]
 mod placeholder_suppression_tests {
     use super::*;
+    use poise::serenity_prelude::ChannelId;
 
     const TEST_SESSION: &str = "adk-claude-test";
 

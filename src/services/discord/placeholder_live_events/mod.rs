@@ -9,7 +9,7 @@ use crate::services::agent_protocol::StatusEvent;
 use crate::services::provider::ProviderKind;
 
 mod background_task_events;
-mod channel_visibility;
+pub mod channel_visibility;
 mod common;
 mod completion_footer;
 mod context_panel;
@@ -21,8 +21,8 @@ mod session_banner_claim;
 mod session_panel;
 mod slot_rehydration;
 mod status_events;
-mod status_panel;
-mod subagent_panel;
+pub mod status_panel;
+pub mod subagent_panel;
 mod subagent_rollout;
 mod subagent_summary;
 mod task_panel;
@@ -770,4 +770,4 @@ fn task_notification_success_completion_visible_in_snapshot(
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "clock_hook_test_support.rs"]
-mod test_clock;
+pub mod test_clock;

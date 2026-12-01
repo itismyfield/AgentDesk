@@ -55,7 +55,7 @@ pub(super) struct SubagentSlot {
     pub(super) started_at: std::time::Instant,
 }
 mod completed_kind;
-mod derived_status;
+pub mod derived_status;
 pub(super) use completed_kind::CompletedKind;
 pub(super) use derived_status::DerivedStatus;
 
@@ -66,7 +66,7 @@ pub(super) struct LastToolCall {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct StatusPanelState {
+pub struct StatusPanelState {
     pub(super) status: DerivedStatus,
     pub(super) last_tool: Option<LastToolCall>,
     pub(super) tool_activity: super::tool_activity::ToolActivityRing,

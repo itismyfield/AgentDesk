@@ -33,7 +33,7 @@ pub(super) const LARGE_SECTION_BYTES: usize = 20 * 1024;
 /// content — so it can be cheaply cloned/passed by reference without
 /// duplicating prompt bytes.
 #[derive(Default)]
-pub(super) struct PromptSectionTracker {
+pub struct PromptSectionTracker {
     seen: HashSet<[u8; 32]>,
     /// Cumulative size of *uniquely* appended sections. Useful for the
     /// "build done — final length" telemetry call site.

@@ -12,7 +12,7 @@ macro_rules! define_derived_status {
         )+
     ) => {
         #[derive(Debug, Clone, Default, PartialEq, Eq)]
-        pub(in crate::services::discord::placeholder_live_events) enum DerivedStatus {
+        pub enum DerivedStatus {
             $(
                 $(#[$variant_attribute])*
                 $variant

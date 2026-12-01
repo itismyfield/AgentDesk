@@ -40,7 +40,7 @@ pub(in crate::services::discord) struct WatcherStreamProgressPatch {
 /// split removes. Behaviour is unchanged: every value below that replaces
 /// `Skipped` answers [`WatcherProgressOutcome::is_skipped_legacy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum WatcherProgressOutcome {
+pub enum WatcherProgressOutcome {
     /// The watcher-owned fields were patched and persisted.
     Saved,
     /// No durable row exists at all. The write was skipped; nothing is

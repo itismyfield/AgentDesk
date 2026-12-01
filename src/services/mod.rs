@@ -6,7 +6,6 @@ pub use adk_engine::services::automation_candidate_materializer;
 pub use adk_engine::services::campaign_execution;
 pub use adk_engine::services::codex_tmux_wrapper;
 pub use adk_engine::services::decision_gate;
-pub use adk_runtime::services::agent_identity;
 pub use adk_runtime::services::agent_protocol;
 pub use adk_runtime::services::agent_recovery;
 pub(crate) use adk_runtime::services::agy_acp;
@@ -14,7 +13,7 @@ pub use adk_runtime::services::analytics;
 pub(crate) use adk_runtime::services::channel_roles;
 pub use adk_runtime::services::claude;
 pub(crate) use adk_runtime::services::claude_command;
-pub use adk_runtime::services::claude_compact_context;
+#[cfg(test)]
 pub use adk_runtime::services::claude_compact_trigger;
 pub use adk_runtime::services::claude_tui;
 pub use adk_runtime::services::cluster;
@@ -90,13 +89,13 @@ pub mod observability {
 pub use adk_engine::services::onboarding;
 pub use adk_engine::services::operator_connectors;
 pub use adk_engine::services::pr_summary;
+#[cfg(test)]
 pub use adk_engine::services::queue;
 pub use adk_engine::services::qwen;
 pub use adk_engine::services::qwen_tmux_wrapper;
 pub(crate) use adk_runtime::services::legacy_body_census;
 pub use adk_runtime::services::opencode;
 pub(crate) use adk_runtime::services::org_catalog;
-pub(crate) use adk_runtime::services::pane_readiness;
 pub use adk_runtime::services::pipeline_override;
 pub use adk_runtime::services::pipeline_routes;
 pub use adk_runtime::services::platform;
@@ -107,6 +106,7 @@ pub use adk_runtime::services::provider_auth;
 pub use adk_runtime::services::provider_auth_profile;
 pub use adk_runtime::services::provider_cli;
 pub use adk_runtime::services::provider_hosting;
+#[cfg(test)]
 pub(crate) use adk_runtime::services::provider_output_guard;
 pub(crate) use adk_runtime::services::provider_teardown;
 // The ROOT restart-report tests share this scheduler probe.
@@ -131,9 +131,9 @@ pub use adk_engine::services::session_resume;
 pub use adk_engine::services::session_selector_validity;
 pub use adk_engine::services::slo;
 pub(crate) use adk_engine::services::stale_turn_reconciler;
+#[cfg(test)]
 pub(crate) use adk_engine::services::tmux_turn_liveness;
 pub use adk_engine::services::tmux_wrapper;
-pub use adk_engine::services::tool_output_guard;
 pub(crate) use adk_runtime::services::release_source;
 pub use adk_runtime::services::remote_stub;
 pub(crate) use adk_runtime::services::resident_loops;
@@ -143,7 +143,6 @@ pub use adk_runtime::services::session_host;
 pub use adk_runtime::services::settings;
 pub use adk_runtime::services::stream_json_cli;
 pub use adk_runtime::services::task_completion_v1;
-pub(crate) use adk_runtime::services::terminal_status_formatting;
 pub use adk_runtime::services::termination_audit;
 pub use adk_runtime::services::tmux_common;
 pub use adk_runtime::services::tmux_diagnostics;

@@ -96,7 +96,7 @@ mod terminal_text_idempotency;
 // (`watchers::lifecycle`, `manual_rebind`, the restart-path reattach calls) stay
 // byte-identical.
 #[path = "recovery_engine/runtime.rs"]
-mod runtime;
+pub mod runtime;
 // #3834 r2: behavior-preserving extraction of the terminal recovery delivery /
 // visible completion helpers and their tests into a leaf module. Entry points
 // are re-imported below so sibling modules and restart recovery call sites keep
@@ -123,7 +123,7 @@ pub mod consent_endpoint;
 pub mod herdr_admitted_restart;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_before_start_restart.rs"]
-mod herdr_before_start_restart;
+pub mod herdr_before_start_restart;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_row_end.rs"]
 pub mod herdr_row_end;

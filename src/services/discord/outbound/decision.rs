@@ -29,7 +29,7 @@ pub(crate) const TEXT_ATTACHMENT_CONTENT_TYPE: &str = "text/plain; charset=utf-8
 /// Tunable limits used by the pure planner. Tests use smaller limits to keep
 /// scenarios readable; production callers can use [`Default`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct OutboundPolicyLimits {
+pub struct OutboundPolicyLimits {
     pub(crate) inline_char_limit: usize,
     pub(crate) split_chunk_char_limit: usize,
     pub(crate) compact_char_limit: usize,

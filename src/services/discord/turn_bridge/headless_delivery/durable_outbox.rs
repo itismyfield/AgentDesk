@@ -9,7 +9,7 @@ const DURABLE_HEADLESS_OUTBOX_ENV: &str = "AGENTDESK_HEADLESS_DURABLE_OUTBOX";
 pub const MAX_HEADLESS_SESSION_ROUTING_KEY_BYTES: usize = 1_024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct HeadlessSessionRoutingKey<'a, const MAX_BYTES: usize>(&'a str);
+pub struct HeadlessSessionRoutingKey<'a, const MAX_BYTES: usize>(&'a str);
 
 impl<'a, const MAX_BYTES: usize> HeadlessSessionRoutingKey<'a, MAX_BYTES> {
     fn new(value: &'a str) -> Option<Self> {

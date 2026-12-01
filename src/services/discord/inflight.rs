@@ -32,8 +32,8 @@ pub use stale_read_test_support::{
     seed_session_row, seed_session_row_hashed, seed_session_row_keyed,
 };
 #[cfg(any(test, feature = "test-support"))]
-mod invariant_test_capture;
-mod model;
+pub mod invariant_test_capture;
+pub mod model;
 mod native_stop_pin;
 #[cfg(unix)]
 pub use native_stop_pin::BusyNativeInput;
@@ -158,7 +158,7 @@ pub use removal::{invalidate_stale_generation_scoped, load_inflight_probe_scoped
 pub(in crate::services::discord) use removal::{
     native_boot_records, persist_native_boot_record_off_worker, preserve_native_before_discard,
 };
-mod restart_mark;
+pub mod restart_mark;
 #[cfg(test)]
 pub(in crate::services::discord) use self::removal::custody_notice_text;
 pub use self::removal::invalidate_stale_generation;
@@ -179,7 +179,7 @@ pub(super) use self::removal::{log_inflight_remove, log_inflight_remove_for_path
 pub use self::restart_mark::short_pass_event_for_test;
 pub use self::restart_mark::{ShortPass, mark_restart_mode_blocking, short_passes};
 
-mod watcher_state;
+pub mod watcher_state;
 pub(in crate::services::discord) use self::watcher_state::{
     WatcherProgressOutcome, WatcherRelayWatermarkPatch, WatcherStreamProgressPatch,
     WatcherTerminalCommitOutcome, WatcherTerminalCommitPatch,
@@ -220,7 +220,7 @@ pub use self::orphan_relay_reclaim::{
 // pub(in ...discord) / pub(super)), so external flat `inflight::SYMBOL` paths
 // (incl. the #3016 core hot files) stay byte-identical. Public API is not
 // widened. The shared persist/validate primitives moved to `store.rs`.
-mod clear_store;
+pub mod clear_store;
 #[cfg(any(test, feature = "test-support"))]
 pub use clear_store::inject_archive_read_error;
 #[allow(unused_imports)]
@@ -571,7 +571,7 @@ pub fn remove_inflight_row_for_policy_op(path: &Path) -> PolicyOpRemoveOutcome {
     }
 }
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod policy_op_unlink_hook {
+pub mod policy_op_unlink_hook {
     use std::cell::RefCell;
     use std::path::Path;
 

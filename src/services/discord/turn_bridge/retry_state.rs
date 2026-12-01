@@ -113,7 +113,7 @@ pub(super) fn clear_local_session_state(
 }
 
 #[path = "retry_state/delivery_rewind.rs"]
-mod delivery_rewind;
+pub mod delivery_rewind;
 #[cfg(any(test, feature = "test-support"))]
 pub use delivery_rewind::sync_terminal_error_delivery_state;
 #[cfg(any(test, feature = "test-support"))]

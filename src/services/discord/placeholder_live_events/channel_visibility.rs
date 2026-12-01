@@ -8,7 +8,7 @@ use poise::serenity_prelude::{Channel, ChannelId};
 
 /// Ordered so that merging keeps any known kind and lets Dm win over Guild.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::services::discord) enum PanelChannelKind {
+pub enum PanelChannelKind {
     #[default]
     Unknown,
     Guild,
@@ -93,10 +93,7 @@ impl super::PlaceholderLiveEvents {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn panel_channel_kind(
-        &self,
-        channel_id: ChannelId,
-    ) -> PanelChannelKind {
+    pub fn panel_channel_kind(&self, channel_id: ChannelId) -> PanelChannelKind {
         self.panel_channel_kinds.get(channel_id)
     }
 

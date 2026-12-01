@@ -282,7 +282,7 @@ fn replay(
 mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod test_hooks {
+pub mod test_hooks {
     type Hook = Box<dyn FnMut() + Send>;
     static AFTER_SOURCE_CHECK: std::sync::Mutex<Vec<(u64, Hook)>> =
         std::sync::Mutex::new(Vec::new());

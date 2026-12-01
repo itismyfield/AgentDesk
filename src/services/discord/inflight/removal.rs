@@ -859,7 +859,7 @@ pub fn receipt_boundary_reap_total(root: &Path, provider: &ProviderKind) -> usiz
     report.reaped_stale + report.reaped_provider_mismatch + report.reaped_malformed
 }
 #[cfg(any(test, feature = "test-support"))]
-pub(super) mod receipt_test_events {
+pub mod receipt_test_events {
     use std::cell::RefCell;
     thread_local! { static EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; }
     pub(super) fn record(provider: &super::ProviderKind, channel: u64, user: u64, reason: &str) {

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
-pub use std::time::Duration;
+use std::time::Duration;
 
 use crate::services::provider::ProviderKind;
 
