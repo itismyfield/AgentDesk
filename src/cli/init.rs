@@ -1421,7 +1421,7 @@ fn install_service(home: &Path, agentdesk_bin: &Path, _reconfigure: bool) -> Res
          [Service]\n\
          Type=simple\n\
          ExecStart={bin} dcserver\n\
-         Restart=on-failure\n\
+         Restart=always\n\
          RestartSec=5\n\
          Environment=AGENTDESK_ROOT_DIR={root}\n\
          StandardOutput=append:{logs}/dcserver.launchd.stdout.log\n\

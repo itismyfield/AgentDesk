@@ -866,7 +866,7 @@ if run_check contracts "Build token fairness tests (#5968)"; then
 fi
 
 if run_check cargo "vistool end-to-end on a cargo fixture"; then
-AGENTDESK_VISTOOL_E2E=1 "$PYTHON" -m unittest scripts.crate_split.tests.test_vistool
+AGENTDESK_VISTOOL_E2E=1 "$PYTHON" -m unittest scripts.crate_split.tests.test_vistool.EndToEnd
 fi
 
 if run_check cargo "Release Cargo witness cache parity"; then
