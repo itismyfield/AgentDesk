@@ -260,19 +260,22 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
-        crate::services::discord::queue_io::input_owner::drive::wake(drive);
+        crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
         if let Some((orphan, _)) = &earlier {
             assert_eq!(
                 next_settle(&mut settled, &rig.trace).await,
                 Err(START_WAITS.into())
             );
             orphan.lose_pane();
-            // One full held-watch interval with the provider still alive must preserve the row.
-            assert!(
-                tokio::time::timeout(Duration::from_secs(3), settled.recv())
-                    .await
-                    .is_err()
-            );
+            // Rechecks may refuse; a missing pane alone cannot end the live provider's turn.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            while let Ok(result) = settled.try_recv() {
+                assert_eq!(
+                    result,
+                    Err(START_WAITS.into()),
+                    "live provider admitted input"
+                );
+            }
             assert!(events(&rig.renderer).is_empty());
             assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
             orphan.assert_bound().await;
