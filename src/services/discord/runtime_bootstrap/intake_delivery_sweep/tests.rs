@@ -169,21 +169,7 @@ async fn settlement_case(row_status: IntakeOutboxStatus, key: &str) {
 #[tokio::test]
 async fn sweep_settles_stale_dispatched_as_unknown_pg() {
     settlement_case(D, "stale-dispatched").await;
-}
-
-#[tokio::test]
-async fn sweep_settles_stale_spawned_as_unknown_pg() {
     settlement_case(S, "stale-spawned").await;
-}
-
-#[tokio::test]
-async fn sweep_drains_legacy_dispatched_debt_pg() {
-    settlement_case(D, "lowered-d").await;
-}
-
-#[tokio::test]
-async fn sweep_drains_legacy_spawned_debt_after_restart_pg() {
-    settlement_case(S, "lowered-s").await;
 }
 
 #[tokio::test]
@@ -233,15 +219,6 @@ async fn sweep_is_bounded_and_ordered_and_logs_truncation_pg() {
 }
 
 #[test]
-fn sweep_spawns_exactly_once_per_process() {
-    let latch = AtomicBool::new(false);
-    let active = claim_active(&latch).expect("first bot starts sweep");
-    assert!(claim_active(&latch).is_none());
-    assert!(claim_active(&latch).is_none());
-    drop(active);
-}
-
-#[test]
 fn sweep_cutoffs_do_not_panic_for_extreme_values() {
     let _ = SweepCutoffs::from_now(u64::MAX, u64::MAX);
 }
@@ -250,7 +227,11 @@ fn sweep_cutoffs_do_not_panic_for_extreme_values() {
 async fn sweep_task_can_restart_after_task_death() {
     let latch = AtomicBool::new(false);
     assert!(contain_tick(async { panic!("tick") }).await.is_err());
-    drop(claim_active(&latch).expect("initial task"));
+    let active = claim_active(&latch).expect("initial task");
+    for _ in 0..2 {
+        assert!(claim_active(&latch).is_none());
+    }
+    drop(active);
     assert!(
         claim_active(&latch).is_some(),
         "task exit resets the active-task latch"
@@ -317,10 +298,6 @@ async fn operator_settle_has_no_child(status_value: IntakeOutboxStatus, key: &st
 #[tokio::test]
 async fn dispatched_settle_cli_does_not_insert_a_child_row_pg() {
     operator_settle_has_no_child(D, "cli-d").await;
-}
-
-#[tokio::test]
-async fn spawned_settle_cli_does_not_insert_a_child_row_pg() {
     operator_settle_has_no_child(S, "cli-s").await;
 }
 
