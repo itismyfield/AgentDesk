@@ -935,7 +935,7 @@ mod restart_lifecycle_characterization_tests {
     }
 
     // Current-thread runtime driven from a synchronous `#[test]` so the
-    // `test_support` env lock is never held across an `.await` inside an
+    // shared test env lock is never held across an `.await` inside an
     // async context (await_holding_lock ratchet stays flat — S1/S2 pattern).
     // `start_paused` auto-advance fast-forwards the 10s deferred-restart
     // poll interval instead of sleeping through it in real time.
@@ -949,27 +949,25 @@ mod restart_lifecycle_characterization_tests {
 
     #[test]
     fn deferred_restart_poller_consumes_marker_token_and_decrements_exactly_once() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let _env_guard = isolate_runtime_root(tmp.path());
+            paused_rt().block_on(async {
+                let shutdown_remaining = Arc::new(AtomicUsize::new(5));
+                let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
+
+                // With no request, neither poll consumes the shutdown token.
+                for _ in 0..2 {
+                    check_deferred_restart(&shared);
+                    assert_eq!(shutdown_remaining.load(Ordering::Acquire), 5);
+                }
+            });
+        }
+
         let tmp = tempfile::tempdir().unwrap();
         let _env_guard = isolate_runtime_root(tmp.path());
-        let rt = paused_rt();
-        rt.block_on(async {
-            let shutdown_remaining = Arc::new(AtomicUsize::new(5));
-            let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
-
-            // Decision matrix row 1: no restart pending — the helper must
-            // return before touching the shutdown token or the barrier.
-            check_deferred_restart(&shared);
-            assert_eq!(
-                shutdown_remaining.load(Ordering::Acquire),
-                5,
-                "without restart_pending, check_deferred_restart must not consume the shutdown token"
-            );
-
-            // Idempotent: a second poll-loop tick is still a no-op.
-            check_deferred_restart(&shared);
-            assert_eq!(shutdown_remaining.load(Ordering::Acquire), 5);
-
+        paused_rt().block_on(async {
             // Three providers outstanding: this provider's quick-exit pass
             // must take the count 3 → 2 and stop there (the exit(0) arm is
             // only reachable for the LAST provider, remaining == 1).
