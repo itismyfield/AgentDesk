@@ -866,20 +866,46 @@ fn restart_saved_response_for_discord(saved_response: &str) -> String {
     )
 }
 
-pub(super) fn is_dcserver_restart_command(input: &str) -> bool {
-    let lower = input.to_lowercase();
-
-    if lower.contains("restart-dcserver") || lower.contains("restart_agentdesk.sh") {
-        return true;
+pub(super) fn is_dcserver_restart_command(name: &str, input: &str) -> bool {
+    if !formatting::is_command_tool_name(name) && name != "run_shell_command" {
+        return false;
     }
-
-    if lower.contains("agentdesk-discord-smoke.sh") && lower.contains("--deploy-live") {
-        return true;
-    }
-
-    lower.contains("launchctl")
-        && lower.contains("com.agentdesk.dcserver")
-        && (lower.contains("kickstart") || lower.contains("bootstrap") || lower.contains("bootout"))
+    let input = crate::domain::tool_summary::tool_input_value(input);
+    let command = input.get("command").or(input.get("cmd"));
+    let shell = command.and_then(serde_json::Value::as_str).unwrap_or("");
+    // Match command starts and here-doc openers while consuming quoted text.
+    static SHELL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?mx)\A[\x20\t]*(?:[^\s'";&|<>\x23]+/)?(?:bash|sh|zsh)[\x20\t]+-l?c[\x20\t]+(?<wrapped>'[^']*'|"(?:\\(?s:.)|[^"\\])*")[\x20\t\r\n]*\z
+        | (?<action> (?:\A|\n|&&|\|\||;)[\x20\t]*(?:env[\x20\t]+)?(?:[A-Za-z_]\w*=(?:'[^']*'|"(?:\\(?s:.)|[^"\\])*"|[^\s'";&|<>\\])*[\x20\t]+)*
+            (?:(?:[^\s'";&|<>\x23]+/)?timeout[\x20\t]+[0-9.]+[smhd]?[\x20\t]+)?(?:[^\s'";&|<>\x23]+/)?
+            (?:agentdesk[\x20\t]+restart[-]dcserver
+              |(?:(?:bash|sh|zsh)[\x20\t]+(?:[^\s'";&|<>\x23]+/)?)?(?:restart_agentdesk\.sh|agentdesk-discord-smoke\.sh(?:[\x20\t]+[^\s'";&|<>]+)*[\x20\t]+--deploy-live)
+              |launchctl[\x20\t]+(?:kickstart|bootstrap|bootout)(?:[\x20\t]+(?:'[^']*'|"[^"]*"|[^\s'";&|<>]+))*[\x20\t]+['"]?(?:[^\s'";&|<>\x23]+/)?com\.agentdesk\.dcserver(?:\.plist)?['"]?)(?:$|[\x20\t;&|<>])
+          | (?:(?:\A|\n|&&|\|\||;)[\x20\t]*(?<cat>cat)[\x20\t]*(?:>[\x20\t]*(?<before>'[^'\n]+'|"[^"\n]+"|[^\s'";&|<>]+)[\x20\t]*)?)?
+            <<-?[\x20\t]*(?<delimiter>'[^'\n]*'|"[^"\n]*"|[^\s'";&|<>]+)(?:[\x20\t]*>[\x20\t]*(?<after>'[^'\n]+'|"[^"\n]+"|[^\s'";&|<>]+))?(?<extra>[^\n]*)\n)
+        | <<< | (?:\A|\n|&&|\|\||;)[\x20\t]*(?:(?:[^\s'";&|<>\x23]+/)?(?:sh|bash|zsh)[\x20\t]+(?<script>'[^'\n]+'|"[^"\n]+"|[^-\s'";&|<>][^\s'";&|<>]*)|(?<file>[^\s'";&|<>\x23]*/[^\s'";&|<>]+))
+        | '[^']*(?:'|\z) | "(?:\\(?s:.)|[^"\\])*(?:"|\z) | \\(?s:.) | \#[^\n]*"#).expect("shell invocation grammar")
+    });
+    let wrapper = SHELL.captures(shell).and_then(|m| m.name("wrapped"));
+    let shell = wrapper.map_or(shell, |m| &shell[m.start() + 1..m.end() - 1]);
+    let find = |text, path| {
+        SHELL.captures_iter(text).find(|m| {
+            let file = m.name("script").or(m.name("file"));
+            m.name("action").is_some() || file.is_some_and(|m| Some(m.as_str()) == path)
+        })
+    };
+    let runs = |text, path| find(text, path).is_some_and(|m| m.name("delimiter").is_none());
+    find(shell, None).is_some_and(|m| match m.name("delimiter") {
+        None => true,
+        Some(delimiter) => {
+            let end = format!("\n{}\n", delimiter.as_str().trim_matches(['\'', '"']));
+            let rest = &shell[m.get(0).unwrap().end() - 1..];
+            let (body, tail) = rest.split_once(&end).unwrap_or_default();
+            let path = m.name("before").or(m.name("after")).map(|m| m.as_str());
+            let writes_script = m.name("cat").is_some() && m["extra"].trim().is_empty();
+            runs(tail, None) || writes_script && runs(body, None) && runs(tail, path)
+        }
+    })
 }
 
 /// Serializes tests that read the process-wide SIGINT record.

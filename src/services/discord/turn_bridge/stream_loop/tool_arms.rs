@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use crate::domain::lifecycle::InflightRestartMode;
+use crate::services::discord::formatting;
 use crate::services::tool_output_guard::matched_or_last_tool;
 
 use super::super::chunk_compose::body_mutation_telemetry::BodyMutationCorrelation;
@@ -81,7 +83,6 @@ pub(super) async fn handle_stream_tool_message(
     let response_sent_offset = &mut *state.response_sent_offset;
     let confirmed_offset = &mut *state.confirmed_offset;
     let mut status_panel_dirty = *state.status_panel_dirty;
-    let mut restart_visible_authority = None;
     let mut tool_outcome = StreamToolArmOutcome::Continue;
 
     match message {
@@ -183,57 +184,41 @@ pub(super) async fn handle_stream_tool_message(
             current_tool_line = Some(display.clone());
             last_tool_name = Some(name.clone());
             last_tool_summary = Some(display_summary.clone());
-            // Background tool calls register a child session; restart commands own their
-            // handoff notice, so they are never classified.
-            let long_running_tool = if !is_dcserver_restart_command(&input) {
-                super::super::super::formatting::classify_long_running_tool(&name, &input)
-            } else {
-                None
-            };
-            if matches!(
-                long_running_tool,
-                Some((
-                    _,
-                    super::super::super::formatting::LongRunningCloseTrigger::BackgroundDispatch,
-                    _
-                ))
-            ) {
-                if let (Some(pg_pool), Some(parent_session_key)) =
+            let restart_command = is_dcserver_restart_command(&name, &input);
+            if !restart_command
+                && let Some((_, formatting::LongRunningCloseTrigger::BackgroundDispatch, _)) =
+                    formatting::classify_long_running_tool(&name, &input)
+                && let (Some(pg_pool), Some(parent_session_key)) =
                     (shared_owned.pg_pool.as_ref(), adk_session_key.as_deref())
-                {
-                    let spawn = BackgroundChildSpawn {
-                        parent_session_key: parent_session_key.to_string(),
-                        provider: Some(provider.as_str().to_string()),
-                        tool_name: name.clone(),
-                        tool_input: input.clone(),
-                        tool_use_id: tool_use_id.clone(),
-                    };
-                    let registered = session_activity::register_background_child(pg_pool, &spawn, session_row_released);
-                    match registered.await {
-                        Ok(Some(child_session_id)) => {
-                            // A transcript completion read before this insert
-                            // committed found no child, so recheck it here.
-                            #[cfg(unix)]
-                            let finished = crate::services::discord::task_notification_delivery::background_child_completion::registered_child_already_finished(
-                                pg_pool, parent_session_key, tool_use_id.as_deref(), inflight_state,
-                            )
-                            .await;
-                            #[cfg(not(unix))]
-                            let finished = false;
-                            if !finished {
-                                active_background_child_session_ids
-                                    .push(child_session_id);
-                            }
+            {
+                let spawn = BackgroundChildSpawn {
+                    parent_session_key: parent_session_key.to_string(),
+                    provider: Some(provider.as_str().to_string()),
+                    tool_name: name.clone(),
+                    tool_input: input.clone(),
+                    tool_use_id: tool_use_id.clone(),
+                };
+                match session_activity::register_background_child(pg_pool, &spawn, session_row_released).await {
+                    Ok(Some(child_session_id)) => {
+                        // A transcript completion read before this insert
+                        // committed found no child, so recheck it here.
+                        #[cfg(unix)]
+                        let finished = crate::services::discord::task_notification_delivery::background_child_completion::registered_child_already_finished(
+                            pg_pool, parent_session_key, tool_use_id.as_deref(), inflight_state,
+                        )
+                        .await;
+                        #[cfg(not(unix))]
+                        let finished = false;
+                        if !finished {
+                            active_background_child_session_ids.push(child_session_id);
                         }
-                        Ok(None) => {}
-                        Err(error) => {
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::warn!(
-                                "  [{ts}] ⚠ Failed to insert background child session for {}: {}",
-                                parent_session_key,
-                                error
-                            );
-                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let ts = chrono::Local::now().format("%H:%M:%S");
+                        tracing::warn!(
+                            "  [{ts}] ⚠ Failed to insert background child session for {parent_session_key}: {error}"
+                        );
                     }
                 }
             }
@@ -248,9 +233,7 @@ pub(super) async fn handle_stream_tool_message(
                     is_error: false,
                 },
             );
-            let restart_bridge_authorized = if restart_followup_pending.is_none()
-                && is_dcserver_restart_command(&input)
-            {
+            if restart_command && restart_followup_pending.is_none() {
                 let authority = fence_restart_visible_mutation(StreamToolAuthorityContext {
                     shared_owned: &shared_owned,
                     gateway: &gateway,
@@ -266,30 +249,25 @@ pub(super) async fn handle_stream_tool_message(
                     has_post_tool_text: &mut has_post_tool_text,
                     captured_nonce,
                 });
-                restart_visible_authority = Some(authority);
-                authority == VisibleMutationAuthority::Authorized
-            } else {
-                false
-            };
-            if restart_bridge_authorized {
-                let context = RestartReportContext::from_bridge(
-                    provider.clone(),
-                    channel_id.get(),
-                    optional_durable_current_msg_id_from_detached(*current_msg_id),
-                    adk_session_name.clone(),
-                );
-                // Reporting is best-effort and does not gate the restart handoff.
-                restart_followup_pending = (shared_owned.runtime_ports.announce_restart)(&context).ok();
-                inflight_state.set_restart_mode(
-                    crate::domain::lifecycle::InflightRestartMode::DrainRestart,
-                );
-                let handoff_text = "♻️ dcserver 재시작 중...\n\n재시작 후 현재 turn은 자동 새 턴으로 이어가지 않고, 상태만 다시 확인합니다.";
-                if edit_bound_current_message(
-                    gateway.as_ref(), channel_id, *current_msg_id, inflight_state, handoff_text,
-                ).await {
-                    last_edit_text = handoff_text.to_string();
+                tool_outcome = stream_tool_outcome_after_restart_authority(Some(authority));
+                if authority == VisibleMutationAuthority::Authorized {
+                    let context = RestartReportContext::from_bridge(
+                        provider.clone(),
+                        channel_id.get(),
+                        optional_durable_current_msg_id_from_detached(*current_msg_id),
+                        adk_session_name.clone(),
+                    );
+                    // Reporting is best-effort and does not gate the restart handoff.
+                    restart_followup_pending = (shared_owned.runtime_ports.announce_restart)(&context).ok();
+                    inflight_state.set_restart_mode(InflightRestartMode::DrainRestart);
+                    let handoff_text = "♻️ dcserver 재시작 중...\n\n재시작 후 현재 turn은 자동 새 턴으로 이어가지 않고, 상태만 다시 확인합니다.";
+                    if edit_bound_current_message(
+                        gateway.as_ref(), channel_id, *current_msg_id, inflight_state, handoff_text,
+                    ).await {
+                        last_edit_text = handoff_text.to_string();
+                    }
+                    state_dirty = true;
                 }
-                state_dirty = true;
             }
             if !full_response.is_empty() {
                 // #3608: paragraph separator via the shared
@@ -590,9 +568,5 @@ pub(super) async fn handle_stream_tool_message(
     *state.full_response = full_response;
     *state.status_panel_dirty = status_panel_dirty;
 
-    if tool_outcome == StreamToolArmOutcome::Continue {
-        stream_tool_outcome_after_restart_authority(restart_visible_authority)
-    } else {
-        tool_outcome
-    }
+    tool_outcome
 }

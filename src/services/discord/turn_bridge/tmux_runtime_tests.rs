@@ -1,6 +1,104 @@
 use super::*;
 use std::time::Duration;
 
+fn dcserver_tool_input(command: &str) -> String {
+    serde_json::json!({ "command": command }).to_string()
+}
+
+#[test]
+fn dcserver_restart_detects_executed_commands() {
+    let subcommand = concat!("restart", "-dcserver");
+    for (tool, command) in [
+        ("Bash", format!("agentdesk {subcommand}")),
+        (
+            "bash",
+            format!("timeout 90s /opt/agentdesk/bin/agentdesk {subcommand}"),
+        ),
+        (
+            "exec_command",
+            format!("RUST_LOG=info ./target/release/agentdesk {subcommand}"),
+        ),
+        ("run_shell_command", format!("agentdesk {subcommand}")),
+        ("Bash", format!("/bin/zsh -lc 'agentdesk {subcommand}'")),
+        ("Bash", format!("cd /tmp && agentdesk {subcommand}")),
+        ("Bash", "./scripts/restart_agentdesk.sh".into()),
+        (
+            "Bash",
+            "./scripts/agentdesk-discord-smoke.sh --deploy-live".into(),
+        ),
+        (
+            "Bash",
+            "launchctl kickstart -k gui/501/com.agentdesk.dcserver".into(),
+        ),
+        (
+            "Bash",
+            "launchctl bootstrap gui/501 \"$HOME/Library/LaunchAgents/com.agentdesk.dcserver.plist\"".into(),
+        ),
+        (
+            "Bash",
+            format!(
+                "cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script"
+            ),
+        ),
+        (
+            "Bash",
+            format!("cat <<'RUN' > ./turn-script\nagentdesk {subcommand}\nRUN\nchmod +x ./turn-script && ./turn-script"),
+        ),
+    ] {
+        let input = if tool == "exec_command" {
+            serde_json::json!({ "cmd": command }).to_string()
+        } else {
+            dcserver_tool_input(&command)
+        };
+        assert!(
+            is_dcserver_restart_command(tool, &input),
+            "{tool}: {command}"
+        );
+    }
+}
+
+#[test]
+fn dcserver_restart_ignores_shell_text() {
+    let command = format!("agentdesk {}", concat!("restart", "-dcserver"));
+    let false_positives: Vec<_> = [
+        format!("echo '{command}'"),
+        format!("grep '{command}' scripts.txt"),
+        format!("printf '%s' 'example; {command}'"),
+        format!("printf '%s' 'example\n{command}'"),
+        format!("echo \\\n{command}"),
+        format!("/bin/zsh -lc \"printf '%s' '{command}'\""),
+        format!("{command}-notes"),
+        format!("#./ignored; {command}"),
+    ]
+    .into_iter()
+    .filter(|shell| is_dcserver_restart_command("Bash", &dcserver_tool_input(shell)))
+    .collect();
+    assert!(false_positives.is_empty(), "{false_positives:?}");
+}
+
+#[test]
+fn dcserver_restart_ignores_heredoc_without_execution() {
+    let command = format!("agentdesk {}", concat!("restart", "-dcserver"));
+    for tail in ["", "\nbash /tmp/other-script"] {
+        let shell = format!("cat > /tmp/turn-script <<'RUN'\n{command}\nRUN{tail}");
+        assert!(
+            !is_dcserver_restart_command("Bash", &dcserver_tool_input(&shell)),
+            "{shell}"
+        );
+    }
+}
+
+#[test]
+fn dcserver_restart_ignores_edit_tool_input() {
+    let command = format!("agentdesk {}", concat!("restart", "-dcserver"));
+    let input = serde_json::json!({ "new_string": command }).to_string();
+    assert!(!is_dcserver_restart_command("Edit", &input));
+    assert!(!is_dcserver_restart_command(
+        "Edit",
+        &dcserver_tool_input(&command)
+    ));
+}
+
 const RAW_SUBAGENT: &str = r#"<subagent_notification>
 {"agent_path":"/tmp/private-agent","status":{"completed":"Read-only review complete.\n\n1. Check relay path."}}
 </subagent_notification>"#;
