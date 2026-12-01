@@ -600,7 +600,7 @@ fn derive_lines(
 fn piece_end(text: &str, start: usize, payload: &str) -> Option<usize> {
     let rest = text.get(start..)?;
     let past_blank = start + rest.len() - rest.trim_start().len();
-    [start, past_blank]
+    [past_blank, start]
         .into_iter()
         .find_map(|at| raw_piece_end(text, at, payload))
 }
