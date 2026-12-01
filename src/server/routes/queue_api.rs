@@ -405,8 +405,9 @@ mod cancel_queue_preserve_pg_tests {
     use serde_json::Value;
     use tower::ServiceExt;
 
-    use super::super::{AppState, domains};
+    use super::super::domains;
     use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::server::routes::api_transport_tests::pg_route_state;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
@@ -509,7 +510,7 @@ mod cancel_queue_preserve_pg_tests {
         .execute(&pool)
         .await
         .unwrap();
-        let mut state = test_state(pool.clone());
+        let mut state = pg_route_state(pool.clone(), Some(AUTH_TOKEN));
         let shared = crate::services::discord::make_shared_data_for_tests();
         let (mailboxes, token) = shared.queue_fixture_parts();
         let channel = ChannelId::new(6038770);
@@ -612,7 +613,7 @@ mod cancel_queue_preserve_pg_tests {
     ) -> Router {
         let registry = crate::services::discord::health::HealthRegistry::new();
         registry.register("claude".into(), shared.clone()).await;
-        let mut state = test_state(pool.clone());
+        let mut state = pg_route_state(pool.clone(), Some(AUTH_TOKEN));
         state.health_registry = Some(Arc::new(registry));
         domains::runtime::router(state.clone()).with_state(state)
     }
@@ -823,26 +824,8 @@ mod cancel_queue_preserve_pg_tests {
         }
     }
 
-    fn test_state(pool: sqlx::PgPool) -> AppState {
-        let mut config = crate::config::Config::default();
-        config.server.auth_token = Some(AUTH_TOKEN.to_string());
-        let engine =
-            crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
-        let broadcast_tx = crate::eventbus::new_broadcast();
-        let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-        AppState {
-            pg_pool: Some(pool),
-            engine,
-            config: Arc::new(config),
-            broadcast_tx,
-            batch_buffer,
-            health_registry: None,
-            cluster_instance_id: None,
-        }
-    }
-
     fn test_router(pool: sqlx::PgPool) -> Router {
-        let state = test_state(pool);
+        let state = pg_route_state(pool, Some(AUTH_TOKEN));
         domains::runtime::router(state.clone()).with_state(state)
     }
 
