@@ -1130,12 +1130,33 @@ mod tests {
     #[test]
     fn cross_process_guard_holds_when_ledger_persistence_fails() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let blocking_parent = dir.path().join("not-a-directory");
-        std::fs::write(&blocking_parent, b"file").expect("blocking parent file");
-        let path = blocking_parent.join(FATAL_EXIT_LEDGER_FILE);
+        let path = dir.path().join(FATAL_EXIT_LEDGER_FILE);
+        let temp_path = fatal_ledger_temp_path(&path).expect("temp path");
+        std::fs::create_dir(&temp_path).expect("block temp-file creation");
 
         assert_eq!(
             record_and_check_cross_process_fatal_at(&path, "dispatch_outbox", 1_000),
+            CrossProcessDecision::HoldWithoutExit {
+                recent_fatal_exits: 0
+            }
+        );
+    }
+
+    #[test]
+    fn cross_process_guard_preserves_corrupt_ledger() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(FATAL_EXIT_LEDGER_FILE);
+        let corrupt = b"[{\"worker\":\"dispatch_outbox\"";
+        std::fs::write(&path, corrupt).expect("seed corrupt ledger");
+
+        let decision = record_and_check_cross_process_fatal_at(&path, "dispatch_outbox", 1_000);
+
+        assert_eq!(
+            std::fs::read(&path).expect("read ledger").as_slice(),
+            corrupt
+        );
+        assert_eq!(
+            decision,
             CrossProcessDecision::HoldWithoutExit {
                 recent_fatal_exits: 0
             }
@@ -1232,6 +1253,7 @@ mod windows_contract {
             let dir = tempfile::tempdir().expect("temp dir");
             let path = dir.path().join(FATAL_EXIT_LEDGER_FILE);
 
+            assert!(!path.exists());
             assert_eq!(
                 record_and_check_cross_process_fatal_at(&path, "dispatch_outbox", 1_000),
                 CrossProcessDecision::Exit

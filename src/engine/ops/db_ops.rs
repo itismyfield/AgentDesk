@@ -1433,6 +1433,26 @@ mod tests {
     }
 
     #[test]
+    fn prepare_policy_sql_for_pg_preserves_korean_at_ignore_prefix_boundary() {
+        let sql = "SELECT 'xx안녕하세요' AS greeting";
+        assert!(!sql.is_char_boundary("INSERT OR IGNORE INTO".len()));
+        assert!(sql.is_char_boundary("INSERT OR REPLACE INTO".len()));
+
+        let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render Korean literal");
+        assert_eq!(prepared.sql, sql);
+    }
+
+    #[test]
+    fn prepare_policy_sql_for_pg_preserves_korean_at_replace_prefix_boundary() {
+        let sql = "SELECT 'x안녕하세요' AS greeting";
+        assert!(sql.is_char_boundary("INSERT OR IGNORE INTO".len()));
+        assert!(!sql.is_char_boundary("INSERT OR REPLACE INTO".len()));
+
+        let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render Korean literal");
+        assert_eq!(prepared.sql, sql);
+    }
+
+    #[test]
     fn prepare_policy_sql_for_pg_rewrites_rowid_tokens() {
         let sql = "SELECT rowid, td.rowid, \"rowid\", 'rowid' AS literal FROM task_dispatches td ORDER BY td.rowid DESC, rowid DESC";
         let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render rowid");

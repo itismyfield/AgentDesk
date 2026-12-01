@@ -257,4 +257,101 @@ mod tests {
         assert!(report.threshold_triggered);
         assert!(!report.invoked_sweep);
     }
+
+    #[cfg(unix)]
+    async fn with_fake_cargo_sweep(script: &str, check: impl FnOnce(Result<SweepReport>)) {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use std::os::unix::fs::PermissionsExt;
+
+        const FIXTURE_MARKER: &str = ".adk-test-target-sweep";
+        let thread = std::thread::current();
+        let name = thread.name().expect("named libtest worker");
+        let workspace_root = std::env::current_dir().unwrap();
+        if workspace_root.join(FIXTURE_MARKER).is_file() {
+            check(
+                await_within(
+                    collect_and_sweep(Config {
+                        workspace_root,
+                        sweep_time_days: 30,
+                        disk_threshold_bytes: DISK_THRESHOLD_BYTES,
+                        dry_run: false,
+                    }),
+                    WAIT_CAP,
+                )
+                .await,
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::File::create(root.path().join(FIXTURE_MARKER)).unwrap();
+        std::fs::create_dir(root.path().join("target")).unwrap();
+        for program in ["cargo", "cargo-sweep"] {
+            let path = root.path().join(program);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(root.path())
+            .env("PATH", root.path())
+            .kill_on_drop(true);
+        let output = await_within(child.output(), WAIT_CAP).await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{name}: {stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed; 0 failed"), "{stdout}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_reports_nonzero_exit_and_stderr() {
+        with_fake_cargo_sweep(
+            "printf '[INFO] Cleaned nothing from target\\n'\n\
+             printf 'sweep could not remove artifact\\n' >&2\n\
+             exit 1",
+            |result| {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("exit status: 1"), "{error}");
+                assert!(error.contains("sweep could not remove artifact"), "{error}");
+            },
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_accepts_zero_removed() {
+        with_fake_cargo_sweep("printf '[INFO] Cleaned nothing from target\\n'", |result| {
+            let report = result.unwrap();
+            assert!(report.invoked_sweep);
+            assert_eq!((report.removed_files, report.removed_bytes), (0, 0));
+        })
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_records_reported_cleaned_bytes() {
+        with_fake_cargo_sweep(
+            "printf '[INFO] Cleaned 1.50 KiB from target\\n'",
+            |result| {
+                let report = result.unwrap();
+                assert!(report.invoked_sweep);
+                assert_eq!(report.removed_bytes, 1536);
+            },
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_rejects_unrecognized_output() {
+        with_fake_cargo_sweep("printf 'unexpected output\\n'", |result| {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("cargo sweep output"), "{error}");
+        })
+        .await;
+    }
 }
