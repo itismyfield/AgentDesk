@@ -47,6 +47,31 @@ pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Scre
         .then_some(Screen::Blocked)
 }
 
+/// A removal (including an archive) re-runs normal admission, regardless of which recovery
+/// owner cleared the prior process's row.
+pub(super) fn wake_after_row(shared: &Shared, channel: ChannelId) {
+    use crate::services::discord::inflight::row_removed;
+    use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
+    let provider = &shared.provider;
+    let id = channel.get();
+    let Some(removed) =
+        row_removed::when_channel_row_clears(provider, id, || holds_rest(provider, id))
+    else {
+        return;
+    };
+    let shared = std::sync::Arc::downgrade(shared);
+    tokio::spawn(async move {
+        if removed.await.is_ok()
+            && let Some(shared) = shared.upgrade()
+        {
+            crate::services::discord::queue_io::input_owner::closed::wake_waiting_owner(
+                &shared, channel,
+            )
+            .await;
+        }
+    });
+}
+
 /// Whether a start of `origin` runs under the channel's key; `None`: a routine's own context says.
 /// An effort continuation resumes the channel's own session.
 pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
@@ -276,4 +301,4 @@ impl super::OwnerTurn {
 
 #[cfg(test)]
 #[path = "owner_input_start_wait_tests.rs"]
-mod tests;
+pub(super) mod tests;
