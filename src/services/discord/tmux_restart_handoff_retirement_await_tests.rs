@@ -7,9 +7,9 @@ use tokio::sync::Notify;
 use super::retirement_await::{HELD, HeldAwait};
 use crate::services::discord;
 use crate::services::provider::ProviderKind;
-use discord::health::test_support::fingerprint;
 use discord::inflight::InflightTurnState;
 use discord::test_fixtures::discord_http::{MockDiscord, message_json};
+use discord::test_fixtures::fingerprint;
 use discord::turn_finalizer::tests::with_isolated_runtime_root;
 
 fn row(channel: u64, with_dispatch: bool, with_notice: bool) -> InflightTurnState {

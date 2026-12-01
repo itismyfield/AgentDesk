@@ -10,6 +10,7 @@ use sqlx::PgPool;
 use super::{HeadlessAgentTurnReservation, HealthRegistry};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::SharedData;
+use crate::services::discord::commands::stop;
 #[cfg(unix)]
 use crate::services::discord::herdr_terminate::{
     OperatorTerminate, RetiredExclusion,
@@ -21,7 +22,6 @@ use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
-use crate::services::discord::zombie_foreground_release;
 use crate::services::engine_runtime::health_port::{
     AxisBSite, FinishCancelledMailboxResult, HeadlessDmTurnStart, HeadlessTurnPort,
     HeadlessTurnReservationView, HeadlessTurnStart, QueueCancelPort, ResumePorts,
@@ -85,9 +85,7 @@ impl QueueCancelPort for HealthRegistry {
         provider: &'a ProviderKind,
         channel: u64,
     ) -> BoxFuture<'a, Option<serde_json::Value>> {
-        Box::pin(zombie_foreground_release::run_herdr_cancel(
-            self, provider, channel,
-        ))
+        Box::pin(stop::run_herdr_cancel(self, provider, channel))
     }
 }
 

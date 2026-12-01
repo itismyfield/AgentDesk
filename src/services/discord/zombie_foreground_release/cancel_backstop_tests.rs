@@ -217,7 +217,7 @@ async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
     let _tmux = missing_tmux_fixture(&temp);
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests();
-    let seed = discord::relay_recovery::tests::orphan_token_finish::v2_attempted_front;
+    let seed = discord::test_fixtures::v2_attempted_front;
     // (channel, cancelled, authority kept, V2 input waiting, released)
     for (channel, cancelled, kept, waiting, released) in [
         (6_016_151, false, true, true, false),

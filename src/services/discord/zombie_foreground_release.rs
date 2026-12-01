@@ -49,10 +49,6 @@ pub(in crate::services::discord) use super::host_liveness::{
 };
 
 use super::SharedData;
-#[cfg(unix)]
-pub(crate) use super::commands::stop::run_herdr_agent_stop;
-/// A live Herdr turn's non-forced cancel, run as its `/stop`.
-pub(crate) use super::commands::stop::run_herdr_cancel;
 
 /// Terminal evidence gathered at one cancel boundary. Deliberately plain data:
 /// the decision itself is a pure function so both directions (release the

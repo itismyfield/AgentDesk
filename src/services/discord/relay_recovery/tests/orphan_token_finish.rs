@@ -32,46 +32,7 @@ async fn enqueue_three(shared: &Arc<SharedData>, provider: &ProviderKind, channe
     }
 }
 
-/// Hands `channel`'s input to its V2 owner: one front an attempt carries and, when `waiting`, one
-/// input behind it. The V1 queue stays empty.
-pub(in crate::services::discord) async fn v2_attempted_front(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    waiting: bool,
-) {
-    use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext, v2_queue};
-    let (mailboxes, hash) = shared.queue_fixture_parts();
-    let handle = mailboxes.handle(channel);
-    let context = QueuePersistenceContext::new(provider, hash, None);
-    let (path, namespace) = v2_queue(&context, channel).unwrap();
-    handle.v2_adopt(path, namespace).await.unwrap();
-    let item = |id: u64| -> PendingQueueItem {
-        serde_json::from_value(serde_json::json!({"author_id": 7, "message_id": id,
-            "channel_id": channel.get(), "source_message_ids": [id],
-            "queued_generation": 1, "text": format!("queued {id}")}))
-        .unwrap()
-    };
-    // Clear of `channel + 1`, which fixtures use as the active turn's message.
-    let (front, behind) = (item(channel.get() + 101), item(channel.get() + 102));
-    let attempt = serde_json::json!({"nonce": "front", "provider": provider.as_str(),
-        "target": {"host": "tmux", "owner": "front", "root": "/test", "execution_nonce": "e"},
-        "source": {"kind": "pre_source", "expected_session_id": null,
-            "expected_transcript": null, "binding_watermark": null}});
-    let attempted = handle.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        owner
-            .enqueue_fixture(&front)
-            .map_err(|e| format!("{e:?}"))?;
-        let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
-        owner.reserve_unit(attempt, |item| Some((String::new(), item.text.clone())))?;
-        if !waiting {
-            return Ok(true);
-        }
-        owner.enqueue_fixture(&behind).map_err(|e| format!("{e:?}"))
-    });
-    assert_eq!(attempted.await, Ok(true));
-}
+pub(in crate::services::discord) use crate::services::discord::test_fixtures::v2_attempted_front;
 
 /// The decision the operator lane plans from its own snapshot, before apply.
 async fn planned_decision(registry: &HealthRegistry, channel: ChannelId) -> RelayRecoveryDecision {
