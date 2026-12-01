@@ -826,12 +826,12 @@ mod s1a {
         f.add_agent("s1a-off-pane", pane_channel).await;
         let pane = InjectPane::new(pane_channel, "external");
         pane.fold_paste(2);
-        let (status, body) = call(
+        let (status, body) = deliver_with_probe(
             &f.app,
             "s1a-off-pane",
             false,
             f.probe(),
-            input(None, "  pane\nbytes  ", 200),
+            &input(None, "  pane\nbytes  ", 200),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -973,12 +973,12 @@ mod s1a {
             };
             tasks.push(tokio::spawn(async move {
                 barrier.wait().await;
-                let answer = call(
+                let answer = deliver_with_probe(
                     &app,
                     "s1a-agent",
                     true,
                     probe,
-                    input(Some("concurrent"), "status?", 200),
+                    &input(Some("concurrent"), "status?", 200),
                 )
                 .await;
                 tx.send(answer).await.unwrap();
@@ -1022,12 +1022,12 @@ mod s1a {
         let f = Fixture::create(8_624_505).await;
         f.busy();
         let (task, release) = parked(&f, "retry-pending").await;
-        let retry = call(
+        let retry = deliver_with_probe(
             &f.peer_app,
             "s1a-agent",
             true,
             f.probe(),
-            input(Some("retry-pending"), "status?", 200),
+            &input(Some("retry-pending"), "status?", 200),
         )
         .await;
         release.notify_one();
