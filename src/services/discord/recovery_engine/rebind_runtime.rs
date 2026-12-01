@@ -2088,15 +2088,15 @@ mod tests {
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use test_support::codex_rebind_complete_for_tests;
+pub use test_support::codex_rebind_complete_for_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use test_support::codex_rebind_spawn_for_tests;
+pub use test_support::codex_rebind_spawn_for_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 mod test_support {
     use super::*;
     #[cfg(unix)]
-    pub(crate) fn codex_rebind_complete_for_tests(tmux: &str, path: &str, start: u64) -> String {
+    pub fn codex_rebind_complete_for_tests(tmux: &str, path: &str, start: u64) -> String {
         spawn_codex_tui_rebind_relay_output(
             tmux,
             path,
@@ -2115,7 +2115,7 @@ mod test_support {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn codex_rebind_spawn_for_tests(
+    pub fn codex_rebind_spawn_for_tests(
         tmux: &str,
         path: &str,
         session_id: Option<String>,

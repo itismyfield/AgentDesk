@@ -19,7 +19,7 @@ use super::manual_rebind_output_path::saved_output_path_for_rebind_resolution;
 use super::manual_rebind_override::upsert_rebind_session_id_override;
 use super::*;
 
-pub(in crate::services::discord) mod adoption;
+pub mod adoption;
 mod codex_tui_replay;
 mod coordinate_adoption;
 #[cfg(test)]
@@ -57,7 +57,7 @@ pub(crate) use self::test_barriers::{
     install_post_adoption_claim_barrier,
 };
 
-pub(in crate::services::discord) fn build_external_adopted_inflight_state(
+pub fn build_external_adopted_inflight_state(
     mut state: super::inflight::InflightTurnState,
 ) -> super::inflight::InflightTurnState {
     state.request_owner_user_id = 0;
@@ -163,7 +163,7 @@ impl PendingRebindInflightRollback {
 /// claim policy (an existing live owner is reused, `watcher_spawned=false`,
 /// and still picks up the new inflight — not an error).
 mod live_bridge_guard;
-pub(crate) use live_bridge_guard::{
+pub use live_bridge_guard::{
     rebind_inflight_for_channel, rebind_inflight_for_channel_with_minimum_start_offset,
 };
 

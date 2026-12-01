@@ -7,8 +7,9 @@ use std::sync::atomic::Ordering;
 use futures::future::BoxFuture;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
+use crate::services::discord::host_teardown_fixture_test_host::runtime;
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, busy_turn, channel_key, runtime, seed,
+    Stored, busy_turn, channel_key, seed,
 };
 use crate::services::discord::{DiscordSession, SharedData};
 use crate::services::platform::tmux::PaneLiveness;

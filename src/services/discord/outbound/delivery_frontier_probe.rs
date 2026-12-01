@@ -70,7 +70,7 @@ pub(in crate::services::discord) fn delivered_frontier_current_generation(
 }
 
 /// The current-generation durable frontier END, or `0` (the safe `max` floor) when unusable.
-pub(in crate::services::discord) fn delivered_frontier_end_current_generation(
+pub fn delivered_frontier_end_current_generation(
     provider: &ProviderKind,
     channel: ChannelId,
     tmux_session_name: &str,
@@ -89,7 +89,7 @@ pub(in crate::services::discord) fn delivered_frontier_end_current_generation(
 /// "delivered nothing". [`delivered_frontier_end_current_generation`] collapses an
 /// absent record, a stale generation, a missing EOF and a frontier beyond EOF (an
 /// in-place `/compact`) onto `0` — right for `max`-fusion, fail-OPEN for a gate.
-pub(in crate::services::discord) fn resolved_delivered_frontier_end_current_generation(
+pub fn resolved_delivered_frontier_end_current_generation(
     provider: &ProviderKind,
     channel: ChannelId,
     tmux_session_name: &str,

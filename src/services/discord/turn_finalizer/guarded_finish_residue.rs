@@ -9,9 +9,7 @@ use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 pub(super) type GuardedFinishResidues = dashmap::DashMap<ChannelId, GuardedFinishResidue>;
 
 impl super::TurnFinalizer {
-    pub(in crate::services::discord) const fn guarded_finish_residues(
-        &self,
-    ) -> &GuardedFinishResidues {
+    pub const fn guarded_finish_residues(&self) -> &GuardedFinishResidues {
         &self.guarded_finish_residues
     }
 }
@@ -23,7 +21,7 @@ impl super::TurnFinalizer {
 /// deferred kick, so `INFO: skipped` understated a park that only a residue
 /// owner or an active-turn completion will ever undo. Say so, name the owner,
 /// and make sure a retry is actually armed.
-pub(in crate::services::discord) async fn handle_idle_queue_guard_skip(
+pub async fn handle_idle_queue_guard_skip(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -94,30 +92,27 @@ pub(in crate::services::discord) async fn handle_idle_queue_guard_skip(
 /// the skip reason and owner identity #5068 §1 asked to keep durable. Follow-up
 /// work, not smuggled into this fix.
 #[derive(Clone, Debug)]
-pub(in crate::services::discord) struct GuardedFinishResidue {
-    pub(in crate::services::discord) expected_user_msg_id: u64,
-    pub(in crate::services::discord) active_user_msg_id: u64,
-    pub(in crate::services::discord) generation: u64,
-    pub(in crate::services::discord) provider: ProviderKind,
-    pub(in crate::services::discord) terminal_turn_nonce: Option<String>,
-    pub(in crate::services::discord) active_turn_nonce: Option<String>,
-    pub(in crate::services::discord) observed_before: std::time::Instant,
-    pub(in crate::services::discord) allow_completion_cleanup: bool,
-    pub(in crate::services::discord) terminal_was_cancel: bool,
+pub struct GuardedFinishResidue {
+    pub expected_user_msg_id: u64,
+    pub active_user_msg_id: u64,
+    pub generation: u64,
+    pub provider: ProviderKind,
+    pub terminal_turn_nonce: Option<String>,
+    pub active_turn_nonce: Option<String>,
+    pub observed_before: std::time::Instant,
+    pub allow_completion_cleanup: bool,
+    pub terminal_was_cancel: bool,
 }
 
 impl GuardedFinishResidue {
-    pub(in crate::services::discord) const fn reason(&self) -> &'static str {
+    pub const fn reason(&self) -> &'static str {
         "active_owner_identity_mismatch"
     }
 
     /// Does `snapshot` still show the exact foreground owner this residue
     /// recorded? A successor can reuse a Discord message id during recovery, so
     /// the nonce is mandatory alongside the id.
-    pub(in crate::services::discord) fn matches_observed_owner(
-        &self,
-        snapshot: &ChannelMailboxSnapshot,
-    ) -> bool {
+    pub fn matches_observed_owner(&self, snapshot: &ChannelMailboxSnapshot) -> bool {
         snapshot.cancel_token.is_some()
             && snapshot.active_user_message_id.map(|id| id.get()) == Some(self.active_user_msg_id)
             && snapshot.active_turn_nonce == self.active_turn_nonce
@@ -139,10 +134,7 @@ impl GuardedFinishResidue {
     /// The reconciler ACTS on it and health REPORTS it; a second spelling is the
     /// #5052 failure mode (health once read `None`/`None` nonces as "same
     /// episode", fail-open, where this is fail-closed).
-    pub(in crate::services::discord) fn release_authorized(
-        &self,
-        snapshot: &ChannelMailboxSnapshot,
-    ) -> bool {
+    pub fn release_authorized(&self, snapshot: &ChannelMailboxSnapshot) -> bool {
         self.same_terminal_episode(snapshot)
             || snapshot
                 .cancel_token

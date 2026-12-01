@@ -476,26 +476,6 @@ async fn unreadable_receipt_retries_after_30_seconds_and_clears_health_error_on_
     assert_eq!(lock(&sends).len(), 1);
 }
 
-impl Owner {
-    pub(in crate::services::discord::turn_presence::supervisor) async fn settled_for_tests(&self) {
-        tokio::task::yield_now().await;
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if !lock(&self.state).driving {
-                return;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "notice drive did not settle within five wall-clock seconds"
-            );
-            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(1)))
-                .await
-                .expect("notice settlement barrier worker");
-            tokio::task::yield_now().await;
-        }
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn published_recovery_clears_a_corrupt_receipt_and_rearms_after_the_new_grace() {
     let (_root, owner) = isolated(7_180_111);

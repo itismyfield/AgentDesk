@@ -1,6 +1,6 @@
 #[allow(dead_code)]
 #[path = "turn_retirement.rs"]
-pub(in crate::services::discord) mod turn_retirement;
+pub mod turn_retirement;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -9,13 +9,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 mod clear_waiting;
-pub(in crate::services::discord) use clear_waiting::discard_legacy_waiting;
+pub use clear_waiting::discard_legacy_waiting;
 pub(super) use clear_waiting::take_retired;
 
 use super::super::{SharedData, inflight, runtime_store, tui_direct_abort_marker, turn_finalizer};
 
 /// Conservative poll interval for the wait predicate.
-pub(in crate::services::discord) const PENDING_START_POLL: Duration = Duration::from_millis(100);
+pub const PENDING_START_POLL: Duration = Duration::from_millis(100);
 
 /// Backstop matching `turn_finalizer::GATE_BACKSTOP` (8s). After this single
 /// wait window expires WITHOUT the prior turn finalizing, the worker does NOT
@@ -24,7 +24,7 @@ pub(in crate::services::discord) const PENDING_START_POLL: Duration = Duration::
 /// Instead it re-checks at the claim instant whether the prior inflight is truly
 /// gone; if a foreign prior inflight is still live it keeps deferring under
 /// bounded escalation (see [`PENDING_START_MAX_BACKSTOP_CYCLES`]).
-pub(in crate::services::discord) const PENDING_START_BACKSTOP: Duration = Duration::from_secs(8);
+pub const PENDING_START_BACKSTOP: Duration = Duration::from_secs(8);
 
 /// Bounded escalation cap. Each cycle is one `PENDING_START_BACKSTOP` wait
 /// window during which the prior turn never finalized AND, at the claim instant,
@@ -34,22 +34,21 @@ pub(in crate::services::discord) const PENDING_START_BACKSTOP: Duration = Durati
 /// either overwriting a live prior turn or leaking the record forever. The
 /// provider prompt itself is never resubmitted; only the synthetic OWNERSHIP
 /// claim is abandoned — the watcher/bridge still relays the provider's output.
-pub(in crate::services::discord) const PENDING_START_MAX_BACKSTOP_CYCLES: u32 = 4;
+pub const PENDING_START_MAX_BACKSTOP_CYCLES: u32 = 4;
 
 /// On a transient claim failure (`claimed == false`: another turn briefly owns
 /// the mailbox, or an inflight save failed) the worker MUST NOT delete the
 /// durable record (that would lose a Discord-submitted prompt — the original
 /// turn-loss bug). It re-defers and retries, bounded by this cap, so a wedged
 /// claim path cannot spin forever.
-pub(in crate::services::discord) const PENDING_START_MAX_CLAIM_ATTEMPTS: u32 = 5;
+pub const PENDING_START_MAX_CLAIM_ATTEMPTS: u32 = 5;
 
 /// Backoff between claim retries after a transient `claimed == false`.
-pub(in crate::services::discord) const PENDING_START_CLAIM_RETRY_BACKOFF: Duration =
-    Duration::from_millis(250);
+pub const PENDING_START_CLAIM_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 
 /// #4030 mirrors the #4020 positive stale-owner age gate for reclaiming a row
 /// that still looks FOREIGN-live but has stopped advancing.
-pub(in crate::services::discord) const STALE_FOREIGN_INFLIGHT_MIN_AGE_SECS: i64 = 120;
+pub const STALE_FOREIGN_INFLIGHT_MIN_AGE_SECS: i64 = 120;
 
 /// A committed row must remain byte-for-byte frozen for this long after crossing
 /// a process generation before pane readiness can replace missing terminal JSONL.
@@ -58,7 +57,7 @@ pub(in crate::services::discord) const RESTART_ORPHAN_COMMITTED_GRACE_SECS: i64 
 /// Lifecycle state of a durable pending-start record. Kept tiny and
 /// string-serialized so a forward/backward dcserver swap reads it tolerantly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub(in crate::services::discord) enum PendingStartState {
+pub enum PendingStartState {
     /// Persisted; worker has not yet completed the claim.
     #[default]
     Waiting,
@@ -66,9 +65,9 @@ pub(in crate::services::discord) enum PendingStartState {
 
 /// Durable ownership and source values for a deferred synthetic claim.
 /// Restart restores the relay lease without resubmitting the provider prompt.
-#[cfg_attr(test, derive(Default))]
+#[cfg_attr(any(test, feature = "test-support"), derive(Default))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct TuiDirectPendingStart {
+pub struct TuiDirectPendingStart {
     pub provider: String,
     pub channel_id: u64,
     pub tmux_session_name: String,
@@ -105,7 +104,7 @@ pub(in crate::services::discord) struct TuiDirectPendingStart {
 impl TuiDirectPendingStart {
     /// Stable filename key for the record (one record per anchor; a channel may
     /// briefly hold several queued anchors which all drain FIFO under the lock).
-    pub(in crate::services::discord) fn key(&self) -> AnchorKey {
+    pub fn key(&self) -> AnchorKey {
         (
             self.provider.clone(),
             self.channel_id,
@@ -246,19 +245,13 @@ pub(super) fn active_worker_guard_for_spawn(provider: &str, channel_id: u64) -> 
 /// Cheap (in-memory) so it is safe to call inline on the hot paths. The durable
 /// record is the source of truth on restart; this index is rebuilt by
 /// `restore_pending_starts`.
-pub(in crate::services::discord) fn pending_synthetic_start_present(
-    provider: &str,
-    channel_id: u64,
-) -> bool {
+pub fn pending_synthetic_start_present(provider: &str, channel_id: u64) -> bool {
     present()
         .iter()
         .any(|(p, c, _)| p == provider && *c == channel_id)
 }
 
-pub(in crate::services::discord) fn pending_synthetic_start_blocks_idle_kickoff(
-    provider: &str,
-    channel_id: u64,
-) -> bool {
+pub fn pending_synthetic_start_blocks_idle_kickoff(provider: &str, channel_id: u64) -> bool {
     if !pending_synthetic_start_present(provider, channel_id) {
         return false;
     }
@@ -280,7 +273,7 @@ pub(in crate::services::discord) fn pending_synthetic_start_blocks_idle_kickoff(
 /// durable store but does not touch the in-memory index; this restores the gate
 /// state before the respawned worker's first poll. The worker's terminal
 /// [`delete`] balances it.
-pub(in crate::services::discord) fn mark_present_on_restore(provider: &str, channel_id: u64) {
+pub fn mark_present_on_restore(provider: &str, channel_id: u64) {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -291,7 +284,7 @@ pub(in crate::services::discord) fn mark_present_on_restore(provider: &str, chan
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn reset_present_for_tests() {
+pub fn reset_present_for_tests() {
     PRESENT.lock().unwrap_or_else(|e| e.into_inner()).clear();
     retired().clear();
     ACTIVE_WORKERS
@@ -330,7 +323,7 @@ fn write_record(record: &TuiDirectPendingStart) -> Result<(), String> {
 /// Persist (or update) a pending-start record and mark it present in the
 /// in-memory index. Called BEFORE any wait, immediately after the anchor/lease
 /// are created.
-pub(in crate::services::discord) fn persist(record: &TuiDirectPendingStart) -> Result<(), String> {
+pub fn persist(record: &TuiDirectPendingStart) -> Result<(), String> {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -344,7 +337,7 @@ pub(in crate::services::discord) fn persist(record: &TuiDirectPendingStart) -> R
 
 /// Delete a pending-start record AFTER the inflight save succeeds (or when the
 /// worker gives up). Idempotent.
-pub(in crate::services::discord) fn delete(record: &TuiDirectPendingStart) {
+pub fn delete(record: &TuiDirectPendingStart) {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -365,10 +358,7 @@ fn unlink_record_file(path: &std::path::Path) -> std::io::Result<()> {
 
 /// Delete the record of a turn whose output is already committed so neither its
 /// live worker nor a restart restore can construct an episode for it.
-pub(in crate::services::discord) fn retire_completed(
-    key: AnchorKey,
-    tmux_session_name: &str,
-) -> bool {
+pub fn retire_completed(key: AnchorKey, tmux_session_name: &str) -> bool {
     let Some(record) = records_for_channel(&key.0, key.1)
         .into_iter()
         .find(|record| {
@@ -390,9 +380,7 @@ pub(in crate::services::discord) fn retire_completed(
 /// The record's turn already finished; its worker exits without claiming or retrying.
 
 /// Save a claim's row only while its pending start is not retired (`Ok(false)` otherwise).
-pub(in crate::services::discord) fn save_row_unless_retired(
-    state: &inflight::InflightTurnState,
-) -> Result<bool, String> {
+pub fn save_row_unless_retired(state: &inflight::InflightTurnState) -> Result<bool, String> {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -424,7 +412,7 @@ pub(super) fn update_claim_attempt_count(record: &mut TuiDirectPendingStart, cla
 }
 
 /// Load all durable pending-start records (restart restore).
-pub(in crate::services::discord) fn load_all() -> Vec<TuiDirectPendingStart> {
+pub fn load_all() -> Vec<TuiDirectPendingStart> {
     let Some(root) = root() else {
         return Vec::new();
     };
@@ -478,10 +466,7 @@ fn channel_records_are_abandoned_locked(provider: &str, channel_id: u64) -> bool
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn pending_synthetic_start_abandoned(
-    provider: &str,
-    channel_id: u64,
-) -> bool {
+pub fn pending_synthetic_start_abandoned(provider: &str, channel_id: u64) -> bool {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -509,7 +494,7 @@ pub(in crate::services::discord) fn clear_abandoned_synthetic_start_presence(
 /// Inputs to [`prior_turn_finalized`]. Captured by the worker each poll from
 /// inflight/mailbox/runtime-binding state so the decision is pure and testable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct PriorTurnView {
+pub struct PriorTurnView {
     /// An inflight row exists for this provider/channel.
     pub inflight_present: bool,
     /// The present inflight (if any) is THIS pending start's own anchor — a
@@ -533,7 +518,7 @@ pub(in crate::services::discord) struct PriorTurnView {
 /// "Prior" is the discriminator: an inflight/mailbox-turn that is OUR OWN anchor
 /// is not a blocker — it is the partially-applied result of THIS pending start
 /// (e.g. crash-recovery) and is adopted idempotently.
-pub(in crate::services::discord) fn prior_turn_finalized(view: PriorTurnView) -> bool {
+pub fn prior_turn_finalized(view: PriorTurnView) -> bool {
     let inflight_ok = !view.inflight_present || view.inflight_is_own_anchor;
     let mailbox_ok = !view.mailbox_blocking_turn_present || view.mailbox_turn_is_own_anchor;
     inflight_ok && mailbox_ok && view.runtime_binding_present
@@ -549,7 +534,7 @@ pub(in crate::services::discord) fn prior_turn_finalized(view: PriorTurnView) ->
 /// prior inflight is gone / was only ever our own). Returns `false` when a
 /// foreign prior inflight is STILL live — claiming now would resurrect the
 /// original #3154 overwrite bug, so the worker must keep deferring (bounded).
-pub(in crate::services::discord) fn backstop_claim_is_safe(view: PriorTurnView) -> bool {
+pub fn backstop_claim_is_safe(view: PriorTurnView) -> bool {
     // The ONLY thing the backstop relaxes is the mailbox-blocking and
     // runtime-binding waits (a wedged-but-present prior turn / a transiently
     // missing binding). It must NEVER relax the live-foreign-inflight guard:
@@ -565,9 +550,7 @@ pub(in crate::services::discord) fn backstop_claim_is_safe(view: PriorTurnView) 
 /// reproduce the offset collision. When the prior turn is already finalized the
 /// inline claim is safe and the deferral machinery is skipped entirely (keeps
 /// the common no-interleave path on its existing fast path).
-pub(in crate::services::discord) fn should_defer_synthetic_turn_start(
-    prior: PriorTurnView,
-) -> bool {
+pub fn should_defer_synthetic_turn_start(prior: PriorTurnView) -> bool {
     !prior_turn_finalized(prior)
 }
 
@@ -583,7 +566,7 @@ pub(in crate::services::discord) fn should_defer_synthetic_turn_start(
 /// transient failure (another turn briefly owns the mailbox, or an inflight save
 /// failed), in which case the worker re-defers and retries WITHOUT deleting the
 /// durable record (P1-2 — never lose a Discord-submitted prompt).
-pub(in crate::services::discord) type ClaimFn = Box<
+pub type ClaimFn = Box<
     dyn for<'a> Fn(
             &'a Arc<SharedData>,
             &'a TuiDirectPendingStart,
@@ -601,7 +584,7 @@ pub(in crate::services::discord) type ClaimFn = Box<
 /// it survives the row vanishing before the cleanup's own read AND it cannot
 /// be repointed by a successor row that took the slot in that gap, so the
 /// commit-tombstone 대조 decides `✅` vs `⚠` for the RIGHT turn.
-pub(in crate::services::discord) struct PriorTurnObservation {
+pub struct PriorTurnObservation {
     pub view: PriorTurnView,
     pub foreign_inflight_identity: Option<(u64, String)>,
 }
@@ -610,7 +593,7 @@ pub(in crate::services::discord) struct PriorTurnObservation {
 /// [`crate::services::discord::tui_prompt_relay`] (it owns inflight/mailbox/runtime-binding
 /// access). Returns `None` when the view cannot be computed yet (e.g. mailbox
 /// unavailable) — treated as "not finalized" so the worker keeps waiting.
-pub(in crate::services::discord) type ViewFn = Box<
+pub type ViewFn = Box<
     dyn for<'a> Fn(
             &'a Arc<SharedData>,
             &'a TuiDirectPendingStart,
@@ -629,7 +612,7 @@ pub(in crate::services::discord) type ViewFn = Box<
 /// covered it. The third argument is the worker's LAST-VIEW foreign inflight
 /// identity (codex r2 — see [`PriorTurnObservation`]). Provided by
 /// [`crate::services::discord::tui_prompt_relay`].
-pub(in crate::services::discord) type AbortCleanupFn = Box<
+pub type AbortCleanupFn = Box<
     dyn for<'a> Fn(
             &'a Arc<SharedData>,
             &'a TuiDirectPendingStart,
@@ -659,7 +642,7 @@ pub(in crate::services::discord) type AbortCleanupFn = Box<
 /// [`crate::services::discord::tui_prompt_relay`] (it owns inflight access); it NEVER gates on the
 /// proven-stale `get_producer` oracle — the authoritative guard is the in-lock
 /// orphan-shape re-check + identity inside the downgrade primitive (#3982).
-pub(in crate::services::discord) type ReclaimOrphanFn = Box<
+pub type ReclaimOrphanFn = Box<
     dyn for<'a> Fn(
             &'a Arc<SharedData>,
             &'a TuiDirectPendingStart,
@@ -670,7 +653,7 @@ pub(in crate::services::discord) type ReclaimOrphanFn = Box<
 >;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum ReclaimStaleForeignOutcome {
+pub enum ReclaimStaleForeignOutcome {
     None,
     StaleForeignDemoted,
     SessionBoundOrphanReclaimed,
@@ -806,7 +789,7 @@ impl RestartOrphanEvidence {
     }
 }
 
-pub(in crate::services::discord) fn inflight_generation_precedes_current(
+pub fn inflight_generation_precedes_current(
     state: &inflight::InflightTurnState,
     current_generation: u64,
 ) -> bool {
@@ -906,7 +889,7 @@ pub(super) fn restart_orphan_pane_ready_for_input(
 /// whose output is never committed (e.g. stale input right after `/clear`)
 /// keeps an eternal anchor `⏳`. Body unchanged from the #3303 helper — every
 /// guard above applies verbatim.
-pub(in crate::services::discord) fn record_claim_marker_if_watcher_owned(
+pub fn record_claim_marker_if_watcher_owned(
     provider: &str,
     channel_id: u64,
     anchor_message_id: u64,

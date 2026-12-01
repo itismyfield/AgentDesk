@@ -9,6 +9,7 @@ use std::time::Instant;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
+use crate::services::discord::health::turn_deliver::inject::has_inject_turn;
 use crate::services::discord::health::{
     HumanInputRequest, InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input,
 };
@@ -322,7 +323,7 @@ async fn attempt(
     }
     let message = live.message.id;
     let guard = inject_disposition::claim_source(provider, message, Instant::now())?;
-    if !shared.has_inject_turn(provider, live.channel_id).await {
+    if !has_inject_turn(shared, provider, live.channel_id).await {
         return None;
     }
     let prepare = super::super::input_payload::prepare_busy_uploads;

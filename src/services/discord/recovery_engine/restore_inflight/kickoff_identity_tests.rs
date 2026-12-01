@@ -257,9 +257,8 @@ async fn ownerless_apply_disposes_row_per_relay_outcome_without_anchor_or_queue_
 // the stored rows; a failed probe or a refused host keeps the row and its attempt count.
 #[tokio::test]
 async fn ownerless_dead_pane_needs_the_host_guard_before_any_notice_pg() {
-    use crate::services::discord::host_teardown_gate::test_support::{
-        Stored, channel_key, seed, shared_on,
-    };
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
     use crate::services::session_host::test_support::InjectedLivenessGuard;
     use crate::services::session_host::{HostLiveness, HostSessionRef};
     let _root = crate::config::TestRuntimeRootGuard::new();

@@ -8,16 +8,16 @@ thread_local! {
     static SUBMITTED: Cell<usize> = const { Cell::new(0) };
 }
 
-pub(in crate::services::discord) const STOP_AT: &str = "ADK_COLDSTOP_B_STOP_AT";
+pub const STOP_AT: &str = "ADK_COLDSTOP_B_STOP_AT";
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn observe(observer: Option<Observer>) {
+pub fn observe(observer: Option<Observer>) {
     OBSERVER.with(|slot| *slot.borrow_mut() = observer);
 }
 
 /// Policy submissions `consume` made on this thread.
 #[cfg(unix)]
-pub(in crate::services::discord) fn submitted() -> usize {
+pub fn submitted() -> usize {
     SUBMITTED.with(Cell::get)
 }
 

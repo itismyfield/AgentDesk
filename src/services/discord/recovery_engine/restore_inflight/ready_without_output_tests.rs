@@ -1088,7 +1088,7 @@ async fn a_captured_answer_relayed_after_boot_settles_its_scheduled_delivery_pg(
     delivery::launch_agent_delivery(&pool, "retire-hook", "retire-hook-turn", true, "fail").await;
     let mut fixture = ready_fixture(5_074_201);
     fixture.shared =
-        crate::services::discord::host_teardown_gate::test_support::shared_on(&pool).await;
+        crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
     fixture.state.scheduled =
         crate::services::discord::scheduled_turn::ScheduledTurnMark::Scheduled {
             turn_id: "retire-hook-turn".to_string(),

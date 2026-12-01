@@ -74,7 +74,7 @@ use super::SharedData;
 /// input to TTL + sweeper initial delay (180s) + pass interval (30s). Gates
 /// ONLY the sweep's `⚠` fallback — the terminal-commit drain's `✅` cover is
 /// not TTL-bounded (see [`terminal_commit_covers_marker`]).
-pub(super) const ABORT_MARKER_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+pub const ABORT_MARKER_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Absolute bound on the sweep's live-inflight hold (codex r1 finding 2):
 /// once `aborted_at + TTL × THIS` (6 × 600s = 1 hour) elapses, an UNCOVERED
@@ -92,7 +92,7 @@ pub(super) const ABORT_MARKER_HARD_CAP_TTL_MULTIPLIER: u64 = 6;
 /// [`MarkerOrigin::Abort`] — the conservative pre-#3303 semantics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum MarkerOrigin {
+pub enum MarkerOrigin {
     /// The synthetic turn-start ABORTed on the backstop escalation budget
     /// (#3296): the pinned identity is the FOREIGN prior turn the worker
     /// deferred on.
@@ -112,7 +112,7 @@ pub(super) enum MarkerOrigin {
 /// be proven (`origin == DeferredClaim`, #3303). All fields are primitives so
 /// the JSON survives a dcserver version swap.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct AbortedAnchorMarker {
+pub struct AbortedAnchorMarker {
     pub provider: String,
     pub channel_id: u64,
     /// Identity pin (I4): the ONLY message any `✅`/`⚠` correction may target.
@@ -153,7 +153,7 @@ pub(super) struct AbortedAnchorMarker {
 }
 
 impl AbortedAnchorMarker {
-    pub(in crate::services::discord) fn file_stem(&self) -> String {
+    pub fn file_stem(&self) -> String {
         format!(
             "{}_{}_{}",
             self.provider, self.channel_id, self.anchor_message_id
@@ -234,23 +234,23 @@ use store::reload;
 #[cfg(test)]
 use store::tombstone_root;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use store::{
+pub use store::{
     COMMIT_TOMBSTONE_RETENTION_MS, load_commit_tombstones, record_commit_tombstone_at_with_offset,
     record_commit_tombstone_at_with_offsets, set_test_root_override,
 };
-pub(in crate::services::discord) use store::{
+pub use store::{
     CommitTombstone, delete, gc_expired_commit_tombstones, holds_for_retention, load_all,
     load_for_channel, record, record_commit_tombstone_with_offset,
     record_commit_tombstone_with_offsets, try_claim_marker,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use store::{record_commit_tombstone_at, root};
+pub use store::{record_commit_tombstone_at, root};
 pub(in crate::services::discord) use sweep::sweep_expired;
 #[cfg(any(test, feature = "test-support"))]
+pub use sweep::sweep_expired_for_test;
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use sweep::sweep_expired_with_applier;
-pub(in crate::services::discord) use tombstone::{
-    cover_from_commit_tombstone, post_abort_commit_tombstone, record_for_abort,
-};
+pub use tombstone::{cover_from_commit_tombstone, post_abort_commit_tombstone, record_for_abort};
 
 fn is_zero_id_commit_for_real_deferred_claim_marker(
     marker: &AbortedAnchorMarker,
@@ -676,7 +676,7 @@ pub(super) fn inflight_defers_sweep(
 
 /// The reaction correction to apply to the marker's pinned anchor message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReactionOp {
+pub enum ReactionOp {
     /// `⏳` remove + `✅` add (anchor covered by the prior owner).
     Complete,
     /// `⏳` remove + `⚠` add (TTL'd genuine failure).
@@ -685,7 +685,7 @@ pub(super) enum ReactionOp {
 
 /// Outcome of one applier invocation, driving keep/delete of the marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReactionDelivery {
+pub enum ReactionDelivery {
     Delivered,
     /// Transient failure (5xx, rate limit, transport) — keep the marker; a
     /// later pass retries.
@@ -728,7 +728,7 @@ pub(super) type ReactionApplierFn = Box<
 /// created.
 /// Success is keyed on the `✅`/`⚠` create (the remove is best-effort,
 /// mirroring `complete_tui_direct_prompt_anchor_lifecycle_if_present`).
-pub(super) fn shared_reaction_applier(shared: Arc<SharedData>) -> ReactionApplierFn {
+pub fn shared_reaction_applier(shared: Arc<SharedData>) -> ReactionApplierFn {
     Box::new(move |marker, op| {
         let shared = shared.clone();
         let provider = marker.provider.clone();
@@ -788,7 +788,7 @@ pub(super) fn shared_reaction_applier(shared: Arc<SharedData>) -> ReactionApplie
 // Reconcilers
 // ---------------------------------------------------------------------------
 
-pub(super) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 

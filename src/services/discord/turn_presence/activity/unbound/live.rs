@@ -15,19 +15,19 @@ use poise::serenity_prelude::ChannelId;
 use std::sync::{Arc, Mutex, Weak};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct LocalTrace {
-    pub(in crate::services::discord) marker: HostKindMarker,
-    pub(in crate::services::discord) runtime: Result<Option<RuntimeHandoffKind>, String>,
-    pub(in crate::services::discord) process: Option<u32>,
+pub struct LocalTrace {
+    pub marker: HostKindMarker,
+    pub runtime: Result<Option<RuntimeHandoffKind>, String>,
+    pub process: Option<u32>,
 }
-pub(in crate::services::discord) fn marker_path(name: &str, extension: &str) -> std::path::PathBuf {
+pub fn marker_path(name: &str, extension: &str) -> std::path::PathBuf {
     let legacy = std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(name, extension));
     match (tmux_common::persistent_sessions_dir(), legacy.file_name()) {
         (Some(dir), Some(filename)) => dir.join(filename),
         _ => legacy,
     }
 }
-pub(in crate::services::discord) fn local_trace(name: &str) -> LocalTrace {
+pub fn local_trace(name: &str) -> LocalTrace {
     let runtime = {
         let extension = tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT;
         let canonical = marker_path(name, extension);
@@ -71,8 +71,7 @@ fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, St
     }
 }
 // Preserve registration precedence without config hardening or recovery-catalog mutation.
-pub(in crate::services::discord) fn registrations() -> Result<Vec<RegisteredChannelBinding>, String>
-{
+pub fn registrations() -> Result<Vec<RegisteredChannelBinding>, String> {
     let mut bindings = BTreeMap::new();
     if let Some(bytes) = read_optional(runtime_store::org_schema_path())? {
         let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
@@ -158,17 +157,17 @@ pub(in crate::services::discord) fn registrations() -> Result<Vec<RegisteredChan
     Ok(bindings.into_values().collect())
 }
 #[derive(Clone)]
-pub(in crate::services::discord) struct Files {
+pub struct Files {
     fallback: Vec<RegisteredChannelBinding>,
     bindings: Vec<BindingEvent>,
     metadata: binding_metadata::Snapshot,
-    pub(in crate::services::discord) candidates: Result<Candidates, String>,
-    pub(in crate::services::discord) row: Result<Option<InflightTurnState>, String>,
-    pub(in crate::services::discord) row_identity: String,
+    pub candidates: Result<Candidates, String>,
+    pub row: Result<Option<InflightTurnState>, String>,
+    pub row_identity: String,
     seq: u64,
     seq_watch: tokio::sync::watch::Receiver<u64>,
-    pub(in crate::services::discord) traces: BTreeMap<String, LocalTrace>,
-    pub(in crate::services::discord) recovered: Option<String>,
+    pub traces: BTreeMap<String, LocalTrace>,
+    pub recovered: Option<String>,
 }
 impl Files {
     fn collect(
@@ -238,7 +237,7 @@ impl Files {
             .insert(proof.name.clone(), local_trace(&proof.name));
         Ok(())
     }
-    pub(in crate::services::discord) fn same(&self, other: &Self) -> bool {
+    pub fn same(&self, other: &Self) -> bool {
         self.fallback == other.fallback
             && self.bindings == other.bindings
             && self.metadata == other.metadata
@@ -326,25 +325,25 @@ impl CoreExecutionBasis {
     }
 }
 #[derive(Clone)]
-pub(in crate::services::discord) struct Snapshot {
+pub struct Snapshot {
     shared: Weak<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
-    pub(in crate::services::discord) basis: Option<String>,
+    pub basis: Option<String>,
     core_basis: CoreExecutionBasis,
     runtime_root: Option<std::path::PathBuf>,
     config: Arc<Config>,
-    pub(in crate::services::discord) files: Files,
-    pub(in crate::services::discord) exact: HostedLookup,
-    pub(in crate::services::discord) canonical: HostedLookup,
+    pub files: Files,
+    pub exact: HostedLookup,
+    pub canonical: HostedLookup,
     legacy_absence: Option<Result<Box<legacy_divergence::Proof>, String>>,
     canonical_target: Option<Result<canonical_target::CanonicalTarget, String>>,
-    pub(in crate::services::discord) owners: BTreeMap<String, Option<u64>>,
-    pub(in crate::services::discord) ownership: Option<ownership::OwnerInputs>,
+    pub owners: BTreeMap<String, Option<u64>>,
+    pub ownership: Option<ownership::OwnerInputs>,
     ports: Arc<LivePorts>,
 }
 impl Snapshot {
-    pub(in crate::services::discord) async fn collect(
+    pub async fn collect(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
@@ -451,7 +450,7 @@ impl Snapshot {
             ports,
         })
     }
-    pub(in crate::services::discord) async fn collect_pair(
+    pub async fn collect_pair(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
@@ -495,7 +494,7 @@ impl Snapshot {
         after.ownership = Some(next);
         Ok((before, inventory, after))
     }
-    pub(in crate::services::discord) fn same_inputs(&self, other: &Self) -> bool {
+    pub fn same_inputs(&self, other: &Self) -> bool {
         self.runtime_root == other.runtime_root
             && self.basis == other.basis
             && Arc::ptr_eq(&self.config, &other.config)
@@ -510,7 +509,7 @@ impl Snapshot {
                 _ => false,
             }
     }
-    pub(in crate::services::discord) fn same_inflight_inputs(
+    pub fn same_inflight_inputs(
         &self,
         other: &Self,
         phase: &'static str,
@@ -560,11 +559,7 @@ impl Snapshot {
         }
         inflight_identity::compare(&self.files, &other.files, phase)
     }
-    pub(in crate::services::discord) fn verdict(
-        &self,
-        shared: &SharedData,
-        inventory: &Inventory,
-    ) -> Verdict {
+    pub fn verdict(&self, shared: &SharedData, inventory: &Inventory) -> Verdict {
         let mut candidates = self.files.candidates.clone();
         let mut inventory = inventory.clone();
         if matches!(self.scope(shared).result, Scope::LocalInventory)
@@ -627,7 +622,7 @@ impl Snapshot {
             verdict
         }
     }
-    pub(in crate::services::discord) fn effective_owners(&self) -> BTreeMap<String, Option<u64>> {
+    pub fn effective_owners(&self) -> BTreeMap<String, Option<u64>> {
         self.owners.clone()
     }
     fn memory_current(&self) -> bool {
@@ -825,7 +820,7 @@ impl Snapshot {
         }
         notice
     }
-    pub(in crate::services::discord) fn scope(&self, shared: &SharedData) -> HostScope {
+    pub fn scope(&self, shared: &SharedData) -> HostScope {
         let candidates = self.files.candidates.as_ref().ok();
         let name = candidates.and_then(|c| c.current.as_deref());
         let hold = |reason| HostScope {
@@ -916,16 +911,16 @@ impl Snapshot {
     }
 }
 
-pub(in crate::services::discord) struct Stamp {
+pub struct Stamp {
     shared: Weak<SharedData>,
     channel: ChannelId,
     basis: Option<String>,
     config: Option<Arc<Config>>,
     runtime_root: Option<std::path::PathBuf>,
-    generation: u64,
-    revision: u64,
-    pub(in crate::services::discord) snapshot: Option<Snapshot>,
-    pub(in crate::services::discord) namespace: Option<Observation>,
+    pub generation: u64,
+    pub revision: u64,
+    pub snapshot: Option<Snapshot>,
+    pub namespace: Option<Observation>,
     superseded: bool,
     pub(in crate::services::discord) notice: super::super::notice_identity::NoticeObservation,
 }
@@ -936,9 +931,9 @@ mod completed_scheduled;
 #[path = "inflight_bound.rs"]
 pub(in crate::services::discord) mod inflight_bound;
 #[path = "inflight_diagnostics.rs"]
-pub(in crate::services::discord) mod inflight_diagnostics;
+pub mod inflight_diagnostics;
 #[path = "inflight_identity.rs"]
-pub(in crate::services::discord) mod inflight_identity;
+pub mod inflight_identity;
 #[path = "legacy_divergence.rs"]
 mod legacy_divergence;
 #[path = "live_ownership.rs"]
@@ -947,9 +942,9 @@ mod ownership;
 mod publication;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "publication_hook_test_support.rs"]
-pub(in crate::services::discord) mod publication_hook_test_support;
+pub mod publication_hook_test_support;
 
-pub(in crate::services::discord) async fn read(
+pub async fn read(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -1072,18 +1067,15 @@ pub(in crate::services::discord::turn_presence::activity) mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "live_snapshot_hook_test_support.rs"]
-pub(in crate::services::discord) mod live_snapshot_hook_test_support;
+pub mod live_snapshot_hook_test_support;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "live_fixture_test_support.rs"]
-pub(in crate::services::discord) mod fixture_tests;
+pub mod fixture_tests;
 
 impl super::super::Reading {
     /// Only a revalidated local Legacy absence releases queue admission, never teardown.
-    pub(in crate::services::discord) async fn local_legacy_absence_for_start(
-        &self,
-        name: Option<&str>,
-    ) -> bool {
+    pub async fn local_legacy_absence_for_start(&self, name: Option<&str>) -> bool {
         let proved = self
             .unbound
             .as_ref()

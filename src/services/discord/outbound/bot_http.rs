@@ -5,7 +5,7 @@ use poise::serenity_prelude::Http;
 
 use crate::domain::bot_role::UtilityBotRole;
 
-pub(in crate::services::discord) async fn resolve_bot_http<F>(
+pub async fn resolve_bot_http<F>(
     bot: &str,
     utility_lookup: impl FnOnce(UtilityBotRole) -> F,
     provider_lookup: impl Future<Output = Option<Arc<Http>>>,
@@ -25,7 +25,7 @@ where
     })
 }
 
-pub(in crate::services::discord) async fn resolve_utility_bot_http(
+pub async fn resolve_utility_bot_http(
     role: UtilityBotRole,
     lookup: impl Future<Output = Option<Arc<Http>>>,
 ) -> Result<Arc<Http>, (&'static str, String)> {

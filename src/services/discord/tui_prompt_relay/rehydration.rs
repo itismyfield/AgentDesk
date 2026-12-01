@@ -349,8 +349,7 @@ fn wake_attached_observer(
         tmux.to_owned(),
         channel,
         binding,
-        #[cfg(any(test, feature = "test-support"))]
-        crate::services::tui_prompt_dedupe::binding_events::test_root(),
+        super::super::turn_presence::supervisor::binding_read_root(),
     )
 }
 
@@ -369,8 +368,7 @@ pub(crate) fn observer_binding_published(
     {
         published();
     }
-    #[cfg(any(test, feature = "test-support"))]
-    let binding_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
+    let binding_root = super::super::turn_presence::supervisor::binding_read_root();
     let Some(registry) = crate::services::discord::health::runtime_registry::runtime_registry()
     else {
         return;
@@ -403,7 +401,7 @@ pub(crate) fn observer_binding_published(
         let shared = registry.shared_for_provider_on_channel(&provider, ChannelId::new(channel)).await;
         if let Some(shared) = shared
             && let Some(wake) = wake_observed_source(&shared, &provider, tmux, channel, binding,
-                #[cfg(any(test, feature = "test-support"))] binding_root,
+                binding_root,
             )
         {
             let _ = wake.await;
@@ -418,7 +416,7 @@ fn wake_observed_source(
     tmux: String,
     channel: u64,
     binding: crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    #[cfg(any(test, feature = "test-support"))] binding_root: Option<std::path::PathBuf>,
+    binding_root: Option<std::path::PathBuf>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if binding.session_id.as_deref().is_none_or(str::is_empty)
         || std::fs::metadata(&binding.output_path).is_err()
@@ -460,7 +458,6 @@ fn wake_observed_source(
             channel,
             &tmux,
             &binding,
-            #[cfg(any(test, feature = "test-support"))]
             binding_root,
         )
         .await;
@@ -1519,9 +1516,8 @@ mod tests {
         use crate::db::dispatched_sessions::hosted_execution::test_support::{
             future_schema, owner, record, wire,
         };
-        use crate::services::discord::host_defer_gate::tests::{
-            Case, ScriptedTmux, postgres, with_second_bot,
-        };
+        use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
+        use crate::services::discord::host_teardown_fixture_test_host::with_second_bot;
         use crate::services::discord::host_teardown_gate::test_support::Stored;
         use crate::services::tui_prompt_dedupe as dedupe;
 
@@ -1589,7 +1585,7 @@ mod tests {
                                         }
                                         _ => None,
                                     };
-                                    let seed = crate::services::discord::host_key_derivation::tests::seed_row;
+                                    let seed = crate::services::discord::host_key_derivation::test_support::seed_row;
                                     seed(&pool, provider.as_str(), Some(&shared.token_hash), &key, channel, raw).await;
                                     if case == Case::Stored(Stored::LegacyHerdrMarker) {
                                         Case::Stored(Stored::MissingHerdrMarker)
@@ -1630,7 +1626,7 @@ mod tests {
                         Stored::Future => Some(future_schema(&row_owner)),
                         _ => None,
                     };
-                    let seed = crate::services::discord::host_key_derivation::tests::seed_row;
+                    let seed = crate::services::discord::host_key_derivation::test_support::seed_row;
                     seed(&pool, "claude", Some(bot_b), &key, channel, raw).await;
                     let tui = binding(RuntimeHandoffKind::ClaudeTui);
                     dedupe::register_tmux_runtime_binding(&name, tui);
@@ -1774,7 +1770,7 @@ mod tests {
                 let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
                 let pool = db.connect_and_migrate_with_max_connections(1).await;
                 let shared =
-                    crate::services::discord::host_teardown_gate::test_support::shared_on(&pool)
+                    crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool)
                         .await;
                 let name = "AgentDesk-claude-mirror-timeout-fixture";
                 let register = || {

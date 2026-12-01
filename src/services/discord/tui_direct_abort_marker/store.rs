@@ -29,11 +29,11 @@ thread_local! {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn set_test_root_override(path: Option<std::path::PathBuf>) {
+pub fn set_test_root_override(path: Option<std::path::PathBuf>) {
     TEST_ROOT_OVERRIDE.with(|cell| *cell.borrow_mut() = path);
 }
 
-pub(in crate::services::discord) fn root() -> Option<std::path::PathBuf> {
+pub fn root() -> Option<std::path::PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(base) = TEST_ROOT_OVERRIDE.with(|cell| cell.borrow().clone()) {
         return Some(base.join("discord_tui_direct_abort_marker"));
@@ -52,7 +52,7 @@ pub(super) fn tombstone_root() -> Option<std::path::PathBuf> {
 /// Persist (or update) a marker. Recorded by the ABORT path BEFORE any http
 /// availability check so a restart or late-arriving http can still reconcile.
 /// Zero anchor ids are rejected (I5: nothing could ever be reconciled on them).
-pub(in crate::services::discord) fn record(marker: &AbortedAnchorMarker) -> Result<(), String> {
+pub fn record(marker: &AbortedAnchorMarker) -> Result<(), String> {
     if marker.anchor_message_id == 0 {
         return Err("refusing to record aborted-anchor marker with zero anchor_message_id".into());
     }
@@ -76,7 +76,7 @@ pub(in crate::services::discord) fn record(marker: &AbortedAnchorMarker) -> Resu
 /// is benign even if a contender still holds an fd on the old inode: it
 /// re-reads the marker under its claim and finds it gone (stems are keyed on
 /// unique anchor snowflakes — never reused for a different logical marker).
-pub(in crate::services::discord) fn delete(marker: &AbortedAnchorMarker) {
+pub fn delete(marker: &AbortedAnchorMarker) {
     if let Some(root) = root() {
         let stem = marker.file_stem();
         let marker = root.join(format!("{stem}.json"));
@@ -90,7 +90,7 @@ pub(in crate::services::discord) fn delete(marker: &AbortedAnchorMarker) {
 /// restart state). Unparseable JSON (atomic writes ⇒ corruption or schema
 /// drift, never a torn write) is QUARANTINED via a `.bad` rename instead of
 /// silently re-skipped forever (verify r1 fix #3 — one WARN per file).
-pub(in crate::services::discord) fn load_all() -> Vec<AbortedAnchorMarker> {
+pub fn load_all() -> Vec<AbortedAnchorMarker> {
     let Some(root) = root() else {
         return Vec::new();
     };
@@ -132,11 +132,7 @@ pub(super) fn reload(marker: &AbortedAnchorMarker) -> Option<AbortedAnchorMarker
     serde_json::from_str(&text).ok()
 }
 
-pub(in crate::services::discord) fn holds_for_retention(
-    provider: &ProviderKind,
-    channel: u64,
-    anchor: u64,
-) -> io::Result<bool> {
+pub fn holds_for_retention(provider: &ProviderKind, channel: u64, anchor: u64) -> io::Result<bool> {
     let root = root().ok_or_else(|| io::Error::other("abort marker root unavailable"))?;
     let provider = provider.as_str();
     let path = root.join(format!("{provider}_{channel}_{anchor}.json"));
@@ -161,10 +157,7 @@ pub(in crate::services::discord) fn holds_for_retention(
 
 /// Markers scoped to one `(provider, channel)` — the terminal-commit drain's
 /// working set.
-pub(in crate::services::discord) fn load_for_channel(
-    provider: &str,
-    channel_id: u64,
-) -> Vec<AbortedAnchorMarker> {
+pub fn load_for_channel(provider: &str, channel_id: u64) -> Vec<AbortedAnchorMarker> {
     load_all()
         .into_iter()
         .filter(|m| m.channel_id == channel_id && m.provider.eq_ignore_ascii_case(provider))
@@ -179,7 +172,7 @@ pub(in crate::services::discord) fn load_for_channel(
 /// could still cover resolves within that bound, so older evidence has no
 /// consumer. GC runs at the END of each sweep pass, so a first post-restart
 /// pass still 대조s against evidence that aged out during downtime.
-pub(in crate::services::discord) const COMMIT_TOMBSTONE_RETENTION_MS: u64 =
+pub const COMMIT_TOMBSTONE_RETENTION_MS: u64 =
     super::ABORT_MARKER_TTL.as_millis() as u64 * super::ABORT_MARKER_HARD_CAP_TTL_MULTIPLIER;
 
 /// Durable record of one body-visible terminal commit, written by the watcher
@@ -190,7 +183,7 @@ pub(in crate::services::discord) const COMMIT_TOMBSTONE_RETENTION_MS: u64 =
 /// (`✅`); row-absence WITHOUT one is a non-commit force-clear/stop/recovery
 /// deletion (bounded `⚠`). Primitive fields survive a dcserver version swap.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct CommitTombstone {
+pub struct CommitTombstone {
     pub provider: String,
     pub channel_id: u64,
     pub tmux_session_name: String,
@@ -217,7 +210,7 @@ pub(in crate::services::discord) struct CommitTombstone {
     pub committed_at_ms: u64,
 }
 
-pub(in crate::services::discord) fn record_commit_tombstone_with_offset(
+pub fn record_commit_tombstone_with_offset(
     provider: &str,
     tmux_session_name: &str,
     channel_id: u64,
@@ -238,7 +231,7 @@ pub(in crate::services::discord) fn record_commit_tombstone_with_offset(
     );
 }
 
-pub(in crate::services::discord) fn record_commit_tombstone_with_offsets(
+pub fn record_commit_tombstone_with_offsets(
     provider: &str,
     tmux_session_name: &str,
     channel_id: u64,
@@ -261,7 +254,7 @@ pub(in crate::services::discord) fn record_commit_tombstone_with_offsets(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn record_commit_tombstone_at(
+pub fn record_commit_tombstone_at(
     now_ms: u64,
     provider: &str,
     tmux_session_name: &str,
@@ -283,7 +276,7 @@ pub(in crate::services::discord) fn record_commit_tombstone_at(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn record_commit_tombstone_at_with_offset(
+pub fn record_commit_tombstone_at_with_offset(
     now_ms: u64,
     provider: &str,
     tmux_session_name: &str,
@@ -306,7 +299,7 @@ pub(in crate::services::discord) fn record_commit_tombstone_at_with_offset(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn record_commit_tombstone_at_with_offsets(
+pub fn record_commit_tombstone_at_with_offsets(
     now_ms: u64,
     provider: &str,
     tmux_session_name: &str,
@@ -395,10 +388,7 @@ fn tombstone_files() -> Vec<(std::path::PathBuf, CommitTombstone)> {
 }
 
 /// Retained tombstones for one `(provider, channel)` — the 대조 working set.
-pub(in crate::services::discord) fn load_commit_tombstones(
-    provider: &str,
-    channel_id: u64,
-) -> Vec<CommitTombstone> {
+pub fn load_commit_tombstones(provider: &str, channel_id: u64) -> Vec<CommitTombstone> {
     tombstone_files()
         .into_iter()
         .map(|(_, t)| t)
@@ -408,7 +398,7 @@ pub(in crate::services::discord) fn load_commit_tombstones(
 
 /// Drop tombstones older than [`COMMIT_TOMBSTONE_RETENTION_MS`]. Called at the
 /// END of each sweep pass (post-대조, see the retention const's rationale).
-pub(in crate::services::discord) fn gc_expired_commit_tombstones(now_ms: u64) {
+pub fn gc_expired_commit_tombstones(now_ms: u64) {
     for (path, t) in tombstone_files() {
         if now_ms.saturating_sub(t.committed_at_ms) >= COMMIT_TOMBSTONE_RETENTION_MS {
             let _ = std::fs::remove_file(&path);
@@ -423,7 +413,7 @@ pub(in crate::services::discord) fn gc_expired_commit_tombstones(now_ms: u64) {
 /// Held for the whole claim → re-read → react → delete/restamp span of one
 /// reconciler pass. Crash-safe (the kernel releases a flock with the process,
 /// so a mid-claim crash never orphans the marker — unlike a rename-claim).
-pub(in crate::services::discord) struct MarkerClaim {
+pub struct MarkerClaim {
     _file: std::fs::File,
 }
 
@@ -443,9 +433,7 @@ impl Drop for MarkerClaim {
 /// instant — skip; the loser's pass is idempotent and retries later. The claim
 /// is held across the Discord delivery deliberately: it is a file flock (no
 /// `await_holding_lock` site) and the only possible waiter skips, not blocks.
-pub(in crate::services::discord) fn try_claim_marker(
-    marker: &AbortedAnchorMarker,
-) -> Option<MarkerClaim> {
+pub fn try_claim_marker(marker: &AbortedAnchorMarker) -> Option<MarkerClaim> {
     let root = root()?;
     let lock_path = root.join(format!("{}.json.lock", marker.file_stem()));
     std::fs::create_dir_all(&root).ok()?;

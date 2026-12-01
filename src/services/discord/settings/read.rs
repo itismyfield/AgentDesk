@@ -255,7 +255,7 @@ fn load_kv_meta_value(pg_pool: Option<&sqlx::PgPool>, key: &str) -> Option<Strin
     load_kv_meta_value_pg(pg_pool, key)
 }
 
-pub(crate) fn load_last_session_path(
+pub fn load_last_session_path(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     channel_id: u64,
@@ -263,7 +263,7 @@ pub(crate) fn load_last_session_path(
     load_kv_meta_value(pg_pool, &last_session_path_key(token_hash, channel_id))
 }
 
-pub(crate) fn load_bot_settings(token: &str) -> DiscordBotSettings {
+pub fn load_bot_settings(token: &str) -> DiscordBotSettings {
     let configured = agentdesk_config::find_discord_bot_by_token(token);
     let legacy = load_legacy_bot_settings_entry(token);
     let provider = fallback_legacy_option(

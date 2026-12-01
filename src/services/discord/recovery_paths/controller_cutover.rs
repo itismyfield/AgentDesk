@@ -116,7 +116,7 @@ pub(in crate::services::discord) fn recovery_short_replace_should_cutover(
 /// `post_send_finalize` a no-op (the replace IS the edit); `NoLease` means no
 /// lease/heartbeat/double-acquire (transport-only).
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn deliver_recovery_replace_via_controller<G>(
+pub async fn deliver_recovery_replace_via_controller<G>(
     gateway: &G,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -289,73 +289,29 @@ where
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) mod tests {
-    use super::*;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
     use crate::services::discord::formatting::ReplaceLongMessageOutcome;
     use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
-    #[cfg(unix)]
-    use crate::services::discord::inflight::{self, opt_channel_id, opt_message_id};
-    use crate::services::discord::make_shared_data_for_tests;
-    #[cfg(unix)]
-    use crate::services::discord::outbound::delivery_frontier_probe;
-    use crate::services::discord::recovery_paths::shared::ChannelProbeVerdict;
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::{ChannelId, MessageId};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // ---- pure predicate truth table -------------------------------------
-
-    #[test]
-    fn should_cutover_truth_table() {
-        // (false, _) → false: None defers to the legacy fresh-send branch.
-        assert!(!recovery_short_replace_should_cutover(false, "x"));
-        // (true, "") → false: empty body defers (legacy zero-chunk →
-        // EditedOriginal → Delivered; controller → Skipped → not delivered).
-        assert!(!recovery_short_replace_should_cutover(true, ""));
-        // (true, "x") → true: the cutover row.
-        assert!(recovery_short_replace_should_cutover(true, "x"));
-    }
-
-    #[test]
-    fn should_cutover_pins_each_condition() {
-        // Mutation guards: dropping `has_placeholder` flips the None row;
-        // dropping `!body.is_empty()` flips the empty row; both true→false
-        // under their respective mutations.
-        assert!(
-            !recovery_short_replace_should_cutover(false, "x"),
-            "has_placeholder is load-bearing: None must defer"
-        );
-        assert!(
-            !recovery_short_replace_should_cutover(true, ""),
-            "!body.is_empty() is load-bearing: empty must defer"
-        );
-        assert!(recovery_short_replace_should_cutover(true, "x"));
-    }
-
-    // ---- controller adapter (fake gateway driving the REAL controller) --
-
     type ReplaceHook = Box<dyn FnOnce() -> GatewayFuture<'static, ()> + Send>;
 
-    // Minimal `TurnGateway` fake for the recovery short-replace controller path.
-    // Only `replace_message_with_outcome` is exercised (`Replace { Active }`
-    // transport); the non-terminal `Active` lifecycle makes `post_send_finalize`
-    // a no-op, so no edit/delete fires. `delete_message` records calls so a #2757
-    // regression (fallback delete) is caught; every other method `panic!`s.
-    pub(in crate::services::discord) struct RecoveryFakeGateway {
+    /// Records `Replace { Active }` sends and any delete of the original; a method that path never
+    /// uses panics.
+    pub struct RecoveryFakeGateway {
         outcome: ReplaceLongMessageOutcome,
         ok: bool,
-        replace_calls: AtomicUsize,
-        delete_calls: AtomicUsize,
-        pub(in crate::services::discord) replacements: std::sync::Mutex<Vec<(MessageId, String)>>,
+        pub replace_calls: AtomicUsize,
+        pub delete_calls: AtomicUsize,
+        pub replacements: std::sync::Mutex<Vec<(MessageId, String)>>,
         replace_hook: std::sync::Mutex<Option<ReplaceHook>>,
     }
 
     impl RecoveryFakeGateway {
-        pub(in crate::services::discord) fn new(
-            outcome: ReplaceLongMessageOutcome,
-            ok: bool,
-        ) -> Self {
+        pub fn new(outcome: ReplaceLongMessageOutcome, ok: bool) -> Self {
             Self {
                 outcome,
                 ok,
@@ -368,7 +324,7 @@ pub(in crate::services::discord) mod tests {
     }
 
     impl RecoveryFakeGateway {
-        pub(in crate::services::discord) fn before_replace_returns(
+        pub fn before_replace_returns(
             self,
             hook: impl FnOnce() -> GatewayFuture<'static, ()> + Send + 'static,
         ) -> Self {
@@ -406,9 +362,7 @@ pub(in crate::services::discord) mod tests {
             _c: ChannelId,
             _m: MessageId,
         ) -> GatewayFuture<'a, Result<(), String>> {
-            // #2757: the recovery short-replace path must NEVER delete the
-            // original. Record (and still succeed) so a fallback-delete mutation
-            // is caught by the `delete_calls == 0` assertions.
+            // Recorded so a fallback that deletes the original fails the `delete_calls == 0` checks.
             self.delete_calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { Ok(()) })
         }
@@ -464,6 +418,53 @@ pub(in crate::services::discord) mod tests {
             None
         }
     }
+}
+
+#[cfg(test)]
+pub(in crate::services::discord) mod tests {
+    pub(in crate::services::discord) use super::test_support::RecoveryFakeGateway;
+    use super::*;
+    use crate::services::discord::formatting::ReplaceLongMessageOutcome;
+    #[cfg(unix)]
+    use crate::services::discord::inflight::{self, opt_channel_id, opt_message_id};
+    use crate::services::discord::make_shared_data_for_tests;
+    #[cfg(unix)]
+    use crate::services::discord::outbound::delivery_frontier_probe;
+    use crate::services::discord::recovery_paths::shared::ChannelProbeVerdict;
+    use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude::{ChannelId, MessageId};
+    use std::sync::atomic::Ordering;
+
+    // ---- pure predicate truth table -------------------------------------
+
+    #[test]
+    fn should_cutover_truth_table() {
+        // (false, _) → false: None defers to the legacy fresh-send branch.
+        assert!(!recovery_short_replace_should_cutover(false, "x"));
+        // (true, "") → false: empty body defers (legacy zero-chunk →
+        // EditedOriginal → Delivered; controller → Skipped → not delivered).
+        assert!(!recovery_short_replace_should_cutover(true, ""));
+        // (true, "x") → true: the cutover row.
+        assert!(recovery_short_replace_should_cutover(true, "x"));
+    }
+
+    #[test]
+    fn should_cutover_pins_each_condition() {
+        // Mutation guards: dropping `has_placeholder` flips the None row;
+        // dropping `!body.is_empty()` flips the empty row; both true→false
+        // under their respective mutations.
+        assert!(
+            !recovery_short_replace_should_cutover(false, "x"),
+            "has_placeholder is load-bearing: None must defer"
+        );
+        assert!(
+            !recovery_short_replace_should_cutover(true, ""),
+            "!body.is_empty() is load-bearing: empty must defer"
+        );
+        assert!(recovery_short_replace_should_cutover(true, "x"));
+    }
+
+    // ---- controller adapter (fake gateway driving the REAL controller) --
 
     fn run(
         outcome: ReplaceLongMessageOutcome,

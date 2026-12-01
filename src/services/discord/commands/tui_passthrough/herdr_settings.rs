@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 
+use super::super::config::provider_settings::ProviderSettingsExt;
 use super::SharedData;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, host_input, input};

@@ -1,6 +1,6 @@
 //! A key an operator still holds as an alias of a promoted row acts on the row's live session.
 
-use crate::services::discord::session_locator::tests::PromotionRig;
+use crate::services::discord::session_locator_fixture_test_support::PromotionRig;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_source::{session_provider, tmux_session_provider};
 use axum::http::StatusCode;

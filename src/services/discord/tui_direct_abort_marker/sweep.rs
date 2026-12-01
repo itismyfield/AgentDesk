@@ -62,7 +62,7 @@ pub(in crate::services::discord) async fn sweep_expired(
 /// Abort-kind test closures keep their bare-bool form (`From<bool>` maps to a
 /// never-pinned probe) while the production sweep supplies the full #3303
 /// probe.
-pub(in crate::services::discord) async fn sweep_expired_with_applier<P: Into<LiveInflightProbe>>(
+pub async fn sweep_expired_with_applier<P: Into<LiveInflightProbe>>(
     provider: &str,
     now_ms: u64,
     http_available: bool,
@@ -174,4 +174,22 @@ pub(in crate::services::discord) async fn sweep_expired_with_applier<P: Into<Liv
     // against evidence that aged past the retention cap before deleting it.
     gc_expired_commit_tombstones(now_ms);
     resolved
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn sweep_expired_for_test(
+    provider: &str,
+    now_ms: u64,
+    http_available: bool,
+    live_inflight_for_session: &(dyn Fn(&AbortedAnchorMarker) -> bool + Send + Sync),
+    applier: &ReactionApplierFn,
+) -> usize {
+    sweep_expired_with_applier(
+        provider,
+        now_ms,
+        http_available,
+        live_inflight_for_session,
+        applier,
+    )
+    .await
 }

@@ -1,6 +1,7 @@
 //! Force-kill host-guard tests that seed DL teardown rows and ROOT runtime watchers.
+use crate::services::discord::host_teardown_fixture_test_host::runtime;
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, busy_turn, channel_key, runtime, runtime_state, seed, stop_recorded, turn_kept,
+    Stored, busy_turn, channel_key, runtime_state, seed, stop_recorded, turn_kept,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::turn_lifecycle::*;

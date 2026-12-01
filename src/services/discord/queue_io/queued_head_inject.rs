@@ -1,6 +1,6 @@
 #[cfg(all(unix, any(test, feature = "test-support")))]
 #[path = "queued_head_inject_hook_test_support.rs"]
-pub(in crate::services::discord) mod hook_tests;
+pub mod hook_tests;
 
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use crate::services::turn_orchestrator::prefix::{self, Prefix};
 use crate::services::turn_orchestrator::{Intervention, QueueIdentity};
 use poise::serenity_prelude::ChannelId;
 
-pub(in crate::services::discord) type BindingKey = (
+pub type BindingKey = (
     RuntimeHandoffKind,
     String,
     Option<String>,
@@ -22,7 +22,7 @@ pub(in crate::services::discord) type BindingKey = (
     Option<String>,
 );
 
-pub(in crate::services::discord) fn binding_key(session: &str) -> Option<BindingKey> {
+pub fn binding_key(session: &str) -> Option<BindingKey> {
     let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session)?;
     Some((
         binding.runtime_kind,
@@ -33,14 +33,14 @@ pub(in crate::services::discord) fn binding_key(session: &str) -> Option<Binding
     ))
 }
 
-pub(in crate::services::discord) fn persistence_failed(error: String) -> InjectAttempt {
+pub fn persistence_failed(error: String) -> InjectAttempt {
     tracing::warn!(%error, "queued busy injection persistence failed");
     InjectAttempt::HandbackFailed("queued_head_blocked")
 }
 
 /// `ADK_QUEUED_HEAD_INJECT=1` opts into queued-head injection; absent values keep it off.
 #[cfg(not(all(test, unix)))]
-pub(in crate::services::discord) fn queued_head_env_enabled() -> bool {
+pub fn queued_head_env_enabled() -> bool {
     static PROCESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *PROCESS.get_or_init(|| crate::utils::env_flag("ADK_QUEUED_HEAD_INJECT", false))
 }
@@ -48,7 +48,7 @@ pub(in crate::services::discord) fn queued_head_env_enabled() -> bool {
 /// One queued-head attempt as an operator reads it: ids, coded reasons and where the head stands.
 /// It has no text field, so an input body cannot reach the log through it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct AttemptRow {
+pub struct AttemptRow {
     pub channel_id: u64,
     pub trigger: &'static str,
     pub head_message_id: u64,
@@ -79,7 +79,7 @@ impl AttemptRow {
 
 /// Offers the first ready input, behind nothing but parked ones, to the busy pane. `true` ends the
 /// caller's kickoff: something was reserved or the head is held, so no idle start may follow.
-pub(in crate::services::discord) async fn try_busy(
+pub async fn try_busy(
     deps: &IntakeDeps<'_>,
     provider: &ProviderKind,
     channel: ChannelId,

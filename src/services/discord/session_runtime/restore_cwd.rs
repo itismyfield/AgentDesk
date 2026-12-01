@@ -1,11 +1,11 @@
 use super::worktree::{is_managed_worktree_path, restored_worktree_belongs_to_parent};
 use super::*;
 
-pub(in crate::services::discord) fn session_path_is_usable(current_path: &str) -> bool {
+pub fn session_path_is_usable(current_path: &str) -> bool {
     std::path::Path::new(current_path).is_dir()
 }
 
-pub(in crate::services::discord) fn select_restored_session_path(
+pub fn select_restored_session_path(
     configured_path: Option<String>,
     db_cwd: Option<String>,
     yaml_path: Option<String>,
@@ -33,10 +33,7 @@ pub(in crate::services::discord) fn select_restored_session_path(
 /// AgentDesk-managed, linked worktree sharing the parent repo's git common dir
 /// (mirrors `resolve_reusable_worktree`'s guard set). `false` with no
 /// configured parent falls through to the existing configured→db_cwd→yaml order.
-pub(in crate::services::discord) fn db_cwd_is_reusable_worktree(
-    configured_path: Option<&str>,
-    db_cwd: Option<&str>,
-) -> bool {
+pub fn db_cwd_is_reusable_worktree(configured_path: Option<&str>, db_cwd: Option<&str>) -> bool {
     match (configured_path, db_cwd) {
         (Some(parent), Some(cwd)) => {
             is_managed_worktree_path(cwd) && restored_worktree_belongs_to_parent(parent, cwd)
@@ -308,7 +305,8 @@ pub(super) fn restore_thread_worktree_path_from_db(
 #[cfg(all(test, unix))]
 #[tokio::test]
 async fn key_promotion_cwd_restore_uses_canonical_actual_locator_pg() {
-    let rig = crate::services::discord::session_locator::tests::PromotionRig::new(81190308).await;
+    use crate::services::discord::session_locator_fixture_test_support::PromotionRig;
+    let rig = PromotionRig::new(81190308).await;
     sqlx::query("UPDATE sessions SET cwd=$1 WHERE id=$2")
         .bind(rig.root.path().to_string_lossy().as_ref())
         .bind(rig.id)

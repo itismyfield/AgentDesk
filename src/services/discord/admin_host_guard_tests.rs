@@ -5,22 +5,22 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::services::discord::{
+    admin_host_guard::ManagedReset,
+    commands::{
+        build_health_report, build_status_report, clear_channel_session_state,
+        reset_channel_provider_state, reset_provider_session_if_pending,
+    },
+    host_defer_gate::tests::{Case, Nameless, ScriptedTmux, map_channel, postgres},
+    host_teardown_fixture_test_host::{shared_on, with_second_bot},
+    host_teardown_gate::test_support::channel_key,
+};
+use crate::services::provider::ProviderKind;
+use crate::services::session_backend::{SessionHandle, insert_process_session};
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use poise::serenity_prelude::{ChannelId, Http, HttpBuilder};
-
-use crate::services::discord::admin_host_guard::ManagedReset;
-use crate::services::discord::commands::{
-    build_health_report, build_status_report, clear_channel_session_state,
-    reset_channel_provider_state, reset_provider_session_if_pending,
-};
-use crate::services::discord::host_defer_gate::tests::{
-    Case, Nameless, ScriptedTmux, map_channel, postgres, with_second_bot,
-};
-use crate::services::discord::host_teardown_gate::test_support::{channel_key, shared_on};
-use crate::services::provider::ProviderKind;
-use crate::services::session_backend::{SessionHandle, insert_process_session};
 
 /// A local stand-in for Discord and the runtime API logging each request as `METHOD path body`.
 pub(crate) struct Recorder {
@@ -915,7 +915,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
         "claude",
         "o",
         &not_cancelled,
-        crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT,
+        crate::krx_services_tests::intake_worker_executor_tests::PORT,
     );
     assert_eq!(tick.await.unwrap(), TickOutcome::Processed);
     assert_eq!(
@@ -926,7 +926,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
             "claude",
             "o",
             &not_cancelled,
-            crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT
+            crate::krx_services_tests::intake_worker_executor_tests::PORT
         )
         .await
         .unwrap(),

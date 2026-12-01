@@ -367,7 +367,7 @@ async fn reregister_active_turn_from_inflight_inner(
     started
 }
 
-pub(in crate::services::discord) async fn reregister_active_turn_from_inflight(
+pub async fn reregister_active_turn_from_inflight(
     shared: &Arc<SharedData>,
     state: &inflight::InflightTurnState,
 ) -> bool {

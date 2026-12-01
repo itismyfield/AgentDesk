@@ -1,7 +1,7 @@
 //! A preserve stop of a streaming turn whose host marker cannot be read, through the real
 //! watcher loop: the stop is kept before any write, so the watcher still delivers the tail.
 
-use crate::services::discord::tmux::tmux_watcher::tests::streaming_harness_tests::{
+use crate::services::discord::tmux::tmux_watcher::fixture_test_support::streaming_harness_tests::{
     CLAUDE, Harness, isolated_in_module, said, stop, user,
 };
 use poise::serenity_prelude as serenity;
@@ -20,7 +20,12 @@ async fn a_kept_stop_leaves_the_watcher_to_deliver_the_tail_once() {
         return;
     }
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());
-    let mut h = Harness::new(80, &seed).await;
+    let mut h = Harness::on_shared(
+        80,
+        &seed,
+        crate::services::discord::make_shared_data_for_tests(),
+    )
+    .await;
     let f = seed.len() as u64;
     h.commit(0, f);
     h.row_at(f);

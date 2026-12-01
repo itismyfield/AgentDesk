@@ -7,7 +7,7 @@ use crate::services::provider::ProviderKind;
 /// Should the bridge delegate this turn's assistant relay to the watcher (the
 /// watcher already owns the relay, it is available for the turn, the bridge has
 /// no pending response of its own, and this is not a terminal-error path)?
-pub(crate) fn should_delegate_bridge_relay_to_watcher(
+pub fn should_delegate_bridge_relay_to_watcher(
     watcher_owns_assistant_relay: bool,
     watcher_relay_available_for_turn: bool,
     bridge_response_pending: bool,
@@ -27,7 +27,7 @@ pub(crate) fn should_delegate_bridge_relay_to_watcher(
 
 /// A watcher adopted only after Done resumes past the body O consumed, so it never ends the
 /// turn and the bridge keeps the terminal.
-pub(crate) fn o_body_needs_bridge_terminal(
+pub fn o_body_needs_bridge_terminal(
     watcher_adopted_after_done: bool,
     full_response: &str,
     channel_id: ChannelId,

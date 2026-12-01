@@ -10,9 +10,9 @@ use crate::services::turn_orchestrator::{
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
-pub(crate) static ACTOR: RoutineInputActor = RoutineInputActor;
+pub static ACTOR: RoutineInputActor = RoutineInputActor;
 
-pub(crate) struct RoutineInputActor;
+pub struct RoutineInputActor;
 
 impl OwnerInputActor for RoutineInputActor {
     fn owned_start<'a>(
@@ -315,7 +315,7 @@ async fn observable(handle: &ChannelMailboxHandle, attempt: &str) -> Result<bool
 
 /// A synthetic start's original: its reservation's message as a bot input of this process's
 /// generation, and the ticket that turn names on every re-request.
-pub(crate) fn synthetic_original(
+pub fn synthetic_original(
     turn_id: &str,
     channel: u64,
     text: &str,

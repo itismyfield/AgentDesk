@@ -173,7 +173,7 @@ pub(in crate::services::discord::outbound) fn recent_fresh_send_content_matches(
     )
 }
 
-pub(in crate::services::discord) fn record_delivered_content_fingerprint(
+pub fn record_delivered_content_fingerprint(
     provider: &ProviderKind,
     channel: ChannelId,
     tmux_session_name: &str,
@@ -187,7 +187,7 @@ pub(in crate::services::discord) fn record_delivered_content_fingerprint(
     );
 }
 
-pub(in crate::services::discord) fn recent_delivered_content_matches(
+pub fn recent_delivered_content_matches(
     provider: &ProviderKind,
     channel: ChannelId,
     tmux_session_name: &str,
@@ -207,7 +207,7 @@ pub(in crate::services::discord) fn recent_delivered_content_matches(
 }
 
 /// Match a retained content witness only for a known source generation.
-pub(in crate::services::discord) fn recent_delivered_content_matches_for_generation(
+pub fn recent_delivered_content_matches_for_generation(
     provider: &ProviderKind,
     channel: ChannelId,
     generation_mtime_ns: i64,

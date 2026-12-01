@@ -9,7 +9,7 @@ use sqlx::PgPool;
 ///
 /// CLI help and resolver errors share this text so they cannot advertise
 /// prefixes that the parser does not implement.
-pub(crate) const SEND_TARGET_CONTRACT: &str = "Target must be channel:<id>, channel:<name>, or agent:<roleId>; bare channel IDs/names are accepted for compatibility.";
+pub const SEND_TARGET_CONTRACT: &str = "Target must be channel:<id>, channel:<name>, or agent:<roleId>; bare channel IDs/names are accepted for compatibility.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SendTargetResolutionError {

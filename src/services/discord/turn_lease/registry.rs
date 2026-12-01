@@ -40,7 +40,7 @@ pub(crate) async fn release(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+    use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
     use crate::services::discord::{inflight, make_shared_data_for_tests_with_storage};
     use crate::services::provider::CancelToken;
     use serenity::model::id::{MessageId, UserId};

@@ -56,7 +56,7 @@ async fn assert_legacy_marker_consumed(covered: bool) {
     let legacy_before = fingerprint(&paths[0]);
     let applier = shared_reaction_applier(shared);
     assert_eq!(
-        sweep_expired_with_applier("codex", now_ms(), false, &|_| false, &applier).await,
+        sweep_expired_for_test("codex", now_ms(), false, &|_| false, &applier).await,
         0
     );
     assert!(discord.calls_for(legacy).is_empty());
@@ -72,7 +72,7 @@ async fn assert_legacy_marker_consumed(covered: bool) {
         );
     }
     assert_eq!(
-        sweep_expired_with_applier("codex", now_ms(), true, &|_| false, &applier).await,
+        sweep_expired_for_test("codex", now_ms(), true, &|_| false, &applier).await,
         1
     );
     assert!(

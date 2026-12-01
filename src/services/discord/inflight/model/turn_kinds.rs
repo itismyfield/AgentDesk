@@ -19,7 +19,7 @@ use super::{Deserialize, Serialize};
 /// after the rollout prompt exists. Missing evidence never changes ownership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum TurnSource {
+pub enum TurnSource {
     /// AgentDesk-launched tmux session via the normal Discord intake path.
     /// This is the historical default for every legacy row.
     #[default]
@@ -50,7 +50,7 @@ pub(in crate::services::discord) enum TurnSource {
 /// is a conservative forward-compat fallback for future live-owner variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum RelayOwnerKind {
+pub enum RelayOwnerKind {
     #[default]
     None,
     Watcher,
@@ -60,7 +60,7 @@ pub(in crate::services::discord) enum RelayOwnerKind {
 }
 
 impl RelayOwnerKind {
-    pub(in crate::services::discord) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::Watcher => "watcher",

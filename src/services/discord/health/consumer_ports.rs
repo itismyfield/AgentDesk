@@ -17,6 +17,7 @@ use crate::services::discord::herdr_terminate::{
 };
 use crate::services::discord::host_defer_gate;
 use crate::services::discord::relay_recovery;
+use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
@@ -238,7 +239,7 @@ impl ResumeRuntimePort for HealthRegistry {
         shared: &Arc<SharedData>,
         channel_id: ChannelId,
     ) -> impl Send + '_ {
-        shared.session_transition_completion(channel_id)
+        SessionTransitionCompletion::new(shared, channel_id)
     }
 
     fn acquire_session_transition(

@@ -72,7 +72,7 @@ static SOURCE_EPOCHS: LazyLock<Mutex<ObserverCache>> =
     LazyLock::new(|| Mutex::new(ObserverCache::default()));
 
 /// Observer-only hybrid witness from one opened generation fd and the SHA-256 spawn nonce; either half may be absent, and it never decides delivery.
-pub(in crate::services::discord) fn read_source_epoch_witness(session: &str) -> SourceWitness {
+pub fn read_source_epoch_witness(session: &str) -> SourceWitness {
     let generation = crate::services::tmux_common::resolve_session_temp_path(session, "generation")
         .and_then(|path| std::fs::File::open(path).ok())
         .and_then(|file| {
@@ -109,7 +109,7 @@ pub(in crate::services::discord) fn read_source_epoch_witness(session: &str) -> 
     }
 }
 
-pub(in crate::services::discord) fn marker_if_enabled(session: &str) -> Option<SourceWitness> {
+pub fn marker_if_enabled(session: &str) -> Option<SourceWitness> {
     crate::config_live_reload::current()
         .map(|config| config.runtime.publication_permit_mode)
         .unwrap_or_default()
@@ -117,7 +117,7 @@ pub(in crate::services::discord) fn marker_if_enabled(session: &str) -> Option<S
         .then(|| read_source_epoch_witness(session))
 }
 
-pub(in crate::services::discord) fn source_stamp(
+pub fn source_stamp(
     session: &str,
     marker: SourceWitness,
     file: SourceFileIdentity,

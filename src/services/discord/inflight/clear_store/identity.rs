@@ -249,7 +249,7 @@ pub(super) fn clear_inflight_state_if_matches_identity_turn_nonce_for_reconcile_
     )
 }
 
-pub(in crate::services::discord) fn clear_inflight_state_for_captured_episode(
+pub fn clear_inflight_state_for_captured_episode(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
@@ -354,10 +354,7 @@ impl InflightTurnState {
 
     /// Hands the row the shown notice's ACK returned to the policy close's mailbox step, the
     /// only place its receipt clears.
-    pub(in crate::services::discord) fn into_policy_receipt(
-        self,
-        generation: u64,
-    ) -> Box<dyn PolicyReceipt> {
+    pub fn into_policy_receipt(self, generation: u64) -> Box<dyn PolicyReceipt> {
         Box::new(AckedPolicyReceipt {
             acked: self,
             generation,

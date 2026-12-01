@@ -11,12 +11,12 @@ use std::sync::Mutex;
 /// One marking pass: rows marked, rows whose marker could not be written, rows left alone for
 /// their policy receipt, and whether the scan could not see every row.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
-pub(in crate::services::discord) struct RestartMarkReport {
-    pub(in crate::services::discord) marked: usize,
-    pub(in crate::services::discord) failed: Vec<u64>,
+pub struct RestartMarkReport {
+    pub marked: usize,
+    pub failed: Vec<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(in crate::services::discord) skipped_receipt: Vec<u64>,
-    pub(in crate::services::discord) incomplete: bool,
+    pub incomplete: bool,
 }
 
 /// One row's marking result; a receipt row is skipped, which is neither a mark nor a failure.
@@ -57,7 +57,7 @@ pub(super) fn mark_restart_mode_report(
 }
 
 /// Runs the marking pass on a blocking worker so its scan and row locks never hold the scheduler.
-pub(in crate::services::discord) async fn mark_restart_mode_blocking(
+pub async fn mark_restart_mode_blocking(
     provider: ProviderKind,
     restart_mode: InflightRestartMode,
 ) -> RestartMarkReport {
@@ -115,7 +115,7 @@ static SHORT_PASSES: Mutex<BTreeMap<String, RestartMarkReport>> = Mutex::new(BTr
 
 /// A provider whose latest restart-marking pass left rows unmarked.
 #[derive(Debug, Clone, serde::Serialize)]
-pub(in crate::services::discord) struct ShortPass {
+pub struct ShortPass {
     provider: String,
     #[serde(flatten)]
     report: RestartMarkReport,
@@ -131,7 +131,7 @@ fn publish_short_pass(provider: &ProviderKind, pass: Option<RestartMarkReport>) 
 
 /// Every provider's latest short pass, for diagnostics only: neither a degraded reason nor a
 /// restart condition, since marking runs during every deploy.
-pub(in crate::services::discord) fn short_passes() -> Vec<ShortPass> {
+pub fn short_passes() -> Vec<ShortPass> {
     let passes = SHORT_PASSES.lock().unwrap_or_else(|e| e.into_inner());
     passes
         .iter()
@@ -181,7 +181,7 @@ pub(super) fn write_fault_for_test(path: &std::path::Path) -> bool {
 
 /// Details of the latest short-pass event for this inflight root, if any.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn short_pass_event_for_test() -> Option<serde_json::Value> {
+pub fn short_pass_event_for_test() -> Option<serde_json::Value> {
     let root = inflight_runtime_root()?.display().to_string();
     crate::services::observability::events::recent(usize::MAX)
         .into_iter()

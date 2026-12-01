@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::services::discord) struct HeadlessGateway;
+pub struct HeadlessGateway;
 
 impl TurnGateway for HeadlessGateway {
     fn send_message<'a>(

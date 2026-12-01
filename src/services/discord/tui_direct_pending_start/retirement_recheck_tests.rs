@@ -1,4 +1,3 @@
-pub(in crate::services::discord) use super::foreign_recovery::barriers::pause;
 use super::foreign_recovery::barriers::{BARRIERS, Barrier, BarrierKey};
 use super::*;
 use crate::services::discord;

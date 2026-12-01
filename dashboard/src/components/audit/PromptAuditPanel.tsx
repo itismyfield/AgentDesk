@@ -450,7 +450,7 @@ export function PromptAuditDetail({ onOpenAnchors, ...detail }: AuditDetailProps
                 </div>
                 <div className="min-w-0 p-3 sm:p-4">
                   <PiiRedaction
-                    key={`${agent.id}:${provider}:${maskedSectionEntries.length ? "masked" : activeSectionIndex}`}
+                    key={`${agent.id}:${provider}:${redactionSummaryText}`}
                     defaultMessage={redactionSummaryText}
                     editable={false}
                     names={[]}

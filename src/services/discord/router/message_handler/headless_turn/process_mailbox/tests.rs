@@ -7,7 +7,7 @@ use poise::serenity_prelude::{MessageId, UserId};
 use serde_json::{Value, json};
 
 use crate::services::discord::make_shared_data_for_tests_with_storage;
-use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, QueuePersistenceContext, TokenFinish,
 };

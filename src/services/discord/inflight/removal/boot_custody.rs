@@ -523,6 +523,6 @@ pub(in crate::services::discord) use native_input_custody::{
     native_boot_records, persist_native_boot_record_off_worker, preserve_native_before_discard,
 };
 
-pub(in crate::services::discord) fn inflight_runtime_root() -> Option<PathBuf> {
+pub fn inflight_runtime_root() -> Option<PathBuf> {
     discord_inflight_root()
 }

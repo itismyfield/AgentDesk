@@ -34,6 +34,73 @@ mod workflow_panel;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod footer_activity_test_support {
+    use super::*;
+    use crate::config::ToolActivityDisplay;
+    use crate::services::discord::SharedData;
+    use std::sync::Arc;
+
+    pub const START: i64 = 1_700_000_000;
+
+    pub fn assert_terminal_subagent_count(
+        live: &PlaceholderLiveEvents,
+        channel: ChannelId,
+        expected: usize,
+    ) {
+        let entry = live.status_by_channel.get(&channel).unwrap();
+        let state = entry.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(state.subagents.len(), expected, "no duplicate slots");
+        assert!(state.subagents.iter().all(|slot| slot.finished.is_some()));
+        let ids: std::collections::HashSet<_> =
+            state.subagents.iter().map(|s| &s.tool_use_id).collect();
+        assert_eq!(ids.len(), expected);
+    }
+
+    pub fn six_tool_shared(
+        mode: ToolActivityDisplay,
+        channel: ChannelId,
+        mut shared: Arc<SharedData>,
+    ) -> Arc<SharedData> {
+        let ui = &mut Arc::get_mut(&mut shared).expect("unique fixture").ui;
+        ui.placeholder_live_events =
+            Arc::new(PlaceholderLiveEvents::with_tool_activity_display(mode));
+        for i in 0..6 {
+            let id = format!("footer-tool-{i}");
+            ui.placeholder_live_events.push_status_events(
+                channel,
+                status_events_from_tool_use_with_id(
+                    "Bash",
+                    &serde_json::json!({"command":format!("cargo test -p fixture{i} -- --nocapture")})
+                        .to_string(),
+                    Some(&id),
+                ),
+            );
+            ui.placeholder_live_events.push_status_events(
+                channel,
+                status_events_from_tool_result_with_id(Some("Bash"), false, Some(&id)),
+            );
+        }
+        ui.placeholder_live_events
+            .last_recent_event_unix
+            .insert(channel, START + 2);
+        shared
+    }
+
+    pub fn rollover_splits(
+        body: &str,
+        mut next: impl FnMut(&str, usize) -> Option<usize>,
+    ) -> Vec<usize> {
+        let mut offset = 0;
+        let mut splits = Vec::new();
+        while let Some(split) = next(&body[offset..], offset) {
+            assert!(split > 0 && split < body.len() - offset);
+            offset += split;
+            splits.push(offset);
+        }
+        splits
+    }
+}
 #[cfg(test)]
 pub(in crate::services::discord) mod footer_activity_tests;
 
@@ -73,7 +140,7 @@ use common::{
 use status_panel::{format_and_truncate_status_panel_sections, truncate_status_panel_sections};
 
 pub(in crate::services::discord) use recent_events::RecentPlaceholderEvent;
-pub(in crate::services::discord) use status_events::{
+pub use status_events::{
     status_events_from_task_notification_with_tool_use_id, status_events_from_tool_result_with_id,
     status_events_from_tool_use_with_id,
 };
@@ -92,13 +159,13 @@ pub(in crate::services::discord) use recent_events::events_from_json;
 pub(in crate::services::discord) use status_events::status_events_from_json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum TaskCompletionDisplayPolicy {
+pub enum TaskCompletionDisplayPolicy {
     FooterOnly,
     CardRequired,
 }
 
 #[derive(Debug, Default)]
-pub(in crate::services::discord) struct PlaceholderLiveEvents {
+pub struct PlaceholderLiveEvents {
     tool_activity_display: crate::config::ToolActivityDisplay,
     by_channel: dashmap::DashMap<ChannelId, Mutex<VecDeque<RecentPlaceholderEvent>>>,
     status_by_channel: dashmap::DashMap<ChannelId, Mutex<StatusPanelState>>,
@@ -264,11 +331,8 @@ impl PlaceholderLiveEvents {
         guard.apply(event);
     }
 
-    pub(in crate::services::discord) fn push_status_events<I>(
-        &self,
-        channel_id: ChannelId,
-        events: I,
-    ) where
+    pub fn push_status_events<I>(&self, channel_id: ChannelId, events: I)
+    where
         I: IntoIterator<Item = StatusEvent>,
     {
         for event in events {
@@ -278,11 +342,7 @@ impl PlaceholderLiveEvents {
 
     /// #3393: bridge an observed `<task-notification>` XML user-record into the
     /// live-panel terminal StatusEvents for `channel_id`.
-    pub(in crate::services::discord) fn bridge_task_notification_xml(
-        &self,
-        channel_id: ChannelId,
-        raw: &str,
-    ) {
+    pub fn bridge_task_notification_xml(&self, channel_id: ChannelId, raw: &str) {
         let events = status_events::status_events_from_task_notification_xml(raw);
         if events.is_empty() {
             return;
@@ -298,7 +358,7 @@ impl PlaceholderLiveEvents {
         self.push_status_events(channel_id, events);
     }
 
-    pub(in crate::services::discord) fn task_notification_display_policy_for_mode(
+    pub fn task_notification_display_policy_for_mode(
         &self,
         channel_id: ChannelId,
         raw: &str,
@@ -346,7 +406,7 @@ impl PlaceholderLiveEvents {
     }
 
     #[cfg(any(unix, test))]
-    pub(in crate::services::discord) fn set_session_panel_lifecycle_event(
+    pub fn set_session_panel_lifecycle_event(
         &self,
         channel_id: ChannelId,
         session_instance_key: Option<&str>,
@@ -399,7 +459,7 @@ impl PlaceholderLiveEvents {
     /// claimed. See `StatusPanelState::claim_session_banner` for the identity
     /// keying (session_instance_key → provider_session_id → rendered line).
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn claim_session_banner_line(
+    pub fn claim_session_banner_line(
         &self,
         channel_id: ChannelId,
         provider: &ProviderKind,
@@ -625,7 +685,7 @@ impl PlaceholderLiveEvents {
         true
     }
 
-    pub(in crate::services::discord) fn render_status_panel(
+    pub fn render_status_panel(
         &self,
         channel_id: ChannelId,
         provider: &ProviderKind,
@@ -656,7 +716,7 @@ impl PlaceholderLiveEvents {
         )
     }
 
-    pub(in crate::services::discord) fn render_completion_footer(
+    pub fn render_completion_footer(
         &self,
         channel_id: ChannelId,
         provider: &ProviderKind,

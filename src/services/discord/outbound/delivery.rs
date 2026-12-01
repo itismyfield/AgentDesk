@@ -45,7 +45,7 @@ pub(crate) struct DeliveryReferenceOverride {
     pub(crate) message_id: String,
 }
 
-pub(crate) async fn deliver_outbound<C>(
+pub async fn deliver_outbound<C>(
     client: &C,
     dedup: &OutboundDeduper,
     message: DiscordOutboundMessage,
@@ -698,7 +698,7 @@ fn parse_channel_id_lossy(raw: &str) -> ChannelId {
         .unwrap_or_else(|_| ChannelId::new(1))
 }
 
-pub(crate) use crate::domain::outbound::result::first_raw_message_id;
+pub use crate::domain::outbound::result::first_raw_message_id;
 
 /// Truncate `content` to at most `max_units` Discord message units, appending a truncation
 /// marker on a new paragraph when truncation occurred.

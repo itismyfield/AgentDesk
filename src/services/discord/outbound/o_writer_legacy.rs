@@ -11,12 +11,12 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyEpoch, LegacyView};
 
-pub(in crate::services::discord) struct LegacyRelay {
+pub struct LegacyRelay {
     shared: Arc<SharedData>,
 }
 
 impl LegacyRelay {
-    pub(in crate::services::discord) fn new(shared: Arc<SharedData>) -> Self {
+    pub fn new(shared: Arc<SharedData>) -> Self {
         Self { shared }
     }
 }

@@ -34,7 +34,7 @@ pub(in crate::services::discord) fn local_endpoint(
 }
 
 /// Starts the channel's server if it is absent, without waiting.
-pub(in crate::services::discord) fn demand(shared: &SharedData, channel: u64) {
+pub fn demand(shared: &SharedData, channel: u64) {
     if let Some(launch) = local_endpoint(shared, channel) {
         autostart::demand(&launch);
     }
@@ -47,7 +47,7 @@ pub(in crate::services::discord) async fn ensure_server(shared: &SharedData, cha
     }
 }
 
-pub(in crate::services::discord) async fn canonical_row(
+pub async fn canonical_row(
     pool: &sqlx::PgPool,
     token_hash: &str,
     provider: &ProviderKind,
@@ -291,6 +291,10 @@ async fn rebooted_pending(
         other => Err(format!("retire: {other:?}")),
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "herdr_server_replaced/test_support.rs"]
+pub mod test_support;
 
 #[cfg(test)]
 #[path = "herdr_server_replaced_tests.rs"]

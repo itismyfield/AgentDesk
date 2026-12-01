@@ -2,6 +2,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::unbound::live::live_snapshot_hook_test_support::{
@@ -18,8 +19,7 @@ use crate::services::discord::{adk_session, inflight};
 use crate::services::platform::tmux::session_inventory::test_support::ChannelProbeTrace;
 use crate::services::platform::tmux::session_inventory::{Inventory, observe_inventory};
 use crate::services::provider::ProviderKind;
-use crate::services::tmux_common;
-use crate::services::tmux_common::host_marker::HostKindMarker;
+use crate::services::tmux_common::{self, host_marker::HostKindMarker};
 use poise::serenity_prelude::ChannelId;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -57,7 +57,7 @@ enum Changed {
     Canonical,
 }
 async fn changed_publication(kind: Changed, id: u64) {
-    let rig = Rig::new(id, false, false).await;
+    let rig = Rig::new_on(make, id, false, false).await;
     let count = ChannelProbeTrace::new(id);
     let watch = rig.watch();
     let (answer, stamp) = settled_owner_observation(
@@ -247,7 +247,7 @@ impl Drop for ProcessTrace {
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_historical_host_traces_survive_current_absence_pg() {
     for (index, hosted, retired) in [(0, false, false), (1, true, false), (2, true, true)] {
-        let rig = Rig::new(69_182_100 + index, hosted, retired).await;
+        let rig = Rig::new_on(make, 69_182_100 + index, hosted, retired).await;
         let history_name = format!("s1-history-H-{}", rig.channel);
         let name = history_name.as_str();
         rig.history(name);
@@ -335,7 +335,7 @@ async fn s1e_historical_host_traces_survive_current_absence_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_marker_change_during_second_snapshot_db_await_pg() {
-    let rig = Rig::new(69_182_006, false, false).await;
+    let rig = Rig::new_on(make, 69_182_006, false, false).await;
     let count = ChannelProbeTrace::new(rig.channel.get());
     use futures::FutureExt as _;
     assert!(
@@ -420,7 +420,7 @@ impl Drop for NamespaceLifetime {
 }
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_publication_rechecks_new_related_tmux_session_pg() {
-    let rig = Rig::new(69_182_009, false, false).await;
+    let rig = Rig::new_on(make, 69_182_009, false, false).await;
     let watch = rig.watch();
     let counter = ChannelProbeTrace::new(rig.channel.get());
     let (answer, stamp) = settled_owner_observation(
@@ -490,7 +490,7 @@ async fn s1e_publication_rechecks_new_related_tmux_session_pg() {
 }
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_actual_reading_revalidates_absence_and_has_no_busy_identity_pg() {
-    let rig = Rig::new(69_182_007, false, false).await;
+    let rig = Rig::new_on(make, 69_182_007, false, false).await;
     let trace = ChannelProbeTrace::new(rig.channel.get());
     let first = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
@@ -537,7 +537,7 @@ async fn s1e_actual_reading_revalidates_absence_and_has_no_busy_identity_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_herdr_first_create_keeps_legacy_runtime_trace_pg() {
-    let rig = Rig::new(69_182_008, true, false).await;
+    let rig = Rig::new_on(make, 69_182_008, true, false).await;
     let count = ChannelProbeTrace::new(rig.channel.get());
     let read = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
@@ -584,7 +584,7 @@ async fn s1e_herdr_first_create_keeps_legacy_runtime_trace_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_successful_unbound_reads_complete_in_reverse_order_pg() {
-    let rig = Rig::new(69_182_010, false, false).await;
+    let rig = Rig::new_on(make, 69_182_010, false, false).await;
     let counter = ChannelProbeTrace::new(rig.channel.get());
     let pause = Arc::new(Pause {
         at: 2,
@@ -642,7 +642,7 @@ async fn s1e_successful_unbound_reads_complete_in_reverse_order_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_unbound_publication_rejects_native_seq_and_namespace_changes_pg() {
     use crate::services::tui_prompt_dedupe::binding_events as p5;
-    let rig = Rig::new(69_182_011, false, false).await;
+    let rig = Rig::new_on(make, 69_182_011, false, false).await;
     let watch = rig.watch();
     let (answer, stamp) = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
@@ -690,7 +690,7 @@ async fn s1e_unbound_publication_rejects_native_seq_and_namespace_changes_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_marker_change_during_publication_db_await_pg() {
-    let rig = Rig::new(69_182_012, false, false).await;
+    let rig = Rig::new_on(make, 69_182_012, false, false).await;
     let watch = rig.watch();
     let (answer, stamp) = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
@@ -813,7 +813,7 @@ async fn hosted_row_during_publication_inventory(kind: Changed, id: u64) {
     use crate::services::discord::{mailbox_snapshot, mailbox_take_next_automatic_intervention};
     use crate::services::turn_orchestrator::{Intervention, InterventionMode};
     use poise::serenity_prelude::{MessageId, UserId};
-    let rig = Rig::new(id, false, false).await;
+    let rig = Rig::new_on(make, id, false, false).await;
     let pause = InventoryPause::new(rig.root.path());
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     let trace = ChannelProbeTrace::new(id);
@@ -1023,7 +1023,7 @@ async fn unbound_notice_keeps_the_canonical_nonce_and_hold_leaf_in_its_publicati
     };
     use crate::services::discord::turn_presence::activity::notice_identity::ExecutionIdentity;
     let id = 69_182_119;
-    let rig = Rig::new(id, true, false).await;
+    let rig = Rig::new_on(make, id, true, false).await;
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("s1e-{id}"));
     let owner = HostedOwner {
         provider: "claude".into(),

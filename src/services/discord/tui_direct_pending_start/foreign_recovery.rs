@@ -13,9 +13,9 @@ pub(super) enum ForeignRecoverySource {
 
 /// What one FOREIGN row recovery did, for the single resume notice its sweep may give.
 #[derive(Clone, Copy, Debug, Default)]
-pub(in crate::services::discord) struct ForeignRecovery {
+pub struct ForeignRecovery {
     /// The recovered row is gone or replaced.
-    pub(in crate::services::discord) cleared: bool,
+    pub cleared: bool,
     /// Its finalizer, or a late duplicate's cleanup, released a mailbox token and published.
     token_released: bool,
     /// Its finalizer removed the row: a tokenless finalize, or a duplicate's own row clear.
@@ -60,7 +60,7 @@ impl ForeignRecovery {
 
     /// Whether this recovery's last own step removed the channel's row with no publish after it:
     /// its own clear did (after any token publish when it ran last), or its finalizer did tokenless.
-    pub(in crate::services::discord) fn resumes(&self) -> bool {
+    pub fn resumes(&self) -> bool {
         use super::super::inflight::GuardedClearOutcome::{Cleared, Missing};
         let removed_last = match self.last_clear {
             Some(Cleared) => self.clear_after_finalizer || !self.token_released,
@@ -346,7 +346,7 @@ async fn submit_committed_foreign_inflight_complete(
     )
 }
 
-pub(in crate::services::discord) async fn demote_stale_foreign_inflight_if_current(
+pub async fn demote_stale_foreign_inflight_if_current(
     shared: &Arc<SharedData>,
     record: &TuiDirectPendingStart,
 ) -> bool {
@@ -355,7 +355,7 @@ pub(in crate::services::discord) async fn demote_stale_foreign_inflight_if_curre
     recovery.await.cleared
 }
 
-pub(in crate::services::discord) async fn demote_leaked_foreign_inflight_if_current(
+pub async fn demote_leaked_foreign_inflight_if_current(
     shared: &Arc<SharedData>,
     record: &TuiDirectPendingStart,
 ) -> ForeignRecovery {

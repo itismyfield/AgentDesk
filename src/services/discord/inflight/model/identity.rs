@@ -4,27 +4,19 @@ use super::legacy_replay_coordinate::is_coordinate_hold_reason;
 use super::{Deserialize, InflightTurnState, Serialize};
 
 /// Transfer a numeric end only when both UTF-8 prefixes are identical.
-pub(in crate::services::discord) fn transfer_end(
-    source_body: &str,
-    end: usize,
-    target_body: &str,
-) -> Option<usize> {
+pub fn transfer_end(source_body: &str, end: usize, target_body: &str) -> Option<usize> {
     let source = source_body.get(..end)?;
     let target = target_body.get(..end)?;
     (source == target).then_some(end)
 }
 
 /// Treat a zero persisted message id as an unanchored turn and skip its message operation.
-pub(in crate::services::discord) fn opt_message_id(
-    raw: u64,
-) -> Option<poise::serenity_prelude::MessageId> {
+pub fn opt_message_id(raw: u64) -> Option<poise::serenity_prelude::MessageId> {
     NonZeroU64::new(raw).map(|raw| poise::serenity_prelude::MessageId::new(raw.get()))
 }
 
 /// Skip a zero persisted channel id so recovery never constructs an invalid Discord id.
-pub(in crate::services::discord) fn opt_channel_id(
-    raw: u64,
-) -> Option<poise::serenity_prelude::ChannelId> {
+pub fn opt_channel_id(raw: u64) -> Option<poise::serenity_prelude::ChannelId> {
     let Some(raw) = NonZeroU64::new(raw) else {
         tracing::warn!("skipping Discord channel operation because persisted id is zero");
         return None;
@@ -33,7 +25,7 @@ pub(in crate::services::discord) fn opt_channel_id(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct InflightTurnIdentity {
+pub struct InflightTurnIdentity {
     pub user_msg_id: u64,
     pub started_at: String,
     pub tmux_session_name: Option<String>,
@@ -45,7 +37,7 @@ pub(in crate::services::discord) struct InflightTurnIdentity {
 }
 
 impl InflightTurnIdentity {
-    pub(in crate::services::discord) fn from_state(state: &InflightTurnState) -> Self {
+    pub fn from_state(state: &InflightTurnState) -> Self {
         Self {
             user_msg_id: state.user_msg_id,
             started_at: state.started_at.clone(),
@@ -54,7 +46,7 @@ impl InflightTurnIdentity {
         }
     }
 
-    pub(in crate::services::discord) fn matches_state(&self, state: &InflightTurnState) -> bool {
+    pub fn matches_state(&self, state: &InflightTurnState) -> bool {
         self.user_msg_id == state.user_msg_id
             && self.started_at == state.started_at
             && self.tmux_session_name == state.tmux_session_name
@@ -104,7 +96,7 @@ impl InflightTurnIdentity {
 
 impl InflightTurnState {
     /// A held reason or an unfinished coordinate replay install forbids an automatic rerun.
-    pub(in crate::services::discord) fn replay_rerun_blocked(&self) -> bool {
+    pub fn replay_rerun_blocked(&self) -> bool {
         !self.replay_hold_reasons.is_empty() || self.legacy_replay_coordinate.is_some()
     }
 

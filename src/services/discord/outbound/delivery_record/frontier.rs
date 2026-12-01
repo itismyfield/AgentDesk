@@ -3,7 +3,7 @@
 use super::*;
 
 /// Blocks a same-turn backward inflight write unless it is an empty-body full reset.
-pub(in crate::services::discord) fn authority_blocks_backward_inflight_write(
+pub fn authority_blocks_backward_inflight_write(
     response_sent_offset_monotonic: bool,
     last_offset_monotonic: bool,
     is_legitimate_full_reset: bool,
@@ -35,10 +35,7 @@ pub(super) fn fuse_committed_offset(durable_end: Option<u64>, in_memory: u64) ->
 /// the coord's `confirmed_end_generation_mtime_ns`, itself set from
 /// `read_generation_file_mtime_ns` at advance time (tmux.rs), so equality holds
 /// within a generation and breaks across one.
-pub(in crate::services::discord) fn durable_frontier_generation_current(
-    durable_mtime: i64,
-    current_gen_mtime: i64,
-) -> bool {
+pub fn durable_frontier_generation_current(durable_mtime: i64, current_gen_mtime: i64) -> bool {
     current_gen_mtime != 0 && durable_mtime == current_gen_mtime
 }
 
@@ -105,7 +102,7 @@ pub(in crate::services::discord::outbound) fn current_generation_durable_frontie
 /// `tmux` module is `#[cfg(unix)]`; on non-unix targets (windows CI cross-compile
 /// check) there is no wrapper generation file, so the generation is absent (`0`),
 /// which [`durable_frontier_generation_current`] treats as "distrust".
-pub(in crate::services::discord) fn current_generation_mtime_ns(tmux_session_name: &str) -> i64 {
+pub fn current_generation_mtime_ns(tmux_session_name: &str) -> i64 {
     #[cfg(unix)]
     {
         crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(
@@ -122,7 +119,7 @@ pub(in crate::services::discord) fn current_generation_mtime_ns(tmux_session_nam
 // #4712 decomposition: the env-resolved delivered-frontier END readers moved to
 // the `delivery_frontier_probe` sibling, beside the other delivered-frontier
 // readers. Re-exported so every `delivery_record::…` call site is unchanged.
-pub(in crate::services::discord) use super::super::delivery_frontier_probe::{
+pub use super::super::delivery_frontier_probe::{
     delivered_frontier_end_current_generation, resolved_delivered_frontier_end_current_generation,
 };
 
@@ -146,7 +143,7 @@ pub(super) fn current_generation_frontier_exceeding_eof_at(
 /// an in-place `/compact` rewrite. A rotated UUID/path bypasses this predicate and
 /// keeps the fresh-transcript lookback path, so replacement-file prompts are not
 /// lost.
-pub(in crate::services::discord) fn delivered_frontier_exceeding_current_eof(
+pub fn delivered_frontier_exceeding_current_eof(
     provider: &ProviderKind,
     channel: ChannelId,
     tmux_session_name: &str,
@@ -191,7 +188,7 @@ pub(super) fn reanchor_current_generation_frontier_at(
 /// `/compact`. This is a correction of already-confirmed coordinate space, not a
 /// new delivery: it preserves the record's generation/attempt/anchor identity and
 /// only lowers the END after the caller proved the current transcript boundary.
-pub(in crate::services::discord) fn reanchor_current_generation_frontier(
+pub fn reanchor_current_generation_frontier(
     provider: &ProviderKind,
     channel: ChannelId,
     tmux_session_name: &str,
@@ -210,7 +207,7 @@ pub(in crate::services::discord) fn reanchor_current_generation_frontier(
 }
 
 /// The dedup floor: `max(in-memory offset, current-generation durable END within EOF)`.
-pub(in crate::services::discord) fn effective_committed_offset(
+pub fn effective_committed_offset(
     shared: &crate::services::discord::SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -229,7 +226,7 @@ pub(in crate::services::discord) fn effective_committed_offset(
 }
 
 /// The re-send floor: [`effective_committed_offset`] raised by a current-generation durable read.
-pub(in crate::services::discord) fn committed_floor_for_resend_dedup(
+pub fn committed_floor_for_resend_dedup(
     shared: &crate::services::discord::SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -252,7 +249,7 @@ pub(in crate::services::discord) fn committed_floor_for_resend_dedup(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct EditFailureTranscriptIdentity {
+pub struct EditFailureTranscriptIdentity {
     pub(super) output_path: PathBuf,
     pub(super) generation_mtime_ns: i64,
 }
@@ -284,7 +281,7 @@ fn transcript_file_snapshot(path: &Path) -> Option<TranscriptFileSnapshot> {
 /// Capture the transcript identity before the Discord edit await. A missing
 /// watcher path or generation marker cannot establish range identity and leaves
 /// fallback delivery enabled.
-pub(in crate::services::discord) fn capture_edit_failure_transcript_identity(
+pub fn capture_edit_failure_transcript_identity(
     shared: &crate::services::discord::SharedData,
     tmux_session_name: &str,
 ) -> Option<EditFailureTranscriptIdentity> {
@@ -351,7 +348,7 @@ where
 /// record lock serializes conforming frontier writers, while the post-read
 /// identity check detects wrapper rotation or transcript replacement during the
 /// snapshot. Any missing or changing component fails open for delivery.
-pub(in crate::services::discord) fn range_committed_after_edit_failure(
+pub fn range_committed_after_edit_failure(
     shared: &crate::services::discord::SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -385,9 +382,6 @@ pub(in crate::services::discord) fn range_committed_after_edit_failure(
 
 /// A nonzero JSONL range is already delivered when its end is at or below the committed offset.
 /// Both offsets must use JSONL bytes, never assistant-text bytes; either zero suppresses nothing.
-pub(in crate::services::discord) fn range_already_committed(
-    range_end: u64,
-    committed: u64,
-) -> bool {
+pub fn range_already_committed(range_end: u64, committed: u64) -> bool {
     range_end > 0 && range_end <= committed
 }

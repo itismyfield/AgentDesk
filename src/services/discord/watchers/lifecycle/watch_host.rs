@@ -17,7 +17,7 @@ use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_m
 const ROW_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WatchHost {
+pub enum WatchHost {
     /// A legacy row, no row, a retired record or no database: main's tmux path.
     Legacy,
     /// A row that could not be read or decoded: main's path, read once more before a death.
@@ -27,7 +27,7 @@ pub(crate) enum WatchHost {
 }
 
 /// The host of `name` on the runtime's own key: local evidence first, then the sessions row.
-pub(crate) async fn watch_host_of(
+pub async fn watch_host_of(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: u64,
@@ -78,15 +78,15 @@ fn host_of(lookup: &HostedLookup) -> WatchHost {
 
 /// One watcher's host, held by its task only; it changes only toward Herdr, or from
 /// unverified to what a later row read says.
-pub(crate) struct HostSnapshot(Mutex<WatchHost>);
+pub struct HostSnapshot(Mutex<WatchHost>);
 
 impl HostSnapshot {
-    pub(crate) fn new(host: WatchHost) -> Self {
+    pub fn new(host: WatchHost) -> Self {
         Self(Mutex::new(host))
     }
 
     /// The snapshot a watcher starts with for `name` on `channel_id`.
-    pub(crate) async fn read(
+    pub async fn read(
         shared: &SharedData,
         provider: &ProviderKind,
         channel_id: ChannelId,
@@ -111,7 +111,7 @@ impl HostSnapshot {
 
     /// Raises the snapshot to Herdr when a launch has since marked or listed `name` there.
     /// Reads the marker and the admission flag only; no lock is held while reading them.
-    pub(crate) fn refresh_sync(&self, name: &str) -> WatchHost {
+    pub fn refresh_sync(&self, name: &str) -> WatchHost {
         if self.get() == WatchHost::Herdr || !local_herdr(name) {
             return self.get();
         }

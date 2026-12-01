@@ -8,6 +8,8 @@ use axum::{
 
 use super::{AppState, reconcile_stale_turn};
 use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::services::discord::host_teardown_fixture_test_host as host_runtime;
+use crate::services::discord::host_teardown_gate::test_support as host;
 
 const WITNESS_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -1020,7 +1022,7 @@ async fn force_kill_without_runtime_keys_refuses_unconfirmed_hosts_pg() {
 }
 
 async fn assert_row_keyed_force_kill_order(pool: &sqlx::PgPool) {
-    use crate::services::discord::{health::HealthRegistry, host_teardown_gate::test_support};
+    use crate::services::discord::health::HealthRegistry;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_lifecycle::{
         ForceKillRow, TurnLifecycleTarget, force_kill_turn_for_row,
@@ -1030,20 +1032,13 @@ async fn assert_row_keyed_force_kill_order(pool: &sqlx::PgPool) {
     let channel = ChannelId::new(6_513_900);
     let other = ChannelId::new(channel.get() + 1);
     let name = "AgentDesk-claude-row-keyed-stop-order";
-    let shared = test_support::shared_on(pool).await;
-    let key = test_support::channel_key(&shared, name);
-    test_support::seed(
-        pool,
-        &key,
-        name,
-        channel.get(),
-        test_support::Stored::Legacy,
-    )
-    .await;
-    test_support::busy_turn(&shared, channel, name).await;
-    test_support::busy_turn(&shared, other, name).await;
-    let inflight = test_support::inflight_needing_backfill(channel);
-    let other_inflight = test_support::inflight_needing_backfill(other);
+    let shared = host_runtime::shared_on(pool).await;
+    let key = host::channel_key(&shared, name);
+    host::seed(pool, &key, name, channel.get(), host::Stored::Legacy).await;
+    host::busy_turn(&shared, channel, name).await;
+    host::busy_turn(&shared, other, name).await;
+    let inflight = host::inflight_needing_backfill(channel);
+    let other_inflight = host::inflight_needing_backfill(other);
 
     let marker = crate::services::tmux_common::session_temp_path(name, "generation");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
@@ -1086,7 +1081,7 @@ async fn assert_row_keyed_force_kill_order(pool: &sqlx::PgPool) {
         !std::path::Path::new(&marker).exists(),
         "the kill removed the marker"
     );
-    assert_eq!(test_support::stop_generation(channel), Some(generation));
+    assert_eq!(host::stop_generation(channel), Some(generation));
     assert!(result.inflight_cleared);
     assert!(!inflight.exists());
     assert!(
@@ -1237,14 +1232,13 @@ async fn backlog_revert_refuses_the_card_when_any_session_host_is_unconfirmed_pg
 /// lookup must not save that row (its finalizer backfill) before the guard keeps the turn.
 #[tokio::test(flavor = "current_thread")]
 async fn nameless_force_kill_refused_by_its_inflight_name_writes_nothing_pg() {
-    use crate::services::discord::host_teardown_gate::test_support as host;
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let runtime_root = tempfile::TempDir::new().expect("runtime root");
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
     let _root_guard = set("AGENTDESK_ROOT_DIR", runtime_root.path());
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let (shared, registry) = host::runtime(&pool).await;
+    let (shared, registry) = host_runtime::runtime(&pool).await;
     for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
         .into_iter()
         .enumerate()
@@ -1303,14 +1297,13 @@ async fn nameless_force_kill_refused_by_its_inflight_name_writes_nothing_pg() {
 /// nameless gate admits it and the force-kill stops the turn as before.
 #[tokio::test(flavor = "current_thread")]
 async fn nameless_process_turn_force_kill_still_cancels_pg() {
-    use crate::services::discord::host_teardown_gate::test_support as host;
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let runtime_root = tempfile::TempDir::new().expect("runtime root");
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
     let _root_guard = set("AGENTDESK_ROOT_DIR", runtime_root.path());
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let (shared, registry) = host::runtime(&pool).await;
+    let (shared, registry) = host_runtime::runtime(&pool).await;
     for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
         .into_iter()
         .enumerate()
@@ -1357,7 +1350,6 @@ async fn nameless_process_turn_force_kill_still_cancels_pg() {
 /// before anything changes; once a runtime takes the channel the same card reverts.
 #[tokio::test(flavor = "current_thread")]
 async fn backlog_revert_refuses_a_card_whose_kill_the_runtime_keeps_pg() {
-    use crate::services::discord::host_teardown_gate::test_support as host;
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let runtime_root = tempfile::TempDir::new().expect("runtime root");
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
@@ -1381,7 +1373,7 @@ async fn backlog_revert_refuses_a_card_whose_kill_the_runtime_keeps_pg() {
     )
     .unwrap();
     state.config = Arc::new(config);
-    let (shared, registry) = host::runtime(&pool).await;
+    let (shared, registry) = host_runtime::runtime(&pool).await;
     state.health_registry = Some(registry);
     for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
         .into_iter()
@@ -1443,7 +1435,6 @@ async fn backlog_revert_refuses_a_card_whose_kill_the_runtime_keeps_pg() {
 #[test]
 fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
     use crate::services::discord::health::resume_ports;
-    use crate::services::discord::host_teardown_gate::test_support as host;
     use crate::services::provider::ProviderKind;
     use crate::services::session_resume::{
         ResumePreviousOptions, ResumeRebindError, catalog::scope_claude_home_for_tests,
@@ -1456,7 +1447,7 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
     crate::services::tui_prompt_dedupe::run_serial_test(async {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-        let (shared, registry) = host::runtime(&pool).await;
+        let (shared, registry) = host_runtime::runtime(&pool).await;
         let (old_cwd, target_cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let target_sid = "99999999-9999-9999-9999-999999999999";
         let claude_home = resume_transcript_home(target_cwd.path(), target_sid);
@@ -1567,7 +1558,6 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn routine_teardown_kept_by_the_host_guard_disconnects_nothing_pg() {
     use crate::services::discord::health::routine_ports::build_routine_session_controller;
-    use crate::services::discord::host_teardown_gate::test_support as host;
     use crate::services::routines::RoutineSessionCommand::Kill;
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let runtime_root = tempfile::TempDir::new().expect("runtime root");
@@ -1578,7 +1568,7 @@ async fn routine_teardown_kept_by_the_host_guard_disconnects_nothing_pg() {
     let sql = "INSERT INTO agents (id, name, provider, discord_channel_cc)
                VALUES ('r-agent', 'routine guard', 'claude', '6551000')";
     exec(&pool, sql, &[]).await;
-    let (shared, registry) = host::runtime(&pool).await;
+    let (shared, registry) = host_runtime::runtime(&pool).await;
     let controller = build_routine_session_controller(Arc::new(pool.clone()), Some(registry));
     let host_name = crate::services::platform::hostname_short();
     for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
@@ -1693,7 +1683,6 @@ async fn run_other(
     name: &str,
     moved: Moved,
 ) -> String {
-    use crate::services::discord::host_teardown_gate::test_support as host;
     let other = format!("{name}-b");
     let (running, hosted) = match moved {
         Moved::Hosted => (other.as_str(), Some(other.as_str())),
@@ -1714,7 +1703,6 @@ async fn untouched(
     other: &str,
     rows: &[(&str, &str, &str)],
 ) -> Vec<String> {
-    use crate::services::discord::host_teardown_gate::test_support as host;
     let other_key = host::channel_key(shared, other);
     let mut seen = vec![snapshot(pool, "sessions", "session_key", &[&other_key]).await];
     for (table, column, id) in rows {
@@ -1734,7 +1722,6 @@ fn assert_refused_untouched(
     before: Vec<String>,
     after: Vec<String>,
 ) {
-    use crate::services::discord::host_teardown_gate::test_support as host;
     assert_eq!(after, before, "{case}: nothing changes");
     assert!(!host::stop_recorded(channel), "{case}: no stop is recorded");
     let alive = names.iter().all(|name| tmux.alive(name));
@@ -1745,7 +1732,6 @@ fn assert_refused_untouched(
 /// A card's legacy session whose channel's runtime runs another session is refused whole.
 #[tokio::test(flavor = "current_thread")]
 async fn backlog_revert_refuses_a_card_whose_runtime_runs_another_session_pg() {
-    use crate::services::discord::host_teardown_gate::test_support as host;
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let runtime_root = tempfile::TempDir::new().expect("runtime root");
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
@@ -1769,7 +1755,7 @@ async fn backlog_revert_refuses_a_card_whose_runtime_runs_another_session_pg() {
     )
     .unwrap();
     state.config = Arc::new(config);
-    let (shared, registry) = host::runtime(&pool).await;
+    let (shared, registry) = host_runtime::runtime(&pool).await;
     state.health_registry = Some(registry);
     for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
         .into_iter()
@@ -1812,7 +1798,6 @@ async fn backlog_revert_refuses_a_card_whose_runtime_runs_another_session_pg() {
 #[test]
 fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
     use crate::services::discord::health::resume_ports;
-    use crate::services::discord::host_teardown_gate::test_support as host;
     use crate::services::session_resume::{
         ResumePreviousOptions, ResumeRebindError, catalog::scope_claude_home_for_tests,
         perform_resume_rebind,
@@ -1824,7 +1809,7 @@ fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
     crate::services::tui_prompt_dedupe::run_serial_test(async {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-        let (shared, registry) = host::runtime(&pool).await;
+        let (shared, registry) = host_runtime::runtime(&pool).await;
         let (old_cwd, target_cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let opts = ResumePreviousOptions {
             session_id: Some("99999999-9999-9999-9999-999999999999".to_string()),
@@ -1895,7 +1880,7 @@ async fn routine_teardown_of_a_thread_running_another_session_disconnects_nothin
     let sql = "INSERT INTO agents (id, name, provider, discord_channel_cc)
                VALUES ('r-agent', 'routine guard', 'claude', '6551000')";
     exec(&pool, sql, &[]).await;
-    let host = crate::services::discord::host_teardown_gate::test_support::runtime(&pool);
+    let host = host_runtime::runtime(&pool);
     let (shared, registry) = host.await;
     let controller = build_routine_session_controller(Arc::new(pool.clone()), Some(registry));
     let host_name = crate::services::platform::hostname_short();
@@ -2008,7 +1993,6 @@ async fn routine_teardown_of_a_thread_running_another_session_disconnects_nothin
 /// channel session carries the same tmux name under a Herdr row keeps its turn and watcher.
 #[tokio::test(flavor = "current_thread")]
 async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() {
-    use crate::services::discord::host_teardown_gate::test_support as host;
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let runtime_root = tempfile::TempDir::new().expect("runtime root");
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
@@ -2016,7 +2000,7 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
     let mut state = test_state(pool.clone());
-    let (shared, registry) = host::runtime(&pool).await;
+    let (shared, registry) = host_runtime::runtime(&pool).await;
     state.health_registry = Some(registry);
     let host_name = crate::services::platform::hostname_short();
     for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]

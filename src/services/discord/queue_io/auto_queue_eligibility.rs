@@ -6,7 +6,7 @@ use crate::services::turn_orchestrator::prefix::{self, Prefix};
 
 /// What one look at a channel found for the queued-only lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum QueuedReach {
+pub enum QueuedReach {
     /// The switch or the channel gate is closed: nothing beyond the entry point's own rule runs.
     Closed,
     /// Nothing typable is ready to paste, or the channel is held by recovery or cleanup.
@@ -43,7 +43,7 @@ fn held(
 
 /// The switch is read first: closed, no REST call, classifier read or claim follows. The gate is
 /// then asked with the channel's actual parent, over `http` or, for `None`, the runtime's handle.
-pub(in crate::services::discord) async fn queued_reach(
+pub async fn queued_reach(
     http: Option<&Arc<serenity::Http>>,
     shared: &SharedData,
     provider: &ProviderKind,

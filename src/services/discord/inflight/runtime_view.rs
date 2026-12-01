@@ -9,12 +9,12 @@ use crate::services::discord::replay_policy::row::ReplayRow;
 use crate::services::provider::ProviderKind;
 
 /// Installs the read-only Codex row load before any command can reach an absence check.
-pub(crate) fn install_codex_absence_reader() {
+pub fn install_codex_absence_reader() {
     row::install(read_codex_row);
 }
 
 /// Installs the inflight-store probes engine code reaches without naming this store.
-pub(crate) fn install_engine_probes() {
+pub fn install_engine_probes() {
     crate::services::dispatches::thread_archive_defer::install(
         crate::services::discord::has_fresh_inflight_for_channel,
     );

@@ -758,7 +758,7 @@ pub(super) async fn handle_no_result_exits(
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) async fn exercise_fresh_idle_with_row(
+pub async fn exercise_fresh_idle_with_row(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::Http>,
     row: &InflightTurnState,

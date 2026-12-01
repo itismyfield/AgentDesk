@@ -243,7 +243,7 @@ async fn herdr_restart_reconcile_reads_the_row_and_changes_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
     let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
-    let seed = crate::services::discord::host_key_derivation::tests::seed_row;
+    let seed = crate::services::discord::host_key_derivation::test_support::seed_row;
     let key_of = |n: u64| {
         let name = format!("AgentDesk-claude-p7r-reconcile-{n}");
         let claude = ProviderKind::Claude;

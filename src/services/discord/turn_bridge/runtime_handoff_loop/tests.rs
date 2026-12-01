@@ -1,31 +1,13 @@
-pub(in crate::services::discord) use super::handoff_fixture_test_support::dispatch_process_handoff;
 use super::handoff_fixture_test_support::dispatch_process_handoff_with_pin;
+pub(in crate::services::discord) use super::handoff_fixture_test_support::{
+    dispatch_process_handoff, runtime_seed,
+};
 use super::*;
 use crate::services::discord::inflight::{
     GuardedSaveOutcome, load_inflight_state, save_inflight_state,
 };
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
-
-pub(in crate::services::discord) fn runtime_seed(
-    provider: ProviderKind,
-    channel_id: u64,
-) -> InflightTurnState {
-    InflightTurnState::new(
-        provider,
-        channel_id,
-        Some("adk-4259-r2".to_string()),
-        343_742_347_365_974_026,
-        77_010,
-        18,
-        "runtime handoff".to_string(),
-        Some("provider-session-before-handoff".to_string()),
-        None,
-        Some("/seeded/runtime-output.jsonl".to_string()),
-        None,
-        512,
-    )
-}
 
 #[cfg(unix)]
 fn live_watcher_handle(tmux_session_name: &str, output_path: &str) -> TmuxWatcherHandle {

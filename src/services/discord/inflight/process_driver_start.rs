@@ -7,14 +7,14 @@ use crate::services::turn_host::TurnHost;
 /// Who started the turn. Headless intake already ran managed providers without a runtime on the
 /// process driver; Discord intake leaves those starts out of the suppression scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum StartEntry {
+pub enum StartEntry {
     Headless,
     DiscordIntake,
 }
 
 /// Sets `headless_process_start` when the start runs on a process driver: an explicit process
 /// backend, or a provider without a managed tmux backend (agy, grok, opencode). TUI/Herdr stay false.
-pub(in crate::services::discord) fn stamp_process_driver_start(
+pub fn stamp_process_driver_start(
     state: &mut InflightTurnState,
     host: &TurnHost,
     entry: StartEntry,

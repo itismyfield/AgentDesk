@@ -11,14 +11,14 @@ use crate::services::claude_tui::owner_input;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, SeedStopAuthority};
 
 /// One attempt's input as the actor prepared it; the frame may carry several sources.
-pub(crate) struct PreparedPayload {
-    pub(crate) frame: String,
-    pub(crate) sources: Vec<String>,
-    pub(crate) attempt: serde_json::Value,
+pub struct PreparedPayload {
+    pub frame: String,
+    pub sources: Vec<String>,
+    pub attempt: serde_json::Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Completion {
+pub enum Completion {
     /// Content and Enter went, whether or not the transcript receipt was observed.
     Submitted,
     /// No key reached the pane for a reason a later look may clear; the original waits at the
@@ -38,7 +38,7 @@ pub(crate) enum Completion {
 }
 
 /// The refusal of a pane showing a modal: the original is held at the front, not retained.
-pub(crate) const MODAL: &str = "Modal";
+pub const MODAL: &str = "Modal";
 
 /// Classifies the leaf's no-key evidence before the owner commits custody.
 fn refused(reason: String, wait: Wait, pre_key_hold: bool) -> Completion {
@@ -78,7 +78,7 @@ fn codex_waits(veto: crate::services::codex_tui::busy_inject::Veto) -> Wait {
 }
 
 /// A refusal before any key, marked so a caller never takes it for a write that may have landed.
-pub(crate) fn unsent(error: String) -> String {
+pub fn unsent(error: String) -> String {
     match error.starts_with("NotSent(") {
         true => error,
         false => format!("NotSent({error:?})"),
@@ -86,17 +86,17 @@ pub(crate) fn unsent(error: String) -> String {
 }
 
 /// Whether a failed attempt surely put no content in the pane; anything else may have.
-pub(crate) fn surely_unsent(error: &str) -> bool {
+pub fn surely_unsent(error: &str) -> bool {
     error.starts_with("NotSent(") || error.starts_with("Failed(")
 }
 
-pub(crate) type Leaf = Box<dyn FnOnce(String) -> Result<Completion, String> + Send>;
-pub(crate) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+pub type Leaf = Box<dyn FnOnce(String) -> Result<Completion, String> + Send>;
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// Runs `leaf` on the reserved head and settles it: Submitted delivers, a proven NotSent returns
 /// to custody or, under a modal, to the front, a proven Refused ends for good, anything else
 /// leaves the head Unknown.
-pub(crate) async fn run(
+pub async fn run(
     mailbox: &ChannelMailboxHandle,
     clock: Clock,
     leaf: Leaf,
@@ -198,7 +198,7 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(value: serde_json::Value) ->
 }
 
 /// Raises the original's notice if its draft could not be parked.
-pub(crate) type DraftNotice = Box<dyn FnOnce() + Send>;
+pub type DraftNotice = Box<dyn FnOnce() + Send>;
 
 /// Leaves a read of the Claude pane that refused under a screen Enter may not submit on, so its
 /// recovery wakes the drive.
@@ -244,7 +244,7 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completio
 }
 
 /// An idle Claude tmux pane: main's warm submission, whose stash the owner scope admits.
-pub(crate) fn idle_claude(
+pub fn idle_claude(
     pane: busy_inject::Pane,
     session: String,
     channel: u64,
@@ -294,7 +294,7 @@ pub(crate) fn idle_claude(
 
 /// The first prompt a driver handed over, mapped as the cold submit ends; a Herdr pane's physical
 /// writer is bound before the owner's first ready, so no fallback key is ever pinned.
-pub(crate) fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Leaf {
+pub fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Leaf {
     use crate::services::claude_tui::guarded_outcome::SubmissionError;
     Box::new(move |frame| {
         if let Some(Err(refused)) = writer.as_deref().map(owner_input::bind_writer) {
@@ -335,9 +335,9 @@ mod codex;
 #[path = "effect/herdr_fixture_tests.rs"]
 mod herdr;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use claude::pause_capture as pause_claude_capture;
-pub(crate) use claude::{BusyClaude, ProbeGuard};
-pub(crate) use codex::{BusyCodex, BusyCodexHerdr, CodexInput, idle_codex};
+pub use claude::pause_capture as pause_claude_capture;
+pub use claude::{BusyClaude, ProbeGuard};
+pub use codex::{BusyCodex, BusyCodexHerdr, CodexInput, idle_codex};
 
 #[cfg(test)]
 #[path = "effect_tests.rs"]

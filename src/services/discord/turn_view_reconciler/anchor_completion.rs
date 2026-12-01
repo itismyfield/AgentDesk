@@ -20,7 +20,7 @@ pub(in crate::services::discord) fn should_complete_tui_direct_anchor_lifecycle(
 
 /// #3174: outcome of the relay's deferred ⏳-completion drain decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum DeferredAnchorCompletionDrain {
+pub enum DeferredAnchorCompletionDrain {
     /// No matching marker for this turn — common path, do nothing.
     NoMarker,
     /// A matching marker was present AND command_http is available: the marker
@@ -46,7 +46,7 @@ pub(in crate::services::discord) enum DeferredAnchorCompletionDrain {
 /// This decision runs against the real shared dedupe state, so an
 /// integration-style test that records a matching marker and calls this function
 /// observes the production consume/fail-open behaviour directly.
-pub(in crate::services::discord) fn decide_deferred_anchor_completion_drain(
+pub fn decide_deferred_anchor_completion_drain(
     provider: &str,
     tmux_session_name: &str,
     turn_lease_generation: u64,
@@ -119,7 +119,7 @@ async fn finish_anchor_completion(
     Some(anchor)
 }
 
-pub(in crate::services::discord) async fn complete_tui_direct_prompt_anchor_lifecycle_if_present(
+pub async fn complete_tui_direct_prompt_anchor_lifecycle_if_present(
     shared: &std::sync::Arc<super::super::SharedData>,
     provider: &str,
     tmux_session_name: &str,

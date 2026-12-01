@@ -15,7 +15,7 @@ use crate::services::scheduled_messages::turn_completion::{
 /// Launch-time scheduled-delivery facts of an inflight turn.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(in crate::services::discord) enum ScheduledTurnMark {
+pub enum ScheduledTurnMark {
     /// An older row without a mark; isolation is resolved from its delivery.
     #[default]
     Legacy,
@@ -31,7 +31,7 @@ pub(in crate::services::discord) enum ScheduledTurnMark {
 impl ScheduledTurnMark {
     /// The mark of a headless turn. `isolated` is the snapshot label that also
     /// derived the turn's isolated session key.
-    pub(in crate::services::discord) fn at_headless_start(
+    pub fn at_headless_start(
         metadata: Option<&serde_json::Value>,
         turn_id: String,
         isolated: bool,
@@ -69,14 +69,14 @@ impl ScheduledTurnMark {
     }
 
     /// Whether this turn may own a delivery outcome at all.
-    pub(in crate::services::discord) fn may_settle(&self) -> bool {
+    pub fn may_settle(&self) -> bool {
         !matches!(self, Self::NotScheduled)
     }
 }
 
 /// Whether a completion may write the channel's shared state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum ChannelEffects {
+pub enum ChannelEffects {
     Allowed,
     Suppressed,
 }
@@ -164,7 +164,7 @@ pub(in crate::services::discord) static SKIP_FALLBACK_SETTLE: std::sync::atomic:
     std::sync::atomic::AtomicBool::new(false);
 #[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    pub(in crate::services::discord) static SKIP_FALLBACK_SETTLE_IN_TASK: ();
+    pub static SKIP_FALLBACK_SETTLE_IN_TASK: ();
 }
 
 /// Whether a late fallback settle runs; always true outside tests.
@@ -180,7 +180,7 @@ pub(in crate::services::discord) fn fallback_settle_enabled() -> bool {
 
 /// The result of settling one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum Settlement {
+pub enum Settlement {
     /// The delivery row holds this turn's outcome (new or earlier record).
     Evidence,
     /// No running delivery owns this turn.
@@ -221,7 +221,7 @@ where
 }
 
 /// Record `outcome` for the turn this row belongs to.
-pub(in crate::services::discord) async fn settle(
+pub async fn settle(
     pool: Option<&PgPool>,
     state: &InflightTurnState,
     outcome: Option<ScheduledTurnOutcome>,

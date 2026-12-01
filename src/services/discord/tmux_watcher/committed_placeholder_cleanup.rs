@@ -27,28 +27,27 @@ pub(in crate::services::discord) fn reconcile_committed_placeholder_cleanup(
 /// the shared transport/session identity of the edit-failed range plus the
 /// watcher send-arm locals the guarded reconciliation may clear. Grouped so the
 /// helper stays under the structural argument-count ratchet without an allow.
-pub(in crate::services::discord) struct CommittedEditFailureReconcileCtx<'a> {
-    pub(in crate::services::discord) http: &'a Arc<serenity::Http>,
-    pub(in crate::services::discord) shared: &'a Arc<SharedData>,
-    pub(in crate::services::discord) provider: &'a ProviderKind,
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) tmux_session_name: &'a str,
-    pub(in crate::services::discord) msg_id: MessageId,
-    pub(in crate::services::discord) inflight_before_relay:
-        Option<&'a crate::services::discord::InflightTurnState>,
-    pub(in crate::services::discord) range: (u64, u64),
-    pub(in crate::services::discord) response_sent_offset: usize,
-    pub(in crate::services::discord) edit_error: String,
-    pub(in crate::services::discord) direct_send_delivered: &'a mut bool,
-    pub(in crate::services::discord) tui_direct_anchor_terminal_body_visible: &'a mut bool,
-    pub(in crate::services::discord) placeholder_msg_id: &'a mut Option<MessageId>,
-    pub(in crate::services::discord) placeholder_from_restored_inflight: &'a mut bool,
-    pub(in crate::services::discord) last_edit_text: &'a mut String,
-    pub(in crate::services::discord) cleanup_source: &'static str,
-    pub(in crate::services::discord) record_source: &'static str,
+pub struct CommittedEditFailureReconcileCtx<'a> {
+    pub http: &'a Arc<serenity::Http>,
+    pub shared: &'a Arc<SharedData>,
+    pub provider: &'a ProviderKind,
+    pub channel_id: ChannelId,
+    pub tmux_session_name: &'a str,
+    pub msg_id: MessageId,
+    pub inflight_before_relay: Option<&'a crate::services::discord::InflightTurnState>,
+    pub range: (u64, u64),
+    pub response_sent_offset: usize,
+    pub edit_error: String,
+    pub direct_send_delivered: &'a mut bool,
+    pub tui_direct_anchor_terminal_body_visible: &'a mut bool,
+    pub placeholder_msg_id: &'a mut Option<MessageId>,
+    pub placeholder_from_restored_inflight: &'a mut bool,
+    pub last_edit_text: &'a mut String,
+    pub cleanup_source: &'static str,
+    pub record_source: &'static str,
 }
 
-pub(in crate::services::discord) async fn reconcile_already_committed_after_edit_failure(
+pub async fn reconcile_already_committed_after_edit_failure(
     ctx: CommittedEditFailureReconcileCtx<'_>,
 ) {
     let CommittedEditFailureReconcileCtx {
@@ -107,7 +106,7 @@ pub(in crate::services::discord) async fn reconcile_already_committed_after_edit
 }
 
 /// Reconcile streamed copies only after the existing terminal plan confirms delivery.
-pub(in crate::services::discord) struct ConfirmedPreviewCleanup<'a> {
+pub struct ConfirmedPreviewCleanup<'a> {
     pub http: &'a Arc<serenity::Http>,
     pub shared: &'a Arc<SharedData>,
     pub provider: &'a ProviderKind,
@@ -122,9 +121,7 @@ pub(in crate::services::discord) struct ConfirmedPreviewCleanup<'a> {
     pub frozen: &'a mut Vec<MessageId>,
 }
 
-pub(in crate::services::discord) async fn reconcile_confirmed_preview(
-    ctx: ConfirmedPreviewCleanup<'_>,
-) {
+pub async fn reconcile_confirmed_preview(ctx: ConfirmedPreviewCleanup<'_>) {
     let load_current = || {
         let current = crate::services::discord::inflight::load_inflight_state(
             ctx.provider,

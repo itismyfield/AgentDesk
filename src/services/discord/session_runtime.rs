@@ -8,7 +8,7 @@ mod restore_cwd;
 mod worktree;
 
 use self::channel_routing::choose_restore_channel_name;
-pub(super) use self::channel_routing::{
+pub use self::channel_routing::{
     RuntimeChannelBindingStatus, checked_thread_parent, provider_handles_channel,
     resolve_channel_category, resolve_channel_name, resolve_is_dm_channel,
     resolve_runtime_channel_binding_status, resolve_thread_parent, synthetic_thread_channel_name,
@@ -20,20 +20,20 @@ use self::restore_cwd::restore_thread_worktree_path_from_db;
 use self::restore_cwd::{
     correct_session_cwd_to_tmux, reconcile_recovery_cwd, restore_session_cwd_from_db,
 };
-pub(super) use self::restore_cwd::{
+pub use self::restore_cwd::{
     db_cwd_is_reusable_worktree, select_restored_session_path, session_path_is_usable,
 };
-pub(super) use self::worktree::{
+pub use self::worktree::{
     WorktreeInfo, cleanup_git_worktree, create_git_worktree, detect_worktree_conflict,
     reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
 };
 use self::worktree::{is_managed_worktree_path, sync_inflight_worktree_context};
 
 use crate::services::engine_runtime::session::EngineSession;
-pub(super) use crate::services::engine_runtime::session::EngineSession as DiscordSession;
+pub use crate::services::engine_runtime::session::EngineSession as DiscordSession;
 
 /// Return the usable path, or log and clear the stale path and worktree.
-pub(super) fn validated_path(
+pub fn validated_path(
     session: &mut EngineSession,
     channel_id: impl std::fmt::Display,
 ) -> Option<String> {
@@ -61,7 +61,7 @@ pub(super) fn validated_path(
 /// rebind). Creates the session entry when the channel has none yet.
 ///
 /// Returns the previously-bound `(current_path, session_id)` for logging.
-pub(in crate::services::discord) async fn rebind_channel_session(
+pub async fn rebind_channel_session(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -101,7 +101,7 @@ pub(in crate::services::discord) async fn rebind_channel_session(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn resume_launch_state_for_tests(
+pub async fn resume_launch_state_for_tests(
     shared: &SharedData,
     channel_id: ChannelId,
 ) -> Option<(Option<String>, String)> {
@@ -114,7 +114,7 @@ pub(crate) async fn resume_launch_state_for_tests(
 }
 
 /// Auto-restore session from bot_settings.json if not in memory
-pub(super) async fn auto_restore_session(
+pub async fn auto_restore_session(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     serenity_ctx: &serenity::prelude::Context,
@@ -122,7 +122,7 @@ pub(super) async fn auto_restore_session(
     auto_restore_session_with_dm_hint(shared, channel_id, serenity_ctx, None).await;
 }
 
-pub(super) async fn auto_restore_session_with_dm_hint(
+pub async fn auto_restore_session_with_dm_hint(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     serenity_ctx: &serenity::prelude::Context,
@@ -147,7 +147,7 @@ pub(super) async fn auto_restore_session_with_dm_hint(
 /// silently no-ops on unowned channels and the channel stops responding
 /// after a dcserver restart drops the in-memory session map (#1190 followup,
 /// agentless direct sessions regression observed 2026-04-26).
-pub(super) async fn auto_restore_session_force(
+pub async fn auto_restore_session_force(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     serenity_ctx: &serenity::prelude::Context,
@@ -376,7 +376,7 @@ pub(super) async fn auto_restore_session_force(
 /// Create a lightweight session for a thread, bootstrapped from the parent channel's path.
 /// The session's `channel_name` uses `{parent_channel}-t{thread_id}` so the derived
 /// tmux session name stays short and unique instead of using the full thread title.
-pub(super) async fn bootstrap_thread_session(
+pub async fn bootstrap_thread_session(
     shared: &Arc<SharedData>,
     thread_channel_id: ChannelId,
     parent_path: &str,

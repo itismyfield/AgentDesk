@@ -16,31 +16,6 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 
 impl ProducerPane {
-    /// Sends hook `event` through the receiver's binding judgment, published `secs` after launch.
-    pub(crate) fn http(
-        &self,
-        event: &str,
-        source: Option<&str>,
-        command: &str,
-        session: &str,
-        path: &Path,
-        secs: i64,
-    ) -> IngressOutcome {
-        let payload = serde_json::json!({ "source": source, "transcript_path": path });
-        let at = self.base + TimeDelta::seconds(secs);
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(RELAY_PUBLISHED_AT_HEADER, at.to_rfc3339().parse().unwrap());
-        crate::services::tui_prompt_dedupe::clear_claude_session_rotation(self.tmux);
-        observe_binding_hook(
-            "claude",
-            event,
-            Some(command),
-            Some(session),
-            &payload,
-            &headers,
-        )
-    }
-
     fn history(&self) -> crate::services::claude_tui::source_verify::SourceHistory {
         let marker = crate::services::tmux_common::session_temp_path(self.tmux, "spawn_nonce");
         let nonce = std::fs::read_to_string(marker).unwrap();

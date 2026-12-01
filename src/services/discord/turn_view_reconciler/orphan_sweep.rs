@@ -55,7 +55,7 @@ const ORPHAN_TUI_ANCHOR_MIN_AGE_SECS: u64 = 900;
 /// pending-removal across restart, a marker that never landed). Conservative by
 /// construction — an active turn or a valid marker always defers to the primary
 /// reconcilers; removal uses the persisted `@me` that added the `⏳` (#3164).
-pub(in crate::services::discord) async fn sweep_orphan_tui_anchor_reactions(
+pub async fn sweep_orphan_tui_anchor_reactions(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> usize {

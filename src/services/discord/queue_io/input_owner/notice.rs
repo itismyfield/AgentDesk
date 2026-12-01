@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 /// Posts every owed retained notice and marks the attempted ones; the outbox's persistent dedupe
 /// keeps a repeat after a crash, a restart or an attemptless entry to one post.
-pub(crate) async fn drain(
+pub async fn drain(
     pool: &sqlx::PgPool,
     handle: &ChannelMailboxHandle,
     provider: &str,
@@ -119,7 +119,7 @@ async fn tell(
 mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn drain_synchronously_for_tests(
+pub async fn drain_synchronously_for_tests(
     pool: &sqlx::PgPool,
     handle: &ChannelMailboxHandle,
     provider: &str,

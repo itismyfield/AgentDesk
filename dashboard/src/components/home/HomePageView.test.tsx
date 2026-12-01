@@ -50,6 +50,7 @@ describe("HomePageView stale session cleanup", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.clearAllMocks();
+    setSessionsMock.mockReset();
     usePolledMock.mockImplementation(() => ({ data: null, failed: false, at: 1 }));
     mockSessions = [];
     mockKanbanCards = [];
@@ -86,7 +87,7 @@ describe("HomePageView stale session cleanup", () => {
 
     expect(cleanupStaleIdleSession).toHaveBeenCalledWith(agKey);
     expect(reconcileStaleSessionTurn).not.toHaveBeenCalled();
-    expect(getDispatchedSessions).toHaveBeenCalledWith(true, { suppressErrorToast: true, maxRetries: 0 });
+    expect(getDispatchedSessions).toHaveBeenCalledWith(true, { suppressErrorToast: true, maxRetries: 0, shareInflight: false });
     await act(async () => root.unmount());
   });
 
@@ -119,6 +120,70 @@ describe("HomePageView stale session cleanup", () => {
     expect(reconcileStaleSessionTurn).toHaveBeenCalledWith(busyKey);
     expect(container.querySelector('[data-testid="home-triage-stale-session"]')).toBeTruthy();
     await act(async () => root.unmount());
+  });
+
+  describe("after a stalled turn is reconciled", () => {
+    const row = (over: Partial<Record<keyof DispatchedSession, unknown>> = {}) => ({
+      id: "99", session_key: "claude/x/mac:lane", name: "lane", provider: "claude", status: "turn_active",
+      linked_agent_id: null, last_seen_at: TEN_DAYS_AGO, connected_at: null, ...over,
+    }) as unknown as DispatchedSession;
+    const ONE_DAY_AGO = new Date(Date.now() - 86_400_000).toISOString();
+
+    it.each([
+      ["hides the row that was reconciled", {}, 0],
+      ["warns about the same session left idle for 7+ days", { refetched: row({ status: "idle" }) }, 1],
+      ["warns about a new stalled session with the same key", { refetched: row({ id: "100" }) }, 1],
+      ["keeps a signal that arrived before the response", { during: row({ last_seen_at: ONE_DAY_AGO }) }, 1],
+    ] as Array<[string, { refetched?: DispatchedSession; during?: DispatchedSession }, number]>)("%s", async (_name, { refetched, during }, alerts) => {
+      mockSessions = [row()];
+      setSessionsMock.mockImplementation((next) => { mockSessions = typeof next === "function" ? next(mockSessions) : next; });
+      vi.mocked(reconcileStaleSessionTurn).mockImplementationOnce(async () => {
+        if (during) mockSessions = [during];
+        return { ok: true, reconciled: true };
+      });
+      vi.mocked(getDispatchedSessions).mockImplementationOnce(() => refetched ? Promise.resolve([refetched]) : new Promise(() => {}));
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      const page = () => (
+        <MemoryRouter>
+          <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={() => undefined} />
+        </MemoryRouter>
+      );
+      const stale = () => container.querySelectorAll('[data-testid="home-triage-stale-session"]').length;
+      await act(async () => root.render(page()));
+      expect(stale()).toBe(1);
+      await act(async () => [...container.querySelectorAll("button")].find((el) => el.textContent?.trim() === "정리")!.click());
+      await act(async () => root.render(page()));
+      expect(stale()).toBe(alerts);
+      await act(async () => root.unmount());
+    });
+  });
+
+  it("rereads sessions with a new request while an earlier cleanup's reread is still in flight", async () => {
+    const actual = await vi.importActual<typeof import("../../api/agentActivity")>("../../api/agentActivity");
+    vi.mocked(getDispatchedSessions).mockImplementationOnce(actual.getDispatchedSessions).mockImplementationOnce(actual.getDispatchedSessions);
+    vi.mocked(reconcileStaleSessionTurn).mockResolvedValueOnce({ ok: true, reconciled: true }).mockResolvedValueOnce({ ok: true, reconciled: true });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+    mockSessions = ["1", "2"].map((id) => ({
+      id, session_key: `claude/x/mac:lane-${id}`, name: `lane-${id}`, provider: "claude", status: "turn_active",
+      linked_agent_id: null, last_seen_at: TEN_DAYS_AGO, connected_at: null,
+    }) as unknown as DispatchedSession);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => root.render(
+      <MemoryRouter>
+        <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={() => undefined} />
+      </MemoryRouter>,
+    ));
+    const rereads = () => fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/api/dispatched-sessions?includeMerged=1")).length;
+    const cleanups = [...container.querySelectorAll("button")].filter((el) => el.textContent?.trim() === "정리");
+    expect(cleanups).toHaveLength(2);
+    await act(async () => cleanups[0].click());
+    expect(rereads()).toBe(1);
+    await act(async () => cleanups[1].click());
+    expect(rereads()).toBe(2);
+    await act(async () => root.unmount());
+    fetchSpy.mockRestore();
   });
 
   it("renders a single working agent monitor in 1-col grid and confirms turn stop via AlertDialog", async () => {

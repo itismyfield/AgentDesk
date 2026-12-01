@@ -2,13 +2,13 @@
 
 use super::*;
 
-pub(in crate::services::discord) struct StreamMessageReceiverAdapter {
+pub struct StreamMessageReceiverAdapter {
     rx: tokio::sync::mpsc::UnboundedReceiver<StreamMessage>,
     stop: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl StreamMessageReceiverAdapter {
-    pub(in crate::services::discord) async fn recv(&mut self) -> Option<StreamMessage> {
+    pub async fn recv(&mut self) -> Option<StreamMessage> {
         self.rx.recv().await
     }
 

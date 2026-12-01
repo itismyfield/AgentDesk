@@ -16,9 +16,9 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub(crate) struct Switch;
+pub struct Switch;
 impl Switch {
-    pub(crate) fn on() -> Self {
+    pub fn on() -> Self {
         HERDR_CANCEL_OVERRIDE.set(Some(true));
         Self
     }
@@ -32,25 +32,26 @@ impl Drop for Switch {
     }
 }
 
-pub(crate) struct Case {
-    pub(crate) shared: Arc<SharedData>,
-    pub(crate) token: Arc<CancelToken>,
-    pub(crate) provider: ProviderKind,
-    pub(crate) owner: HostedOwner,
-    pub(crate) channel: ChannelId,
-    pub(crate) path: PathBuf,
-    pub(crate) rig: HerdrRig,
-    pub(crate) record: HostedExecution,
+pub struct Case {
+    pub shared: Arc<SharedData>,
+    pub token: Arc<CancelToken>,
+    pub provider: ProviderKind,
+    pub owner: HostedOwner,
+    pub channel: ChannelId,
+    pub path: PathBuf,
+    pub rig: HerdrRig,
+    pub record: HostedExecution,
 }
 impl Case {
-    pub(crate) async fn new(
+    /// `make` builds the caller's runtime over `pool`.
+    pub async fn new(
+        make: fn(Option<sqlx::PgPool>) -> Arc<SharedData>,
         pool: &sqlx::PgPool,
         root: &Path,
         provider: ProviderKind,
         n: u64,
     ) -> Self {
-        let mut shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared = make(Some(pool.clone()));
         Arc::get_mut(&mut shared).expect("unshared case").provider = provider.clone();
         let channel = ChannelId::new(5_340_103_000 + n);
         let logical = format!("AgentDesk-{}-p10-stop-{n}", provider.as_str());
@@ -210,7 +211,7 @@ impl Case {
         case.screen(true);
         case
     }
-    pub(crate) fn screen(&self, busy: bool) {
+    pub fn screen(&self, busy: bool) {
         let text = match (&self.provider, busy) {
             (ProviderKind::Claude, true) => "· Actioning… (4m 7s · esc to interrupt)",
             (ProviderKind::Codex, true) => "• Working (1s • esc to interrupt)",
@@ -218,7 +219,7 @@ impl Case {
         };
         self.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":text,"revision":3,"truncated":false}}));
     }
-    pub(crate) async fn delivery(&self, reason: &str) -> HerdrDelivery {
+    pub async fn delivery(&self, reason: &str) -> HerdrDelivery {
         match admit_herdr_command(
             &self.token,
             Some(&self.token),
@@ -238,7 +239,7 @@ impl Case {
             Err(reason) => HerdrDelivery::NotSent(reason),
         }
     }
-    pub(crate) fn escapes(&self) -> usize {
+    pub fn escapes(&self) -> usize {
         let writes = self.rig.sends();
         for write in &writes {
             assert_eq!(write, &json!({"pane_id":PANE,"keys":["esc"]}));
@@ -253,8 +254,7 @@ impl Drop for Case {
 }
 
 /// Captures the command's structured events, excluding unrelated actor diagnostics.
-pub(crate) fn capture_stop_events() -> (Arc<Mutex<Vec<String>>>, tracing::subscriber::DefaultGuard)
-{
+pub fn capture_stop_events() -> (Arc<Mutex<Vec<String>>>, tracing::subscriber::DefaultGuard) {
     use tracing_subscriber::layer::SubscriberExt;
     struct Events(Arc<Mutex<Vec<String>>>);
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {

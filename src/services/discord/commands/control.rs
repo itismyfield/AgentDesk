@@ -10,6 +10,7 @@ use super::super::admin_host_guard::{ManagedReset, host_decision_of};
 use super::super::catch_up::retry_state::clear_channel_discarding_catch_up_backlog;
 use super::super::queue_io::{mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message};
 use super::config::claude_local_tui_relaunch_applies as relaunch_applies;
+use super::config::provider_settings::feature_settings_parent;
 use cancel_queued::autocomplete_cancel_queued;
 mod cancel_queued;
 use super::super::settings::save_bot_settings;
@@ -464,7 +465,7 @@ pub(super) async fn consume_reflected(
     // The launch reads fast mode from the channel's own setting, else from its thread parent's.
     let own = settings.channel_fast_modes.contains_key(&key)
         || settings.channel_codex_goals.contains_key(&key);
-    let parent = SharedData::feature_settings_parent(channel_id).filter(|_| !own);
+    let parent = feature_settings_parent(channel_id).filter(|_| !own);
     let fast_channel = parent.unwrap_or(channel_id);
     let fast = clear_fast_mode_reset_pending_for_provider(shared, fast_channel, provider);
     if fast {

@@ -14,7 +14,7 @@ pub(super) struct ProviderTurnInterruptPlan {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) struct ProviderTurnInterruptOutcome {
+pub struct ProviderTurnInterruptOutcome {
     pub tmux_session: Option<String>,
     pub sent_keys: bool,
     pub fallback_sigint_pid: Option<u32>,

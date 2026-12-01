@@ -14,7 +14,7 @@ use crate::services::engine_runtime::relay_state::coord::RelayState;
 /// outgoing/successor relay emission and exposes the confirmed-output watermark.
 /// Scope: intra-process only; restart-persistent dedupe remains in
 /// `InflightTurnState::last_watcher_relayed_offset`.
-pub(in crate::services) struct TmuxRelayCoord {
+pub struct TmuxRelayCoord {
     relay: RelayState,
     /// Cooperative replacement custody stays with the Discord wrapper.
     #[cfg(unix)]
@@ -23,7 +23,7 @@ pub(in crate::services) struct TmuxRelayCoord {
 }
 
 impl TmuxRelayCoord {
-    pub(in crate::services::discord) fn new(channel_id: ChannelId) -> Self {
+    pub fn new(channel_id: ChannelId) -> Self {
         let relay_slot = Arc::new(std::sync::atomic::AtomicU64::new(0));
         #[cfg(unix)]
         let cancel_handoffs = Default::default();
@@ -46,16 +46,15 @@ impl std::ops::Deref for TmuxRelayCoord {
 
 /// Set while the session-bound Discord relay supervisor runs.
 #[cfg(unix)]
-pub(in crate::services::discord) static SESSION_BOUND_DISCORD_DELIVERY_ENABLED: AtomicBool =
-    AtomicBool::new(false);
+pub static SESSION_BOUND_DISCORD_DELIVERY_ENABLED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn session_bound_discord_delivery_enabled() -> bool {
+pub fn session_bound_discord_delivery_enabled() -> bool {
     SESSION_BOUND_DISCORD_DELIVERY_ENABLED.load(Ordering::Acquire)
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn session_bound_discord_relay_can_own_terminal_delivery(
+pub fn session_bound_discord_relay_can_own_terminal_delivery(
     inflight: Option<&InflightTurnState>,
     tmux_session_name: &str,
 ) -> bool {

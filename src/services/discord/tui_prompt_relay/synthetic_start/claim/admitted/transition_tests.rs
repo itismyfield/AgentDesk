@@ -717,7 +717,7 @@ async fn synthetic_readoption_replaced_episode_7219() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn admitted_tui_claim_clears_the_recorded_idle_card_pg() {
-    use crate::services::discord::session_idle_cleanup::recap_cleanup_tests::{
+    use crate::services::discord::session_idle_cleanup::test_support::{
         assert_cleared, discord, seed_for_channel,
     };
     let root = tempfile::tempdir().unwrap();

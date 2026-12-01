@@ -12,7 +12,7 @@ use std::{
 };
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct BodySource(Value, bool);
+pub struct BodySource(Value, bool);
 
 // Only non-nonce POST ACKs establish an original Legacy creator; the bounded proof is process-local.
 static LEGACY_CREATES: LazyLock<Mutex<VecDeque<(u64, u64)>>> = LazyLock::new(Mutex::default);
@@ -39,7 +39,7 @@ pub(in crate::services::discord) fn created_by_legacy(channel: u64, message: u64
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) enum BodyOffer {
+pub enum BodyOffer {
     Body,
     Recovered,
     NonBody,
@@ -48,7 +48,7 @@ pub(in crate::services::discord) enum BodyOffer {
 }
 
 impl BodyOffer {
-    pub(in crate::services::discord) fn body(carries_body: bool) -> Self {
+    pub fn body(carries_body: bool) -> Self {
         if carries_body {
             Self::Body
         } else {
@@ -79,7 +79,7 @@ impl BodyOffer {
 }
 
 impl BodySource {
-    pub(in crate::services::discord) fn inherited() -> Self {
+    pub fn inherited() -> Self {
         Self(
             json!({"binding_mode":"UNKNOWN", "actual_runtime":"unknown",
             "session_temperature":"unknown", "source_incarnation":null,
@@ -89,7 +89,7 @@ impl BodySource {
         )
     }
 
-    pub(in crate::services::discord) fn captured(tag: Option<Value>) -> Self {
+    pub fn captured(tag: Option<Value>) -> Self {
         let tag = tag.filter(Value::is_object);
         let unknown = tag.as_ref().is_none_or(|tag| {
             tag["output_class"] == "UnknownBody"
@@ -130,7 +130,7 @@ impl BodySource {
         self
     }
 
-    pub(in crate::services::discord) fn from_state(state: &InflightTurnState) -> Self {
+    pub fn from_state(state: &InflightTurnState) -> Self {
         let binding = match state
             .runtime_kind
             .filter(|_| !state.runtime_kind_unknown_on_disk)
@@ -177,7 +177,7 @@ impl BodySource {
         source
     }
 
-    pub(in crate::services::discord) fn reason(mut self, reason: ClaimReason) -> Self {
+    pub fn reason(mut self, reason: ClaimReason) -> Self {
         self.0["reason"] = json!(reason);
         self
     }
@@ -198,7 +198,7 @@ impl BodySource {
         census_scope(Some(self.inherited_tag()), next).await
     }
 
-    pub(in crate::services::discord) fn observe<T>(
+    pub fn observe<T>(
         self,
         site: BodySite,
         offer: BodyOffer,
@@ -230,7 +230,7 @@ impl BodySource {
     }
 }
 
-pub(in crate::services::discord) async fn forward<T>(next: impl Future<Output = T>) -> T {
+pub async fn forward<T>(next: impl Future<Output = T>) -> T {
     census_scope(current_census(), next).await
 }
 

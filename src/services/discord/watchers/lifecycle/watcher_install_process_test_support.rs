@@ -48,11 +48,11 @@ case "$1" in
 esac
 "#;
 
-pub(in crate::services::discord) fn root() -> PathBuf {
+pub fn root() -> PathBuf {
     PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap())
 }
 
-pub(in crate::services::discord) fn isolated(module: &str, name: &str) -> bool {
+pub fn isolated(module: &str, name: &str) -> bool {
     if std::env::var_os(CHILD).is_some() {
         crate::services::discord::terminal_delivery_custody::install_dl_ports_for_tests();
         return true;
@@ -104,13 +104,13 @@ pub(in crate::services::discord) fn isolated(module: &str, name: &str) -> bool {
     false
 }
 
-pub(in crate::services::discord) fn list_sessions(sessions: &[&str]) {
+pub fn list_sessions(sessions: &[&str]) {
     std::fs::write(root().join("tmux-sessions"), sessions.join("\n")).unwrap();
 }
 
 /// A ready Codex composer for `session` on `capture-pane`. Writes must name its pane and a loaded
 /// buffer; typed or pasted text shows as the draft, and Enter on a non-empty draft submits it.
-pub(in crate::services::discord) fn ready_codex_composer(session: &str) {
+pub fn ready_codex_composer(session: &str) {
     std::fs::write(root().join("composer-target"), format!("={session}:")).unwrap();
     std::fs::write(
         root().join("composer"),
@@ -120,12 +120,12 @@ pub(in crate::services::discord) fn ready_codex_composer(session: &str) {
 }
 
 /// Every pane write the composer received, one command per line.
-pub(in crate::services::discord) fn pane_input() -> String {
+pub fn pane_input() -> String {
     std::fs::read_to_string(root().join("tmux-input")).unwrap_or_default()
 }
 
 /// Each whole draft Enter submitted to the composer's pane, in order.
-pub(in crate::services::discord) fn pane_submits() -> Vec<String> {
+pub fn pane_submits() -> Vec<String> {
     let submits = std::fs::read_to_string(root().join("tmux-submits")).unwrap_or_default();
     submits
         .split_terminator("\n--8<--\n")
@@ -133,7 +133,7 @@ pub(in crate::services::discord) fn pane_submits() -> Vec<String> {
         .collect()
 }
 
-pub(in crate::services::discord) fn pane(state: &str) {
+pub fn pane(state: &str) {
     std::fs::write(root().join("pane.next"), format!("{state}\n")).unwrap();
     std::fs::rename(root().join("pane.next"), root().join("pane")).unwrap();
 }

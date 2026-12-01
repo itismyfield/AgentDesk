@@ -73,7 +73,7 @@ pub(crate) async fn observe(notice: &OperatorNotice, cause: Option<&'static str>
 }
 
 /// `observe` as the managed-config upkeep's notice port, which cannot name this crate layer.
-pub(crate) fn observe_boxed<'a>(
+pub fn observe_boxed<'a>(
     notice: &'a OperatorNotice,
     cause: Option<&'static str>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = &'static str> + Send + 'a>> {
@@ -148,14 +148,14 @@ mod test_hooks {
     }
 
     /// Test-only: this thread's operator notices post through `send` instead of a provider bot.
-    pub(crate) fn send_on_this_thread(
+    pub fn send_on_this_thread(
         send: impl Fn(u64, String) -> Result<(), String> + Send + Sync + 'static,
     ) -> impl Drop {
         Restore(SENDER.with(|sender| sender.borrow_mut().replace(Arc::new(send))))
     }
 
     /// Test-only: a new process, where this fault's owner is gone and only its receipt is left.
-    pub(crate) fn restart_for_test(notice: &OperatorNotice) -> bool {
+    pub fn restart_for_test(notice: &OperatorNotice) -> bool {
         let mut owners = lock(&OPERATOR);
         let before = owners.len();
         owners.retain(|scope, _| scope.token_hash != notice.fault);
@@ -163,4 +163,4 @@ mod test_hooks {
     }
 }
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use test_hooks::{restart_for_test, send_on_this_thread};
+pub use test_hooks::{restart_for_test, send_on_this_thread};

@@ -4,10 +4,7 @@ use poise::serenity_prelude as serenity;
 
 /// Clear the stored provider session_id from DB for a given session_key.
 /// Called when the user runs /clear so the next turn doesn't resume a dead session.
-pub(in crate::services::discord) async fn clear_provider_session_id(
-    session_key: &str,
-    _api_port: u16,
-) {
+pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
     if let Err(err) = super::super::internal_api::clear_session_id(session_key).await {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!("  [{ts}] ⚠ clear_provider_session_id failed: {err}");
@@ -20,7 +17,7 @@ pub(in crate::services::discord) async fn clear_provider_session_id(
 
 /// The same selector clear written straight to PostgreSQL, the store the route itself writes, so
 /// a clear learns whether it landed without a running API.
-pub(in crate::services::discord) async fn clear_provider_session_id_pg(
+pub async fn clear_provider_session_id_pg(
     pool: &sqlx::PgPool,
     session_key: &str,
 ) -> Result<(), String> {
@@ -36,7 +33,7 @@ pub(in crate::services::discord) async fn clear_provider_session_id_pg(
 /// The executable selector stays in the legacy `claude_session_id` column for
 /// compatibility, while the raw observed provider session id travels through
 /// `session_id` and is persisted separately by the server route.
-pub(in crate::services::discord) async fn save_provider_session_id(
+pub async fn save_provider_session_id(
     session_key: &str,
     session_id: &str,
     raw_provider_session_id: Option<&str>,

@@ -6,55 +6,53 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum PreEmitGuardOutcome {
+pub enum PreEmitGuardOutcome {
     ContinueWatcherLoop,
     Proceed,
 }
 
-pub(in crate::services::discord) struct PreEmitGuardContext<'a> {
-    pub(in crate::services::discord) http: &'a Arc<serenity::Http>,
-    pub(in crate::services::discord) shared: &'a Arc<SharedData>,
-    pub(in crate::services::discord) channel_id: serenity::ChannelId,
-    pub(in crate::services::discord) watcher_provider: &'a ProviderKind,
-    pub(in crate::services::discord) tmux_session_name: &'a String,
-    pub(in crate::services::discord) output_path: &'a String,
-    pub(in crate::services::discord) paused: &'a Arc<AtomicBool>,
-    pub(in crate::services::discord) pause_epoch: &'a Arc<AtomicU64>,
-    pub(in crate::services::discord) captured_turn: Option<&'a InflightTurnState>,
-    pub(in crate::services::discord) cancel: &'a Arc<AtomicBool>,
-    pub(in crate::services::discord) turn_delivered: &'a Arc<AtomicBool>,
+pub struct PreEmitGuardContext<'a> {
+    pub http: &'a Arc<serenity::Http>,
+    pub shared: &'a Arc<SharedData>,
+    pub channel_id: serenity::ChannelId,
+    pub watcher_provider: &'a ProviderKind,
+    pub tmux_session_name: &'a String,
+    pub output_path: &'a String,
+    pub paused: &'a Arc<AtomicBool>,
+    pub pause_epoch: &'a Arc<AtomicU64>,
+    pub captured_turn: Option<&'a InflightTurnState>,
+    pub cancel: &'a Arc<AtomicBool>,
+    pub turn_delivered: &'a Arc<AtomicBool>,
 }
 
-pub(in crate::services::discord) struct PreEmitGuardLocals<'a> {
-    pub(in crate::services::discord) epoch_snapshot: u64,
-    pub(in crate::services::discord) monitor_auto_turn_deferred: bool,
-    pub(in crate::services::discord) placeholder_msg_id: Option<serenity::MessageId>,
-    pub(in crate::services::discord) turn_data_start_offset: u64,
-    pub(in crate::services::discord) current_offset: u64,
-    pub(in crate::services::discord) response_sent_offset: usize,
-    pub(in crate::services::discord) data_start_offset: u64,
-    pub(in crate::services::discord) stale_resume_detected: bool,
-    pub(in crate::services::discord) last_edit_text: &'a String,
+pub struct PreEmitGuardLocals<'a> {
+    pub epoch_snapshot: u64,
+    pub monitor_auto_turn_deferred: bool,
+    pub placeholder_msg_id: Option<serenity::MessageId>,
+    pub turn_data_start_offset: u64,
+    pub current_offset: u64,
+    pub response_sent_offset: usize,
+    pub data_start_offset: u64,
+    pub stale_resume_detected: bool,
+    pub last_edit_text: &'a String,
 }
 
-pub(in crate::services::discord) struct PreEmitGuardState<'a> {
-    pub(in crate::services::discord) monitor_auto_turn_claimed: &'a mut bool,
-    pub(in crate::services::discord) monitor_auto_turn_finished: &'a mut bool,
-    pub(in crate::services::discord) monitor_auto_turn_synthetic_msg_id:
-        &'a mut Option<serenity::MessageId>,
-    pub(in crate::services::discord) monitor_auto_turn_ledger_generation: &'a mut Option<u64>,
-    pub(in crate::services::discord) all_data: &'a mut String,
-    pub(in crate::services::discord) all_data_start_offset: &'a mut u64,
-    pub(in crate::services::discord) all_data_fully_mirrored_to_session_relay: &'a mut bool,
-    pub(in crate::services::discord) all_data_session_bound_relay_ack:
-        &'a mut Option<SessionBoundRelayAckTarget>,
-    pub(in crate::services::discord) all_data_first_forwarded_relay_sequence: &'a mut Option<u64>,
-    pub(in crate::services::discord) last_relayed_offset: &'a mut Option<u64>,
-    pub(in crate::services::discord) last_observed_generation_mtime_ns: &'a mut Option<i64>,
-    pub(in crate::services::discord) full_response: &'a mut String,
+pub struct PreEmitGuardState<'a> {
+    pub monitor_auto_turn_claimed: &'a mut bool,
+    pub monitor_auto_turn_finished: &'a mut bool,
+    pub monitor_auto_turn_synthetic_msg_id: &'a mut Option<serenity::MessageId>,
+    pub monitor_auto_turn_ledger_generation: &'a mut Option<u64>,
+    pub all_data: &'a mut String,
+    pub all_data_start_offset: &'a mut u64,
+    pub all_data_fully_mirrored_to_session_relay: &'a mut bool,
+    pub all_data_session_bound_relay_ack: &'a mut Option<SessionBoundRelayAckTarget>,
+    pub all_data_first_forwarded_relay_sequence: &'a mut Option<u64>,
+    pub last_relayed_offset: &'a mut Option<u64>,
+    pub last_observed_generation_mtime_ns: &'a mut Option<i64>,
+    pub full_response: &'a mut String,
 }
 
-pub(in crate::services::discord) async fn run_pre_emit_guard(
+pub async fn run_pre_emit_guard(
     context: &PreEmitGuardContext<'_>,
     locals: PreEmitGuardLocals<'_>,
     state: &mut PreEmitGuardState<'_>,

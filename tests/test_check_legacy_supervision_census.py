@@ -370,7 +370,7 @@ class DormantCensusTests(unittest.TestCase):
 
     def test_protected_function_renamed_or_deleted_fails(self):
         for edit in (lambda code: code.replace('fn confirm_at_boot(', 'fn confirm_on_boot(', 1),
-                     lambda code: code[:code.index('pub(in crate::services::discord) fn confirm_at_boot(')]):
+                     lambda code: code[:code.index('pub fn confirm_at_boot(')]):
             with self.subTest(edit=edit):
                 errors = self.protected_audit(self.TURN, edit)
                 self.assertEqual(len(errors), 1)

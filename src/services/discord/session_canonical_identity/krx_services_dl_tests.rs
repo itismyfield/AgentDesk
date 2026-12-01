@@ -5,7 +5,6 @@
 mod cluster_owner_record_output;
 #[path = "../../herdr_launch_tests.rs"]
 pub(crate) mod herdr_launch;
-pub(crate) mod intake_worker_executor_tests;
 mod krx_dedupe_dl_tests;
 #[path = "../../message_outbox/plain_tests.rs"]
 mod message_outbox_plain;

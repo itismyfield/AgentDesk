@@ -27,10 +27,10 @@ pub(super) struct DeliveryEpilogueState<'a> {
 }
 
 /// A recovery acknowledgement holds the existing range lease until its actor CAS finishes.
-pub(in crate::services::discord) struct NoVisibleResultLease(Option<BridgeDeliveryLease>);
+pub struct NoVisibleResultLease(Option<BridgeDeliveryLease>);
 
 impl NoVisibleResultLease {
-    pub(in crate::services::discord) fn acquire(
+    pub fn acquire(
         shared: &SharedData,
         owner: ChannelId,
         inflight: &InflightTurnState,

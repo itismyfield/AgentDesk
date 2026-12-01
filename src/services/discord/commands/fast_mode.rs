@@ -1,6 +1,7 @@
 use crate::services::provider::ProviderKind;
 
 use super::super::{Context, Error, check_auth};
+use super::config::provider_settings::ProviderSettingsExt;
 use super::config::{
     channel_fast_mode_setting, claude_local_tui_relaunch_applies, effective_provider_for_channel,
     fallback_channel_name_for_feature_toggle, native_fast_mode_supported,

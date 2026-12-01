@@ -38,12 +38,12 @@ use crate::services::provider::ProviderKind;
 
 mod abandon_guard;
 mod panel_shape;
-pub(in crate::services::discord) mod tick;
+pub mod tick;
 use abandon_guard::{
     AbandonedTmuxCleanupDecision, abandoned_tmux_cleanup_decision_for,
     finalize_owner_dead_cleanup_if_same_turn,
 };
-pub(super) use tick::spawn_placeholder_sweeper;
+pub use tick::spawn_placeholder_sweeper;
 
 /// Age (seconds since `updated_at`) at which a placeholder is treated as
 /// stalled. Below this threshold the sweeper does nothing.
@@ -71,12 +71,12 @@ pub(crate) const STALL_THRESHOLD_SECS: u64 = 300;
 /// cleanup of a 25-minute legitimate long-running tool is far worse
 /// than a 30-minute extra wait before the eventual safety-net abort,
 /// so the threshold is set conservatively high.
-pub(crate) const ABANDON_THRESHOLD_SECS: u64 = 1800;
+pub const ABANDON_THRESHOLD_SECS: u64 = 1800;
 
 /// Polling interval for `spawn_placeholder_sweeper`. Picked low enough that
 /// the stall transition is observed within ≤ ~1 polling delay, but high
 /// enough that we do not spam Discord edits on idle startups.
-pub(crate) const SWEEP_INTERVAL_SECS: u64 = 30;
+pub const SWEEP_INTERVAL_SECS: u64 = 30;
 
 /// Emit a low-volume liveness log even when no placeholder transitions were
 /// found. This keeps ops from confusing "healthy but idle" with "sweeper died".
@@ -91,7 +91,7 @@ pub(crate) const SWEEP_HEARTBEAT_INTERVAL_SWEEPS: u64 = 120;
 /// retry budget (#2428 H5) at boot. Recovery now needs more time to
 /// settle before the sweeper can safely classify a row as stalled
 /// without racing the recovery sweep itself.
-pub(crate) const INITIAL_DELAY_SECS: u64 = 180;
+pub const INITIAL_DELAY_SECS: u64 = 180;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SweepDecision {
@@ -272,7 +272,7 @@ pub(in crate::services::discord) async fn probe_placeholder_state(
 ///
 /// Anything else (real prose, code blocks, embeds rendered as text) is
 /// treated as a delivered response and protected from sweeper overwrite.
-pub(in crate::services::discord) fn is_message_still_placeholder(content: &str) -> bool {
+pub fn is_message_still_placeholder(content: &str) -> bool {
     const SPINNER_FRAMES: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
     let trimmed = content.trim_start();
@@ -320,7 +320,7 @@ pub(in crate::services::discord) fn is_message_still_placeholder(content: &str) 
 /// Run a single sweep pass for the given provider. Public for testability —
 /// callers in the bootstrap path schedule this on a fixed cadence via
 /// `spawn_placeholder_sweeper`.
-pub(in crate::services::discord) async fn run_placeholder_sweep_pass(
+pub async fn run_placeholder_sweep_pass(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -664,7 +664,7 @@ impl StalledEditKey {
 }
 
 #[derive(Debug, Default)]
-pub(in crate::services::discord) struct StalledEditTracker {
+pub struct StalledEditTracker {
     edited: HashSet<StalledEditKey>,
     pending: HashSet<StalledEditKey>,
 }
@@ -895,7 +895,7 @@ async fn sweep_orphan_status_panel(
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct SweepPassReport {
+pub struct SweepPassReport {
     pub scanned: usize,
     pub stalled: usize,
     pub abandoned: usize,

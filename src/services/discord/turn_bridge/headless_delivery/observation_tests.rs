@@ -2,7 +2,7 @@ use super::*;
 use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
 use crate::services::cluster::intake_router_hook::owner_record::output;
 use crate::services::discord::make_shared_data_for_tests;
-use crate::services::discord::outbound::raw_output::tests as recording;
+use crate::services::discord::outbound::raw_output::test_support as recording;
 use crate::services::discord::turn_bridge::stream_tick::rollover_guard::{
     GuardedRolloverEditOutcome, guarded_bridge_rollover_edit,
 };
@@ -684,7 +684,7 @@ async fn w17_direct_fallback_keeps_runtime_mode_while_journal_is_blocked() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn blocked_rollover_records_only_the_safe_replacement() {
-    use crate::services::discord::outbound::raw_output::tests as observation;
+    use crate::services::discord::outbound::raw_output::test_support as observation;
     use observation::{CHANNEL, Mock};
     if observation::isolated(
         concat!(
@@ -737,7 +737,7 @@ async fn blocked_rollover_records_only_the_safe_replacement() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn terminal_body_delivery_keeps_its_site_without_waiting_for_journal() {
-    use crate::services::discord::outbound::raw_output::tests as observation;
+    use crate::services::discord::outbound::raw_output::test_support as observation;
     use observation::{CHANNEL, Mock, reply};
     if observation::isolated(
         concat!(

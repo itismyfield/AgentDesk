@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(in crate::services::discord) enum Operation {
+pub enum Operation {
     Post,
     Edit,
     Delete,
@@ -46,7 +46,7 @@ impl Drop for Observation {
     }
 }
 
-pub(in crate::services::discord) trait RequestError {
+pub trait RequestError {
     fn rejected(&self) -> bool;
     fn authority(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self;
 }
@@ -102,7 +102,7 @@ pub(in crate::services::discord) async fn request_for_channel<T, E: RequestError
     }
 }
 
-pub(in crate::services::discord) fn request<T, E: RequestError>(
+pub fn request<T, E: RequestError>(
     channel: ChannelId,
     op: Operation,
     raw: impl Future<Output = Result<T, E>>,
@@ -164,6 +164,9 @@ pub(in crate::services::discord) fn request<T, E: RequestError>(
         result.map_err(E::authority)?
     })
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 #[cfg(test)]
 #[path = "transport_observation_tests.rs"]

@@ -7,6 +7,7 @@ use crate::services::discord::health::{
     HealthRegistry, deliver_human_input, external_turn_hold_for_start, start_without_gateway,
 };
 use crate::services::discord::inflight::InflightTurnState;
+use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::queue_io::human_input::HumanInputRequest;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::unbound::live::{
@@ -156,7 +157,7 @@ async fn unbound(rig: &Rig) -> (Observed, Stamp, Arc<Mutex<Watch>>) {
 /// AgentDesk session, a failed routine read or a routine moved here keeps it unknown.
 #[tokio::test(flavor = "current_thread")]
 async fn unrelated_host_sessions_leave_a_session_less_channel_idle_pg() {
-    let rig = Rig::new(69_183_101, false, false).await;
+    let rig = Rig::new_on(make, 69_183_101, false, false).await;
     let host = HostSessions::new(&rig).await;
     host.start(MANUAL);
     host.start(ROUTINE);
@@ -220,7 +221,7 @@ fn queued(id: u64, text: &str) -> Intervention {
 /// the automatic dequeue once only unrelated host sessions remain.
 #[tokio::test(flavor = "current_thread")]
 async fn queued_input_drains_in_order_once_unrelated_sessions_remain_pg() {
-    let rig = Rig::new(69_183_102, false, false).await;
+    let rig = Rig::new_on(make, 69_183_102, false, false).await;
     let _turn_mode = TestConfirmation::new(rig.channel.get());
     let host = HostSessions::new(&rig).await;
     host.start(MANUAL);
@@ -270,7 +271,7 @@ async fn queued_input_drains_in_order_once_unrelated_sessions_remain_pg() {
 /// exactly one turn.
 #[tokio::test(flavor = "current_thread")]
 async fn start_gate_and_deliver_start_once_beside_unrelated_sessions_pg() {
-    let rig = Rig::new(69_183_103, false, false).await;
+    let rig = Rig::new_on(make, 69_183_103, false, false).await;
     let _turn_mode = TestConfirmation::new(rig.channel.get());
     let host = HostSessions::new(&rig).await;
     host.start(MANUAL);
@@ -408,7 +409,7 @@ async fn completed_scheduled(rig: &Rig, id: &str, named: bool) -> String {
 
 #[tokio::test(flavor = "current_thread")]
 async fn scheduled_binding_requires_terminal_evidence_and_current_incarnation_pg() {
-    let rig = Rig::new(69_183_106, false, false).await;
+    let rig = Rig::new_on(make, 69_183_106, false, false).await;
     let _turn_mode = TestConfirmation::new(rig.channel.get());
     let host = HostSessions::new(&rig).await;
     host.start(MANUAL);
@@ -511,7 +512,7 @@ async fn scheduled_binding_requires_terminal_evidence_and_current_incarnation_pg
 
 #[tokio::test(flavor = "current_thread")]
 async fn scheduled_binding_with_inflight_stays_held_pg() {
-    let rig = Rig::new(69_183_107, false, false).await;
+    let rig = Rig::new_on(make, 69_183_107, false, false).await;
     let _turn_mode = TestConfirmation::new(rig.channel.get());
     let host = HostSessions::new(&rig).await;
     host.start(MANUAL);
@@ -559,7 +560,7 @@ async fn scheduled_binding_with_inflight_stays_held_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn live_primary_without_watcher_stays_unknown_pg() {
-    let rig = Rig::new(69_183_108, false, false).await;
+    let rig = Rig::new_on(make, 69_183_108, false, false).await;
     let _turn_mode = TestConfirmation::new(rig.channel.get());
     let host = HostSessions::new(&rig).await;
     host.start(MANUAL);
@@ -581,7 +582,7 @@ async fn live_primary_without_watcher_stays_unknown_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn completed_scheduled_inventory_resolves_other_channels_and_pins_foreign_binding_pg() {
-    let rig = Rig::new(69_183_111, false, false).await;
+    let rig = Rig::new_on(make, 69_183_111, false, false).await;
     let other = ChannelId::new(69_183_112);
     let _owner_mode = TestConfirmation::new(rig.channel.get());
     let _other_mode = TestConfirmation::new(other.get());
@@ -693,7 +694,8 @@ async fn route_starts_once(case: u8) {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let rig = Rig::new(
+    let rig = Rig::new_on(
+        make,
         match case {
             0 => 69_183_104,
             1 => 69_183_109,
@@ -875,7 +877,7 @@ impl LogSink {
 #[tokio::test(flavor = "current_thread")]
 async fn unresolved_hold_leaf_is_logged_once_per_transition_pg() {
     use crate::services::discord::TmuxWatcherHandle;
-    let rig = Rig::new(69_183_105, false, false).await;
+    let rig = Rig::new_on(make, 69_183_105, false, false).await;
     let host = HostSessions::new(&rig).await;
     host.start(MANUAL);
     host.start(STRAY);

@@ -4,8 +4,9 @@ use std::sync::Arc;
 use crate::services::discord::health::{
     HealthRegistry, rebind_channel_provider_session, resume_ports,
 };
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{
-    channel_key, session_transition_lock, shared_on,
+    channel_key, session_transition_lock,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_resume::*;
@@ -536,7 +537,7 @@ async fn durable_row(pool: &PgPool, key: &str) -> (Option<String>, Option<String
 #[test]
 fn resume_refuses_what_the_host_guard_keeps_before_any_change_pg() {
     use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux};
-    use crate::services::discord::host_teardown_gate::test_support::{channel_key, runtime};
+    use crate::services::discord::host_teardown_fixture_test_host::runtime;
     let _root = crate::config::TestRuntimeRootGuard::new();
     crate::services::tui_prompt_dedupe::run_serial_test(async {
         crate::services::tui_prompt_dedupe::reset_state_for_tests();

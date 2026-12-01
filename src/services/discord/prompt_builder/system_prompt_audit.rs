@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 const BODY_LIMIT: usize = 2_000 - 8;
 
-pub(crate) fn redact(input: &str) -> (String, usize) {
+pub fn redact(input: &str) -> (String, usize) {
     static KEY: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
         Regex::new(
             r#"(?i)(--key(?:[ \t]+|=)|\b(?:[a-z][a-z0-9]*_)*(?:api[_-]?key|token|secret|password)[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s`"'()\[\]{}]+)"#,
@@ -98,7 +98,7 @@ pub(crate) fn code_blocks(input: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn render(
+pub fn render(
     prompt: &str,
     session: &str,
     started: Option<&str>,

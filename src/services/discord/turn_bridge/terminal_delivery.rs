@@ -99,7 +99,7 @@ pub(super) fn record_stopped_turn_terminal_replace_delivery(
 /// `send_ordered_long_terminal_chunks`); callers treat `None` as "no anchor,
 /// record range only" (safe, identical to the absent-status-panel case).
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn send_ordered_long_terminal_response(
+pub async fn send_ordered_long_terminal_response(
     shared: &SharedData,
     gateway: &dyn TurnGateway,
     provider: &ProviderKind,

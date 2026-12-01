@@ -6,6 +6,7 @@ import type { Notification } from "../NotificationCenter";
 import { useKanban } from "../../contexts/KanbanContext";
 import { useWorkspace } from "../../contexts/WorkspaceContext";
 import type { Agent } from "../../types";
+import { isSameSessionRow } from "../session-panel/SessionPanelModel";
 import { HomeCampaignsCard, HomeRoutinesCard, HomeUsageCard } from "./HomeActivityCards";
 import { HomeAgentsCard, HomeSystemCard, HomeTodoCard } from "./HomeSummaryCards";
 import {
@@ -65,7 +66,6 @@ export default function HomePageView({
   const readMemento = useCallback(() => loadHomeMemento(agentsRef.current), [mementoKey]);
   const memento = usePolled(readMemento, 60_000);
 
-  const [reconciledKeys, setReconciledKeys] = useState<Set<string>>(() => new Set());
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [stopTarget, setStopTarget] = useState<Agent | null>(null);
 
@@ -100,12 +100,11 @@ export default function HomePageView({
         sessions,
         agentEntries: entries,
         turns: liveTurns,
-        reconciledKeys,
         health: health.failed ? null : health.data,
         tr,
         isKo,
       }),
-    [usageRows, rule, sessions, entries, liveTurns, reconciledKeys, health.failed, health.data, tr, isKo],
+    [usageRows, rule, sessions, entries, liveTurns, health.failed, health.data, tr, isKo],
   );
   const hasHealthTriage = useMemo(() => triageAlerts.some((alert) => alert.kind === "health"), [triageAlerts]);
 
@@ -118,7 +117,7 @@ export default function HomePageView({
         if (result.disconnected) {
           setSessions((prev) =>
             prev.map((session) =>
-              session.session_key === sessionKey ? { ...session, status: "disconnected" } : session,
+              isSameSessionRow(session, target) ? { ...session, status: "disconnected" } : session,
             ),
           );
           onNotify?.(tr("오래된 세션을 정리했어요.", "Cleaned up the stale session."), "success");
@@ -133,10 +132,9 @@ export default function HomePageView({
       } else {
         const result = await reconcileStaleSessionTurn(sessionKey);
         if (result.reconciled) {
-          setReconciledKeys((prev) => new Set(prev).add(sessionKey));
           setSessions((prev) =>
             prev.map((session) =>
-              session.session_key === sessionKey
+              isSameSessionRow(session, target)
                 ? { ...session, status: "idle", last_seen_at: Date.now() }
                 : session,
             ),
@@ -151,7 +149,7 @@ export default function HomePageView({
           );
         }
       }
-      void getDispatchedSessions(true, { suppressErrorToast: true, maxRetries: 0 }).then(setSessions).catch(() => {});
+      void getDispatchedSessions(true, { suppressErrorToast: true, maxRetries: 0, shareInflight: false }).then(setSessions).catch(() => {});
     } catch (error) {
       onNotify?.(
         error instanceof Error ? error.message : tr("세션 정리에 실패했어요.", "Failed to reconcile session."),

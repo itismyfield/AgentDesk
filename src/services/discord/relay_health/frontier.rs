@@ -1,7 +1,7 @@
 use super::super::{SharedData, TmuxRelayCoord};
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub(crate) use crate::services::engine_runtime::relay_state::FrontierPublication;
-pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::RelayFrontierToken;
+pub use crate::services::engine_runtime::relay_state::RelayFrontierToken;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
@@ -18,7 +18,7 @@ fn before_generation() {
         }
     });
 }
-pub(in crate::services::discord) struct RelayFrontierMutationGuard {
+pub struct RelayFrontierMutationGuard {
     coord: Arc<TmuxRelayCoord>,
 }
 impl Drop for RelayFrontierMutationGuard {
@@ -32,14 +32,11 @@ impl Drop for RelayFrontierMutationGuard {
     }
 }
 impl SharedData {
-    pub(in crate::services::discord) fn relay_frontier_token(
-        &self,
-        channel_id: ChannelId,
-    ) -> RelayFrontierToken {
+    pub fn relay_frontier_token(&self, channel_id: ChannelId) -> RelayFrontierToken {
         self.tmux_relay_coord(channel_id).frontier_token()
     }
 
-    pub(in crate::services::discord) fn relay_frontier_token_is_current(
+    pub fn relay_frontier_token_is_current(
         &self,
         channel_id: ChannelId,
         token: RelayFrontierToken,
@@ -47,7 +44,7 @@ impl SharedData {
         self.relay_frontier_token(channel_id) == token
     }
 
-    pub(in crate::services::discord) fn acquire_relay_frontier_mutation(
+    pub fn acquire_relay_frontier_mutation(
         &self,
         channel_id: ChannelId,
         token: RelayFrontierToken,
@@ -93,11 +90,7 @@ impl SharedData {
 }
 
 impl TmuxRelayCoord {
-    pub(in crate::services::discord) fn advance_untyped_frontier(
-        &self,
-        end: u64,
-        generation: Option<i64>,
-    ) -> u64 {
+    pub fn advance_untyped_frontier(&self, end: u64, generation: Option<i64>) -> u64 {
         let mut state = self
             .reset_state
             .lock()
@@ -110,7 +103,7 @@ impl TmuxRelayCoord {
             before_generation,
         )
     }
-    pub(in crate::services::discord) fn frontier_token(&self) -> RelayFrontierToken {
+    pub fn frontier_token(&self) -> RelayFrontierToken {
         let mut state = self
             .reset_state
             .lock()
@@ -121,11 +114,7 @@ impl TmuxRelayCoord {
         )
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn reset_confirmed_frontier(
-        &self,
-        expected: u64,
-        new: u64,
-    ) -> bool {
+    pub fn reset_confirmed_frontier(&self, expected: u64, new: u64) -> bool {
         self.reset_confirmed_frontier_with_generation(expected, new, None)
     }
     pub(in crate::services::discord) fn reset_confirmed_frontier_with_generation(
@@ -149,7 +138,7 @@ impl TmuxRelayCoord {
         )
     }
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub(crate) fn publish_confirmed_for_tests(
+    pub fn publish_confirmed_for_tests(
         &self,
         end: u64,
         generation: i64,
@@ -174,7 +163,7 @@ impl TmuxRelayCoord {
         )
     }
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub(crate) fn frontier_tuple_for_tests(&self) -> (u64, i64, u64, bool) {
+    pub fn frontier_tuple_for_tests(&self) -> (u64, i64, u64, bool) {
         let state = self
             .reset_state
             .lock()

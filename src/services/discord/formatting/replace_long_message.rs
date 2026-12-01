@@ -9,7 +9,7 @@ use crate::services::discord::SharedData;
 type TransportReceipt = super::super::outbound::DiscordTransportReceipt;
 
 /// Replace an existing Discord message with the first chunk, then send the remaining chunks.
-pub(in crate::services::discord) async fn replace_long_message_raw(
+pub async fn replace_long_message_raw(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -26,7 +26,7 @@ pub(in crate::services::discord) async fn replace_long_message_raw(
     )
 }
 
-pub(in crate::services::discord) fn replace_long_message_outcome_to_result(
+pub fn replace_long_message_outcome_to_result(
     outcome: ReplaceLongMessageOutcome,
 ) -> Result<(), Error> {
     match outcome {
@@ -37,13 +37,13 @@ pub(in crate::services::discord) fn replace_long_message_outcome_to_result(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum DeferredReplaceLongMessageOutcome {
+pub enum DeferredReplaceLongMessageOutcome {
     Edited(ReplaceLongMessageOutcome),
     EditFailed { edit_error: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum ReplaceLongMessageOutcome {
+pub enum ReplaceLongMessageOutcome {
     EditedOriginal,
     SentFallbackAfterEditFailure {
         edit_error: String,
@@ -72,9 +72,9 @@ pub(in crate::services::discord) enum ReplaceLongMessageOutcome {
 /// variant — ~20 `matches!` commit/delivered sites depend on that) and left
 /// `None` for single-chunk answers, where chunk 0 already IS the tail.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct ReplaceLastChunkAnchor {
-    pub(in crate::services::discord) msg_id: u64,
-    pub(in crate::services::discord) text: String,
+pub struct ReplaceLastChunkAnchor {
+    pub msg_id: u64,
+    pub text: String,
 }
 
 /// #3805 P1: pick the completion-footer terminal target (message id + text) for
@@ -86,7 +86,7 @@ pub(in crate::services::discord) struct ReplaceLastChunkAnchor {
 /// would overwrite the tail chunk with the entire answer (§4 regression). For a
 /// single-chunk answer there is no continuation anchor, so the edited chunk-0 id
 /// plus the full relay text are the target (identical there — no regression).
-pub(in crate::services::discord) fn watcher_completion_footer_anchor<'a>(
+pub fn watcher_completion_footer_anchor<'a>(
     last_chunk_anchor: Option<&'a ReplaceLastChunkAnchor>,
     edited_chunk0_msg_id: MessageId,
     full_relay_text: &'a str,
@@ -102,7 +102,7 @@ pub(in crate::services::discord) fn watcher_completion_footer_anchor<'a>(
 /// succeeds, wrapper callers treat delivery as committed, while callers that
 /// own placeholder lifecycle can still use this outcomeful variant to delete
 /// or terminal-edit the stale original.
-pub(in crate::services::discord) async fn replace_long_message_raw_with_outcome(
+pub async fn replace_long_message_raw_with_outcome(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -165,7 +165,7 @@ pub(in crate::services::discord) async fn replace_long_message_raw_with_outcome_
     }
 }
 
-pub(in crate::services::discord) async fn replace_long_message_raw_deferred(
+pub async fn replace_long_message_raw_deferred(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -600,12 +600,12 @@ pub(in crate::services::discord) async fn replace_long_message_raw_deferred_retu
 }
 
 #[derive(Debug, Default)]
-pub(in crate::services::discord) struct ContinuationCleanupResult {
+pub struct ContinuationCleanupResult {
     pub(in crate::services::discord) failed_message_ids: Vec<u64>,
     pub(in crate::services::discord) errors: Vec<String>,
 }
 
-pub(in crate::services::discord) async fn cleanup_replace_continuations_after_failure(
+pub async fn cleanup_replace_continuations_after_failure(
     http: &serenity::Http,
     channel_id: ChannelId,
     sent_continuation_message_ids: &[u64],

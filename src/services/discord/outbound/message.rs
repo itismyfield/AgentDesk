@@ -20,7 +20,7 @@ use crate::services::discord::id_bridge::conversation_from_discord;
 /// pair of `Option<String>` fields and that invariant lived in commentary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "ids", rename_all = "snake_case")]
-pub(crate) enum OutboundTarget {
+pub enum OutboundTarget {
     /// Post to a top-level guild text channel.
     Channel(ChannelId),
     /// Post to a thread inside a parent channel. Both ids are required so
@@ -55,7 +55,7 @@ impl From<OutboundTarget> for OutboundTargetKey {
 /// Operation requested by an outbound message envelope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum OutboundOperation {
+pub enum OutboundOperation {
     Send,
     Edit { message_id: MessageId },
 }
@@ -210,7 +210,7 @@ impl OutboundReferenceContext {
 /// future DB-backed deduper key on `(correlation_id, semantic_event_id)`
 /// without nullable columns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DiscordOutboundMessage {
+pub struct DiscordOutboundMessage {
     pub(crate) idempotency: OutboundDeliveryId,
     /// Raw message body; length policy is applied by the deliver impl.
     pub(crate) content: String,
@@ -235,7 +235,7 @@ pub(crate) struct DiscordOutboundMessage {
 impl DiscordOutboundMessage {
     /// Convenience constructor — keeps callsites short while preserving the
     /// "all fields required" invariant.
-    pub(crate) fn new(
+    pub fn new(
         correlation_id: impl Into<String>,
         semantic_event_id: impl Into<String>,
         content: impl Into<String>,
@@ -258,7 +258,7 @@ impl DiscordOutboundMessage {
         }
     }
 
-    pub(crate) fn with_operation(mut self, operation: OutboundOperation) -> Self {
+    pub fn with_operation(mut self, operation: OutboundOperation) -> Self {
         self.operation = operation;
         self
     }

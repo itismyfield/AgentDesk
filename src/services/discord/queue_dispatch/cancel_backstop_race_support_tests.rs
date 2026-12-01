@@ -88,13 +88,13 @@ pub(super) async fn pause(channel: ChannelId) -> Option<Participant> {
     }
 }
 
-pub(in crate::services::discord) struct DequeueRace {
+pub struct DequeueRace {
     channel: ChannelId,
     race: Arc<Race>,
 }
 
 impl DequeueRace {
-    pub(in crate::services::discord) fn install(channel: ChannelId) -> Self {
+    pub fn install(channel: ChannelId) -> Self {
         let race = Arc::new(Race::default());
         assert!(
             RACES.insert(channel, race.clone()).is_none(),
@@ -103,10 +103,7 @@ impl DequeueRace {
         Self { channel, race }
     }
 
-    pub(in crate::services::discord) async fn wait_for_both(
-        &self,
-        timeout: Duration,
-    ) -> Vec<&'static str> {
+    pub async fn wait_for_both(&self, timeout: Duration) -> Vec<&'static str> {
         let _ = tokio::time::timeout(timeout, async {
             loop {
                 let arrived = self.race.arrival.notified();
@@ -133,10 +130,7 @@ impl DequeueRace {
             .clone()
     }
 
-    pub(in crate::services::discord) async fn wait_for_both_finished(
-        &self,
-        timeout: Duration,
-    ) -> Vec<&'static str> {
+    pub async fn wait_for_both_finished(&self, timeout: Duration) -> Vec<&'static str> {
         let _ = tokio::time::timeout(timeout, async {
             loop {
                 let finished = self.race.finish.notified();
@@ -163,7 +157,7 @@ impl DequeueRace {
             .clone()
     }
 
-    pub(in crate::services::discord) fn release(&self) {
+    pub fn release(&self) {
         self.race.released.store(true, Ordering::Release);
         self.race.release.notify_waiters();
     }

@@ -11,7 +11,7 @@ use crate::services::tui_o::cutover::{BodySend, claim_then_send};
 /// The concrete fresh-send inputs live on the verb so later owner cutovers cannot
 /// accidentally omit the durable generation/fingerprint authority.
 #[derive(Clone)]
-pub(in crate::services::discord) struct RecordContext {
+pub struct RecordContext {
     pub(in crate::services::discord) provider: crate::services::provider::ProviderKind,
     pub(in crate::services::discord) record_channel_id: poise::serenity_prelude::ChannelId,
     pub(in crate::services::discord) tmux_session_name: String,

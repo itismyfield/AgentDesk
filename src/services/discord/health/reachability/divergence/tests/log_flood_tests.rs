@@ -207,7 +207,7 @@ async fn long_turn_pair_stays_within_ten_lines_over_thirty_two_minutes() {
     use crate::services::provider::ProviderKind;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 799_320_001;
-    let _original = live_bridge::log_flood_tests::registered_original(channel).await;
+    let _original = live_bridge::registered_original_for_test(channel).await;
     let dir = tempfile::tempdir().unwrap();
     let row = dir.path().join("row");
     let registry = dir.path().join("registry");
@@ -250,7 +250,7 @@ async fn summary_lines_report_actual_elapsed_since_previous_log() {
     use crate::services::provider::ProviderKind;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 799_320_002;
-    let _original = live_bridge::log_flood_tests::registered_original(channel).await;
+    let _original = live_bridge::registered_original_for_test(channel).await;
     let dir = tempfile::tempdir().unwrap();
     let row = dir.path().join("row");
     let registry = dir.path().join("registry");

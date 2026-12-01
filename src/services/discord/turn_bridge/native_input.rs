@@ -2,7 +2,7 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum State {
+pub enum State {
     Legacy,
     #[cfg(unix)]
     Pending,
@@ -16,7 +16,7 @@ pub(super) fn enabled() -> bool {
     false
 }
 
-pub(in crate::services::discord) async fn state(
+pub async fn state(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     row: &inflight::InflightTurnState,
@@ -53,7 +53,7 @@ pub(in crate::services::discord) async fn state(
     State::Legacy
 }
 
-pub(in crate::services::discord) async fn reject_legacy_body(
+pub async fn reject_legacy_body(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     row: &inflight::InflightTurnState,
@@ -67,7 +67,7 @@ pub(in crate::services::discord) async fn reject_legacy_body(
     true
 }
 
-pub(in crate::services::discord) async fn neutral_exit(
+pub async fn neutral_exit(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     row: &inflight::InflightTurnState,

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 #[path = "recovery_text/replay.rs"]
-pub(in crate::services::discord) mod replay;
+pub mod replay;
 
 use crate::services::discord::SharedData;
 use crate::services::observability::recovery_audit::{
@@ -18,9 +18,9 @@ const SESSION_RETRY_CONTEXT_ITEM_CHAR_LIMIT: usize = 300;
 const DISCORD_RECENT_MESSAGES_RECOVERY_SOURCE: &str = "discord_recent_messages";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct SessionRetryContext {
-    pub(in crate::services::discord) raw_context: String,
-    pub(in crate::services::discord) audit_record: Option<RecoveryAuditRecord>,
+pub struct SessionRetryContext {
+    pub raw_context: String,
+    pub audit_record: Option<RecoveryAuditRecord>,
 }
 
 fn session_retry_context_key(channel_id: u64) -> String {
@@ -197,7 +197,7 @@ fn store_session_retry_context_impl(
 /// `recovery_message_count`, independent of any notification). The notify
 /// enqueue was dropped; the audit-bearing store path is retained so the
 /// prompt manifest sha256 validation keeps working.
-pub(in crate::services::discord) fn store_session_retry_context_with_audit(
+pub fn store_session_retry_context_with_audit(
     pg_pool: Option<&sqlx::PgPool>,
     channel_id: u64,
     history: &str,
@@ -206,7 +206,7 @@ pub(in crate::services::discord) fn store_session_retry_context_with_audit(
     store_session_retry_context_impl(pg_pool, channel_id, history, session_key)
 }
 
-pub(in crate::services::discord) fn restore_session_retry_context_after_take(
+pub fn restore_session_retry_context_after_take(
     pg_pool: Option<&sqlx::PgPool>,
     channel_id: u64,
     history: &str,
@@ -238,7 +238,7 @@ fn mark_recovery_audit_consumed_pg(
     )
 }
 
-pub(in crate::services::discord) fn take_session_retry_context_for_turn_with_audit(
+pub fn take_session_retry_context_for_turn_with_audit(
     pg_pool: Option<&sqlx::PgPool>,
     channel_id: u64,
     consumed_by_turn_id: Option<&str>,
@@ -304,7 +304,7 @@ fn voluntary_feedback_reminder_key(provider: &ProviderKind, channel_id: u64) -> 
     )
 }
 
-pub(in crate::services::discord) fn store_voluntary_feedback_reminder(
+pub fn store_voluntary_feedback_reminder(
     pg_pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
@@ -359,7 +359,7 @@ pub(in crate::services::discord) fn take_voluntary_feedback_reminder(
 /// Put the stashed reminder back after a turn took it but failed to establish
 /// (TUI-busy enqueue refusal). Blind upsert, matching
 /// `restore_session_retry_context_after_take`'s accepted-race semantics.
-pub(in crate::services::discord) fn restore_voluntary_feedback_reminder_after_take(
+pub fn restore_voluntary_feedback_reminder_after_take(
     pg_pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
@@ -381,7 +381,7 @@ fn turn_end_wip_warning_key(provider: &ProviderKind, channel_id: u64) -> String 
     format!("turn_end_wip_warning:{}:{channel_id}", provider.as_str())
 }
 
-pub(in crate::services::discord) fn store_turn_end_wip_warning(
+pub fn store_turn_end_wip_warning(
     pg_pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
@@ -434,7 +434,7 @@ pub(in crate::services::discord) fn take_turn_end_wip_warning(
 
 /// Put the stashed WIP warning back after a turn took it but failed to establish
 /// (TUI-busy enqueue refusal). Blind upsert, matching the sibling put-backs.
-pub(in crate::services::discord) fn restore_turn_end_wip_warning_after_take(
+pub fn restore_turn_end_wip_warning_after_take(
     pg_pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
@@ -747,14 +747,14 @@ static RETRY_PENDING: LazyLock<dashmap::DashSet<u64>> = LazyLock::new(dashmap::D
 /// #2452 H6: explicit release for the auto-retry dedup lockout. Callers
 /// using `schedule_retry_with_history_with_completion` invoke this once
 /// the retry-spawn future has resolved (or the 120s safety net fires).
-pub(in crate::services::discord) fn release_retry_pending(channel_id: ChannelId) {
+pub fn release_retry_pending(channel_id: ChannelId) {
     RETRY_PENDING.remove(&channel_id.get());
 }
 
 /// #2452 H6: test-only helper to inspect the dedup set without exposing
 /// its internals broadly.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn retry_pending_contains(channel_id: ChannelId) -> bool {
+pub fn retry_pending_contains(channel_id: ChannelId) -> bool {
     RETRY_PENDING.contains(&channel_id.get())
 }
 
@@ -762,7 +762,7 @@ pub(in crate::services::discord) fn retry_pending_contains(channel_id: ChannelId
 /// storing it in kv_meta for the router to inject into the LLM prompt,
 /// and queueing the original message as an internal intervention.
 /// Discord only sees the next provider reply — the full history is LLM-only.
-pub(in crate::services::discord) async fn auto_retry_with_history(
+pub async fn auto_retry_with_history(
     http: &serenity::http::Http,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

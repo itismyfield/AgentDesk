@@ -41,7 +41,7 @@ pub(super) fn handoff_before_discard_locked(
 }
 
 // Preserve the bool API while returning its exact lock-held decision to cleanup callers.
-pub(in crate::services::discord) struct InflightDeleteRequest<'a> {
+pub struct InflightDeleteRequest<'a> {
     pub(super) provider: &'a ProviderKind,
     pub(super) result: Option<&'a std::cell::Cell<InflightDeleteOutcome>>,
 }

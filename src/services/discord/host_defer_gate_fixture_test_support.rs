@@ -7,21 +7,21 @@ use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, pending, wire};
-pub(crate) use crate::services::discord::host_teardown_gate::test_support::with_second_bot;
+use crate::services::discord::host_key_derivation::test_support::seed_row;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, seed};
 use crate::services::discord::{DiscordSession, SharedData, inflight};
 use crate::services::provider::ProviderKind;
 
 /// What the stored rows say about one session, as a host-checked caller reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Case {
+pub enum Case {
     Stored(Stored),
     /// A row whose hosted record names another channel's owner.
     Conflict,
 }
 
 impl Case {
-    pub(crate) const ALL: [Self; 7] = [
+    pub const ALL: [Self; 7] = [
         Self::Stored(Stored::Legacy),
         Self::Stored(Stored::Hosted),
         Self::Stored(Stored::Future),
@@ -32,19 +32,19 @@ impl Case {
     ];
 
     /// A found legacy row, or no row yet with no other trace, keeps main's path.
-    pub(crate) fn admitted(self) -> bool {
+    pub fn admitted(self) -> bool {
         matches!(self, Self::Stored(Stored::Legacy | Stored::Missing))
     }
 
     /// Whether a sessions row exists for the case.
-    pub(crate) fn has_row(self) -> bool {
+    pub fn has_row(self) -> bool {
         !matches!(
             self,
             Self::Stored(Stored::Missing | Stored::MissingHerdrMarker)
         )
     }
 
-    pub(crate) async fn seed(self, pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64) {
+    pub async fn seed(self, pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64) {
         match self {
             Self::Stored(stored) => seed(pool, key, tmux_name, channel_id, stored).await,
             Self::Conflict => {
@@ -55,18 +55,18 @@ impl Case {
     }
 }
 
-pub(crate) async fn postgres() -> (crate::db::auto_queue::test_support::TestPostgresDb, PgPool) {
+pub async fn postgres() -> (crate::db::auto_queue::test_support::TestPostgresDb, PgPool) {
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     (db, pool)
 }
 
-pub(in crate::services::discord) fn isolated_runtime_root() -> crate::config::TestRuntimeRootGuard {
+pub fn isolated_runtime_root() -> crate::config::TestRuntimeRootGuard {
     crate::config::TestRuntimeRootGuard::new()
 }
 
 /// Maps `channel` to `channel_name` in the runtime's session table.
-pub(crate) async fn map_channel(shared: &SharedData, channel: ChannelId, channel_name: &str) {
+pub async fn map_channel(shared: &SharedData, channel: ChannelId, channel_name: &str) {
     let session = DiscordSession {
         session_id: None,
         memento_context_loaded: false,
@@ -87,14 +87,14 @@ pub(crate) async fn map_channel(shared: &SharedData, channel: ChannelId, channel
 
 /// PATH-first tmux logging each call: no session exists, `list-sessions` prints the
 /// listed names, and with probes failing every other call is a transport error.
-pub(crate) struct ScriptedTmux {
+pub struct ScriptedTmux {
     dir: tempfile::TempDir,
     _env: crate::config::TestEnvVarGuard,
 }
 
 impl ScriptedTmux {
     /// Needs the shared test-env lock held, e.g. by a `TestRuntimeRootGuard`.
-    pub(crate) fn install() -> Self {
+    pub fn install() -> Self {
         let dir = tempfile::TempDir::new().expect("tmux dir");
         let binary = dir.path().join("tmux");
         let mut file = std::fs::File::create(&binary).expect("scripted tmux");
@@ -126,12 +126,12 @@ impl ScriptedTmux {
         Self { dir, _env: env }
     }
 
-    pub(crate) fn list(&self, names: &[&str]) {
+    pub fn list(&self, names: &[&str]) {
         let listed: String = names.iter().map(|name| format!("{name}\n")).collect();
         std::fs::write(self.dir.path().join("listed"), listed).unwrap();
     }
 
-    pub(crate) fn fail_probes(&self, fail: bool) {
+    pub fn fail_probes(&self, fail: bool) {
         let flag = self.dir.path().join("fail");
         if fail {
             std::fs::write(flag, "").unwrap();
@@ -140,7 +140,7 @@ impl ScriptedTmux {
         }
     }
 
-    pub(crate) fn live(&self, name: &str) {
+    pub fn live(&self, name: &str) {
         let mut live = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -149,7 +149,7 @@ impl ScriptedTmux {
         writeln!(live, "={name}:").unwrap();
     }
 
-    pub(crate) fn cwd(&self, path: &std::path::Path) {
+    pub fn cwd(&self, path: &std::path::Path) {
         std::fs::write(
             self.dir.path().join("cwd"),
             path.as_os_str().as_encoded_bytes(),
@@ -158,7 +158,7 @@ impl ScriptedTmux {
     }
 
     /// The logged calls, oldest first, and clears the log.
-    pub(crate) fn take_calls(&self) -> Vec<String> {
+    pub fn take_calls(&self) -> Vec<String> {
         let log = self.dir.path().join("calls");
         let calls = std::fs::read_to_string(&log).unwrap_or_default();
         let _ = std::fs::remove_file(log);
@@ -167,7 +167,7 @@ impl ScriptedTmux {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Nameless {
+pub enum Nameless {
     Legacy,
     Hosted,
     Future,
@@ -180,7 +180,7 @@ pub(crate) enum Nameless {
 }
 
 impl Nameless {
-    pub(crate) const ALL: [Self; 6] = [
+    pub const ALL: [Self; 6] = [
         Self::Legacy,
         Self::Hosted,
         Self::Future,
@@ -190,19 +190,11 @@ impl Nameless {
     ];
 
     /// Seeds the case's `(claude, hash, channel)` row keyed by `tmux_name`; two rows add `other`'s.
-    pub(crate) async fn seed(
-        self,
-        pool: &PgPool,
-        hash: &str,
-        other: &str,
-        channel: u64,
-        tmux_name: &str,
-    ) {
+    pub async fn seed(self, pool: &PgPool, hash: &str, other: &str, channel: u64, tmux_name: &str) {
         use crate::db::dispatched_sessions::hosted_execution::HostedState;
         use crate::db::dispatched_sessions::hosted_execution::test_support::{
             future_schema, record,
         };
-        let seed_row = crate::services::discord::host_key_derivation::tests::seed_row;
         let build = crate::services::discord::adk_session::build_namespaced_session_key;
         let mut row_owner = owner(&channel.to_string());
         row_owner.discord_token_hash = hash.to_string();

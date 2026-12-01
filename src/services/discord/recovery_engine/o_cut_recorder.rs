@@ -16,28 +16,28 @@ use axum::{
 };
 
 #[derive(Clone, Debug)]
-pub(in crate::services::discord) struct Call {
-    pub(in crate::services::discord) content: Option<String>,
+pub struct Call {
+    pub content: Option<String>,
     /// The request's method and path, so a test can tell which channel a call wrote.
     #[cfg(unix)]
-    pub(in crate::services::discord) route: String,
+    pub route: String,
     /// The message a send replied to, from its `message_reference`.
-    pub(in crate::services::discord) reply_to: Option<String>,
+    pub reply_to: Option<String>,
 }
 
-pub(in crate::services::discord) struct DiscordRecorder {
-    pub(in crate::services::discord) http: Arc<serenity::Http>,
+pub struct DiscordRecorder {
+    pub http: Arc<serenity::Http>,
     calls: Arc<Mutex<Vec<Call>>>,
     server: tokio::task::AbortHandle,
 }
 
 impl DiscordRecorder {
-    pub(in crate::services::discord) fn calls(&self) -> Vec<Call> {
+    pub fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
     }
 
     /// Every body text the code under test tried to show.
-    pub(in crate::services::discord) fn contents(&self) -> Vec<String> {
+    pub fn contents(&self) -> Vec<String> {
         self.calls()
             .into_iter()
             .filter_map(|call| call.content)
@@ -51,7 +51,7 @@ impl Drop for DiscordRecorder {
     }
 }
 
-pub(in crate::services::discord) async fn start(channel_id: u64) -> DiscordRecorder {
+pub async fn start(channel_id: u64) -> DiscordRecorder {
     start_with(channel_id, false).await
 }
 

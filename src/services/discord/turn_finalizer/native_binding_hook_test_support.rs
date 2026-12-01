@@ -2,9 +2,9 @@ use crate::services::tui_prompt_dedupe::binding_events;
 use std::cell::RefCell;
 use std::pin::Pin;
 
-pub(in crate::services::discord) struct BindingRoot(Option<std::path::PathBuf>);
+pub struct BindingRoot(Option<std::path::PathBuf>);
 impl BindingRoot {
-    pub(in crate::services::discord) fn enter(root: Option<&std::path::Path>) -> Self {
+    pub fn enter(root: Option<&std::path::Path>) -> Self {
         let previous = binding_events::test_root();
         binding_events::set_test_root(root);
         Self(previous)

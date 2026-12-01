@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct RoutinePresentation {
+pub struct RoutinePresentation {
     policy: Policy,
     terminal: TerminalEvidence,
     #[serde(skip_serializing_if = "Isolation::is_shared")]
@@ -60,20 +60,16 @@ impl RoutinePresentation {
     }
 
     /// Pins a headless routine run to its own per-run session.
-    pub(super) fn isolate_run(mut self) -> Self {
+    pub fn isolate_run(mut self) -> Self {
         self.isolation = Isolation::PerRun;
         self
     }
 
-    pub(super) fn isolated_run(&self) -> bool {
+    pub fn isolated_run(&self) -> bool {
         self.isolation == Isolation::PerRun
     }
 
-    pub(super) fn at_start(
-        provider: &ProviderKind,
-        source: Option<&str>,
-        routine_process: bool,
-    ) -> Self {
+    pub fn at_start(provider: &ProviderKind, source: Option<&str>, routine_process: bool) -> Self {
         Self {
             policy: if *provider == ProviderKind::Claude
                 && source == Some("routine")
@@ -88,11 +84,11 @@ impl RoutinePresentation {
         }
     }
 
-    pub(super) fn holds_body(&self) -> bool {
+    pub fn holds_body(&self) -> bool {
         self.policy == Policy::ClaudeProcessC1
     }
 
-    pub(super) fn observe_terminal(&mut self, result: &str) {
+    pub fn observe_terminal(&mut self, result: &str) {
         if !self.holds_body() {
             return;
         }

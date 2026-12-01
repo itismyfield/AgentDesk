@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The Codex/Qwen read-error fallback for a read from `start_offset` failing at `failed_at`, sent
 /// as their `TmuxReady`; returns the claim that replaced the paused `incumbent`.
-pub(in crate::services::discord) async fn hand_failed_followup_read_to_watcher_for_test(
+pub async fn hand_failed_followup_read_to_watcher_for_test(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &mut InflightTurnState,

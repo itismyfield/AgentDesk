@@ -4,8 +4,8 @@ use super::*;
 
 /// Why a snapshot clear removed or kept the row, with the row version it read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) struct SnapshotClearDetail {
-    pub(in crate::services::discord) reason: &'static str,
+pub struct SnapshotClearDetail {
+    pub reason: &'static str,
     pub(in crate::services::discord) observed_save_generation: Option<u64>,
 }
 
@@ -13,7 +13,7 @@ impl GuardedClearOutcome {
     /// `receipt_committed` lets a prior generation's DrainRestart marker pass: the drained
     /// execution already ended and its receipt is in PG, so there is nothing left to resume.
     #[cfg(unix)]
-    pub(in crate::services::discord) fn for_native_snapshot_with_detail(
+    pub fn for_native_snapshot_with_detail(
         provider: &ProviderKind,
         snapshot: &InflightTurnState,
         receipt_committed: bool,

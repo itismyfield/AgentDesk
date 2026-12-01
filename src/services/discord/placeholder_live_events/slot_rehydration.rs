@@ -61,7 +61,7 @@ static REHYDRATED_SESSIONS: LazyLock<Mutex<HashSet<String>>> =
 
 /// Outcome of one rehydration pass — surfaced for the INFO log line and tests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::services::discord) struct RehydrationOutcome {
+pub struct RehydrationOutcome {
     pub(in crate::services::discord) subagents: usize,
     pub(in crate::services::discord) background_tasks: usize,
 }
@@ -77,7 +77,7 @@ impl PlaceholderLiveEvents {
     /// once after boot. The one-shot guard keeps the bounded tail scan to a
     /// single run per session; the scan + re-injection (and the footer-mode
     /// gate) live in [`Self::rehydrate_slots_from_transcript_tail`].
-    pub(in crate::services::discord) fn rehydrate_slots_once_for_session(
+    pub fn rehydrate_slots_once_for_session(
         &self,
         channel_id: ChannelId,
         session_id: Option<&str>,

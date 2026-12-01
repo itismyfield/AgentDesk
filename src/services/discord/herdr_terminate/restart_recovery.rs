@@ -3,7 +3,7 @@ use super::http_force::Expected;
 use super::*;
 use crate::services::session_host::operation_policy::terminate_enabled;
 
-pub(in crate::services::discord) async fn expected_for_restart(
+pub async fn expected_for_restart(
     shared: &Arc<SharedData>,
     record: &HostedExecution,
     dispatch: Option<String>,
@@ -30,7 +30,7 @@ pub(in crate::services::discord) async fn expected_for_restart(
 }
 
 /// `None` is a positively confirmed live execution; only the command may then request termination.
-pub(in crate::services::discord) async fn recover_ended(
+pub async fn recover_ended(
     request: OperatorTerminate,
     expected: Expected,
     shared: Arc<SharedData>,

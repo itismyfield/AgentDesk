@@ -2,7 +2,7 @@ use super::SessionLiveness;
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) enum Event {
+pub enum Event {
     Observed {
         settling: bool,
         liveness: SessionLiveness,
@@ -27,7 +27,7 @@ pub(in crate::services::discord) fn observed(name: &str, liveness: SessionLivene
     push(name, Event::Observed { settling, liveness });
 }
 
-pub(in crate::services::discord) fn runtime_ready(name: &str) {
+pub fn runtime_ready(name: &str) {
     push(name, Event::RuntimeReady);
 }
 
@@ -43,11 +43,11 @@ pub(in crate::services::discord::recovery_engine) fn end_of(
 }
 
 /// Recorded once the reader thread has sent everything it will send.
-pub(in crate::services::discord) fn ended(name: &str, end: &'static str) {
+pub fn ended(name: &str, end: &'static str) {
     push(name, Event::Ended(end));
 }
 
-pub(in crate::services::discord) fn events(name: &str) -> Vec<Event> {
+pub fn events(name: &str) -> Vec<Event> {
     let events = EVENTS.lock().unwrap_or_else(|poison| poison.into_inner());
     let mine = events.iter().filter(|(owner, _)| owner == name);
     mine.map(|(_, event)| event.clone()).collect()
