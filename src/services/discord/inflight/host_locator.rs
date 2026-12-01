@@ -88,10 +88,7 @@ impl<'de> Deserialize<'de> for PersistedHostLocator {
 }
 
 impl InflightTurnState {
-    pub fn pin_process_thread(
-        &mut self,
-        parent: u64,
-    ) -> Result<(), IdentityError> {
+    pub fn pin_process_thread(&mut self, parent: u64) -> Result<(), IdentityError> {
         let turn_nonce = self
             .turn_nonce
             .clone()
