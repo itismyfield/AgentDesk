@@ -1,0 +1,10 @@
+schema_version = 1
+issue = 7353
+summary = "Match the Discord modules moved to the adk-discord crate root with the original logical dependencies and exact counts."
+move = [
+  { section = "reverse_dependencies", old_id = "64c93dc13a347788dc53e38fcc908abe724efae57a043440b66657e0ce20326f", new_id = "b388087186b005dcfc4cf5a89c78ecbaef7930ac82bd8a38b10c454d532299b3", reason = "Same logical dependency and occurrence count after the Discord crate root moved." },
+  { section = "reverse_dependencies", old_id = "69711b81072c0fd766f8da1f457f06b8b3dbf9e6d177278be4416a6ca4f3ab1f", new_id = "59249d73f20f5ca8816c5ac9a23cd74bbf89cf84543a998b66fb29504d8a5bfb", reason = "Same logical dependency and occurrence count after the Discord crate root moved." },
+  { section = "reverse_dependencies", old_id = "851b74c5efd2045057b03c439c41e223d9e4e1c28b039e12480fa028703b293c", new_id = "8eae4454063b286df07dfecb6ec5e1f55bfc7bcc15b3b05c7debfa3078a29133", reason = "Same logical dependency and occurrence count after the Discord crate root moved." },
+  { section = "reverse_dependencies", old_id = "9d096a40f76439dd7648b767d43b88b838c70edae3a587dd7c7b19b9d2e7cf65", new_id = "ef70b9b3da7249330f325d09d20ff9b3bf70fb278a50c4a7a53758fa2cb3c6e7", reason = "Same logical dependency and occurrence count after the Discord crate root moved." },
+  { section = "reverse_dependencies", old_id = "f09f517d39188a341b21070b3c34e59e3ad1178e2ae2a52aec01e5fa6b65f8a0", new_id = "25d1050c52ea114256acd660735c84827c3e7bfd632485e2b84050d55d74d127", reason = "Same logical dependency and occurrence count after the Discord crate root moved." },
+]
