@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 
 struct EnvReset(Option<std::ffi::OsString>);
 
@@ -411,7 +412,7 @@ async fn c1_actor_unreachable_race_loss_clears_only_matching_pending_attempt() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(6_325_461);
     let message = MessageId::new(100_000_000_632_546);
-    let mock = crate::services::discord::health::test_support::MockDiscord::start().await;
+    let mock = MockDiscord::start().await;
     let (logs, _logs) = crate::services::discord::router::enqueue_loss::test_logs::Logs::install();
     let target = TurnViewTarget::intake_user_message(channel, message);
     let attempt = shared
@@ -489,10 +490,7 @@ async fn lose_race(
     .await
 }
 
-fn lost_notices(
-    mock: &crate::services::discord::health::test_support::MockDiscord,
-    channel: ChannelId,
-) -> usize {
+fn lost_notices(mock: &MockDiscord, channel: ChannelId) -> usize {
     let lost = |request: &&String| request.contains("큐에 넣지 못해");
     mock.requests_for(channel.get()).iter().filter(lost).count()
 }
@@ -503,7 +501,7 @@ async fn a_race_loss_save_failure_drops_the_input_asks_once_and_still_fails() {
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (channel, message) = (ChannelId::new(8_515_211), MessageId::new(8_515_212));
-    let mock = crate::services::discord::health::test_support::MockDiscord::start().await;
+    let mock = MockDiscord::start().await;
     let (logs, _logs) = crate::services::discord::router::enqueue_loss::test_logs::Logs::install();
     crate::services::turn_orchestrator::test_support::fail_queue_saves(channel, 1);
     let result = lose_race(&mock.http, &shared, (channel, message), None).await;
@@ -697,7 +695,7 @@ async fn a_race_loss_refusal_asks_once_for_a_lost_input_but_not_for_a_duplicate(
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (channel, message) = (ChannelId::new(8_515_201), MessageId::new(8_515_202));
-    let mock = crate::services::discord::health::test_support::MockDiscord::start().await;
+    let mock = MockDiscord::start().await;
     let (logs, _logs) = crate::services::discord::router::enqueue_loss::test_logs::Logs::install();
     let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
     let (mailbox, item) = (

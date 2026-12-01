@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 mod delivery;
-pub(super) mod retention;
+pub mod retention;
 pub use delivery::fence_custody_notice;
 
 #[derive(serde::Serialize)]
@@ -53,12 +53,12 @@ const INPUT_NOT_SENT_WARNING: &str = "⚠️ 이 턴의 입력이 전달되지 �
 
 /// The outbox address and notice eligibility of one retained custody episode.
 #[derive(Debug)]
-pub(super) struct Notice {
-    pub(super) target: String,
-    pub(super) session: String,
-    pub(super) bot: String,
-    pub(super) text: String,
-    pub(super) dir: PathBuf,
+pub struct Notice {
+    pub target: String,
+    pub session: String,
+    pub bot: String,
+    pub text: String,
+    pub dir: PathBuf,
     kind: Option<NoticeKind>,
     input_executed: bool,
     output_identified: bool,
@@ -66,7 +66,7 @@ pub(super) struct Notice {
 }
 
 /// Starts the notice pass off the boot path over the provider's custody.
-pub(super) fn spawn_boot_custody_notice(
+pub fn spawn_boot_custody_notice(
     provider: &ProviderKind,
     pool: Option<PgPool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
@@ -103,14 +103,14 @@ pub(super) fn spawn_boot_custody_notice(
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 thread_local! {
-    pub(super) static BEFORE_BOOT_CUSTODY_RETRY: std::cell::Cell<Option<BootCustodyRetryPause>> =
+    pub static BEFORE_BOOT_CUSTODY_RETRY: std::cell::Cell<Option<BootCustodyRetryPause>> =
         const { std::cell::Cell::new(None) };
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(super) struct BootCustodyRetryPause {
-    pub(super) reached: tokio::sync::oneshot::Sender<()>,
-    pub(super) resume: tokio::sync::oneshot::Receiver<()>,
+pub struct BootCustodyRetryPause {
+    pub reached: tokio::sync::oneshot::Sender<()>,
+    pub resume: tokio::sync::oneshot::Receiver<()>,
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -122,8 +122,8 @@ async fn pause_before_boot_custody_retry() {
 }
 
 /// Recovers undelivered notices and retires expired delivered custody when its lock is free.
-#[cfg(test)]
-pub(super) async fn enqueue_custody_notices(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn enqueue_custody_notices(
     custody: &Path,
     provider: &ProviderKind,
     pool: Option<&PgPool>,
@@ -280,8 +280,8 @@ async fn readdress(pool: &PgPool, id: i64, bot: &str) {
     }
 }
 
-#[cfg(test)]
-pub(super) fn notices(custody: &Path, provider: &ProviderKind) -> Vec<Notice> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn notices(custody: &Path, provider: &ProviderKind) -> Vec<Notice> {
     episode_markers(custody, provider)
         .into_iter()
         .filter_map(|(dir, marker)| notice_or_warn(&dir, provider, &marker))

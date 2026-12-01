@@ -41,7 +41,7 @@ pub(in crate::services::discord) struct Fixture {
     pub context: BindingContext,
     pub pending: [u64; 2],
     pub root: PathBuf,
-    _discord: discord::health::test_support::MockDiscord,
+    _discord: discord::test_fixtures::discord_http::MockDiscord,
     _confirmation: TestConfirmation,
     prior_binding_root: Option<PathBuf>,
     _ready: crate::config::TestEnvVarGuard,

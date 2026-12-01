@@ -31,3 +31,27 @@ mod routing_orphan_tests;
 
 #[path = "recovery_engine/restore_inflight/scheduled_body_restore_tests.rs"]
 mod scheduled_body_restore_tests;
+
+#[cfg(unix)]
+#[path = "recovery_engine/herdr_reader_tests.rs"]
+mod herdr_reader_tests;
+
+#[path = "inflight/rebind_reap/host_guard_tests.rs"]
+mod rebind_reap_host_guard_tests;
+
+#[path = "placeholder_sweeper/abandon_guard_mailbox_tests.rs"]
+mod abandon_guard_mailbox_tests;
+
+#[path = "recovery_engine/restore_inflight/kickoff_host_guard_tests.rs"]
+mod kickoff_host_guard_tests;
+
+#[path = "recovery_engine/restore_inflight/captured_answer_boot_tests.rs"]
+mod captured_answer_boot_tests;
+
+#[cfg(unix)]
+#[path = "inflight/removal/custody_notice_drain_tests.rs"]
+mod custody_notice_drain_tests;
+
+#[cfg(unix)]
+#[path = "recovery_engine/herdr_server_replaced_dequeue_tests.rs"]
+mod herdr_server_replaced_dequeue_tests;

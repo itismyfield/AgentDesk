@@ -2,3 +2,6 @@
 
 #[path = "turn_presence/activity_tests.rs"]
 mod activity_tests;
+
+#[path = "turn_presence/activity/tail_switch_unbound_tests.rs"]
+mod tail_switch_unbound_tests;

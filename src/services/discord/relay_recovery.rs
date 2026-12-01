@@ -25,7 +25,6 @@
 //! Do not broaden those paths inside the
 //! #4030 watcher-cancel fix; they need separate design/review.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 #[cfg(test)]

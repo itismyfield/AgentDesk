@@ -8,7 +8,7 @@ use crate::services::codex::{
     resolve_codex_binary_for_test,
 };
 use crate::services::discord::health::v2_cold_bootstrap;
-use crate::services::discord::health::v2_cold_fixture;
+use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use crate::services::process::shell_escape;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::tests as fixture};

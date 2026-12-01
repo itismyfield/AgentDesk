@@ -140,7 +140,3 @@ pub fn inflight(provider: &str, token: &str, channel: u64) -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .contains_key(&(format!("{provider}/{token}"), channel))
 }
-
-#[cfg(all(test, unix))]
-#[path = "restart_gate_tests.rs"]
-mod tests;

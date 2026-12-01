@@ -61,7 +61,3 @@ pub(in crate::services::discord::turn_presence::activity) async fn admitted(
         && crate::services::tui_prompt_dedupe::herdr_claim_admission(&logical, true).is_ok();
     ok.then_some(logical)
 }
-
-#[cfg(test)]
-#[path = "herdr_bound_tests.rs"]
-mod tests;

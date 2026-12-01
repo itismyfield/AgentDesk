@@ -834,7 +834,7 @@ fn load_inflight_probe_with_scope(
     InflightProbeLoad { states, complete }
 }
 
-mod boot_custody;
+pub mod boot_custody;
 use boot_custody::inflight_age_secs_for_path;
 pub use boot_custody::inflight_runtime_root;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -844,7 +844,7 @@ pub(in crate::services::discord) use boot_custody::{
     native_boot_records, persist_native_boot_record_off_worker, preserve_native_before_discard,
 };
 mod boot_reaper;
-mod custody_notice;
+pub mod custody_notice;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
 #[cfg(any(test, feature = "test-support"))]
 use boot_reaper::*;
@@ -895,6 +895,8 @@ pub(super) mod receipt_test_events {
 pub(in crate::services::discord) use custody_notice::custody_notice_text;
 #[cfg(test)]
 mod boot_custody_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod custody_notice_test_support;
 #[cfg(test)]
 mod custody_notice_tests;
 #[cfg(test)]

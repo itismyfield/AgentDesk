@@ -5,6 +5,7 @@ use std::time::Duration;
 // the ratcheted discord/mod.rs; this gate is its only consumer.
 #[path = "destructive_cancel_capture.rs"]
 mod destructive_cancel_capture;
+pub mod idle_tmux_readiness;
 use super::{DeliveryLeaseKey, SharedData, inflight, mailbox_snapshot};
 use destructive_cancel_capture::{CaptureProgressEvidence, fresh_watcher_heartbeat_blocks_rebind};
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -363,7 +364,7 @@ pub async fn evaluate(
         return DestructiveCancelGate::Denied("tmux_readiness_evidence_missing");
     };
     if !snapshot.output_is_headless_sdk
-        && !super::relay_recovery::idle_tmux_repair_ready_for_input(
+        && !(shared.runtime_ports.idle_tmux_repair_ready_for_input)(
             provider,
             channel.get(),
             tmux_session,

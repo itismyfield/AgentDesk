@@ -1,9 +1,13 @@
 //! The socket reader over a real transport and the pane gate, against an in-process Herdr server,
 //! and the restart pass's endpoint switch.
 
-use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLocation, HostedOwner, ProcessStamp, SourceRef,
+    HostedExecution, HostedLocation, HostedLookup, HostedOwner, HostedRecord, HostedState,
+    ProcessStamp, SourceRef,
+};
+use crate::services::discord::recovery_engine::herdr_reader::{
+    PASSES, Reconnect, ReconnectCounts, local_reconnect_health, reconnect_counts,
+    reconnect_restarted_herdr_with_shared, reconnect_unless_pending,
 };
 use crate::services::session_host::SocketHerdrReader;
 use crate::services::session_host::herdr_socket_rig_tests::{

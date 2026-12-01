@@ -38,7 +38,7 @@ struct Item(
 type Held = (BTreeSet<String>, BTreeMap<String, Value>);
 
 /// Fail-open: a custody error or panic is only logged, so the reaper still runs.
-pub(super) fn preserve_before_boot_reap(inflight_root: &Path, provider: &ProviderKind) {
+pub fn preserve_before_boot_reap(inflight_root: &Path, provider: &ProviderKind) {
     let pass = std::panic::AssertUnwindSafe(|| preserve(inflight_root, provider));
     if std::panic::catch_unwind(pass).is_err() {
         tracing::warn!(provider = provider.as_str(), "boot custody copy panicked");

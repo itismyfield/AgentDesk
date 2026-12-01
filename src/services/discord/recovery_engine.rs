@@ -116,6 +116,9 @@ mod o_recovery_cut_tests;
 pub mod restore_inflight;
 pub use completion_delivery::CapturedReadyDeliveryCommit;
 #[cfg(unix)]
+#[path = "recovery_engine/consent_endpoint.rs"]
+pub mod consent_endpoint;
+#[cfg(unix)]
 #[path = "recovery_engine/herdr_admitted_restart.rs"]
 pub mod herdr_admitted_restart;
 #[cfg(unix)]

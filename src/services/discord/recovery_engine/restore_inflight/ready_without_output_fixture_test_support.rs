@@ -111,10 +111,7 @@ impl Fixture {
     }
 }
 
-pub(in crate::services::discord) fn recovery_state(
-    provider: ProviderKind,
-    channel_id: u64,
-) -> InflightTurnState {
+pub fn recovery_state(provider: ProviderKind, channel_id: u64) -> InflightTurnState {
     InflightTurnState::new(
         provider,
         channel_id,

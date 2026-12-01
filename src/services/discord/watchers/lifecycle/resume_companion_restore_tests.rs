@@ -5,6 +5,7 @@ use crate::services::discord::router::message_handler::codex_resume_companion_qu
     Fixture, ID,
 };
 use crate::services::discord::task_supervisor::watcher_spawn_observation::Scope;
+use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
 use crate::services::discord::tmux::watcher_install_fixture as install;
 use crate::services::discord::tmux::watcher_lifecycle::codex_restore;
 use crate::services::discord::tmux::{ReaderStartObservation, restore_tmux_watchers};
@@ -443,7 +444,7 @@ async fn legacy_idle(
     channel: u64,
 ) -> (
     install_http::InstallFixture,
-    crate::services::discord::health::test_support::MockDiscord,
+    MockDiscord,
     std::path::PathBuf,
 ) {
     let (fixture, discord) = install_http::fixture(ProviderKind::Codex, channel).await;
@@ -610,13 +611,7 @@ fn message_reply(
     };
     Some((
         200,
-        crate::services::discord::health::test_support::message_json(
-            id,
-            channel,
-            1,
-            "",
-            "2026-10-02T00:00:00+00:00",
-        ),
+        message_json(id, channel, 1, "", "2026-10-02T00:00:00+00:00"),
     ))
 }
 
@@ -661,11 +656,9 @@ fn answer_count(requests: Vec<String>) -> usize {
 }
 
 /// The Discord stand-in a REST kickoff needs: it names the fixture channel so routing resolves.
-async fn channel_discord(
-    channel: u64,
-) -> crate::services::discord::health::test_support::MockDiscord {
+async fn channel_discord(channel: u64) -> MockDiscord {
     let next_id = std::sync::atomic::AtomicU64::new(FIRST_REPLY_ID);
-    crate::services::discord::health::test_support::MockDiscord::start_with(std::sync::Arc::new(
+    MockDiscord::start_with(std::sync::Arc::new(
         move |method: &axum::http::Method, path: &str| {
             if let Some(reply) = message_reply(method, path, channel, &next_id) {
                 return Some(reply);
@@ -701,7 +694,7 @@ async fn wait_for(what: &str, mut done: impl FnMut() -> bool, trace: impl Fn() -
 struct LegacyQueued {
     install: install_http::InstallFixture,
     native: std::path::PathBuf,
-    _discord: crate::services::discord::health::test_support::MockDiscord,
+    _discord: MockDiscord,
     _confirmation: crate::services::tui_o::turn_mode::TestConfirmation,
     _ready: crate::config::TestEnvVarGuard,
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
@@ -869,11 +862,7 @@ impl LegacyQueued {
     }
 
     /// Observe the streaming edit before completing the turn, so both delivery phases run.
-    async fn answer(
-        &self,
-        discord: &crate::services::discord::health::test_support::MockDiscord,
-        trace: impl Fn() -> String,
-    ) {
+    async fn answer(&self, discord: &MockDiscord, trace: impl Fn() -> String) {
         let mut native = std::fs::OpenOptions::new()
             .append(true)
             .open(&self.native)
@@ -890,11 +879,7 @@ impl LegacyQueued {
         std::io::Write::write_all(&mut native, complete.as_bytes()).unwrap();
     }
 
-    async fn wait_for_completion(
-        &self,
-        discord: &crate::services::discord::health::test_support::MockDiscord,
-        trace: impl Fn() -> String,
-    ) {
+    async fn wait_for_completion(&self, discord: &MockDiscord, trace: impl Fn() -> String) {
         let post = format!("POST /api/v10/channels/{}/messages ", self.install.channel);
         wait_for(
             "the terminal completion footer reaches Discord",
@@ -1037,10 +1022,7 @@ fn recent_message_id() -> u64 {
 
 /// Discord as the restarted bot sees it: the channel, the bot user, and a history whose only
 /// message is `message`, paged by its `after`/`before` cursor.
-async fn ingress_discord(
-    channel: u64,
-    message: u64,
-) -> crate::services::discord::health::test_support::MockDiscord {
+async fn ingress_discord(channel: u64, message: u64) -> MockDiscord {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let next_id = std::sync::atomic::AtomicU64::new(FIRST_REPLY_ID);
     let mut history = discord_mock::history_message_json(message, QUEUED_PROMPT, false);
@@ -1061,8 +1043,8 @@ async fn ingress_discord(
             json!([history.clone()])
         }
     };
-    crate::services::discord::health::test_support::MockDiscord::start_with_query(
-        std::sync::Arc::new(move |method: &axum::http::Method, target: &str| {
+    MockDiscord::start_with_query(std::sync::Arc::new(
+        move |method: &axum::http::Method, target: &str| {
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
             if let Some(reply) = message_reply(method, path, channel, &next_id) {
                 return Some(reply);
@@ -1087,8 +1069,8 @@ async fn ingress_discord(
                     "permission_overwrites": [], "nsfw": false, "parent_id": null}),
                 )
             })
-        }),
-    )
+        },
+    ))
     .await
 }
 

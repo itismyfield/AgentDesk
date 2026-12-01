@@ -36,3 +36,26 @@ mod tmux_restart_handoff_mailbox_tests;
 
 #[path = "tui_direct_abort_marker/retirement_census_tests.rs"]
 mod abort_marker_retirement_census_tests;
+
+#[path = "../../engine/ops/timeouts_ops/key_promotion_tests.rs"]
+mod timeouts_key_promotion_tests;
+
+#[cfg(unix)]
+#[path = "idle_relay_drift/host_guard_tests.rs"]
+mod idle_relay_drift_host_guard_tests;
+
+#[path = "receipt_settle_boot_tests.rs"]
+mod receipt_settle_boot_tests;
+
+#[path = "scheduled_turn_restart_tests.rs"]
+mod scheduled_turn_restart_tests;
+
+#[path = "tui_direct_pending_start/retirement_recheck_tests.rs"]
+mod retirement_recheck_tests;
+
+#[cfg(unix)]
+#[path = "../tui_o/writer/executed_resume_tests.rs"]
+mod tui_o_executed_resume_tests;
+
+#[path = "../tui_prompt_dedupe/runtime_binding/codex_verified_tests.rs"]
+mod codex_verified_tests;

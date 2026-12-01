@@ -1,6 +1,6 @@
 //! A refused busy follow-up names its refusal on the placeholder, or without one as a reply.
 use super::*;
-use crate::services::discord::health::test_support::{MockDiscord, message_json};
+use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
 use axum::http::Method;
 
 #[tokio::test]

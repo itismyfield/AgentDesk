@@ -5,7 +5,7 @@ use crate::services::claude::herdr_turn::{
 };
 use crate::services::claude_tui::guarded_outcome;
 use crate::services::claude_tui::host_input::InputRun;
-use crate::services::discord::health::turn_deliver::inject::first_input::pg_tests::v2_cold_fixture;
+use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use std::path::Path;
 use std::sync::Arc;
 

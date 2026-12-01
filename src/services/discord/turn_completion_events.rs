@@ -28,7 +28,7 @@ pub struct TurnCompletionEvent {
 
 impl TurnCompletionEvent {
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn new(channel_id: ChannelId) -> Self {
+    pub fn new(channel_id: ChannelId) -> Self {
         Self {
             channel_id,
             turn_id: None,
@@ -72,10 +72,7 @@ pub(in crate::services::discord) fn turn_completion_event_bus()
     broadcast::channel(TURN_COMPLETION_EVENT_BUS_CAPACITY).0
 }
 
-pub(in crate::services::discord) fn publish_turn_completion_event(
-    shared: &SharedData,
-    event: TurnCompletionEvent,
-) {
+pub fn publish_turn_completion_event(shared: &SharedData, event: TurnCompletionEvent) {
     let channel_id = event.channel_id.get();
     match shared.turn_completion_events.send(event) {
         Ok(subscribers) => {

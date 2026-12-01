@@ -17,7 +17,7 @@ use serenity::{ChannelId, MessageId, UserId};
 use tokio::sync::Notify;
 
 pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
-    BOT_ID, discord_user_json, gateway_context_for_test as serenity_context_over,
+    BOT_ID, discord_user_json, gateway_context_for_test as serenity_context_over, serenity_context,
 };
 
 pub(in crate::services::discord) const CHANNEL_ID: u64 = 940_487_400_000_001;
@@ -786,19 +786,6 @@ pub(in crate::services::discord) async fn start(
         format!("ws://{address}/gateway"),
         server,
     )
-}
-
-pub(in crate::services::discord) async fn serenity_context(
-    proxy: String,
-    gateway_url: String,
-) -> serenity::Context {
-    let http = Arc::new(
-        serenity::HttpBuilder::new("test-token")
-            .proxy(proxy)
-            .ratelimiter_disabled(true)
-            .build(),
-    );
-    serenity_context_over(http, gateway_url).await
 }
 
 /// An inbound user message on the fixture's private channel.

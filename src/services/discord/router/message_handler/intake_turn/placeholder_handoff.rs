@@ -213,7 +213,7 @@ mod tests {
     /// gate: a card a waiting entry still owns gets no DELETE or PATCH, an unowned one is deleted.
     #[test]
     fn reused_busy_notice_deletes_stale_queued_card_only_when_unowned() {
-        use crate::services::discord::health::test_support::MockDiscord;
+        use crate::services::discord::test_fixtures::discord_http::MockDiscord;
         use crate::services::turn_orchestrator::{Intervention, InterventionMode};
         use crate::test_support::wait::{WAIT_CAP, await_within};
         let _lock = crate::config::shared_test_env_lock()

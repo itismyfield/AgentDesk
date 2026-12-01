@@ -1,8 +1,14 @@
-use super::foreign_recovery::barriers::{BARRIERS, Barrier, BarrierKey};
-use super::*;
 use crate::services::discord;
+use crate::services::discord::tui_direct_pending_start::foreign_recovery::barriers::{
+    BARRIERS, Barrier, BarrierKey,
+};
+use crate::services::discord::tui_direct_pending_start::{
+    PendingStartState, STALE_FOREIGN_INFLIGHT_MIN_AGE_SECS, TuiDirectPendingStart,
+    demote_stale_foreign_inflight_if_current,
+};
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 struct InstalledBarrier(BarrierKey);
@@ -84,7 +90,7 @@ async fn check_reclaim(site: &'static str, channel_id: u64, pending_start: bool)
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_vec_pretty(&row).unwrap()).unwrap();
     if site == "leaked_row_after_runtime" {
-        discord::health::test_support::seed_backfill_row(&row);
+        discord::test_fixtures::seed_backfill_row(&row);
     }
     let before = discord::health::test_support::fingerprint(&path);
     let record = TuiDirectPendingStart {

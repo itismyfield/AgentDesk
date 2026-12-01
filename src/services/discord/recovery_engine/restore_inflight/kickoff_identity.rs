@@ -60,7 +60,7 @@ pub(super) fn plan_ownerless_dead_pane_row(
 }
 
 /// Whether tmux confirms the row's pane dead and the host guard admits that answer.
-pub(super) async fn ownerless_pane_dead_admitted(
+pub async fn ownerless_pane_dead_admitted(
     shared: &SharedData,
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
@@ -91,7 +91,7 @@ pub(super) async fn ownerless_pane_dead_admitted(
 
 /// Ownerless rows get no mailbox turn: notify and dispose a dead pane, keep a live one.
 /// A failed probe or another host keeps the row as a live pane does.
-pub(super) async fn dispose_ownerless_row(
+pub async fn dispose_ownerless_row(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

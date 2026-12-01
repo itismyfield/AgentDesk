@@ -41,7 +41,7 @@ pub fn resume_pinned_watcher(
 /// effect and therefore also requires the completion-time ownership conjunct.
 /// That R4 boolean crosses the awaits in this function and can be stale by use.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn finalize_and_drain_queued_turns(
+pub async fn finalize_and_drain_queued_turns(
     shared_owned: Arc<SharedData>,
     has_queued_turns: bool,
     preserve_inflight_for_cleanup_retry: bool,
@@ -862,7 +862,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "finalize_epilogue/r1_transition_busy_tests.rs"]
-mod r1_transition_busy_tests;

@@ -306,7 +306,7 @@ fn c5_successor_guard_and_carry_never_transfer_native_pin() {
 }
 
 fn rewrite_raw(state: &InflightTurnState, encoded: &serde_json::Value) {
-    let root = super::inflight_runtime_root().unwrap();
+    let root = inflight_runtime_root().unwrap();
     let path = inflight_state_path(&root, &ProviderKind::Claude, state.channel_id);
     std::fs::write(path, serde_json::to_vec(encoded).unwrap()).unwrap();
 }

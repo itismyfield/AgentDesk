@@ -9,3 +9,12 @@ mod residue_tests;
 #[cfg(unix)]
 #[path = "queue_io/input_owner/claude_handoff/tests/actual_close_tests.rs"]
 mod claude_handoff_tests;
+
+#[path = "queue_io/input_owner/closed_tests.rs"]
+mod input_owner_closed_tests;
+
+#[path = "turn_finalizer/episode/row_retirement_admission_tests.rs"]
+mod row_retirement_admission_tests;
+
+#[path = "queue_io/idle_queue_backlog_tests.rs"]
+mod idle_queue_backlog_tests;

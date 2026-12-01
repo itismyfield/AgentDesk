@@ -64,7 +64,7 @@ impl RootReplacedProbe {
 
 /// One row's result in the restart pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reconnect {
+pub enum Reconnect {
     /// The source was restored, or the execution's own clear admits input.
     Published,
     /// Refused on what was read; tried again only for a new execution.
@@ -401,7 +401,7 @@ fn unplaced_due(nonce: &str) -> bool {
 const UNPLACED_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A Pending execution is left to its next turn: nothing is launched or attached for it here.
-fn reconnect_unless_pending(
+pub fn reconnect_unless_pending(
     runtime: &Handle,
     pool: &PgPool,
     record: &HostedExecution,
@@ -515,7 +515,3 @@ pub fn reconnect_counts() -> ReconnectCounts {
     }
     counts
 }
-
-#[cfg(test)]
-#[path = "herdr_reader_tests.rs"]
-mod tests;

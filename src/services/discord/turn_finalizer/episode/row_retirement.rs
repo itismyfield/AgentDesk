@@ -205,13 +205,13 @@ fn nonce_fingerprint(nonce: Option<&str>) -> String {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type CasHook = Box<dyn FnOnce() + Send>;
+pub type CasHook = Box<dyn FnOnce() + Send>;
 #[cfg(any(test, feature = "test-support"))]
 static BEFORE_CAS: std::sync::Mutex<Vec<(u64, CasHook)>> = std::sync::Mutex::new(Vec::new());
 
 /// Runs `hook` once, between the proven release and the snapshot CAS on `channel`.
-#[cfg(test)]
-pub(super) fn set_before_cas(channel: u64, hook: CasHook) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_before_cas(channel: u64, hook: CasHook) {
     BEFORE_CAS.lock().unwrap().push((channel, hook));
 }
 

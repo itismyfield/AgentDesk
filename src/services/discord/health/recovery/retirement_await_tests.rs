@@ -6,8 +6,9 @@ use tokio::sync::Notify;
 
 use crate::config::TestEnvVarGuard;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::health::test_support::{fingerprint, seed_backfill_row};
+use crate::services::discord::health::test_support::fingerprint;
 use crate::services::discord::inflight::InflightTurnState;
+use crate::services::discord::test_fixtures::seed_backfill_row;
 use crate::services::provider::ProviderKind;
 
 #[derive(Clone)]

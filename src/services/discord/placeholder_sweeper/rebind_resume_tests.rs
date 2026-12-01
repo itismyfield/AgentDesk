@@ -15,7 +15,6 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use crate::services::discord::health::test_support::MockDiscord;
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{
     Stored, channel_key, seed as seed_host,
@@ -28,6 +27,7 @@ use crate::services::discord::queue_io::input_owner::drive::{
 };
 use crate::services::discord::queue_io::input_owner::effect::{Completion, Leaf, PreparedPayload};
 use crate::services::discord::queue_io::input_owner::pump;
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::session_host::test_support::InjectedLivenessGuard;
 use crate::services::session_host::{HostLiveness, HostSessionRef};
 use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext, v2_queue};

@@ -1,5 +1,8 @@
 //! The Discord bot's shared runtime state and its test fixtures.
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_fixture;
+
 use super::shared_state::catch_up_retry::CatchUpRetryState;
 use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
 use super::{

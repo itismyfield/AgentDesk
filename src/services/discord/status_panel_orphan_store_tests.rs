@@ -603,7 +603,7 @@ fn checked_pending_bind_removal_proves_removal_and_never_queues_a_delete() {
 #[tokio::test]
 async fn o_channel_drain_keeps_unreadable_or_late_owned_records_until_proven_absent() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::discord::health::test_support::MockDiscord;
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
     const CH: u64 = 848_401;
     const PANEL: u64 = 848_402;
     let _root = crate::config::TestRuntimeRootGuard::new();

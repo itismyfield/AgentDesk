@@ -1,9 +1,11 @@
 use super::*;
 
+mod live_state;
+pub(crate) use self::live_state::load_session_runtime_state;
 #[path = "session_runtime/channel_routing.rs"]
 mod channel_routing;
 #[path = "session_runtime/restore_cwd.rs"]
-mod restore_cwd;
+pub mod restore_cwd;
 #[path = "session_runtime/worktree.rs"]
 mod worktree;
 
@@ -106,10 +108,7 @@ pub async fn resume_launch_state_for_tests(
     channel_id: ChannelId,
 ) -> Option<(Option<String>, String)> {
     let mut data = shared.core.lock().await;
-    let (session_id, _, cwd) = crate::services::discord::router::load_session_runtime_state(
-        &mut data.sessions,
-        channel_id,
-    )?;
+    let (session_id, _, cwd) = load_session_runtime_state(&mut data.sessions, channel_id)?;
     Some((session_id, cwd))
 }
 
