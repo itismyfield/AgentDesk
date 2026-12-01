@@ -260,7 +260,7 @@ fn placeholder_long_terminal_delivery_uses_ordered_new_chunks() {
 #[test]
 fn korean_answer_under_the_character_limit_stays_one_message() {
     let body = "한".repeat(900);
-    assert!(body.len() > super::super::DISCORD_MSG_LIMIT);
+    assert!(body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT);
     assert!(!session_bound_should_send_new_chunks_for_placeholder(&body));
 
     let overflowing = "한".repeat(2100);
@@ -1508,7 +1508,7 @@ fn same_id0_turn_frame_and_inflight_derive_equal_delivery_lease_key() {
     let frame_key =
         delivery_lease_key_for_frame(channel, generation, &delivery, Some(start_offset));
     let inflight_key =
-        super::super::DeliveryLeaseKey::from_inflight_state(channel, generation, &inflight);
+        inflight.delivery_lease_key(channel, generation, "delivery_lease_key.inflight");
 
     assert_eq!(
         frame_key, inflight_key,
@@ -1644,7 +1644,7 @@ async fn run_short_replace_controller(
         &gateway,
         toc::TurnOutputCtx {
             turn,
-            lease_key: Some(super::super::DeliveryLeaseKey::from_turn_key(turn)),
+            lease_key: Some(super::super::DeliveryLeaseKey::from(turn)),
             owner: RelayOwnerKind::SessionBoundRelay,
             holder: super::super::LeaseHolder::Sink,
             lease: &*cell,
@@ -2459,7 +2459,7 @@ fn controller_skips_empty_body_so_cutover_gate_keeps_it_legacy() {
         &gateway,
         toc::TurnOutputCtx {
             turn,
-            lease_key: Some(super::super::DeliveryLeaseKey::from_turn_key(turn)),
+            lease_key: Some(super::super::DeliveryLeaseKey::from(turn)),
             owner: RelayOwnerKind::SessionBoundRelay,
             holder: super::super::LeaseHolder::Sink,
             lease: &*cell,
@@ -3683,7 +3683,7 @@ mod inflight_sink_marker {
     const END: u64 = 200;
 
     fn lease_key(ch: ChannelId) -> DeliveryLeaseKey {
-        DeliveryLeaseKey::from_turn_key(TurnKey::new(ch, 5, 0))
+        DeliveryLeaseKey::from(TurnKey::new(ch, 5, 0))
     }
 
     /// (a) SLOW SINK IN FLIGHT: acquiring the guard sets the cell to
@@ -3855,7 +3855,7 @@ mod inflight_sink_marker {
 // tests` block of the FROZEN (#3036, baseline 1731) file => ZERO prod LoC.
 mod a0_characterization_tests {
     use super::super::session_bound_should_send_new_chunks_for_placeholder as should_send;
-    use crate::services::discord::DISCORD_MSG_LIMIT;
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
     #[test]
     fn a0_session_bound_predicate_boundary_is_strictly_greater_than_2000() {

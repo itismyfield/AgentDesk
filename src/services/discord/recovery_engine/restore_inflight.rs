@@ -7,7 +7,7 @@
 //! stable. Moved verbatim except for module-local path qualification required by
 //! the new child-module boundary.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::idle_captured_response::{
     finish_recovered_turn_mailbox_for_captured_state, retire_captured_ready_response,
     settle_ready_without_output_for_actor,
@@ -16,8 +16,7 @@ use super::idle_captured_response::{
     finish_recovered_turn_mailbox_with_snapshot, settle_ready_without_output,
 };
 
-use super::terminal_watcher::restart_report_watcher_start;
-use super::{restart_report::clear_loaded_restart_report, *};
+use super::{terminal_watcher::restart_report_watcher_start, *};
 
 use super::tmux_probe::{
     RestoredRead, RestoredReader, read_restored_output, restart_pane, restart_session,
@@ -261,7 +260,8 @@ pub(in crate::services::discord) async fn restore_inflight_states(
             channel_id.to_channel(http).await,
             Ok(serenity::model::channel::Channel::Private(_))
         );
-        let restart_report = super::restart_report::load_restart_report(provider, state.channel_id);
+        let restart_report = (shared.runtime_ports.load_restart_report)(provider, state.channel_id);
+        let clear_loaded_restart_report = shared.runtime_ports.clear_loaded_restart_report;
         let restart_report_exists = restart_report.is_some();
         // #3562: derive the turn identity and agent role so the recovery_fired
         // observability events back-trace to a specific agent/turn. `turn_id`
@@ -2431,8 +2431,8 @@ pub(in crate::services::discord) async fn restore_inflight_states(
 #[cfg(test)]
 mod tests {
     pub(super) use super::ready_without_output_fixture_tests::recovery_state;
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
-    use crate::services::discord::InflightRestartMode;
     use crate::services::discord::inflight::{
         self, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState, RelayOwnerKind,
     };

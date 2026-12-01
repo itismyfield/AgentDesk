@@ -2087,12 +2087,12 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use test_support::codex_rebind_complete_for_tests;
-#[cfg(test)]
-pub(crate) use test_support::{REBIND_WRITER_SPAWNS, codex_rebind_spawn_for_tests};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use test_support::codex_rebind_spawn_for_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod test_support {
     use super::*;
     #[cfg(unix)]
@@ -2109,19 +2109,19 @@ mod test_support {
         )
         .expect("recovery writer spawned")
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     thread_local! {
         pub(crate) static REBIND_WRITER_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn codex_rebind_spawn_for_tests(
         tmux: &str,
         path: &str,
         session_id: Option<String>,
         truncate: bool,
     ) -> (bool, usize) {
-        let before = REBIND_WRITER_SPAWNS.with(std::cell::Cell::get);
+        let before = self::REBIND_WRITER_SPAWNS.with(std::cell::Cell::get);
         let result = spawn_codex_tui_rebind_relay_output(
             tmux,
             path,
@@ -2134,7 +2134,7 @@ mod test_support {
         );
         (
             result.is_ok(),
-            REBIND_WRITER_SPAWNS.with(|count| count.get() - before),
+            self::REBIND_WRITER_SPAWNS.with(|count| count.get() - before),
         )
     }
 }

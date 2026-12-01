@@ -5,13 +5,13 @@ use std::time::Duration;
 use super::store::RoutineStore;
 use crate::services::{legacy_body_census as census, session_forwarding};
 
-pub(crate) const SCRIPT_REF: &str = "monitoring/legacy-body-census.js";
+pub const SCRIPT_REF: &str = "monitoring/legacy-body-census.js";
 const HOSTS: [&str; 2] = ["mac-mini-release", "mac-book-release"];
 const HOST_TIMEOUT: Duration = Duration::from_secs(10);
 const TICK_TIMEOUT: Duration = Duration::from_secs(30);
-pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
-pub(crate) fn applies(script_ref: &str) -> bool {
+pub fn applies(script_ref: &str) -> bool {
     script_ref == SCRIPT_REF
 }
 
@@ -21,7 +21,7 @@ fn failed(id: &str, reason: &str) -> Value {
 
 #[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    pub(crate) static TEST_INPUT: (session_forwarding::ForwardCallerContext, Value, i64);
+    pub static TEST_INPUT: (session_forwarding::ForwardCallerContext, Value, i64);
 }
 
 pub(super) async fn observation(store: &RoutineStore) -> Value {

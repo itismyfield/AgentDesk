@@ -119,7 +119,7 @@ pub(super) fn enqueue_behind(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn enqueue_intervention(
+pub fn enqueue_intervention(
     queue: &mut Vec<Intervention>,
     intervention: Intervention,
     active_user_message_id: Option<MessageId>,

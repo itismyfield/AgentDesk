@@ -40,10 +40,10 @@ pub(crate) async fn release(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::make_shared_data_for_tests_with_storage;
     use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+    use crate::services::discord::{inflight, make_shared_data_for_tests_with_storage};
     use crate::services::provider::CancelToken;
-    use serenity::model::id::UserId;
+    use serenity::model::id::{MessageId, UserId};
 
     #[tokio::test]
     async fn turn_lease_registry_selects_owner_and_refuses_ambiguity() {

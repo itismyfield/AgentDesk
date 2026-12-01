@@ -32,7 +32,7 @@ static PREVIEWS: OnceLock<Mutex<HashMap<PathBuf, CachedPreview>>> = OnceLock::ne
 tokio::task_local! { pub(super) static TEST_HOME: PathBuf; }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn scope_claude_home_for_tests<F: std::future::Future>(
+pub async fn scope_claude_home_for_tests<F: std::future::Future>(
     home: PathBuf,
     future: F,
 ) -> F::Output {
@@ -43,7 +43,7 @@ pub(crate) async fn scope_claude_home_for_tests<F: std::future::Future>(
 static PREVIEW_DELAYS: OnceLock<Mutex<HashMap<PathBuf, Duration>>> = OnceLock::new();
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) struct PreviewDelay(PathBuf);
+pub struct PreviewDelay(PathBuf);
 
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for PreviewDelay {
@@ -58,7 +58,7 @@ impl Drop for PreviewDelay {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn delay_previews_for_tests(root: PathBuf, delay: Duration) -> PreviewDelay {
+pub fn delay_previews_for_tests(root: PathBuf, delay: Duration) -> PreviewDelay {
     PREVIEW_DELAYS
         .get_or_init(Mutex::default)
         .lock()
@@ -67,7 +67,7 @@ pub(crate) fn delay_previews_for_tests(root: PathBuf, delay: Duration) -> Previe
     PreviewDelay(root)
 }
 
-pub(crate) fn claude_home() -> Option<PathBuf> {
+pub fn claude_home() -> Option<PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
     if let Ok(home) = TEST_HOME.try_with(Clone::clone) {
         return Some(home);
@@ -421,7 +421,7 @@ pub(super) fn resolve_cwd(
 }
 
 /// Extra Claude homes declared in `providers.claude.transcript_homes`; relative entries are ignored.
-pub(crate) fn transcript_homes() -> Vec<PathBuf> {
+pub fn transcript_homes() -> Vec<PathBuf> {
     crate::config::snapshot().map_or_else(Vec::new, |config| declared_homes(&config))
 }
 
@@ -431,7 +431,7 @@ fn declared_homes(config: &crate::config::Config) -> Vec<PathBuf> {
 }
 
 /// The home the channel's next Claude launch reads, predicted only when a declared home could be copied from.
-pub(crate) fn predicted_launch(
+pub fn predicted_launch(
     others: &[PathBuf],
     channel_id: Option<u64>,
     tmux_name: &str,
@@ -474,7 +474,7 @@ pub(super) async fn resolve_cwd_off_runtime(
 }
 
 /// Declared homes the dropdown may offer: none unless a copy would land in the home the next launch reads.
-pub(crate) fn offered_homes(
+pub fn offered_homes(
     others: Vec<PathBuf>,
     home: Option<&Path>,
     launch: Result<Option<&Path>, &str>,
@@ -486,12 +486,12 @@ pub(crate) fn offered_homes(
     }
 }
 
-pub(crate) struct ResumeChoice {
-    pub(crate) label: String,
-    pub(crate) session_id: String,
+pub struct ResumeChoice {
+    pub label: String,
+    pub session_id: String,
 }
 
-pub(crate) fn choices(
+pub fn choices(
     cwd: &str,
     current_id: Option<&str>,
     live_bound: &HashSet<String>,
@@ -729,7 +729,7 @@ fn short_title(value: &str) -> String {
 }
 
 /// Strip a managed worktree timestamp so sibling discovery stays within the same channel lineage.
-pub(crate) fn worktree_lineage_stem(dir_name: &str) -> &str {
+pub fn worktree_lineage_stem(dir_name: &str) -> &str {
     let bytes = dir_name.as_bytes();
     // Only a shaped ASCII suffix can be removed from a UTF-8 directory name.
     if bytes.len() > 16 {
@@ -746,7 +746,7 @@ pub(crate) fn worktree_lineage_stem(dir_name: &str) -> &str {
 }
 
 /// Discover on a blocking worker while preserving the channel lineage and live-binding exclusions.
-pub(crate) async fn discover_previous_claude_session_off_runtime(
+pub async fn discover_previous_claude_session_off_runtime(
     current_cwd: Option<String>,
     current_session_id: Option<String>,
     live_bound: std::collections::HashSet<String>,
@@ -766,7 +766,7 @@ pub(crate) async fn discover_previous_claude_session_off_runtime(
     })
 }
 
-pub(crate) fn discover_previous_claude_session_scoped(
+pub fn discover_previous_claude_session_scoped(
     current_cwd: Option<&str>,
     current_session_id: Option<&str>,
     live_bound: &std::collections::HashSet<String>,

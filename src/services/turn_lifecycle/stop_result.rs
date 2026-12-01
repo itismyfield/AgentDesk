@@ -2,7 +2,7 @@ use super::*;
 
 impl TurnLifecycleStopResult {
     /// A kept stop leaves further cleanup and state changes to the current owner.
-    pub(crate) fn host_guard_kept(&self) -> bool {
+    pub fn host_guard_kept(&self) -> bool {
         matches!(
             self.lifecycle_path,
             HOST_GUARD_KEPT_PATH
@@ -14,7 +14,7 @@ impl TurnLifecycleStopResult {
         )
     }
 
-    pub(crate) fn refusal_reason(&self) -> &'static str {
+    pub fn refusal_reason(&self) -> &'static str {
         match self.lifecycle_path {
             "actor-unreachable-kept" => "actor_unreachable",
             "stop-unobserved-kept" => "stop_unobserved",

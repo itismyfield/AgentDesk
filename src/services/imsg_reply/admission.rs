@@ -13,9 +13,9 @@ use crate::db::imsg_reply::{
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
-pub(crate) type AdmissionResponse = (StatusCode, Json<Value>);
+pub type AdmissionResponse = (StatusCode, Json<Value>);
 
-pub(crate) struct AdmissionInput<'a> {
+pub struct AdmissionInput<'a> {
     pub origin_id: &'a str,
     pub agent_id: &'a str,
     pub provider: &'a str,
@@ -91,7 +91,7 @@ fn replay(
 }
 
 /// Existing admissions are authorized and replayed before a new delivery needs readiness.
-pub(crate) async fn replay_existing(
+pub async fn replay_existing(
     pool: &PgPool,
     input: &AdmissionInput<'_>,
     source: &str,
@@ -99,7 +99,7 @@ pub(crate) async fn replay_existing(
     replay_with_hash(pool, input, source, &request_hash(input)).await
 }
 
-pub(crate) async fn replay_with_hash(
+pub async fn replay_with_hash(
     pool: &PgPool,
     input: &AdmissionInput<'_>,
     source: &str,
@@ -133,7 +133,7 @@ pub(crate) async fn replay_with_hash(
 }
 
 /// Authorize before reserving an origin; only the INSERT winner can enter the backend.
-pub(crate) async fn deliver_once<A, AF, D, DF, S>(
+pub async fn deliver_once<A, AF, D, DF, S>(
     pool: &PgPool,
     input: &AdmissionInput<'_>,
     source: &str,
@@ -152,7 +152,7 @@ where
     deliver_with_hash(pool, (input, source, &hash), authorize, deliver, serialize).await
 }
 
-pub(crate) async fn deliver_with_hash<A, AF, D, DF, S>(
+pub async fn deliver_with_hash<A, AF, D, DF, S>(
     pool: &PgPool,
     (input, source, request_hash): (&AdmissionInput<'_>, &str, &str),
     authorize: A,

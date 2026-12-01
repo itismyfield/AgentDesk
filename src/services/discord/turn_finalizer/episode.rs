@@ -24,7 +24,7 @@ pub(in crate::services::discord) struct CapturedFinish {
 }
 
 impl CapturedFinish {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn snapshot_for_test(
         &self,
     ) -> Option<&SyntheticClaimSnapshot> {
@@ -849,7 +849,7 @@ impl TurnFinalizer {
         let sent = self.tx.send(msg).is_ok();
         trace.note(Point::SendAccepted, u64::from(sent));
         if !sent {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             trace.not_run(
                 crate::services::turn_orchestrator::policy_close::test_hooks::Branch::SendFailed,
             );

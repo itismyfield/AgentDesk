@@ -25,17 +25,17 @@ impl ChannelMailboxState {
 }
 
 impl ChannelMailboxHandle {
-    pub(crate) fn recovery_done(&self) -> &Arc<RecoveryDoneSignal> {
+    pub fn recovery_done(&self) -> &Arc<RecoveryDoneSignal> {
         &self.recovery_done
     }
 
-    pub(crate) fn same_actor(&self, other: &Self) -> bool {
+    pub fn same_actor(&self, other: &Self) -> bool {
         self.sender.same_channel(&other.sender)
     }
 }
 
 impl ChannelMailboxRegistry {
-    pub(crate) fn handle(&self, channel_id: ChannelId) -> ChannelMailboxHandle {
+    pub fn handle(&self, channel_id: ChannelId) -> ChannelMailboxHandle {
         if let Some(existing) = self.handles.get(&channel_id) {
             return existing.clone();
         }
@@ -66,8 +66,8 @@ impl ChannelMailboxRegistry {
     /// `GLOBAL_RECOVERY_DONE_SIGNALS` as a recovery kickoff would. Test-only:
     /// production follow-up marks [`ChannelMailboxHandle::recovery_done`] of
     /// the handle that sent the request, never the signal re-resolved by channel.
-    #[cfg(test)]
-    pub(crate) fn recovery_done(&self, channel_id: ChannelId) -> Arc<RecoveryDoneSignal> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn recovery_done(&self, channel_id: ChannelId) -> Arc<RecoveryDoneSignal> {
         let signal = self.handle(channel_id).recovery_done.clone();
         GLOBAL_RECOVERY_DONE_SIGNALS.insert(channel_id, signal.clone());
         signal

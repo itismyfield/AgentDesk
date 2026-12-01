@@ -29,9 +29,13 @@ ORDER BY observed_at_ms;
 GPU utilization and memory use are nullable when the platform cannot measure
 them. Values are observations, not capacity or scheduling guarantees.
 
-The Hub deletes samples older than 90 days in batches of 1,000 during its
-hourly background maintenance, continuing for at most 15 seconds per sweep.
-Cleanup also runs at startup and yields under database pool pressure. This retention is independent of the node
-registry: historical rows remain available if a node later goes offline or
-its registry row is removed. Back up the PostgreSQL database before applying
+The Hub keeps samples for 7 days by default. Set
+`ADK_MACHINE_RESOURCE_RETENTION_DAYS` to an integer from 1 through 3650 to
+change storage retention. Invalid values use the default. The Hub starts its
+first cleanup at startup or within a minute of promotion, then runs it hourly
+after each completed sweep. It deletes up to 1,000 rows per batch with a 15-second
+timeout and pauses under database pool pressure. The
+`[cluster] machine sample retention drained` log marks a completed sweep.
+Samples remain available within the retention window after a node goes offline
+or its registry row is removed. Back up the PostgreSQL database before applying
 new migrations and verify `_sqlx_migrations` before activating a new binary.

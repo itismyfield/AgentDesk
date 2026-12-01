@@ -582,7 +582,7 @@ fn o_owns(channel: u64) -> bool {
 #[test]
 fn a_committed_channel_left_out_of_the_selection_stays_o_on_the_home() {
     let test = "a_committed_channel_left_out_of_the_selection_stays_o_on_the_home";
-    let roles = ["dropped", "listed", "empty", "unregistered"];
+    let roles = ["dropped", "listed", "empty", "unregistered", "agy"];
     let Some(role) = boot_role(test, &roles) else {
         return;
     };
@@ -602,16 +602,22 @@ fn a_committed_channel_left_out_of_the_selection_stays_o_on_the_home() {
     // 46 is bound to no runtime: a TUI binding left out uncommitted would refuse the boot.
     let registered = [41, 42, 43, 44];
     let selected: &[u64] = match role.as_str() {
-        "dropped" | "unregistered" | "rebound" => &[41],
+        "dropped" | "unregistered" | "agy" | "rebound" => &[41],
         "listed" => &[41, 42, 43, 44],
         _ => &[],
     };
-    let registered = if role == "unregistered" {
+    let unregistered = matches!(role.as_str(), "unregistered" | "agy");
+    let registered = if unregistered {
         &registered[..2]
     } else {
         &registered[..]
     };
-    let config = boot_config(selected, registered, serde_json::json!({}));
+    let mut config = boot_config(selected, registered, serde_json::json!({}));
+    if role == "agy" {
+        let agent =
+            serde_json::json!({"id": "agy", "name": "A", "channels": {"agy": {"id": "43"}}});
+        config.agents.push(serde_json::from_value(agent).unwrap());
+    }
     if role == "empty" {
         let error = install(&config).unwrap_err();
         let error = format!("{error:#}");
@@ -622,7 +628,7 @@ fn a_committed_channel_left_out_of_the_selection_stays_o_on_the_home() {
     let subscriber = tracing_subscriber::fmt()
         .without_time()
         .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
+        .with_max_level(tracing::Level::INFO)
         .with_writer(log.reopen().unwrap())
         .finish();
     let _tracing = tracing::subscriber::set_default(subscriber);
@@ -636,7 +642,7 @@ fn a_committed_channel_left_out_of_the_selection_stays_o_on_the_home() {
     assert_eq!((owned, held), (vec![41, 42, 43, 44], Some(Adoption::Held)));
     let missing = match role.as_str() {
         "dropped" | "rebound" => vec![42, 43, 44],
-        "unregistered" => vec![42],
+        "unregistered" | "agy" => vec![42],
         _ => vec![],
     };
     let missing: Vec<_> = missing
@@ -647,27 +653,40 @@ fn a_committed_channel_left_out_of_the_selection_stays_o_on_the_home() {
     install(&config).unwrap();
     let changes = crate::config_live_reload::restart_required_changes(&config, &config);
     assert!(!changes.contains(&"tui_o.writer.channels"), "{changes:?}");
-    if role == "unregistered" {
-        let text = std::fs::read_to_string(log.path()).unwrap();
+    // Only a readable store of a channel absent from the config is noted instead of alarmed.
+    let alarmed: &[u64] = match role.as_str() {
+        "unregistered" => &[44],
+        "agy" => &[43, 44],
+        _ => &[],
+    };
+    let mut reasons = crate::services::tui_o::alarm::health_reasons();
+    reasons.retain(|reason| reason.starts_with("tui_o:binding_missing:"));
+    let expected = alarmed.iter().map(|c| format!("tui_o:binding_missing:{c}"));
+    assert_eq!(reasons, expected.collect::<Vec<_>>(), "{role}");
+    let text = std::fs::read_to_string(log.path()).unwrap();
+    let is_info = |line: &&str| line.trim_start().starts_with("INFO ");
+    let (mut notes, alarms): (Vec<_>, Vec<_>) = text.lines().partition(is_info);
+    notes.retain(|line| line.contains("without a configured binding"));
+    assert_eq!(notes.len(), usize::from(role == "unregistered"), "{text}");
+    assert!(notes.iter().all(|n| n.ends_with(" channels=1")), "{text}");
+    if unregistered {
         for channel in [43, 44] {
             assert_eq!(boot().unwrap().kind(channel), None);
-            assert!(
-                crate::services::tui_o::alarm::health_reasons()
-                    .contains(&format!("tui_o:binding_missing:{channel}"))
-            );
-            let warnings: Vec<_> = text
-                .lines()
+            let warnings: Vec<_> = alarms
+                .iter()
                 .filter(|line| line.contains(&format!("channel={channel}")))
                 .collect();
-            assert_eq!(warnings.len(), 1, "{text}");
-            assert!(warnings[0].contains("BindingMissing"), "{text}");
-            assert!(
-                warnings[0].contains("no binding; writer not started"),
-                "{text}"
-            );
+            let expected = usize::from(alarmed.contains(&channel));
+            assert_eq!(warnings.len(), expected, "{text}");
+            for warning in warnings {
+                assert!(warning.contains("BindingMissing"), "{text}");
+                assert!(warning.contains("no binding; writer not started"), "{text}");
+            }
         }
-        let warnings: Vec<_> = text
-            .lines()
+    }
+    if role == "unregistered" {
+        let warnings: Vec<_> = alarms
+            .iter()
             .filter(|line| line.contains("channel=42"))
             .collect();
         assert_eq!(warnings.len(), 2, "{text}");

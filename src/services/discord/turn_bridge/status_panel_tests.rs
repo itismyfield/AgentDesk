@@ -1154,7 +1154,7 @@ async fn refresh_sequence_keeps_wip_warning(worktree: &Path) {
         assert_eq!(wire.matches("⏱").count(), 1, "{wire}");
         assert!(
             crate::services::discord::formatting::discord_message_units(wire)
-                <= crate::services::discord::DISCORD_MSG_LIMIT
+                <= crate::domain::message_split::DISCORD_MSG_LIMIT
         );
         assert!(crate::services::discord::http::discord_content_or_zwsp(wire).is_ok());
         assert_eq!(

@@ -43,6 +43,7 @@ impl BusyClaude {
                 text,
                 draft_notice,
             } = self;
+            let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
             if busy_inject::frame(&source, &author, &name, &nonce, &text) != frame {
                 owner_input::vetoed("frame_mismatch");
                 return Ok(Completion::NotSent("frame_mismatch".into()));
@@ -57,7 +58,7 @@ impl BusyClaude {
                 text: &text,
             };
             let host = operation.host_tag();
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             capture_gate(channel);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 operation.submit(&request)
@@ -92,7 +93,7 @@ impl BusyClaude {
             Ok(match report.outcome {
                 BusyOutcome::NotSent {
                     reason,
-                    waits,
+                    wait,
                     probe,
                 } => {
                     if let Some(probe) = probe {
@@ -102,7 +103,7 @@ impl BusyClaude {
                         };
                         super::super::held_watch::arm(channel, probe);
                     }
-                    refused(reason, waits)
+                    refused(reason, wait, pre_key_hold)
                 }
                 BusyOutcome::Submitted => Completion::Submitted,
                 BusyOutcome::Failed(detail) => Completion::Failed(alert(detail)),
@@ -116,17 +117,17 @@ impl BusyClaude {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type CaptureGate = (
     tokio::sync::oneshot::Sender<()>,
     std::sync::mpsc::Receiver<()>,
 );
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static CAPTURE_GATES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<u64, CaptureGate>>,
 > = std::sync::LazyLock::new(Default::default);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_capture(
     channel: u64,
 ) -> (
@@ -145,7 +146,7 @@ pub(crate) fn pause_capture(
     (observed, release)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn capture_gate(channel: u64) {
     let gate = CAPTURE_GATES.lock().unwrap().remove(&channel);
     if let Some((entered, resumed)) = gate {

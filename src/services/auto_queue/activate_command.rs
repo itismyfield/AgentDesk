@@ -19,7 +19,7 @@ struct ActivateGroupsPlan {
     current_phase: Option<i64>,
 }
 
-pub(crate) async fn activate_with_deps_pg(
+pub async fn activate_with_deps_pg(
     deps: &AutoQueueActivateDeps,
     body: ActivateBody,
 ) -> ActivateResult {
@@ -725,7 +725,7 @@ pub(crate) async fn activate_with_deps_pg(
 /// `body.run_id`, otherwise selects the most recent matching run. An empty
 /// match short-circuits with the canonical "No active run" OK response, and DB
 /// errors short-circuit with a 500 — both returned as `Err(ActivateResponse)`.
-pub(crate) async fn resolve_activate_target_run_id(
+pub async fn resolve_activate_target_run_id(
     pool: &sqlx::PgPool,
     body: &ActivateBody,
     active_only: bool,
@@ -879,7 +879,7 @@ async fn promote_run_and_clear_inactive_slots(
 /// completed" OK response and any DB failure are returned as
 /// `Err(ActivateResponse)`; `Ok(())` means the run has entries to dispatch.
 /// Count and completion share the run token, so an entry appended under it is seen.
-pub(crate) async fn complete_run_if_empty(
+pub async fn complete_run_if_empty(
     pool: &sqlx::PgPool,
     run_id: &str,
     run_log_ctx: &AutoQueueLogContext<'_>,
@@ -1446,7 +1446,7 @@ fn activate_response_result(response: ActivateResponse) -> ActivateResult {
     }
 }
 
-pub(crate) fn activate_fallback_capacity_reached(
+pub fn activate_fallback_capacity_reached(
     active_turn_count: i64,
     active_group_count: i64,
     new_dispatches_this_activate: i64,

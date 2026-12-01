@@ -1075,7 +1075,7 @@ mod tests {
             TurnKey::new(ch(), 21, 0)
         }
         fn lease_key() -> DeliveryLeaseKey {
-            DeliveryLeaseKey::from_turn_key(turn())
+            DeliveryLeaseKey::from(turn())
         }
 
         #[cfg(unix)]
@@ -1114,7 +1114,7 @@ mod tests {
             let mut inflight = crate::services::discord::inflight::InflightTurnState::new(ProviderKind::Codex, CH, None, 1, user, MSG, "prompt".into(), None, Some(tmux.into()), Some(canonical_rollout.display().to_string()), None, 0);
             inflight.started_at = "now".into(); inflight.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui); inflight.turn_nonce = Some(format!("nonce-{user}")); inflight.last_offset = 64; inflight.full_response = "answer".into(); inflight.watcher_owner_channel_id = Some(owner.get());
             crate::services::discord::inflight::save_inflight_state(&inflight).unwrap();
-            let key = DeliveryLeaseKey::from_turn_key(TurnKey::new(owner, user, 1));
+            let key = DeliveryLeaseKey::from(TurnKey::new(owner, user, 1));
             let acquire = BridgeDeliveryLease::acquire(shared, owner, key, 0, Some(64));
             (acquire, range, inflight, source)
         }
@@ -1861,8 +1861,8 @@ mod tests {
                 &cell,
                 &shared.ui.placeholder_controller,
                 MessageId::new(MSG),
-                &"x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10),
-                &"x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10),
+                &"x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10),
+                &"x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10),
                 8192,
                 turn(),
                 START,
@@ -2193,7 +2193,7 @@ mod tests {
             assert_eq!(locals.inflight_offset, 8192);
             assert_eq!(
                 locals.footer.as_ref().map(String::len),
-                Some(crate::services::discord::DISCORD_MSG_LIMIT + 10)
+                Some(crate::domain::message_split::DISCORD_MSG_LIMIT + 10)
             );
             assert!(
                 shared.ui.placeholder_cleanup.terminal_cleanup_committed(
@@ -2267,8 +2267,8 @@ mod tests {
                 &cell,
                 &shared.ui.placeholder_controller,
                 MessageId::new(MSG),
-                &"x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10),
-                &"x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10),
+                &"x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10),
+                &"x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10),
                 8192,
                 turn(),
                 START,
@@ -2330,7 +2330,7 @@ mod tests {
             assert!(!bridge_short_replace_cutover(true, true, true, true, false));
 
             // The decision helper: a long body (would chunk) is NOT short-replace.
-            let long = "x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10);
+            let long = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10);
             assert!(
                 !bridge_short_replace_cutover_decision(true, &long, true, true),
                 "a body that exceeds the inline limit is not the short-replace arm"

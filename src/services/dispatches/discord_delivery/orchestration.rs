@@ -280,19 +280,16 @@ async fn apply_dispatch_status_reaction_state(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct HttpDispatchTransport {
+pub struct HttpDispatchTransport {
     announce_bot_token: Option<String>,
     pub(super) discord_api_base: String,
-    pub(crate) thread_owner_user_id: Option<u64>,
+    pub thread_owner_user_id: Option<u64>,
     pg_pool: Option<PgPool>,
     pub(super) slot_row_guard: SlotRowGuard,
 }
 
 impl HttpDispatchTransport {
-    pub(crate) fn from_runtime_with_pg(
-        pg_pool: Option<PgPool>,
-        slot_row_guard: SlotRowGuard,
-    ) -> Self {
+    pub fn from_runtime_with_pg(pg_pool: Option<PgPool>, slot_row_guard: SlotRowGuard) -> Self {
         Self {
             announce_bot_token: crate::credential::read_bot_token(
                 crate::domain::bot_role::UtilityBotRole::Announce.alias(),
@@ -397,7 +394,7 @@ async fn persist_dispatch_message_target_on_pg(
 /// path was retired; the command bot's turn-lifecycle emojis remain the
 /// single source of truth. The helper signature is unchanged so callers
 /// don't need to re-thread http client/token availability through.
-pub(crate) async fn persist_dispatch_message_target_and_add_pending_reaction_with_pg(
+pub async fn persist_dispatch_message_target_and_add_pending_reaction_with_pg(
     _client: &reqwest::Client,
     _token: &str,
     _base_url: &str,
@@ -432,7 +429,7 @@ pub(crate) async fn persist_dispatch_message_target_and_add_pending_reaction_wit
 ///
 /// `pending` / `dispatched` are never enqueued — command bot's ⏳ is the
 /// single ⏳ source.
-pub(crate) async fn sync_dispatch_status_reaction_with_pg(
+pub async fn sync_dispatch_status_reaction_with_pg(
     pg_pool: Option<&sqlx::PgPool>,
     dispatch_id: &str,
 ) -> Result<(), String> {
@@ -586,7 +583,7 @@ async fn latest_work_dispatch_thread_pg(
 // moved to `crate::db::dispatches::latest_completed_review_provider_on_conn`
 // so the route layer no longer holds raw SQL strings.
 
-pub(crate) async fn send_dispatch_to_discord_with_pg_result(
+pub async fn send_dispatch_to_discord_with_pg_result(
     pg_pool: Option<&PgPool>,
     slot_row_guard: SlotRowGuard,
     agent_id: &str,
@@ -1180,7 +1177,7 @@ async fn resolve_review_followup_target_channel(
 /// Handle primary-channel followup after a counter-model review completes.
 /// pass/unknown verdicts send an immediate message; improve/rework/reject
 /// create a review-decision dispatch whose notify row is delivered by outbox.
-pub(crate) async fn send_review_result_to_primary_with_transport<T: DispatchTransport>(
+pub async fn send_review_result_to_primary_with_transport<T: DispatchTransport>(
     card_id: &str,
     review_dispatch_id: &str,
     verdict: &str,
@@ -1197,7 +1194,7 @@ pub(crate) async fn send_review_result_to_primary_with_transport<T: DispatchTran
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn send_review_result_to_primary_for_preflight_harness_with_transport<
+pub async fn send_review_result_to_primary_for_preflight_harness_with_transport<
     T: DispatchTransport,
 >(
     card_id: &str,

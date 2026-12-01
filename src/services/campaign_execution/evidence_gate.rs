@@ -1,5 +1,3 @@
-pub use crate::domain::campaign::evidence_gate::*;
-
 #[cfg(any(test, feature = "test-support"))]
 #[path = "evidence_gate_test_support.rs"]
 pub mod test_support;

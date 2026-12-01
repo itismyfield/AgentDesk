@@ -83,7 +83,10 @@ fn an_exact_retrys_token_gates_its_writers_first_key_pg() {
         let channels = [7_795_401, 7_795_402].map(ChannelId::new);
         let host = host(&channels).await;
         for (channel, stop) in channels.into_iter().zip([true, false]) {
-            let _active = test_activation::activate(channel.get());
+            let _active =
+                crate::services::discord::replay_policy::activation::test_activation::activate(
+                    channel.get(),
+                );
             let message = channel.get() + 100;
             let key = format!("discord:claude:{channel}:{message}");
             let sources = vec![message.to_string(), (message + 1).to_string()];

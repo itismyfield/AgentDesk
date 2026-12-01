@@ -4,20 +4,6 @@ use crate::services::tui_o::writer::binding::BindingEvents;
 use crate::services::turn_orchestrator::BindingIntent;
 use serde_json::json;
 
-pub(in crate::services::discord) struct BindingRoot(Option<std::path::PathBuf>);
-impl BindingRoot {
-    pub(in crate::services::discord) fn enter(root: Option<&std::path::Path>) -> Self {
-        let previous = dedupe::binding_events::test_root();
-        dedupe::binding_events::set_test_root(root);
-        Self(previous)
-    }
-}
-impl Drop for BindingRoot {
-    fn drop(&mut self) {
-        dedupe::binding_events::set_test_root(self.0.as_deref());
-    }
-}
-
 struct Fixture {
     _bindings: BindingRoot,
     _root: crate::config::TestRuntimeRootGuard,

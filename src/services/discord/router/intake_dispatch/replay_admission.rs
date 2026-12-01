@@ -479,11 +479,9 @@ pub(crate) async fn prepare_effect_start(
     StartPermit::seal(ack, &projection.target).map_err(|_| StartRefusal::PermitMismatch)
 }
 
-/// Test activation (supplied by `replay_policy::activation`) and lost acknowledgements.
+/// Lost acknowledgements for tests; activation itself is `replay_policy::activation::test_activation`.
 #[cfg(test)]
 pub(crate) mod test_activation {
-    pub(crate) use crate::services::discord::replay_policy::activation::test_activation::activate;
-
     static ACK_LOST: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
     /// The channel's next committed begin loses its acknowledgement.

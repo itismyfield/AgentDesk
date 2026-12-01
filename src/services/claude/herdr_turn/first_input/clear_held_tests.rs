@@ -290,6 +290,7 @@ fn run(case: Case) {
     let attached = Arc::new(std::sync::Mutex::new(Some(attached)));
     let (m, a) = (mailbox.clone(), attempt.clone());
     let drive = Arc::new(drive::Drive {
+        notice: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: Arc::new(move |front| {

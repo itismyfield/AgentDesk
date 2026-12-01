@@ -56,7 +56,7 @@ impl CompletionGuard {
         self.publish_completed_on_drop = false;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn for_completion_test(
         shared: Arc<SharedData>,
         channel_id: ChannelId,
@@ -117,7 +117,7 @@ pub(super) struct InflightCleanupGuard {
 }
 
 impl InflightCleanupGuard {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn for_completion_test(state: &InflightTurnState, token_hash: String) -> Self {
         Self {
             provider: state.provider_kind(),

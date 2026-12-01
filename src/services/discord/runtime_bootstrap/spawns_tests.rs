@@ -48,13 +48,13 @@ async fn deferred_marking_backfills_old_rows_and_marks_siblings() {
     let legacy_row = inflight::load_inflight_state(&provider, legacy).unwrap();
     assert_eq!(
         legacy_row.restart_mode,
-        Some(crate::services::discord::InflightRestartMode::DrainRestart)
+        Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
     );
     let marked: InflightTurnState = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(marked.finalizer_turn_id, held + 1);
     assert_eq!(
         marked.restart_mode,
-        Some(crate::services::discord::InflightRestartMode::DrainRestart)
+        Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
     );
 }
 
@@ -86,7 +86,7 @@ fn deferred_row_marked(path: &std::path::Path) -> bool {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<InflightTurnState>(&bytes).ok())
         .is_some_and(|row| {
-            row.restart_mode == Some(crate::services::discord::InflightRestartMode::DrainRestart)
+            row.restart_mode == Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
         })
 }
 

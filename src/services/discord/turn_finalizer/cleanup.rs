@@ -1,5 +1,5 @@
 use std::sync::Arc;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::time::Duration;
 
 use crate::services::provider::ProviderKind;
@@ -18,7 +18,7 @@ pub(in crate::services::discord) use terminal_release::rearm_queue_backstop_afte
 struct ReactionCleanupRequest {
     channel_id: serenity::model::id::ChannelId,
     message_id: serenity::model::id::MessageId,
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
     generation: u64,
     add_checkmark: bool,
     source: &'static str,
@@ -415,7 +415,7 @@ pub(super) fn ensure_synthetic_claim_marker_before_clear(
     );
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRequest) {
     super::super::task_supervisor::spawn_observed("turn_finalizer_reaction_cleanup", async move {
         if request.add_checkmark {
@@ -477,11 +477,11 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 // #4370 R3-3: widened from `pub(super)` so the tui_prompt_relay stale-reclaim
 // F3(b) test (in a sibling discord submodule) can observe that a stale-owner
-// reclaim schedules NO reaction change. Test-only (`#[cfg(test)]`); no production
+// reclaim schedules NO reaction change. Test-support builds only; no production
 // surface. Both that test and the recorder-driving finalizer tests serialize on
 // `crate::config::shared_test_env_lock`, so the global recorder never races.
 pub(in crate::services::discord) struct ReactionCleanupRecord {
@@ -492,17 +492,17 @@ pub(in crate::services::discord) struct ReactionCleanupRecord {
     pub(super) source: &'static str,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static REACTION_CLEANUP_RECORDS: std::sync::LazyLock<
     std::sync::Mutex<Option<Vec<ReactionCleanupRecord>>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static REACTION_CLEANUP_ATTEMPTS: std::sync::LazyLock<
     std::sync::Mutex<Option<Vec<ReactionCleanupRecord>>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static REACTION_CLEANUP_FAILED_CHANNELS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<u64>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
@@ -510,7 +510,7 @@ static REACTION_CLEANUP_FAILED_CHANNELS: std::sync::LazyLock<
 // #4370 R3-3: widened to `pub(in crate::services::discord)` (test-only) so the
 // stale-reclaim F3(b) test can drive/observe the recorder — see the
 // `ReactionCleanupRecord` note above.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn begin_reaction_cleanup_recording() {
     *REACTION_CLEANUP_RECORDS
         .lock()
@@ -524,7 +524,7 @@ pub(in crate::services::discord) fn begin_reaction_cleanup_recording() {
         .clear();
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn take_reaction_cleanup_records() -> Vec<ReactionCleanupRecord> {
     REACTION_CLEANUP_RECORDS
         .lock()
@@ -550,7 +550,7 @@ pub(super) fn fail_reaction_cleanup_channel(channel_id: serenity::model::id::Cha
         .insert(channel_id.get());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn schedule_reaction_cleanup(_shared: Arc<SharedData>, request: ReactionCleanupRequest) {
     if !super::super::formatting::is_real_discord_message_id(request.message_id) {
         return;
@@ -575,7 +575,7 @@ fn schedule_reaction_cleanup(_shared: Arc<SharedData>, request: ReactionCleanupR
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record_reaction_with_dispatch_parent_retry(
     shared: &SharedData,
     channel_id: serenity::model::id::ChannelId,
@@ -594,7 +594,7 @@ fn record_reaction_with_dispatch_parent_retry(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn try_record_reaction(
     channel_id: serenity::model::id::ChannelId,
     message_id: serenity::model::id::MessageId,
@@ -614,7 +614,7 @@ fn try_record_reaction(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record_reaction_attempt(
     channel_id: serenity::model::id::ChannelId,
     message_id: serenity::model::id::MessageId,
@@ -637,7 +637,7 @@ fn record_reaction_attempt(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record_reaction_success(
     channel_id: serenity::model::id::ChannelId,
     message_id: serenity::model::id::MessageId,

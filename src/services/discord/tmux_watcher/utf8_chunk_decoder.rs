@@ -155,7 +155,7 @@ impl super::loop_poll_prologue::WatcherSourceAuthority {
     ) -> Result<(super::WatcherToolState, Option<super::InflightTurnState>), ()> {
         let mut tool_state = super::WatcherToolState::new();
         tool_state.set_provider(&ctx.watcher_provider);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::discord::inflight::o_seed_observation::decoder_initialized(
             &ctx.watcher_provider,
             ctx.channel_id.get(),
@@ -176,7 +176,7 @@ impl super::loop_poll_prologue::WatcherSourceAuthority {
         row: Option<&super::InflightTurnState>,
         cursor: u64,
     ) -> Result<Option<crate::services::codex_tui::rollout_tail::RolloutRecordDecoder>, ()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::discord::inflight::o_seed_observation::prefix_restore(
             &ctx.watcher_provider,
             ctx.channel_id.get(),
@@ -261,7 +261,7 @@ impl Utf8ChunkDecoder {
             && source.source_file != SourceFileIdentity::Unavailable
             && self.pending_source == Some(source);
         let mut decoded = self.decode(chunk, offset);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::discord::inflight::o_seed_observation::source_decoded(
             source.source_file,
             &decoded.text,

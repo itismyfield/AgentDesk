@@ -3,10 +3,7 @@
 //! This is pure in-memory state (no axum / no route dependency): it tracks the
 //! set of active monitoring entries per Discord channel plus the rendered
 //! message id and render-version bookkeeping used to coalesce banner updates.
-//! It previously lived in `crate::server::state` (re-exported as
-//! `crate::server::routes::state`); per #3037 bucket 3 it now lives beside the
-//! rest of the service-layer infra. Route-layer callers keep the
-//! `crate::server::routes::state::*` path through a re-export facade.
+//! Route-layer callers import it from here directly.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};

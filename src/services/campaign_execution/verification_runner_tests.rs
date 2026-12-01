@@ -1,17 +1,17 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::services::campaign_execution::adk_resources::{ResourceFact, resource};
-use crate::services::campaign_execution::model::{Action, ActionState};
-use crate::services::campaign_execution::profile::{
-    Observation, PlannedTest, ResourceKind, TestOutcome,
-};
-use crate::services::campaign_execution::verification_run::{
+use crate::domain::campaign::model::{Action, ActionState};
+use crate::domain::campaign::profile::{Observation, PlannedTest, ResourceKind, TestOutcome};
+use crate::domain::campaign::verification_run::{
     PhaseInput, SelectionRule, VerificationCollection, VerificationRun, VerificationSpec, digest_of,
 };
 #[cfg(unix)]
+use crate::domain::campaign::verification_run::{Slot, VerificationError};
+use crate::services::campaign_execution::adk_resources::{ResourceFact, resource};
+#[cfg(unix)]
 use crate::services::campaign_execution::verification_run::{
-    Slot, VerificationError, test_support as run_support, tests as run_tests,
+    test_support as run_support, tests as run_tests,
 };
 
 fn at() -> DateTime<Utc> {
@@ -523,7 +523,7 @@ fn adk_phases_hand_their_files_to_the_real_helper_and_collect_the_planned_check(
     let target = temp.path().join("target");
     let logs = temp.path().join("logs");
     std::fs::create_dir_all(&scratch).unwrap();
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let checkout = Path::new(crate::runtime_layout::REPO_ROOT);
     let paths = AdkPhasePaths {
         checkout,
         target: &target,
@@ -798,7 +798,7 @@ fn universe_plan_with_real_helper(partial: bool) -> (VerificationRun, Verificati
     let target = temp.path().join("target");
     let logs = temp.path().join("logs");
     std::fs::create_dir_all(&scratch).unwrap();
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let checkout = Path::new(crate::runtime_layout::REPO_ROOT);
     let paths = AdkPhasePaths {
         checkout,
         target: &target,

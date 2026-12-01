@@ -1,6 +1,9 @@
 //! Custody notice contracts: episodes come from the real boot custody pass, and each notice is a
 //! row in a real PostgreSQL message_outbox.
 
+use super::custody_notice::retention::OWNER_HANDOFF;
+#[cfg(unix)]
+use super::custody_notice::{BEFORE_BOOT_CUSTODY_RETRY, BootCustodyRetryPause};
 use super::custody_notice::{enqueue_custody_notices, notices};
 use super::nondestructive_loader_tests::{CLAUDE, Env, G, row};
 use super::*;
@@ -368,26 +371,6 @@ async fn legacy_custody_notice_remote_leader_cannot_bypass_validation_pg() {
 }
 
 #[cfg(unix)]
-thread_local! {
-    static BEFORE_BOOT_CUSTODY_RETRY: std::cell::Cell<Option<BootCustodyRetryPause>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(unix)]
-struct BootCustodyRetryPause {
-    reached: tokio::sync::oneshot::Sender<()>,
-    resume: tokio::sync::oneshot::Receiver<()>,
-}
-
-#[cfg(unix)]
-pub(super) async fn pause_before_boot_custody_retry() {
-    if let Some(pause) = BEFORE_BOOT_CUSTODY_RETRY.take() {
-        let _ = pause.reached.send(());
-        let _ = pause.resume.await;
-    }
-}
-
-#[cfg(unix)]
 async fn assert_remote_held_output_notice_recovers_after_boot_lock_contention(reacquire: bool) {
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
     use crate::services::message_outbox::dedupe_key_for_message;
@@ -641,10 +624,9 @@ async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
 
 #[cfg(unix)]
 async fn assert_input_notice_replaced_by_output(at_boot: bool) {
+    use crate::domain::bot_role::UtilityBotRole;
     use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
-    use crate::services::discord::{
-        bot_role::UtilityBotRole, session_notice_delivery::register_test_provider,
-    };
+    use crate::services::discord::session_notice_delivery::register_test_provider;
 
     let (env, db, pool) = harness("replace input custody notice with output")
         .await
@@ -1545,17 +1527,6 @@ async fn runtime_hygiene_custody_expires_inactive_non_direct_episodes() {
     assert!(root.join("recent/episode.json").is_file());
     assert!(!root.join("retired").exists());
     assert!(!root.join("older-marker").exists());
-}
-
-thread_local! {
-    static OWNER_HANDOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-pub(super) fn between_owner_probes() {
-    if let Some(handoff) = OWNER_HANDOFF.with(|slot| slot.take()) {
-        handoff();
-    }
 }
 
 fn old_retention_episode(root: &Path, channel: u64) -> PathBuf {

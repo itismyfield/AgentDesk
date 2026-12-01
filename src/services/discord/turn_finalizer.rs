@@ -91,7 +91,7 @@ pub(in crate::services::discord) use self::finalize_context::FinalizeContext;
 // #3894: the finalize side-effect chokepoint extracted; re-imported so
 // `handle_terminal` + the reconcile/backstop child call it byte-identically.
 use self::finalize::do_finalize;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::finalize::do_finalize_with_release as do_finalize_with_release_for_test;
 // #3894: the timer-driven reconcile/backstop cluster extracted; re-imported so
 // the actor loop's reconcile `select!` arm stays byte-identical.
@@ -258,7 +258,7 @@ pub(in crate::services::discord) fn resolve_channel_only<'a>(
 #[derive(Clone, Debug)]
 pub(in crate::services::discord) enum TerminalEvent {
     /// Explicit lease recovery; not evidence that provider output was delivered.
-    OperatorRelease(Box<super::turn_lease::OperatorRelease>),
+    OperatorRelease(Box<terminal_handler::operator_release::OperatorRelease>),
     /// Normal completion — bridge or watcher relayed (or intentionally
     /// suppressed) terminal output and the turn is done.
     Complete,
@@ -364,7 +364,7 @@ impl TurnFinalizer {
     }
 
     /// Arms the next finalize side-effect run on this thread to panic.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn arm_finalize_panic_for_test() {
         test_panic_hook::arm_in_finalize_once();
     }
@@ -671,7 +671,7 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                         let trace = intent.request.trace.clone();
                         trace.note(Point::Dequeued, 1);
                         // Test seam: the dequeued close is lost before processing, its ACK with it.
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "test-support"))]
                         {
                             use crate::services::turn_orchestrator::policy_close::test_hooks;
                             if trace.lost(test_hooks::Loss::Dequeued) {
@@ -681,11 +681,11 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                         }
                         cached_shared = Some(Arc::downgrade(&shared));
                         let work = handle_policy_close(&mut ledger, *intent, &shared);
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "test-support"))]
                         let work = trace.settled(work);
                         let outcome = work.await;
                         // Test seam: the committed close's ACK alone is lost.
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "test-support"))]
                         if trace.lost(crate::services::turn_orchestrator::policy_close::test_hooks::Loss::Ack) {
                             continue;
                         }
@@ -808,7 +808,7 @@ mod test_panic_hook {
     use std::cell::Cell;
 
     thread_local! {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         static ARMED: Cell<bool> = const { Cell::new(false) };
         // #3866: a SEPARATE one-shot fired from INSIDE `do_finalize` (after the
         // caller flipped the entry Pending->Finalizing), so a test can prove the
@@ -835,7 +835,7 @@ mod test_panic_hook {
     }
 
     /// Consume the one-shot arm and panic if set.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn maybe_panic() {
         if ARMED.with(|a| a.replace(false)) {
             panic!("injected finalize side-effect panic (#3866 test)");
@@ -3223,7 +3223,7 @@ pub(super) mod tests {
         }
 
         fn lease_key(ch: ChannelId, user_msg_id: u64) -> DeliveryLeaseKey {
-            DeliveryLeaseKey::from_turn_key(TurnKey::new(ch, user_msg_id, 0))
+            DeliveryLeaseKey::from(TurnKey::new(ch, user_msg_id, 0))
         }
 
         /// Watcher/Delivered advances `confirmed_end_offset` to the leased `end`
@@ -4166,10 +4166,9 @@ pub(super) mod tests {
             );
             state.turn_start_offset = Some(0);
             super::super::inflight::save_inflight_state(&state).unwrap();
-            let lease_key = DeliveryLeaseKey::from_inflight_state_for_site(
+            let lease_key = state.delivery_lease_key(
                 ch,
                 shared.restart.current_generation,
-                &state,
                 "test:watcher_backstop_done_uses_matching_delivery_lease_end",
             );
             assert!(

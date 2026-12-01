@@ -14,8 +14,8 @@ use super::worktree_stale::{
 };
 
 /// PG-only wrapper for kanban transitions after #1384.
-pub(super) async fn transition_status_pg_first(
-    state: &AppState,
+pub(super) async fn transition_status_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
     new_status: &str,
     source: &str,
@@ -48,8 +48,8 @@ impl ActiveAcceptFollowups {
     }
 }
 
-pub(super) async fn active_accept_followups_pg_first(
-    state: &AppState,
+pub(super) async fn active_accept_followups_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> ActiveAcceptFollowups {
     if let Some(pool) = state.pg_pool_ref() {
@@ -84,8 +84,8 @@ pub(super) async fn active_accept_followups_pg_first(
     ActiveAcceptFollowups::default()
 }
 
-pub(super) async fn restamp_latest_active_review_target_pg_first(
-    state: &AppState,
+pub(super) async fn restamp_latest_active_review_target_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
     reviewed_commit: &str,
     target_repo: Option<&str>,
@@ -129,8 +129,8 @@ pub(super) async fn restamp_latest_active_review_target_pg_first(
     Ok(rows > 0)
 }
 
-pub(super) async fn current_card_status_pg_first(
-    state: &AppState,
+pub(super) async fn current_card_status_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Option<String> {
     if let Some(pool) = state.pg_pool_ref() {
@@ -164,8 +164,8 @@ pub(super) struct ReviewDecisionCardContext {
     pub(super) title: Option<String>,
 }
 
-pub(super) async fn load_review_decision_card_context_pg_first(
-    state: &AppState,
+pub(super) async fn load_review_decision_card_context_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> ReviewDecisionCardContext {
     if let Some(pool) = state.pg_pool_ref() {
@@ -207,8 +207,8 @@ pub(super) async fn load_review_decision_card_context_pg_first(
     ReviewDecisionCardContext::default()
 }
 
-pub(super) async fn resolve_effective_pipeline_pg_first(
-    state: &AppState,
+pub(super) async fn resolve_effective_pipeline_pg_first<R>(
+    state: &AppState<R>,
     repo_id: Option<&str>,
     agent_id: Option<&str>,
 ) -> crate::pipeline::PipelineConfig {
@@ -221,7 +221,7 @@ pub(super) async fn resolve_effective_pipeline_pg_first(
     crate::pipeline::resolve(None, None)
 }
 
-pub(super) async fn card_exists_pg_first(state: &AppState, card_id: &str) -> bool {
+pub(super) async fn card_exists_pg_first<R>(state: &AppState<R>, card_id: &str) -> bool {
     if let Some(pool) = state.pg_pool_ref() {
         return match sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM kanban_cards WHERE id = $1)",
@@ -270,8 +270,8 @@ pub(super) struct CardLifecycleSnapshot {
     pub(super) review_entered_at_iso: Option<String>,
 }
 
-pub(super) async fn card_lifecycle_snapshot_pg_first(
-    state: &AppState,
+pub(super) async fn card_lifecycle_snapshot_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> CardLifecycleSnapshot {
     if let Some(pool) = state.pg_pool_ref() {
@@ -311,8 +311,8 @@ pub(super) async fn card_lifecycle_snapshot_pg_first(
 /// #2341 / #2200 sub-3 redesign: PG-tri-state scope check delegating to the
 /// dispatch-context helper. Returns `Unknown` when no PG pool is wired in,
 /// which the caller must treat as a refusal on the out-of-scope close path.
-pub(super) async fn commit_belongs_to_card_issue_pg_first_tri(
-    state: &AppState,
+pub(super) async fn commit_belongs_to_card_issue_pg_first_tri<R>(
+    state: &AppState<R>,
     card_id: &str,
     commit_sha: &str,
     target_repo: Option<&str>,
@@ -343,8 +343,8 @@ pub(super) struct PriorScopeMismatchClose {
     pub(super) lifecycle_generation: Option<CardLifecycleSnapshot>,
 }
 
-pub(super) async fn recent_scope_mismatch_finalized_pg_first(
-    state: &AppState,
+pub(super) async fn recent_scope_mismatch_finalized_pg_first<R>(
+    state: &AppState<R>,
     card_id: &str,
 ) -> Option<PriorScopeMismatchClose> {
     let raw = if let Some(pool) = state.pg_pool_ref() {
@@ -422,8 +422,8 @@ pub(super) async fn recent_scope_mismatch_finalized_pg_first(
 ///
 /// If PostgreSQL is unavailable this operation fails closed; the retired
 /// SQLite-era fallback is not a supported close path.
-pub(super) async fn atomic_finalize_scope_mismatch_close_pg(
-    state: &AppState,
+pub(super) async fn atomic_finalize_scope_mismatch_close_pg<R>(
+    state: &AppState<R>,
     card_id: &str,
     rd_id: &str,
     review_dispatch_id: &str,
@@ -587,7 +587,10 @@ impl<'de> serde::Deserialize<'de> for CardLifecycleSnapshot {
     }
 }
 
-pub(super) async fn card_issue_number_pg_first(state: &AppState, card_id: &str) -> Option<i64> {
+pub(super) async fn card_issue_number_pg_first<R>(
+    state: &AppState<R>,
+    card_id: &str,
+) -> Option<i64> {
     if let Some(pool) = state.pg_pool_ref() {
         return match sqlx::query_scalar::<_, Option<i64>>(
             "SELECT github_issue_number::BIGINT FROM kanban_cards WHERE id = $1",
@@ -658,8 +661,8 @@ fn commit_sha_differs(current: &str, previous: &str) -> bool {
     !current.eq_ignore_ascii_case(previous)
 }
 
-pub(super) async fn evaluate_accept_skip_rework(
-    state: &AppState,
+pub(super) async fn evaluate_accept_skip_rework<R>(
+    state: &AppState<R>,
     card_id: &str,
     submitted_commit: Option<&str>,
 ) -> SkipReworkDiagnostics {

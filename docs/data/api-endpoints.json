@@ -413,7 +413,7 @@
   {
     "category": "ops",
     "curl_example": "curl 'http://localhost:8787/api/cluster/machine-resources/history?instance_id=runner-example'",
-    "description": "Protected machine telemetry history. Requires instance_id; optional from_ms/to_ms epoch milliseconds and limit (1-240, default 120). Defaults to the last 15 minutes, newest samples returned oldest first. Maximum query window and retention are 90 days. Unmeasured values remain null.",
+    "description": "Protected machine telemetry history. Requires instance_id; optional from_ms/to_ms epoch milliseconds and limit (1-240, default 120). Defaults to the last 15 minutes, newest samples returned oldest first. Maximum query window is 90 days; samples are retained for 7 days by default. Unmeasured values remain null.",
     "error_example": {
       "request": {
         "limit": 0

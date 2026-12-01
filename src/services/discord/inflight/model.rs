@@ -21,7 +21,7 @@ pub(in crate::services::discord) use identity::{
 pub(in crate::services::discord) use legacy_replay_coordinate::{
     COORDINATE_HOLD_PREFIX, LegacyReplayCoordinate,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use legacy_replay_coordinate::{
     CoordinateInstallPhase, InstalledSourceWitness, PriorNormalizedCoordinate, RawTurnWitness,
     is_coordinate_hold_reason,

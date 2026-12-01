@@ -5,9 +5,9 @@ use super::*;
 mod boot;
 mod policy;
 
-pub(crate) use boot::recover_on_boot;
+pub use boot::recover_on_boot;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use boot::recover_once;
+pub use boot::recover_once;
 pub(crate) use policy::maintain_policy;
 
 const ORPHAN_CONFIRM_KEY_PREFIX: &str = "runtime_supervisor:orphan_confirm:";

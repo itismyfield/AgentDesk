@@ -183,15 +183,15 @@ pub(super) fn process_native_codex_messages(
     result
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use test_support::{
     codex_native_read_for_tests, codex_source_witness_present_for_tests,
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod test_support {
     use super::*;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn codex_native_read_for_tests(tmux: &str, path: &str) -> Result<(), String> {
         let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
         std::fs::write(generation_path, "1").map_err(|error| error.to_string())?;
@@ -210,7 +210,7 @@ mod test_support {
         .map(|_| ())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn codex_source_witness_present_for_tests(tmux: &str, path: &str) -> bool {
         watcher_source_witness(&ProviderKind::Codex, tmux, path).is_some()
     }

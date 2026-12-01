@@ -14,7 +14,7 @@ use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
 use serenity::{ChannelId, MessageId};
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 use super::settings;
 use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store};
 
@@ -260,7 +260,7 @@ pub(in crate::services::discord) enum TurnViewIdentity {
     IntakeHttp(Arc<serenity::http::Http>),
     IntakeShared,
     ProviderBot,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Test(&'static str),
 }
 
@@ -268,7 +268,7 @@ pub(in crate::services::discord) enum TurnViewIdentity {
 struct ResolvedIdentity {
     label: String,
     token_hash: Option<String>,
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     http: Arc<serenity::http::Http>,
 }
 
@@ -361,13 +361,13 @@ pub(in crate::services::discord) struct TurnViewReconciler {
     // Bounded in-memory only. A restart loses this guard, and durable queue
     // replay remains the source of truth for messages still queued on disk.
     recently_finalized: std::sync::Mutex<RecentlyFinalizedTargets>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_http_reactions: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     test_reaction_route: std::sync::OnceLock<reaction_hook_test_support::Route>,
     #[cfg(any(test, feature = "test-support"))]
     ops: Arc<std::sync::Mutex<Vec<TestReactionOp>>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_deliveries: Arc<std::sync::Mutex<std::collections::VecDeque<TurnViewDelivery>>>,
 }
 
@@ -727,7 +727,7 @@ impl TurnViewReconciler {
         delivery.delivered()
     }
 
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
     pub(in crate::services::discord) fn evict_finalized(
         &self,
         target: TurnViewTarget,
@@ -912,7 +912,7 @@ impl TurnViewReconciler {
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use reaction_hook_test_support::TestReactionOp;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TurnViewReconciler {
     /// Opt only this reconciler into real REST requests against a test HTTP client.
     pub(in crate::services::discord) fn enable_test_http_reactions(&self) {

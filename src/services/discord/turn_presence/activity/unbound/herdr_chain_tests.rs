@@ -3,11 +3,11 @@
 
 use super::*;
 use crate::services::discord::recovery_engine::herdr_reader::{
-    HerdrRig, ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_panes,
+    ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
 };
 use crate::services::discord::turn_presence::activity::tests::{BindingRoot, log_turn_source};
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
-use crate::services::session_host::herdr_socket_rig_tests::PANE;
+use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
@@ -26,7 +26,10 @@ async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
         let socket = at.socket_path.as_path();
         let node = at.execution_node.as_str();
         let _registry = herdr.registry_as_on_this_thread(node, &at.key, socket, &at.herdr_session);
-        reconnect_restarted_herdr_panes(pool.as_ref(), &ProviderKind::Claude);
+        reconnect_restarted_herdr_with_shared(
+            &crate::services::discord::make_shared_data_for_tests_with_storage(pool),
+            &ProviderKind::Claude,
+        );
         reconnect_counts()
     };
     let joined = tokio::task::spawn_blocking(|| std::thread::spawn(pass).join());

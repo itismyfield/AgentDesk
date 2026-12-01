@@ -4,15 +4,15 @@ use crate::services::discord::replay_policy::{ExactHandoff, ExactRetry};
 
 type Restart = dyn Fn(ChannelId, ExactRetry) -> GatewayFuture<'static, ExactHandoff> + Send + Sync;
 
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 type PresentationHook = Box<dyn FnOnce() + Send>;
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 static BEFORE_PRESENTATION: std::sync::Mutex<Option<PresentationHook>> =
     std::sync::Mutex::new(None);
 
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 struct PresentationHookGuard;
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 impl Drop for PresentationHookGuard {
     fn drop(&mut self) {
         drop(
@@ -56,7 +56,7 @@ impl HeadlessExactGateway {
         gateway
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub(in crate::services::discord) fn before_next_presentation(
         hook: PresentationHook,
     ) -> impl Drop {
@@ -155,7 +155,7 @@ impl TurnGateway for HeadlessExactGateway {
         self.base.can_chain_locally()
     }
     fn can_deliver_directly(&self) -> bool {
-        #[cfg(all(test, unix))]
+        #[cfg(all(unix, any(test, feature = "test-support")))]
         if self.presentation.is_some() {
             let hook = BEFORE_PRESENTATION
                 .lock()

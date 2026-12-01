@@ -1,6 +1,7 @@
 //! Boot custody proves cleanup authority without recreating a live actor or a monotonic cutoff.
 use super::*;
 use crate::services::discord::inflight::{self, GuardedClearOutcome, InflightTurnState};
+use crate::services::discord::recovery_engine::host_reconcile as host;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
     native::{Disposition, RestoredRecord},
@@ -59,6 +60,16 @@ impl RestoredInput {
         };
         input.proof()?;
         Ok(input)
+    }
+
+    /// Whether an earlier process of this runtime took the attempt; `capture` read its episode's.
+    fn earlier(&self, shared: &SharedData) -> bool {
+        let identity = &self.record.settlement.ticket.key["identity"];
+        let past = Some(0)..Some(shared.restart.current_generation);
+        let earlier = |at: &serde_json::Value| past.contains(&at["queued_generation"].as_u64());
+        self.record.namespace.strip_prefix("claude/") == Some(shared.token_hash.as_str())
+            && earlier(identity)
+            && (identity["sources"].as_array()).is_some_and(|all| all.iter().all(&earlier))
     }
 
     pub(in crate::services::discord::turn_finalizer) fn identity(
@@ -457,6 +468,9 @@ impl BootInputs {
 /// its exact attempt; key evidence, a result or a missing proof leaves it a boot input.
 fn owner_proves_not_sent(record: &RestoredRecord) -> bool {
     let settlement = &record.settlement;
+    let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(
+        settlement.ticket.channel_id,
+    );
     let Some(token) = record.namespace.strip_prefix("claude/") else {
         return false;
     };
@@ -477,6 +491,7 @@ fn owner_proves_not_sent(record: &RestoredRecord) -> bool {
                     &path,
                     &namespace,
                     &settlement.ticket.key,
+                    pre_key_hold,
                 )
         })
 }
@@ -561,7 +576,60 @@ pub(in crate::services::discord) async fn boot_ready(
     if !super::enabled() {
         return true;
     }
-    shared.turn_finalizer.native_boot_ready(channel).await
+    let settled = shared.turn_finalizer.native_boot_ready(channel).await;
+    if settled {
+        note_gate(shared, channel, (0, 0), false);
+    }
+    settled || Box::pin(unsettled_ended(shared, channel)).await
+}
+
+/// Whether every unsettled record of `channel` names an earlier execution that ended. It is read at
+/// each query and nothing is written, so O's late proof still settles the record.
+async fn unsettled_ended(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
+    let (ack, rx) = oneshot::channel();
+    let asked = FinalizeMsg::NativeInputs { channel, ack };
+    let _ = shared.turn_finalizer.tx.send(asked);
+    let Ok((_, mut unsettled)) = rx.await else {
+        return false;
+    };
+    unsettled.retain(|input| !input.settled);
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return unsettled.is_empty();
+    };
+    let lookup = host::claude_row(pool, &shared.token_hash, channel.get()).await;
+    let mut read: Vec<(&serde_json::Value, host::EarlierExecution)> = Vec::new();
+    let mut ended = 0;
+    for input in unsettled.iter().filter(|input| input.earlier(shared)) {
+        let target = &input.record.settlement.ticket.key["attempt"]["target"];
+        let now = match read.iter().find(|(seen, _)| *seen == target) {
+            Some((_, now)) => *now,
+            None => host::earlier_execution(pool, &lookup, target).await,
+        };
+        read.push((target, now));
+        ended += usize::from(now == host::EarlierExecution::Ended);
+    }
+    let holding = unsettled.len() - ended;
+    let row_gone = (read.iter()).any(|(_, now)| *now == host::EarlierExecution::RowGone);
+    note_gate(shared, channel, (holding, ended), row_gone);
+    holding == 0
+}
+
+/// Tells a change of the records holding the channel's boot gate, its release too, and a gone row
+/// once.
+fn note_gate(shared: &SharedData, channel: ChannelId, counts: (usize, usize), row_gone: bool) {
+    use std::sync::{LazyLock, Mutex};
+    type Told = HashMap<(String, u64), ((usize, usize), bool)>;
+    static TOLD: LazyLock<Mutex<Told>> = LazyLock::new(Default::default);
+    let key = (shared.token_hash.clone(), channel.get());
+    let mut told = TOLD.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (last, gone_told) = told.entry(key).or_default();
+    let (channel_id, (holding, ended)) = (channel.get(), counts);
+    if std::mem::replace(last, counts) != counts {
+        tracing::info!(channel_id, holding, ended, "native boot gate");
+    }
+    if row_gone && !std::mem::replace(gone_told, true) {
+        tracing::info!(channel_id, "native boot gate held: its hosted row is gone");
+    }
 }
 
 impl TurnFinalizer {

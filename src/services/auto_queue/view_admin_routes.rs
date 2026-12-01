@@ -1,9 +1,10 @@
 use super::*;
 use crate::services::auto_queue::transactions;
+use crate::services::engine_runtime::health_port::ManagedResetPort;
 
 /// GET /api/queue/status
-pub async fn status(
-    State(state): State<AppState>,
+pub async fn status<R>(
+    State(state): State<AppState<R>>,
     Query(query): Query<StatusQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(pool) = state.pg_pool_ref() else {
@@ -28,8 +29,8 @@ pub async fn status(
 }
 
 /// GET /api/queue/history
-pub async fn history(
-    State(state): State<AppState>,
+pub async fn history<R>(
+    State(state): State<AppState<R>>,
     Query(query): Query<HistoryQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let limit = query.limit.unwrap_or(8).clamp(1, 20);
@@ -130,8 +131,8 @@ pub async fn history(
 }
 
 /// PATCH /api/queue/entries/{id}
-pub(super) async fn update_entry_with_pg(
-    state: &AppState,
+pub(super) async fn update_entry_with_pg<R>(
+    state: &AppState<R>,
     id: &str,
     body: &UpdateEntryBody,
     requested_status: Option<&str>,
@@ -302,8 +303,8 @@ pub(super) async fn update_entry_with_pg(
     Ok((StatusCode::OK, Json(json!({ "ok": true, "entry": entry }))))
 }
 
-pub async fn update_entry(
-    State(state): State<AppState>,
+pub async fn update_entry<R>(
+    State(state): State<AppState<R>>,
     Path(id): Path<String>,
     Json(body): Json<UpdateEntryBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
@@ -375,8 +376,8 @@ pub async fn update_entry(
 }
 
 /// POST /api/queue/runs/{id}/entries
-pub(super) async fn add_run_entry_with_pg(
-    state: &AppState,
+pub(super) async fn add_run_entry_with_pg<R>(
+    state: &AppState<R>,
     run_id: &str,
     body: &AddRunEntryBody,
     batch_phase: i64,
@@ -559,8 +560,8 @@ pub(super) async fn add_run_entry_with_pg(
     ))
 }
 
-pub async fn add_run_entry(
-    State(state): State<AppState>,
+pub async fn add_run_entry<R>(
+    State(state): State<AppState<R>>,
     Path(run_id): Path<String>,
     Json(body): Json<AddRunEntryBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
@@ -592,8 +593,8 @@ pub async fn add_run_entry(
 }
 
 /// POST /api/queue/runs/{id}/restore
-pub(super) async fn restore_run_with_pg(
-    state: &AppState,
+pub(super) async fn restore_run_with_pg<R: ManagedResetPort>(
+    state: &AppState<R>,
     run_id: &str,
     pool: &sqlx::PgPool,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
@@ -722,8 +723,8 @@ pub(super) async fn restore_run_with_pg(
     Ok((StatusCode::OK, Json(payload)))
 }
 
-pub async fn restore_run(
-    State(state): State<AppState>,
+pub async fn restore_run<R: ManagedResetPort>(
+    State(state): State<AppState<R>>,
     Path(run_id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(pg_pool) = state.pg_pool.clone() else {

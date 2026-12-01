@@ -3,7 +3,7 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageId};
 
 const DISCORD_EMPTY_MESSAGE_SENTINEL: &str = "\u{200b}";
-const DISCORD_CONTENT_HARD_CAP_UNITS: usize = super::DISCORD_MSG_LIMIT;
+const DISCORD_CONTENT_HARD_CAP_UNITS: usize = crate::domain::message_split::DISCORD_MSG_LIMIT;
 const DISCORD_CONTENT_LIMIT_ERROR: &str =
     "Invalid Form Body (content: BASE_TYPE_MAX_LENGTH Must be 2000 or fewer in length)";
 
@@ -354,7 +354,7 @@ mod tests {
         send_channel_message_with_components, send_channel_message_with_nonce,
         send_channel_message_with_reference, send_channel_message_with_reference_and_nonce,
     };
-    use crate::services::discord::DISCORD_MSG_LIMIT;
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::services::discord::formatting::{discord_message_units, needs_multiple_messages};
     use crate::services::message_outbox::mentions::relay_allowed_mentions;
     use poise::serenity_prelude::{

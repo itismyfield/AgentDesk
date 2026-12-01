@@ -5,24 +5,24 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SnapshotV2 {
     pub(crate) version: u32,
-    pub(crate) items: Vec<PendingQueueItem>,
-    pub(crate) head_injection: Option<InputAttempt>,
-    pub(crate) retained_inputs: Vec<RetainedInput>,
-    pub(crate) terminal_identities: Vec<TerminalIdentity>,
+    pub items: Vec<PendingQueueItem>,
+    pub head_injection: Option<InputAttempt>,
+    pub retained_inputs: Vec<RetainedInput>,
+    pub terminal_identities: Vec<TerminalIdentity>,
     #[serde(default)]
-    pub(crate) namespace: Option<String>,
+    pub namespace: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct InputAttempt {
     pub(crate) identity: QueueIdentity,
-    pub(crate) original: PendingQueueItem,
-    pub(crate) phase: HeadPhase,
-    pub(crate) attempt: Option<AttemptIdentity>,
-    pub(crate) payload: Option<PreparedPayload>,
-    pub(crate) confirmation_deadline_ms: Option<u64>,
+    pub original: PendingQueueItem,
+    pub phase: HeadPhase,
+    pub attempt: Option<AttemptIdentity>,
+    pub payload: Option<PreparedPayload>,
+    pub confirmation_deadline_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) resolved_source: Option<serde_json::Value>,
+    pub resolved_source: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +66,7 @@ pub(crate) struct PreparedPayload {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct RetainedInput {
-    pub(crate) input: InputAttempt,
+    pub input: InputAttempt,
     pub(crate) reason: RetainedReason,
     pub(crate) notice: NoticeIntent,
 }

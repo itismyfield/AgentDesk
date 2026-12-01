@@ -268,10 +268,11 @@ pub(in crate::services::discord) fn claude(
 }
 
 pub(in crate::services::discord) fn compact_fixture() -> Vec<serde_json::Value> {
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/claude_idle_compact_summary.jsonl"
-    ))
+    std::fs::read_to_string(
+        Path::new(crate::runtime_layout::REPO_ROOT)
+            .join("tests/fixtures/claude_idle_compact_summary.jsonl"),
+    )
+    .unwrap()
     .lines()
     .map(|line| serde_json::from_str(line).unwrap())
     .collect()
@@ -567,7 +568,7 @@ pub(crate) fn exercise_tail_switch_entry_order(expected: bool, supervisor_first:
         });
 }
 
-pub(crate) struct HandoffMutation(tail::tests::HandoffHook);
+pub(crate) struct HandoffMutation(tail::handoff::HandoffHook);
 
 impl HandoffMutation {
     pub(crate) fn new(
@@ -575,7 +576,7 @@ impl HandoffMutation {
         bootstrap: Option<Box<dyn FnOnce() + Send>>,
         resume: Option<Box<dyn FnOnce() + Send>>,
     ) -> Self {
-        Self(tail::tests::HandoffHook::new(channel, bootstrap, resume))
+        Self(tail::handoff::HandoffHook::new(channel, bootstrap, resume))
     }
     pub(crate) fn calls(&self) -> usize {
         self.0.calls()

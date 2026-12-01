@@ -29,7 +29,7 @@ pub(in crate::services::discord) fn with_owner_publication<R>(
     if owner_observation_epoch() != Some(expected_epoch) {
         return Err("owner_epoch");
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let _scope = crate::services::platform::owner_publication_fence::Scope::enter();
     Ok(publish(&guard))
 }

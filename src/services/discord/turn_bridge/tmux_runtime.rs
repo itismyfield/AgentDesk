@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::services::discord::InflightRestartMode;
+use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::provider::cancel_token_cleanup::executor::{
     CleanupOutcome, CleanupRequest, TmuxCleanupIntent,
 };
@@ -49,7 +49,7 @@ pub(in crate::services::discord) use session_stop::SessionStop;
 
 #[cfg(unix)]
 pub(in crate::services::discord) use codex_stop_delivery::herdr_marked;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use judged_stop::begin_command_stop;
 pub(in crate::services::discord) use judged_stop::{
     ChannelJudgement, ChannelStop, CommandStop, begin_user_stop, keeps_turn,
@@ -71,7 +71,7 @@ pub(in crate::services::discord) fn tmux_generation_file_mtime_ns(_tmux_session_
     0
 }
 
-pub(crate) use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
+use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
 /// Upper bound for how long we wait for the provider CLI to exit on its own
 /// after the C-c / SIGINT-fallback interrupt was delivered. #2426: this used

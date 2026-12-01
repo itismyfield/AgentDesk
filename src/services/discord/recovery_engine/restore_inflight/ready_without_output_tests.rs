@@ -119,7 +119,7 @@ async fn committed_eof_skips_transport_but_unknown_or_restart_rows_remain_owned(
             3 => {}
             4 => fixture
                 .state
-                .set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart),
+                .set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart),
             _ => fixture.state.rebind_origin = true,
         }
         // The canonical writer rejects invalid offsets; keep the valid durable

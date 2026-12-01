@@ -643,7 +643,7 @@ fn run_policy_tick(
     watch_legacy: bool,
 ) -> (Vec<String>, i32) {
     let read = |path: &str| {
-        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+        std::fs::read_to_string(std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(path))
             .unwrap()
     };
     let helpers = read("policies/lib/timeouts-helpers.js");
@@ -655,7 +655,7 @@ fn run_policy_tick(
     let legacy_calls = context.with(|ctx| {
         ctx.globals().set("agentdesk", Object::new(ctx.clone()).unwrap()).unwrap();
         crate::engine::ops::log_ops::register_log_ops(&ctx).unwrap();
-        crate::engine::ops::kv_ops::register_kv_ops(&ctx, Some(pool.clone())).unwrap();
+        crate::engine::ops::kv_ops::tests::register_kv_ops(&ctx, Some(pool.clone())).unwrap();
         crate::engine::ops::exec_ops::register_exec_ops(&ctx).unwrap();
         super::super::register_timeouts_ops(&ctx, Some(pool.clone())).unwrap();
         let ad: Object = ctx.globals().get("agentdesk").unwrap();

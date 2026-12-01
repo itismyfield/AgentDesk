@@ -405,7 +405,7 @@ pub(in crate::services::discord) fn seed_recovered_row(
     row.turn_source = crate::services::discord::inflight::TurnSource::ExternalInput;
     row.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui);
     row.set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::SessionBoundRelay);
-    row.set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+    row.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     row.turn_nonce = Some("recovered-original-5833".into());
     row.injected_prompt_message_id = Some(row.user_msg_id);
     save_inflight_state(&row).unwrap();
@@ -580,7 +580,7 @@ fn terminal_progress_no_false_authority() {
         WatcherProgressOutcome::AuthorityPinned,
     );
     row.rebind_origin = false;
-    row.set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+    row.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     save_inflight_state(&row).expect("restart row");
     expect(
         &fx,

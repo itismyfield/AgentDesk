@@ -88,20 +88,20 @@ impl Intake {
 /// Why an arrival waits in the queue instead of joining the running input; only these notify.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Hold {
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     SessionSwitch,
     RestartRecovery,
     Uploads,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     ScreenMissing,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     Modal,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     ScreenContention,
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     OwnerChange,
     /// A dialog, such as a permission prompt, covers the composer until someone answers it.
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     Dialog,
 }
 
@@ -109,7 +109,7 @@ const QUEUE_NOTICE: &str = "큐에 들어갔습니다";
 const DIALOG_NOTICE: &str = "큐에 들어갔습니다 · 승인 창 응답 대기";
 
 impl Hold {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) const ALL: [Self; 8] = [
         Self::SessionSwitch,
         Self::RestartRecovery,
@@ -123,7 +123,7 @@ impl Hold {
 
     pub(crate) fn notice(self) -> String {
         match self {
-            #[cfg(any(unix, test))]
+            #[cfg(any(unix, test, feature = "test-support"))]
             Self::Dialog => DIALOG_NOTICE.into(),
             _ => QUEUE_NOTICE.into(),
         }
@@ -239,7 +239,7 @@ pub(crate) async fn handoff_held(
 }
 
 /// Exercises the production notice claim for direct hold checks.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn held(
     shared: &SharedData,
     handle: &ChannelMailboxHandle,
@@ -398,7 +398,7 @@ pub(crate) async fn owner_will_take(
 pub(crate) async fn intake(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
-    request: &crate::services::discord::IntakeRequest,
+    request: &crate::services::cluster::intake_turn::IntakeRequest,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     durable_context: bool,
     uploads_pending: bool,
@@ -531,8 +531,8 @@ pub(crate) fn original(
     Ok(Original::with_ticket(item, ticket))
 }
 
-/// The common queue seam. Its outcome type has no Pending case, so Pending is reported as the
-/// typed [`OwnerPending`] text; every caller keeps its custody on it and re-enters the same ticket.
+/// The common queue seam: Pending keeps the [`OwnerPending`] text as its error and sets
+/// `owner_pending`; every caller keeps its custody on it and re-enters the same ticket.
 pub(crate) async fn enqueue(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
@@ -540,6 +540,7 @@ pub(crate) async fn enqueue(
     intervention: &Intervention,
 ) -> Option<MailboxEnqueueOutcome> {
     let intake = admit_raw(shared, provider, channel, intervention, false).await?;
+    let owner_pending = matches!(intake, Intake::Pending(_));
     let (enqueued, persistence_error) = match intake {
         Intake::Accepted => (true, None),
         Intake::Pending(pending) => (false, Some(pending.to_string())),
@@ -550,5 +551,6 @@ pub(crate) async fn enqueue(
         merged: false,
         refusal_reason: None,
         persistence_error,
+        owner_pending,
     })
 }

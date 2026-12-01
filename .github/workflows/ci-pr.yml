@@ -307,6 +307,7 @@ jobs:
               # queue/ and the cancel lookup wire the forced Herdr cancel behind cfg(unix).
               - 'src/services/queue/**'
               - 'src/services/session_forwarding/cancel_lookup.rs'
+              - 'src/services/session_forwarding/probe/tests.rs'
               # qwen/ (like claude/ above) carries cfg(unix) shims, and
               # session_host/'s TmuxHost has a not(unix) stub Windows compiles.
               - 'src/services/qwen/**'
@@ -409,6 +410,7 @@ jobs:
               - 'src/services/discord/session_runtime/**'
               - 'src/services/discord/settings/**'
               - 'src/services/discord/shared_data.rs'
+              - 'src/services/discord/shared_state.rs'
               - 'src/services/discord/stall_recovery.rs'
               - 'src/services/discord/status_panel_orphan_store_tests.rs'
               - 'src/services/discord/status_panel_singleton_store.rs'
@@ -436,7 +438,6 @@ jobs:
               - 'src/services/discord/turn_end_summary_tests.rs'
               - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/turn_finalizer/**'
-              - 'src/services/discord/turn_lease.rs'
               - 'src/services/discord/turn_lease_tests.rs'
               - 'src/services/discord/turn_presence/activity.rs'
               - 'src/services/discord/turn_presence/activity/effort_restart.rs'

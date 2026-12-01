@@ -154,7 +154,7 @@ impl Node {
     }
 
     /// The state a direct CLI force-kill on node `holder` runs with.
-    fn state(&self, holder: &str) -> crate::app_state::AppState {
+    fn state(&self, holder: &str) -> crate::app_state::AppState<HealthRegistry> {
         let config = crate::config::Config::default();
         let broadcast_tx = crate::eventbus::new_broadcast();
         crate::app_state::AppState {

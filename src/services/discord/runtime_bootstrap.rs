@@ -1,3 +1,4 @@
+use super::catch_up::tenure_gate::boot_catch_up;
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
@@ -76,7 +77,7 @@ pub(in crate::services::discord) use self::restored_state::{
     restore_model_overrides, restored_model_overrides,
 };
 #[cfg(test)]
-pub(in crate::services::discord) use self::shared_data::RUNTIME_PORTS;
+pub(in crate::services::discord) use self::shared_data::test_fixture;
 use self::shared_data::{
     ProcessLifecycleCounters, RestoredSessionState, RuntimeServices, UiFeatureFlags,
     run_bot_build_shared_data,

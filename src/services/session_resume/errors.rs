@@ -4,7 +4,7 @@ use serde_json::json;
 use super::ResumeRebindError;
 
 impl ResumeRebindError {
-    pub(crate) fn into_response(self) -> (StatusCode, Json<serde_json::Value>) {
+    pub fn into_response(self) -> (StatusCode, Json<serde_json::Value>) {
         match self {
             ResumeRebindError::SessionNotFound => (
                 StatusCode::NOT_FOUND,

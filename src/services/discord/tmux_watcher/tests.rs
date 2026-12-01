@@ -2647,9 +2647,9 @@ fn placeholderless_rollback_sender_cleans_prefix_before_rewind_4154() {
             }),
         );
 
-        let body = "x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 32);
+        let body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 32);
         assert!(
-            body.len() > crate::services::discord::DISCORD_MSG_LIMIT,
+            body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT,
             "test body must force multi-chunk send"
         );
 
@@ -3511,7 +3511,7 @@ mod delivery_lease_heartbeat {
     }
 
     fn lease_turn(ch: ChannelId, user_msg_id: u64) -> DeliveryLeaseKey {
-        DeliveryLeaseKey::from_turn_key(TurnKey::new(ch, user_msg_id, 0))
+        DeliveryLeaseKey::from(TurnKey::new(ch, user_msg_id, 0))
     }
 
     /// (a) A send that runs LONGER than the (short) deadline, but with the
@@ -3915,7 +3915,7 @@ mod watcher_short_replace_controller {
         TurnKey::new(ch(), 11, 0)
     }
     fn lease_key() -> DeliveryLeaseKey {
-        DeliveryLeaseKey::from_turn_key(turn())
+        DeliveryLeaseKey::from(turn())
     }
     fn watcher() -> LeaseHolder {
         LeaseHolder::Watcher {
@@ -4000,8 +4000,8 @@ mod watcher_short_replace_controller {
             ch(),
             "AgentDesk-claude-8141",
             MessageId::new(MSG),
-            &"x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10),
-            &"x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10),
+            &"x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10),
+            &"x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10),
             cell,
             turn(),
             Some(lease_key()),
@@ -4218,7 +4218,7 @@ mod watcher_short_replace_controller {
                     &provider, ch(), session, "replacement long body",
                 )
             );
-            let delayed_body = "x".repeat(crate::services::discord::DISCORD_MSG_LIMIT + 10);
+            let delayed_body = "x".repeat(crate::domain::message_split::DISCORD_MSG_LIMIT + 10);
             assert!(
                 !crate::services::discord::outbound::delivery_record::recent_delivered_content_matches(
                     &provider,
@@ -4454,9 +4454,7 @@ mod watcher_short_replace_controller {
                 &gw,
                 toc::TurnOutputCtx {
                     turn: turn(),
-                    lease_key: Some(crate::services::discord::DeliveryLeaseKey::from_turn_key(
-                        turn(),
-                    )),
+                    lease_key: Some(crate::services::discord::DeliveryLeaseKey::from(turn())),
                     owner: RelayOwnerKind::Watcher,
                     holder: watcher(),
                     lease: &*cell,
@@ -5239,7 +5237,7 @@ mod watcher_short_replace_controller {
 // block of the FROZEN (#3016, baseline 8223) file => ZERO production LoC.
 mod a0_characterization_tests {
     use super::super::watcher_should_send_ordered_new_chunks_for_terminal_fallback as should_send;
-    use crate::services::discord::DISCORD_MSG_LIMIT;
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
     #[test]
     fn a0_watcher_fallback_predicate_gates_on_full_body_and_over_limit() {
@@ -5316,7 +5314,7 @@ fn s2a1_actor_commit_entry_preserves_outcomes_and_invalidates_only_delivered_mov
             );
             let actor = TurnFinalizer::spawn();
             let lease = shared.delivery_lease(channel);
-            let key = DeliveryLeaseKey::from_turn_key(TurnKey::new(channel, 11, 0));
+            let key = DeliveryLeaseKey::from(TurnKey::new(channel, 11, 0));
             let holder = LeaseHolder::Watcher { instance_id: 1 };
             assert!(lease.try_acquire(key.clone(), holder, 100, 300, 5_000));
             assert!(

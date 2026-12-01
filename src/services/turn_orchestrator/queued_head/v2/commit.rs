@@ -2,10 +2,10 @@ use super::*;
 use crate::services::discord::runtime_store;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fault {
+pub enum Fault {
     None,
     Before,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     AfterRename,
     Third,
     Read,
@@ -16,6 +16,12 @@ pub(crate) enum Fault {
 impl Owner {
     pub(super) fn commit(&mut self, mut next: SnapshotV2) -> Result<(), String> {
         next.prune_retry_wait();
+        next.mark_unkeyed_departures(&self.snapshot);
+        // An uncapped hold leaves in the commit that takes its original out of the queue.
+        if !next.readiness_holds.is_empty() && self.snapshot.uncapped() {
+            next.prune_readiness_holds();
+        }
+        next.prune_hold_notices();
         if self.pending.is_some() {
             return Err("commit unknown: recovery required".into());
         }
@@ -73,7 +79,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(crate) fn recover(&mut self) -> Result<(), String> {
+    pub fn recover(&mut self) -> Result<(), String> {
         let Some((candidate, _)) = self.pending.as_ref() else {
             return Ok(());
         };

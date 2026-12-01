@@ -658,6 +658,5 @@ impl Harness {
     }
 }
 
-pub(in crate::services::discord) fn cancel_for_test(cancel: &Arc<AtomicBool>, ordering: Ordering) {
-    cancel.store(true, ordering);
-}
+// Lives with the watcher spawn observation so the `test-support` build that opens it has it too.
+pub(in crate::services::discord) use crate::services::discord::task_supervisor::watcher_spawn_observation::cancel_for_test;

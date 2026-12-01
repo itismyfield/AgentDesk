@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn record_watcher_initialized(watcher_provider: &ProviderKind, channel_id: ChannelId) {
     crate::services::discord::inflight::o_seed_observation::watcher_initialized(
         watcher_provider,
@@ -26,7 +26,7 @@ pub(super) fn checkpoint_row(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn record_checkpoint(
     context: &PollWatcherContext<'_>,
     checkpoint_turn: Option<&CollectedTurnStream>,
@@ -52,4 +52,15 @@ pub(super) fn record_checkpoint(
         channel_id.get(),
         "checkpoint",
     );
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub(super) static DLQ_TASKS: std::cell::RefCell<Vec<tokio::task::JoinHandle<()>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn retain_dlq_task(task: Option<tokio::task::JoinHandle<()>>) {
+    if let Some(task) = task {
+        DLQ_TASKS.with(|tasks| tasks.borrow_mut().push(task));
+    }
 }

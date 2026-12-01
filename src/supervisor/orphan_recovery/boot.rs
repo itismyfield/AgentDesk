@@ -2,7 +2,7 @@ use sqlx::Row as SqlxRow;
 
 /// Requeue pre-restart pending dispatches once, using pid mtime and idle-agent checks.
 /// The strict created_at comparison keeps equal-timestamp dispatches eligible.
-pub(crate) async fn recover_on_boot(pg_pool: Option<&sqlx::PgPool>) {
+pub async fn recover_on_boot(pg_pool: Option<&sqlx::PgPool>) {
     // Process-global once guard: prevents duplicate execution when multiple
     // provider instances (Claude + Codex) call this from their own setup paths.
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -14,7 +14,7 @@ pub(crate) async fn recover_on_boot(pg_pool: Option<&sqlx::PgPool>) {
     recover_once(pg_pool).await;
 }
 
-pub(crate) async fn recover_once(pg_pool: Option<&sqlx::PgPool>) {
+pub async fn recover_once(pg_pool: Option<&sqlx::PgPool>) {
     clear_stale_session_dispatch_links(pg_pool).await;
 
     // Boot timestamp from dcserver.pid mtime — represents actual process start,

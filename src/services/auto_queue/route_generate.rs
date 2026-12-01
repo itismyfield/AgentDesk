@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::engine_runtime::health_port::slot_runtime_health;
+use crate::services::engine_runtime::health_port::{ManagedResetPort, slot_runtime_health};
 
 /// (thread_group, priority_rank, batch_phase) per card in order. A requested
 /// `thread_group` keeps its lane; other cards get new lanes after the requested ones.
@@ -159,8 +159,8 @@ fn declared_dependencies(
 /// breakdowns (`skipped_due_to_active_dispatch`, `skipped_due_to_dependency`,
 /// `skipped_due_to_filter`) so
 /// callers can make follow-up decisions without guessing.
-pub async fn generate(
-    State(state): State<AppState>,
+pub async fn generate<R: ManagedResetPort>(
+    State(state): State<AppState<R>>,
     Json(body): Json<GenerateBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let guild_id = state
@@ -914,7 +914,7 @@ mod deploy_gate_request_rejection_tests {
         }
     }
 
-    pub(super) fn state_with_postgres(pg_pool: Option<sqlx::PgPool>) -> AppState {
+    pub(super) fn state_with_postgres(pg_pool: Option<sqlx::PgPool>) -> AppState<()> {
         let config = crate::config::Config::default();
         let broadcast_tx = crate::eventbus::new_broadcast();
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());

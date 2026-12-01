@@ -311,7 +311,7 @@ pub(in crate::services::discord) fn teardown_defer(
     teardown.card
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn boot_controller_attached(
     shared: &SharedData,
     key: &super::PlaceholderKey,

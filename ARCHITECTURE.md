@@ -641,7 +641,8 @@ src/
 │   ├── auto_queue_tests.rs
 │   ├── intake_stage.rs
 │   ├── intake_timing.rs
-│   └── intake_timing_tests.rs
+│   ├── intake_timing_tests.rs
+│   └── pg_census.rs
 ├── reconcile/
 │   └── boot_lease_tests.rs
 ├── runtime_layout/
@@ -663,8 +664,7 @@ src/
 │   │   ├── analytics.rs
 │   │   ├── dispatches.rs
 │   │   ├── kanban.rs
-│   │   ├── mod.rs
-│   │   └── settings.rs
+│   │   └── mod.rs
 │   ├── maintenance/
 │   │   ├── mod.rs
 │   │   └── storage_jobs.rs
@@ -908,8 +908,6 @@ src/
 │   │   ├── registry.rs
 │   │   └── status.rs
 │   ├── bind_security_diagnostics.rs
-│   ├── cluster.rs
-│   ├── cluster_session_routing.rs
 │   ├── cron_catalog.rs
 │   ├── dashboard_auth.rs
 │   ├── dashboard_provision.rs
@@ -927,7 +925,6 @@ src/
 │   ├── routine_script_audit.rs
 │   ├── routine_services.rs
 │   ├── startup_preflight.rs
-│   ├── state.rs
 │   ├── task_dispatch_claims.rs
 │   ├── task_dispatch_claims_replay_tests.rs
 │   ├── test_phase_runs.rs
@@ -1267,6 +1264,8 @@ src/
 │   │   │   └── same_session_source_tests.rs
 │   │   ├── host_input/
 │   │   │   ├── busy/
+│   │   │   │   ├── herdr/
+│   │   │   │   │   └── observation.rs
 │   │   │   │   ├── herdr.rs
 │   │   │   │   ├── herdr_tests.rs
 │   │   │   │   ├── idle_compaction_tests.rs
@@ -1625,6 +1624,7 @@ src/
 │   │   │   ├── accepted_tests.rs
 │   │   │   └── js_handoff.rs
 │   │   ├── busy_followup_retry_store/
+│   │   │   ├── bound_notice_scan.rs
 │   │   │   ├── draft_release_watch.rs
 │   │   │   ├── hold_release_tests.rs
 │   │   │   ├── inflight_row.rs
@@ -1666,6 +1666,7 @@ src/
 │   │   │   ├── settled_frontier.rs
 │   │   │   ├── settled_ledger_consult.rs
 │   │   │   ├── slash_message_tests.rs
+│   │   │   ├── tenure_gate.rs
 │   │   │   └── too_old_drop_pg_tests.rs
 │   │   ├── codex_absence/
 │   │   │   ├── observation_tests.rs
@@ -1999,6 +2000,7 @@ src/
 │   │   │   ├── relay_auto_heal.rs
 │   │   │   ├── relay_dead_reattach.rs
 │   │   │   ├── relay_progress.rs
+│   │   │   ├── role_expected.rs
 │   │   │   ├── routine_ports.rs
 │   │   │   ├── routine_process.rs
 │   │   │   ├── routine_reset.rs
@@ -2206,6 +2208,14 @@ src/
 │   │   │   └── log_flood_tests.rs
 │   │   ├── mailbox_finish/
 │   │   │   └── closed_actor_tests.rs
+│   │   ├── mod_tests/
+│   │   │   ├── followup_retry_requeue_tests.rs
+│   │   │   ├── global_active_counter_tests.rs
+│   │   │   ├── idle_cleanup_selector_tests.rs
+│   │   │   ├── idle_queue_background_supersede_tests.rs
+│   │   │   ├── last_message_checkpoint_tests.rs
+│   │   │   ├── queue_exit_feedback_reconciler_tests.rs
+│   │   │   └── queued_placeholder_cluster_characterization_tests.rs
 │   │   ├── model_catalog/
 │   │   │   ├── bounded_cache_file.rs
 │   │   │   ├── claude.rs
@@ -2301,7 +2311,7 @@ src/
 │   │   │   │   └── derived_status.rs
 │   │   │   ├── background_task_events.rs
 │   │   │   ├── channel_visibility.rs
-│   │   │   ├── clock_tests.rs
+│   │   │   ├── clock_hook_test_support.rs
 │   │   │   ├── common.rs
 │   │   │   ├── completion_footer.rs
 │   │   │   ├── context_panel.rs
@@ -2371,6 +2381,8 @@ src/
 │   │   │   │   │       ├── actual_close_tests.rs
 │   │   │   │   │       ├── custody_tests.rs
 │   │   │   │   │       └── left_herdr_tests.rs
+│   │   │   │   ├── drive/
+│   │   │   │   │   └── hold_episode_tests.rs
 │   │   │   │   ├── drive_tests/
 │   │   │   │   │   ├── claimed_followers_tests.rs
 │   │   │   │   │   └── retry_wait_tests.rs
@@ -2390,6 +2402,7 @@ src/
 │   │   │   │   ├── closed.rs
 │   │   │   │   ├── closed_tests.rs
 │   │   │   │   ├── cold.rs
+│   │   │   │   ├── delay_notice.rs
 │   │   │   │   ├── drive.rs
 │   │   │   │   ├── drive_tests.rs
 │   │   │   │   ├── effect.rs
@@ -2763,6 +2776,8 @@ src/
 │   │   │   │   │   │   │   └── review_tests.rs
 │   │   │   │   │   │   ├── metadata_hold.rs
 │   │   │   │   │   │   └── restart_gate_tests.rs
+│   │   │   │   │   ├── start_failure/
+│   │   │   │   │   │   └── herdr_unsent_unwind.rs
 │   │   │   │   │   ├── stream_json_turn/
 │   │   │   │   │   │   └── admission_tests.rs
 │   │   │   │   │   ├── handoff_retry_tests.rs
@@ -2901,6 +2916,7 @@ src/
 │   │   │   │   └── retry_prompt_context.rs
 │   │   │   ├── authorization.rs
 │   │   │   ├── dispatch_trigger.rs
+│   │   │   ├── enqueue_loss.rs
 │   │   │   ├── herdr_consent.rs
 │   │   │   ├── intake_dispatch.rs
 │   │   │   ├── intake_gate.rs
@@ -3483,6 +3499,7 @@ src/
 │   │   │   │   ├── completion_postgres_snapshot_tests.rs
 │   │   │   │   ├── completion_postgres_terminal_sync_tests.rs
 │   │   │   │   ├── replay_hold_tests.rs
+│   │   │   │   ├── runtime_database_test_support.rs
 │   │   │   │   └── span_tests.rs
 │   │   │   ├── completion_postlude/
 │   │   │   │   ├── prelude_lifecycle/
@@ -3520,8 +3537,9 @@ src/
 │   │   │   │   ├── codex_replacement_tests.rs
 │   │   │   │   ├── gateway_ready_hook_test_support.rs
 │   │   │   │   ├── guarded_save.rs
+│   │   │   │   ├── handoff_fixture_test_support.rs
 │   │   │   │   ├── herdr_owner_tests.rs
-│   │   │   │   ├── read_error_fallback_tests.rs
+│   │   │   │   ├── read_error_fallback_test_support.rs
 │   │   │   │   ├── tests.rs
 │   │   │   │   └── watcher_handoff.rs
 │   │   │   ├── status_panel/
@@ -3738,6 +3756,7 @@ src/
 │   │   │   ├── guarded_finish_residue.rs
 │   │   │   ├── native_abstain.rs
 │   │   │   ├── native_binding.rs
+│   │   │   ├── native_binding_hook_test_support.rs
 │   │   │   ├── native_binding_tests.rs
 │   │   │   ├── native_completion.rs
 │   │   │   ├── native_completion_hook_test_support.rs
@@ -3755,6 +3774,7 @@ src/
 │   │   │   ├── native_supply.rs
 │   │   │   ├── native_terminal.rs
 │   │   │   ├── native_terminal_tests.rs
+│   │   │   ├── operator_release.rs
 │   │   │   ├── policy_commit.rs
 │   │   │   ├── reconcile.rs
 │   │   │   ├── terminal_handler.rs
@@ -3918,7 +3938,6 @@ src/
 │   │   ├── agentdesk_config_snapshot_tests.rs
 │   │   ├── agentdesk_memory_tests.rs
 │   │   ├── answer_flush_barrier.rs
-│   │   ├── bot_role.rs
 │   │   ├── bot_runtime.rs
 │   │   ├── bot_settings_state.rs
 │   │   ├── busy_followup_retry_store.rs
@@ -3929,6 +3948,7 @@ src/
 │   │   ├── decision_forums.rs
 │   │   ├── decision_forums_tests.rs
 │   │   ├── delegation_card.rs
+│   │   ├── delete_ownership.rs
 │   │   ├── delivery_lease_cell.rs
 │   │   ├── delivery_lease_key.rs
 │   │   ├── destructive_cancel_capture.rs
@@ -4175,7 +4195,6 @@ src/
 │   │   └── wait_queue.rs
 │   ├── engine_runtime/
 │   │   ├── health_port/
-│   │   │   ├── app_health.rs
 │   │   │   ├── headless_turn.rs
 │   │   │   ├── owner_input.rs
 │   │   │   ├── queue_cancel.rs
@@ -4589,6 +4608,7 @@ src/
 │   │   └── terminal_usage.rs
 │   ├── session_forwarding/
 │   │   ├── probe/
+│   │   │   ├── build_witness.rs
 │   │   │   ├── fixture_tests.rs
 │   │   │   └── tests.rs
 │   │   ├── trusted_target/
@@ -4890,6 +4910,7 @@ src/
 │   │   │   └── tests.rs
 │   │   ├── cutover/
 │   │   │   ├── channel_gate/
+│   │   │   │   ├── cleanup_reach.rs
 │   │   │   │   └── tests.rs
 │   │   │   ├── intake_route/
 │   │   │   │   └── input.rs
@@ -5508,6 +5529,7 @@ src/
 │   │   │   │   ├── control_tests.rs
 │   │   │   │   ├── decision.rs
 │   │   │   │   ├── effort_continue.rs
+│   │   │   │   ├── hold_notice.rs
 │   │   │   │   ├── migration.rs
 │   │   │   │   ├── migration_tests.rs
 │   │   │   │   ├── origin.rs
@@ -5529,7 +5551,8 @@ src/
 │   │   │   │   ├── sources.rs
 │   │   │   │   ├── start_failure.rs
 │   │   │   │   ├── start_failure_tests.rs
-│   │   │   │   └── unit_tests.rs
+│   │   │   │   ├── unit_tests.rs
+│   │   │   │   └── unkeyed.rs
 │   │   │   ├── v2_types/
 │   │   │   │   ├── cold_source.rs
 │   │   │   │   ├── effort_restart.rs
@@ -5546,8 +5569,10 @@ src/
 │   │   │   └── v2_types.rs
 │   │   ├── registry_purge/
 │   │   │   ├── closed_gate_tests.rs
-│   │   │   └── current_entry_tests.rs
+│   │   │   ├── current_entry_tests.rs
+│   │   │   └── idle_verdict.rs
 │   │   ├── active_source_dedup.rs
+│   │   ├── actor_lifetime.rs
 │   │   ├── captured_ready_delivery.rs
 │   │   ├── checked_purge.rs
 │   │   ├── claim_observation.rs
@@ -5757,6 +5782,7 @@ src/
 │   ├── observed_task.rs
 │   ├── parsed_bytes.rs
 │   ├── redact.rs
+│   ├── retention_days.rs
 │   ├── secret_file.rs
 │   └── wip_detect.rs
 ├── adk_base_lib.rs

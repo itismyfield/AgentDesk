@@ -235,7 +235,7 @@ async fn emit_card_updated(state: &AppState, card_id: &str) {
     if let Some(pool) = state.pg_pool_ref() {
         match super::super::kanban::load_card_json_pg(pool, card_id).await {
             Ok(Some(card)) => {
-                crate::server::ws::emit_event(&state.broadcast_tx, "kanban_card_updated", card);
+                crate::eventbus::emit_event(&state.broadcast_tx, "kanban_card_updated", card);
                 return;
             }
             Ok(None) => return,

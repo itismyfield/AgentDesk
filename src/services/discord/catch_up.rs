@@ -73,6 +73,7 @@ mod scan_progress;
 use checkpoint_retention::prune_stale_checkpoint_files;
 mod settled_frontier;
 mod settled_ledger_consult;
+pub(in crate::services::discord) mod tenure_gate;
 
 #[cfg(test)]
 #[path = "catch_up/classification_order_tests.rs"]
@@ -473,12 +474,15 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
         pending_retry_channels,
         clock,
     } = deps;
+    let (scan_wall_time, scan_instant) = clock.sample();
+    if !tenure_gate::sweep_allowed_at(shared, provider, (scan_wall_time, scan_instant)).await {
+        return;
+    }
     let Some(root) = runtime_store::last_message_root() else {
         return;
     };
     let dir = root.join(provider.as_str());
 
-    let (scan_wall_time, scan_instant) = clock.sample();
     let max_age = std::time::Duration::from_secs(300); // Only catch up messages within 5 minutes
     let current_bot_user_id = match api.current_user_id().await {
         Ok(user_id) => user_id,
@@ -1147,6 +1151,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: None,
             persistence_error: None,
+            owner_pending: false,
         };
         assert!(catch_up_enqueue_accepted(&accepted));
 
@@ -1157,6 +1162,7 @@ mod catch_up_recovery_tests {
                 crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued,
             ),
             persistence_error: None,
+            owner_pending: false,
         };
         assert!(!catch_up_enqueue_accepted(&refused));
 
@@ -1165,6 +1171,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: None,
             persistence_error: Some("disk unavailable".to_string()),
+            owner_pending: false,
         };
         assert!(!catch_up_enqueue_accepted(&persistence_failed));
     }
@@ -2042,6 +2049,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: None,
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&accepted),
@@ -2053,6 +2061,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&duplicate),
@@ -2064,6 +2073,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: Some(EnqueueRefusalReason::AlreadyActiveTurn),
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&already_active),
@@ -2075,6 +2085,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: Some(EnqueueRefusalReason::AbsorbedByActiveTurn),
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&absorbed),
@@ -2086,6 +2097,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: Some(EnqueueRefusalReason::LastItemDedup),
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&last_item_dedup),
@@ -2100,6 +2112,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: Some(EnqueueRefusalReason::ActorUnreachable),
             persistence_error: None,
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&actor_unreachable),
@@ -2111,6 +2124,7 @@ mod catch_up_recovery_tests {
             merged: false,
             refusal_reason: None,
             persistence_error: Some("disk unavailable".to_string()),
+            owner_pending: false,
         };
         assert_eq!(
             classify_phase2_enqueue_commit(&persistence_failed),

@@ -1,6 +1,9 @@
 use super::gateway::ClassifiedOutboundPostError;
 use super::outbound::delivery_record::DeliveryRecordLock;
-pub(crate) use super::outbound::restart_report_types::{RestartAttempt, RestartReportContext};
+pub(crate) use super::outbound::restart_report_types::{
+    RestartAttempt, RestartCompletionReport, RestartFailure, RestartReportContext,
+    RestartReportState,
+};
 use super::runtime_store::{atomic_write, discord_restart_reports_root, fsync_parent_dir};
 use super::settings::{BotChannelRoutingGuardFailure, validate_bot_channel_routing};
 use super::{SharedData, mailbox_snapshot};
@@ -8,7 +11,7 @@ use crate::cli::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
 use crate::services::provider::ProviderKind;
 use chrono::NaiveDateTime;
 use poise::serenity_prelude as serenity;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,47 +29,6 @@ const MAX_DELIVERY_BACKOFF_SECS: i64 = 60;
 use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RestartFailure {
-    Cancelled,
-    RolledBack,
-    Unverified,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", content = "reason", rename_all = "snake_case")]
-pub(crate) enum RestartReportState {
-    Awaiting,
-    Succeeded,
-    Failed(RestartFailure),
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct RestartCompletionReport {
-    pub version: u32,
-    pub provider: String,
-    pub channel_id: u64,
-    pub attempt: RestartAttempt,
-    #[serde(default)]
-    pub predecessor: Option<RestartAttempt>,
-    pub state: RestartReportState,
-    pub created_at: String,
-    #[serde(default)]
-    pub current_msg_id: Option<u64>,
-    #[serde(default)]
-    pub channel_name: Option<String>,
-    #[serde(default)]
-    pub user_msg_id: Option<u64>,
-    #[serde(default)]
-    pub generation: u64,
-    #[serde(default)]
-    pub doctor_summary: Option<serde_json::Value>,
-    #[serde(default)]
-    delivery_failure_count: u32,
-    #[serde(default)]
-    first_delivery_failure_at: Option<NaiveDateTime>,
-    #[serde(default)]
-    next_delivery_at: Option<NaiveDateTime>,
-}
 impl RestartCompletionReport {
     fn provider_kind(&self) -> Option<ProviderKind> {
         ProviderKind::from_str(&self.provider)

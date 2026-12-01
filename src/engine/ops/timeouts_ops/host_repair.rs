@@ -197,7 +197,7 @@ pub(super) fn observe_session_host_with(
 
 /// One repair the policy decided from an `observeSessionHost` answer.
 #[derive(Debug, Deserialize)]
-pub(crate) struct RepairRequest {
+pub struct RepairRequest {
     pub(crate) session_id: i64,
     #[serde(default)]
     pub(crate) active_dispatch_id: Option<String>,
@@ -251,7 +251,7 @@ fn not_repaired(deferral: Deferral) -> Value {
 
 /// Re-resolves row and host, then in one transaction fails the observed dispatch, re-checks
 /// the row, turn nonce and dispatch are unchanged and marks it idle; any change rolls it back.
-pub(crate) async fn repair_stale_session_pg(
+pub async fn repair_stale_session_pg(
     pool: &PgPool,
     session_key: &str,
     request: RepairRequest,

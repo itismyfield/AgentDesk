@@ -8,9 +8,9 @@ mod entries;
 mod phase_gates;
 mod retry;
 
-pub(crate) use completion::*;
+pub use completion::*;
 pub(crate) use consultation::*;
-pub(crate) use dispatch_failure::*;
-pub(crate) use entries::*;
-pub(crate) use phase_gates::*;
-pub(crate) use retry::*;
+pub use dispatch_failure::*;
+pub use entries::*;
+pub use phase_gates::*;
+pub use retry::*;

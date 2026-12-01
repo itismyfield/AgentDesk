@@ -268,7 +268,7 @@ C5·C6도 이전 조각의 실제 squash와 검토한 accepted를 대조하는 �
 `UtilityBotRole`의 실제 소유는 `domain::bot_role`이다. 기존 enum·정적 구현·T2 시험을
 바이트 동일하게 이동했으며 Announce=0/Notify=1, ALL 순서, alias·credential label·emoji·
 oversize attachment 정책과 Display/FromStr 계약을 보존한다. 기존 serde 구현은 없다.
-`services::discord::bot_role`은 같은 타입을 재노출하는 단일 `pub use` 호환 경로이며,
+소비처는 `domain::bot_role`을 직접 가져오며(옛 `services::discord::bot_role` 재노출 경로는 지웠다),
 domain의 생산 의존은 표준 라이브러리뿐이다. 기존 vocabulary 층과 rank는 유지한다.
 
 바깥 18 consumer 파일의 작성 경로 25개만 정본으로 바꿨다. S01 source

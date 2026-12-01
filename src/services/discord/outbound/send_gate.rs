@@ -726,5 +726,217 @@ agents:
     }
 }
 
-#[cfg(test)]
-pub(crate) use super::manual_delivery::image_delivery_tests::deliver_options_on_wire;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use wire_support::deliver_options_on_wire;
+
+/// Manual sends against a fake Discord REST endpoint, for tests here and above this crate.
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord::outbound) mod wire_support {
+    use super::*;
+    use crate::services::discord::outbound::OutboundDeduper;
+    use axum::{
+        Json, Router,
+        body::Body,
+        extract::State,
+        http::{Request, StatusCode},
+        response::{IntoResponse, Response},
+        routing::any,
+    };
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    pub(in crate::services::discord::outbound) type WirePayload = (Value, Vec<u8>);
+    pub(in crate::services::discord::outbound) const CHANNEL_ID: u64 = 7001;
+    const BOT_ID: u64 = 8002;
+
+    fn discord_user_json() -> Value {
+        json!({
+            "id": BOT_ID.to_string(),
+            "username": "nonce-test-bot",
+            "discriminator": "0001",
+            "global_name": null,
+            "avatar": null,
+            "bot": true,
+            "system": false,
+            "mfa_enabled": false,
+            "banner": null,
+            "accent_color": null,
+            "locale": "en-US",
+            "verified": true,
+            "email": null,
+            "flags": 0,
+            "premium_type": 0,
+            "public_flags": 0,
+            "member": null,
+            "primary_guild": null,
+            "avatar_decoration_data": null,
+            "collectibles": null
+        })
+    }
+
+    pub(in crate::services::discord::outbound) fn discord_message_json(
+        id: u64,
+        content: &str,
+    ) -> Value {
+        json!({
+            "id": id.to_string(),
+            "channel_id": CHANNEL_ID.to_string(),
+            "author": discord_user_json(),
+            "content": content,
+            "timestamp": "2026-08-24T00:00:00.000000+00:00",
+            "edited_timestamp": null,
+            "tts": false,
+            "mention_everyone": false,
+            "mentions": [],
+            "mention_roles": [],
+            "mention_channels": [],
+            "attachments": [],
+            "embeds": [],
+            "reactions": [],
+            "nonce": null,
+            "pinned": false,
+            "webhook_id": null,
+            "type": 0,
+            "activity": null,
+            "application": null,
+            "application_id": null,
+            "message_reference": null,
+            "flags": 0,
+            "referenced_message": null,
+            "message_snapshots": [],
+            "interaction": null,
+            "interaction_metadata": null,
+            "thread": null,
+            "components": [],
+            "sticker_items": [],
+            "position": null,
+            "role_subscription_data": null,
+            "guild_id": null,
+            "member": null,
+            "poll": null
+        })
+    }
+
+    #[derive(Clone, Default)]
+    pub(in crate::services::discord::outbound) struct Wire {
+        pub(in crate::services::discord::outbound) payloads: Arc<Mutex<Vec<WirePayload>>>,
+        pub(in crate::services::discord::outbound) messages: Arc<Mutex<BTreeMap<String, u64>>>,
+        pub(in crate::services::discord::outbound) lose_next_receipt:
+            Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    async fn rest(State(state): State<Wire>, req: Request<Body>) -> Response {
+        if req.method() != axum::http::Method::POST
+            || req.uri().path() != "/api/v10/channels/7001/messages"
+        {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let content_type = req
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let body = axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec();
+        let payload = if content_type.starts_with("multipart/") {
+            let text = String::from_utf8_lossy(&body);
+            let part = text
+                .find("name=\"payload_json\"")
+                .expect("multipart payload JSON part");
+            let start = part + text[part..].find("\r\n\r\n").unwrap() + 4;
+            let end = start + text[start..].find("\r\n--").unwrap();
+            serde_json::from_str::<Value>(&text[start..end]).unwrap()
+        } else {
+            serde_json::from_slice(&body).unwrap()
+        };
+        let nonce = payload
+            .get("nonce")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let content = payload["content"].as_str().unwrap_or("").to_owned();
+        let id = {
+            let mut messages = state.messages.lock().unwrap();
+            let next = 9000 + messages.len() as u64;
+            let key = if payload["enforce_nonce"] == true {
+                nonce.unwrap()
+            } else {
+                format!("unprotected-{next}")
+            };
+            *messages.entry(key).or_insert(next)
+        };
+        state.payloads.lock().unwrap().push((payload, body));
+        if state
+            .lose_next_receipt
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"code":50013,"message":"receipt lost after acceptance"})),
+            )
+                .into_response();
+        }
+        (StatusCode::OK, Json(discord_message_json(id, &content))).into_response()
+    }
+
+    pub(in crate::services::discord::outbound) async fn client() -> (
+        Wire,
+        SerenityManualOutboundClient,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let state = Wire::default();
+        let app = Router::new().fallback(any(rest)).with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = Arc::new(
+            serenity::all::HttpBuilder::new("test-token")
+                .proxy(proxy)
+                .ratelimiter_disabled(true)
+                .build(),
+        );
+        (state, SerenityManualOutboundClient { http }, task)
+    }
+
+    pub(crate) async fn deliver_options_on_wire(
+        options: super::ManualOutboundOptions,
+        content: &str,
+        correlation: &str,
+        semantic: &str,
+    ) -> (&'static str, String, Vec<(Value, Vec<u8>)>) {
+        let (wire, client, task) = client().await;
+        let (status, body) = send_authorized_manual_message(
+            &client,
+            &OutboundDeduper::new(),
+            ResolvedManualMessage {
+                channel_id_raw: 7001,
+                target: "channel:7001",
+                pg_pool: None,
+                record_transcript: false,
+                transcript_source_label: None,
+                notification: ManualNotification {
+                    channel_id: "7001",
+                    content,
+                    bot: "notify",
+                    source: "scheduled_message",
+                    summary: None,
+                    delivery_id: Some(ManualOutboundDeliveryId {
+                        correlation_id: correlation,
+                        semantic_event_id: semantic,
+                    }),
+                    headless_nonce_enabled: false,
+                    attachment: None,
+                },
+            },
+            &options,
+        )
+        .await;
+        let payloads = wire.payloads.lock().unwrap().clone();
+        task.abort();
+        (status, body, payloads)
+    }
+}

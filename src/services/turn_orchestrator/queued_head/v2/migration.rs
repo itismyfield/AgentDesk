@@ -40,6 +40,8 @@ pub(super) fn legacy(items: Vec<PendingQueueItem>, meta: Option<Box<SnapshotMeta
         retained_inputs: vec![],
         refused_inputs: vec![],
         readiness_holds: vec![],
+        unkeyed_attempts: vec![],
+        hold_notices: vec![],
         refused_fronts: vec![],
         source_bindings: Vec::new(),
         terminal_identities: meta

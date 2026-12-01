@@ -21,6 +21,7 @@ use crate::services::dispatches::outbox_claiming::claim_pending_dispatch_outbox_
 use crate::services::engine_runtime::health_port::SlotRowGuard;
 use sqlx::PgPool;
 use std::sync::Arc;
+use tracing::Instrument as _;
 
 #[path = "outbox_pressure.rs"]
 mod pressure;
@@ -29,7 +30,7 @@ mod pressure;
 
 /// Trait for outbox side-effects (Discord notifications, followups).
 /// Extracted from `dispatch_outbox_loop` to allow mock injection in tests.
-pub(crate) trait OutboxNotifier: Send + Sync {
+pub trait OutboxNotifier: Send + Sync {
     fn notify_dispatch(
         &self,
         agent_id: String,
@@ -178,7 +179,7 @@ fn generic_outbox_delivery_result(
 ///   set next_attempt_at with exponential backoff, revert to 'pending'
 /// - On max retry exceeded: mark as 'failed' (permanent failure)
 /// - For 'notify' actions: manages dispatch_notified reservation atomically
-pub(crate) async fn process_outbox_batch_with_pg<N: OutboxNotifier>(
+pub async fn process_outbox_batch_with_pg<N: OutboxNotifier>(
     pg_pool: Option<&PgPool>,
     notifier: &N,
     claim_owner: Option<&str>,
@@ -407,7 +408,7 @@ pub(crate) async fn process_outbox_batch_with_pg<N: OutboxNotifier>(
 ///
 /// This is the SINGLE place where dispatch-related Discord HTTP calls originate.
 /// All other code paths insert into the outbox table and return immediately.
-pub(crate) async fn dispatch_outbox_loop(
+pub async fn dispatch_outbox_loop(
     pg_pool: Arc<PgPool>,
     slot_row_guard: SlotRowGuard,
     claim_owner: String,
@@ -442,42 +443,46 @@ pub(crate) async fn dispatch_outbox_loop(
             continue;
         }
 
-        if cluster_runtime.is_leader() && last_wake.elapsed() >= wake_interval {
-            match crate::services::dispatches::wait_queue::wake_waiting_dispatch_outbox_pg(
-                notifier.pg_pool.as_ref(),
-                &cluster_config,
-                "periodic",
-            )
-            .await
-            {
-                Ok(summary) if !summary.is_empty() => {
-                    tracing::info!(
-                        trigger = summary.trigger,
-                        reassigned = summary.reassigned,
-                        timed_out = summary.timed_out,
-                        still_waiting = summary.still_waiting,
-                        "[dispatch-outbox] wait queue wake-up"
-                    );
+        async {
+            if cluster_runtime.is_leader() && last_wake.elapsed() >= wake_interval {
+                match crate::services::dispatches::wait_queue::wake_waiting_dispatch_outbox_pg(
+                    notifier.pg_pool.as_ref(),
+                    &cluster_config,
+                    "periodic",
+                )
+                .await
+                {
+                    Ok(summary) if !summary.is_empty() => {
+                        tracing::info!(
+                            trigger = summary.trigger,
+                            reassigned = summary.reassigned,
+                            timed_out = summary.timed_out,
+                            still_waiting = summary.still_waiting,
+                            "[dispatch-outbox] wait queue wake-up"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(
+                        error,
+                        "[dispatch-outbox] wait queue periodic wake-up failed"
+                    ),
                 }
-                Ok(_) => {}
-                Err(error) => tracing::warn!(
-                    error,
-                    "[dispatch-outbox] wait queue periodic wake-up failed"
-                ),
+                last_wake = Instant::now();
             }
-            last_wake = Instant::now();
-        }
 
-        pressure
-            .drain(
-                process_outbox_batch_with_pg(
-                    Some(notifier.pg_pool.as_ref()),
-                    &notifier,
-                    Some(&claim_owner),
-                ),
-                Instant::now,
-            )
-            .await;
+            pressure
+                .drain(
+                    process_outbox_batch_with_pg(
+                        Some(notifier.pg_pool.as_ref()),
+                        &notifier,
+                        Some(&claim_owner),
+                    ),
+                    Instant::now,
+                )
+                .await;
+        }
+        .instrument(crate::logging::pg_census::path("dispatch_outbox"))
+        .await;
     }
 }
 

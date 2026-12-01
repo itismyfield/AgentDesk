@@ -1,7 +1,7 @@
 //! The receipt's disk-row gate on its own: a fresh row of the very same episode, nonce and
 //! generation, differing only in its planned-restart mode, gets no receipt.
 use super::*;
-use crate::services::discord::InflightRestartMode;
+use crate::domain::lifecycle::InflightRestartMode;
 
 /// The bytes of the row saved at the receipt's boundary.
 type Written = std::rc::Rc<std::cell::RefCell<Option<Vec<u8>>>>;

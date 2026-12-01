@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-pub(crate) use super::closed_verdict::MailboxRefusal;
+pub use super::closed_verdict::MailboxRefusal;
 use super::{
     ChannelMailboxHandle, ChannelMailboxMsg, ChannelMailboxRegistry, ChannelMailboxState,
     ClaimObservation, EnqueueInterventionResult, EnqueueRefusalReason, GLOBAL_CHANNEL_MAILBOXES,
@@ -78,26 +78,8 @@ pub(super) fn close_if_idle_verdict(state: &mut ChannelMailboxState) -> Result<(
     Ok(())
 }
 
-fn close_if_idle_observed_verdict(
-    state: &mut ChannelMailboxState,
-    expected_claim: Option<ClaimObservation>,
-) -> Result<(), &'static str> {
-    if expected_claim.is_some_and(|observed| state.claim_log.observation() != observed) {
-        return Err("claim_changed");
-    }
-    close_if_idle_verdict(state)
-}
-
-pub(super) fn answer_close_if_idle(state: &mut ChannelMailboxState, msg: ChannelMailboxMsg) {
-    let ChannelMailboxMsg::CloseIfIdle {
-        expected_claim,
-        reply,
-    } = msg
-    else {
-        unreachable!("only CloseIfIdle reaches its reply handler");
-    };
-    let _ = reply.send(close_if_idle_observed_verdict(state, expected_claim));
-}
+mod idle_verdict;
+pub(super) use idle_verdict::answer_close_if_idle;
 
 /// Tombstone gate run before the actor's arm match: a closed actor passes reads and a receipt-only
 /// policy reconcile, refuses the rest (`None` skips the match) and never retries a policy close.
@@ -210,7 +192,7 @@ pub(super) fn gate_closed_arm(
 const CLOSED_RETRY_ATTEMPTS: usize = 3;
 
 /// A reply that may be a purge-closed actor's refusal.
-pub(crate) trait RefusedClosed {
+pub trait RefusedClosed {
     fn refused_closed(&self) -> bool;
 }
 
@@ -228,7 +210,7 @@ impl RefusedClosed for RequeueInterventionResult {
 
 /// Replays `op` on a freshly resolved actor while a purge-closed one refuses it, like the
 /// `*_with_closed_retry` helpers. Returns the final reply's handle; `None` when no actor resolves.
-pub(crate) async fn retry_while_closed<R: RefusedClosed, Fut: Future<Output = R>>(
+pub async fn retry_while_closed<R: RefusedClosed, Fut: Future<Output = R>>(
     channel_id: ChannelId,
     mut resolve: impl FnMut() -> Option<ChannelMailboxHandle>,
     mut op: impl FnMut(ChannelMailboxHandle) -> Fut,
@@ -258,7 +240,7 @@ impl ChannelMailboxRegistry {
     /// lands) and replay. Any other outcome — success, dedup refusal,
     /// persistence error, actor-unreachable — is returned unchanged, so
     /// callers keep their existing semantics.
-    pub(crate) async fn enqueue_with_closed_retry(
+    pub async fn enqueue_with_closed_retry(
         &self,
         channel_id: ChannelId,
         intervention: Intervention,
@@ -288,7 +270,7 @@ impl ChannelMailboxRegistry {
     /// #3297 r3 — recovery kickoff with the same tombstone-refusal retry as
     /// [`Self::enqueue_with_closed_retry`], keyed on
     /// `RecoveryKickoffResult::refused_closed`.
-    pub(crate) async fn recovery_kickoff_with_closed_retry(
+    pub async fn recovery_kickoff_with_closed_retry(
         &self,
         channel_id: ChannelId,
         cancel_token: Arc<CancelToken>,
@@ -318,11 +300,11 @@ impl ChannelMailboxRegistry {
 
 /// #3029(D): outcome of a `PurgeQueue` request.
 #[derive(Debug, Default, Clone, Eq, PartialEq)]
-pub(crate) struct PurgeQueueResult {
+pub struct PurgeQueueResult {
     /// The protected queued head refused the purge; queue and files are left untouched.
-    pub(crate) queued_head_refused: bool,
+    pub queued_head_refused: bool,
     /// Number of intervention-queue entries drained.
-    pub(crate) drained: usize,
+    pub drained: usize,
     /// Number of persisted pending-queue/dispatch files removed across token
     /// namespaces for this channel.
     pub(crate) disk_files_removed: usize,
@@ -335,13 +317,13 @@ pub(crate) struct PurgeQueueResult {
     pub(crate) own_files_removed: Option<usize>,
     /// In-memory queue length when the purge replied, after any rollback.
     #[allow(dead_code)]
-    pub(crate) queue_len_after: usize,
+    pub queue_len_after: usize,
 }
 
 impl ChannelMailboxHandle {
     /// Like `hydrate_pending_queue_from_disk`, but an unreachable actor is an error.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn try_hydrate_pending_queue_from_disk(
+    pub async fn try_hydrate_pending_queue_from_disk(
         &self,
         persistence: QueuePersistenceContext,
     ) -> Result<HydratePendingQueueResult, MailboxUnreachable> {
@@ -369,7 +351,7 @@ impl ChannelMailboxHandle {
 
 /// Outcome of [`ChannelMailboxRegistry::remove_idle_entry`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MailboxPurgeOutcome {
+pub enum MailboxPurgeOutcome {
     /// No registry entry existed for the channel — nothing to unlink.
     NoEntry,
     /// Entry existed, the actor-serialized `CloseIfIdle` verdict confirmed
@@ -387,7 +369,7 @@ impl ChannelMailboxRegistry {
     /// Non-creating lookup: returns the existing handle for `channel_id`, or
     /// `None`. Unlike [`ChannelMailboxRegistry::handle`] this NEVER spawns a
     /// mailbox actor or inserts registry/global entries — safe for probes.
-    pub(crate) fn peek(&self, channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
+    pub fn peek(&self, channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
         self.handles
             .get(&channel_id)
             .map(|entry| entry.value().clone())
@@ -405,7 +387,7 @@ impl ChannelMailboxRegistry {
     /// never activate the to-be-unlinked actor (see the module docs). Removal
     /// is an in-memory unlink only — the worst-case race outcome is a
     /// short-lived second actor for a channel, never data loss.
-    pub(crate) async fn remove_idle_entry(&self, channel_id: ChannelId) -> MailboxPurgeOutcome {
+    pub async fn remove_idle_entry(&self, channel_id: ChannelId) -> MailboxPurgeOutcome {
         let Some(handle) = self.peek(channel_id) else {
             return MailboxPurgeOutcome::NoEntry;
         };
@@ -414,7 +396,7 @@ impl ChannelMailboxRegistry {
 
     /// Retire only the registered actor and claim history the caller observed.
     /// A successor claim on the same actor refuses even when it has already finished.
-    pub(crate) async fn remove_idle_entry_if_current(
+    pub async fn remove_idle_entry_if_current(
         &self,
         channel_id: ChannelId,
         expected: &ChannelMailboxHandle,

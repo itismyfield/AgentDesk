@@ -8,7 +8,7 @@ const NOT_TYPED_LEAD: [&str; 4] = ["!", "/", "<@", "DISPATCH:"];
 
 /// Where the automatic walk over a queue stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Prefix {
+pub enum Prefix {
     /// The first ready input sits at `at`; every input before it is parked.
     Ready { at: usize },
     /// An input whose retry state cannot be read: nothing at or behind it is taken.
@@ -19,10 +19,7 @@ pub(crate) enum Prefix {
 
 /// Parked inputs are passed over and the first ready input ends the walk. An unreadable input
 /// stops it, so nothing behind overtakes.
-pub(crate) fn select(
-    queue: &[Intervention],
-    class: impl Fn(&Intervention) -> RetryClass,
-) -> Prefix {
+pub fn select(queue: &[Intervention], class: impl Fn(&Intervention) -> RetryClass) -> Prefix {
     for (at, item) in queue.iter().enumerate() {
         match class(item) {
             RetryClass::Ready => return Prefix::Ready { at },
@@ -35,7 +32,7 @@ pub(crate) fn select(
 
 /// A lone human source whose single segment is the whole plain-text body: the shape a live
 /// enqueue normalizes to and a disk round trip restores.
-pub(crate) fn eligible(item: &Intervention) -> bool {
+pub fn eligible(item: &Intervention) -> bool {
     let id = item.message_id;
     let [source] = item.source_message_queued_generations.as_slice() else {
         return false;

@@ -125,6 +125,8 @@ expect_blocked "the same mix without cluster_standby is refused" \
     "$(body '["gateway_standby","relay_verdict_unknown_codex_c1"]' true)"
 expect_blocked "a standby claiming healthy is contradictory" \
     '{"db":true,"dashboard":true,"server_up":true,"cluster_standby":true,"status":"healthy","ok":true,"degraded_reasons":[]}'
+expect_ready "a healthy standby the server marks as its configured runner role" \
+    '{"db":true,"dashboard":true,"server_up":true,"cluster_standby":true,"standby_expected":true,"status":"healthy","ok":true,"degraded_reasons":[],"role_expected_reasons":["provider:codex:gateway_standby"]}'
 
 echo "§9c a queue depth stops counting only for a deploy verdict"
 

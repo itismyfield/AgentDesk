@@ -8,7 +8,7 @@ type Hook = Box<dyn FnMut(Stage) + Send>;
 
 /// Where a close's step, and the finalize after it, can be seen and interrupted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Stage {
+pub enum Stage {
     BeforeClaim,
     BeforeClear,
     ClearRefused,
@@ -24,7 +24,7 @@ pub(crate) enum Stage {
 
 /// A branch that, once taken, rules out the points it names for this request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Branch {
+pub enum Branch {
     /// The finalizer refused the message; nothing downstream ran.
     SendFailed,
     /// The finalizer dequeued and dropped it; no mailbox step or finalize ran.
@@ -60,7 +60,7 @@ impl Branch {
 
 /// The one message the normal finalizer actor loses for a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Loss {
+pub enum Loss {
     /// Dropped as the arm dequeues it, before any processing.
     Dequeued,
     /// Processed, then only its ACK sender is dropped.
@@ -70,9 +70,9 @@ pub(crate) enum Loss {
 }
 
 /// One request's observations; it travels with the request to whatever thread runs it.
-pub(crate) struct Probe {
-    pub(crate) channel: u64,
-    pub(crate) request: u64,
+pub struct Probe {
+    pub channel: u64,
+    pub request: u64,
     settlement: bool,
     stages: Mutex<Vec<Stage>>,
     counts: [AtomicU64; POINTS],
@@ -88,17 +88,17 @@ pub(crate) struct Probe {
 thread_local! { static ARMED: RefCell<Option<Hook>> = const { RefCell::new(None) }; }
 
 /// The next request built on this thread carries `hook` on its probe.
-pub(crate) fn arm(hook: Hook) {
+pub fn arm(hook: Hook) {
     ARMED.with(|slot| *slot.borrow_mut() = Some(hook));
 }
 
 /// Whether a hook was still armed, that is no request was built on this thread since.
-pub(crate) fn disarm() -> bool {
+pub fn disarm() -> bool {
     ARMED.with(|slot| slot.borrow_mut().take()).is_some()
 }
 
 /// Binds a fresh probe to `request` with this thread's settlement switch and armed hook.
-pub(crate) fn bind(mut request: PolicyCloseRequest) -> PolicyCloseRequest {
+pub fn bind(mut request: PolicyCloseRequest) -> PolicyCloseRequest {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     request.trace.probe = Some(Arc::new(Probe {
         channel: request.receipt.channel(),
@@ -128,36 +128,36 @@ impl Probe {
     }
 
     /// Replaces the hook that sees, and may panic at, each stage this request reaches.
-    pub(crate) fn on_stage(&self, hook: Hook) {
+    pub fn on_stage(&self, hook: Hook) {
         *lock(&self.hook) = Some(hook);
     }
 
-    pub(crate) fn lose(&self, loss: Loss) {
+    pub fn lose(&self, loss: Loss) {
         *lock(&self.loss) = Some(loss);
     }
 
-    pub(crate) fn stages(&self) -> Vec<Stage> {
+    pub fn stages(&self) -> Vec<Stage> {
         lock(&self.stages).clone()
     }
 
     /// The slot's start instant this request's step compared its cutoff with.
-    pub(crate) fn started(&self) -> Option<Instant> {
+    pub fn started(&self) -> Option<Instant> {
         *lock(&self.started)
     }
 
     /// How this request's tail claim was decided, if its tail ran.
-    pub(crate) fn tail(&self) -> Option<super::tail::PolicyTailDecision> {
+    pub fn tail(&self) -> Option<super::tail::PolicyTailDecision> {
         *lock(&self.tail)
     }
 
     /// The ledger ticket this request ran under, held weakly so its release is observable.
-    pub(crate) fn ticket(&self) -> Option<std::sync::Weak<super::tail::PolicyCommitTicket>> {
+    pub fn ticket(&self) -> Option<std::sync::Weak<super::tail::PolicyCommitTicket>> {
         lock(&self.ticket).clone()
     }
 
     /// This request's own readings: its counts, the points it reached, and the ones a
     /// branch it took ruled out.
-    pub(crate) fn snapshot(&self) -> Snapshot {
+    pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             run: self.request,
             seen: self.seen.load(Ordering::Relaxed),
@@ -172,11 +172,11 @@ fn lock<T>(slot: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Trace {
-    pub(crate) fn probe(&self) -> Arc<Probe> {
+    pub fn probe(&self) -> Arc<Probe> {
         self.probe.clone().expect("a bound request")
     }
 
-    pub(crate) fn fire(&self, stage: Stage) {
+    pub fn fire(&self, stage: Stage) {
         let Some(probe) = &self.probe else {
             return;
         };
@@ -191,20 +191,20 @@ impl Trace {
     }
 
     /// Records that this request took `branch`, so the points it rules out read as not run.
-    pub(crate) fn not_run(&self, branch: Branch) {
+    pub fn not_run(&self, branch: Branch) {
         if let Some(probe) = &self.probe {
             let mask = branch.rules_out().iter().fold(0, |mask, p| mask | bit(*p));
             probe.not_run.fetch_or(mask, Ordering::Relaxed);
         }
     }
 
-    pub(crate) fn note_tail(&self, decision: super::tail::PolicyTailDecision) {
+    pub fn note_tail(&self, decision: super::tail::PolicyTailDecision) {
         if let Some(probe) = &self.probe {
             *lock(&probe.tail) = Some(decision);
         }
     }
 
-    pub(crate) fn note_ticket(&self, ticket: &Arc<super::tail::PolicyCommitTicket>) {
+    pub fn note_ticket(&self, ticket: &Arc<super::tail::PolicyCommitTicket>) {
         if let Some(probe) = &self.probe {
             *lock(&probe.ticket) = Some(Arc::downgrade(ticket));
         }
@@ -216,7 +216,7 @@ impl Trace {
         }
     }
 
-    pub(crate) fn lost(&self, loss: Loss) -> bool {
+    pub fn lost(&self, loss: Loss) -> bool {
         self.probe
             .as_ref()
             .is_some_and(|probe| *lock(&probe.loss) == Some(loss))
@@ -230,7 +230,7 @@ impl Trace {
     }
 
     /// `work` polled under the request's settlement switch, whichever thread polls it.
-    pub(crate) fn settled<F: std::future::Future>(
+    pub fn settled<F: std::future::Future>(
         &self,
         work: F,
     ) -> impl std::future::Future<Output = F::Output> + use<F> {
@@ -255,13 +255,13 @@ impl Drop for Restore<'_> {
 }
 
 /// Holds a settlement switch on this thread and restores the prior one when dropped.
-pub(crate) struct Settlement {
+pub struct Settlement {
     #[cfg(unix)]
     prior: bool,
 }
 
 impl Settlement {
-    pub(crate) fn set(on: bool) -> Self {
+    pub fn set(on: bool) -> Self {
         #[cfg(unix)]
         let prior =
             crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE
@@ -289,8 +289,8 @@ fn settlement_now() -> bool {
 
 /// Readings under one run: this process for the totals, one request for a probe.
 #[derive(Clone, Debug)]
-pub(crate) struct Snapshot {
-    pub(crate) run: u64,
+pub struct Snapshot {
+    pub run: u64,
     seen: u32,
     not_run: u32,
     counts: [u64; POINTS],
@@ -298,7 +298,7 @@ pub(crate) struct Snapshot {
 
 /// Why a snapshot cannot be read as counts, or as a finished run.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Judged {
+pub enum Judged {
     Foreign,
     Missing(Point),
     Incomplete,
@@ -318,7 +318,7 @@ const ALL: [Point; POINTS] = [
 impl Snapshot {
     /// The raw counts at `required`: a reached point reads its count, one a taken branch
     /// ruled out reads 0, and any other point is `Missing`.
-    pub(crate) fn judge(&self, run: u64, required: &[Point]) -> Result<Vec<u64>, Judged> {
+    pub fn judge(&self, run: u64, required: &[Point]) -> Result<Vec<u64>, Judged> {
         if self.run != run {
             return Err(Judged::Foreign);
         }
@@ -336,7 +336,7 @@ impl Snapshot {
 
     /// Whether the run finished: every point read, and no commit without its queue exit and
     /// finalize, and no finalize without its return.
-    pub(crate) fn complete(&self, run: u64) -> Result<(), Judged> {
+    pub fn complete(&self, run: u64) -> Result<(), Judged> {
         let counts = self.judge(run, &ALL)?;
         let count = |point: Point| counts[point as usize];
         if count(Point::MailboxCommitted) > count(Point::QueueExit)
@@ -348,12 +348,12 @@ impl Snapshot {
         Ok(())
     }
 
-    pub(crate) fn with_run(mut self, run: u64) -> Self {
+    pub fn with_run(mut self, run: u64) -> Self {
         self.run = run;
         self
     }
 
-    pub(crate) fn unseen(mut self, point: Point) -> Self {
+    pub fn unseen(mut self, point: Point) -> Self {
         self.seen &= !bit(point);
         self
     }
@@ -361,7 +361,7 @@ impl Snapshot {
 
 /// The process-wide totals under this process's run; a point is read once any call site
 /// in the process reached it.
-pub(crate) fn totals() -> Snapshot {
+pub fn totals() -> Snapshot {
     static RUN: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
         u64::from(std::process::id()) << 32
             | u64::from(
@@ -379,6 +379,6 @@ pub(crate) fn totals() -> Snapshot {
 }
 
 /// A captured handle whose actor is gone, so every send to it fails.
-pub(crate) fn closed_mailbox() -> super::super::ChannelMailboxHandle {
+pub fn closed_mailbox() -> super::super::ChannelMailboxHandle {
     super::super::test_support::closed_handle()
 }

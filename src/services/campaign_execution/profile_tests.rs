@@ -1,13 +1,11 @@
-use super::*;
-use crate::services::campaign_execution::{
-    definition::{
-        AcceptanceCondition, DefinitionHashes, DefinitionInput, NodeDefinition, PROFILE_VERSION,
-        VerificationKind, WORKFLOW_VERSION, profile_hash, validate_definition,
-    },
-    model::{
-        AttemptBinding, ExecutionReadiness, HostGate, Repository, Role, SessionIdentity, Stage,
-    },
+use crate::domain::campaign::definition::{
+    AcceptanceCondition, DefinitionHashes, DefinitionInput, NodeDefinition, PROFILE_VERSION,
+    VerificationKind, WORKFLOW_VERSION, profile_hash, validate_definition,
 };
+use crate::domain::campaign::model::{
+    AttemptBinding, ExecutionReadiness, HostGate, Repository, Role, SessionIdentity, Stage,
+};
+use crate::domain::campaign::profile::*;
 use chrono::{DateTime, Utc};
 
 fn at() -> DateTime<Utc> {

@@ -13,7 +13,7 @@ use crate::services::github_issue_creation::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct ProcessedApiFrictionIssue {
+pub struct ProcessedApiFrictionIssue {
     pub fingerprint: String,
     pub endpoint: String,
     pub friction_type: String,
@@ -27,7 +27,7 @@ pub(crate) struct ProcessedApiFrictionIssue {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub(crate) struct ApiFrictionProcessSummary {
+pub struct ApiFrictionProcessSummary {
     pub processed_patterns: usize,
     pub created_issues: Vec<ProcessedApiFrictionIssue>,
     pub skipped_patterns: Vec<ApiFrictionPattern>,
@@ -35,7 +35,7 @@ pub(crate) struct ApiFrictionProcessSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct ApiFrictionPatternFailure {
+pub struct ApiFrictionPatternFailure {
     pub fingerprint: String,
     pub endpoint: String,
     pub friction_type: String,
@@ -49,7 +49,7 @@ enum ApiFrictionPatternProcessResult {
     Failed(ApiFrictionPatternFailure),
 }
 
-pub(crate) async fn process_api_friction_patterns(
+pub async fn process_api_friction_patterns(
     pg_pool: Option<&PgPool>,
     min_events: Option<usize>,
     limit: Option<usize>,

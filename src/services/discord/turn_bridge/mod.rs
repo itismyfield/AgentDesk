@@ -38,7 +38,7 @@ pub(in crate::services::discord) use adk_runtime::services::discord::turn_bridge
 pub(in crate::services::discord) mod native_input;
 mod status_panel;
 pub(in crate::services::discord) mod stream_loop;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use stream_loop::types::terminal_prepare_test::{
     TERMINAL_PREPARE_TEST_HOOK, TerminalPrepareTestHook,
 };
@@ -96,7 +96,7 @@ pub(super) use cancel_finalize_policy::{
     resolve_bridge_owner_channel, should_finalize_cancel_after_recv,
     should_record_final_turn_transcript, should_suppress_headless_delivery_for_cancel,
 };
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use completion_guard::RuntimeDatabase;
 pub(crate) use completion_guard::build_work_dispatch_completion_result;
 pub(super) use completion_guard::{
@@ -131,7 +131,6 @@ pub(super) use task_notification_lifecycle::{
     merge_task_notification_kind, release_task_notification_kind,
     task_notification_closes_background_child,
 };
-pub(crate) use tmux_runtime::TmuxCleanupPolicy;
 pub(super) use tmux_runtime::bind_cancel_token_tmux_runtime;
 pub(super) use tmux_runtime::cancel_active_token;
 pub(super) use tmux_runtime::handoff_interrupted_message;
@@ -674,7 +673,7 @@ pub(in crate::services::discord) fn spawn_turn_bridge_with_pin(
         match stream_loop_output.outcome {
             stream_loop::StreamLoopOutcome::Completed if !native_input::enabled() || !native_input::neutral_exit(&shared_owned, &provider, &inflight_state, &cancel_token).await => {}
             _ => {
-                #[cfg(all(test, unix))]
+                #[cfg(all(any(test, feature = "test-support"), unix))]
                 if stream_loop_output.outcome != stream_loop::StreamLoopOutcome::AuthorityLost {
                     inflight::o_seed_observation::record_event(&provider, channel_id.get(), "bridge_native_exit");
                 }
@@ -977,7 +976,7 @@ pub(in crate::services::discord) fn spawn_turn_bridge_with_pin(
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) mod cancel_backstop_test_support;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use terminal_outcome_delivery::custody_test_adapter;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 mod resume_pin_hook_test_support;
@@ -993,7 +992,7 @@ pub(in crate::services::discord) mod resume_pin_tests {
         BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE,
     };
     pub(in crate::services::discord) use super::resume_pin_hook_test_support::completion_postlude_fixture;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) use super::resume_pin_hook_test_support::resume_incident_watcher;
     pub(super) use super::resume_pin_hook_test_support::{
         after_bridge_capture, capture_channel, observe_bridge_completion,
@@ -1001,7 +1000,7 @@ pub(in crate::services::discord) mod resume_pin_tests {
 }
 pub(in crate::services::discord) use terminal_outcome_delivery::resume_foreign_terminal_custody;
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use runtime_handoff_loop::adopt_codex_replacement_for_test;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use runtime_handoff_loop::hand_failed_followup_read_to_watcher_for_test;

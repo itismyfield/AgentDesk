@@ -40,7 +40,7 @@ fn load_context() -> Result<DirectApiContext, String> {
         .ok_or_else(|| "direct runtime API context is unavailable".to_string())
 }
 
-pub(super) fn init(api_port: u16, pg_pool: Option<sqlx::PgPool>) {
+pub fn init(api_port: u16, pg_pool: Option<sqlx::PgPool>) {
     if let Ok(mut guard) = context_slot().write() {
         *guard = Some(DirectApiContext { api_port, pg_pool });
     }
@@ -133,23 +133,23 @@ where
 }
 
 /// `GET /api/agents/{id}/input-result`; the id is a checked delegation worker id.
-pub(super) async fn get_input_result(agent_id: &str, origin_id: &str) -> Result<Value, String> {
+pub async fn get_input_result(agent_id: &str, origin_id: &str) -> Result<Value, String> {
     let path = format!("/api/agents/{agent_id}/input-result");
     request_query(Method::GET, &path, &[("origin_id", origin_id)]).await
 }
 
 /// `POST /api/agents/{id}/turn/stop`; the id is a checked delegation worker id.
-pub(super) async fn stop_agent_turn(agent_id: &str) -> Result<Value, String> {
+pub async fn stop_agent_turn(agent_id: &str) -> Result<Value, String> {
     request_json(Method::POST, &format!("/api/agents/{agent_id}/turn/stop")).await
 }
 
-pub(super) async fn lookup_dispatch_info(dispatch_id: &str) -> Result<Value, String> {
+pub async fn lookup_dispatch_info(dispatch_id: &str) -> Result<Value, String> {
     let mut params = HashMap::new();
     params.insert("dispatch_id".to_string(), dispatch_id.to_string());
     request_query(Method::GET, "/api/internal/card-thread", &params).await
 }
 
-pub(super) async fn lookup_dispatch_type(dispatch_id: &str) -> Result<Option<String>, String> {
+pub async fn lookup_dispatch_type(dispatch_id: &str) -> Result<Option<String>, String> {
     let body = lookup_dispatch_info(dispatch_id).await?;
     Ok(body
         .get("dispatch_type")
@@ -157,11 +157,11 @@ pub(super) async fn lookup_dispatch_type(dispatch_id: &str) -> Result<Option<Str
         .map(str::to_string))
 }
 
-pub(super) async fn link_dispatch_thread(body: LinkDispatchThreadBody) -> Result<Value, String> {
+pub async fn link_dispatch_thread(body: LinkDispatchThreadBody) -> Result<Value, String> {
     request_body(Method::POST, "/api/internal/link-dispatch-thread", &body).await
 }
 
-pub(super) async fn lookup_pending_dispatch_for_thread(thread_id: u64) -> Result<Value, String> {
+pub async fn lookup_pending_dispatch_for_thread(thread_id: u64) -> Result<Value, String> {
     let mut params = HashMap::new();
     params.insert("thread_id".to_string(), thread_id.to_string());
     request_query(
@@ -172,13 +172,13 @@ pub(super) async fn lookup_pending_dispatch_for_thread(thread_id: u64) -> Result
     .await
 }
 
-pub(super) async fn hook_session(
+pub async fn hook_session(
     body: crate::services::dispatched_sessions::HookSessionBody,
 ) -> Result<Value, String> {
     request_body(Method::POST, "/api/dispatched-sessions/webhook", &body).await
 }
 
-pub(super) async fn hook_session_terminal(
+pub async fn hook_session_terminal(
     body: crate::services::dispatched_sessions::HookSessionBody,
     expected_turn_nonce: &str,
 ) -> Result<Value, String> {
@@ -196,7 +196,7 @@ pub(super) async fn hook_session_terminal(
     read_response(response).await
 }
 
-pub(super) async fn mark_session_idle_if_not_newer_live(
+pub async fn mark_session_idle_if_not_newer_live(
     session_key: &str,
     provider: &str,
     agent_id: Option<&str>,
@@ -232,7 +232,7 @@ pub(super) async fn mark_session_idle_if_not_newer_live(
     Ok(row.is_some())
 }
 
-pub(super) async fn delete_session(session_key: &str) -> Result<Value, String> {
+pub async fn delete_session(session_key: &str) -> Result<Value, String> {
     request_query(
         Method::DELETE,
         "/api/dispatched-sessions/webhook",
@@ -244,7 +244,7 @@ pub(super) async fn delete_session(session_key: &str) -> Result<Value, String> {
     .await
 }
 
-pub(super) async fn clear_stale_session_id(session_id: &str) -> Result<Value, String> {
+pub async fn clear_stale_session_id(session_id: &str) -> Result<Value, String> {
     request_body(
         Method::POST,
         "/api/dispatched-sessions/clear-stale-session-id",
@@ -253,7 +253,7 @@ pub(super) async fn clear_stale_session_id(session_id: &str) -> Result<Value, St
     .await
 }
 
-pub(super) async fn clear_session_id(session_key: &str) -> Result<Value, String> {
+pub async fn clear_session_id(session_key: &str) -> Result<Value, String> {
     request_body(
         Method::POST,
         "/api/dispatched-sessions/clear-session-id",
@@ -262,7 +262,7 @@ pub(super) async fn clear_session_id(session_key: &str) -> Result<Value, String>
     .await
 }
 
-pub(super) async fn get_provider_session_id(
+pub async fn get_provider_session_id(
     session_key: &str,
     provider: Option<&str>,
 ) -> Result<Value, String> {
@@ -277,7 +277,7 @@ pub(super) async fn get_provider_session_id(
     .await
 }
 
-pub(super) async fn fetch_dispatch(dispatch_id: &str) -> Result<Value, String> {
+pub async fn fetch_dispatch(dispatch_id: &str) -> Result<Value, String> {
     request_json(Method::GET, &format!("/api/dispatches/{dispatch_id}")).await
 }
 
@@ -289,23 +289,21 @@ pub(super) async fn fetch_dispatch(dispatch_id: &str) -> Result<Value, String> {
 /// the row is already final and overwriting it would clobber the prior
 /// result (#2194 regression risk).
 #[derive(Debug)]
-pub(super) enum DispatchUpdateOutcome {
+pub enum DispatchUpdateOutcome {
     // #3034: parsed success body retained for symmetry/diagnostics; callers
     // match `Updated(_)` (only the `Conflict` body is read, for the 409 path).
     Updated(#[allow(dead_code)] Value),
     Conflict { body: Value },
 }
 
-pub(super) async fn update_dispatch(
+pub async fn update_dispatch(
     dispatch_id: &str,
     body: crate::services::dispatches::UpdateDispatchBody,
 ) -> Result<DispatchUpdateOutcome, String> {
     update_dispatch_request(dispatch_id, Some(&body)).await
 }
 
-pub(super) async fn publish_dispatch_update(
-    dispatch_id: &str,
-) -> Result<DispatchUpdateOutcome, String> {
+pub async fn publish_dispatch_update(dispatch_id: &str) -> Result<DispatchUpdateOutcome, String> {
     update_dispatch_request(dispatch_id, None).await
 }
 
@@ -344,19 +342,19 @@ async fn update_dispatch_request(
     }
 }
 
-pub(super) async fn submit_review_decision(
+pub async fn submit_review_decision(
     body: crate::services::review_decision::ReviewDecisionBody,
 ) -> Result<Value, String> {
     request_body(Method::POST, "/api/reviews/decision", &body).await
 }
 
-pub(super) async fn submit_review_verdict(
+pub async fn submit_review_verdict(
     body: crate::services::review_decision::SubmitVerdictBody,
 ) -> Result<Value, String> {
     request_body(Method::POST, "/api/reviews/verdict", &body).await
 }
 
-pub(crate) fn set_kv_value(key: &str, value: &str) -> Result<(), String> {
+pub fn set_kv_value(key: &str, value: &str) -> Result<(), String> {
     let ctx = load_context()?;
     let Some(pool) = ctx.pg_pool.as_ref() else {
         return Err("direct runtime pg context is unavailable".to_string());
@@ -384,7 +382,7 @@ pub(crate) fn set_kv_value(key: &str, value: &str) -> Result<(), String> {
     )
 }
 
-pub(crate) fn get_kv_value(key: &str) -> Result<Option<String>, String> {
+pub fn get_kv_value(key: &str) -> Result<Option<String>, String> {
     let ctx = load_context()?;
     let Some(pool) = ctx.pg_pool.as_ref() else {
         return Err("direct runtime pg context is unavailable".to_string());
@@ -409,7 +407,7 @@ pub(crate) fn get_kv_value(key: &str) -> Result<Option<String>, String> {
     )
 }
 
-pub(super) fn take_kv_value(key: &str) -> Result<Option<String>, String> {
+pub fn take_kv_value(key: &str) -> Result<Option<String>, String> {
     let ctx = load_context()?;
     let Some(pool) = ctx.pg_pool.as_ref() else {
         return Err("direct runtime pg context is unavailable".to_string());
@@ -453,7 +451,7 @@ pub(crate) fn delete_kv_value(key: &str) -> Result<(), String> {
     )
 }
 
-pub(super) fn clear_kv_prefix(prefix: &str) -> Result<(), String> {
+pub fn clear_kv_prefix(prefix: &str) -> Result<(), String> {
     let ctx = load_context()?;
     let Some(pool) = ctx.pg_pool.as_ref() else {
         return Err("direct runtime pg context is unavailable".to_string());

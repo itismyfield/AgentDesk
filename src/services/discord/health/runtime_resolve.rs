@@ -8,9 +8,9 @@ use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 
 use super::HealthRegistry;
+use crate::domain::bot_role::UtilityBotRole;
 use crate::services::cluster::intake_worker::IntakeWorkerRuntime;
 use crate::services::discord::SharedData;
-use crate::services::discord::bot_role::UtilityBotRole;
 use crate::services::discord::outbound::bot_http;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::provider::ProviderKind;

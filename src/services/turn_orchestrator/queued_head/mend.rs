@@ -4,20 +4,20 @@ use super::*;
 
 /// What names one paste in its transcript, recorded before the paste could start.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct HeadAttempt {
-    pub(crate) nonce: String,
-    pub(crate) transcript: String,
+pub struct HeadAttempt {
+    pub nonce: String,
+    pub transcript: String,
     /// The Claude session the transcript file is named for.
-    pub(crate) session_id: String,
+    pub session_id: String,
     /// Device and inode of the transcript, so a replaced file is never read as this one.
-    pub(crate) file: (u64, u64),
+    pub file: (u64, u64),
     /// The transcript length before the paste; its record can only come after.
-    pub(crate) offset: u64,
+    pub offset: u64,
 }
 
 /// Why a paste could not be named before it started; it is then never typed.
 #[derive(Debug)]
-pub(crate) enum AttemptUnavailable {
+pub enum AttemptUnavailable {
     Session,
     Metadata(std::io::Error),
     FileId,
@@ -65,18 +65,18 @@ fn file_id(_: &std::fs::Metadata) -> Option<(u64, u64)> {
 
 /// The actor's Unknown head as the proof search reads it; consuming it needs all of it unchanged.
 #[derive(Clone)]
-pub(crate) struct UnknownHead {
-    pub(crate) identity: QueueIdentity,
-    pub(crate) original: PendingQueueItem,
-    pub(crate) attempt: Option<HeadAttempt>,
+pub struct UnknownHead {
+    pub identity: QueueIdentity,
+    pub original: PendingQueueItem,
+    pub attempt: Option<HeadAttempt>,
 }
 
 pub(crate) type Gate = fn(ChannelId, Option<ChannelId>) -> bool;
 /// The queued-head gate check the caller's runtime answers for a provider channel: its own
 /// readiness, then `Gate` on the channel and its parent.
-pub(crate) type GateCheck = fn(&ProviderKind, ChannelId, Option<ChannelId>, Gate) -> bool;
+pub type GateCheck = fn(&ProviderKind, ChannelId, Option<ChannelId>, Gate) -> bool;
 
-pub(crate) enum MendMsg {
+pub enum MendMsg {
     Inspect {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<Option<UnknownHead>>,
@@ -180,7 +180,7 @@ fn consume(
 
 impl ChannelMailboxHandle {
     /// The channel's Unknown head, if this actor holds one.
-    pub(crate) async fn unknown_queued_head(
+    pub async fn unknown_queued_head(
         &self,
         persistence: QueuePersistenceContext,
     ) -> Option<UnknownHead> {
@@ -190,7 +190,7 @@ impl ChannelMailboxHandle {
 
     /// Consumes `head` on proof found outside the actor, if it is still this actor's Unknown head
     /// and the queued-head gate is open; any `Err` left the queue and the head as they were.
-    pub(crate) async fn mend_queued_head(
+    pub async fn mend_queued_head(
         &self,
         head: UnknownHead,
         persistence: QueuePersistenceContext,

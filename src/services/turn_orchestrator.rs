@@ -4,14 +4,15 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
 use crate::services::provider::{CancelToken, ProviderKind};
 
 // #3293: non-creating registry lookup + operator-gated idle-entry purge.
 mod active_source_dedup;
-pub(crate) mod captured_ready_delivery;
+mod actor_lifetime;
+pub mod captured_ready_delivery;
 mod claim_observation;
 mod clear_channel;
 mod clear_fence;
@@ -33,38 +34,39 @@ mod mailbox_observation;
 #[cfg(test)]
 mod mailbox_unreachable_tests;
 #[cfg(unix)]
-pub(crate) use http_terminate::{Expected, HttpTerminate, Released};
-pub(crate) use mailbox_observation::MailboxObservationFailure;
-pub(crate) mod checked_purge;
+pub use http_terminate::{Expected, HttpTerminate, Released};
+pub use mailbox_observation::MailboxObservationFailure;
+pub mod checked_purge;
 mod overflow;
-pub(crate) mod pending_queue_persistence;
-pub(crate) mod policy_close;
+pub mod pending_queue_persistence;
+pub mod policy_close;
 mod queue_cancellation;
 mod queue_enqueue;
-pub(crate) mod queued_head;
+pub mod queued_head;
 mod recovery_kickoff;
 #[cfg(test)]
 mod recovery_kickoff_tests;
-pub(crate) mod registry_purge;
+pub mod registry_purge;
 pub(crate) use registry_purge::PurgeQueueResult;
 #[cfg(unix)]
-pub(crate) use retired_exclusion::RetiredExclusion;
+pub use retired_exclusion::RetiredExclusion;
 mod remint_fence;
 mod reply_results;
 #[cfg(unix)]
 mod retired_exclusion;
-pub(crate) mod retry_prompt_codec;
+pub mod retry_prompt_codec;
 mod source_generation;
 mod turn_finished_signal;
-pub(crate) mod witnessed_release;
+pub mod witnessed_release;
 use active_source_dedup::{
     intervention_has_active_source, intervention_sources_all_match_active,
     purge_active_source_from_queue, strip_source_message_id_from_intervention, take_unsettled,
 };
-pub(crate) use claim_observation::ClaimObservation;
+pub use actor_lifetime::RecoveryDoneSignal;
+pub use claim_observation::ClaimObservation;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use claim_observation::RECENT_CLAIMS_CAP;
-pub(crate) use dispatch_reservation::{
+pub use claim_observation::RECENT_CLAIMS_CAP;
+pub use dispatch_reservation::{
     PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER, VALVE_CLEARED_DISPATCH_MARKER_GRACE, is_queue_unread,
 };
 use dispatch_reservation::{
@@ -76,20 +78,20 @@ use dispatch_reservation::{
     reconcile_pending_dispatch_marker_before_take_next, record_valve_cleared_pending_dispatch,
     set_pending_user_dispatch, settle_pending_dispatch_on_claim,
 };
-pub(crate) use episode_identity::TokenFinish;
+pub use episode_identity::TokenFinish;
 use episode_identity::{TurnNonceGuard, matching_cancel_token, persist_queue_or_restore};
 use front_requeue::requeue_intervention_front;
-pub(crate) use headless_start::{
+pub use headless_start::{
     HeadlessTurnStartError, HeadlessTurnStartOutcome, HeadlessTurnStartStatus,
 };
 #[cfg(test)]
 use inbound_order::INBOUND_ORDER_FAIL_OPEN_AFTER;
-pub(crate) use inbound_order::TurnAdmissionOrder;
+pub use inbound_order::TurnAdmissionOrder;
 use inbound_order::{claim_yields, pause_inbound_stall_for_turn};
-pub(crate) use injected_inputs::{
+pub use injected_inputs::{
     ExpectedClaim, HANDBACK_NOT_WRITTEN, InjectionSettlement, ReserveOutcome,
 };
-pub(crate) use intervention::{Intervention, InterventionMode, SourceMessageTextSegment};
+pub use intervention::{Intervention, InterventionMode, SourceMessageTextSegment};
 use lease_release::release_active_turn_anchor;
 pub(crate) use overflow::SoftInterventionProbe;
 use overflow::drain_head_overflow;
@@ -97,10 +99,10 @@ use pending_queue_persistence::channel_queue_files_present;
 #[cfg(any(test, feature = "test-support"))]
 use pending_queue_persistence::load_channel_pending_queue;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use pending_queue_persistence::save_channel_queue;
+pub use pending_queue_persistence::save_channel_queue;
 #[cfg(unix)]
-pub(crate) use pending_queue_persistence::v2_channels;
-pub(crate) use pending_queue_persistence::{
+pub use pending_queue_persistence::v2_channels;
+pub use pending_queue_persistence::{
     PendingQueueItem, cleanup_stale_pending_queue_tmp_files_all_tokens,
     load_channel_pending_dispatch_marker, load_channel_pending_dispatch_marker_checked,
     load_channel_pending_queue_checked, load_pending_dispatch_markers, load_pending_queues,
@@ -115,60 +117,60 @@ use pending_queue_persistence::{
 use pending_queue_persistence::{log_queue_persistence_rollback, persist_queue};
 #[cfg(test)]
 use queue_cancellation::cancel_soft_intervention_by_message_id;
-pub(crate) use queue_cancellation::has_soft_intervention_at;
+pub use queue_cancellation::has_soft_intervention_at;
 use queue_cancellation::{
     cancel_soft_intervention_by_primary_message_id, dequeue_next_soft_intervention,
     has_soft_intervention,
 };
 use queue_enqueue::enqueue_behind;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use queue_enqueue::enqueue_intervention;
+pub use queue_enqueue::enqueue_intervention;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use queued_head::BindingIntent;
+pub use queued_head::BindingIntent;
 #[cfg(unix)]
-pub(crate) use queued_head::HandoffHeld;
+pub use queued_head::HandoffHeld;
 #[cfg(unix)]
-pub(crate) use queued_head::PreKeyPin;
+pub use queued_head::PreKeyPin;
 #[cfg(unix)]
-pub(crate) use queued_head::RetryWaitCause;
+pub use queued_head::RetryWaitCause;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use queued_head::assert_original_and_ticket_kept;
-pub(crate) use queued_head::effort_intent;
+pub use queued_head::assert_original_and_ticket_kept;
+pub use queued_head::effort_intent;
 #[cfg(unix)]
-pub(crate) use queued_head::proves_not_sent;
-pub(crate) use queued_head::{
+pub use queued_head::proves_not_sent;
+pub use queued_head::{
     DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, RoutineInputSettlement, SeedStatus,
     SeedStopAuthority, TurnBind, Waiting, v2_queue, waiting_origin,
 };
-pub(crate) use queued_head::{HeadOutcome, HeadSettle, QueueIdentity, QueuedHeadClaim, prefix};
+pub use queued_head::{HeadOutcome, HeadSettle, QueueIdentity, QueuedHeadClaim, prefix};
 #[cfg(unix)]
-pub(crate) mod restart_operation;
+pub mod restart_operation;
 /// An owner's queue front: its slot's ticket and the original.
-pub(crate) type OwnerFront = (Option<String>, PendingQueueItem);
+pub type OwnerFront = (Option<String>, PendingQueueItem);
 #[derive(Clone, Debug)]
-pub(crate) enum TakeHeadCondition {
+pub enum TakeHeadCondition {
     #[cfg(any(test, feature = "test-support"))]
     Unchecked,
     Observed(Option<QueueIdentity>),
 }
-pub(crate) use recovery_kickoff::RecoveryKickoffResult;
+pub use recovery_kickoff::RecoveryKickoffResult;
 use recovery_kickoff::{kickoff_refusal, reset_activation_signals};
-pub(crate) use reply_results::{
+pub use reply_results::{
     HasPendingSoftQueueResult, QueuePersistenceFailure, RestartDrainAllResult, RestartDrainResult,
     TryStartTurnResult,
 };
-pub(crate) use source_generation::{QueuedRoute, SourceMessageQueuedGeneration};
+pub use source_generation::{QueuedRoute, SourceMessageQueuedGeneration};
 pub(crate) use turn_finished_signal::TurnFinishedSignal;
 use turn_finished_signal::{
     GLOBAL_TURN_FINISHED_SIGNALS, mark_turn_finished_signal_done, reset_turn_finished_signal,
     turn_finished_signal,
 };
 
-pub(crate) const MAX_INTERVENTIONS_PER_CHANNEL: usize = 30;
-pub(crate) const INTERVENTION_DEDUP_WINDOW: Duration = Duration::from_secs(10);
+pub const MAX_INTERVENTIONS_PER_CHANNEL: usize = 30;
+pub const INTERVENTION_DEDUP_WINDOW: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum QueueExitKind {
+pub enum QueueExitKind {
     Cancelled,
     // #3177: age-eviction was removed (queued user input must never expire), so
     // nothing constructs this arm anymore; the display contract in
@@ -185,9 +187,9 @@ pub(crate) enum QueueExitKind {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct QueueExitEvent {
-    pub(crate) intervention: Intervention,
-    pub(crate) kind: QueueExitKind,
+pub struct QueueExitEvent {
+    pub intervention: Intervention,
+    pub kind: QueueExitKind,
 }
 
 impl QueueExitEvent {
@@ -285,14 +287,14 @@ fn push_unique_source_text_segments(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct QueuePersistenceContext {
-    pub(crate) provider: ProviderKind,
-    pub(crate) token_hash: String,
+pub struct QueuePersistenceContext {
+    pub provider: ProviderKind,
+    pub token_hash: String,
     pub(crate) dispatch_role_override: Option<u64>,
 }
 
 impl QueuePersistenceContext {
-    pub(crate) fn new(
+    pub fn new(
         provider: &ProviderKind,
         token_hash: &str,
         dispatch_role_override: Option<u64>,
@@ -306,15 +308,15 @@ impl QueuePersistenceContext {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct HydratePendingQueueResult {
-    pub(crate) absorbed: usize,
-    pub(crate) queue_len_after: usize,
-    pub(crate) restored_override: Option<ChannelId>,
-    pub(crate) persistence_error: Option<String>,
+pub struct HydratePendingQueueResult {
+    pub absorbed: usize,
+    pub queue_len_after: usize,
+    pub restored_override: Option<ChannelId>,
+    pub persistence_error: Option<String>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn load_channel_pending_queue_for_tests(
+pub fn load_channel_pending_queue_for_tests(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: ChannelId,
@@ -322,76 +324,76 @@ pub(crate) fn load_channel_pending_queue_for_tests(
     load_channel_pending_queue(provider, token_hash, channel_id)
 }
 
-pub(crate) use clear_fence::DispatchLease;
+pub use clear_fence::DispatchLease;
 
 #[derive(Clone, Default)]
-pub(crate) struct ChannelMailboxSnapshot {
-    pub(crate) cancel_token: Option<Arc<CancelToken>>,
-    pub(crate) active_request_owner: Option<UserId>,
-    pub(crate) active_user_message_id: Option<MessageId>,
-    pub(crate) active_turn_nonce: Option<String>,
+pub struct ChannelMailboxSnapshot {
+    pub cancel_token: Option<Arc<CancelToken>>,
+    pub active_request_owner: Option<UserId>,
+    pub active_user_message_id: Option<MessageId>,
+    pub active_turn_nonce: Option<String>,
     /// #3167 — priority class of the active-turn slot. `UserOrAgent` (default)
     /// when idle or carrying a real user/agent turn; background variants cover
     /// monitor relay / self-paced TUI loop ownership. Lets the kickoff snapshot
     /// gate treat a background turn as non-blocking while preserving a distinct
     /// monitor marker for reclaim policy.
-    pub(crate) active_turn_kind: ActiveTurnKind,
-    pub(crate) intervention_queue: Vec<Intervention>,
+    pub active_turn_kind: ActiveTurnKind,
+    pub intervention_queue: Vec<Intervention>,
     /// The V2 owner's waiting depth and whether it holds any input; `None` without a V2 owner.
-    pub(crate) v2_queue: Option<(usize, bool)>,
-    pub(crate) pending_user_dispatch: Option<MessageId>,
+    pub v2_queue: Option<(usize, bool)>,
+    pub pending_user_dispatch: Option<MessageId>,
     /// #5191 — the reserved head's absorbed inbound ids (see the same-named
     /// field on `ChannelMailboxState`). Recovery dedup must union these with
     /// the primary across the dequeue→claim window.
-    pub(crate) pending_user_dispatch_source_ids: Vec<MessageId>,
+    pub pending_user_dispatch_source_ids: Vec<MessageId>,
     /// #6035 — see the same-named field on `ChannelMailboxState`.
-    pub(crate) active_absorbed_source_ids: Vec<MessageId>,
-    pub(crate) claim_observation: ClaimObservation,
-    pub(crate) pending_user_dispatch_since: Option<Instant>,
-    pub(crate) pending_user_dispatch_lease_held_by_caller: bool,
-    pub(crate) recently_valve_cleared_dispatch: Option<(MessageId, Instant)>,
-    pub(crate) recovery_started_at: Option<Instant>,
+    pub active_absorbed_source_ids: Vec<MessageId>,
+    pub claim_observation: ClaimObservation,
+    pub pending_user_dispatch_since: Option<Instant>,
+    pub pending_user_dispatch_lease_held_by_caller: bool,
+    pub recently_valve_cleared_dispatch: Option<(MessageId, Instant)>,
+    pub recovery_started_at: Option<Instant>,
     /// #1031: wall-clock instant the current active turn began (UTC). Set by
     /// the mailbox actor whenever `cancel_token` transitions from `None` to
     /// `Some`; cleared on finalize / clear. Idle detector uses this as a
     /// freshness anchor so the banner doesn't fire within the first poll of
     /// a brand-new turn.
-    pub(crate) turn_started_at: Option<DateTime<Utc>>,
+    pub turn_started_at: Option<DateTime<Utc>>,
 }
 
 impl ChannelMailboxSnapshot {
     /// The waiting (undelivered) depth of the queue that owns this channel's input: V2, else V1.
-    pub(crate) fn queue_depth(&self) -> usize {
+    pub fn queue_depth(&self) -> usize {
         self.v2_queue.map_or(self.intervention_queue.len(), |q| q.0)
     }
 }
 
-pub(crate) struct FinishTurnResult {
-    pub(crate) removed_token: Option<Arc<CancelToken>>,
-    pub(crate) has_pending: bool,
-    pub(crate) mailbox_online: bool,
-    pub(crate) queue_exit_events: Vec<QueueExitEvent>,
+pub struct FinishTurnResult {
+    pub removed_token: Option<Arc<CancelToken>>,
+    pub has_pending: bool,
+    pub mailbox_online: bool,
+    pub queue_exit_events: Vec<QueueExitEvent>,
     // Carries a real `persist_queue_or_restore` failure on the finish-turn path;
     // part of the uniform queue-mutation result contract. No caller consumes it
     // yet, but it is written with genuine error info so it is kept rather than
     // silently dropped.
     #[allow(dead_code)]
-    pub(crate) persistence_error: Option<String>,
+    pub persistence_error: Option<String>,
 }
 
 #[derive(Default)]
-pub(crate) struct ClearChannelResult {
-    pub(crate) removed_token: Option<Arc<CancelToken>>,
-    pub(crate) queue_exit_events: Vec<QueueExitEvent>,
+pub struct ClearChannelResult {
+    pub removed_token: Option<Arc<CancelToken>>,
+    pub queue_exit_events: Vec<QueueExitEvent>,
     /// #6035: every inbound id this clear discarded (active, reservation, queue), read in-actor.
-    pub(crate) discarded_message_ids: Vec<MessageId>,
+    pub discarded_message_ids: Vec<MessageId>,
     /// The writes that needed their retry or never landed; the clear itself always commits.
-    pub(crate) persistence: clear_channel::ClearPersistence,
+    pub persistence: clear_channel::ClearPersistence,
 }
 
-pub(crate) struct CancelActiveTurnResult {
-    pub(crate) token: Option<Arc<CancelToken>>,
-    pub(crate) already_stopping: bool,
+pub struct CancelActiveTurnResult {
+    pub token: Option<Arc<CancelToken>>,
+    pub already_stopping: bool,
 }
 
 /// #2728: identifies which guard in `enqueue_intervention` produced an
@@ -399,7 +401,7 @@ pub(crate) struct CancelActiveTurnResult {
 /// diagnostic JSON so the next adk-cc-style incident is one log line away from
 /// path A / B / C classification instead of code-only inference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EnqueueRefusalReason {
+pub enum EnqueueRefusalReason {
     /// The incoming source message is already the mailbox's active user turn.
     /// Re-enqueuing it would let the deferred drain dispatch the same user input
     /// again after the active turn finishes.
@@ -430,7 +432,7 @@ pub(crate) enum EnqueueRefusalReason {
 }
 
 impl EnqueueRefusalReason {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             EnqueueRefusalReason::AlreadyActiveTurn => "already_active_turn",
             EnqueueRefusalReason::AbsorbedByActiveTurn => "absorbed_by_active_turn",
@@ -445,24 +447,24 @@ impl EnqueueRefusalReason {
     }
 }
 
-pub(crate) struct EnqueueInterventionResult {
-    pub(crate) enqueued: bool,
+pub struct EnqueueInterventionResult {
+    pub enqueued: bool,
     /// True when the incoming intervention was folded into the previous queue
     /// entry via `Intervention::merges_with` (text concatenated, source IDs
     /// accumulated). Callers use this to surface a different reaction emoji
     /// for merged messages so users can tell merged from standalone entries.
-    pub(crate) merged: bool,
+    pub merged: bool,
     /// #2728: identifies which guard in `enqueue_intervention` (or the
     /// handle-layer actor fallback) produced the refusal. Persistence failures
     /// are reported in `persistence_error` instead so adding that path does not
     /// expand the externally matched refusal enum.
-    pub(crate) refusal_reason: Option<EnqueueRefusalReason>,
-    pub(crate) queue_exit_events: Vec<QueueExitEvent>,
-    pub(crate) persistence_error: Option<String>,
+    pub refusal_reason: Option<EnqueueRefusalReason>,
+    pub queue_exit_events: Vec<QueueExitEvent>,
+    pub persistence_error: Option<String>,
 }
 
 /// A legacy first match or a user's selection, whose primary must name one original.
-pub(crate) enum QueuedCancelTarget {
+pub enum QueuedCancelTarget {
     FirstMatch(MessageId),
     SingleSelection(MessageId),
 }
@@ -473,34 +475,34 @@ impl From<MessageId> for QueuedCancelTarget {
     }
 }
 
-pub(crate) struct CancelQueuedMessageResult {
-    pub(crate) removed: Option<Intervention>,
-    pub(crate) queue_exit_events: Vec<QueueExitEvent>,
+pub struct CancelQueuedMessageResult {
+    pub removed: Option<Intervention>,
+    pub queue_exit_events: Vec<QueueExitEvent>,
     // Uniform queue-mutation persistence-result surface; no consumer yet.
     // See `FinishTurnResult`.
     #[allow(dead_code)]
-    pub(crate) persistence_error: Option<String>,
+    pub persistence_error: Option<String>,
 }
 
-pub(crate) use queue_cancellation::TakeNextSoftResult;
+pub use queue_cancellation::TakeNextSoftResult;
 
-pub(crate) struct RequeueInterventionResult {
-    pub(crate) enqueued: bool,
-    pub(crate) refusal_reason: Option<EnqueueRefusalReason>,
-    pub(crate) queue_exit_events: Vec<QueueExitEvent>,
-    pub(crate) persistence_error: Option<String>,
+pub struct RequeueInterventionResult {
+    pub enqueued: bool,
+    pub refusal_reason: Option<EnqueueRefusalReason>,
+    pub queue_exit_events: Vec<QueueExitEvent>,
+    pub persistence_error: Option<String>,
 }
 
 /// The mailbox actor is gone (its task ended), so whatever it would have
 /// answered — including "no active turn" — was never observed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MailboxUnreachable;
+pub struct MailboxUnreachable;
 
 static GLOBAL_CHANNEL_MAILBOXES: LazyLock<dashmap::DashMap<ChannelId, ChannelMailboxHandle>> =
     LazyLock::new(dashmap::DashMap::new);
 
 #[derive(Clone)]
-pub(crate) struct ChannelMailboxHandle {
+pub struct ChannelMailboxHandle {
     sender: mpsc::UnboundedSender<ChannelMailboxMsg>,
     /// This incarnation's own signal, so follow-up to an accepted request never
     /// reaches a successor minted by a purge.
@@ -508,7 +510,7 @@ pub(crate) struct ChannelMailboxHandle {
 }
 
 impl ChannelMailboxHandle {
-    pub(crate) fn is_closed(&self) -> bool {
+    pub fn is_closed(&self) -> bool {
         self.sender.is_closed()
     }
 
@@ -523,18 +525,16 @@ impl ChannelMailboxHandle {
         reply_rx.await.map_err(|_| MailboxUnreachable)
     }
 
-    pub(crate) async fn snapshot(&self) -> ChannelMailboxSnapshot {
+    pub async fn snapshot(&self) -> ChannelMailboxSnapshot {
         self.try_snapshot().await.unwrap_or_default()
     }
 
-    pub(crate) async fn has_active_turn(&self) -> Result<bool, MailboxUnreachable> {
+    pub async fn has_active_turn(&self) -> Result<bool, MailboxUnreachable> {
         self.request(|reply| ChannelMailboxMsg::HasActiveTurn { reply })
             .await
     }
 
-    pub(crate) async fn cancel_token(
-        &self,
-    ) -> Result<Option<Arc<CancelToken>>, MailboxUnreachable> {
+    pub async fn cancel_token(&self) -> Result<Option<Arc<CancelToken>>, MailboxUnreachable> {
         self.request(|reply| ChannelMailboxMsg::CancelToken { reply })
             .await
     }
@@ -556,10 +556,7 @@ impl ChannelMailboxHandle {
     ///    same protection PR #2373 added to the caller-side write.
     ///  - If no active token exists, this is a no-op (returns
     ///    `token: None`).
-    pub(crate) async fn cancel_active_turn_with_reason(
-        &self,
-        reason: String,
-    ) -> CancelActiveTurnResult {
+    pub async fn cancel_active_turn_with_reason(&self, reason: String) -> CancelActiveTurnResult {
         self.request(|reply| ChannelMailboxMsg::CancelActiveTurnWithReason { reason, reply })
             .await
             .unwrap_or(CancelActiveTurnResult {
@@ -589,7 +586,7 @@ impl ChannelMailboxHandle {
     /// #2374 — see [`Self::cancel_active_turn_with_reason`]. This variant
     /// preserves the `if_current` guard so a stale caller cannot cancel
     /// a freshly-restarted turn that happens to live on the same channel.
-    pub(crate) async fn cancel_active_turn_if_current_with_reason(
+    pub async fn cancel_active_turn_if_current_with_reason(
         &self,
         expected_token: Arc<CancelToken>,
         reason: String,
@@ -655,14 +652,14 @@ impl ChannelMailboxHandle {
     /// check and the cancel flip as one serialized step, so a real user turn
     /// that starts after the background turn finalizes is never aborted by a
     /// stale supersede.
-    pub(crate) async fn cancel_active_background_turn_if_current(&self) -> bool {
+    pub async fn cancel_active_background_turn_if_current(&self) -> bool {
         self.request(|reply| ChannelMailboxMsg::CancelActiveBackgroundTurnIfCurrent { reply })
             .await
             .unwrap_or(false)
     }
 
     #[allow(dead_code)]
-    pub(crate) async fn try_start_turn(
+    pub async fn try_start_turn(
         &self,
         cancel_token: Arc<CancelToken>,
         request_owner: UserId,
@@ -682,7 +679,7 @@ impl ChannelMailboxHandle {
     }
 
     #[allow(dead_code)]
-    pub(crate) async fn try_start_turn_with_persistence(
+    pub async fn try_start_turn_with_persistence(
         &self,
         cancel_token: Arc<CancelToken>,
         request_owner: UserId,
@@ -724,7 +721,7 @@ impl ChannelMailboxHandle {
         .started
     }
 
-    pub(crate) async fn try_start_turn_kinded_with_persistence(
+    pub async fn try_start_turn_kinded_with_persistence(
         &self,
         cancel_token: Arc<CancelToken>,
         request_owner: UserId,
@@ -769,7 +766,7 @@ impl ChannelMailboxHandle {
     }
 
     /// The owner's claimed front starting its turn behind queued inbound work.
-    pub(crate) async fn try_start_owner_front(
+    pub async fn try_start_owner_front(
         &self,
         (cancel_token, request_owner): (Arc<CancelToken>, UserId),
         front: OwnerFront,
@@ -792,7 +789,7 @@ impl ChannelMailboxHandle {
 
     // Default-kind wrapper for the dormant restore path and tests.
     #[allow(dead_code)]
-    pub(crate) async fn restore_active_turn(
+    pub async fn restore_active_turn(
         &self,
         cancel_token: Arc<CancelToken>,
         request_owner: UserId,
@@ -840,12 +837,12 @@ impl ChannelMailboxHandle {
     /// #3167 — true only when a *real* (non-background) active turn holds the
     /// slot. Distinct from [`Self::has_active_turn`], which reports any active
     /// turn (background included) and whose semantics 30+ callers rely on.
-    pub(crate) async fn has_blocking_active_turn(&self) -> Result<bool, MailboxUnreachable> {
+    pub async fn has_blocking_active_turn(&self) -> Result<bool, MailboxUnreachable> {
         self.request(|reply| ChannelMailboxMsg::HasBlockingActiveTurn { reply })
             .await
     }
 
-    pub(crate) async fn recovery_kickoff(
+    pub async fn recovery_kickoff(
         &self,
         cancel_token: Arc<CancelToken>,
         request_owner: UserId,
@@ -861,12 +858,12 @@ impl ChannelMailboxHandle {
         .unwrap_or(RecoveryKickoffResult::Unavailable)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn clear_recovery_marker(&self) {
         let _ = self.clear_recovery_marker_or_refused().await;
     }
 
-    pub(crate) async fn has_pending_soft_queue(
+    pub async fn has_pending_soft_queue(
         &self,
         persistence: QueuePersistenceContext,
     ) -> HasPendingSoftQueueResult {
@@ -880,10 +877,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn take_next_soft(
-        &self,
-        persistence: QueuePersistenceContext,
-    ) -> TakeNextSoftResult {
+    pub async fn take_next_soft(&self, persistence: QueuePersistenceContext) -> TakeNextSoftResult {
         self.take_soft_matching(persistence, None).await
     }
 
@@ -910,7 +904,7 @@ impl ChannelMailboxHandle {
         })
     }
 
-    pub(crate) async fn cancel_queued_primary_message(
+    pub async fn cancel_queued_primary_message(
         &self,
         target: impl Into<QueuedCancelTarget>,
         persistence: QueuePersistenceContext,
@@ -933,10 +927,7 @@ impl ChannelMailboxHandle {
         })
     }
 
-    pub(crate) async fn finish_turn(
-        &self,
-        persistence: QueuePersistenceContext,
-    ) -> FinishTurnResult {
+    pub async fn finish_turn(&self, persistence: QueuePersistenceContext) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishTurn { persistence, reply })
             .await
             .unwrap_or(FinishTurnResult {
@@ -949,7 +940,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn hard_stop(&self) -> FinishTurnResult {
+    pub async fn hard_stop(&self) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::HardStop { reply })
             .await
             .unwrap_or(FinishTurnResult {
@@ -961,7 +952,7 @@ impl ChannelMailboxHandle {
             })
     }
 
-    pub(crate) async fn finish_cancelled_turn(&self) -> FinishTurnResult {
+    pub async fn finish_cancelled_turn(&self) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishCancelledTurn { reply })
             .await
             .unwrap_or(FinishTurnResult {
@@ -973,8 +964,8 @@ impl ChannelMailboxHandle {
             })
     }
 
-    #[cfg(test)]
-    pub(crate) async fn clear(&self, persistence: QueuePersistenceContext) -> ClearChannelResult {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn clear(&self, persistence: QueuePersistenceContext) -> ClearChannelResult {
         self.clear_or_refused(persistence)
             .await
             .unwrap_or(ClearChannelResult {
@@ -994,8 +985,8 @@ impl ChannelMailboxHandle {
     /// active-turn anchor when its token is already `cancelled` (force purge),
     /// so a force cancel does not leave a stale anchor that blocks the next
     /// dispatch. Pass `false` for a pure queue drain.
-    #[cfg(test)]
-    pub(crate) async fn purge_queue(
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn purge_queue(
         &self,
         persistence: QueuePersistenceContext,
         clear_cancelled_active_anchor: bool,
@@ -1007,7 +998,7 @@ impl ChannelMailboxHandle {
 
     // #3864: test-only queue seeding; production uses the race-safe merge.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn replace_queue(
+    pub async fn replace_queue(
         &self,
         queue: Vec<Intervention>,
         persistence: QueuePersistenceContext,
@@ -1022,7 +1013,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn hydrate_pending_queue_from_disk(
+    pub async fn hydrate_pending_queue_from_disk(
         &self,
         persistence: QueuePersistenceContext,
     ) -> HydratePendingQueueResult {
@@ -1032,8 +1023,8 @@ impl ChannelMailboxHandle {
     }
 
     /// #3864: actor-serialized dedup/merge/persist of restored queue items.
-    #[cfg(test)]
-    pub(crate) async fn merge_restored_queue_items(
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn merge_restored_queue_items(
         &self,
         items: Vec<Intervention>,
         persistence: QueuePersistenceContext,
@@ -1044,7 +1035,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn merge_restored_dispatch_marker(
+    pub async fn merge_restored_dispatch_marker(
         &self,
         marker: Intervention,
         restored_override: Option<ChannelId>,
@@ -1055,10 +1046,7 @@ impl ChannelMailboxHandle {
             .unwrap_or_default()
     }
 
-    pub(crate) async fn restart_drain(
-        &self,
-        persistence: QueuePersistenceContext,
-    ) -> RestartDrainResult {
+    pub async fn restart_drain(&self, persistence: QueuePersistenceContext) -> RestartDrainResult {
         self.request(|reply| ChannelMailboxMsg::RestartDrain { persistence, reply })
             .await
             .unwrap_or(RestartDrainResult {
@@ -1068,7 +1056,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn age_active_turn_for_test(&self, age: Duration) {
+    pub async fn age_active_turn_for_test(&self, age: Duration) {
         let _ = self
             .request(|reply| ChannelMailboxMsg::AgeActiveTurnForTest { age, reply })
             .await;
@@ -1078,7 +1066,7 @@ impl ChannelMailboxHandle {
     /// the #5937 free-slot stall clock. Both are `Instant`-based thresholds no
     /// test can reach by waiting.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn age_inbound_waits_for_test(&self, age: Duration) {
+    pub async fn age_inbound_waits_for_test(&self, age: Duration) {
         let _ = self
             .request(|reply| ChannelMailboxMsg::AgeInboundWaitsForTest { age, reply })
             .await;
@@ -1092,73 +1080,12 @@ impl ChannelMailboxHandle {
     }
 }
 
-/// #2443 — deterministic "recovery finished" signal per channel.
-///
-/// Pairs a `tokio::sync::Notify` with a one-shot `latched` flag so a
-/// `recovery_done` event raised before a watcher subscribes is still
-/// observable. Without the latch, `Notify::notify_waiters` would lose the
-/// signal whenever recovery completes BEFORE the watcher reaches its
-/// `notified()` await, re-introducing exactly the race the 60s timeout was
-/// papering over. The latch flips on the first `mark_done` call and
-/// `wait()` short-circuits on subsequent observers — recovery sessions are
-/// monotonic per channel within the lifetime of this signal.
-///
-/// Callers reset the latch when a *new* recovery begins (so the next watcher
-/// wave doesn't see a stale "already done"). `reset()` is idempotent.
-pub(crate) struct RecoveryDoneSignal {
-    notify: Notify,
-    latched: std::sync::atomic::AtomicBool,
-}
-
-impl RecoveryDoneSignal {
-    fn new() -> Self {
-        Self {
-            notify: Notify::new(),
-            latched: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    /// Mark recovery as finished. Wakes all current waiters and latches the
-    /// signal so subsequent `wait()` calls return immediately until `reset()`.
-    pub(crate) fn mark_done(&self) {
-        self.latched.store(true, Ordering::Release);
-        self.notify.notify_waiters();
-    }
-
-    /// Reset the latch so the next recovery cycle starts clean. Should be
-    /// called at recovery kickoff so an old "done" flag does not satisfy a
-    /// watcher waiting for the new run.
-    pub(crate) fn reset(&self) {
-        self.latched.store(false, Ordering::Release);
-    }
-
-    /// Wait until `mark_done` is observed. Returns immediately if the latch
-    /// is already set (race-free for observers that subscribe after the
-    /// notification fires).
-    pub(crate) async fn wait(&self) {
-        if self.latched.load(Ordering::Acquire) {
-            return;
-        }
-        // Subscribe BEFORE the second check to close the
-        // observe-then-subscribe window. `Notify::notified()` returns a
-        // future that registers a waiter on first poll; recheck the flag
-        // afterwards in case `mark_done` ran between the load and the
-        // subscribe.
-        let notified = self.notify.notified();
-        tokio::pin!(notified);
-        if self.latched.load(Ordering::Acquire) {
-            return;
-        }
-        notified.await;
-    }
-}
-
 static GLOBAL_RECOVERY_DONE_SIGNALS: LazyLock<
     dashmap::DashMap<ChannelId, Arc<RecoveryDoneSignal>>,
 > = LazyLock::new(dashmap::DashMap::new);
 
 #[derive(Clone, Default)]
-pub(crate) struct ChannelMailboxRegistry {
+pub struct ChannelMailboxRegistry {
     handles: Arc<dashmap::DashMap<ChannelId, ChannelMailboxHandle>>,
     /// #2443 — per-channel "recovery finished" signals consumed by
     /// `watchers/lifecycle.rs` to graduate the 60s `recovery_started_at < 60s`
@@ -1176,7 +1103,7 @@ pub(crate) struct ChannelMailboxRegistry {
 }
 
 impl ChannelMailboxRegistry {
-    pub(crate) fn global_handle(channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
+    pub fn global_handle(channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
         GLOBAL_CHANNEL_MAILBOXES
             .get(&channel_id)
             .map(|entry| entry.value().clone())
@@ -1185,13 +1112,13 @@ impl ChannelMailboxRegistry {
     /// #2443 — globally resolvable variant. Returns `None` only when no
     /// `recovery_done()` call has happened yet for this channel; callers
     /// that need a signal regardless should use the per-instance accessor.
-    pub(crate) fn global_recovery_done(channel_id: ChannelId) -> Option<Arc<RecoveryDoneSignal>> {
+    pub fn global_recovery_done(channel_id: ChannelId) -> Option<Arc<RecoveryDoneSignal>> {
         GLOBAL_RECOVERY_DONE_SIGNALS
             .get(&channel_id)
             .map(|entry| entry.value().clone())
     }
 
-    pub(crate) fn turn_finished(&self, channel_id: ChannelId) -> Arc<TurnFinishedSignal> {
+    pub fn turn_finished(&self, channel_id: ChannelId) -> Arc<TurnFinishedSignal> {
         if let Some(existing) = self.turn_finished.get(&channel_id) {
             return existing.clone();
         }
@@ -1216,7 +1143,7 @@ impl ChannelMailboxRegistry {
             .map(|entry| entry.value().clone())
     }
 
-    pub(crate) async fn restart_drain_all(
+    pub async fn restart_drain_all(
         &self,
         provider: &ProviderKind,
         token_hash: &str,
@@ -1532,21 +1459,21 @@ enum ChannelMailboxMsg {
 /// USER intervention is not perpetually deferred behind a continuously-cycling
 /// background turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ActiveTurnKind {
+pub enum ActiveTurnKind {
     #[default]
     UserOrAgent,
     Background,
     MonitorAutoTurn,
 }
 impl ActiveTurnKind {
-    pub(crate) fn is_background(self) -> bool {
+    pub fn is_background(self) -> bool {
         matches!(
             self,
             ActiveTurnKind::Background | ActiveTurnKind::MonitorAutoTurn
         )
     }
 
-    pub(crate) fn is_monitor_auto_turn(self) -> bool {
+    pub fn is_monitor_auto_turn(self) -> bool {
         matches!(self, ActiveTurnKind::MonitorAutoTurn)
     }
 }
@@ -1774,7 +1701,9 @@ fn spawn_channel_mailbox(
 ) -> ChannelMailboxHandle {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let own_recovery_done = recovery_done.clone();
+    let retirement = actor_lifetime::RetireOnDrop(recovery_done.clone());
     tokio::spawn(async move {
+        let _retirement = retirement;
         let mut state = ChannelMailboxState::spawned(channel_id, fence);
         while let Some(msg) = rx.recv().await {
             state = input_mailbox_step(state, channel_id, msg, &own_recovery_done);
@@ -2645,7 +2574,7 @@ fn input_mailbox_step(
             let _ = reply.send(());
         }
         msg @ ChannelMailboxMsg::CloseIfIdle { .. } => {
-            registry_purge::answer_close_if_idle(&mut state, msg)
+            registry_purge::answer_close_if_idle(&mut state, msg, own_recovery_done)
         }
         ChannelMailboxMsg::Injection(msg) => injected_inputs::step(&mut state, channel_id, msg),
     }

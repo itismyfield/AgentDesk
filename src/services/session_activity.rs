@@ -23,7 +23,7 @@ pub struct EffectiveSessionState {
 
 #[derive(Default)]
 pub struct SessionActivityResolver {
-    pub(crate) local_host_aliases: Option<HashSet<String>>,
+    pub local_host_aliases: Option<HashSet<String>>,
     tmux_live_cache: HashMap<String, bool>,
     tmux_ready_cache: HashMap<String, bool>,
 }

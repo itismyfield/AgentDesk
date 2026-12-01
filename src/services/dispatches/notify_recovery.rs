@@ -78,7 +78,7 @@ pub(crate) async fn reconcile_boot_notify_pg(
     })
 }
 
-pub(crate) async fn reconcile_dispatch_delivery_events_pg(
+pub async fn reconcile_dispatch_delivery_events_pg(
     pool: &PgPool,
 ) -> Result<DispatchDeliveryEventReconcileStats> {
     let report = dispatch_delivery_event_reconcile_report_pg(pool).await?;
@@ -558,7 +558,7 @@ struct AutoQueuePendingDeliveryOrphanCandidate {
     outbox_status: Option<String>,
 }
 
-pub(crate) async fn reconcile_auto_queue_pending_delivery_orphans_pg(
+pub async fn reconcile_auto_queue_pending_delivery_orphans_pg(
     pool: &PgPool,
 ) -> Result<AutoQueuePendingDeliveryOrphanStats> {
     let candidates = auto_queue_pending_delivery_orphan_candidates_pg(pool).await?;

@@ -83,7 +83,6 @@ src/services/discord/inflight/save_store/identity_gate/runtime_stamp/herdr_termi
 src/services/discord/inject_disposition_test_support.rs
 src/services/discord/inject_disposition_tests.rs
 src/services/discord/live_bridge/guard_tests.rs
-src/services/discord/mod.rs
 src/services/discord/model_catalog/bounded_cache_file.rs
 src/services/discord/outbound/delivery_record.rs
 src/services/discord/queue_io/input_owner/drive_tests.rs
@@ -91,7 +90,6 @@ src/services/discord/queue_io/input_owner/native_receipt_tests.rs
 src/services/discord/queue_io/ledger_settlement_tests.rs
 src/services/discord/queue_io/queued_head_inject_tests.rs
 src/services/discord/recovery_engine/herdr_row_end_rig_tests.rs
-src/services/discord/recovery_engine/manual_rebind/coordinate_adoption_tests.rs
 src/services/discord/recovery_engine/manual_rebind/herdr_withheld_tests.rs
 src/services/discord/recovery_engine/producer_resume/proof_tests.rs
 src/services/discord/recovery_engine/rebind_runtime/codex_relay_generation_tests.rs

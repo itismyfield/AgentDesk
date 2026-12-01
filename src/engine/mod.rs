@@ -277,7 +277,7 @@ pub struct PolicyInfo {
 }
 
 impl PolicyEngine {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn new_without_pg_for_tests(config: &Config) -> Result<Self> {
         Self::new_with_pg(config, None, |_, _, _, _, _, _| {
             Box::pin(std::future::ready(Some(
@@ -295,7 +295,7 @@ impl PolicyEngine {
     ///
     /// Both engines load the same policies directory (so any policy that
     /// registers `onTick*` hooks is executed by this engine).
-    pub(crate) fn new_for_tick(
+    pub fn new_for_tick(
         config: &Config,
         pg_pool: Option<sqlx::PgPool>,
         slot_row_guard: SlotRowGuard,
@@ -303,7 +303,7 @@ impl PolicyEngine {
         Self::new_with_pg_and_label(config, pg_pool, slot_row_guard, "tick")
     }
 
-    pub(crate) fn new_with_pg(
+    pub fn new_with_pg(
         config: &Config,
         pg_pool: Option<sqlx::PgPool>,
         slot_row_guard: SlotRowGuard,
@@ -462,15 +462,15 @@ impl PolicyEngine {
         self.actor.is_actor_thread()
     }
 
-    pub(crate) fn tick_hook_in_flight(&self) -> Arc<AtomicBool> {
+    pub fn tick_hook_in_flight(&self) -> Arc<AtomicBool> {
         self.tick_hook_in_flight.clone()
     }
 
-    pub(crate) fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+    pub fn pg_pool(&self) -> Option<&sqlx::PgPool> {
         self.runtime_deps.pg_pool.as_ref()
     }
 
-    pub(crate) fn slot_row_guard(&self) -> SlotRowGuard {
+    pub fn slot_row_guard(&self) -> SlotRowGuard {
         self.runtime_deps.slot_row_guard
     }
 
@@ -1063,10 +1063,7 @@ impl PolicyEngine {
     /// Evaluate arbitrary JS in the engine context (test-only helper that does
     /// not depend on the legacy SQLite fixture path).
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn eval_js<T: for<'js> rquickjs::FromJs<'js> + Send>(
-        &self,
-        code: &str,
-    ) -> Result<T> {
+    pub fn eval_js<T: for<'js> rquickjs::FromJs<'js> + Send>(&self, code: &str) -> Result<T> {
         let inner = self
             .inner
             .lock()

@@ -8,6 +8,8 @@ pub(in crate::services::discord) mod native_policy;
 #[path = "policy_commit.rs"]
 mod policy_commit;
 pub(super) use policy_commit::PolicyCommit;
+#[path = "operator_release.rs"]
+pub(in crate::services::discord) mod operator_release;
 pub(in crate::services::discord) async fn handle_terminal(
     ledger: &mut HashMap<LedgerKey, LedgerEntry>,
     pending_admission: &mut HashMap<LedgerKey, PendingCompletionAdmission>,
@@ -61,7 +63,7 @@ pub(in crate::services::discord) async fn handle_terminal(
     // #3866: test-only injection point — lets a test drive a real finalize
     // side-effect panic through the live actor loop to prove the catch_unwind
     // guard keeps the loop alive. No effect in production builds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_panic_hook::maybe_panic();
 
     // Resolve to the entry this terminal acts on: a real id keys exactly; a

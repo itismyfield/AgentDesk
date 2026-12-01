@@ -4,19 +4,21 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 
+use crate::domain::campaign::workspace::WorkspaceObservation;
+
 use super::adk_resources::AdkResources;
 use super::adk_workspace::{self, AdkWorkspaceKey, WorkspaceError};
-use super::model::HostGate;
-use super::profile::{
+use super::verification_runner::{
+    AdkBuildIdentity, AdkPhasePaths, TestHandoff, adk_phase_command, adk_test_handoff,
+};
+use crate::domain::campaign::model::HostGate;
+use crate::domain::campaign::profile::{
     Checkout, ComponentObservation, EnvironmentComponent, EnvironmentFact, ExecutionEnvironment,
     Observation,
 };
-use super::verification_run::{
+use crate::domain::campaign::verification_run::{
     ArtifactRef, ExpectedArtifact, PhaseInput, PhaseKind, Termination, VerificationError,
     VerificationPhase, VerificationRun, VerificationSpec, digest_of, execution_id,
-};
-use super::verification_runner::{
-    AdkBuildIdentity, AdkPhasePaths, TestHandoff, adk_phase_command, adk_test_handoff,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -256,7 +258,7 @@ fn observe_build(checkout: &Path, id: &str) -> Result<AdkBuildIdentity, AdapterE
 }
 
 fn execution_environment(
-    witness: adk_workspace::WorkspaceObservation,
+    witness: WorkspaceObservation,
     build: AdkBuildIdentity,
     now: DateTime<Utc>,
 ) -> ExecutionEnvironment {

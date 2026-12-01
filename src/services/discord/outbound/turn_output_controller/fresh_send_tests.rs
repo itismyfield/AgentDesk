@@ -119,7 +119,7 @@ fn ctx<'a>(
     let turn = TurnKey::new(channel, 4046, 1);
     TurnOutputCtx {
         turn,
-        lease_key: Some(DeliveryLeaseKey::from_turn_key(turn)),
+        lease_key: Some(DeliveryLeaseKey::from(turn)),
         owner: RelayOwnerKind::Watcher,
         holder: LeaseHolder::Sink,
         lease,
@@ -279,7 +279,7 @@ fn no_range_pseudo_range_lease_closes_concurrent_dedup_gap() {
     let controller = PlaceholderController::default();
     let gateway = CountingGateway::new();
     let turn = TurnKey::new(channel, 4046, 1);
-    let key = DeliveryLeaseKey::from_turn_key(turn);
+    let key = DeliveryLeaseKey::from(turn);
     let expected = super::fresh_send::pseudo_range(4096, body);
     assert!(lease.try_acquire(
         key.clone(),

@@ -9,6 +9,7 @@ use crate::db::session_status::{
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::engine_runtime::health_port::ManagedResetPort;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_lifecycle::{ForceKillRow, TurnLifecycleTarget, force_kill_turn_for_row};
 use axum::{
@@ -20,14 +21,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 mod idle_candidates;
-pub(crate) use idle_candidates::{CandidatePage, CandidateReply, idle_cleanup_candidates};
+pub use idle_candidates::{CandidatePage, CandidateReply, idle_cleanup_candidates};
 
 #[path = "dispatched_sessions/canonical_identity.rs"]
 mod canonical_identity;
-pub(crate) mod hosted_cleanup;
+pub mod hosted_cleanup;
 mod listing;
 pub use listing::list_dispatched_sessions;
-pub(crate) use listing::list_dispatched_sessions_pg;
+pub use listing::list_dispatched_sessions_pg;
 mod output;
 #[cfg(all(test, unix))]
 mod resume_fence_api_tests;
@@ -35,20 +36,20 @@ pub use output::tmux_output;
 
 #[path = "dispatched_sessions/tmux_cleanup.rs"]
 mod tmux_cleanup;
-pub(crate) use tmux_cleanup::kill_tmux_session_impl;
+pub use tmux_cleanup::kill_tmux_session_impl;
 mod current_key;
-pub(crate) use current_key::current_session_key_pg;
+pub use current_key::current_session_key_pg;
 
 mod force_kill;
 #[cfg(unix)]
 mod herdr_kill;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) mod herdr_probe_tests;
+pub mod herdr_probe_tests;
 mod hook;
-use force_kill::{Entry, force_kill_session_impl_with_reason_and_forwarding};
+use force_kill::{Entry, ForceKillRegistry, force_kill_session_impl_with_reason_and_forwarding};
 pub use hook::{HookSessionQuery, hook_session_with_query};
 
-fn spawn_auto_queue_activate_for_agent(state: AppState, agent_id: String) {
+fn spawn_auto_queue_activate_for_agent<R: ManagedResetPort>(state: AppState<R>, agent_id: String) {
     tokio::spawn(async move {
         // Let the session/dispatch cleanup commit before queue activation probes.
         tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
@@ -142,8 +143,8 @@ pub struct DeleteSessionQuery {
 // ── Handlers ──────────────────────────────────────────────────
 
 /// DELETE /api/dispatched-sessions/cleanup — manual: delete disconnected sessions
-pub async fn cleanup_sessions(
-    State(state): State<AppState>,
+pub async fn cleanup_sessions<R>(
+    State(state): State<AppState<R>>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     if let Some(pool) = state.pg_pool_ref() {
         return match hosted_cleanup::cleanup_disconnected_sessions_pg(pool).await {
@@ -158,8 +159,8 @@ pub async fn cleanup_sessions(
 }
 
 /// DELETE /api/dispatched-sessions/gc-threads — periodic: delete stale thread sessions
-pub async fn gc_thread_sessions(
-    State(state): State<AppState>,
+pub async fn gc_thread_sessions<R>(
+    State(state): State<AppState<R>>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     if let Some(pool) = state.pg_pool_ref() {
         let children = crate::services::tui_o::writer::host::ChildStores;
@@ -174,8 +175,8 @@ pub async fn gc_thread_sessions(
 }
 
 /// DELETE /api/dispatched-sessions/webhook — delete a session by session_key
-pub async fn delete_session(
-    State(state): State<AppState>,
+pub async fn delete_session<R>(
+    State(state): State<AppState<R>>,
     Query(params): Query<DeleteSessionQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     if let Some(pool) = state.pg_pool_ref() {
@@ -204,8 +205,8 @@ pub async fn delete_session(
 
 /// GET /api/dispatched-sessions/claude-session-id?session_key=...
 /// Returns the stored provider session_id for the given session_key.
-pub async fn get_claude_session_id(
-    State(state): State<AppState>,
+pub async fn get_claude_session_id<R>(
+    State(state): State<AppState<R>>,
     Query(params): Query<DeleteSessionQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     if let Some(pool) = state.pg_pool_ref() {
@@ -272,8 +273,8 @@ pub async fn get_claude_session_id(
 
 /// POST /api/dispatched-sessions/clear-stale-session-id
 /// Clears the stale ID from every legacy row holding it outside the Herdr-configured channels.
-pub async fn clear_stale_session_id(
-    State(state): State<AppState>,
+pub async fn clear_stale_session_id<R>(
+    State(state): State<AppState<R>>,
     Json(body): Json<serde_json::Value>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(sid) = body
@@ -298,8 +299,8 @@ pub async fn clear_stale_session_id(
 /// POST /api/dispatched-sessions/clear-session-id
 /// Clears claude_session_id for a specific legacy session_key outside the configured channels.
 /// Used when /clear is called so the next turn doesn't resume a dead session.
-pub async fn clear_session_id_by_key(
-    State(state): State<AppState>,
+pub async fn clear_session_id_by_key<R>(
+    State(state): State<AppState<R>>,
     Json(body): Json<serde_json::Value>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(key) = body.get("session_key").and_then(|v| v.as_str()) else {
@@ -318,8 +319,8 @@ pub async fn clear_session_id_by_key(
 }
 
 /// PATCH /api/dispatched-sessions/:id
-pub async fn update_dispatched_session(
-    State(state): State<AppState>,
+pub async fn update_dispatched_session<R>(
+    State(state): State<AppState<R>>,
     Path(id): Path<i64>,
     Json(body): Json<UpdateDispatchedSessionBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
@@ -390,18 +391,17 @@ pub struct ForceKillOptions {
     pub reason: Option<String>,
 }
 
-pub(crate) async fn force_kill_session_impl_with_reason(
-    state: &AppState,
+pub async fn force_kill_session_impl_with_reason<R: ForceKillRegistry>(
+    state: &AppState<R>,
     session_key: &str,
     retry: bool,
     reason: &str,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let headers = HeaderMap::new();
-    let key = session_key;
     force_kill_session_impl_with_reason_and_forwarding(
         state,
         &headers,
-        key,
+        session_key,
         retry,
         reason,
         Entry::Direct,
@@ -451,8 +451,8 @@ const TMUX_OUTPUT_MAX_LINES: i32 = 2000;
 ///
 /// Atomically: kill tmux session + clear inflight file + set session disconnected
 /// + mark active dispatch failed. Optionally creates a retry dispatch.
-pub async fn force_kill_session(
-    State(state): State<AppState>,
+pub async fn force_kill_session<R: ForceKillRegistry>(
+    State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,
     Json(body): Json<ForceKillOptions>,
@@ -495,8 +495,8 @@ pub struct KillTmuxOptions {
 /// NOT clear inflight state. It is only safe to call on sessions whose
 /// `active_dispatch_id IS NULL` (i.e. nothing in flight); the idle-kill policy
 /// already enforces that for its `idleSessions` query.
-pub async fn kill_tmux_session(
-    State(state): State<AppState>,
+pub async fn kill_tmux_session<R>(
+    State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,
     Json(body): Json<KillTmuxOptions>,
@@ -511,8 +511,6 @@ pub async fn kill_tmux_session(
     )
     .await
 }
-
-pub(crate) use crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos;
 
 /// Provider-output clock for the idle-kill guard: newest conversation record time plus an open-turn
 /// flag. Spawn markers and touched mtimes (Claude rewrites idle transcripts hourly) do not count.
@@ -571,7 +569,7 @@ fn now_unix_nanos() -> i64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn selected_provider_resume_selector_for_provider<'a>(
+pub fn selected_provider_resume_selector_for_provider<'a>(
     provider_name: Option<&str>,
     ids: &'a dispatched_sessions_db::ProviderSessionIds,
 ) -> Option<&'a str> {
@@ -582,7 +580,7 @@ pub(crate) fn selected_provider_resume_selector_for_provider<'a>(
     }
 }
 
-pub(crate) async fn selected_provider_resume_selector_for_provider_recording_observation(
+pub async fn selected_provider_resume_selector_for_provider_recording_observation(
     pool: &sqlx::PgPool,
     provider_name: Option<&str>,
     ids: &dispatched_sessions_db::ProviderSessionIds,
@@ -871,11 +869,11 @@ mod kill_tmux_resume_tests {
         should_skip_idle_kill_for_live_runtime_activity,
     };
     use super::{
-        latest_runtime_activity_unix_nanos, provider_output_evidence,
-        provider_resume_selector_is_effective_with_claude_home,
+        provider_output_evidence, provider_resume_selector_is_effective_with_claude_home,
         selected_provider_resume_selector_with_claude_home,
     };
     use crate::db::dispatched_sessions::ProviderSessionIds;
+    use crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos;
 
     fn ids(
         claude_session_id: Option<&str>,
@@ -1384,7 +1382,7 @@ mod kill_tmux_resume_tests {
     #[test]
     fn claude_selector_uses_raw_growth_from_persisted_watermark_after_restart() {
         let _selector_guard = selector_observation_test_lock();
-        crate::services::session_selector_validity::clear_selector_observations_for_tests();
+        crate::services::session_selector_validity::tests::clear_selector_observations_for_tests();
         let cwd = tempfile::tempdir().expect("cwd tempdir");
         let claude_home = tempfile::tempdir().expect("claude home tempdir");
         let cached_session_id = uuid::Uuid::new_v4().to_string();
@@ -1435,7 +1433,7 @@ mod kill_tmux_resume_tests {
     #[test]
     fn claude_selector_keeps_cached_when_raw_len_equals_persisted_watermark() {
         let _selector_guard = selector_observation_test_lock();
-        crate::services::session_selector_validity::clear_selector_observations_for_tests();
+        crate::services::session_selector_validity::tests::clear_selector_observations_for_tests();
         let cwd = tempfile::tempdir().expect("cwd tempdir");
         let claude_home = tempfile::tempdir().expect("claude home tempdir");
         let cached_session_id = uuid::Uuid::new_v4().to_string();
@@ -1487,7 +1485,7 @@ mod kill_tmux_resume_tests {
     #[test]
     fn claude_selector_ignores_raw_growth_evidence_for_different_raw_id() {
         let _selector_guard = selector_observation_test_lock();
-        crate::services::session_selector_validity::clear_selector_observations_for_tests();
+        crate::services::session_selector_validity::tests::clear_selector_observations_for_tests();
         let cwd = tempfile::tempdir().expect("cwd tempdir");
         let claude_home = tempfile::tempdir().expect("claude home tempdir");
         let cached_session_id = uuid::Uuid::new_v4().to_string();

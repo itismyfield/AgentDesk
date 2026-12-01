@@ -116,7 +116,7 @@ pub(super) async fn resolve_gate(
     }
 
     let registry = shared.health_registry();
-    let notify_role = super::super::bot_role::UtilityBotRole::Notify;
+    let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
     let notify_http = if let Some(registry) = registry.as_ref() {
         match super::super::health::resolve_utility_bot_http(registry.as_ref(), notify_role).await {
             Ok(http) => Some(http),

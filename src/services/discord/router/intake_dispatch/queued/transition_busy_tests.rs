@@ -267,7 +267,7 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease() {
     let mut f = Fixture::new(8_001_000).await;
     let registry = Arc::new(discord::health::HealthRegistry::new());
     registry
-        .set_utility_bot_user_id_for_tests(discord::bot_role::UtilityBotRole::Announce, 1)
+        .set_utility_bot_user_id_for_tests(crate::domain::bot_role::UtilityBotRole::Announce, 1)
         .await;
     Arc::get_mut(&mut f.shared).unwrap().health_registry = (&registry).into();
     let mut original = item(8_001_002);
@@ -469,7 +469,7 @@ async fn t1_b_selection_before_restore_must_not_take_tail() {
     f.enqueue(item(8_002_003)).await;
     let taken = f.take().await;
     let admitted = f.admit(&taken).await;
-    let (entered, release) = queue_dispatch::input_effect_tests::pause_before_take(f.channel);
+    let (entered, release) = queue_dispatch::kickoff::pause_before_take(f.channel);
     let select = f.take();
     let restore = async {
         entered.await.unwrap();

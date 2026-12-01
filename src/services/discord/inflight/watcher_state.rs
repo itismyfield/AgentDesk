@@ -69,12 +69,12 @@ impl WatcherProgressOutcome {
     /// consumer that only ever asked "was the write skipped?" keeps its
     /// verdict unchanged across the split.
     ///
-    /// `#[cfg(test)]` because the audit found NO production consumer of the old
+    /// Test-gated because the audit found NO production consumer of the old
     /// `Skipped` value: prod only ever compares against `Saved` (`tmux.rs`) or
     /// `TerminalAlreadyCommitted` (`streaming_status_tick.rs`). Keeping it out
     /// of the production surface is the truthful state; the slice that first
     /// needs the legacy class in prod un-gates it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) const fn is_skipped_legacy(self) -> bool {
         matches!(
             self,
@@ -534,7 +534,7 @@ mod watcher_progress_outcome_tests {
             5_951_101,
             |durable| {
                 durable
-                    .set_restart_mode(crate::services::discord::InflightRestartMode::DrainRestart);
+                    .set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
             },
             TMUX,
         );

@@ -45,7 +45,7 @@ pub(super) fn json_string_field<'a>(value: &'a serde_json::Value, key: &str) -> 
         .filter(|s| !s.is_empty())
 }
 
-pub(crate) fn sandbox_preflight_metadata_disables_external_side_effects(
+pub fn sandbox_preflight_metadata_disables_external_side_effects(
     metadata: Option<&serde_json::Value>,
 ) -> bool {
     metadata.is_some_and(|metadata| {
@@ -173,7 +173,7 @@ fn apply_review_counter_model_provider_context(
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct DispatchSessionStrategy {
+pub struct DispatchSessionStrategy {
     pub reset_provider_state: bool,
     pub recreate_tmux: bool,
 }
@@ -202,7 +202,7 @@ pub(crate) enum TargetRepoSource {
     CardScopeDefault,
 }
 
-pub(crate) fn dispatch_type_session_strategy_default(
+pub fn dispatch_type_session_strategy_default(
     dispatch_type: Option<&str>,
 ) -> Option<DispatchSessionStrategy> {
     match dispatch_type {
@@ -215,16 +215,16 @@ pub(crate) fn dispatch_type_session_strategy_default(
     }
 }
 
-pub(crate) fn dispatch_type_force_new_session_default(dispatch_type: Option<&str>) -> Option<bool> {
+pub fn dispatch_type_force_new_session_default(dispatch_type: Option<&str>) -> Option<bool> {
     dispatch_type_session_strategy_default(dispatch_type)
         .map(|strategy| strategy.reset_provider_state)
 }
 
-pub(crate) fn dispatch_type_requires_fresh_worktree(dispatch_type: Option<&str>) -> bool {
+pub fn dispatch_type_requires_fresh_worktree(dispatch_type: Option<&str>) -> bool {
     matches!(dispatch_type, Some("implementation" | "rework"))
 }
 
-pub(crate) fn dispatch_type_uses_thread_routing(_dispatch_type: Option<&str>) -> bool {
+pub fn dispatch_type_uses_thread_routing(_dispatch_type: Option<&str>) -> bool {
     true
 }
 
@@ -254,7 +254,7 @@ pub(crate) fn dispatch_type_uses_thread_routing(_dispatch_type: Option<&str>) ->
 /// invokes `cleanup_force_transition_revert_fields_on_conn` to scrub the
 /// recorded worktree metadata from `task_dispatches` JSON columns. See
 /// `src/kanban/transition_cleanup.rs:strip_stale_worktree_metadata_from_dispatches_on_conn`.
-pub(crate) fn dispatch_session_strategy_from_context(
+pub fn dispatch_session_strategy_from_context(
     context: Option<&serde_json::Value>,
     dispatch_type: Option<&str>,
 ) -> DispatchSessionStrategy {
@@ -975,10 +975,10 @@ fn historical_target_repo_differs_from_card(
     }
 }
 
-pub(crate) const REVIEW_QUALITY_SCOPE_REMINDER: &str =
+pub const REVIEW_QUALITY_SCOPE_REMINDER: &str =
     "기존 DoD/기능 검증과 함께 아래 품질 항목도 반드시 확인하세요.";
-pub(crate) const REVIEW_VERDICT_IMPROVE_GUIDANCE: &str = "기능이 맞더라도 아래 품질 항목에서 실제 문제가 하나라도 보이면 `VERDICT: improve`로 판정하세요.";
-pub(crate) const REVIEW_QUALITY_CHECKLIST: [&str; 5] = [
+pub const REVIEW_VERDICT_IMPROVE_GUIDANCE: &str = "기능이 맞더라도 아래 품질 항목에서 실제 문제가 하나라도 보이면 `VERDICT: improve`로 판정하세요.";
+pub const REVIEW_QUALITY_CHECKLIST: [&str; 5] = [
     "race condition / 동시성 이슈: 공유 상태 경쟁, TOCTOU, 중복 처리, 순서 역전",
     "에러 핸들링 누락: unwrap/panic, 빈 catch, 실패·timeout·retry 누락",
     "edge case: null/빈 배열, 타임아웃, 네트워크 실패, 재시도 후 중복 상태",
@@ -1276,7 +1276,7 @@ async fn resolve_card_repo_dir_with_context_pg(
 ///
 /// Returns `(worktree_path, worktree_branch, head_commit)` derived from the
 /// card's `github_issue_number` + resolved repo dir.
-pub(crate) async fn resolve_card_worktree(
+pub async fn resolve_card_worktree(
     pool: &PgPool,
     card_id: &str,
     context: Option<&serde_json::Value>,
@@ -1301,7 +1301,7 @@ pub(crate) async fn resolve_card_worktree(
     )
 }
 
-pub(crate) async fn ensure_card_worktree(
+pub async fn ensure_card_worktree(
     pool: &PgPool,
     card_id: &str,
     context: Option<&serde_json::Value>,
@@ -1333,7 +1333,7 @@ pub(crate) async fn ensure_card_worktree(
 ///
 /// Mutates `obj` to add review-target identifiers (repo, issue/PR numbers,
 /// verdict/decision endpoints).
-pub(crate) async fn inject_review_dispatch_identifiers(
+pub async fn inject_review_dispatch_identifiers(
     pool: &PgPool,
     card_id: &str,
     dispatch_type: &str,
@@ -1403,7 +1403,7 @@ async fn resolve_review_target_branch_pg(
     .or_else(|| crate::services::platform::shell::git_branch_name(dir))
 }
 
-pub(crate) async fn commit_belongs_to_card_issue_pg(
+pub async fn commit_belongs_to_card_issue_pg(
     pool: &PgPool,
     card_id: &str,
     commit_sha: &str,
@@ -1474,7 +1474,7 @@ pub(crate) async fn commit_belongs_to_card_issue_pg(
 /// scope verification (Postgres). Caller on the out-of-scope close path MUST
 /// treat `Unknown` as a refusal (503) — a transient repo/git failure must
 /// never terminalize a card.
-pub(crate) async fn commit_belongs_to_card_issue_pg_tri(
+pub async fn commit_belongs_to_card_issue_pg_tri(
     pool: &PgPool,
     card_id: &str,
     commit_sha: &str,

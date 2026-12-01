@@ -16,7 +16,7 @@ pub struct FinishCancelledMailboxResult {
 }
 
 /// The queue effects a cancel applies through the registry, each one call into it.
-pub(crate) trait QueueCancelPort: Send + Sync {
+pub trait QueueCancelPort: Send + Sync {
     /// Schedules the preserved queue's drain; only the depth observed after the attempt.
     fn schedule_pending_queue_drain_after_cancel<'a>(
         &'a self,

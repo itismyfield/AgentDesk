@@ -26,7 +26,7 @@ struct Watch {
     message: u64,
     probe: Option<ScreenProbe>,
     running: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     completion: Option<tokio::sync::oneshot::Sender<Observation>>,
 }
 
@@ -38,13 +38,13 @@ pub(crate) enum Verdict {
     End,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct Observation {
     pub(crate) generation: u64,
     pub(crate) verdict: Verdict,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn watch_observed(
     drive: Arc<Drive>,
     message: u64,
@@ -76,12 +76,12 @@ fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
 }
 
 /// Whether a refusal left `channel` a probe no drive has taken yet.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn armed(channel: u64) -> bool {
     watches().get(&channel).is_some_and(|w| w.armed.is_some())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn has_watch(channel: u64) -> bool {
     watches()
         .get(&channel)
@@ -130,7 +130,7 @@ pub(crate) fn watch(drive: Arc<Drive>, message: u64) {
             if watch.generation != generation {
                 continue;
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(completion) = watch.completion.take() {
                 let _ = completion.send(Observation {
                     generation,

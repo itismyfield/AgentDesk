@@ -1276,7 +1276,7 @@ mod tests {
                 };
             "#).unwrap();
         });
-            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("policies/timeouts.js");
+            let file = Path::new(crate::runtime_layout::REPO_ROOT).join("policies/timeouts.js");
             let policy = load_single_policy(&ctx, &file).unwrap();
             ctx.with(|ctx| {
                 let tick = |budget| {
@@ -1452,7 +1452,7 @@ mod tests {
                 register_http_ops(&ctx).unwrap();
             });
             let file =
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("policies/timeouts.js");
+                std::path::Path::new(crate::runtime_layout::REPO_ROOT).join("policies/timeouts.js");
             let policy = load_single_policy(&context, &file).unwrap();
             context.with(|ctx| {
                 let _deadline = ArmedDeadline::new(&slot, Duration::from_secs(5));

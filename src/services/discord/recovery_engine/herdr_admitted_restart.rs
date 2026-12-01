@@ -91,7 +91,7 @@ impl AdmittedRestartTerminal {
         // A hot swap may still overlap the prior process; a drain restart left the row to settle.
         let hot_swap = matches!(
             state.restart_mode,
-            Some(crate::services::discord::InflightRestartMode::HotSwapHandoff)
+            Some(crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff)
         );
         if hot_swap {
             return kept(state, "a hot-swap handoff owns the row");
@@ -152,10 +152,10 @@ impl AdmittedRestartTerminal {
                 return kept(state, "the delivery ack was not committed");
             };
             row = committed.state;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_hooks::stop_after_ack(&row);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         test_hooks::before_cleanup().await;
         if super::mailbox_snapshot(shared, channel_id)
             .await
@@ -224,7 +224,7 @@ pub(super) fn admitted(
     AdmittedRestartTerminal::from_row(provider, state)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod test_hooks {
     use std::cell::RefCell;
     use std::future::Future;

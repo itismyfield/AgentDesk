@@ -118,7 +118,7 @@ async fn tell(
 #[path = "notice_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn drain_synchronously_for_tests(
     pool: &sqlx::PgPool,
     handle: &ChannelMailboxHandle,

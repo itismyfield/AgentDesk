@@ -94,7 +94,7 @@ fn replay_dispatch_completed_hooks(engine: &PolicyEngine, dispatch_id: &str) -> 
 }
 
 /// Drains `reconcile_dispatch:*` markers; claiming each by DELETE keeps nodes from double-firing.
-pub(crate) async fn replay_marked_dispatch_completions_pg(engine: &PolicyEngine, pool: &PgPool) {
+pub async fn replay_marked_dispatch_completions_pg(engine: &PolicyEngine, pool: &PgPool) {
     let markers = match sqlx::query_as::<_, (String, String)>(
         "SELECT key, value FROM kv_meta WHERE key LIKE 'reconcile_dispatch:%'",
     )

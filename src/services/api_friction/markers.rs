@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 const MAX_REPORT_FIELD_CHARS: usize = 240;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct ApiFrictionReport {
+pub struct ApiFrictionReport {
     pub endpoint: String,
     pub friction_type: String,
     pub summary: String,
@@ -38,13 +38,13 @@ struct RawApiFrictionReport {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ApiFrictionExtraction {
+pub struct ApiFrictionExtraction {
     pub cleaned_response: String,
     pub reports: Vec<ApiFrictionReport>,
     pub parse_errors: Vec<String>,
 }
 
-pub(crate) fn extract_api_friction_reports(full_response: &str) -> ApiFrictionExtraction {
+pub fn extract_api_friction_reports(full_response: &str) -> ApiFrictionExtraction {
     let mut cleaned_lines = Vec::new();
     let mut reports = Vec::new();
     let mut parse_errors = Vec::new();

@@ -27,6 +27,10 @@ pub(crate) fn prepare(
     budget: Duration,
     readiness: PromptReadinessKind,
 ) -> Result<Proof, Stopped> {
+    #[cfg(unix)]
+    let mut observe_first = super::super::owner_input::scope_pre_key_hold_enabled();
+    #[cfg(not(unix))]
+    let mut observe_first = false;
     let owner_deadline = (readiness == PromptReadinessKind::ProvenWarmFollowup)
         .then(super::super::owner_input::readiness_deadline)
         .flatten();
@@ -41,7 +45,9 @@ pub(crate) fn prepare(
         if let Some(refused) = crate::services::claude_tui::submission_fence::refusal() {
             return Err(refused.to_string().into());
         }
-        if owner_deadline.is_some_and(|due| Instant::now() >= due) {
+        if !std::mem::take(&mut observe_first)
+            && owner_deadline.is_some_and(|due| Instant::now() >= due)
+        {
             return Err(PreparationHold::OWNER_READINESS_DEADLINE.to_string().into());
         }
         let revision = ledger().revision;

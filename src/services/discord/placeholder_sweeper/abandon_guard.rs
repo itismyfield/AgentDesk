@@ -77,7 +77,9 @@ fn runtime_activity_evidence_from(latest_nanos: i64, now_secs: i64) -> RuntimeAc
 
 fn runtime_activity_evidence(session_name: &str) -> RuntimeActivityEvidence {
     let latest_nanos =
-        crate::services::dispatched_sessions::latest_runtime_activity_unix_nanos(session_name);
+        crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos(
+            session_name,
+        );
     runtime_activity_evidence_from(latest_nanos, chrono::Utc::now().timestamp())
 }
 
@@ -172,7 +174,7 @@ pub(super) fn abandoned_cleanup_evidence_for_probe(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AbandonedCleanupPlan {
     decision: AbandonedTmuxCleanupDecision,
-    cleanup_policy: super::super::TmuxCleanupPolicy,
+    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
     finish_mailbox: bool,
     allows_state_delete: bool,
 }
@@ -210,9 +212,9 @@ fn abandoned_cleanup_plan(
         owner_decision
     };
     let cleanup_policy = if evidence.terminal_delivered() {
-        super::super::TmuxCleanupPolicy::PreserveSession
+        crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession
     } else {
-        super::super::TmuxCleanupPolicy::CleanupSession {
+        crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession {
             termination_reason_code: Some("placeholder_sweeper_abandon"),
         }
     };
@@ -684,7 +686,7 @@ mod tests {
         assert_eq!(delivered.decision, AbandonedTmuxCleanupDecision::Kill);
         assert_eq!(
             delivered.cleanup_policy,
-            crate::services::discord::TmuxCleanupPolicy::PreserveSession,
+            crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
         );
         assert!(delivered.finish_mailbox);
         assert!(delivered.allows_state_delete);
@@ -700,7 +702,7 @@ mod tests {
         );
         assert!(matches!(
             revived.cleanup_policy,
-            crate::services::discord::TmuxCleanupPolicy::CleanupSession { .. }
+            crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession { .. }
         ));
         assert!(!revived.finish_mailbox);
         assert!(!revived.allows_state_delete);
@@ -713,7 +715,7 @@ mod tests {
         assert_eq!(dead.decision, AbandonedTmuxCleanupDecision::Kill);
         assert!(matches!(
             dead.cleanup_policy,
-            crate::services::discord::TmuxCleanupPolicy::CleanupSession { .. }
+            crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession { .. }
         ));
         assert!(dead.finish_mailbox);
         assert!(dead.allows_state_delete);

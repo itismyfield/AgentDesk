@@ -1,6 +1,6 @@
-use super::*;
 use crate::domain::campaign::definition::graph_changed;
-use crate::services::campaign_execution::model::Repository;
+use crate::domain::campaign::definition::*;
+use crate::domain::campaign::model::Repository;
 use serde_json::{Value, json};
 
 fn input() -> DefinitionInput {

@@ -139,7 +139,7 @@ async fn placement_case(late: bool) {
                 assert_eq!(request.user_msg_id, expected.user_msg_id);
                 assert_eq!(request.user_text.as_bytes(), expected.user_text.as_bytes());
                 effects.fetch_add(1, Ordering::SeqCst);
-                Ok(crate::services::discord::IntakeExecution::Executed)
+                Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
             });
             assert_eq!(
                 queue_io::input_ingress::ADOPTS

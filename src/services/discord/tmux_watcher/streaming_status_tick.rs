@@ -60,7 +60,7 @@ pub(super) async fn update_streaming_status_tick(
 
     // Update Discord placeholder at configurable interval
     if render.last_status_update.elapsed() >= crate::services::discord::status_update_interval() {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::services::discord::inflight::o_seed_observation::record_event(
             watcher_provider,
             channel_id.get(),
@@ -159,7 +159,7 @@ pub(super) async fn update_streaming_status_tick(
         // Silent turns suppress rendering, not durable state; the helper validates
         // complete turn identity under the sidecar lock to block stale overwrites.
         let progress_outcome = {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             crate::services::discord::inflight::o_seed_observation::record_event(
                 watcher_provider,
                 channel_id.get(),
@@ -306,7 +306,7 @@ pub(super) async fn update_streaming_status_tick(
                 active_stream_inflight_reacquire_logged = true;
             }
         }
-        #[cfg(all(test, unix))]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         crate::services::tui_o::turn_mode::test_tick::completed(channel_id.get());
         if should_skip_streaming_placeholder_without_inflight(
             inflight_missing_for_streaming,

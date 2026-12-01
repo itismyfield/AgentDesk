@@ -109,14 +109,14 @@ pub(in crate::services::discord) fn compose_completion_footer_text_tracked(
         // Subtracting a byte budget from a UTF-16-unit limit is conservative because UTF-8 bytes
         // are never fewer than UTF-16 units. It reserves that many rendered non-warning units but
         // not a whole source section: `completion_footer_subtext` adds three units per non-empty line.
-        let warning_budget = super::DISCORD_MSG_LIMIT.saturating_sub(
+        let warning_budget = crate::domain::message_split::DISCORD_MSG_LIMIT.saturating_sub(
             SINGLE_MESSAGE_PANEL_FOOTER_BUDGET_BYTES
                 .saturating_add(6)
                 .saturating_add(separator_units),
         );
         let warning =
             super::turn_end_wip_warning::bounded_turn_end_wip_warning(&warning, warning_budget);
-        let content_limit = super::DISCORD_MSG_LIMIT.saturating_sub(
+        let content_limit = crate::domain::message_split::DISCORD_MSG_LIMIT.saturating_sub(
             super::formatting::discord_message_units(&warning).saturating_add(separator_units),
         );
         let composed = compose_completion_footer_text_without_warning_with_limit(
@@ -135,7 +135,7 @@ pub(in crate::services::discord) fn compose_completion_footer_text_tracked(
     compose_completion_footer_text_without_warning_with_limit(
         body,
         completion_block,
-        super::DISCORD_MSG_LIMIT,
+        crate::domain::message_split::DISCORD_MSG_LIMIT,
         false,
         surviving_prefix,
     )
@@ -377,7 +377,7 @@ fn clamp_footer_status_block(status_block: String) -> String {
     // `clamp_footer_panel_text` body trim and this Discord-unit trim — either
     // can chop the Recent block's closing ```). Re-balance fence parity on EVERY
     // return path so Discord never renders a dangling fence as literal text.
-    let max_units = super::DISCORD_MSG_LIMIT.saturating_sub(6);
+    let max_units = crate::domain::message_split::DISCORD_MSG_LIMIT.saturating_sub(6);
     let clamped = if super::formatting::discord_message_units(&status_block) <= max_units {
         status_block
     } else {

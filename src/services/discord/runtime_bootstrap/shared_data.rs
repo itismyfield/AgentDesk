@@ -7,6 +7,11 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     clear_restart_report: crate::services::discord::restart_report::clear_restart_report,
     clear_restart_report_for_orphan:
         crate::services::discord::restart_report::clear_restart_report_for_orphan,
+    load_restart_report: crate::services::discord::restart_report::load_restart_report,
+    clear_loaded_restart_report:
+        crate::services::discord::restart_report::clear_loaded_restart_report,
+    #[cfg(unix)]
+    consent_endpoint: crate::services::discord::router::herdr_consent::endpoint,
 };
 
 /// #3479 Item 3: runtime services/handles/backends consumed by the SharedData
@@ -256,6 +261,7 @@ pub(super) fn run_bot_build_shared_data(
         last_message_ids: dashmap::DashMap::new(),
         catch_up_retry_pending: dashmap::DashMap::new(),
         catch_up_scan_in_progress: dashmap::DashMap::new(),
+        tenure_gate: Default::default(),
         channel_rosters: dashmap::DashMap::new(),
         http: RuntimeHttpCache {
             cached_serenity_ctx: tokio::sync::OnceCell::new(),
@@ -323,6 +329,38 @@ pub(crate) fn shared_data_without_policy_for_tests(
         Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = wake;
     }
     shared
+}
+
+/// `SharedData` fixtures over the ports this layer owns.
+#[cfg(test)]
+pub(in crate::services::discord) mod test_fixture {
+    use crate::services::discord::SharedData;
+    use crate::services::discord::router::ROUTER_PORTS;
+    use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
+    use std::sync::{Arc, atomic::AtomicUsize};
+
+    pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
+        make_shared_data_for_tests_with_storage(None)
+    }
+
+    pub(crate) fn make_shared_data_for_tests_with_storage(
+        pg_pool: Option<sqlx::PgPool>,
+    ) -> Arc<SharedData> {
+        make_shared_data_for_tests_with_barrier(pg_pool, Arc::new(AtomicUsize::new(0)))
+    }
+
+    /// One process's providers share `shutdown_remaining`; a test of that barrier injects it.
+    pub(in crate::services) fn make_shared_data_for_tests_with_barrier(
+        pg_pool: Option<sqlx::PgPool>,
+        shutdown_remaining: Arc<AtomicUsize>,
+    ) -> Arc<SharedData> {
+        make_shared_data_for_tests_with_ports(
+            pg_pool,
+            shutdown_remaining,
+            ROUTER_PORTS,
+            super::RUNTIME_PORTS,
+        )
+    }
 }
 
 #[cfg(test)]

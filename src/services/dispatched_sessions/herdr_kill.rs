@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use futures::FutureExt;
 use serde_json::{Value, json};
 
-use super::force_kill::{FORCE_KILL_RETRY_LIMIT, Prepared};
+use super::force_kill::{FORCE_KILL_RETRY_LIMIT, ForceKillRegistry, Prepared};
 use crate::app_state::AppState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::herdr_execution;
 use crate::services::provider::ProviderKind;
@@ -17,8 +17,8 @@ use effects::{HERDR_TERMINATE, HerdrKillEffects, KillInput, herdr_force_kill_eff
 
 /// The answer when the force-kill's read picked a Claude/Codex Herdr execution its row owns, under
 /// the requested key and no other runtime channel, bound to that read's owner and dispatch.
-pub(super) async fn herdr_force_kill(
-    state: &AppState,
+pub(super) async fn herdr_force_kill<R: ForceKillRegistry>(
+    state: &AppState<R>,
     prepared: &Prepared<'_>,
     retry: bool,
     reason: &str,
@@ -64,11 +64,11 @@ pub(super) async fn herdr_force_kill(
 
 /// Only a retire whose effects all applied is success; a run or effect that cannot say what it
 /// left is a server error, and every other refusal changed nothing.
-fn answer(
+fn answer<R>(
     session_key: &str,
     dispatch: Option<String>,
     (name, detail): (&'static str, String),
-    effects: Option<HerdrKillEffects>,
+    effects: Option<HerdrKillEffects<R>>,
 ) -> (StatusCode, Json<Value>) {
     let termination = json!({"result": name, "detail": detail});
     let refused = |status: StatusCode, error: String| {

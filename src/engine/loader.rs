@@ -1269,22 +1269,17 @@ impl<'a> Drop for ArmedDeadline<'a> {
     }
 }
 
-impl HotReloadGuard {
-    /// Arm the shared QuickJS interrupt deadline for the next `budget` worth
-    /// of wall-clock time. The interrupt handler installed by
-    /// `start_hot_reload` watches this deadline on every bytecode tick and
-    /// aborts the in-flight eval once it passes — protecting the live
-    /// engine from runaway hot-reloaded policies (#2372). The deadline is
-    /// cleared automatically when the returned guard drops.
-    #[cfg(test)]
-    pub(crate) fn arm_eval_deadline(&self, budget: Duration) -> impl Drop + '_ {
-        ArmedDeadline::new(&self.eval_deadline, budget)
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     use rquickjs::Runtime;
+
+    impl HotReloadGuard {
+        /// Arms the shared interrupt deadline for `budget`; dropping the guard clears it.
+        fn arm_eval_deadline(&self, budget: Duration) -> impl Drop + '_ {
+            ArmedDeadline::new(&self.eval_deadline, budget)
+        }
+    }
 
     #[cfg(unix)]
     #[test]

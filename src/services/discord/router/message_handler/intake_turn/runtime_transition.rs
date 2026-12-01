@@ -280,6 +280,7 @@ mod tests {
                 })
             });
             let owner = Arc::new(drive::Drive {
+                notice: None,
                 mailbox: mailbox.clone(),
                 channel: channel.get(),
                 handoff,

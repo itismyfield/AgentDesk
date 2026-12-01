@@ -2,17 +2,17 @@ use serde::de::DeserializeOwned;
 use std::time::{Duration, SystemTime};
 use std::{fs, io, path::Path};
 
-pub(crate) const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-pub(crate) fn cutoff(now: SystemTime) -> Option<SystemTime> {
+pub fn cutoff(now: SystemTime) -> Option<SystemTime> {
     now.checked_sub(RETENTION)
 }
 
-pub(crate) fn expired(timestamp: SystemTime, cutoff: SystemTime) -> bool {
+pub fn expired(timestamp: SystemTime, cutoff: SystemTime) -> bool {
     timestamp <= cutoff
 }
 
-pub(crate) fn regular_file_modified(path: &Path) -> Option<SystemTime> {
+pub fn regular_file_modified(path: &Path) -> Option<SystemTime> {
     let metadata = fs::symlink_metadata(path).ok()?;
     if !metadata.is_file() {
         return None;
@@ -20,11 +20,11 @@ pub(crate) fn regular_file_modified(path: &Path) -> Option<SystemTime> {
     metadata.modified().ok()
 }
 
-pub(crate) fn regular_file_expired(path: &Path, cutoff: SystemTime) -> bool {
+pub fn regular_file_expired(path: &Path, cutoff: SystemTime) -> bool {
     regular_file_modified(path).is_some_and(|timestamp| expired(timestamp, cutoff))
 }
 
-pub(crate) fn checked_owner_file<T: DeserializeOwned>(
+pub fn checked_owner_file<T: DeserializeOwned>(
     path: &Path,
     matches_owner: impl FnOnce(&T) -> bool,
 ) -> io::Result<bool> {

@@ -4,13 +4,13 @@ use super::{ChannelMailboxHandle, ChannelMailboxMsg, ChannelMailboxState, Mailbo
 use crate::services::provider::CancelToken;
 
 /// A captured recovery write with its own typed reply.
-pub(crate) trait CapturedReadyDeliveryWrite: Send {
+pub trait CapturedReadyDeliveryWrite: Send {
     fn expected_actor(&self) -> Option<&Arc<CancelToken>>;
     fn commit(self: Box<Self>, current: Option<&Arc<CancelToken>>);
 }
 
 impl ChannelMailboxHandle {
-    pub(crate) fn enqueue_captured_ready_delivery(
+    pub fn enqueue_captured_ready_delivery(
         &self,
         commit: Box<dyn CapturedReadyDeliveryWrite>,
     ) -> Result<(), MailboxUnreachable> {

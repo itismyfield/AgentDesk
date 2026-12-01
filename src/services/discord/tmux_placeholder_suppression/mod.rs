@@ -13,7 +13,7 @@ use crate::services::discord;
 use super::super::outbound::delivery_frontier_probe;
 #[cfg(test)]
 use super::super::placeholder_cleanup::committed_terminal_anchor_protects_delete;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use serenity::ChannelId;
 
 mod evidence;
@@ -69,13 +69,16 @@ pub(super) fn rewrite_placeholder_as_terminal_suppressed(
     let cleaned = discord::single_message_panel::strip_placeholder_terminal_status(text, provider);
     let trimmed = cleaned.trim_end();
     if trimmed.ends_with(label) {
-        return trimmed[..byte_index_at_discord_message_units(trimmed, discord::DISCORD_MSG_LIMIT)]
+        return trimmed[..byte_index_at_discord_message_units(
+            trimmed,
+            crate::domain::message_split::DISCORD_MSG_LIMIT,
+        )]
             .to_string();
     }
     if trimmed.is_empty() {
         // #1009: label itself may exceed DISCORD_MSG_LIMIT when monitor entries
         // balloon — guard here too (the with-body branch below already guards).
-        let limit = discord::DISCORD_MSG_LIMIT;
+        let limit = crate::domain::message_split::DISCORD_MSG_LIMIT;
         if discord_message_units(label) > limit {
             return label[..byte_index_at_discord_message_units(label, limit)].to_string();
         }
@@ -83,7 +86,8 @@ pub(super) fn rewrite_placeholder_as_terminal_suppressed(
     }
 
     let suffix = format!("\n\n{label}");
-    let max_base_len = discord::DISCORD_MSG_LIMIT.saturating_sub(discord_message_units(&suffix));
+    let max_base_len = crate::domain::message_split::DISCORD_MSG_LIMIT
+        .saturating_sub(discord_message_units(&suffix));
     let base = if discord_message_units(trimmed) > max_base_len {
         trimmed[..byte_index_at_discord_message_units(trimmed, max_base_len)].to_string()
     } else {
@@ -91,8 +95,11 @@ pub(super) fn rewrite_placeholder_as_terminal_suppressed(
     };
     let composed = format!("{base}{suffix}");
     // Final guard also bounds a suffix that alone exhausts the unit budget.
-    if discord_message_units(&composed) > discord::DISCORD_MSG_LIMIT {
-        composed[..byte_index_at_discord_message_units(&composed, discord::DISCORD_MSG_LIMIT)]
+    if discord_message_units(&composed) > crate::domain::message_split::DISCORD_MSG_LIMIT {
+        composed[..byte_index_at_discord_message_units(
+            &composed,
+            crate::domain::message_split::DISCORD_MSG_LIMIT,
+        )]
             .to_string()
     } else {
         composed
@@ -1331,7 +1338,7 @@ No response requested.\n\
             .collect::<Vec<_>>()
             .join("\n\n");
         assert!(
-            full_body.len() > discord::DISCORD_MSG_LIMIT,
+            full_body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT,
             "fixture must exceed DISCORD_MSG_LIMIT to trigger rollover"
         );
 

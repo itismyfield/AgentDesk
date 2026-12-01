@@ -898,7 +898,7 @@ async fn terminal_waiting_status_keeps_a_successor_active_pg() {
     let pool = db.connect_and_migrate().await;
     let config = crate::config::Config::default();
     let broadcast_tx = crate::eventbus::new_broadcast();
-    let state = crate::app_state::AppState {
+    let state = crate::app_state::AppState::<discord::health::HealthRegistry> {
         pg_pool: Some(pool.clone()),
         engine: crate::engine::PolicyEngine::new(&config).unwrap(),
         config: Arc::new(config),
@@ -910,7 +910,11 @@ async fn terminal_waiting_status_keeps_a_successor_active_pg() {
     let router = axum::Router::new()
         .route(
             "/api/dispatched-sessions/webhook",
-            axum::routing::post(crate::services::dispatched_sessions::hook_session_with_query),
+            axum::routing::post(
+                crate::services::dispatched_sessions::hook_session_with_query::<
+                    discord::health::HealthRegistry,
+                >,
+            ),
         )
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1312,7 +1316,7 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
         0,
     );
     row.born_generation = shared.restart.current_generation.saturating_sub(1);
-    row.restart_mode = Some(discord::InflightRestartMode::DrainRestart);
+    row.restart_mode = Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
     row.restart_generation = Some(shared.restart.current_generation);
     inflight::save_inflight_state(&row).unwrap();
 

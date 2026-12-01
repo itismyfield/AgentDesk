@@ -7,7 +7,7 @@ use crate::services::engine_runtime::health_port::{
     RuntimeRegistryPort, published_runtime_registry,
 };
 
-pub(crate) mod handoff_port;
+pub mod handoff_port;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 

@@ -1,42 +1,8 @@
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::*;
-
-type Poster = Arc<dyn Fn(u64, String) -> Result<(), String> + Send + Sync>;
-
-thread_local! {
-    static SENDER: RefCell<Option<Poster>> = const { RefCell::new(None) };
-}
-
-pub(super) fn sender() -> Option<Poster> {
-    SENDER.with(|sender| sender.borrow().clone())
-}
-
-struct Restore(Option<Poster>);
-
-impl Drop for Restore {
-    fn drop(&mut self) {
-        SENDER.with(|sender| *sender.borrow_mut() = self.0.take());
-    }
-}
-
-/// Test-only: this thread's operator notices post through `send` instead of a provider bot.
-pub(crate) fn send_on_this_thread(
-    send: impl Fn(u64, String) -> Result<(), String> + Send + Sync + 'static,
-) -> impl Drop {
-    Restore(SENDER.with(|sender| sender.borrow_mut().replace(Arc::new(send))))
-}
-
-/// Test-only: a new process, where this fault's owner is gone and only its receipt is left.
-pub(crate) fn restart_for_test(notice: &OperatorNotice) -> bool {
-    let mut owners = lock(&OPERATOR);
-    let before = owners.len();
-    owners.retain(|scope, _| scope.token_hash != notice.fault);
-    owners.len() < before
-}
 
 fn notice(root: &Path, home: &str, channel: u64) -> OperatorNotice {
     OperatorNotice {

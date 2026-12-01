@@ -14,7 +14,10 @@ use crate::error::{AppError, AppResult};
 
 use super::{ChannelMapping, CompleteBody, load_onboarding_config, pg_kv_value};
 
-pub(super) fn apply_runtime_config_defaults(state: &AppState, body: &CompleteBody) -> CompleteBody {
+pub(super) fn apply_runtime_config_defaults<R>(
+    state: &AppState<R>,
+    body: &CompleteBody,
+) -> CompleteBody {
     let live = crate::config_live_reload::current();
     apply_config_defaults(live.as_deref().unwrap_or(&state.config), body)
 }
@@ -163,8 +166,8 @@ pub struct ChannelsBody {
     pub token: Option<String>,
 }
 
-async fn load_channels(
-    state: &AppState,
+async fn load_channels<R>(
+    state: &AppState<R>,
     token: Option<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     // Use provided token or saved token
@@ -251,7 +254,7 @@ async fn load_channels(
     Ok((StatusCode::OK, Json(json!({"guilds": result_guilds}))))
 }
 
-fn saved_onboarding_bot_token_without_pg(_state: &AppState) -> Option<String> {
+fn saved_onboarding_bot_token_without_pg<R>(_state: &AppState<R>) -> Option<String> {
     crate::config::runtime_root()
         .as_ref()
         .and_then(|root| load_onboarding_config(root).ok())
@@ -266,8 +269,8 @@ fn saved_onboarding_bot_token_without_pg(_state: &AppState) -> Option<String> {
 
 /// GET /api/onboarding/channels
 /// Fetches Discord guilds + text channels for the given bot token.
-pub async fn channels(
-    state: &AppState,
+pub async fn channels<R>(
+    state: &AppState<R>,
     query: ChannelsQuery,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     load_channels(state, query.token).await
@@ -275,8 +278,8 @@ pub async fn channels(
 
 /// POST /api/onboarding/channels
 /// Fetches Discord guilds + text channels for the given bot token from request body.
-pub async fn channels_post(
-    state: &AppState,
+pub async fn channels_post<R>(
+    state: &AppState<R>,
     body: ChannelsBody,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     load_channels(state, body.token).await
@@ -313,7 +316,7 @@ mod tests {
             let mut config = config();
             config.discord.guild_id = existing.map(str::to_string);
             config.policies.dir =
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
+                std::path::PathBuf::from(crate::runtime_layout::REPO_ROOT).join("policies");
             config.server.auth_token = Some("server-secret".to_string());
             std::fs::create_dir_all(crate::runtime_layout::config_dir(root)).unwrap();
             let path = onboarding::onboarding_config_path(root);

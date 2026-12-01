@@ -5,7 +5,7 @@ impl Owner {
     /// Positive no-content ends this attempt; the original keeps its queue slot and receipt.
     /// Only the distinct successor may acquire a new effect permit.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn successor_not_sent(
+    pub fn successor_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
@@ -41,9 +41,18 @@ impl Owner {
         Ok(successor)
     }
 
-    /// When `tick` next settles: the head's retention, or the front's readiness or retry due.
-    pub(crate) fn settle_due(&self) -> Option<u64> {
-        let front = self.front_hold().map(|hold| hold.due_at_ms);
+    /// When `tick` next settles: the head's retention, the front's readiness or retry due, or the
+    /// held original's next delay notice.
+    pub fn settle_due(&self) -> Option<u64> {
+        let notice = self.hold_notice_due();
+        [self.deadline_due(), notice].into_iter().flatten().min()
+    }
+
+    /// `settle_due` without the delay notices, for a drive that has no notice sender.
+    pub fn deadline_due(&self) -> Option<u64> {
+        // An uncapped hold names no due: nothing leaves the front at it.
+        let front = self.front_hold().filter(|_| !self.snapshot.uncapped());
+        let front = front.map(|hold| hold.due_at_ms);
         let front = [front, self.retry_due()].into_iter().flatten().min();
         self.head_due().or(front)
     }
@@ -62,7 +71,7 @@ impl Owner {
         }
     }
 
-    pub(crate) fn tick(&mut self, now: u64) -> Result<(), String> {
+    pub fn tick(&mut self, now: u64) -> Result<(), String> {
         self.refuse_expired_front(now)?;
         let mut next = self.snapshot.clone();
         next.consume_retry_due(now);
@@ -83,6 +92,7 @@ impl Owner {
             });
         }
         next.forget_told_refusals(now);
+        next.forget_unkeyed_attempts(now);
         next.prune_readiness_holds();
         super::migration::anchor_terminals(&mut next, now);
         super::source_admission::expire_binds(&mut next, now);
@@ -93,12 +103,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(crate) fn settle(
-        &mut self,
-        key: &AttemptRef,
-        delivered: bool,
-        now: u64,
-    ) -> Result<(), String> {
+    pub fn settle(&mut self, key: &AttemptRef, delivered: bool, now: u64) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         let active = next
             .head_injection
@@ -150,30 +155,34 @@ impl Owner {
 
     /// A refusal before any key that a later look may clear: the attempt ends unretained and the
     /// original keeps its queue slot and ticket for the next wake.
-    pub(crate) fn hold_not_sent(
-        &mut self,
-        key: &AttemptRef,
-        proof: crate::services::claude_tui::owner_input::NotSentProof,
-    ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, None)
-    }
-
-    /// The exact leaf proved no key; leave its original and first readiness due in one commit.
-    pub(crate) fn hold_readiness_not_sent(
+    pub fn hold_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
         now: u64,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, Some(now))
+        self.hold_not_sent_with_due(key, proof, now, false)
+    }
+
+    /// The exact leaf proved no key; leave its original and first readiness due in one commit.
+    pub fn hold_readiness_not_sent(
+        &mut self,
+        key: &AttemptRef,
+        proof: crate::services::claude_tui::owner_input::NotSentProof,
+        now: u64,
+    ) -> Result<(), String> {
+        self.hold_not_sent_with_due(key, proof, now, true)
     }
 
     fn hold_not_sent_with_due(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
-        now: Option<u64>,
+        now: u64,
+        readiness: bool,
     ) -> Result<(), String> {
+        let pre_key_hold =
+            crate::services::claude_tui::owner_input::pre_key_hold_enabled(proof.channel());
         if self.routine_delivery_closed(key) {
             return self.refuse_not_sent(key, proof);
         }
@@ -184,9 +193,17 @@ impl Owner {
             .take_if(|head| key.matches(head))
             .ok_or("stale held attempt")?;
         let message = head.original.message_id;
-        if let Some(now) = now {
+        if readiness {
             let cause = crate::services::claude_tui::input::PreparationHold::IDLE_EVIDENCE_PENDING;
             next.remember_readiness_hold(head.members(), cause, now);
+        }
+        if pre_key_hold {
+            next.remember_unkeyed_attempt(key, now);
+        }
+        // A wait behind a person's screen or a live turn is not timed: the episode ends here.
+        if pre_key_hold && !readiness {
+            next.end_episode(&refused::refused_member(&head.original));
+            self.granted = None;
         }
         let attempt = &key.attempt;
         (next.admission_binds)
@@ -203,7 +220,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(crate) fn retain_not_sent(
+    pub fn retain_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
@@ -220,7 +237,7 @@ impl Owner {
         remove_members(&mut next, &input)?;
         input.phase = HeadPhase::Reserved;
         // No later look submits a permanent refusal, so its origin's execution has failed.
-        let permanent = PERMANENT.contains(&reason.as_str());
+        let permanent = permanent_no_key(&reason);
         if permanent {
             next.owe_attempt(&input, TerminalOutcome::Failed, super::origin::now_ms());
         }
@@ -271,7 +288,7 @@ impl Owner {
         }
     }
 
-    pub(crate) fn notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
+    pub fn notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
         if let Some(told) = self.refusal_told(key) {
             return told;
         }
@@ -328,12 +345,15 @@ impl RetainedInput {
 }
 
 /// Refusals that no later look can turn into a submit; their originals stay retained.
-const PERMANENT: [&str; 2] = ["vetoed: frame_mismatch", "vetoed: InvalidInput"];
+pub fn permanent_no_key(reason: &str) -> bool {
+    matches!(reason, "vetoed: frame_mismatch" | "vetoed: InvalidInput")
+        || reason.starts_with("vetoed: invalid_prompt:")
+}
 
 /// Whether the owner refused a retained input for a reason no later look clears.
 pub(super) fn permanently_refused(entry: &RetainedInput) -> bool {
     matches!(&entry.reason, RetainedReason::Rejected { reason, .. }
-        if reason.strip_prefix("known_not_sent: ").is_some_and(|r| PERMANENT.contains(&r)))
+        if reason.strip_prefix("known_not_sent: ").is_some_and(permanent_no_key))
 }
 
 /// Whether a retained input was refused before any key for a reason a later look may clear. One
@@ -347,7 +367,7 @@ pub(super) fn requeueable(entry: &RetainedInput, terminal: &[TerminalIdentity]) 
         && matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
         && entry.input.phase == HeadPhase::Reserved
         && entry.input.attempt.is_some()
-        && refused.is_some_and(|refused| !PERMANENT.contains(&refused))
+        && refused.is_some_and(|refused| !permanent_no_key(refused))
         && !(entry.input.members().map(sources::identity))
             .any(|member| terminal.iter().any(|t| t.identity == member))
 }
@@ -404,34 +424,50 @@ impl SnapshotV2 {
 }
 
 impl SnapshotV2 {
-    /// A told entry stays retained, so an equal untried copy of its member leaves the queue from
-    /// `from` on, its tickets bound to the entry's attempt; returns whether any copy left.
-    fn isolate_told_copies(&mut self, from: usize) -> bool {
-        let told: Vec<(PendingQueueItem, AttemptIdentity)> = (self.retained_inputs.iter())
-            .filter(|entry| entry.notice.enqueued)
-            .filter_map(|entry| {
-                Some((entry.input.members().cloned(), entry.input.attempt.clone()?))
+    /// Keeps the retained original and transfers its copy's ticket to that exact attempt.
+    fn isolate_retained_copies(&mut self, from: usize, pre_key_hold: bool) -> bool {
+        let retained: Vec<(PendingQueueItem, Option<AttemptIdentity>)> = self
+            .retained_inputs
+            .iter()
+            .filter(|entry| {
+                if pre_key_hold {
+                    entry.notice.enqueued
+                        || matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
+                } else {
+                    entry.notice.enqueued && entry.input.attempt.is_some()
+                }
             })
-            .flat_map(|(members, attempt)| members.map(move |m| (m, attempt.clone())))
+            .flat_map(|entry| {
+                entry
+                    .input
+                    .members()
+                    .cloned()
+                    .map(move |item| (item, entry.input.attempt.clone()))
+            })
             .collect();
         let (mut at, before) = (from, self.items.len());
         while at < self.items.len() {
             let item = &self.items[at];
-            let Some((_, attempt)) = told
+            let Some((_, attempt)) = retained
                 .iter()
                 .find(|(m, _)| source_admission::same_original(item, m))
             else {
                 at += 1;
                 continue;
             };
-            let identity = sources::identity(item);
-            for bind in &mut self.admission_binds {
-                if matches!(bind.at, BindAt::Queued { index, .. } if index == at) {
-                    let (identity, attempt) = (identity.clone(), attempt.clone());
-                    bind.at = BindAt::Attempt { identity, attempt };
+            if let Some(attempt) = attempt {
+                let identity = sources::identity(item);
+                for bind in &mut self.admission_binds {
+                    if matches!(bind.at, BindAt::Queued { index, .. } if index == at) {
+                        bind.at = BindAt::Attempt {
+                            identity: identity.clone(),
+                            attempt: (*attempt).clone(),
+                        };
+                    }
                 }
             }
             self.items.remove(at);
+            // Without an exact attempt, an old retained row keeps only its own bind.
             self.unbind_item(at);
         }
         self.items.len() != before
@@ -439,13 +475,19 @@ impl SnapshotV2 {
 }
 
 impl Owner {
-    /// Requeues every proven-unsent retained input, and takes a told input's queued copies out, in
-    /// one commit; returns the entries it moved, and nothing moves when the commit fails.
-    pub(crate) fn requeue_known_not_sent(&mut self) -> Result<Vec<RetainedInput>, String> {
+    /// Reconciles old retained inputs and queued copies under the boot policy in one commit.
+    pub fn recover_retained_inputs(
+        &mut self,
+        pre_key_hold: bool,
+    ) -> Result<Vec<RetainedInput>, String> {
         let mut next = self.snapshot.clone();
         let from = (next.head_injection.as_ref()).map_or(0, |head| head.members().count());
-        let isolated = next.isolate_told_copies(from);
-        let moved = next.requeue_known_not_sent(|_| true);
+        let isolated = next.isolate_retained_copies(from, pre_key_hold);
+        let moved = if pre_key_hold {
+            Vec::new()
+        } else {
+            next.requeue_known_not_sent(|_| true)
+        };
         if moved.is_empty() && !isolated {
             return Ok(moved);
         }
@@ -455,6 +497,11 @@ impl Owner {
         self.commit(next)?;
         self.project_slots();
         Ok(moved)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn requeue_known_not_sent(&mut self) -> Result<Vec<RetainedInput>, String> {
+        self.recover_retained_inputs(false)
     }
 }
 

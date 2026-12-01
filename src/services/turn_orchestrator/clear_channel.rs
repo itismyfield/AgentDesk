@@ -52,7 +52,7 @@ fn clear_and_signal(
 impl super::ChannelMailboxRegistry {
     /// Clears through the registered actor. With none, runs a new actor's clear on a scratch state
     /// while the vacant entry blocks a racing spawn, so the files are cleared and no mailbox is minted.
-    pub(crate) async fn clear_without_spawn(
+    pub async fn clear_without_spawn(
         &self,
         channel_id: ChannelId,
         persistence: QueuePersistenceContext,
@@ -74,15 +74,15 @@ impl super::ChannelMailboxRegistry {
 
 /// What a clear could not write: each write runs again once after a failure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ClearPersistence {
+pub struct ClearPersistence {
     /// Writes whose retry landed.
-    pub(crate) retried: Vec<&'static str>,
+    pub retried: Vec<&'static str>,
     /// Writes that failed twice; a restart may restore what they would have removed.
-    pub(crate) failed: Vec<&'static str>,
+    pub failed: Vec<&'static str>,
     /// Durable input could not be counted, or the mailbox did not answer.
-    pub(crate) count_unknown: bool,
+    pub count_unknown: bool,
     /// The running turn's ids with its absorbed sources and a starting turn's: never waiting.
-    pub(crate) not_waiting: Vec<MessageId>,
+    pub not_waiting: Vec<MessageId>,
 }
 
 impl ClearPersistence {
@@ -382,7 +382,7 @@ fn take_fault(channel: ChannelId, op: Op) -> Option<bool> {
 impl super::ChannelMailboxRegistry {
     /// Test-only: fail the channel's next `times` clear removals of its queue file, or of its
     /// dispatch marker; `after_removal` removes the file before reporting the failure.
-    pub(crate) fn fail_clear_removals(
+    pub fn fail_clear_removals(
         channel: ChannelId,
         marker: bool,
         times: usize,

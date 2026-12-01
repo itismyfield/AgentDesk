@@ -419,7 +419,7 @@ fn execute_queue_message(
     Ok(())
 }
 
-pub(crate) fn execute_emit_supervisor_signal(
+pub fn execute_emit_supervisor_signal(
     pg_pool: Option<&sqlx::PgPool>,
     engine: Option<&crate::engine::PolicyEngine>,
     signal_name: &str,

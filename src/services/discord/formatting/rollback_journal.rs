@@ -2,7 +2,7 @@
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 use std::collections::HashMap;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ pub(super) static REPLACE_CONTINUATION_ROLLBACKS: LazyLock<
     Mutex<HashMap<ReplaceContinuationRollbackKey, ReplaceContinuationRollback>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static REPLACE_CONTINUATION_ROLLBACK_FORCED_REMOVE_FAILURES: LazyLock<
     Mutex<HashSet<ReplaceContinuationRollbackKey>>,
 > = LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -57,7 +57,7 @@ fn remove_replace_continuation_rollback_file(
     _key: &ReplaceContinuationRollbackKey,
     path: &PathBuf,
 ) -> std::io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         if REPLACE_CONTINUATION_ROLLBACK_FORCED_REMOVE_FAILURES
             .lock()

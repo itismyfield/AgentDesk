@@ -1803,7 +1803,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   collapse: a turn whose relay owner leased under the fallback-offset key from
   `tmux_watcher::turn_identity::pinned_delivery_lease_key`. That key is
   `(user_msg_id 0, started_at None, turn_start_offset Some(relay_range_start))`
-  and the probe's key comes from `DeliveryLeaseKey::from_inflight_state_for_site`,
+  and the probe's key comes from `InflightTurnState::delivery_lease_key`,
   which passes no fallback offset and so never produces that shape — the two can
   never compare equal, so the conjunct permits however live the delivery is. The
   `TerminalDeliveryFence` doc comment carries the full residual enumeration.
@@ -2020,7 +2020,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   queue-review reconciliation), `src/high_risk_recovery.rs` (PG recovery
   harness for delivery
   outbox/notify), `src/server/task_dispatch_claims.rs` (cluster-aware
-  task-dispatch claim coordination), `src/server/cluster.rs`
+  task-dispatch claim coordination), `src/services/cluster/node_registry.rs`
   (cluster role/leader-failover coordination), `src/server/worker_registry.rs`
   (supervised-worker registry / leader-only lifecycle), and
   `src/server/worker_recovery.rs` (worker-local restart budget/backoff execution).

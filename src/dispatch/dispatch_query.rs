@@ -4,10 +4,7 @@ use sqlx::{PgPool, Row};
 
 use crate::domain::dispatch_summary::{parse_dispatch_json_text, summarize_dispatch_result};
 
-pub(crate) async fn query_dispatch_row_pg(
-    pool: &PgPool,
-    dispatch_id: &str,
-) -> Result<serde_json::Value> {
+pub async fn query_dispatch_row_pg(pool: &PgPool, dispatch_id: &str) -> Result<serde_json::Value> {
     let row = sqlx::query(
         "SELECT
             id,

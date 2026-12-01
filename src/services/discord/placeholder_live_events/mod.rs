@@ -45,10 +45,10 @@ pub(in crate::services::discord) use completion_footer::TerminalSlotId;
 use completion_footer::{CompletionFooterRender, render_completion_footer};
 use context_panel::ContextPanelSnapshot;
 use recent_events::render_compact_events;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use recent_events::render_events;
 use session_panel::SessionPanelSnapshot;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use session_panel::is_session_panel_banner;
 #[cfg(test)]
 use status_panel::{CompletedKind, DerivedStatus};
@@ -221,7 +221,7 @@ impl PlaceholderLiveEvents {
         render_compact_events(guard.iter())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn render_raw_block_for_tests(&self, channel_id: ChannelId) -> Option<String> {
         let entry = self.by_channel.get(&channel_id)?;
         let guard = entry
@@ -332,7 +332,7 @@ impl PlaceholderLiveEvents {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn task_notification_completion_visible_in_footer_for_mode(
         &self,
         channel_id: ChannelId,
@@ -398,7 +398,7 @@ impl PlaceholderLiveEvents {
     /// `None` when the channel has no session snapshot or its banner was already
     /// claimed. See `StatusPanelState::claim_session_banner` for the identity
     /// keying (session_instance_key → provider_session_id → rendered line).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn claim_session_banner_line(
         &self,
         channel_id: ChannelId,
@@ -708,6 +708,6 @@ fn task_notification_success_completion_visible_in_snapshot(
     })
 }
 
-#[cfg(test)]
-#[path = "clock_tests.rs"]
+#[cfg(any(test, feature = "test-support"))]
+#[path = "clock_hook_test_support.rs"]
 mod test_clock;

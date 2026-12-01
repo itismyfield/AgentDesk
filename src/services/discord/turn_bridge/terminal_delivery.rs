@@ -586,12 +586,7 @@ pub(super) fn bridge_delivery_lease_key_for_inflight(
     generation: u64,
     inflight: &crate::services::discord::inflight::InflightTurnState,
 ) -> crate::services::discord::DeliveryLeaseKey {
-    crate::services::discord::DeliveryLeaseKey::from_inflight_state_for_site(
-        watcher_owner_channel_id,
-        generation,
-        inflight,
-        "bridge",
-    )
+    inflight.delivery_lease_key(watcher_owner_channel_id, generation, "bridge")
 }
 
 pub(super) fn bridge_delivery_lease_for_inflight(
@@ -1294,7 +1289,7 @@ mod tests {
             "E15-LINE-150\n".repeat(90)
         );
 
-        assert!(body.len() > crate::services::discord::DISCORD_MSG_LIMIT);
+        assert!(body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT);
         assert!(terminal_delivery_should_send_new_chunks(true, &body));
         assert!(!terminal_delivery_should_send_new_chunks(
             true,
@@ -1314,7 +1309,7 @@ mod tests {
     fn korean_answer_under_the_character_limit_stays_one_message() {
         let body = "한".repeat(900);
         assert!(
-            body.len() > crate::services::discord::DISCORD_MSG_LIMIT,
+            body.len() > crate::domain::message_split::DISCORD_MSG_LIMIT,
             "2700 bytes, over the byte limit"
         );
         assert!(!terminal_delivery_should_send_new_chunks(true, &body));
@@ -1363,7 +1358,7 @@ mod tests {
         assert!(
             chunks
                 .iter()
-                .all(|chunk| chunk.len() <= crate::services::discord::DISCORD_MSG_LIMIT)
+                .all(|chunk| chunk.len() <= crate::domain::message_split::DISCORD_MSG_LIMIT)
         );
         assert_eq!(chunks.concat(), body);
         assert_eq!(
@@ -1549,7 +1544,7 @@ mod tests {
         }
 
         fn turn(user_msg_id: u64) -> DeliveryLeaseKey {
-            DeliveryLeaseKey::from_turn_key(TurnKey::new(channel(), user_msg_id, 1))
+            DeliveryLeaseKey::from(TurnKey::new(channel(), user_msg_id, 1))
         }
 
         #[test]
@@ -1871,7 +1866,7 @@ mod tests {
             // leases on its own `channel_id` == owner).
             let owner_cell = shared.delivery_lease(owner_ch);
             let watcher = LeaseHolder::Watcher { instance_id: 70 };
-            let watcher_turn = DeliveryLeaseKey::from_turn_key(TurnKey::new(owner_ch, 99, 1));
+            let watcher_turn = DeliveryLeaseKey::from(TurnKey::new(owner_ch, 99, 1));
             assert!(owner_cell.try_acquire(
                 watcher_turn,
                 watcher,
@@ -1882,7 +1877,7 @@ mod tests {
 
             // P1-a fix: the bridge acquires on `watcher_owner_channel_id` (the OWNER
             // channel) → SAME cell → B2-skip (contention detected, NOT both-deliver).
-            let bridge_turn = DeliveryLeaseKey::from_turn_key(TurnKey::new(owner_ch, 99, 1));
+            let bridge_turn = DeliveryLeaseKey::from(TurnKey::new(owner_ch, 99, 1));
             assert!(
                 matches!(
                     BridgeDeliveryLease::acquire(&shared, owner_ch, bridge_turn, 0, Some(64)),
@@ -1894,7 +1889,7 @@ mod tests {
             // Regression contrast: keying on the unrelated DISPATCH channel hits a
             // DIFFERENT cell → the bridge would WRONGLY acquire (the pre-fix
             // duplicate). This documents WHY the bridge must use the owner channel.
-            let dispatch_turn = DeliveryLeaseKey::from_turn_key(TurnKey::new(dispatch_ch, 99, 1));
+            let dispatch_turn = DeliveryLeaseKey::from(TurnKey::new(dispatch_ch, 99, 1));
             assert!(
                 matches!(
                     BridgeDeliveryLease::acquire(&shared, dispatch_ch, dispatch_turn, 0, Some(64)),
@@ -2123,7 +2118,7 @@ mod tests {
     // this `#[cfg(test)] mod tests` block => ZERO production LoC.
     mod a0_characterization_tests {
         use super::super::terminal_delivery_should_send_new_chunks as should_send;
-        use crate::services::discord::DISCORD_MSG_LIMIT;
+        use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
         #[test]
         fn a0_terminal_delivery_predicate_gates_on_can_chain_and_over_limit() {
@@ -2187,7 +2182,7 @@ mod tests {
             match BridgeDeliveryLease::acquire(
                 shared,
                 ch,
-                DeliveryLeaseKey::from_turn_key(TurnKey::new(ch, user_msg_id, 1)),
+                DeliveryLeaseKey::from(TurnKey::new(ch, user_msg_id, 1)),
                 0,
                 Some(64),
             ) {
@@ -2486,7 +2481,7 @@ mod s2a1_bridge_tests {
             if outcome == LeaseOutcome::Delivered {
                 crate::services::cluster::stream_relay::source_read_proof::tests::exhaust_revision(&session);
             }
-                let key = DeliveryLeaseKey::from_turn_key(TurnKey::new(channel, 11, 0));
+                let key = DeliveryLeaseKey::from(TurnKey::new(channel, 11, 0));
                 let BridgeLeaseAcquire::Held(lease) =
                     BridgeDeliveryLease::acquire(&shared, channel, key, 100, Some(300))
                 else {

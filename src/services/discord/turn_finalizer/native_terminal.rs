@@ -1,13 +1,9 @@
 //! The domain half of a raw EOF proof: exact custody and lineage, one bounded tail read, and the
 //! execution's own end. It only reads; nothing here closes, retires or deletes.
 use super::*;
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
-};
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
+use crate::services::discord::recovery_engine::host_reconcile::claude_row;
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::{Fingerprint, MAX_PARTIAL_BYTES};
@@ -80,17 +76,8 @@ impl Port {
     async fn ended(&self, target: &serde_json::Value) -> Result<(), String> {
         let unconfirmed = || "native execution end unconfirmed".to_string();
         let pool = self.shared.pg_pool.as_ref().ok_or_else(unconfirmed)?;
-        let channel = self.channel.to_string();
-        let identity = CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &self.shared.token_hash,
-            channel_id: &channel,
-        };
-        let key = HostedLookupKey::Canonical {
-            provider: "claude",
-            identity,
-        };
-        let HostedLookup::Found(found) = load_hosted_execution_pg(pool, key).await else {
+        let lookup = claude_row(pool, &self.shared.token_hash, self.channel).await;
+        let HostedLookup::Found(found) = lookup else {
             return Err(unconfirmed());
         };
         let HostedRecord::Known(record) = found.record else {

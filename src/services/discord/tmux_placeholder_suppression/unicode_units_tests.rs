@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn streaming_status_and_tmux_placeholder_suppression_unicode_units() {
-    let limit = discord::DISCORD_MSG_LIMIT;
+    let limit = crate::domain::message_split::DISCORD_MSG_LIMIT;
     // Body budget zero must not reserve even an ellipsis.
     for size in [1998, 1988] {
         let status = "한".repeat(size);

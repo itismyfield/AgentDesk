@@ -142,14 +142,14 @@ pub(in crate::services::discord) fn short_passes() -> Vec<ShortPass> {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static WRITE_FAULTS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Fails one row's marker write after its lock is held, until dropped.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) struct WriteFaultForTest(std::path::PathBuf);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl WriteFaultForTest {
     pub(in crate::services::discord) fn new(path: std::path::PathBuf) -> Self {
         WRITE_FAULTS
@@ -160,7 +160,7 @@ impl WriteFaultForTest {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for WriteFaultForTest {
     fn drop(&mut self) {
         WRITE_FAULTS
@@ -170,7 +170,7 @@ impl Drop for WriteFaultForTest {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn write_fault_for_test(path: &std::path::Path) -> bool {
     WRITE_FAULTS
         .lock()
@@ -180,7 +180,7 @@ pub(super) fn write_fault_for_test(path: &std::path::Path) -> bool {
 }
 
 /// Details of the latest short-pass event for this inflight root, if any.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn short_pass_event_for_test() -> Option<serde_json::Value> {
     let root = inflight_runtime_root()?.display().to_string();
     crate::services::observability::events::recent(usize::MAX)

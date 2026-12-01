@@ -1,15 +1,5 @@
+use super::probe_hooks::{PROBES, ProbeOverride};
 use super::*;
-use std::cell::RefCell;
-
-struct ProbeOverride {
-    pane: PaneLiveness,
-    activity_recent: bool,
-    calls: Vec<(&'static str, String)>,
-}
-
-thread_local! {
-    static PROBES: RefCell<Option<ProbeOverride>> = const { RefCell::new(None) };
-}
 
 struct ProbeGuard;
 
@@ -17,26 +7,6 @@ impl Drop for ProbeGuard {
     fn drop(&mut self) {
         PROBES.with(|slot| slot.borrow_mut().take());
     }
-}
-
-pub(super) fn tmux_session_pane_liveness(session: &str, state: &InflightTurnState) -> PaneLiveness {
-    PROBES.with(|slot| {
-        if let Some(probes) = slot.borrow_mut().as_mut() {
-            probes.calls.push(("pane", session.to_owned()));
-            return probes.pane;
-        }
-        super::local_pane_liveness(session, state)
-    })
-}
-
-pub(super) fn watcher_runtime_activity_recent(session: &str) -> bool {
-    PROBES.with(|slot| {
-        if let Some(probes) = slot.borrow_mut().as_mut() {
-            probes.calls.push(("activity", session.to_owned()));
-            return probes.activity_recent;
-        }
-        super::watcher_runtime_activity_recent(session)
-    })
 }
 
 fn probe_runtime_watcher(

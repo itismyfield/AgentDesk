@@ -324,3 +324,154 @@ async fn a_failed_notice_post_still_settles_what_a_removal_owes_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_restart_keeps_a_held_front_and_never_resends_a_retained_one() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    recover_retained_fronts(&[(8_459_301, true, false), (8_459_302, true, true)]).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_default_queue_owner_setting_keeps_legacy_boot_requeue() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let config: crate::config::Config = serde_yaml::from_str("server: {}\nruntime: {}").unwrap();
+    assert!(config.runtime.queue_owner_pre_key_hold_enabled.is_none());
+    crate::config_live_reload::install(config);
+
+    let channel = 8_459_303;
+    assert!(!crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel));
+    recover_retained_fronts(&[(channel, false, false)]).await;
+}
+
+async fn recover_retained_fronts(cases: &[(u64, bool, bool)]) {
+    for &(channel, enabled, told) in cases {
+        let _switch = enabled.then(|| {
+            crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel)
+        });
+        let token = format!("t3-{channel}");
+        let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &token, None);
+        let channel_id = ChannelId::new(channel);
+        let (path, namespace) = v2_queue(&persistence, channel_id).unwrap();
+        let registry = ChannelMailboxRegistry::default();
+        let handle = registry.handle(channel_id);
+        handle
+            .v2_adopt(path.clone(), namespace.clone())
+            .await
+            .unwrap();
+        for id in [10, 11, 20] {
+            handle
+                .v2_admit_ticket(original(channel, id), format!("t-{id}"))
+                .await
+                .unwrap();
+        }
+        let (mut snapshot, mut copy_bind) = handle
+            .v2_request(|slot| {
+                let owner = slot.as_mut().unwrap();
+                let before = owner.json()?;
+                let copy_bind = before["admission_binds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|bind| {
+                        let receipt = bind["receipt"].as_str();
+                        receipt.is_some_and(|receipt| receipt.starts_with("tk:t-10:"))
+                    })
+                    .unwrap()
+                    .clone();
+                let attempt = serde_json::from_value(json!({
+                "nonce":"retained","provider":"claude",
+                "target":{"host":"herdr","owner":"fixture","root":"/test","execution_nonce":"boot"},
+                "source":{"kind":"pre_source","expected_session_id":null,
+                          "expected_transcript":null,"binding_watermark":null},
+            })).unwrap();
+                owner.reserve_unit(attempt, |item| {
+                    (item.message_id != 20).then(|| (String::new(), item.text.clone()))
+                })?;
+                Ok((owner.json()?, copy_bind))
+            })
+            .await
+            .unwrap();
+        drop((handle, registry));
+        let retained = snapshot["head_injection"].take();
+        snapshot["retained_inputs"] = json!([{
+            "input":retained,
+            "reason":{"kind":"rejected","reason":"known_not_sent: vetoed: NotBusy"},
+            "disposition":"known_not_sent",
+            "notice":{"kind":"retained_retry_required","enqueued":told},
+        }]);
+        let items = snapshot["items"].as_array_mut().unwrap();
+        assert_eq!(items.remove(1)["message_id"], 11);
+        let binds = snapshot["admission_binds"].as_array_mut().unwrap();
+        for bind in &mut *binds {
+            if bind["at"]["kind"] == "queued" && bind["at"]["index"] == 2 {
+                bind["at"]["index"] = json!(1);
+            }
+        }
+        copy_bind["receipt"] = json!("copy-of-10");
+        binds.push(copy_bind);
+        snapshot["admission_receipts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("copy-of-10"));
+        std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        let registry = ChannelMailboxRegistry::default();
+        let handle = registry.handle(channel_id);
+        let history = Registry::at(path.with_file_name("t3-history.json"));
+        super::recover(
+            &handle,
+            (path, namespace),
+            history,
+            None,
+            ("claude", channel, 1_000),
+        )
+        .await
+        .unwrap();
+        let recovered = handle
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        let ids = recovered["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["message_id"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        if enabled {
+            assert_eq!(ids, [20], "an old queue copy never goes back on the wire");
+            assert_eq!(
+                recovered["retained_inputs"][0]["input"]["original"]["text"],
+                "input 10"
+            );
+            let copy = recovered["admission_binds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|bind| bind["receipt"] == "copy-of-10")
+                .unwrap();
+            assert_eq!(copy["at"]["kind"], "attempt");
+            assert_eq!(copy["at"]["attempt"]["nonce"], "retained");
+            let delivered = super::super::pump::submit(
+                &handle,
+                super::super::effect::PreparedPayload {
+                    frame: "input 20".into(),
+                    sources: vec![],
+                    attempt: json!({"nonce":"independent","provider":"claude",
+                        "target":{"host":"herdr","owner":"fixture","root":"/test","execution_nonce":"boot"},
+                        "source":{"kind":"pre_source","expected_session_id":null,
+                                  "expected_transcript":null,"binding_watermark":null}}),
+                },
+                std::sync::Arc::new(|| 2_000),
+                Box::new(|frame| {
+                    assert_eq!(frame, "input 20");
+                    Ok(super::super::effect::Completion::Submitted)
+                }),
+            ).await.unwrap();
+            assert_eq!(delivered, super::super::effect::Completion::Submitted);
+            assert_eq!(queued(&handle).await, 0);
+        } else {
+            assert_eq!(ids, [10, 11, 20]);
+            assert_eq!(recovered["retained_inputs"], json!([]));
+        }
+    }
+}

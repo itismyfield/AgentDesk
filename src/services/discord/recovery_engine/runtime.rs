@@ -318,7 +318,7 @@ async fn reregister_active_turn_from_inflight_inner(
         "inflight reregister active turn",
     );
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     mint_window::pause(state.channel_id).await;
     // After an exact release in this process, only the episode the mailbox
     // started since then may be re-minted; before any, every row stays open.
@@ -956,7 +956,7 @@ mod readopted_ledger_record_gate_tests {
 
 /// Parks one reregister of a channel after its mailbox snapshot and before its
 /// mint, so a test can land a concurrent mint and release inside that window.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod mint_window {
     use std::sync::Mutex;
     use tokio::sync::oneshot;

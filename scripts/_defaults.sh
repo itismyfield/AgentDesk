@@ -936,6 +936,15 @@ _migration_advanced() {
   return 1
 }
 
+_health_json_standby_contradicts() {
+  # A standby is not the gateway, so it must read degraded; only a healthy body the server marks
+  # standby_expected (a configured runner, never a failed-over hub) is consistent.
+  local health_json="$1" status="$2"
+  [ "$status" = "degraded" ] && return 1
+  [ "$status" = "healthy" ] && _health_json_field_is_true "$health_json" "standby_expected" && return 1
+  return 0
+}
+
 health_json_is_ready() {
   local health_json="$1"
   local require_dashboard="${2:-0}"
@@ -972,8 +981,7 @@ health_json_is_ready() {
       return 1
     fi
     _health_json_field_is_true "$health_json" "cluster_standby" && standby_proven=1
-    # A standby is not the gateway, so a body claiming both is contradictory.
-    [ "$standby_proven" = 1 ] && [ "$status" != "degraded" ] && return 1
+    [ "$standby_proven" = 1 ] && _health_json_standby_contradicts "$health_json" "$status" && return 1
     [ "$status" = "healthy" ] && return 0
     # Membership decides: every reason must be one a deploy cannot clear. An
     # unrecognised reason is not in that set, so a newly added one fails closed.
@@ -992,7 +1000,7 @@ health_json_is_ready() {
   fi
 
   _health_json_field_is_true "$health_json" "cluster_standby" && standby_proven=1
-  [ "$standby_proven" = 1 ] && [ "$status" != "degraded" ] && return 1
+  [ "$standby_proven" = 1 ] && _health_json_standby_contradicts "$health_json" "$status" && return 1
 
   if [ "$status" = "healthy" ]; then
     return 0

@@ -1,10 +1,19 @@
 use super::*;
+use crate::services::discord::inflight;
 use crate::services::discord::turn_completion_events::{self, TurnCompletionPhase};
+use crate::services::discord::turn_finalizer::terminal_handler::operator_release::{
+    OPERATOR_CLAIM_PAUSE, OperatorRelease,
+};
 use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+use crate::services::discord::turn_finalizer::{
+    CompletionAdmissionPlan, FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot,
+    TerminalEvent, TurnKey,
+};
 use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-use serenity::model::id::UserId;
+use serenity::model::id::{MessageId, UserId};
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 const PROVIDER: ProviderKind = ProviderKind::Codex;
 
@@ -595,7 +604,7 @@ async fn restart_mode_row_still_refuses_operator_inspect_and_release() {
         let request = seed(&shared, channel).await;
         let token = mailbox.snapshot().await.cancel_token.unwrap();
         let mut row = inflight::load_inflight_state(&PROVIDER, channel.get()).unwrap();
-        row.set_restart_mode(crate::services::discord::InflightRestartMode::HotSwapHandoff);
+        row.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff);
         inflight::save_inflight_state(&row).unwrap();
         let before = inflight::load_inflight_state(&PROVIDER, channel.get()).unwrap();
         assert!(before.restart_mode.is_some());
@@ -726,7 +735,7 @@ async fn restart_mode_pinned_token_still_refuses_release_without_any_row() {
             "precondition: the projection is gone, so only the token carries the pin"
         );
         token.set_restart_mode(Some(
-            crate::services::discord::InflightRestartMode::DrainRestart,
+            crate::domain::lifecycle::InflightRestartMode::DrainRestart,
         ));
         let mut rx = turn_completion_events::subscribe_turn_completion_events(&shared);
         let inspect_error = identity(&shared, &PROVIDER, channel).await.unwrap_err();
@@ -1047,20 +1056,6 @@ async fn act7_operator_release_reports_manual_settlement_and_preserves_herdr_inp
         assert_eq!(std::fs::read(&hold).unwrap(), before);
         HERDR_SETTLEMENT_OVERRIDE.set(true);
     }).await;
-}
-
-type ClaimPause = Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
-
-thread_local! {
-    static OPERATOR_CLAIM_PAUSE: std::cell::RefCell<Option<ClaimPause>> = const { std::cell::RefCell::new(None) };
-}
-
-pub(super) async fn pause_operator_claim() {
-    let pause = OPERATOR_CLAIM_PAUSE.with(|slot| slot.borrow().clone());
-    if let Some(pause) = pause {
-        pause.0.notify_one();
-        pause.1.notified().await;
-    }
 }
 
 struct OperatorClaimPause;

@@ -12,13 +12,13 @@ use std::io;
 mod tests;
 
 #[derive(Default)]
-pub(crate) struct SnapshotCatalog {
-    pub(crate) snapshots: HashMap<ChannelId, SnapshotRead>,
+pub struct SnapshotCatalog {
+    pub snapshots: HashMap<ChannelId, SnapshotRead>,
     pub(crate) quarantined: Vec<(ChannelId, String)>,
     pub(crate) scan_errors: Vec<String>,
 }
 
-pub(crate) fn load_pending_queues_checked(
+pub fn load_pending_queues_checked(
     provider: &ProviderKind,
     token_hash: &str,
 ) -> PendingQueueRecovery {
@@ -88,7 +88,7 @@ pub(crate) fn load_pending_queues_checked(
 /// Channels whose V2 queue file still holds an input, or for Claude a pre-key source pin, for the
 /// boot recovery that re-adopts them. Any other file stays untouched until the channel's next input.
 #[cfg(unix)]
-pub(crate) fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
+pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
     let snapshots = read_catalog(provider, token_hash).snapshots.into_iter();
     // Receipts and the admission sequence are history the untouched file keeps for that owner.
     let v2 = snapshots.filter(|(_, snapshot)| {
@@ -102,14 +102,14 @@ pub(crate) fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<Chan
 /// Source ids a read-only V2 queue file keeps, so a binary that cannot write V2 never takes them
 /// again; a legacy, missing or unreadable file keeps none.
 #[derive(Default)]
-pub(crate) struct V2HeldSources {
+pub struct V2HeldSources {
     /// Queued, attempted or retained inputs the owner still owes a delivery.
-    pub(crate) owed: Vec<u64>,
+    pub owed: Vec<u64>,
     /// Inputs settled, refused for good, or retained after the owner's delivery obligation ended.
-    pub(crate) delivered: Vec<u64>,
+    pub delivered: Vec<u64>,
 }
 
-pub(crate) fn v2_held_sources(
+pub fn v2_held_sources(
     provider: &ProviderKind,
     token_hash: &str,
     channel: ChannelId,
@@ -155,7 +155,7 @@ pub(crate) fn v2_held_sources(
     V2HeldSources { owed, delivered }
 }
 
-pub(crate) fn queue_holds_source(
+pub fn queue_holds_source(
     provider: &ProviderKind,
     token_hash: &str,
     channel: ChannelId,
@@ -179,7 +179,7 @@ pub(crate) fn queue_holds_source(
     })
 }
 
-pub(crate) fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalog {
+pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalog {
     let mut recovery = SnapshotCatalog::default();
     let Some(root) = pending_queue_root() else {
         return recovery;
@@ -278,7 +278,7 @@ mod scan_fault {
         static ARMED: RefCell<Option<Fault>> = const { RefCell::new(None) };
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) struct Guard(Option<Fault>);
 
     #[cfg(test)]
@@ -286,7 +286,7 @@ mod scan_fault {
         Guard(ARMED.with(|armed| armed.replace(Some((dir.to_owned(), point, kind)))))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     impl Drop for Guard {
         fn drop(&mut self) {
             ARMED.with(|armed| armed.replace(self.0.take()));
