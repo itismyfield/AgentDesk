@@ -52,7 +52,7 @@ async fn herdr_health(config: &crate::config::Config, pool: &sqlx::PgPool) -> se
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::app_state::AppState {
         pg_pool: Some(pool.clone()),
-        engine: crate::engine::PolicyEngine::new(&engine_config).unwrap(),
+        engine: crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         config: std::sync::Arc::new(config.clone()),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

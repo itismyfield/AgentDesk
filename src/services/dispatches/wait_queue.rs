@@ -379,7 +379,7 @@ fn increment_active_dispatch_count(worker_nodes: &mut [Value], instance_id: &str
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use test_support::cached_wakes;
+pub use test_support::cached_wakes;
 
 #[cfg(test)]
 mod tests {

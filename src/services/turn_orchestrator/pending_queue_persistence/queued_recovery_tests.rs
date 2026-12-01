@@ -4,6 +4,18 @@ use std::sync::{Arc, Mutex};
 
 const TOKEN: &str = "s2b-scan-errors";
 
+struct Guard(Option<scan_fault::Fault>);
+
+fn arm(dir: &super::super::Path, point: scan_fault::Point, kind: io::ErrorKind) -> Guard {
+    Guard(scan_fault::ARMED.with(|armed| armed.replace(Some((dir.to_owned(), point, kind)))))
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        scan_fault::ARMED.with(|armed| armed.replace(self.0.take()));
+    }
+}
+
 fn namespace(provider: &ProviderKind) -> std::path::PathBuf {
     pending_queue_root()
         .unwrap()
@@ -49,7 +61,7 @@ fn permission_denied_is_returned_and_logged_without_changing_the_queue() {
     let provider = ProviderKind::Claude;
     let dir = namespace(&provider);
     let (path, bytes) = seed(&dir, 6_813_401);
-    let _fault = scan_fault::arm(
+    let _fault = arm(
         &dir,
         scan_fault::Point::ReadDir,
         io::ErrorKind::PermissionDenied,
@@ -69,7 +81,7 @@ fn permission_denied_is_returned_and_logged_without_changing_the_queue() {
         .with_writer(move || writer.clone())
         .finish();
     crate::logging::test_capture::pin_callsite_interest();
-    let _fault = scan_fault::arm(
+    let _fault = arm(
         &dir,
         scan_fault::Point::ReadDir,
         io::ErrorKind::PermissionDenied,
@@ -103,7 +115,7 @@ fn an_entry_error_is_returned_while_other_channels_still_restore() {
     let provider = ProviderKind::Claude;
     let dir = namespace(&provider);
     let originals = [seed(&dir, 6_813_411), seed(&dir, 6_813_412)];
-    let _fault = scan_fault::arm(
+    let _fault = arm(
         &dir,
         scan_fault::Point::Entry,
         io::ErrorKind::PermissionDenied,

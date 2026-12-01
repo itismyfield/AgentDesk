@@ -21,9 +21,9 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod cold_source;
 pub mod effort_restart;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "v2/owner_tests/fixtures/previous_v2_reader.rs"]
-pub(crate) mod previous_v2;
+pub mod previous_v2;
 pub(crate) mod retry_wait;
 pub mod rotation;
 
@@ -168,9 +168,9 @@ pub struct AttemptIdentity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetIdentity {
     pub host: String,
-    pub(crate) owner: String,
-    pub(crate) root: String,
-    pub(crate) execution_nonce: String,
+    pub owner: String,
+    pub root: String,
+    pub execution_nonce: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,11 +192,11 @@ pub enum AttemptSource {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PreparedPayload {
     pub frame: String,
-    pub(crate) digest: String,
-    pub(crate) attribution: serde_json::Value,
+    pub digest: String,
+    pub attribution: serde_json::Value,
     /// Queue items after the head original that this one frame carries, in arrival order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) followers: Vec<PendingQueueItem>,
+    pub followers: Vec<PendingQueueItem>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

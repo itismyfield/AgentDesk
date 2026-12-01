@@ -146,7 +146,7 @@ fn state(pool: sqlx::PgPool) -> crate::server::routes::AppState {
     use std::sync::Arc;
     let mut config = crate::config::Config::default();
     config.server.auth_token = Some("image-test-token".into());
-    let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     crate::server::routes::AppState {

@@ -51,7 +51,7 @@ pub fn table_built() -> bool {
 }
 
 /// Ages `message`'s memory terminal of `provider` by `by`, as if that much time had passed.
-pub(crate) fn age(provider: &ProviderKind, message: u64, by: Duration) {
+pub fn age(provider: &ProviderKind, message: u64, by: Duration) {
     let Some(table) = TABLE.get() else {
         return;
     };
@@ -70,7 +70,7 @@ pub(crate) fn age(provider: &ProviderKind, message: u64, by: Duration) {
 /// Parks the next write to `path` after its read, under the flock, until the returned sender
 /// fires; the receiver says the writer reached that point.
 #[cfg(unix)]
-pub(crate) fn park_before_write(
+pub fn park_before_write(
     path: &Path,
 ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (reached_tx, reached_rx) = std::sync::mpsc::channel();
@@ -96,7 +96,7 @@ pub(super) fn pause_before_write(path: &Path) {
 
 /// Signals the next writer to `path` as it is about to take the flock.
 #[cfg(unix)]
-pub(crate) fn watch_lock(path: &Path) -> std::sync::mpsc::Receiver<()> {
+pub fn watch_lock(path: &Path) -> std::sync::mpsc::Receiver<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     LOCK_WATCH.lock().unwrap().push((path.to_path_buf(), tx));
     rx
@@ -136,7 +136,7 @@ pub fn source_entry(provider: &ProviderKind, message: u64) -> Option<&'static st
 }
 
 /// Order slots held for `message`.
-pub(crate) fn order_slots(provider: &ProviderKind, message: u64) -> usize {
+pub fn order_slots(provider: &ProviderKind, message: u64) -> usize {
     let Some(table) = TABLE.get() else {
         return 0;
     };
@@ -148,7 +148,7 @@ pub(crate) fn order_slots(provider: &ProviderKind, message: u64) -> usize {
 }
 
 /// A claim whose owner vanished without its guard's cleanup, as a leaked guard would leave it.
-pub(crate) fn plant_dead_lease(provider: &ProviderKind, message: u64) {
+pub fn plant_dead_lease(provider: &ProviderKind, message: u64) {
     let lease = Arc::downgrade(&Arc::new(SourceLease));
     let mut tables = lock_table(TABLE.get_or_init(Default::default));
     let table = tables.entry(provider.as_str().to_string()).or_default();

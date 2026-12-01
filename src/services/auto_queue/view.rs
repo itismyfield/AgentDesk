@@ -185,10 +185,10 @@ impl ActivateCardState {
 
 #[derive(Debug, Clone)]
 pub struct RestoreEntryRecord {
-    pub(crate) entry_id: String,
-    pub(crate) card_id: String,
-    pub(crate) agent_id: String,
-    pub(crate) thread_group: i64,
+    pub entry_id: String,
+    pub card_id: String,
+    pub agent_id: String,
+    pub thread_group: i64,
 }
 
 #[derive(Debug, Default)]
@@ -213,8 +213,8 @@ pub(super) enum RestoreEntryDecision {
 
 #[derive(Debug, Clone)]
 pub struct RestoreDispatchCandidate {
-    pub(crate) entry: RestoreEntryRecord,
-    pub(crate) title: String,
+    pub entry: RestoreEntryRecord,
+    pub title: String,
 }
 
 #[derive(Debug, Default)]

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 mod cursor;
 use cursor::{Cursors, Visit};
-pub(crate) use cursor::{Page, Source};
+pub use cursor::{Page, Source};
 
 const CACHE_LIMIT: usize = 256;
 const RUNNING_LIMIT: usize = 4;
@@ -13,18 +13,18 @@ const PROBE_LIMIT: usize = 4;
 thread_local! {
     static INVOCATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
-pub(crate) fn invocation_count() -> u64 {
+pub fn invocation_count() -> u64 {
     INVOCATIONS.with(std::cell::Cell::get)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Key {
+pub struct Key {
     pub source: Source,
     pub namespace: u64,
     pub identity: u128,
 }
 
-pub(crate) struct Permit {
+pub struct Permit {
     serial: u64,
 }
 
@@ -35,7 +35,7 @@ struct Hint {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Visibility {
+pub struct Visibility {
     pub cached: usize,
     pub in_flight: usize,
     pub page: usize,
@@ -45,7 +45,7 @@ pub(crate) struct Visibility {
     pub revisit_lag: [Option<Duration>; 3],
 }
 
-pub(crate) struct Scheduler {
+pub struct Scheduler {
     hints: VecDeque<Hint>,
     running: Vec<(Key, u64)>,
     next_serial: u64,
@@ -56,7 +56,7 @@ pub(crate) struct Scheduler {
 }
 
 // One process state, shared across sources and providers; callers cannot construct another.
-pub(crate) fn with_scheduler<R>(f: impl FnOnce(&mut Scheduler) -> R) -> R {
+pub fn with_scheduler<R>(f: impl FnOnce(&mut Scheduler) -> R) -> R {
     INVOCATIONS.with(|count| count.set(count.get().saturating_add(1)));
     static STATE: OnceLock<Mutex<Scheduler>> = OnceLock::new();
     let mut state = STATE
@@ -79,7 +79,7 @@ impl Scheduler {
         }
     }
 
-    pub(crate) fn begin_round(&mut self, now: Duration) {
+    pub fn begin_round(&mut self, now: Duration) {
         if self.round_at.is_none_or(|previous| now > previous) {
             self.round_at = Some(now);
             self.scanned = 0;
@@ -87,11 +87,11 @@ impl Scheduler {
         }
     }
 
-    pub(crate) fn next_source(&mut self) -> Source {
+    pub fn next_source(&mut self) -> Source {
         self.cursors.next_source()
     }
 
-    pub(crate) fn page<'a, T: 'a, I: Iterator<Item = (u64, &'a T)>>(
+    pub fn page<'a, T: 'a, I: Iterator<Item = (u64, &'a T)>>(
         &mut self,
         source: Source,
         now: Duration,
@@ -100,12 +100,7 @@ impl Scheduler {
         self.cursors.page(source, now, seek)
     }
 
-    pub(crate) fn visit<T>(
-        &mut self,
-        visit: &Visit<'_, T>,
-        key: Key,
-        now: Duration,
-    ) -> Option<Permit> {
+    pub fn visit<T>(&mut self, visit: &Visit<'_, T>, key: Key, now: Duration) -> Option<Permit> {
         if !self.take_candidate(now) || key.source != visit.source() {
             return None;
         }
@@ -128,7 +123,7 @@ impl Scheduler {
         self.admit(key, now)
     }
 
-    pub(crate) fn probe_cached(&mut self, key: Key, now: Duration) -> Option<Permit> {
+    pub fn probe_cached(&mut self, key: Key, now: Duration) -> Option<Permit> {
         if self.take_candidate(now) {
             self.admit(key, now)
         } else {
@@ -176,7 +171,7 @@ impl Scheduler {
         Some(Permit { serial })
     }
 
-    pub(crate) fn complete_unmeasured(&mut self, permit: Permit, now: Duration) -> bool {
+    pub fn complete_unmeasured(&mut self, permit: Permit, now: Duration) -> bool {
         let Some(index) = self
             .running
             .iter()
@@ -197,7 +192,7 @@ impl Scheduler {
         true
     }
 
-    pub(crate) fn visibility(&self, now: Duration) -> Visibility {
+    pub fn visibility(&self, now: Duration) -> Visibility {
         let (cursors, scan_age, revisit_lag) = self.cursors.visibility(now);
         Visibility {
             cached: self.hints.len(),

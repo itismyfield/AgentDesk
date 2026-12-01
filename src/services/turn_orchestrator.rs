@@ -30,6 +30,9 @@ mod incarnation;
 mod injected_inputs;
 mod intervention;
 mod lease_release;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "turn_orchestrator/mailbox_unreachable_tests/health_barrier_tests.rs"]
+mod mailbox_fixture;
 mod mailbox_observation;
 #[cfg(test)]
 mod mailbox_unreachable_tests;
@@ -620,7 +623,7 @@ impl ChannelMailboxHandle {
     /// does not match `expected_user_message_id` (or no active turn
     /// exists at all).
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn cancel_active_turn_if_user_message_with_reason(
+    pub async fn cancel_active_turn_if_user_message_with_reason(
         &self,
         expected_user_message_id: MessageId,
         reason: String,
@@ -859,7 +862,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn clear_recovery_marker(&self) {
+    pub async fn clear_recovery_marker(&self) {
         let _ = self.clear_recovery_marker_or_refused().await;
     }
 
@@ -1073,7 +1076,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn age_valve_cleared_dispatch_for_test(&self, age: Duration) {
+    pub async fn age_valve_cleared_dispatch_for_test(&self, age: Duration) {
         let _ = self
             .request(|reply| ChannelMailboxMsg::AgeValveClearedDispatchForTest { age, reply })
             .await;
@@ -2592,7 +2595,7 @@ fn input_mailbox_step(
 // tests are mutually exclusive regardless of which module they live in.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "turn_orchestrator/test_support_tests.rs"]
-pub(crate) mod test_support;
+pub mod test_support;
 
 #[cfg(test)]
 mod guarded_finish_cutoff_tests {
@@ -2638,6 +2641,7 @@ mod guarded_finish_cutoff_tests {
 #[cfg(test)]
 mod actor_hydrate_regression_tests {
     use super::test_support::TEST_ENV_LOCK;
+    pub(super) use super::test_support::make_intervention;
     use super::*;
     use std::path::{Path, PathBuf};
     use std::sync::MutexGuard;
@@ -2677,29 +2681,6 @@ mod actor_hydrate_regression_tests {
             .join(provider.as_str())
             .join(token_hash)
             .join(format!("{}.dispatch", channel_id.get()))
-    }
-
-    pub(super) fn make_intervention(
-        message_id: u64,
-        text: &str,
-        created_at: Instant,
-    ) -> Intervention {
-        Intervention {
-            author_id: UserId::new(1),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at,
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
     }
 
     fn make_intervention_with_sources(

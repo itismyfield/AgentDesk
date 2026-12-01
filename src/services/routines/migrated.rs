@@ -1024,14 +1024,21 @@ mod tests {
         check_panic(6, false);
     }
 
+    // The fallback reads the working directory, which nextest sets to this crate's directory.
+    fn enter_repo_root() {
+        std::env::set_current_dir(crate::runtime_layout::REPO_ROOT).unwrap();
+    }
+
     #[test]
     fn migrated_launchd_entrypoint_validation_uses_repo_relative_fallback() {
+        enter_repo_root();
         validate_migrated_launchd_entrypoint("migrated-launchd/memento-hygiene.js", None, &[])
             .expect("repo checkout includes migrated shell entrypoint");
     }
 
     #[test]
     fn migrated_launchd_entrypoint_validation_uses_metadata_override() {
+        enter_repo_root();
         let metadata = json!({
             "migrated_launchd": {
                 "entrypoint": "scripts/queue-stability-batch.sh"

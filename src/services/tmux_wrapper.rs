@@ -23,11 +23,10 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use adk_engine::services::discord::tmux_error_detect::{
+use crate::services::claude_command::ClaudeCommandBuilder;
+use crate::services::discord::tmux_error_detect::{
     ProviderProseDiagnostic, classify_provider_prose_diagnostic,
 };
-
-use crate::services::claude_command::ClaudeCommandBuilder;
 use crate::utils::format::safe_prefix;
 
 #[cfg(unix)]

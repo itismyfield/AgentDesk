@@ -6,8 +6,8 @@ use std::collections::VecDeque;
 /// A start the fixture already reserved: only the reserved turn id and its channel.
 #[derive(Clone, Debug)]
 pub struct ReservedStart {
-    pub(crate) turn_id: String,
-    pub(crate) channel: u64,
+    pub turn_id: String,
+    pub channel: u64,
 }
 
 tokio::task_local! {

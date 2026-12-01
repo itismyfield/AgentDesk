@@ -30,7 +30,7 @@ impl TestRuntimeRootGuard {
     fn new() { let env = set_agentdesk_root_for_test(root.path()); Self { _env: env } }
 }
 """
-SUPPORT_DECL = '#[cfg(test)]#[path="turn_orchestrator/test_support_tests.rs"]pub(crate) mod test_support;'
+SUPPORT_DECL = '#[cfg(test)]#[path="turn_orchestrator/test_support_tests.rs"]pub mod test_support;'
 SUPPORT_FILE = "src/services/turn_orchestrator/test_support_tests.rs"
 SUPPORT = """
     impl SharedEnvLock {
@@ -231,6 +231,15 @@ class FileReferencePolicy(unittest.TestCase):
         self.write("src/services/turn_orchestrator.rs", SUPPORT_DECL.replace(
             "test_support_tests.rs", "other.rs"))
         self.assertIn("reviewed test-only module source", audit(self.root)[0][0])
+
+    def test_ungated_or_crate_visible_mount_is_unknown_red(self):
+        for changed in (
+            SUPPORT_DECL.replace("#[cfg(test)]", ""),
+            SUPPORT_DECL.replace("pub mod", "pub(crate) mod"),
+        ):
+            with self.subTest(changed=changed):
+                self.write("src/services/turn_orchestrator.rs", changed)
+                self.assertIn("reviewed test-only module source", audit(self.root)[0][0])
 
     def test_missing_module_body_is_unknown_red(self):
         (self.root / SUPPORT_FILE).unlink()

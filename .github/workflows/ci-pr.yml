@@ -1178,7 +1178,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py c19a273c124eb7869a0e5dc489b99379974b9632d35224ccb613a6af00f78d6f
-          pin scripts/check-ci-runner-hardening.sh 2f23dbc083a4efcfbf4cb42dca5a0a6de6de82e4c0842c68fc11160fe99014ea
+          pin scripts/check-ci-runner-hardening.sh 119acad187f9c2b39122af46c5b2f835e7eaa0128d03d6789dbd0c2e1c6cae8a
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1304,7 +1304,6 @@ jobs:
           --expected-ids scripts/ci/pg15_required_ids.txt --
           env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact --
           cargo test --lib -- --exact
-          dispatch::dispatch_cancel::pg_observability_tests::cancel_run_lookup_ignores_malformed_legacy_context
           krx_db_tests::run_owner_guard_pg_tests::cancel_rereads_dispatch_claimed_mid_cancel_pg
           krx_db_tests::run_owner_guard_pg_tests::concurrent_phase_gate_saves_serialize_on_dispatch_row_pg
           krx_db_tests::run_owner_guard_pg_tests::force_pause_cleanup_waits_for_run_token_pg
@@ -1323,6 +1322,12 @@ jobs:
           ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_counts_surviving_associated_dispatch_pg
           ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_ignores_unrelated_malformed_context_pg
           ke_auto_queue_test_host::malformed_context_pg_tests::public_end_ignores_unrelated_malformed_context_pg
+
+          python3 scripts/run_test_lane.py --lane pg --max-summaries 4
+          --expected-ids scripts/ci/pg15_required_engine_ids.txt --
+          env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact --
+          cargo test -p adk-engine --lib -- --exact
+          dispatch::dispatch_cancel::pg_observability_tests::cancel_run_lookup_ignores_malformed_legacy_context
 
           python3 scripts/run_test_lane.py --lane pg --max-summaries 4
           --expected-ids scripts/ci/pg15_required_runtime_ids.txt --

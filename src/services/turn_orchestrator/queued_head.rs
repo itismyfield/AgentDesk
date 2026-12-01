@@ -62,22 +62,22 @@ pub enum HeadPhase {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PersistedHeadInjection {
-    pub(crate) identity: QueueIdentity,
-    pub(crate) original: PendingQueueItem,
-    pub(crate) phase: HeadPhase,
+    pub identity: QueueIdentity,
+    pub original: PendingQueueItem,
+    pub phase: HeadPhase,
     /// The paste this head may have become, named before it could start; only an older binary's
     /// record lacks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) attempt: Option<mend::HeadAttempt>,
+    pub attempt: Option<mend::HeadAttempt>,
 }
 
 /// The part of a channel snapshot beyond its items; written only while one of them is set.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct SnapshotMeta {
     #[serde(default)]
-    pub(crate) head_injection: Option<PersistedHeadInjection>,
+    pub head_injection: Option<PersistedHeadInjection>,
     #[serde(default)]
-    pub(crate) terminal_identities: Vec<QueueIdentity>,
+    pub terminal_identities: Vec<QueueIdentity>,
 }
 
 impl SnapshotMeta {
@@ -474,7 +474,7 @@ pub mod prefix;
 pub(super) use claim::step;
 pub use claim::{HeadMsg, HeadOutcome, HeadSettle, QueuedHeadClaim};
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use claim::{HeadTicket, downgrade_channel_snapshot};
+pub use claim::{HeadTicket, downgrade_channel_snapshot};
 
 /// The claim and settlement driven by the busy-TUI executor.
 mod claim {
@@ -846,7 +846,7 @@ mod claim {
     /// Offline, gate off: rewrites a V1 snapshot as the legacy array an older binary reads, refused
     /// while a head is held, a marker stands or a submitted source is not `replay_safe`.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn downgrade_channel_snapshot(
+    pub fn downgrade_channel_snapshot(
         provider: &ProviderKind,
         token_hash: &str,
         channel_id: ChannelId,
