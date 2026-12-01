@@ -145,18 +145,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fresh_span_has_only_the_anchor() {
-        // A turn that exits before relaying anything (early cancel / stream
-        // error) must expose every derived segment as `None` — a partial span,
-        // never a bogus zero.
-        let spans = BridgeLatencySpans::starting_at(Instant::now());
-        assert_eq!(spans.start_to_first_output_ms(), None);
-        assert_eq!(spans.start_to_first_relay_ms(), None);
-    }
-
-    #[test]
     fn marks_unlock_segments_and_are_idempotent() {
         let mut spans = BridgeLatencySpans::starting_at(Instant::now());
+
+        assert_eq!(spans.start_to_first_output_ms(), None);
+        assert_eq!(spans.start_to_first_relay_ms(), None);
 
         // Empty / tool-only passes never record output.
         spans.mark_first_output(false);
@@ -208,22 +201,21 @@ mod tests {
 
     #[test]
     fn full_span_renders_every_segment() {
-        let line = format_bridge_spans(Some(120), Some(240));
-        assert_eq!(line, "turn_start→first_output=120ms →first_relay=240ms");
-    }
-
-    #[test]
-    fn partial_span_renders_dash_for_missing_relay() {
-        // Output observed but delivery never committed (e.g. the loop exited
-        // right after the first non-empty portion) → only the first segment.
-        let line = format_bridge_spans(Some(75), None);
-        assert_eq!(line, "turn_start→first_output=75ms →first_relay=-ms");
-    }
-
-    #[test]
-    fn empty_span_renders_all_dashes() {
-        let line = format_bridge_spans(None, None);
-        assert_eq!(line, "turn_start→first_output=-ms →first_relay=-ms");
+        for (output, relay, expected) in [
+            (
+                Some(120),
+                Some(240),
+                "turn_start→first_output=120ms →first_relay=240ms",
+            ),
+            (
+                Some(75),
+                None,
+                "turn_start→first_output=75ms →first_relay=-ms",
+            ),
+            (None, None, "turn_start→first_output=-ms →first_relay=-ms"),
+        ] {
+            assert_eq!(format_bridge_spans(output, relay), expected);
+        }
     }
 
     #[test]
