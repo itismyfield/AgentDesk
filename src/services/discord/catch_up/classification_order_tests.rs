@@ -1686,6 +1686,18 @@ async fn phase2_false_flag_announce_unavailable_preserves_then_recovers_exact_me
 #[path = "too_old_drop_pg_tests.rs"]
 mod too_old_drop_pg_tests;
 
+async fn queued_sources(
+    shared: &crate::services::discord::SharedData,
+    channel_id: ChannelId,
+) -> Vec<MessageId> {
+    crate::services::discord::mailbox_snapshot(shared, channel_id)
+        .await
+        .intervention_queue
+        .iter()
+        .flat_map(|intervention| intervention.source_message_ids.clone())
+        .collect()
+}
+
 fn queued_intervention(message_id: MessageId, index: usize) -> Intervention {
     Intervention {
         author_id: serenity::UserId::new(HUMAN_ID),

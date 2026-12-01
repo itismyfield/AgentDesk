@@ -14,15 +14,6 @@ async fn authorize(shared: &discord::SharedData) {
     settings.allow_all_users = true;
 }
 
-async fn queued_sources(shared: &discord::SharedData, channel_id: ChannelId) -> Vec<MessageId> {
-    discord::mailbox_snapshot(shared, channel_id)
-        .await
-        .intervention_queue
-        .iter()
-        .flat_map(|intervention| intervention.source_message_ids.clone())
-        .collect()
-}
-
 fn on_disk(
     provider: &ProviderKind,
     channel_id: ChannelId,
