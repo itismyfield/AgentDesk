@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::Mutex;
 use std::time::Duration;
 
 const RAW_SUBAGENT: &str = r#"<subagent_notification>

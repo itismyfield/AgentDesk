@@ -14,7 +14,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
-    task::{Context, Poll},
+    task::Context,
 };
 
 use crate::services::discord::{formatting::ReplaceLongMessageOutcome, gateway::GatewayFuture};

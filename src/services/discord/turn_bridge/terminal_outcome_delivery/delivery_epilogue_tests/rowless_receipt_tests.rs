@@ -1,8 +1,6 @@
 //! Drive the production terminal boundary with a real source file and receipt.
 
-pub(crate) use super::super::rowless_receipt_test_support::{
-    run, run_postlude, run_postlude_for_owner,
-};
+pub(crate) use super::super::rowless_receipt_test_support::{run, run_postlude};
 use super::recovery_retry_guard_tests as summary_assertions;
 use super::*;
 
