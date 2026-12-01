@@ -1283,9 +1283,6 @@ pub(in crate::services::discord) async fn handle_event(
             }
 
             // Regular text → Claude AI
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            let preview = truncate_str(text, 60);
-            tracing::info!("  [{ts}] ◀ [{user_name}] {preview}");
             if attachment_local_permit.is_none() {
                 crate::logging::intake_stage::mark(new_message.id.get(), "recv", None);
             }
