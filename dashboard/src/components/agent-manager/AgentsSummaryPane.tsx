@@ -15,6 +15,7 @@ import {
   canReconcileStaleSession,
   cleanupStaleIdleSession,
   compareSessions,
+  isSameSessionRow,
   isStaleIdleSession,
   reconcileStaleSessionTurn,
   sessionLastActivityTs,
@@ -62,7 +63,7 @@ function AgentsUnlinkedSessionList({
     setVerdicts((prev) => {
       const kept = Object.entries(prev).filter(([key, { text, row }]) => {
         if (text !== "ok" && text !== "disconnected") return true;
-        return !sessions.some((s) => s.session_key === key && (s.id !== row.id || s.status !== row.status || s.last_seen_at !== row.last_seen_at));
+        return !sessions.some((s) => s.session_key === key && !isSameSessionRow(s, row));
       });
       return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
     });
