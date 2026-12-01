@@ -1,4 +1,3 @@
-use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::services::provider::ProviderKind;
@@ -69,12 +68,6 @@ pub struct RestartCompletionReport {
     pub generation: u64,
     #[serde(default)]
     pub doctor_summary: Option<serde_json::Value>,
-    #[serde(default)]
-    pub delivery_failure_count: u32,
-    #[serde(default)]
-    pub first_delivery_failure_at: Option<NaiveDateTime>,
-    #[serde(default)]
-    pub next_delivery_at: Option<NaiveDateTime>,
 }
 
 impl RestartCompletionReport {
