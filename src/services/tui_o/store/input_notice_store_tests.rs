@@ -124,6 +124,7 @@ fn input_notice_origin_survives_read_only_observer_for_legacy_and_current_prepar
         };
         channel
             .append_ledger(LedgerEntry::Prepared {
+                reply_to: None,
                 serial: 0,
                 unit_key: key.clone(),
                 piece_index: 0,

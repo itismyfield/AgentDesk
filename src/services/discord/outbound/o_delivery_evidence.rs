@@ -4,6 +4,7 @@ use super::{
     o_delivery_manifest::{self as manifest, Manifest},
     o_writer_io::GatewayPort,
 };
+use crate::services::tui_o::shadow::identity::THINKING_LABEL;
 use crate::services::tui_o::{
     repost::{o_piece_delivery::PieceKey, projection::delivery_candidates},
     store::{delivery_evidence, ledger::PieceOutcome},
@@ -20,6 +21,8 @@ use std::{
 use tokio::time::Instant;
 
 pub(in crate::services::discord) use super::o_delivery_manifest::BodyProducer;
+
+const V8_MANIFEST_VERSION: u32 = 8;
 
 #[derive(Debug)]
 pub(in crate::services::discord) struct TailCovered {
@@ -138,7 +141,8 @@ async fn verify<P: DiscordPort>(
     local: Option<&delivery_evidence::LocalEvidence>,
     progress: &mut Verification,
 ) -> Option<u64> {
-    if plan.version != crate::services::tui_o::shadow::IDENTITY_VERSION
+    let current_version = plan.version == crate::services::tui_o::shadow::IDENTITY_VERSION;
+    if !(current_version || plan.version == V8_MANIFEST_VERSION)
         || !plan.body.is_char_boundary(sent)
         || sent >= plan.body.len()
     {
@@ -163,52 +167,56 @@ async fn verify<P: DiscordPort>(
         .collect();
     let shared_reads = progress.shared.as_ref();
     let checks = pending.into_iter().map(|(position, piece)| async move {
+        let recorded = local.and_then(|local| local.latest_piece(&piece.key, piece.index));
+        let unlabelled = if current_version && piece.thinking_label {
+            piece.payload.strip_prefix(THINKING_LABEL)
+        } else {
+            None
+        };
+        let payload = recorded
+            .map(|(_, record)| record.payload.as_str())
+            .filter(|raw| Some(*raw) == unlabelled)
+            .unwrap_or(&piece.payload);
         let proof = async {
-            let mut ids = Vec::new();
             if let Some(local) = &local
-                && let Some((_, record)) = local.latest_piece(&piece.key, piece.index)
-                && record.payload == piece.payload
+                && let Some((_, record)) = recorded
+                && record.payload == payload
                 && let Some(PieceOutcome::Posted(id)) = record.outcome
             {
                 if local.confirmed_post(&piece.key, piece.index, port.bot_id()) == Some(id) {
                     return u64::try_from(MessageId::new(id).created_at().timestamp_millis()).ok();
                 }
-                ids.push(id);
-            }
-            for &id in &ids {
-                if let Some(time) = exact(port, channel, id, &piece.payload, deadline).await {
+                if let Some(time) = exact(port, channel, id, payload, deadline).await {
                     return Some(time);
                 }
             }
-            ids.clear();
-            if let (Some(pool), Some(key)) = (pool, PieceKey::new(piece.key.clone(), piece.index)) {
-                // A slow shared read must not hold the next local receipt snapshot behind it.
-                let shared = match shared_reads {
-                    Some(reads) => reads.candidates(
-                        pool,
-                        position,
-                        key,
-                        port.bot_id(),
-                        piece.payload.clone(),
-                        deadline,
-                    ),
-                    None => tokio::time::timeout_at(
-                        deadline,
-                        delivery_candidates(pool, &key, port.bot_id(), &piece.payload),
-                    )
-                    .await
-                    .ok()
-                    .and_then(Result::ok),
-                };
-                ids.extend(shared.unwrap_or_default());
-            }
+            let pool = pool?;
+            let key = PieceKey::new(piece.key.clone(), piece.index)?;
+            // A slow shared read must not hold the next local receipt snapshot behind it.
+            let mut ids = match shared_reads {
+                Some(reads) => reads.candidates(
+                    pool,
+                    position,
+                    key,
+                    port.bot_id(),
+                    payload.to_owned(),
+                    deadline,
+                ),
+                None => tokio::time::timeout_at(
+                    deadline,
+                    delivery_candidates(pool, &key, port.bot_id(), payload),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok),
+            }?;
             ids.sort_unstable();
             ids.dedup();
             for id in ids {
                 if Instant::now() >= deadline {
                     return None;
                 }
-                if let Some(time) = exact(port, channel, id, &piece.payload, deadline).await {
+                if let Some(time) = exact(port, channel, id, payload, deadline).await {
                     return Some(time);
                 }
             }

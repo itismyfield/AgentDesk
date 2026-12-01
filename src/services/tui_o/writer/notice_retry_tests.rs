@@ -11,6 +11,7 @@ fn not_found(harness: &Harness, serial: u64, kind: UnitKind, id: &str, payload: 
     let mut store = harness.channel();
     store
         .append_ledger(LedgerEntry::Prepared {
+            reply_to: None,
             serial,
             unit_key: key,
             piece_index: 0,

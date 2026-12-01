@@ -250,6 +250,7 @@ pub fn local(
         std::mem::swap(&mut last.1, &mut line);
         match parsed.entry {
             ledger::LedgerEntry::Prepared {
+                reply_to: _,
                 serial,
                 unit_key,
                 piece_index,

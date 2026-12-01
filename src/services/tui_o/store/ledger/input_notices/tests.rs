@@ -447,6 +447,7 @@ fn enriching_an_unknown_key_still_checks_the_retained_full_prompt() {
 fn prepared_legacy_default_and_notice_origin_roundtrip_preserve_retry_identity() {
     let input = evidence("p", "same", 0);
     let entry = LedgerEntry::Prepared {
+        reply_to: None,
         serial: 0,
         unit_key: input.unit_key.unwrap(),
         piece_index: 0,
@@ -695,6 +696,7 @@ fn settled_ownership_never_overrides_prepared_or_uncertain_send() {
         state.apply_for_test(
             Utc::now(),
             LedgerEntry::Prepared {
+                reply_to: None,
                 serial: 0,
                 unit_key: input.unit_key.clone().unwrap(),
                 piece_index: 0,

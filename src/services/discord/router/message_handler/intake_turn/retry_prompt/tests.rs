@@ -71,8 +71,10 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
             user_input: body.into(),
         }
         .build();
-        let expected_prompt =
-            format!("{expected}\n\n[User: Alice (ID: 77)]\noriginal user input\nwith exact bytes");
+        let expected_prompt = format!(
+            "{}\n\n[User: Alice (ID: 77)]\noriginal user input\nwith exact bytes",
+            expected.replace("\r\n", "\n")
+        );
         assert_eq!(
             prompt.as_bytes(),
             expected_prompt.as_bytes(),

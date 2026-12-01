@@ -86,6 +86,7 @@ fn apply(state: &mut LedgerState, entry: LedgerEntry) {
 fn prepare(state: &mut LedgerState, unit_key: &UnitKey) -> u64 {
     let serial = state.next_serial();
     let entry = LedgerEntry::Prepared {
+        reply_to: None,
         serial,
         unit_key: unit_key.clone(),
         piece_index: 0,

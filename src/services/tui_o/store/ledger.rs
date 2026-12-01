@@ -63,7 +63,7 @@ pub enum LedgerEntry {
         serial: u64,
         artifact: crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
     },
-    /// Written before the POST once its anchor binding is durable; the serial replies to `anchor`.
+    /// Written for older readers beside `Prepared.reply_to`: the next serial replies to `anchor`.
     ReplyTo {
         serial: u64,
         anchor: u64,
@@ -79,6 +79,10 @@ pub enum LedgerEntry {
         local_retry: Option<LocalRetryMark>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notice_origin: Option<Box<NoticeOrigin>>,
+        /// The serial's own reply, `Some(None)` for none; `None` when written before the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "reply_to::present")]
+        reply_to: Option<Option<u64>>,
     },
     Posted {
         serial: u64,
@@ -551,6 +555,7 @@ impl LedgerState {
                 epoch,
                 local_retry,
                 notice_origin,
+                reply_to,
             } => {
                 if serial != self.next_serial || self.open_serial.is_some() {
                     self.violate(format!("prepared serial {serial} out of order"));
@@ -583,6 +588,7 @@ impl LedgerState {
                         ));
                     }
                 }
+                self.settle_reply(serial, reply_to);
                 self.next_serial = self.next_serial.max(serial.saturating_add(1));
                 self.open_serial = Some(serial);
                 for (&rejected, approval) in &mut self.approvals {
@@ -964,6 +970,7 @@ mod tests {
             kind,
         };
         LedgerEntry::Prepared {
+            reply_to: None,
             local_retry: None,
             notice_origin: None,
             serial,

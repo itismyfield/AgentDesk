@@ -190,6 +190,7 @@ fn d4act_not_sent_replays_as_settled_without_reclassifying_legacy_records() {
         let serial = serial as u64;
         channel
             .append_ledger(LedgerEntry::Prepared {
+                reply_to: None,
                 notice_origin: None,
                 local_retry: None,
                 serial,

@@ -6,7 +6,7 @@ use crate::services::tui_o::shadow::identity::V3Rule;
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::writer::rotation::{MAX_READERS, RETIRE_QUIET, Sources};
 
-fn fixture(count: usize) -> (Harness, Vec<SourceId>, Arc<FakeBindings>) {
+pub(super) fn fixture(count: usize) -> (Harness, Vec<SourceId>, Arc<FakeBindings>) {
     let mut sources = Vec::new();
     let harness = Harness::build(|root| {
         (0..count)
@@ -35,7 +35,7 @@ fn fixture(count: usize) -> (Harness, Vec<SourceId>, Arc<FakeBindings>) {
     (harness, sources, bindings)
 }
 
-fn resume(
+pub(super) fn resume(
     harness: &Harness,
     bindings: Arc<FakeBindings>,
 ) -> (
@@ -236,6 +236,7 @@ async fn h4_retained_prepared_payload_identity_and_posted_delivery_survive_resto
     writer
         .store()
         .append_ledger(LedgerEntry::Prepared {
+            reply_to: None,
             notice_origin: None,
             local_retry: None,
             serial,
@@ -679,7 +680,7 @@ fn resume_codex(
     (sources, writer, deriver, owed)
 }
 
-fn segments(harness: &Harness) -> Vec<PathBuf> {
+pub(super) fn segments(harness: &Harness) -> Vec<PathBuf> {
     let dir = harness._runtime.path().join("o_store");
     let dir = dir.join(CHANNEL.to_string()).join("spool");
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -692,7 +693,7 @@ fn segments(harness: &Harness) -> Vec<PathBuf> {
 }
 
 /// The segment header line's identity version, rewritten when `set` is given.
-fn header_version(segment: &std::path::Path, set: Option<u32>) -> u64 {
+pub(super) fn header_version(segment: &std::path::Path, set: Option<u32>) -> u64 {
     let bytes = std::fs::read(segment).unwrap();
     let split = bytes.iter().position(|byte| *byte == b'\n').unwrap();
     let mut header: serde_json::Value = serde_json::from_slice(&bytes[..split]).unwrap();
@@ -705,7 +706,7 @@ fn header_version(segment: &std::path::Path, set: Option<u32>) -> u64 {
     header["identity_version"].as_u64().unwrap()
 }
 
-fn payloads(owed: &VecDeque<Derived>) -> Vec<String> {
+pub(super) fn payloads(owed: &VecDeque<Derived>) -> Vec<String> {
     let pieces = owed.iter().filter_map(|item| match item {
         Derived::Piece(piece) => Some(piece.payload.clone()),
         _ => None,

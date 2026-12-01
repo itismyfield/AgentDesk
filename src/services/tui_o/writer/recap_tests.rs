@@ -35,6 +35,84 @@ fn one_piece(work: &[Derived]) -> &PieceWork {
     piece
 }
 
+fn thinking(text: &str) -> Value {
+    json!({
+        "type":"assistant", "uuid":"thinking-row", "apiBlockIndex":0,
+        "message":{"id":"thinking-message","content":[
+            {"type":"thinking","thinking":text,"signature":"private"},
+            {"type":"thinking","signature":"private"},
+            {"type":"thinking","thinking":" \n "},
+            {"type":"redacted_thinking","data":"private"}
+        ]}
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn claude_thinking_posts_one_label_above_unmodified_text() {
+    let (harness, path, _) = switched_over(b"");
+    harness.gate.acquired();
+    let (stop, task) = spawn(harness.writer());
+    append(&path, &native(&thinking(" 첫 줄\r\n\r\n다음 줄 ")));
+    append(&path, &native(&fixture()));
+    append(&path, &row("answer", "plain answer"));
+    wait_posts(&harness, &task, 3).await;
+    halt(stop, task).await;
+    assert_eq!(
+        harness.port.posts(),
+        [
+            "-# 💭 생각\n첫 줄\r\n\r\n다음 줄",
+            &expected(),
+            "plain answer"
+        ]
+    );
+}
+
+async fn thinking_posts(text: &str) -> (Vec<String>, Vec<String>) {
+    let record = captured(&thinking(text));
+    let previous = UnitDeriver::new(CHANNEL, ShadowProvider::Claude)
+        .derive_with_version(&record, 8)
+        .into_iter()
+        .map(|item| match item {
+            Derived::Piece(piece) => piece.payload,
+            other => panic!("expected thinking piece: {other:?}"),
+        })
+        .collect();
+    let mut derive = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    for item in derive.derive(&record) {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    (previous, harness.port.posts())
+}
+
+#[tokio::test]
+async fn claude_thinking_split_keeps_body_pieces_and_fence_repairs() {
+    let body = format!(
+        "```text\r\n{}\n\n{}\r\n```\n",
+        "a".repeat(1950),
+        "💭".repeat(1300)
+    );
+    let (previous, mut posts) = thinking_posts(&body).await;
+    assert!(previous.len() > 1);
+    assert!(previous[0].ends_with("\n```"));
+    assert!(previous[1].starts_with("```text\n"));
+    assert!(posts.iter().all(|post| post.encode_utf16().count() <= 2000));
+    posts[0] = posts[0].strip_prefix("-# 💭 생각\n").unwrap().to_owned();
+    assert_eq!(posts, previous);
+}
+
+#[tokio::test]
+async fn claude_thinking_omits_label_when_first_piece_has_no_room() {
+    let body = format!("```{}\n{}\n```", "a".repeat(1987), "b".repeat(8));
+    assert_eq!(body.encode_utf16().count(), 2003);
+    let (previous, posts) = thinking_posts(&body).await;
+    assert_eq!(previous[0].encode_utf16().count(), 1994);
+    assert!(posts.iter().all(|post| post.encode_utf16().count() <= 2000));
+    assert_eq!(posts, previous);
+}
+
 #[test]
 fn away_summary_classifies_and_renders_subtext() {
     let value = fixture();

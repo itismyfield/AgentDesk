@@ -357,6 +357,7 @@ async fn exercise(channel: u64, prepared: bool) {
             .unwrap();
         channel_store
             .append_ledger(LedgerEntry::Prepared {
+                reply_to: None,
                 serial: 0,
                 unit_key: key(channel, "old-body:0", UnitKind::Body),
                 piece_index: 0,
