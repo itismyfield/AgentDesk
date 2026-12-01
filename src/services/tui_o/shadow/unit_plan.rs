@@ -1,4 +1,4 @@
-//! Splits a unit's payload into the trimmed pieces O posts and digests them.
+//! Splits a unit's payload exactly as Legacy does before posting and digests the pieces.
 
 use sha2::{Digest, Sha256};
 
@@ -25,14 +25,14 @@ pub fn plan(content: &UnitContent) -> Result<UnitPlan, String> {
     digest_pieces(pieces).map(UnitPlan::Pieces)
 }
 
-pub(crate) fn split_payload(content: &UnitContent) -> (Vec<(u32, String, usize)>, bool) {
+pub(crate) fn split_payload(content: &UnitContent) -> (Vec<(String, usize)>, bool) {
     let (UnitContent::Payload(text) | UnitContent::Thinking(text)) = content else {
         return (Vec::new(), false);
     };
     let mut pieces = split_for_shadow(text.trim());
     let label_units = THINKING_LABEL.encode_utf16().count();
     if matches!(content, UnitContent::Thinking(_))
-        && let Some((_, first, units)) = pieces.first_mut()
+        && let Some((first, units)) = pieces.first_mut()
         && *units + label_units <= DISCORD_MSG_LIMIT
     {
         first.insert_str(0, THINKING_LABEL);
@@ -42,17 +42,17 @@ pub(crate) fn split_payload(content: &UnitContent) -> (Vec<(u32, String, usize)>
     (pieces, false)
 }
 
-/// Digests split pieces under their split index; an oversized piece blocks the whole unit.
-pub fn digest_pieces(pieces: Vec<(u32, String, usize)>) -> Result<Vec<PieceDigest>, String> {
-    let digest = |(index, piece, units): (u32, String, usize)| {
+/// Digests split pieces; a piece over the Discord unit limit blocks the whole unit.
+pub fn digest_pieces(pieces: Vec<(String, usize)>) -> Result<Vec<PieceDigest>, String> {
+    let digest = |(index, (piece, units)): (usize, (String, usize))| {
         if units > DISCORD_MSG_LIMIT {
             return Err(format!("split piece {index} has {units} UTF-16 units"));
         }
         Ok(PieceDigest {
-            index,
+            index: u32::try_from(index).unwrap_or(u32::MAX),
             units: u32::try_from(units).unwrap_or(u32::MAX),
             sha256: hex::encode(Sha256::digest(piece.as_bytes())),
         })
     };
-    pieces.into_iter().map(digest).collect()
+    pieces.into_iter().enumerate().map(digest).collect()
 }

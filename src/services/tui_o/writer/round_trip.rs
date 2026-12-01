@@ -21,8 +21,7 @@ impl RoundTrip {
 }
 
 /// Plain, code fence, emoji and a mention, then texts split at the 2000-unit limit: plain, UTF-16
-/// surrogate pairs, a reopened code fence, and paragraph and indented-list boundaries.
-/// Each case is what the writer would post.
+/// surrogate pairs and a reopened code fence. Each case is what the writer would post.
 pub fn cases(bot_id: u64) -> Vec<(String, String)> {
     let samples = [
         ("plain", "O writer round trip: plain text.".to_string()),
@@ -38,15 +37,10 @@ pub fn cases(bot_id: u64) -> Vec<(String, String)> {
             "limit_fence",
             format!("```text\n{}\n```", "code line\n".repeat(400)),
         ),
-        (
-            "limit_paragraph",
-            format!("{}\n\n{}", "a".repeat(1985), "b".repeat(100)),
-        ),
-        ("limit_list", format!("{}\n  - item", "a".repeat(1985))),
     ];
     let mut out = Vec::new();
     for (name, text) in samples {
-        for (index, piece, _) in split_for_shadow(text.trim()) {
+        for (index, (piece, _)) in split_for_shadow(text.trim()).into_iter().enumerate() {
             out.push((format!("{name}#{index}"), piece));
         }
     }

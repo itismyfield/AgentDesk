@@ -425,17 +425,17 @@ impl UnitDeriver {
         }
         let thinking = matches!(content, UnitContent::Thinking(_));
         let (pieces, labelled) = split_payload(&content);
-        let piece = |(index, payload, _)| {
+        let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
                 output_origin: None,
                 unit_key: unit_key.clone(),
-                index,
+                index: u32::try_from(index).unwrap_or(u32::MAX),
                 payload,
                 notice_origin: None,
                 reply: thinking.then_some(ReplyRef::Thinking(None, labelled && index == 0)),
             })
         };
-        out.extend(pieces.into_iter().map(piece));
+        out.extend(pieces.into_iter().enumerate().map(piece));
         out
     }
 }
