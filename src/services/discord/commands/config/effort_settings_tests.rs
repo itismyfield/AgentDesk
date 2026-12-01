@@ -1,3 +1,4 @@
+use super::session_override_cluster_characterization_tests::test_rt as runtime;
 use super::*;
 use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
 use crate::services::discord::{SharedData, make_shared_data_for_tests};
@@ -53,13 +54,6 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
     crate::services::provider_hosting::install_provider_hosting_config(&config);
     let shared = make_shared_data_for_tests();
     check(&shared, serenity::ChannelId::new(8109101), &home);
-}
-
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
 }
 
 #[test]
