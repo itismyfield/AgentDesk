@@ -514,40 +514,6 @@ mod tests {
 
     const PANEL: &str = "🟢 진행 중 — Claude (<t:1700000000:R>)\n\nSubagents\n└ review inspect";
 
-    struct RuntimeRootGuard {
-        previous: Option<std::ffi::OsString>,
-        _root: tempfile::TempDir,
-    }
-
-    impl RuntimeRootGuard {
-        fn new() -> Self {
-            let root = tempfile::tempdir().expect("runtime root");
-            let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-            unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", root.path()) };
-            Self {
-                previous,
-                _root: root,
-            }
-        }
-    }
-
-    impl Drop for RuntimeRootGuard {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-            }
-        }
-    }
-
-    fn isolate_agentdesk_runtime_root() -> (
-        crate::config::test_env_lock::SharedTestEnvLockGuard,
-        RuntimeRootGuard,
-    ) {
-        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        (lock, RuntimeRootGuard::new())
-    }
-
     #[test]
     fn bridge_mid_turn_placeholder_context_uses_subtext_and_compact_format_4848() {
         let shared = super::super::make_shared_data_for_tests();
@@ -586,7 +552,7 @@ mod tests {
 
     #[tokio::test]
     async fn bridge_single_message_completion_footer_emits_background_agent_pending_payload() {
-        let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+        let _runtime_root = crate::config::TestRuntimeRootGuard::new();
         let shared = super::super::make_shared_data_for_tests();
         let channel_id = ChannelId::new(4_047_201);
         let provider = ProviderKind::Claude;
@@ -621,7 +587,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_single_message_completion_cannot_mutate_new_owner_status() {
-        let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+        let _runtime_root = crate::config::TestRuntimeRootGuard::new();
         let shared = super::super::make_shared_data_for_tests();
         let channel_id = ChannelId::new(5_464_330);
         let provider = ProviderKind::Claude;
@@ -693,7 +659,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_single_message_completion_footer_producer_threads_sniffed_background_agent_pending()
      {
-        let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
+        let _runtime_root = crate::config::TestRuntimeRootGuard::new();
         for (pending, channel_raw) in [(true, 4_047_211), (false, 4_047_212)] {
             let shared = super::super::make_shared_data_for_tests();
             let gateway = crate::services::discord::gateway::HeadlessGateway;
