@@ -836,119 +836,78 @@ mod dispatch_failure_pg_tests {
 
     #[tokio::test]
     async fn cancelled_run_window_terminalizes_dispatch_and_entry_pg() {
-        let _config = runtime_config_fixture();
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let (run_id, entry_id, dispatch_id) =
-            seed_failure_fixture(&pool, "cancel-window", "dispatched", 3).await;
-        sqlx::query("UPDATE auto_queue_runs SET status = 'cancelled' WHERE id = $1")
-            .bind(&run_id)
-            .execute(&pool)
-            .await
-            .expect("enter real run-cancel window");
-
-        let result_json =
-            dispatch_failure_result("failure during run cancellation", None).to_string();
-        let mut tx = pool.begin().await.expect("begin cancel-window tx");
-        let (outcome, _) = fail_runtime_dispatch_on_pg_tx(
-            &mut tx,
-            &dispatch_id,
-            &result_json,
-            true,
-            "test_cancel_window",
-        )
-        .await
-        .expect("cancel window must not block dispatch termination");
-        tx.commit().await.expect("commit cancel-window failure");
-
-        let state = sqlx::query_as::<_, (String, String, i64, String, i64, i64)>(
-            "SELECT d.status, e.status, e.retry_count, r.status,
-                    (SELECT COUNT(*) FROM dispatch_events WHERE dispatch_id = d.id),
-                    (SELECT COUNT(*) FROM auto_queue_entry_transitions WHERE entry_id = e.id)
-             FROM task_dispatches d
-             JOIN auto_queue_entries e ON e.id = $2
-             JOIN auto_queue_runs r ON r.id = $3
-             WHERE d.id = $1",
-        )
-        .bind(&dispatch_id)
-        .bind(&entry_id)
-        .bind(&run_id)
-        .fetch_one(&pool)
-        .await
-        .expect("load cancel-window state");
-        assert_eq!(outcome, DispatchFailureWriteOutcome::Updated);
-        assert_eq!(
-            state,
+        for (fixture, transition, failure, source, entry_status, run_status) in [
             (
-                "failed".to_string(),
-                "failed".to_string(),
-                1,
-                "cancelled".to_string(),
-                1,
-                1,
-            )
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn restoring_retry_failure_terminalizes_dispatch_and_requeues_entry_pg() {
-        let _config = runtime_config_fixture();
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let (run_id, entry_id, dispatch_id) =
-            seed_failure_fixture(&pool, "restoring-retry", "dispatched", 3).await;
-        sqlx::query("UPDATE auto_queue_runs SET status = 'restoring' WHERE id = $1")
-            .bind(&run_id)
-            .execute(&pool)
-            .await
-            .expect("move run into restore window");
-
-        let result_json = dispatch_failure_result("restore-window failure", None).to_string();
-        let mut tx = pool.begin().await.expect("begin restoring retry tx");
-        let (outcome, _) = fail_runtime_dispatch_on_pg_tx(
-            &mut tx,
-            &dispatch_id,
-            &result_json,
-            true,
-            "test_restoring_retry_dispatch",
-        )
-        .await
-        .expect("reduce restoring dispatch failure");
-        tx.commit().await.expect("commit restoring retry tx");
-
-        let state = sqlx::query_as::<_, (String, String, i64, String, i64, i64)>(
-            "SELECT d.status, e.status, e.retry_count, r.status,
-                    (SELECT COUNT(*) FROM dispatch_events WHERE dispatch_id = d.id),
-                    (SELECT COUNT(*) FROM auto_queue_entry_transitions WHERE entry_id = e.id)
-             FROM task_dispatches d
-             JOIN auto_queue_entries e ON e.id = $2
-             JOIN auto_queue_runs r ON r.id = $3
-             WHERE d.id = $1",
-        )
-        .bind(&dispatch_id)
-        .bind(&entry_id)
-        .bind(&run_id)
-        .fetch_one(&pool)
-        .await
-        .expect("load restoring dispatch failure state");
-        assert_eq!(outcome, DispatchFailureWriteOutcome::Updated);
-        assert_eq!(
-            state,
+                "cancel-window",
+                "UPDATE auto_queue_runs SET status = 'cancelled' WHERE id = $1",
+                "failure during run cancellation",
+                "test_cancel_window",
+                "failed",
+                "cancelled",
+            ),
             (
-                "failed".to_string(),
-                "pending".to_string(),
-                1,
-                "restoring".to_string(),
-                1,
-                1,
-            )
-        );
+                "restoring-retry",
+                "UPDATE auto_queue_runs SET status = 'restoring' WHERE id = $1",
+                "restore-window failure",
+                "test_restoring_retry_dispatch",
+                "pending",
+                "restoring",
+            ),
+        ] {
+            let _config = runtime_config_fixture();
+            let pg_db = TestPostgresDb::create().await;
+            let pool = pg_db.connect_and_migrate().await;
+            let (run_id, entry_id, dispatch_id) =
+                seed_failure_fixture(&pool, fixture, "dispatched", 3).await;
+            sqlx::query(transition)
+                .bind(&run_id)
+                .execute(&pool)
+                .await
+                .expect("enter run transition window");
 
-        pool.close().await;
-        pg_db.drop().await;
+            let result_json = dispatch_failure_result(failure, None).to_string();
+            let mut tx = pool
+                .begin()
+                .await
+                .expect("begin dispatch failure transaction");
+            let (outcome, _) =
+                fail_runtime_dispatch_on_pg_tx(&mut tx, &dispatch_id, &result_json, true, source)
+                    .await
+                    .expect("run transition must not block dispatch termination");
+            tx.commit().await.expect("commit dispatch failure");
+
+            let state = sqlx::query_as::<_, (String, String, i64, String, i64, i64)>(
+                "SELECT d.status, e.status, e.retry_count, r.status,
+                        (SELECT COUNT(*) FROM dispatch_events WHERE dispatch_id = d.id),
+                        (SELECT COUNT(*) FROM auto_queue_entry_transitions WHERE entry_id = e.id)
+                 FROM task_dispatches d
+                 JOIN auto_queue_entries e ON e.id = $2
+                 JOIN auto_queue_runs r ON r.id = $3
+                 WHERE d.id = $1",
+            )
+            .bind(&dispatch_id)
+            .bind(&entry_id)
+            .bind(&run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load dispatch failure state");
+            assert_eq!(outcome, DispatchFailureWriteOutcome::Updated);
+            assert_eq!(
+                state,
+                (
+                    "failed".to_string(),
+                    entry_status.to_string(),
+                    1,
+                    run_status.to_string(),
+                    1,
+                    1,
+                ),
+                "{fixture}"
+            );
+
+            pool.close().await;
+            pg_db.drop().await;
+        }
     }
 
     #[tokio::test]
