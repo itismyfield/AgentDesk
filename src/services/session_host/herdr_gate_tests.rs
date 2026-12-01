@@ -1081,12 +1081,12 @@ mod service {
             let (mut result, witness) = self.inner.call(call);
             if matches!(call.request, HerdrRequest::SessionSnapshot {})
                 && self.gone.load(Ordering::SeqCst)
-                && let Ok(answer) = &mut result
+                && let Ok(snapshot_reply) = &mut result
                 && let Ok(
                     crate::services::session_host::herdr_for_test::model::HerdrResult::SessionSnapshot {
                         snapshot,
                     },
-                ) = &mut answer.body
+                ) = &mut snapshot_reply.body
             {
                 snapshot.panes.clear();
             }
