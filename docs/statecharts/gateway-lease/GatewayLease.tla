@@ -16,7 +16,7 @@ VARIABLES lease, pRt, nRt, blocker, queued, pRestarts, nRestarts
 vars == <<lease, pRt, nRt, blocker, queued, pRestarts, nRestarts>>
 
 PStates == {"down", "booting", "dead", "waiting", "serving"}
-NStates == {"down", "booting", "yielding", "serving", "standby"}
+NStates == {"down", "booting", "yielding", "graceExpired", "serving", "standby"}
 
 TypeOK == /\ lease \in {"free", "P", "N"} /\ pRt \in PStates /\ nRt \in NStates
           /\ blocker \in {"none", "busy", "refused"} /\ queued \in BOOLEAN
@@ -24,8 +24,9 @@ TypeOK == /\ lease \in {"free", "P", "N"} /\ pRt \in PStates /\ nRt \in NStates
 Init == /\ lease = "P" /\ pRt = "serving" /\ nRt = "standby"
         /\ blocker = "none" /\ queued = FALSE /\ pRestarts = 0 /\ nRestarts = 0
 
-\* P advertises `discord_gateway.waiting_providers` only from acquire_as_preferred_gateway.
+\* The backend keeps advertising the same provider after P acquires.
 PWaiting == pRt = "waiting"
+PAdvertises == PWaiting \/ pRt = "serving"
 
 \* ---- preferred node P ----
 \* Restart (deploy, restart skill). It may leave a native record whose boot restore refuses.
@@ -60,17 +61,21 @@ NRestart == /\ nRestarts < MaxRestarts /\ nRt # "down"
             /\ UNCHANGED <<pRt, blocker, queued, pRestarts>>
 NBoot == /\ nRt = "down" /\ nRt' = "booting"
          /\ UNCHANGED <<lease, pRt, blocker, queued, pRestarts, nRestarts>>
-\* yield_to_preferred_gateway: stand by only when P advertises the waiter.
+\* The normal advisory-lock attempt decides between serving and standby.
+NTryLock == IF lease = "free" THEN nRt' = "serving" /\ lease' = "N"
+            ELSE nRt' = "standby" /\ UNCHANGED lease
+\* #8520: N checks the holder at boot and on each yield poll, including the deadline.
 NStart == /\ nRt = "booting"
-          /\ IF PWaiting THEN nRt' = "yielding" /\ UNCHANGED lease
-             ELSE IF lease = "free" THEN nRt' = "serving" /\ lease' = "N"
-             ELSE nRt' = "standby" /\ UNCHANGED lease
+          /\ IF PAdvertises /\ lease # "P" THEN nRt' = "yielding" /\ UNCHANGED lease
+             ELSE NTryLock
           /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts>>
-\* Yield wait ends (P took it, stopped waiting, or the 90s grace ran out).
+\* While P is still waiting, earlier polls stutter. graceExpired represents the timeout WARN.
 NYieldEnd == /\ nRt = "yielding"
-             /\ IF lease = "free" THEN nRt' = "serving" /\ lease' = "N"
-                ELSE nRt' = "standby" /\ UNCHANGED lease
+             /\ IF PAdvertises /\ lease # "P" THEN nRt' = "graceExpired" /\ UNCHANGED lease
+                ELSE NTryLock
              /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts>>
+NAfterGrace == /\ nRt = "graceExpired" /\ NTryLock
+               /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts>>
 \* spawn_standby_gateway_retry: a standby takes a freed lock.
 NStandbyTake == /\ nRt = "standby" /\ lease = "free" /\ nRt' = "serving" /\ lease' = "N"
                 /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts>>
@@ -87,18 +92,21 @@ Deliver == /\ queued /\ lease = "P" /\ pRt = "serving" /\ queued' = FALSE
            /\ UNCHANGED <<lease, pRt, nRt, blocker, pRestarts, nRestarts>>
 
 Next == \/ PRestart \/ PBoot \/ PPrepare \/ PRefuse \/ PAcquire \/ ClearBlocker
-        \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NStandbyTake \/ NKeepaliveYield
+        \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NAfterGrace \/ NStandbyTake \/ NKeepaliveYield
         \/ Arrive \/ Deliver
 
 \* PAcquire is strong-fair: the lock is free only between N's unlock and N's own retry.
 Spec == Init /\ [][Next]_vars
         /\ WF_vars(PBoot) /\ WF_vars(PPrepare) /\ WF_vars(PRefuse) /\ SF_vars(PAcquire)
         /\ WF_vars(ClearBlocker) /\ WF_vars(NBoot) /\ WF_vars(NStart) /\ WF_vars(NYieldEnd)
-        /\ WF_vars(NStandbyTake) /\ WF_vars(NKeepaliveYield) /\ WF_vars(Deliver)
+        /\ WF_vars(NAfterGrace) /\ WF_vars(NStandbyTake) /\ WF_vars(NKeepaliveYield) /\ WF_vars(Deliver)
 
 \* ---- rules ----
 LeaseMatchesRuntime == /\ (lease = "P") <=> (pRt = "serving")
                        /\ (lease = "N") <=> (nRt = "serving")
+
+\* A yield decision made while P holds the lease settles directly as standby.
+PreferredHolderSettles == [][((NStart \/ NYieldEnd) /\ lease = "P") => (nRt' = "standby")]_vars
 
 \* While the preferred node is online, the lease ends up and stays on it.
 LeaseReturnsToPreferred == <>[](lease = "P")
