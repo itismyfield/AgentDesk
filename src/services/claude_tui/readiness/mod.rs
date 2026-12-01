@@ -334,7 +334,11 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
                     (terminal && after_clear && recovered && after_pending && after_continuation)
                         || (entry.start_open() && tail.empty && blocked.is_none())
                 }
-                None => entry.start_open() && entry.file.is_none() && !source.path.exists(),
+                None => {
+                    entry.start_open()
+                        && entry.file.is_none()
+                        && matches!(source.path.try_exists(), Ok(false))
+                }
             })
             // A resumed run's terminal is its own; the old history's never settles it.
             && entry.resumed.is_none_or(|(floor, _)| {
@@ -420,6 +424,9 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
         drop(state);
         clear::release(&proof.source, proof.clear.as_ref());
         return None;
+    }
+    if entry.clear_start && proof.stamp.is_none() && entry.cleared.is_none() {
+        entry.cleared = Some(0);
     }
     entry.revision += 1;
     entry.pending = Some((proof.stamp.as_ref().map_or(0, |s| s.len), entry.revision));
