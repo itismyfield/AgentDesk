@@ -241,12 +241,17 @@ fn only_human_turns_with_the_switch_on_take_the_acp_path() {
     ] {
         // Each row is a new boot; the reload after it must not move the running session.
         let mut config = crate::config::Config::default();
+        assert!(!config.agy_acp.enabled);
         config.agy_acp.enabled = enabled;
         crate::services::agy_acp::install(&config);
         config.agy_acp.enabled = !enabled;
         crate::config_live_reload::install(config);
         let dir = root.path().join(case);
         std::fs::create_dir(&dir).unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR", runtime.path(),
+        );
         let mut input =
             AgyForeground::from_claim(source, TurnKind::Foreground, true, &state, &cancel, human)
                 .unwrap();
@@ -269,5 +274,9 @@ fn only_human_turns_with_the_switch_on_take_the_acp_path() {
             .any(|message| matches!(message, StreamMessage::Done { .. }));
         assert_eq!((spawned, done), (acp, acp), "{case}");
         assert_eq!(result.is_ok(), acp, "{case}: {result:?}");
+        if !enabled {
+            assert_eq!(result.unwrap_err(), "UnsupportedToolPolicy: Antigravity restricted tool policy is not proven");
+            assert!(runtime.path().read_dir().unwrap().next().is_none());
+        }
     }
 }

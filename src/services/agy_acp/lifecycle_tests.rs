@@ -697,3 +697,163 @@ fn boot_sweep_clears_only_the_recorded_group_and_holds_on_probe_errors() {
     assert_eq!((result, messages.len()), (Ok(()), 2));
     assert!(group_gone(pid));
 }
+
+#[cfg(test)]
+mod recorded_relay {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::Stdio;
+
+    use serde_json::json;
+    use tokio::process::Command;
+    use uuid::Uuid;
+
+    use super::WAIT_CAP;
+    use crate::services::agy_acp::relay::{
+        Action, Controller, Direction, Entry, Header, LOG, Prefix, Record, Relay, SOCKET,
+    };
+    use crate::services::tui_o::store::fault::{self, Keep, Step};
+
+    fn header() -> Header {
+        Header::new(41, Uuid::new_v4(), "config-A".into())
+    }
+
+    fn action(cause: u64, key: &str, raw: &[u8]) -> Action {
+        Action {
+            key: key.into(),
+            cause,
+            members: vec!["input-A".into()],
+            direction: Direction::Request,
+            rpc_id: Some(json!(1)),
+            raw: raw.into(),
+        }
+    }
+
+    fn rows(dir: &Path, id: &Header, end: u64) -> Vec<Entry> {
+        let mut reader = Prefix::open(dir, id).unwrap();
+        let mut rows = Vec::new();
+        while let Some(row) = reader.next_until(end).unwrap() {
+            rows.push(row);
+        }
+        rows
+    }
+
+    fn start(dir: &Path, id: &Header, script: &str) -> tokio::task::JoinHandle<std::io::Result<()>> {
+        let relay = Relay::create(dir, id.clone()).unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        tokio::spawn(relay.run(child))
+    }
+
+    #[tokio::test]
+    async fn blocked_stdin_and_detach_preserve_accepted_work_across_barrier() {
+        tokio::time::timeout(WAIT_CAP, async {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tmp.path().join("episode");
+            let id = header();
+            let server = start(&dir, &id, "while [ ! -f go ]; do sleep 0.02; done; exec head -c 2097153 > received");
+            let mut old = Controller::attach(&dir, &id).await.unwrap();
+            let intent = json!({"source":"input-A","text":"first\nsecond", "turn":17});
+            let cause = old.intent(intent.clone()).await.unwrap().start;
+            let mut raw = vec![b'x'; 2 << 20];
+            raw.push(b'\n');
+            let sent = action(cause, "prompt/A", &raw);
+            let accepted = old.accept(sent.clone()).await.unwrap();
+
+            // An unrelated or incompatible attachment cannot revoke the current seat.
+            assert!(Controller::attach(&dir, &header()).await.is_err());
+            old.frontier().await.unwrap();
+            let mut current = Controller::attach(&dir, &id).await.unwrap();
+            let frozen = rows(&dir, &id, current.barrier().end);
+            assert!(matches!(&frozen.last().unwrap().record, Record::Barrier { frozen_epoch: 1, epoch: 2 }));
+            assert!(frozen.iter().any(|row| matches!(&row.record, Record::Intent { body, .. } if body == &intent)));
+            assert!(frozen.iter().any(|row| row.span == accepted && matches!(&row.record, Record::Accepted { action, .. } if action == &sent)));
+            assert!(!frozen.iter().any(|row| matches!(row.record, Record::WriteResult { .. })));
+            assert!(old.intent(json!("stale")).await.is_err());
+            assert!(current.accept(sent).await.is_err());
+            drop(old);
+            drop(current);
+            std::fs::write(dir.join("go"), []).unwrap();
+            server.await.unwrap().unwrap();
+            let end = std::fs::metadata(dir.join(LOG)).unwrap().len();
+            assert!(rows(&dir, &id, end).iter().any(|row| matches!(row.record,
+                Record::WriteResult { accepted_start, complete: true } if accepted_start == accepted.start)));
+            assert_eq!(std::fs::read(dir.join("received")).unwrap(), raw);
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stdout_and_exit_remain_checkable_after_controller_disconnects() {
+        tokio::time::timeout(WAIT_CAP, async {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tmp.path().join("episode");
+            let id = header();
+            let server = start(&dir, &id, r#"read line; printf '\377\000\r\nlast'; exit 7"#);
+            assert!(Relay::create(&dir, id.clone()).is_err());
+            let mut client = Controller::attach(&dir, &id).await.unwrap();
+            let source = client.intent(json!("go")).await.unwrap();
+            client.accept(action(source.start, "go", b"go\n")).await.unwrap();
+            drop(client);
+            server.await.unwrap().unwrap();
+            for (path, mode) in [(&dir, 0o700), (&dir.join(LOG), 0o600)] {
+                assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, mode);
+            }
+            let end = std::fs::metadata(dir.join(LOG)).unwrap().len();
+            let all = rows(&dir, &id, end);
+            let raw: Vec<_> = all.iter().filter_map(|row| match &row.record {
+                Record::Inbound { raw } => Some(raw.as_slice()), _ => None,
+            }).collect();
+            assert_eq!(raw, [b"\xff\0\r\n".as_slice(), b"last"]);
+            assert!(all.iter().any(|row| matches!(row.record, Record::Exit { code: Some(7), .. })));
+            assert!(matches!(all.last().unwrap().record, Record::Seal));
+            assert!(all.windows(2).all(|pair| pair[0].span.end == pair[1].span.start));
+            assert!(Prefix::open(&dir, &header()).is_err());
+
+            let bad = source.end - 1;
+            let mut file = std::fs::OpenOptions::new().read(true).write(true).open(dir.join(LOG)).unwrap();
+            file.seek(SeekFrom::Start(bad)).unwrap();
+            let mut byte = [0];
+            file.read_exact(&mut byte).unwrap();
+            file.seek(SeekFrom::Start(bad)).unwrap();
+            file.write_all(&[byte[0] ^ 1]).unwrap();
+            let mut reader = Prefix::open(&dir, &id).unwrap();
+            while reader.position() < source.start {
+                reader.next_until(end).unwrap().unwrap();
+            }
+            assert!(reader.next_until(end).is_err());
+            assert!(reader.next_until(end).is_err());
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn torn_accept_is_neither_public_nor_sent() {
+        tokio::time::timeout(WAIT_CAP, async {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tmp.path().join("episode");
+            let id = header();
+            let server = start(&dir, &id, "read line && echo unexpected > received");
+            assert_eq!(std::fs::metadata(dir.join(SOCKET)).unwrap().permissions().mode() & 0o777, 0o600);
+            let mut client = Controller::attach(&dir, &id).await.unwrap();
+            let source = client.intent(json!("A")).await.unwrap();
+            let _fault = fault::plant(&dir, Step::Append(Keep::Half), std::io::ErrorKind::Other, Some(1));
+            assert!(client.accept(action(source.start, "A", b"A\n")).await.is_err());
+            assert!(Controller::attach(&dir, &id).await.is_err());
+            let physical = std::fs::metadata(dir.join(LOG)).unwrap().len();
+            assert!(physical > source.end);
+            let mut reader = Prefix::open(&dir, &id).unwrap();
+            while reader.next_until(source.end).unwrap().is_some() {}
+            assert!(reader.next_until(physical).is_err());
+            assert_eq!(reader.position(), source.end);
+            assert!(!dir.join("received").exists());
+            server.abort();
+            let _ = server.await;
+        }).await.unwrap();
+    }
+}
