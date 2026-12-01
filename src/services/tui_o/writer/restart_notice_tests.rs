@@ -93,6 +93,7 @@ async fn a_prepared_notice_is_settled_never_created_after_a_crash() {
         let anchor_id = store.ledger().anchor();
         store
             .append_ledger(LedgerEntry::Prepared {
+                reply_to: None,
                 serial: 0,
                 unit_key: key,
                 piece_index: 0,

@@ -60,7 +60,7 @@ impl Projection {
                 }
             }
         }
-        let mut placed: Vec<(usize, bool, u64)> = Vec::new();
+        let mut placed: Vec<(usize, bool, u64, u64)> = Vec::new();
         for (_, ticket, at) in &members {
             let (Some(at), Some(anchor)) = (at, anchor_of(ticket)) else {
                 continue;
@@ -80,10 +80,10 @@ impl Projection {
                 },
             };
             if let Some((index, opener)) = place {
-                placed.push((index, opener, anchor));
+                placed.push((index, opener, anchor, *at));
             }
         }
-        for (index, opener, anchor) in placed {
+        for (index, opener, anchor, at) in placed {
             let run = &mut runs[index];
             if opener && run.opener.is_none() && !run.contested {
                 run.opener = Some(anchor);
@@ -91,8 +91,8 @@ impl Projection {
                 // Two openers for one run leave it without one rather than guess.
                 run.contested = true;
                 run.opener = None;
-            } else if !run.joined.contains(&anchor) {
-                run.joined.push(anchor);
+            } else if !run.joined.iter().any(|(j, _)| *j == anchor) {
+                run.joined.push((anchor, at));
             }
         }
         Ok(runs)

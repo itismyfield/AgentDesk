@@ -571,6 +571,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             anchor_id,
                             epoch,
                             local_retry: local_retry.clone(),
+                            reply_to: Some(reply_to),
                         };
                         let origin = piece.output_origin.clone();
                         prepared::append_origins(store, serial, origin, reply_to)
@@ -923,6 +924,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
             anchor_id,
             epoch,
             local_retry: None,
+            reply_to: Some(reply),
         };
         // As for an original: a failed append created no request, and recovery may drop it.
         if let Err(error) = self.store.append_ledger(prepared()) {

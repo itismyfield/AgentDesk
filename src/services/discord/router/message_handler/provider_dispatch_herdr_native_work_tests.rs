@@ -8,6 +8,195 @@ const WORK: &str = "native-http-work";
 const PROBE: &str = "native-completion-watcher-offset";
 type WorkCalls = Arc<Mutex<Vec<(axum::http::Method, StatusCode)>>>;
 
+#[test]
+fn unicode_line_separator_settles_before_the_next_human_delivery_pg() {
+    line_separator_settles(SeparatorLocation::Body);
+}
+
+#[test]
+fn reply_context_line_separator_settles_before_the_next_human_delivery_pg() {
+    line_separator_settles(SeparatorLocation::ReplyContext);
+}
+
+#[derive(Clone, Copy)]
+enum SeparatorLocation {
+    Body,
+    ReplyContext,
+}
+
+fn line_separator_settles(location: SeparatorLocation) {
+    use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
+    use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
+    use discord::router::message_handler::provider_dispatch::{OwnerTurn, wake_drive_for_test};
+
+    const ORIGINAL: &str = "첫 줄\n둘째 줄\u{2028}셋째 줄";
+    const RECORDED: &str = "첫 줄\n둘째 줄\n셋째 줄";
+    const REPLY_BODY: &str = "인용에 답합니다.";
+    let tag = match location {
+        SeparatorLocation::Body => "native-unicode-line-separator",
+        SeparatorLocation::ReplyContext => "native-reply-context-line-separator",
+    };
+    let fx = Fixture::new(tag, None);
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::new(&fx, &started);
+    let first_row = uuid();
+    let (session, path, first_uuid) = (
+        started.session.clone(),
+        started.path.clone(),
+        first_row.clone(),
+    );
+    let mut pasted = String::new();
+    let mut submitted = 0;
+    fx.rig.on_send(move |params| {
+        if let Some(text) = params["text"].as_str() {
+            pasted = text
+                .trim_start_matches("\u{1b}[200~")
+                .trim_end_matches("\u{1b}[201~")
+                .to_owned();
+        }
+        if params["keys"] == json!(["enter"]) {
+            submitted += 1;
+            let (row, content) = if submitted == 1 {
+                let content = match location {
+                    SeparatorLocation::Body => {
+                        let prefix = pasted
+                            .strip_suffix(ORIGINAL)
+                            .or_else(|| pasted.strip_suffix(RECORDED))
+                            .expect("the first paste carries the human input");
+                        assert!(prefix.ends_with(" (ID: 7)]\n"));
+                        format!("{prefix}{RECORDED}")
+                    }
+                    SeparatorLocation::ReplyContext => {
+                        let (prefix, suffix) = pasted
+                            .split_once(ORIGINAL)
+                            .or_else(|| pasted.split_once(RECORDED))
+                            .expect("the first paste carries the reply context");
+                        assert!(suffix.ends_with(&format!(" (ID: 7)] {REPLY_BODY}")));
+                        format!("{prefix}{RECORDED}{suffix}")
+                    }
+                };
+                (first_uuid.clone(), content)
+            } else {
+                (uuid(), std::mem::take(&mut pasted))
+            };
+            let now = chrono::Utc::now().to_rfc3339();
+            append(
+                &path,
+                &[
+                    json!({"type":"user","uuid":row,"sessionId":session,"timestamp":now,
+                "message":{"role":"user","content":content}}),
+                ],
+            );
+            finish_answer(&path, &session, submitted);
+        }
+    });
+
+    intake.runtime.block_on(async {
+        let api = app(&fx, &intake).await;
+        let mut events =
+            discord::turn_completion_events::subscribe_turn_completion_events(&intake.shared);
+        let turn_id: u64 = match location {
+            SeparatorLocation::Body => {
+                let request = Request::builder()
+                    .method("POST")
+                    .uri("/agents/busy-entry/turn/deliver")
+                    .header("content-type", "application/json")
+                    .extension(crate::server::routes::auth::loopback_peer())
+                    .body(Body::from(
+                        json!({"text":ORIGINAL,"source":"imessage","origin_id":"unicode-first",
+                        "author_discord_user_id":"7"})
+                        .to_string(),
+                    ))
+                    .unwrap();
+                let first = discord::OWNER_ADOPTS_FOR_TEST
+                    .scope(true, api.clone().oneshot(request))
+                    .await
+                    .unwrap();
+                let status = first.status();
+                let body = to_bytes(first.into_body(), 1 << 20).await.unwrap();
+                let reply: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(status, StatusCode::OK, "{reply}");
+                reply["turn_id"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit_once(':')
+                    .unwrap()
+                    .1
+                    .parse()
+                    .unwrap()
+            }
+            SeparatorLocation::ReplyContext => {
+                let reply_context = RetryPromptContext::raw(Some(ORIGINAL.into()))
+                    .encode()
+                    .unwrap();
+                let original: PendingQueueItem = serde_json::from_value(json!({
+                    "author_id": 7, "message_id": MESSAGE, "channel_id": CHANNEL,
+                    "source_message_ids": [MESSAGE], "queued_generation": 1,
+                    "text": REPLY_BODY, "reply_context": reply_context, "has_reply_boundary": true
+                }))
+                .unwrap();
+                assert!(matches!(
+                    admit(&intake.mailbox, &original, AdmissionTicket::new()).await,
+                    OwnerAdmission::Accepted(_)
+                ));
+                wake_drive_for_test(&intake.shared, ChannelId::new(CHANNEL));
+                MESSAGE
+            }
+        };
+        tokio::time::timeout(LIMIT, async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.channel_id.get() == CHANNEL
+                    && event.turn_id == Some(turn_id)
+                    && event.queue_is_eligible()
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the Claude transcript must release the first turn");
+        let history = Registry::runtime().unwrap();
+        let registration = history
+            .native_classification_for_channel(CHANNEL)
+            .unwrap()
+            .registrations
+            .into_iter()
+            .find(|r| {
+                r.ticket
+                    .owning_episode
+                    .as_ref()
+                    .is_some_and(|episode| episode.user_message_id == turn_id)
+            })
+            .expect("the first native registration");
+        assert_eq!(registration.receipts, [first_row]);
+        let settled = history
+            .native_settlement(&registration.namespace, &registration.ticket)
+            .unwrap();
+        assert_eq!(settled.outcome.unwrap().disposition, Disposition::Executed);
+        assert!(settled.cleanup_complete);
+        completed(&intake, 1).await;
+
+        let before_next = OwnerTurn::drive_results(CHANNEL).len();
+        let (status, reply) = call(&api, "deliver", "unicode-next").await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        completed(&intake, 2).await;
+        let sends = fx.rig.sends();
+        assert_eq!(sends.len(), before + 4);
+        assert!(sends[before + 2]["text"].as_str().unwrap().contains(INPUT));
+        assert_eq!(sends[before + 3]["keys"], json!(["enter"]));
+        assert!(
+            OwnerTurn::drive_results(CHANNEL)[before_next..]
+                .iter()
+                .all(|result| !result.contains("busy_source_unavailable"))
+        );
+    });
+}
+
 async fn work_state(pool: &PgPool) -> (String, Option<String>, Option<String>, i64) {
     sqlx::query_as(
         "SELECT status, result::jsonb->>'completion_source', result::jsonb->>'completed_commit',

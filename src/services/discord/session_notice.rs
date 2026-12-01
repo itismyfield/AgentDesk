@@ -2,6 +2,7 @@
 
 use super::tui_task_card;
 use crate::domain::provider::ProviderKind;
+use crate::utils::format::normalize_line_separators;
 use poise::serenity_prelude::{ChannelId, Http};
 use std::sync::Arc;
 
@@ -12,9 +13,7 @@ mod input_notice_memo;
 pub mod observed_prompt_decision;
 
 pub fn preview(text: &str) -> String {
-    let text = tui_task_card::strip_terminal_controls(text)
-        .replace("\r\n", "\n")
-        .replace(['\r', '\u{2028}', '\u{2029}'], "\n");
+    let text = normalize_line_separators(&tui_task_card::strip_terminal_controls(text));
     let mut lines = text.trim().lines();
     let first = lines
         .next()

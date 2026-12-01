@@ -379,6 +379,7 @@ async fn posted_legacy_notice_is_never_reclassified_as_debt_on_the_next_poll_or_
     );
     writer
         .record(LedgerEntry::Prepared {
+            reply_to: None,
             serial: 0,
             unit_key: key.clone(),
             piece_index: 0,

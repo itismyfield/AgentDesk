@@ -26,11 +26,12 @@ pub(in crate::services::discord) fn render_turn(input: TurnContext<'_>) -> Strin
     }
     let user_input =
         wrap_user_prompt_with_author(input.author_name, input.author_id, input.user_input);
-    crate::services::provider::compact_resumed_provider_turn_prompt(
+    let prompt = crate::services::provider::compact_resumed_provider_turn_prompt(
         input.provider,
         input.session_id,
         render_input_chunks(input.uploads, chunks, user_input),
-    )
+    );
+    crate::utils::format::normalize_line_separators(&prompt)
 }
 
 /// Input chunks have one ordering regardless of the transport's outer author frame.
