@@ -218,10 +218,6 @@ pub async fn revoke_notice_author_for_test(shared: &SharedData) {
     shared.settings.write().await.allowed_user_ids.clear();
 }
 
-// Keep the parent fixture path available to tests on every platform.
-#[cfg(not(unix))]
-const _: fn(&SharedData, &str) -> Option<ChannelId> = super::resume_owner_channel_for_tests;
-
 /// Moves a file's mtime into the past so any rewrite is visible as an mtime change.
 pub fn age_file(path: &std::path::Path, secs: i64) {
     let at = chrono::Utc::now().timestamp() - secs;

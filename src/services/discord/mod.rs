@@ -159,6 +159,9 @@ pub(crate) use test_fixtures::{
 };
 #[cfg(test)]
 pub(crate) use test_fixtures::{register_resume_watcher_for_tests, resume_owner_channel_for_tests};
+// Keep the parent fixture path available to tests on every platform.
+#[cfg(all(test, not(unix)))]
+const _: fn(&SharedData, &str) -> Option<ChannelId> = resume_owner_channel_for_tests;
 
 use adk_discord::services::discord::turn_completion_events;
 #[cfg(test)]
