@@ -764,15 +764,38 @@ enum Wait {
 /// Whether a start must wait for its pane's idle: a turn AgentDesk did not start holds the channel,
 /// or the pane the start would take runs a native turn, cannot be read or cannot be named yet.
 async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
-    if !crate::services::discord::turn_finalizer::native_prepare::boot_ready(shared, channel).await
-    {
-        return Wait::Event(Screen::Unknown);
-    }
+    use crate::services::discord::receipt_settle::settle_marked_row;
+    use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
+    use crate::services::discord::turn_finalizer::native_prepare::boot_ready;
     use crate::services::discord::turn_presence::activity::{Activity, activity_now};
+    if !boot_ready(shared, channel).await {
+        // An earlier execution may exit without retiring or changing its native input's ledger.
+        let shared = shared.clone();
+        let read = move || {
+            if tokio::runtime::Handle::current().block_on(boot_ready(&shared, channel)) {
+                Screen::Ready
+            } else {
+                Screen::Unknown
+            }
+        };
+        return Wait::Watch(Screen::Unknown, Box::new(read));
+    }
     let (provider, id) = (&shared.provider, channel.get());
-    if let Some(cause) = start_wait::durable_hold(provider, id) {
+    let mut hold = start_wait::durable_hold(provider, id);
+    if hold == Some(Screen::Unknown) && settle_marked_row(shared, provider, id).await {
+        // A concurrent successor keeps its own hold.
+        hold = start_wait::durable_hold(provider, id);
+    }
+    if let Some(cause) = hold {
         if cause == Screen::Unknown {
             start_wait::wake_after_row(shared, channel);
+            herdr_server_replaced::demand(shared, id);
+            herdr_row_end::request_row_end(
+                shared,
+                provider,
+                channel,
+                herdr_row_end::RowEndAsk::Input,
+            );
         }
         return Wait::Event(cause);
     }

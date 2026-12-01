@@ -264,6 +264,16 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         assert!(events(&rig.renderer).is_empty());
         assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
         orphan.assert_bound().await;
+        for event in launches.try_iter() {
+            match event {
+                RootRecoveryDriveEvent::Handoff(_, held) => {
+                    assert_eq!(held, Err(START_WAITS.into()))
+                }
+                RootRecoveryDriveEvent::Launch { .. } => {
+                    panic!("claimed the start while its provider was alive")
+                }
+            }
+        }
         orphan.exit_provider();
         assert!(native_prepare::boot_ready(&rig.shared, rig.channel).await);
         let transcript = rig.transcript.clone();
