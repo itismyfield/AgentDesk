@@ -37,19 +37,18 @@ async fn placeholder_deletes(anchored: bool, cancelled: bool) -> (usize, bool) {
 
 #[tokio::test]
 async fn an_anchorless_o_turn_completes_without_deleting_anything() {
-    for cancelled in [false, true] {
-        let (deletes, committed) = placeholder_deletes(false, cancelled).await;
-        assert_eq!(deletes, 0, "cancelled={cancelled}: no message to delete");
-        assert!(committed, "cancelled={cancelled}: the turn still settles");
-    }
-}
-
-#[tokio::test]
-async fn an_anchored_o_turn_still_deletes_its_own_placeholder() {
-    for cancelled in [false, true] {
-        let (deletes, committed) = placeholder_deletes(true, cancelled).await;
-        assert_eq!(deletes, 1, "cancelled={cancelled}: the placeholder goes");
-        assert!(committed, "cancelled={cancelled}");
+    for (anchored, expected_deletes) in [(false, 0), (true, 1)] {
+        for cancelled in [false, true] {
+            let (deletes, committed) = placeholder_deletes(anchored, cancelled).await;
+            assert_eq!(
+                deletes, expected_deletes,
+                "anchored={anchored}, cancelled={cancelled}"
+            );
+            assert!(
+                committed,
+                "anchored={anchored}, cancelled={cancelled}: the turn still settles"
+            );
+        }
     }
 }
 
@@ -127,10 +126,6 @@ async fn anchorless_notice(prompt_too_long: bool) {
 #[tokio::test]
 async fn an_anchorless_turn_mode_failure_notice_is_one_reply() {
     anchorless_notice(false).await;
-}
-
-#[tokio::test]
-async fn an_anchorless_turn_mode_prompt_too_long_notice_is_one_reply() {
     anchorless_notice(true).await;
 }
 

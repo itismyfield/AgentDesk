@@ -14,23 +14,17 @@ mod tests {
 
     #[test]
     fn disconnected_empty_response_explains_recovery_and_next_actions() {
-        let response = empty_response_guidance(true);
-
-        assert!(response.contains("프로세스가 응답을 만들기 전에 종료"));
-        assert!(response.contains("자동 복구"));
-        assert!(response.contains("다시 시도"));
-        assert!(response.contains("`!clear`"));
-        assert!(!response.contains("(No response"));
+        for (disconnected, explanation) in [
+            (true, "프로세스가 응답을 만들기 전에 종료"),
+            (false, "응답 내용 없이 턴을 종료"),
+        ] {
+            let response = empty_response_guidance(disconnected);
+            assert!(response.contains(explanation), "{response}");
+            assert!(response.contains("자동 복구"));
+            assert!(response.contains("다시 시도"));
+            assert!(response.contains("`!clear`"));
+            assert!(!response.contains("(No response"));
+        }
     }
 
-    #[test]
-    fn completed_empty_response_explains_recovery_and_next_actions() {
-        let response = empty_response_guidance(false);
-
-        assert!(response.contains("응답 내용 없이 턴을 종료"));
-        assert!(response.contains("자동 복구"));
-        assert!(response.contains("다시 시도"));
-        assert!(response.contains("`!clear`"));
-        assert!(!response.contains("(No response"));
-    }
 }

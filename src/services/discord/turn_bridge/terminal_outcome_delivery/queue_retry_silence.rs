@@ -64,14 +64,17 @@ mod tests {
     }
 
     #[test]
-    fn busy_readiness_timeout_keeps_notice_deliverable() {
-        assert!(!should_silence_requeued_response(true, true, false));
-    }
-
-    #[test]
     fn other_requeue_paths_keep_legacy_silencing() {
-        assert!(should_silence_requeued_response(true, false, false));
-        assert!(!should_silence_requeued_response(true, false, true));
+        for (busy_timeout, queue_card, expected) in [
+            (true, false, false),
+            (false, false, true),
+            (false, true, false),
+        ] {
+            assert_eq!(
+                should_silence_requeued_response(true, busy_timeout, queue_card),
+                expected
+            );
+        }
     }
 
     /// #5938 r2 P1-2. Driven through the REAL `apply`, so deleting its

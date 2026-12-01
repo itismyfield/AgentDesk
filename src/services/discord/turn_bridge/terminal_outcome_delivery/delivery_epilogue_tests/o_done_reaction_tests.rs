@@ -144,7 +144,6 @@ async fn confirmed_o_turn(consumed: bool, fail_completion: bool) -> Vec<(char, b
 #[tokio::test]
 async fn confirmed_o_turn_marks_done_once_without_removing_done() {
     let ops = confirmed_o_turn(false, false).await;
-    println!("user message reaction ops: {ops:?}");
     let first_done = ops
         .iter()
         .position(|op| *op == ('✅', true))
@@ -158,29 +157,15 @@ async fn confirmed_o_turn_marks_done_once_without_removing_done() {
         0,
         "{ops:?}"
     );
-    assert_eq!(
-        ops.iter().filter(|op| **op == ('✅', true)).count(),
-        1,
-        "{ops:?}"
-    );
-}
-
-#[tokio::test]
-async fn consumed_o_turn_still_marks_done_when_epilogue_has_no_body() {
-    let ops = confirmed_o_turn(true, false).await;
-    assert_eq!(
-        ops.iter().filter(|op| **op == ('✅', true)).count(),
-        1,
-        "{ops:?}"
-    );
-}
-
-#[tokio::test]
-async fn failed_epilogue_completion_still_retries_o_done() {
-    let ops = confirmed_o_turn(false, true).await;
-    assert_eq!(
-        ops.iter().filter(|op| **op == ('✅', true)).count(),
-        2,
-        "{ops:?}"
-    );
+    for (ops, expected) in [
+        (ops, 1),
+        (confirmed_o_turn(true, false).await, 1),
+        (confirmed_o_turn(false, true).await, 2),
+    ] {
+        assert_eq!(
+            ops.iter().filter(|op| **op == ('✅', true)).count(),
+            expected,
+            "{ops:?}"
+        );
+    }
 }
