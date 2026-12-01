@@ -319,3 +319,164 @@ async fn start_failure_retained_schedule_closes_without_fallback_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+/// One fire of a push_raw message the owner accepted, as the poller lists it.
+async fn accepted(
+    name: &str,
+) -> (
+    TestPostgresDb,
+    PgPool,
+    ChannelMailboxHandle,
+    RunningAgentDelivery,
+) {
+    let (db, pool) = create_test_pool(name, "owner fire").await;
+    insert_one_shot_agent_message(&pool, "lost-agent", "push_raw").await;
+    sqlx::query("UPDATE agents SET provider='claude',discord_channel_cc='123456789'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let fire = claim_one(&pool, "owner-worker").await;
+    let handle = scheduled_owner("accepted-owner.json").await.0;
+    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    let registry = HealthRegistry::new();
+    let start = start_agent_turn(&pool, &registry, &fire);
+    let started = owner_input::OWNER.scope(handle.clone(), start).await;
+    assert!(matches!(
+        started.unwrap(),
+        AgentTurnStartDisposition::Accepted
+    ));
+    let listed = db::list_running_agent_deliveries_pg(&pool, "owner-poller", LEASE_SECS, 10).await;
+    let running = listed.unwrap().pop().unwrap();
+    (db, pool, handle, running)
+}
+
+async fn scheduled_owner(file: &str) -> (ChannelMailboxHandle, std::path::PathBuf) {
+    let path = discord_pending_queue_root().unwrap().join(file);
+    let handle = ChannelMailboxRegistry::default().handle(ChannelId::new(123456789));
+    let adopted = handle.v2_adopt(path.clone(), "scheduled-owner".into());
+    adopted.await.unwrap();
+    (handle, path)
+}
+
+async fn stored(pool: &PgPool) -> (String, Option<i64>, String, String) {
+    sqlx::query_as("SELECT d.status,d.fallback_outbox_id,d.error,m.status FROM scheduled_message_deliveries d JOIN scheduled_messages m ON m.id=d.scheduled_message_id")
+        .fetch_one(pool).await.unwrap()
+}
+
+/// A 10 s readiness refusal, before or after its reserve, fails its own fire once and no other.
+#[tokio::test]
+async fn readiness_refused_schedule_closes_without_delivery_or_retry_pg() {
+    use crate::services::claude_tui::owner_input::{capture_scope, vetoed};
+    use crate::services::engine_runtime::health_port::owner_input::owner_input_actor;
+    for leaf in [false, true] {
+        let _root = TestRuntimeRootGuard::new();
+        let (db, pool, handle, running) = accepted("smsg_owner_refused").await;
+        if leaf {
+            handle
+                .v2_reserve_head_for_tests("leaf", false)
+                .await
+                .unwrap();
+        }
+        let refused = handle.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("owner")?;
+            if !leaf {
+                owner.hold_readiness(&owner.front().ok_or("front")?, "missing_launch", 1_000)?;
+                return owner.tick(11_000);
+            }
+            let key = owner.active_attempt()?;
+            let (_, proof) = capture_scope(
+                "claude".into(),
+                serde_json::json!({"host":"none","_attempt":key}),
+                123456789,
+                Arc::new(|_| Ok(())),
+                Arc::new(|_, _| Ok(())),
+                Arc::new(|_| Ok(())),
+                || vetoed("readiness_deadline"),
+            );
+            owner.refuse_not_sent(&key, proof.ok_or("proof")?)
+        });
+        refused.await.unwrap();
+        let error = stored(&pool).await.2;
+        let own = error.strip_prefix("owner-input:").unwrap();
+        let mut other = OwnerInput::restore(serde_json::from_str(own).unwrap()).unwrap();
+        // Another body under the refused sources was submitted, and its settled bind has expired.
+        other.ticket = "other-body".into();
+        other.original["text"] = "another body".into();
+        let actor = owner_input_actor();
+        assert!(actor.confirm_admission(&other, &handle).await.unwrap());
+        handle.v2_arm_head_for_tests("other").await.unwrap();
+        assert_eq!(actor.start_rejection(&other, &handle).await, Ok(None));
+        let expired = handle.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("owner")?;
+            owner.settle(&owner.active_attempt()?, true, 1)?;
+            owner.tick(86_400_001)
+        });
+        expired.await.unwrap();
+        assert_eq!(actor.start_rejection(&other, &handle).await, Ok(None));
+        let (done, mut completed) = tokio::sync::mpsc::unbounded_channel();
+        let poll = |delivery| {
+            let poll = poll_agent_delivery(&pool, delivery);
+            let poll = owner_input::REJECTION_TEST.scope((pool.clone(), done.clone()), poll);
+            owner_input::OWNER.scope(handle.clone(), poll)
+        };
+        let (mut turn, mut claim) = (running.clone(), running.clone());
+        (turn.turn_id, claim.claim_token) = (Some("other-turn".into()), "other-claim".into());
+        for stale in [turn, claim] {
+            assert!(!poll(stale).await);
+            assert!(completed.try_recv().is_err());
+        }
+        assert_eq!(stored(&pool).await.0, "running");
+        assert!(!poll(running.clone()).await);
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(10), completed.recv());
+        assert_eq!(closed.await.unwrap(), Some(true));
+        let (status, fallback, error, parent) = stored(&pool).await;
+        let outcome = (&*status, fallback, &*parent);
+        assert_eq!(outcome, ("failed", None, "failed"), "leaf={leaf}");
+        assert!(error.contains("readiness_deadline"), "{error}");
+        assert!(!poll(running).await, "a closed fire is never polled again");
+        pool.close().await;
+        db.drop().await;
+    }
+}
+
+/// An owner that lost the input ends the fire at the completion timeout, and a fire whose admission
+/// was never acknowledged is not admitted again there; a queued input still waits.
+#[tokio::test]
+async fn lost_schedule_owner_reaches_the_completion_timeout_pg() {
+    for committed in [true, false] {
+        let _root = TestRuntimeRootGuard::new();
+        let (db, pool, queued, young) = accepted("smsg_owner_lost").await;
+        let (empty, path) = scheduled_owner("lost-owner.json").await;
+        if !committed {
+            let error = stored(&pool).await.2;
+            let pending = error.replace(",\"admission_committed\":true", "");
+            assert_ne!(pending, error);
+            let update = sqlx::query("UPDATE scheduled_message_deliveries SET error=$1");
+            update.bind(pending).execute(&pool).await.unwrap();
+        }
+        let poll =
+            |owner, delivery| owner_input::OWNER.scope(owner, poll_agent_delivery(&pool, delivery));
+        let mut old = young.clone();
+        old.started_at = Utc::now() - chrono::Duration::seconds(1801);
+        assert!(!poll(queued, old.clone()).await, "a queued input may run");
+        if committed {
+            assert!(!poll(empty.clone(), young).await, "before the timeout");
+        }
+        assert_eq!(stored(&pool).await.0, "running");
+        let before = std::fs::read(&path).unwrap();
+        assert!(poll(empty, old).await, "committed={committed}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "never admitted again"
+        );
+        let (status, fallback, error, parent) = stored(&pool).await;
+        let outcome = (&*status, fallback, &*parent);
+        assert_eq!(outcome, ("failed", None, "failed"));
+        assert!(error.contains("no terminal evidence"), "{error}");
+        pool.close().await;
+        db.drop().await;
+    }
+}

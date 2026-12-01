@@ -2682,14 +2682,14 @@ QUEUE_V2_KEYS = frozenset({
 
 def _owed_to_owner(entry: Any) -> bool:
     """An enqueued notice ends ownership for retry-required known/opaque unsent, disposition-free
-    unconfirmed, or cleared disposition-free unconfirmed evidence; other inputs remain owed."""
+    unconfirmed, and every cleared input; other inputs remain owed."""
     notice = entry.get("notice") if isinstance(entry, dict) else None
     return not (isinstance(notice, dict) and set(notice) == {"kind", "enqueued"} and notice["enqueued"] is True
                 and ((entry.get("disposition"), notice["kind"]) in (
                     ("known_not_sent", "retained_retry_required"),
                     ("opaque_unsent", "retained_retry_required"), (None, "unconfirmed"))
-                     or (entry.get("disposition") is None and notice["kind"] == "cleared"
-                         and entry.get("reason") == {"kind": "unconfirmed"})))
+                     or (notice["kind"] == "cleared"
+                         and entry.get("disposition") in (None, "known_not_sent", "opaque_unsent"))))
 
 
 def _queue_v2_waiting(payload: Any) -> bool | None:

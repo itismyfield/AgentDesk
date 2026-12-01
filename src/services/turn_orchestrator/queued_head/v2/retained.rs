@@ -320,18 +320,27 @@ impl Owner {
 
 impl RetainedInput {
     /// An enqueued notice ends ownership for retry-required known/opaque unsent, disposition-free
-    /// unconfirmed, or cleared disposition-free unconfirmed evidence; other inputs remain owed.
+    /// unconfirmed, and every cleared input; other inputs remain owed.
     pub(crate) fn owed_to_owner(&self) -> bool {
         !(self.notice.enqueued
-            && (matches!(
-                (&self.disposition, self.notice.kind.as_str()),
-                (
-                    Some(RetainedDisposition::KnownNotSent | RetainedDisposition::OpaqueUnsent),
-                    "retained_retry_required"
-                ) | (None, "unconfirmed")
-            ) || (self.disposition.is_none()
-                && self.notice.kind == CLEARED_NOTICE
-                && matches!(self.reason, RetainedReason::Unconfirmed))))
+            && (self.notice.kind == CLEARED_NOTICE
+                || matches!(
+                    (&self.disposition, self.notice.kind.as_str()),
+                    (
+                        Some(RetainedDisposition::KnownNotSent | RetainedDisposition::OpaqueUnsent),
+                        "retained_retry_required"
+                    ) | (None, "unconfirmed")
+                )))
+    }
+
+    /// Whether this unowned, never-attempted retention closes the opaque bind whose receipt carries
+    /// the digest of any member.
+    pub(crate) fn closes_opaque(&self, receipt: &str) -> bool {
+        let names = |member| {
+            let digest = source_admission::digest(&source_admission::canonical(member));
+            receipt.ends_with(&format!(":{digest}"))
+        };
+        !self.owed_to_owner() && self.input.attempt.is_none() && self.input.members().any(names)
     }
 
     /// Whether this unowed retention closes an attempt bind: one of its attempt naming the input or

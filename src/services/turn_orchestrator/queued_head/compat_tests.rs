@@ -249,7 +249,7 @@ fn v2_told_retained_evidence_survives_readoption_and_late_settle() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 8);
+    assert_eq!(checked, 10);
 }
 
 #[test]
@@ -466,4 +466,36 @@ fn legacy_save_keeps_an_unreadable_snapshot_that_a_failed_clear_left() {
         let replaced = std::fs::read_to_string(&path).unwrap();
         assert!(parse_snapshot(&replaced).unwrap().0.is_empty());
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_told_attemptless_row_no_longer_holds_the_file() {
+    let _root = TestRuntimeRootGuard::new();
+    let (ctx, channel) = (context(), 7_272_297);
+    let path =
+        pending_queue_file_path(&ctx.provider, &ctx.token_hash, ChannelId::new(channel)).unwrap();
+    let mut owner = v2::Owner::adopt(path.clone(), "told".into()).unwrap();
+    let original = serde_json::from_value(item(channel, 1)).unwrap();
+    let ticket = v2::Ticket::new("told-1").unwrap();
+    v2::source_admission::Custody::with_ticket(&original, ticket)
+        .advance(&mut owner)
+        .unwrap();
+    let front = owner.front().unwrap();
+    owner.grant_front(&front).unwrap();
+    owner.claim_turn(1, &front).unwrap();
+    let (number, unit) = (owner.claim_number(), std::slice::from_ref(&front.1));
+    let kind = v2_types::StartFailureKind::EndpointNotLocal;
+    owner
+        .start_failed(&front, number, unit, None, kind, "refused")
+        .unwrap();
+    let holds = || {
+        compat::inspect(&std::fs::read_to_string(&path).unwrap())
+            .unwrap()
+            .v2_holds_input()
+    };
+    assert!(holds(), "its notice is still owed");
+    let identity = owner.snapshot.retained_inputs[0].input.identity.clone();
+    owner.attemptless_notice_enqueued(identity).unwrap();
+    assert!(!holds(), "a told row and its own opaque bind are history");
 }

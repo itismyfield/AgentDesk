@@ -464,11 +464,12 @@ async fn catch_up_frontier_keeps_owed_retained_input_open() {
         Origin::ObservedFrontier,
     );
     let versions = [
-        (("retained_retry_required", false), false),
-        (("cleared", true), false),
-        (("retained_retry_required", true), true),
+        (("retained_retry_required", false), false, before),
+        (("retained_retry_required", true), true, before),
+        // A cleared input is owed to nobody, so the frontier passes it.
+        (("cleared", true), false, reply),
     ];
-    for (notice, queued) in versions {
+    for (notice, queued, frontier) in versions {
         if queued {
             write_v2_retained_unsent(&fx, channel, held, [held], notice);
         } else {
@@ -481,7 +482,7 @@ async fn catch_up_frontier_keeps_owed_retained_input_open() {
         assert_phase1_read(&api, after(before), &[held, reply]);
         assert_eq!(
             scan_progress::read(&fx.provider, channel),
-            Some(before.get()),
+            Some(frontier.get()),
             "{notice:?}"
         );
         assert!(api.enqueue_log().is_empty(), "{notice:?}");

@@ -1,6 +1,23 @@
 use super::*;
 use std::collections::HashMap;
 
+/// Why a row was retained without an attempt: its start was refused, or its wait hit the hold cap.
+pub(super) const START_REJECTED: &str = "start_rejected: ";
+pub(super) const HOLD_CAP_EXCEEDED: &str = "hold_cap_exceeded: ";
+
+impl RetainedInput {
+    /// The stored reason of a row that ended without any attempt.
+    pub(super) fn attemptless_end(&self) -> Option<&str> {
+        let RetainedReason::Rejected { reason, .. } = &self.reason else {
+            return None;
+        };
+        let ended = [START_REJECTED, HOLD_CAP_EXCEEDED]
+            .iter()
+            .any(|prefix| reason.starts_with(prefix));
+        (ended && self.input.attempt.is_none()).then_some(reason)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Starts {
     failures: HashMap<String, u8>,
@@ -122,7 +139,7 @@ impl Owner {
                         legacy_attempt: None,
                     },
                     reason: RetainedReason::Rejected {
-                        reason: format!("start_rejected: {detail}"),
+                        reason: format!("{START_REJECTED}{detail}"),
                         start_failure: Some(StartFailureDetail {
                             kind,
                             failures: counts[index].1,
@@ -184,6 +201,43 @@ impl Owner {
             .ok_or("stale attemptless notice")?;
         retained.notice.enqueued = true;
         self.commit(next)
+    }
+
+    /// Why the ticket's original ended for good without a key: a never-attempted row under the
+    /// caller's own context, or a refusal whose record is all that stays of a ticket without a bind.
+    pub fn unsent_end(
+        &self,
+        ticket: &str,
+        original: &PendingQueueItem,
+        context: &serde_json::Value,
+    ) -> Result<Option<String>, String> {
+        let ticket = Ticket::new(ticket)?;
+        if self.exact_turn(&ticket, original)? == source_admission::TurnBind::Absent {
+            return Ok(None);
+        }
+        let (snapshot, receipt) = (&self.snapshot, ticket.receipt(original));
+        let row = snapshot.retained_inputs.iter().find_map(|row| {
+            let own = matches!(row.disposition, Some(RetainedDisposition::KnownNotSent))
+                && (row.input.members()).any(|member| ticket.receipt(member) == receipt);
+            row.attemptless_end().filter(|_| own)
+        });
+        if let Some(reason) = row {
+            let saved = Self::context_in(snapshot, &receipt).and_then(|c| c.execution.as_ref());
+            if saved != Some(context) {
+                return Err("owner rejection context mismatch".into());
+            }
+            return Ok(Some(reason.into()));
+        }
+        if (snapshot.admission_binds.iter()).any(|bind| bind.receipt == receipt) {
+            return Ok(None);
+        }
+        let member = refused::refused_member(original);
+        let fronts = (snapshot.refused_fronts.iter()).map(|r| (&r.members, &r.reason));
+        let inputs = (snapshot.refused_inputs.iter()).map(|r| (&r.members, &r.reason));
+        let refused = fronts
+            .chain(inputs)
+            .find(|(unit, _)| unit.contains(&member));
+        Ok(refused.map(|(_, reason)| reason.clone()))
     }
 }
 

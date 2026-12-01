@@ -727,3 +727,34 @@ async fn e0_recovery_settles_all_owner_boundaries_pg() {
         ]
     );
 }
+
+/// A 10 s readiness refusal fails its run once, without a retry.
+#[cfg(unix)]
+#[tokio::test]
+async fn readiness_refused_routine_run_fails_once_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool, store, executor, run, handle) = accepted_fixture().await;
+    let refused = handle.v2_request(|slot| {
+        let owner = slot.as_mut().ok_or("owner")?;
+        owner.hold_readiness(&owner.front().ok_or("front")?, "missing_launch", 1_000)?;
+        owner.tick(11_000)
+    });
+    refused.await.unwrap();
+    for _ in 0..2 {
+        let poll = executor.poll_agent_runs(&store, 10, false);
+        let poll = STARTS.scope(RefCell::new(VecDeque::new()), poll);
+        assert!(OWNER.scope(handle.clone(), poll).await.unwrap().is_empty());
+    }
+    let state: (String, i32, Option<DateTime<Utc>>, String, i64) = sqlx::query_as(
+        "SELECT status,retry_count,next_retry_at,error,(SELECT COUNT(*) FROM routine_runs)
+        FROM routine_runs WHERE id=$1",
+    )
+    .bind(&run.run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let reason = "readiness_deadline: missing_launch".into();
+    assert_eq!(state, ("failed".into(), 0, None, reason, 1));
+    pool.close().await;
+    db.drop().await;
+}

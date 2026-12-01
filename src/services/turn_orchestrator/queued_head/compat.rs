@@ -33,7 +33,9 @@ impl SnapshotV2 {
         let bound = |bind: &super::v2_types::AdmissionBind| match &bind.at {
             BindAt::Queued { .. } | BindAt::Settled { .. } => false,
             BindAt::Attempt { identity, attempt } => !closed(identity, attempt),
-            BindAt::Opaque => true,
+            BindAt::Opaque => {
+                !(self.retained_inputs.iter()).any(|entry| entry.closes_opaque(&bind.receipt))
+            }
         };
         !self.items.is_empty()
             || self

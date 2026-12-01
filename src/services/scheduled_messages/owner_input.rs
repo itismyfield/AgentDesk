@@ -157,6 +157,12 @@ pub(super) async fn may_observe(
         bind_observer(connection, delivery, &handle, &exact.attempt, exact.turn).await?;
         return Ok(false);
     }
+    // Only the completion timeout can end a lost fire, and it runs before a re-admission would
+    // queue an input that then runs after its delivery failed.
+    let deadline = delivery.started_at + chrono::Duration::seconds(AGENT_COMPLETION_TIMEOUT_SECS);
+    if Utc::now() >= deadline && (actor.lost(&input, &handle).await).map_err(anyhow::Error::msg)? {
+        return Ok(true);
+    }
     let bound = actor
         .may_observe(&input, &handle, started.is_none())
         .await

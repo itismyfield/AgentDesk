@@ -830,3 +830,57 @@ async fn drive_foundation_snapshot_distinguishes_empty_unadopted_and_blocked() {
         (1, Some(Blocker::Retry), Some(31_000))
     );
 }
+
+/// A clear ends ownership of a permanent refusal and of a never-attempted start failure, and their
+/// receipts stay the ones their own refusals owed.
+#[test]
+fn cleared_permanent_and_attemptless_rows_release_ownership() {
+    use crate::services::claude_tui::owner_input::{capture_scope, vetoed};
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let registry = ChannelMailboxRegistry::default();
+        let channel = ChannelId::new(7_272_410);
+        let handle = registry.handle(channel);
+        let (path, namespace) = actor::v2_queue(&ctx(), channel).unwrap();
+        handle.v2_adopt(path, namespace).await.unwrap();
+        for id in [100, 200] {
+            let context = json!({"metadata":{"human_input":{"origin_id":format!("o-{id}")}}});
+            let admitted =
+                handle.v2_admit_ticket_with_context(item(id), format!("t-{id}"), context);
+            assert_eq!(admitted.await, Ok(Admitted::Queued));
+        }
+        let cleared = handle.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.grant_front(&front)?;
+            owner.claim_turn(100, &front).ok_or("no claim")?;
+            let (number, unit) = (owner.claim_number(), std::slice::from_ref(&front.1));
+            let kind = StartFailureKind::EndpointNotLocal;
+            owner.start_failed(&front, number, unit, None, kind, "refused")?;
+            let payload = json!({"frame":"frame","digest":"digest","attribution":{}});
+            let payload = serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let key = owner.reserve(attempt(200), payload)?;
+            drop(owner.arm(&key, 0)?);
+            let (_, proof) = capture_scope(
+                "codex".into(),
+                json!({"host":"none","_attempt":key}),
+                7272,
+                std::sync::Arc::new(|_| Ok(())),
+                std::sync::Arc::new(|_, _| Ok(())),
+                std::sync::Arc::new(|_| Ok(())),
+                || vetoed("InvalidInput"),
+            );
+            owner.retain_not_sent(&key, proof.ok_or("no proof")?)?;
+            let owed = owner.owed_drops();
+            assert_eq!(owner.clear_waiting()?.retained.len(), 2);
+            let told = owner.owed_drops();
+            owner.ack_owed_drops(&told)?;
+            Ok((owed, told, owner.snapshot.holds_input()))
+        });
+        let (owed, told, holds) = cleared.await.unwrap();
+        assert!(!holds, "a cleared row is no owner's input");
+        assert_eq!(told, owed, "the clear owes nothing more");
+        assert_eq!(owed.len(), 2);
+        assert!((owed.iter()).all(|o| o.outcome == TerminalOutcome::Failed));
+    });
+}

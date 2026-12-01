@@ -411,8 +411,9 @@ impl Owner {
         let held = binds.iter().any(|bind| match &bind.at {
             BindAt::Queued { index, item } => snapshot.queued_digest(*index).as_ref() == Some(item),
             BindAt::Opaque => (snapshot.retained_inputs.iter()).any(|r| {
-                (matches!(r.disposition, Some(RetainedDisposition::OpaqueUnsent)) || r.input.attempt.is_none() && matches!(&r.reason, RetainedReason::Rejected { reason, .. } if reason.starts_with("start_rejected: ")))
-                    && ticket.receipt(&r.input.original) == receipt
+                (matches!(r.disposition, Some(RetainedDisposition::OpaqueUnsent))
+                    || r.attemptless_end().is_some())
+                    && (r.input.members()).any(|member| ticket.receipt(member) == receipt)
             }),
             _ => false,
         });
