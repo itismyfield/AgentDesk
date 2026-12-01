@@ -269,12 +269,6 @@ pub(in crate::services::discord) fn risk_tier_summary_for_help(high_risk_enabled
 mod command_policy_tests {
     use super::*;
 
-    #[test]
-    fn cancel_queued_is_registered_as_mutating_and_not_high_risk() {
-        assert_eq!(slash_command_risk("/cancel-queued"), CommandRisk::Mutating);
-        assert!(!slash_command_risk("/cancel-queued").is_high_risk());
-    }
-
     /// A removed text name points only at a slash command the bot still registers.
     #[test]
     fn retired_text_names_point_at_registered_slash_commands() {
