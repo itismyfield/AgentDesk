@@ -37,7 +37,7 @@ test-non-pg:
     rm -rf target/nextest-local target/nextest/ci
     RUNNER_TEMP="$PWD/target/nextest-local" GITHUB_WORKSPACE="$PWD" bash scripts/ci/nextest-native.sh \
         "$(uname -s | sed 's/^Darwin$/macos/; s/^Linux$/linux/')" local-non-pg pg-classifier
-    cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres
+    cargo test --bins --test '*' --no-fail-fast -- --skip _pg --skip pg_ --skip postgres
     cargo test --doc ClaudeBinary
 
 # Every lib test against the dedicated PostgreSQL test server, which must be explicit;

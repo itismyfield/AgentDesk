@@ -474,7 +474,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
-          cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres
+          cargo test --bins --test '*' --no-fail-fast -- --skip _pg --skip pg_ --skip postgres
           cargo test --doc ClaudeBinary
 
       - name: End runner memory step
