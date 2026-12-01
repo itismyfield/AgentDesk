@@ -1,5 +1,7 @@
 //! Mailbox and idle-queue operations the Discord runtime runs against a channel's actor.
 
+use std::time::{Instant, SystemTime};
+
 use super::shared_state::catch_up_retry::{
     should_trigger_catch_up_retry, take_catch_up_retry_checkpoint_after_queue_drain,
 };
@@ -17,6 +19,7 @@ use super::{
     schedule_deferred_idle_queue_kickoff_immediate, task_supervisor, tui_direct_pending_start,
     turn_bridge,
 };
+use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 
 pub async fn mailbox_snapshot(
     shared: &SharedData,
@@ -484,19 +487,26 @@ pub async fn mailbox_restart_drain_all(
 }
 
 pub async fn mailbox_queue_snapshots(shared: &SharedData) -> HashMap<ChannelId, Vec<Intervention>> {
-    shared
-        .mailboxes
-        .snapshot_all()
-        .await
-        .into_iter()
-        .filter_map(|(channel_id, snapshot)| {
-            if snapshot.intervention_queue.is_empty() {
-                None
-            } else {
-                Some((channel_id, snapshot.intervention_queue))
-            }
-        })
-        .collect()
+    let mut queues = HashMap::new();
+    for (channel_id, snapshot) in shared.mailboxes.snapshot_all().await {
+        let mut queue = snapshot.intervention_queue;
+        if snapshot.v2_queue.is_some()
+            && let Some(handle) = shared.mailbox_peek(channel_id)
+            && let Ok(Some(items)) = handle
+                .v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.snapshot.items.clone())))
+                .await
+        {
+            let (wall_time, instant) = (SystemTime::now(), Instant::now());
+            queue = items
+                .into_iter()
+                .map(|item| pending_queue_item_to_intervention(item, wall_time, instant))
+                .collect();
+        }
+        if !queue.is_empty() {
+            queues.insert(channel_id, queue);
+        }
+    }
+    queues
 }
 
 /// codex review round-6 P2 (#1332): snapshot every mailbox in `shared` and
