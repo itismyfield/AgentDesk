@@ -112,22 +112,6 @@ pub(crate) struct SendToAgentArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct ReviewDecisionArgs {
-    /// Kanban card ID
-    #[arg(long = "card")]
-    pub(crate) card_id: String,
-    /// Decision: approve, rework, escalate, accept, dispute, dismiss, requeue, resume
-    #[arg(long = "decision")]
-    pub(crate) decision: String,
-    /// Optional decision comment
-    #[arg(long)]
-    pub(crate) comment: Option<String>,
-    /// Optional dispatch scope for agent reply decisions
-    #[arg(long = "dispatch")]
-    pub(crate) dispatch_id: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct DocsArgs {
     /// Optional docs category
     pub(crate) category: Option<String>,

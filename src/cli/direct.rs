@@ -228,8 +228,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     // One-shot CLI invocations don't benefit from filesystem-watch policy
     // hot-reload: the process is gone before any reload could matter. Keep
     // it disabled so we don't spawn a background watcher thread that holds
-    // a QuickJS Context clone — the lifecycle of which previously triggered
-    // a QuickJS assert during review-decision CLI shutdown (#2200 sub-fix 2).
+    // a QuickJS Context clone during CLI shutdown (#2200 sub-fix 2).
     // The engine drop path is now leak-safe regardless, but keeping this off
     // for the CLI removes an entire class of teardown-ordering hazards.
     config.policies.hot_reload = false;
@@ -361,113 +360,6 @@ pub(crate) async fn cmd_send_to_agent(
         .await
         .map_err(|error| error.one_line())?;
         Ok(response.to_value())
-    })
-    .await
-}
-
-fn review_decision_mode(
-    decision: &str,
-    dispatch_id: Option<&str>,
-) -> Result<ReviewDecisionMode, String> {
-    let decision = decision.trim().to_ascii_lowercase();
-    match decision.as_str() {
-        "accept" | "dispute" => Ok(ReviewDecisionMode::Agent {
-            decision,
-            dispatch_id: dispatch_id.map(str::to_string),
-        }),
-        "dismiss" if dispatch_id.is_some() => Ok(ReviewDecisionMode::Agent {
-            decision,
-            dispatch_id: dispatch_id.map(str::to_string),
-        }),
-        "approve" => Ok(ReviewDecisionMode::Pm {
-            requested: decision,
-            applied: "dismiss".to_string(),
-        }),
-        "escalate" => Ok(ReviewDecisionMode::Pm {
-            requested: decision,
-            applied: "requeue".to_string(),
-        }),
-        "rework" | "resume" | "dismiss" | "requeue" => Ok(ReviewDecisionMode::Pm {
-            requested: decision.clone(),
-            applied: decision,
-        }),
-        other => Err(format!(
-            "unsupported decision '{other}' — use approve|rework|escalate for PM decisions, or accept|dispute|dismiss with --dispatch for review-decision dispatch replies"
-        )),
-    }
-}
-
-enum ReviewDecisionMode {
-    Agent {
-        decision: String,
-        dispatch_id: Option<String>,
-    },
-    Pm {
-        requested: String,
-        applied: String,
-    },
-}
-
-pub(crate) async fn cmd_review_decision(
-    card_id: &str,
-    decision: &str,
-    comment: Option<&str>,
-    dispatch_id: Option<&str>,
-) -> Result<(), String> {
-    let mode = review_decision_mode(decision, dispatch_id)?;
-    run_command(false, true, move |state| async move {
-        match mode {
-            ReviewDecisionMode::Agent {
-                decision,
-                dispatch_id,
-            } => {
-                let body = crate::services::review_decision::ReviewDecisionBody {
-                    card_id: card_id.to_string(),
-                    decision,
-                    comment: comment.map(str::to_string),
-                    commit_sha: None,
-                    dispatch_id,
-                    out_of_scope: None,
-                };
-                let (status, body) =
-                    match crate::server::routes::review_verdict::submit_review_decision(
-                        State(state),
-                        Json(body),
-                    )
-                    .await
-                    {
-                        Ok((status, body)) => (status, body),
-                        Err(error) => (error.status(), Json(error.to_json_value())),
-                    };
-                route_json(status, body)
-            }
-            ReviewDecisionMode::Pm { requested, applied } => {
-                let body = crate::server::routes::kanban::PmDecisionBody {
-                    card_id: card_id.to_string(),
-                    decision: applied.clone(),
-                    comment: comment.map(str::to_string),
-                };
-                let (status, Json(mut value)) = match crate::server::routes::kanban::pm_decision(
-                    State(state),
-                    Json(body),
-                )
-                .await
-                {
-                    Ok(response) => response,
-                    Err(error) => error.into_json_response(),
-                };
-                if status.is_success() && requested != applied {
-                    value["requested_decision"] = json!(requested);
-                    value["applied_decision"] = json!(applied);
-                }
-                if status.is_success() {
-                    Ok(value)
-                } else {
-                    Err(extract_error_message(&value)
-                        .unwrap_or_else(|| format!("review decision failed ({})", status.as_u16())))
-                }
-            }
-        }
     })
     .await
 }
