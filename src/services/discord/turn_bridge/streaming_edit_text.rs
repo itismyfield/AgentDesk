@@ -405,32 +405,20 @@ mod streaming_edit_text_tests {
     // first non-empty assistant text before the interval elapses — and otherwise
     // defers to the pure interval throttle.
     #[test]
-    fn fast_lane_opens_for_first_non_empty_answer_before_interval() {
-        // First non-empty assistant text, interval not yet reached → fast lane
-        // opens the gate so the opening answer is not delayed up to 5s.
-        assert!(bridge_streaming_edit_gate_open(false, false, false));
-    }
-
-    #[test]
-    fn fast_lane_stays_closed_for_status_only_before_interval() {
-        // No assistant body yet (status/tool-only change), interval not reached →
-        // gate stays closed so status-only passes never consume the fast lane.
-        assert!(!bridge_streaming_edit_gate_open(false, false, true));
-    }
-
-    #[test]
-    fn fast_lane_not_reused_after_first_answer_before_interval() {
-        // First answer already relayed, interval not reached → gate closed, i.e.
-        // subsequent streaming edits return to the normal throttle.
-        assert!(!bridge_streaming_edit_gate_open(false, true, false));
-    }
-
-    #[test]
     fn interval_elapsed_always_opens_gate_preserving_legacy_behavior() {
-        // Once the interval has elapsed the gate always opens, regardless of the
-        // fast-lane inputs — the pre-existing throttle behavior is preserved.
-        assert!(bridge_streaming_edit_gate_open(true, true, false));
-        assert!(bridge_streaming_edit_gate_open(true, false, true));
+        for (elapsed, first_answer_relayed, portion_empty, expected) in [
+            (false, false, false, true),
+            (false, false, true, false),
+            (false, true, false, false),
+            (true, true, false, true),
+            (true, false, true, true),
+        ] {
+            assert_eq!(
+                bridge_streaming_edit_gate_open(elapsed, first_answer_relayed, portion_empty),
+                expected,
+                "elapsed={elapsed}, first_answer_relayed={first_answer_relayed}, portion_empty={portion_empty}"
+            );
+        }
     }
 }
 
