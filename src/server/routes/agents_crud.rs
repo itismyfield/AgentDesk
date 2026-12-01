@@ -381,18 +381,15 @@ async fn write_prompt_at_path_if_changed(
     }
     std::fs::write(prompt_path, content)
         .map_err(|error| format!("write prompt '{}': {error}", prompt_path.display()))?;
-    let auto_commit_result = if auto_commit {
-        match run_prompt_auto_commit(prompt_path, commit_message).await {
-            Ok(value) => value,
-            Err(error) => json!({ "error": error }),
-        }
-    } else {
-        Value::Null
-    };
     Ok(json!({
         "changed": true,
         "path": prompt_path.display().to_string(),
-        "auto_commit": auto_commit_result,
+        "auto_commit": if auto_commit {
+            run_prompt_auto_commit(prompt_path, commit_message).await
+                .map_err(|error| format!("prompt saved, but automatic commit failed: {error}"))?
+        } else {
+            Value::Null
+        },
     }))
 }
 
@@ -1475,17 +1472,20 @@ mod prompt_auto_commit_tests {
                 repo.join("missing-signing-program").to_str().unwrap(),
             ],
         );
-        let response = super::write_prompt_at_path_if_changed(
+        let error = super::write_prompt_at_path_if_changed(
             &repo.join("prompt.md"),
             "api prompt\n",
             true,
             None,
         )
         .await
-        .expect("a commit failure is reported in the response, not as an error");
-        assert_eq!(response["changed"], true);
-        let error = response["auto_commit"]["error"].as_str().unwrap();
-        assert!(error.starts_with("git commit prompt failed:"), "{error}");
+        .expect_err("a commit failure must reach the API error path");
+        assert!(
+            error.starts_with(
+                "prompt saved, but automatic commit failed: git commit prompt failed:"
+            ),
+            "{error}"
+        );
         assert_eq!(git(repo, &["rev-parse", "HEAD"]), head);
         assert_eq!(unrelated_state(repo), before);
         assert_eq!(
