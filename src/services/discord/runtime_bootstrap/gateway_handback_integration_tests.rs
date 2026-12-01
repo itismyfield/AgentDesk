@@ -1139,22 +1139,14 @@ async fn restart_proof_from_child(yielding: bool) -> String {
 
 #[tokio::test]
 async fn a_restart_requested_during_the_preferred_wait_is_persisted_within_30s_pg() {
-    let body = restart_proof_from_child(false).await;
-    assert!(
-        body.lines().any(|line| line == "provider=codex"),
-        "the provider that left the preferred wait must be the final one: {body}"
-    );
-}
-
-/// A cluster deploy's request reaches a peer in its 90s yield wait right after the peer
-/// restarted itself; the deploy clears an unacknowledged request after 20s.
-#[tokio::test]
-async fn a_restart_requested_during_the_non_preferred_yield_wait_is_persisted_within_20s_pg() {
-    let body = restart_proof_from_child(true).await;
-    assert!(
-        body.lines().any(|line| line == "provider=codex"),
-        "the provider that left the yield wait must be the final one: {body}"
-    );
+    // Deploy clears an unacknowledged request after 20s during the 90s yield wait.
+    for yielding in [false, true] {
+        let body = restart_proof_from_child(yielding).await;
+        assert!(
+            body.lines().any(|line| line == "provider=codex"),
+            "the provider that left the wait must be the final one (yielding={yielding}): {body}"
+        );
+    }
 }
 
 #[tokio::test]
