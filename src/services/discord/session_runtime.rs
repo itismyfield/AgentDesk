@@ -17,7 +17,7 @@ pub use self::channel_routing::{
     validate_live_channel_routing, validate_live_channel_routing_with_dm_hint,
     validate_rest_channel_routing, validate_rest_channel_routing_with_parent,
 };
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(test)]
 use self::restore_cwd::restore_thread_worktree_path_from_db;
 use self::restore_cwd::{
     correct_session_cwd_to_tmux, reconcile_recovery_cwd, restore_session_cwd_from_db,

@@ -215,13 +215,11 @@ pub(super) mod test_hooks {
         EARLY_HOLDS.set(EARLY_HOLDS.get() + 1);
     }
 
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn early_holds() -> usize {
         EARLY_HOLDS.replace(0)
     }
 
     /// Runs once, after any notice ack and before the mailbox check and cleanup.
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn set_before_cleanup(hook: Hook) {
         BEFORE_CLEANUP.with(|slot| *slot.borrow_mut() = Some(hook));
     }

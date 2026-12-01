@@ -103,7 +103,7 @@ impl<'a> FooterViewWriter<'a> {
             .await
     }
 
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+    #[cfg(any(test, feature = "test-support"))]
     pub fn test(
         shared: &'a SharedData,
         sink: &'a FooterViewTestSink,
@@ -190,7 +190,6 @@ impl FooterViewTestSink {
             });
     }
 
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn edits(&self) -> Vec<FooterViewRecordedEdit> {
         self.edits
             .lock()

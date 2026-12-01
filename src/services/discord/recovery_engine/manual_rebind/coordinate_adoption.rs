@@ -116,7 +116,6 @@ pub(super) mod adoption_gap {
     static GAPS: Mutex<Option<HashMap<u64, Gap>>> = Mutex::new(None);
 
     /// Returns (reached, resume) for the channel's next blocking adoption.
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn arm(channel_id: u64) -> (Receiver<()>, Sender<()>) {
         let (reached_tx, reached_rx) = channel();
         let (resume_tx, resume_rx) = channel();

@@ -11,7 +11,7 @@ std::thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(all(test, unix))] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub struct AtomicStampFailureGuard;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

@@ -19,13 +19,11 @@ thread_local! {
     static CAPTURE: RefCell<Option<Vec<CapturedInvariant>>> = const { RefCell::new(None) };
 }
 
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub struct CaptureGuard {
     active: bool,
 }
 
 impl CaptureGuard {
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn begin() -> Self {
         CAPTURE.with(|slot| {
             let previous = slot.borrow_mut().replace(Vec::new());
@@ -34,7 +32,6 @@ impl CaptureGuard {
         Self { active: true }
     }
 
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn finish(mut self) -> Vec<CapturedInvariant> {
         self.active = false;
         CAPTURE.with(|slot| slot.borrow_mut().take().unwrap_or_default())
@@ -62,7 +59,6 @@ pub(super) fn record(invariant: &'static str, severity: ObsSeverity) {
     });
 }
 
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub fn capture<T>(run: impl FnOnce() -> T) -> (T, Vec<CapturedInvariant>) {
     let guard = CaptureGuard::begin();
     let result = run();

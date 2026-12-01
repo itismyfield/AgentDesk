@@ -138,7 +138,7 @@ pub use self::rebind_reap::{
 use self::rebind_reap::{reap_abandoned_rebind_origin_locked_in_root, rebind_origin_age_secs};
 // moved into `rebind_reap`): re-imported test-only so the test modules resolve
 // `super::*` unchanged without emitting unused-import warnings in the lib build.
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(test)]
 use self::rebind_reap::{
     REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, WatcherLiveness,
     ownerless_external_input_inflight_is_stale_at, proven_dead_from_signals,
@@ -580,12 +580,10 @@ pub(crate) mod policy_op_unlink_hook {
         static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
     /// Runs `hook` on this thread right before the unlink, and counts the attempts.
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub(crate) fn install(hook: impl Fn(&Path) + 'static) {
         HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
         ATTEMPTS.with(|count| count.set(0));
     }
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub(crate) fn attempts() -> usize {
         ATTEMPTS.with(|count| count.get())
     }

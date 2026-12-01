@@ -644,6 +644,6 @@ pub fn resumed_notice_observations(root: &Path) -> (NoticeObservation, usize, No
 #[path = "activity_tests/native_input_tests.rs"]
 mod native_input_tests;
 
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(test)]
 use super::observation_hook_test_support::ReadTrace;
 pub use super::observation_hook_test_support::ReadyPane;

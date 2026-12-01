@@ -51,7 +51,7 @@ pub(in crate::services::discord::turn_bridge) fn bridge_should_reclaim_relay_fro
     watcher_owns_assistant_relay && !standby_relay_owns_output && !live_watcher_registered
 }
 
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(any(test, feature = "test-support"))]
 pub fn refresh_delivery_rewind_state(inflight_state: &mut InflightTurnState) -> bool {
     let captured_nonce = inflight_state.turn_nonce.clone();
     refresh_owned_delivery_rewind_state(inflight_state, captured_nonce.as_deref())
@@ -129,7 +129,7 @@ fn persist_delivery_rewind(
     }
 }
 
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(any(test, feature = "test-support"))]
 pub fn persist_terminal_error_delivery_rewind(
     inflight_state: &mut InflightTurnState,
     expected_owner: StreamRelayAuthority,
@@ -145,7 +145,7 @@ pub fn persist_terminal_error_delivery_rewind(
     )
 }
 
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(any(test, feature = "test-support"))]
 pub fn persist_reclaim_delivery_rewind(
     inflight_state: &mut InflightTurnState,
     expected_owner: StreamRelayAuthority,

@@ -146,12 +146,11 @@ pub fn short_passes() -> Vec<ShortPass> {
 static WRITE_FAULTS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Fails one row's marker write after its lock is held, until dropped.
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(any(test, feature = "test-support"))]
 pub struct WriteFaultForTest(std::path::PathBuf);
 
 #[cfg(any(test, feature = "test-support"))]
 impl WriteFaultForTest {
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn new(path: std::path::PathBuf) -> Self {
         WRITE_FAULTS
             .lock()

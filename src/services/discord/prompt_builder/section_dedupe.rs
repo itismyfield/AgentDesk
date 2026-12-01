@@ -48,7 +48,7 @@ impl PromptSectionTracker {
     /// Check whether `content` would be a duplicate without consuming the
     /// tracker. Returns `true` if a section with the same SHA-256 has
     /// already been recorded.
-    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+    #[cfg(any(test, feature = "test-support"))]
     pub fn would_be_duplicate(&self, content: &str) -> bool {
         self.seen.contains(&hash_content(content))
     }

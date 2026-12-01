@@ -17,7 +17,7 @@ pub mod runtime_stamp;
 mod stamp_merge;
 #[path = "identity_gate/stream_loop_patch.rs"]
 mod stream_loop_patch;
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::inflight) use bridge_entry::patch_bridge_entry_state_if_identity_unchanged_in_root;
 pub use bridge_entry::{
     patch_bridge_entry_state_if_identity_unchanged,
@@ -25,11 +25,11 @@ pub use bridge_entry::{
 };
 use captured_nonce::{identity_matches_with_offset_guard, read_owned_row_for_guarded_write};
 pub use completion_preserve::save_inflight_state_if_matches_identity;
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::inflight) use completion_preserve::save_inflight_state_if_matches_identity_in_root;
 use guarded_read::read_inflight_state_for_guarded_write;
 pub use heartbeat::touch_inflight_state_if_matches_identity;
-#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::inflight) use heartbeat::touch_inflight_state_if_matches_identity_in_root;
 use host_locator::{copy_hosted_binding, hosted_binding, hosted_binding_write_admitted};
 pub use runtime_stamp::stamp_runtime_handoff_if_matches_identity;
