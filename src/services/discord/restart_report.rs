@@ -7,6 +7,8 @@ use super::settings::{BotChannelRoutingGuardFailure, validate_bot_channel_routin
 use super::{SharedData, mailbox_snapshot};
 use crate::cli::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
 use crate::services::provider::ProviderKind;
+#[cfg(test)]
+use chrono::NaiveDateTime;
 use poise::serenity_prelude as serenity;
 use serde::Deserialize;
 use std::collections::HashSet;
