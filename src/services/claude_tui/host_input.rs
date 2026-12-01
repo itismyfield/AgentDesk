@@ -731,10 +731,6 @@ pub(crate) fn legacy_pane_alive(session_name: &str) -> bool {
     with_transport(|transport| transport.pane_alive(session_name))
 }
 
-pub(crate) fn legacy_present(session_name: &str) -> bool {
-    with_transport(|transport| transport.present(session_name))
-}
-
 #[cfg(unix)]
 pub(crate) fn legacy_retire(session_name: &str, reason_code: &str, reason: &str) {
     with_transport(|transport| transport.retire(session_name, reason_code, reason));
@@ -1068,7 +1064,7 @@ mod spy {
             if let Some(hook) = state.on_alive.as_mut() {
                 hook(session);
             }
-            !state.dead
+            !state.dead && !state.absent
         }
 
         fn present(&mut self, _session: &str) -> bool {

@@ -101,7 +101,7 @@ struct TmuxSendBackend;
 
 impl SendBackend for TmuxSendBackend {
     fn has_session(&self, session_name: &str) -> bool {
-        host_input::legacy_present(session_name)
+        host_input::legacy_pane_alive(session_name)
     }
 
     fn load_buffer(&self, buffer_name: &str, text: &str) -> Result<(), String> {
@@ -1504,6 +1504,16 @@ mod tests {
     #[test]
     fn tui_send_reaches_tmux_only_through_the_host_executor() {
         use crate::services::claude_tui::host_input::{SpyGuard, SpyState};
+        let dead = SpyGuard::install(SpyState {
+            dead: true,
+            captures: [Some(empty_composer_for_tests())].into(),
+            ..SpyState::default()
+        });
+        let (_, body) = handle_send_with_backend(send_request("x", true), &TmuxSendBackend);
+        assert_eq!(body.0["ok"], false, "a dead pane must reject input");
+        assert_eq!(dead.calls(), ["alive"]);
+        drop(dead);
+
         let guard = SpyGuard::install(SpyState {
             captures: [Some(empty_composer_for_tests())].into(),
             ..SpyState::default()
@@ -1515,7 +1525,7 @@ mod tests {
         assert_eq!(
             guard.calls(),
             [
-                "present",
+                "alive",
                 "capture:draft",
                 "load:한글\n둘째 줄",
                 "paste:delete=true",
@@ -1531,6 +1541,6 @@ mod tests {
         let guard = SpyGuard::install(absent);
         let (_, body) = handle_send_with_backend(send_request("x", true), &TmuxSendBackend);
         assert_eq!(body.0["ok"], false);
-        assert_eq!(guard.calls(), ["present"]);
+        assert_eq!(guard.calls(), ["alive"]);
     }
 }
