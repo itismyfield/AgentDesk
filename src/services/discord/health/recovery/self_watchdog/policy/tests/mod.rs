@@ -102,132 +102,84 @@ fn check_row(verdict: HealthVerdict, progress: bool, reason: Reason, fast: bool)
 
 #[test]
 fn responsive_with_db_progress() {
-    check_row(HealthVerdict::Responsive, true, Reason::Responsive, false);
-}
-
-#[test]
-fn responsive_without_db_progress() {
-    check_row(HealthVerdict::Responsive, false, Reason::Responsive, false);
-}
-
-#[test]
-fn stalled_with_db_progress() {
-    check_row(
-        HealthVerdict::RuntimeStalled,
-        true,
-        Reason::RuntimeStalled,
-        true,
-    );
-}
-
-#[test]
-fn stalled_without_db_progress() {
-    check_row(
-        HealthVerdict::RuntimeStalled,
-        false,
-        Reason::RuntimeStalled,
-        true,
-    );
-}
-
-#[test]
-fn listener_gone_with_db_progress() {
-    check_row(
-        HealthVerdict::ListenerGone,
-        true,
-        Reason::ListenerGone,
-        true,
-    );
-}
-
-#[test]
-fn listener_gone_without_db_progress() {
-    check_row(
-        HealthVerdict::ListenerGone,
-        false,
-        Reason::ListenerGone,
-        true,
-    );
-}
-
-#[test]
-fn handler_blocked_with_db_progress() {
-    check_row(
-        HealthVerdict::HandlerBlockedOnDb,
-        true,
-        Reason::HandlerDbProgress,
-        false,
-    );
-}
-
-#[test]
-fn handler_blocked_without_db_progress() {
-    check_row(
-        HealthVerdict::HandlerBlockedOnDb,
-        false,
-        Reason::HandlerNoProgressObserved,
-        false,
-    );
-}
-
-#[test]
-fn handler_idle_with_db_progress() {
-    check_row(
-        HealthVerdict::HandlerSlowDbIdle,
-        true,
-        Reason::HandlerDbProgress,
-        false,
-    );
-}
-
-#[test]
-fn handler_idle_without_db_progress() {
-    check_row(
-        HealthVerdict::HandlerSlowDbIdle,
-        false,
-        Reason::HandlerNoProgressObserved,
-        false,
-    );
-}
-
-#[test]
-fn request_failed_with_db_progress() {
-    check_row(
-        HealthVerdict::ConnectionResetBeforeRequest,
-        true,
-        Reason::RequestFailed,
-        true,
-    );
-}
-
-#[test]
-fn request_failed_without_db_progress() {
-    check_row(
-        HealthVerdict::ConnectionResetBeforeRequest,
-        false,
-        Reason::RequestFailed,
-        true,
-    );
-}
-
-#[test]
-fn unknown_with_db_progress() {
-    check_row(
-        HealthVerdict::UndeterminedNoBeacon,
-        true,
-        Reason::NoBeacon,
-        false,
-    );
-}
-
-#[test]
-fn unknown_without_db_progress() {
-    check_row(
-        HealthVerdict::UndeterminedNoBeacon,
-        false,
-        Reason::NoBeacon,
-        false,
-    );
+    for (verdict, progress, reason, fast) in [
+        (HealthVerdict::Responsive, true, Reason::Responsive, false),
+        (HealthVerdict::Responsive, false, Reason::Responsive, false),
+        (
+            HealthVerdict::RuntimeStalled,
+            true,
+            Reason::RuntimeStalled,
+            true,
+        ),
+        (
+            HealthVerdict::RuntimeStalled,
+            false,
+            Reason::RuntimeStalled,
+            true,
+        ),
+        (
+            HealthVerdict::ListenerGone,
+            true,
+            Reason::ListenerGone,
+            true,
+        ),
+        (
+            HealthVerdict::ListenerGone,
+            false,
+            Reason::ListenerGone,
+            true,
+        ),
+        (
+            HealthVerdict::HandlerBlockedOnDb,
+            true,
+            Reason::HandlerDbProgress,
+            false,
+        ),
+        (
+            HealthVerdict::HandlerBlockedOnDb,
+            false,
+            Reason::HandlerNoProgressObserved,
+            false,
+        ),
+        (
+            HealthVerdict::HandlerSlowDbIdle,
+            true,
+            Reason::HandlerDbProgress,
+            false,
+        ),
+        (
+            HealthVerdict::HandlerSlowDbIdle,
+            false,
+            Reason::HandlerNoProgressObserved,
+            false,
+        ),
+        (
+            HealthVerdict::ConnectionResetBeforeRequest,
+            true,
+            Reason::RequestFailed,
+            true,
+        ),
+        (
+            HealthVerdict::ConnectionResetBeforeRequest,
+            false,
+            Reason::RequestFailed,
+            true,
+        ),
+        (
+            HealthVerdict::UndeterminedNoBeacon,
+            true,
+            Reason::NoBeacon,
+            false,
+        ),
+        (
+            HealthVerdict::UndeterminedNoBeacon,
+            false,
+            Reason::NoBeacon,
+            false,
+        ),
+    ] {
+        check_row(verdict, progress, reason, fast);
+    }
 }
 
 #[test]
