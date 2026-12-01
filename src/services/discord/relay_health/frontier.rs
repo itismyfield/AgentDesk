@@ -32,10 +32,7 @@ impl Drop for RelayFrontierMutationGuard {
     }
 }
 impl SharedData {
-    pub fn relay_frontier_token(
-        &self,
-        channel_id: ChannelId,
-    ) -> RelayFrontierToken {
+    pub fn relay_frontier_token(&self, channel_id: ChannelId) -> RelayFrontierToken {
         self.tmux_relay_coord(channel_id).frontier_token()
     }
 
@@ -93,11 +90,7 @@ impl SharedData {
 }
 
 impl TmuxRelayCoord {
-    pub fn advance_untyped_frontier(
-        &self,
-        end: u64,
-        generation: Option<i64>,
-    ) -> u64 {
+    pub fn advance_untyped_frontier(&self, end: u64, generation: Option<i64>) -> u64 {
         let mut state = self
             .reset_state
             .lock()
@@ -121,11 +114,7 @@ impl TmuxRelayCoord {
         )
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub fn reset_confirmed_frontier(
-        &self,
-        expected: u64,
-        new: u64,
-    ) -> bool {
+    pub fn reset_confirmed_frontier(&self, expected: u64, new: u64) -> bool {
         self.reset_confirmed_frontier_with_generation(expected, new, None)
     }
     pub(in crate::services::discord) fn reset_confirmed_frontier_with_generation(

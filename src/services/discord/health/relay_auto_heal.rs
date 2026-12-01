@@ -2633,13 +2633,12 @@ mod tests {
         test_support::set_shield_start(&shared, &provider, channel_id, 1_234)
             .expect("the previous episode records a shield");
         assert_eq!(
-            shared
-                .redrive_attempt_decision(
-                    &provider,
-                    channel_id,
-                    redrive_observation(&next_watcher),
-                    base + 3_000_000,
-                ),
+            shared.redrive_attempt_decision(
+                &provider,
+                channel_id,
+                redrive_observation(&next_watcher),
+                base + 3_000_000,
+            ),
             RedriveAttemptDecision {
                 attempt: Some(1),
                 emit_capped_alarm: false,

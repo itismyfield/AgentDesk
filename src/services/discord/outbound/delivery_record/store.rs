@@ -167,10 +167,7 @@ fn delivery_owner_context_root() -> Option<PathBuf> {
     runtime_store::runtime_root().map(|root| root.join(DELIVERY_OWNER_CONTEXT_DIR))
 }
 
-pub fn delivery_record_path(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<PathBuf> {
+pub fn delivery_record_path(provider: &ProviderKind, channel_id: u64) -> Option<PathBuf> {
     delivery_records_root().map(|root| {
         root.join(provider.as_str())
             .join(format!("{channel_id}.json"))

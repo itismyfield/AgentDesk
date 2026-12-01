@@ -35,10 +35,7 @@ pub(super) fn fuse_committed_offset(durable_end: Option<u64>, in_memory: u64) ->
 /// the coord's `confirmed_end_generation_mtime_ns`, itself set from
 /// `read_generation_file_mtime_ns` at advance time (tmux.rs), so equality holds
 /// within a generation and breaks across one.
-pub fn durable_frontier_generation_current(
-    durable_mtime: i64,
-    current_gen_mtime: i64,
-) -> bool {
+pub fn durable_frontier_generation_current(durable_mtime: i64, current_gen_mtime: i64) -> bool {
     current_gen_mtime != 0 && durable_mtime == current_gen_mtime
 }
 
@@ -385,9 +382,6 @@ pub fn range_committed_after_edit_failure(
 
 /// A nonzero JSONL range is already delivered when its end is at or below the committed offset.
 /// Both offsets must use JSONL bytes, never assistant-text bytes; either zero suppresses nothing.
-pub fn range_already_committed(
-    range_end: u64,
-    committed: u64,
-) -> bool {
+pub fn range_already_committed(range_end: u64, committed: u64) -> bool {
     range_end > 0 && range_end <= committed
 }

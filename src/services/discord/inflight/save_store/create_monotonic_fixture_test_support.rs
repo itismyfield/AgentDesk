@@ -3,11 +3,7 @@ use std::io::Write;
 
 pub static SERIAL: Mutex<()> = Mutex::new(());
 
-pub fn state(
-    channel: u64,
-    path: &Path,
-    start: u64,
-) -> InflightTurnState {
+pub fn state(channel: u64, path: &Path, start: u64) -> InflightTurnState {
     InflightTurnState::new(
         ProviderKind::Codex,
         channel,

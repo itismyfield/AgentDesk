@@ -180,11 +180,7 @@ pub(super) fn carry_forward(
 
 /// The running turn's token learns a busy attempt before its paste, and the attempt's birth
 /// episode keeps it; a failed save leaves a recovered token without it, so its stop stays refused.
-pub fn record_native_busy_child(
-    row: &InflightTurnState,
-    token: &CancelToken,
-    attempt: &str,
-) {
+pub fn record_native_busy_child(row: &InflightTurnState, token: &CancelToken, attempt: &str) {
     token.native_stop.register_busy_child(attempt);
     let Some(fresh) = NativeBusyChildren::of(row) else {
         return;
@@ -209,10 +205,7 @@ pub fn record_native_busy_child(
     let _ = locked.persist_verified_under_guard(&updated, "native_busy_child");
 }
 
-pub fn bind_native_stop_pin(
-    row: &InflightTurnState,
-    token: &Arc<CancelToken>,
-) {
+pub fn bind_native_stop_pin(row: &InflightTurnState, token: &Arc<CancelToken>) {
     if row.turn_nonce.as_deref().filter(|n| !n.is_empty()) != token.turn_nonce()
         || row.provider != "claude"
         || row.has_native_herdr_input()
@@ -357,10 +350,7 @@ impl InflightTurnState {
 }
 
 /// Recovery keeps the proof across an app generation as a candidate the stop rechecks.
-pub fn restore_native_stop_pin(
-    row: &InflightTurnState,
-    token: &Arc<CancelToken>,
-) {
+pub fn restore_native_stop_pin(row: &InflightTurnState, token: &Arc<CancelToken>) {
     let restored = row
         .native_stop_user_pin
         .as_ref()

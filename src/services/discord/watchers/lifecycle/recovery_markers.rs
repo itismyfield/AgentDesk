@@ -36,10 +36,7 @@ pub(in crate::services::discord) fn recovery_handled_channel_exists(
     false
 }
 
-pub async fn store_recovery_handled_channels(
-    shared: &SharedData,
-    channel_ids: &[u64],
-) {
+pub async fn store_recovery_handled_channels(shared: &SharedData, channel_ids: &[u64]) {
     if channel_ids.is_empty() {
         return;
     }

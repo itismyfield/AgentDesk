@@ -46,8 +46,7 @@ impl std::ops::Deref for TmuxRelayCoord {
 
 /// Set while the session-bound Discord relay supervisor runs.
 #[cfg(unix)]
-pub static SESSION_BOUND_DISCORD_DELIVERY_ENABLED: AtomicBool =
-    AtomicBool::new(false);
+pub static SESSION_BOUND_DISCORD_DELIVERY_ENABLED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
 pub fn session_bound_discord_delivery_enabled() -> bool {

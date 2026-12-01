@@ -183,10 +183,7 @@ pub fn resolve_role_binding(
 /// Resolve the prompt-cache TTL bucket (#1088) for a Discord channel.
 /// Currently only `agentdesk_config` channels expose this field; other
 /// binding sources fall back to `None` (default 5m).
-pub fn resolve_cache_ttl_minutes(
-    channel_id: ChannelId,
-    channel_name: Option<&str>,
-) -> Option<u32> {
+pub fn resolve_cache_ttl_minutes(channel_id: ChannelId, channel_name: Option<&str>) -> Option<u32> {
     agentdesk_config::resolve_cache_ttl_minutes(channel_id, channel_name)
 }
 
@@ -215,10 +212,7 @@ pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
 
 use crate::services::channel_roles::resolve_workspace;
 
-pub fn has_configured_channel_binding(
-    channel_id: ChannelId,
-    _channel_name: Option<&str>,
-) -> bool {
+pub fn has_configured_channel_binding(channel_id: ChannelId, _channel_name: Option<&str>) -> bool {
     resolve_role_binding(channel_id, None).is_some()
         || resolve_workspace(channel_id, None).is_some()
 }

@@ -288,10 +288,7 @@ async fn kickoff_queue_channel_inner(
 /// handoff injections sit idle because no turn-completion event triggers
 /// the dequeue chain.
 /// The name a queued turn runs under: its author's Discord name, or a stable stand-in.
-pub async fn queued_owner_name(
-    http: &serenity::Http,
-    author: UserId,
-) -> String {
+pub async fn queued_owner_name(http: &serenity::Http, author: UserId) -> String {
     match author.get() {
         0 | 1 => "system".to_string(),
         id => author

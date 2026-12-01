@@ -43,10 +43,7 @@ impl HeadlessExactGateway {
             presentation: None,
         }
     }
-    pub fn with_presentation(
-        exact: Option<Self>,
-        presentation: Arc<dyn TurnGateway>,
-    ) -> Self {
+    pub fn with_presentation(exact: Option<Self>, presentation: Arc<dyn TurnGateway>) -> Self {
         let mut gateway = exact.unwrap_or(Self {
             base: HeadlessGateway,
             restart: None,
@@ -57,9 +54,7 @@ impl HeadlessExactGateway {
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub fn before_next_presentation(
-        hook: PresentationHook,
-    ) -> impl Drop {
+    pub fn before_next_presentation(hook: PresentationHook) -> impl Drop {
         *BEFORE_PRESENTATION
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(hook);

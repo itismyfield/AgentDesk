@@ -142,10 +142,7 @@ pub(in crate::services::discord) fn raw_process_totals() -> Snapshot {
         .clone()
 }
 
-pub fn key_totals(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Snapshot {
+pub fn key_totals(provider: &ProviderKind, channel_id: u64) -> Snapshot {
     OBSERVATIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -184,11 +181,7 @@ pub(super) fn backfill_attempt(provider: &ProviderKind, channel_id: u64) {
     });
 }
 
-pub fn record_event(
-    provider: &ProviderKind,
-    channel_id: u64,
-    event: &'static str,
-) {
+pub fn record_event(provider: &ProviderKind, channel_id: u64, event: &'static str) {
     update(provider, channel_id, |s| {
         *s.events.entry(event).or_default() += 1;
         s.watcher_initialization_observed |= event == "watcher_initialized";

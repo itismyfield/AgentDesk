@@ -240,11 +240,7 @@ impl Drop for Handle {
 }
 
 impl TurnFinalizer {
-    pub async fn native_settled(
-        &self,
-        key: TurnKey,
-        actor: &CancelToken,
-    ) -> Result<bool, String> {
+    pub async fn native_settled(&self, key: TurnKey, actor: &CancelToken) -> Result<bool, String> {
         let (ack, rx) = oneshot::channel();
         self.tx
             .send(FinalizeMsg::NativeSettled {
@@ -257,11 +253,7 @@ impl TurnFinalizer {
             .map_err(|_| "native settlement acknowledgement lost".into())
     }
 
-    pub async fn native_scope(
-        &self,
-        key: TurnKey,
-        actor: &CancelToken,
-    ) -> Result<bool, String> {
+    pub async fn native_scope(&self, key: TurnKey, actor: &CancelToken) -> Result<bool, String> {
         let (ack, rx) = oneshot::channel();
         self.tx
             .send(FinalizeMsg::NativeScope {
@@ -311,10 +303,7 @@ pub async fn holds_row(
         .unwrap_or(true)
 }
 
-pub async fn handle(
-    msg: FinalizeMsg,
-    ledger: &mut HashMap<LedgerKey, LedgerEntry>,
-) {
+pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntry>) {
     match msg {
         FinalizeMsg::NativeAbstain {
             input,

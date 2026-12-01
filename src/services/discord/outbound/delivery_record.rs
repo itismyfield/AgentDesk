@@ -170,10 +170,7 @@ fn delivery_record_path_in_root(
 /// Read the durable record. `None` when the runtime root is unavailable, the
 /// file is missing, or the content is malformed (I3 conservative).
 #[allow(dead_code)] // #3089 B0: read by B1 shadow assert / B2 read-authority.
-pub fn read_record(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<DeliveryRecord> {
+pub fn read_record(provider: &ProviderKind, channel_id: u64) -> Option<DeliveryRecord> {
     read_record_at(&delivery_record_path(provider, channel_id)?)
 }
 

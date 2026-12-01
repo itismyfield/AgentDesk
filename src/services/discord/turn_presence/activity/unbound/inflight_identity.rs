@@ -9,11 +9,7 @@ pub enum Kind {
     LegacyStrict,
 }
 
-pub fn compare(
-    before: &Files,
-    after: &Files,
-    phase: &'static str,
-) -> Result<Kind, Rejection> {
+pub fn compare(before: &Files, after: &Files, phase: &'static str) -> Result<Kind, Rejection> {
     fn row<'a>(files: &'a Files, phase: &'static str) -> Result<&'a InflightTurnState, Rejection> {
         match &files.row {
             Ok(Some(row)) => Ok(row),

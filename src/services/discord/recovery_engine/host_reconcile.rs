@@ -40,10 +40,7 @@ impl HostReconcile {
 
 /// The found row's record against its exact pane; a missing, failed or conflicting read is
 /// never legacy.
-pub fn reconcile_hosted(
-    lookup: &HostedLookup,
-    reader: &dyn HerdrExecutionReader,
-) -> HostReconcile {
+pub fn reconcile_hosted(lookup: &HostedLookup, reader: &dyn HerdrExecutionReader) -> HostReconcile {
     match lookup {
         HostedLookup::Found(found) => reconcile_record(&found.record, reader),
         other => HostReconcile::Unresolved(format!("{other:?}")),

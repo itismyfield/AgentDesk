@@ -12,12 +12,12 @@ pub mod chunk_forward;
 use chunk_forward::{forward_turn_chunk_to_supervisor_relay, forwarded_chunk};
 #[path = "turn_stream_collector/state.rs"]
 mod state;
+pub(in crate::services::discord) use state::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use state::{
     CollectOutcome, CollectedTurnStream, MonitorAutoTurnState, RenderSeedState,
     SupervisorRelayState, TurnParseState, TurnStreamCollectorContext, TurnStreamCollectorIo,
 };
-pub(in crate::services::discord) use state::*;
 
 #[path = "turn_stream_collector/entry.rs"]
 mod entry;

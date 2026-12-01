@@ -22,9 +22,8 @@ pub(crate) mod terminal_prepare_test {
         pub release: tokio::sync::Notify,
         pub after_revalidation: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
-    pub static TERMINAL_PREPARE_TEST_HOOK: std::sync::Mutex<
-        Option<Arc<TerminalPrepareTestHook>>,
-    > = std::sync::Mutex::new(None);
+    pub static TERMINAL_PREPARE_TEST_HOOK: std::sync::Mutex<Option<Arc<TerminalPrepareTestHook>>> =
+        std::sync::Mutex::new(None);
 
     pub(crate) fn for_channel(channel: ChannelId) -> Option<Arc<TerminalPrepareTestHook>> {
         TERMINAL_PREPARE_TEST_HOOK

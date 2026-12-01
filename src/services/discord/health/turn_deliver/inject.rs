@@ -352,10 +352,8 @@ pub(in crate::services::discord) async fn has_inject_turn(
         ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
         _ => return declined("provider_unsupported"),
     };
-    let row = crate::services::discord::inflight::load_inflight_state_read_only(
-        provider,
-        channel.get(),
-    );
+    let row =
+        crate::services::discord::inflight::load_inflight_state_read_only(provider, channel.get());
     let watcher = shared.tmux_watchers.channel_binding(&channel);
     let named = channel_name(shared, channel).await;
     tui_session(

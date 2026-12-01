@@ -5,11 +5,7 @@ use crate::services::codex_tui::canary::CANARY_CHANNEL;
 
 /// Without a core session intake can only auto-start, and an unusable workspace would consume the
 /// input with an error reply. Not cached, so a config reload is picked up on the next kick.
-pub async fn parked(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> bool {
+pub async fn parked(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) -> bool {
     if !matches!(provider, ProviderKind::Codex) || channel.get() != CANARY_CHANNEL {
         return false;
     }

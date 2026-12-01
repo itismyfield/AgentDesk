@@ -37,9 +37,7 @@ pub fn prepend_monitor_auto_turn_origin(text: &str) -> String {
     }
 }
 
-pub fn strip_monitor_auto_turn_origin<'a>(
-    text: &'a str,
-) -> (Cow<'a, str>, bool) {
+pub fn strip_monitor_auto_turn_origin<'a>(text: &'a str) -> (Cow<'a, str>, bool) {
     if let Some(rest) = text.strip_prefix(hidden_monitor_auto_turn_origin_marker()) {
         return (Cow::Borrowed(rest), true);
     }
@@ -459,9 +457,7 @@ mod allowed_turn_sender_tests {
     }
 }
 
-pub async fn resolve_announce_bot_user_id(
-    shared: &SharedData,
-) -> Option<u64> {
+pub async fn resolve_announce_bot_user_id(shared: &SharedData) -> Option<u64> {
     let registry = shared.health_registry()?;
     registry
         .utility_bot_user_id(crate::domain::bot_role::UtilityBotRole::Announce)

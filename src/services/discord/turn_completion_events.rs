@@ -45,10 +45,7 @@ impl TurnCompletionEvent {
         }
     }
 
-    pub fn mailbox_released(
-        channel_id: ChannelId,
-        turn_id: Option<u64>,
-    ) -> Self {
+    pub fn mailbox_released(channel_id: ChannelId, turn_id: Option<u64>) -> Self {
         Self {
             channel_id,
             turn_id,
@@ -56,10 +53,7 @@ impl TurnCompletionEvent {
         }
     }
 
-    pub fn queue_eligible(
-        channel_id: ChannelId,
-        turn_id: Option<u64>,
-    ) -> Self {
+    pub fn queue_eligible(channel_id: ChannelId, turn_id: Option<u64>) -> Self {
         Self {
             channel_id,
             turn_id,

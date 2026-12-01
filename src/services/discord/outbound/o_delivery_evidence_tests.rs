@@ -126,10 +126,7 @@ pub(in crate::services::discord) fn force_seam_stall(
     FORCED_STALL.set(Some((seam, limit)));
 }
 
-pub async fn bounded<T>(
-    seam: &str,
-    future: impl std::future::Future<Output = T>,
-) -> T {
+pub async fn bounded<T>(seam: &str, future: impl std::future::Future<Output = T>) -> T {
     match FORCED_STALL.get() {
         Some((stalled, limit)) if stalled == seam => {
             let stall = async {

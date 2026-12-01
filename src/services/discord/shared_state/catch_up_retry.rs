@@ -58,10 +58,7 @@ impl CatchUpRetryState {
     }
 
     // An exhausted arm is retained separately from the bounded retry budget.
-    pub fn after_deferred_rearm(
-        self,
-        checkpoint: u64,
-    ) -> Option<Self> {
+    pub fn after_deferred_rearm(self, checkpoint: u64) -> Option<Self> {
         let deferred_rearms = self.deferred_rearms.saturating_add(1);
         (deferred_rearms <= CATCH_UP_RETRY_DEFERRED_REARM_LIMIT).then_some(Self {
             checkpoint,

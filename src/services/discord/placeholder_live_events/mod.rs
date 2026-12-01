@@ -266,11 +266,8 @@ impl PlaceholderLiveEvents {
         guard.apply(event);
     }
 
-    pub fn push_status_events<I>(
-        &self,
-        channel_id: ChannelId,
-        events: I,
-    ) where
+    pub fn push_status_events<I>(&self, channel_id: ChannelId, events: I)
+    where
         I: IntoIterator<Item = StatusEvent>,
     {
         for event in events {
@@ -280,11 +277,7 @@ impl PlaceholderLiveEvents {
 
     /// #3393: bridge an observed `<task-notification>` XML user-record into the
     /// live-panel terminal StatusEvents for `channel_id`.
-    pub fn bridge_task_notification_xml(
-        &self,
-        channel_id: ChannelId,
-        raw: &str,
-    ) {
+    pub fn bridge_task_notification_xml(&self, channel_id: ChannelId, raw: &str) {
         let events = status_events::status_events_from_task_notification_xml(raw);
         if events.is_empty() {
             return;

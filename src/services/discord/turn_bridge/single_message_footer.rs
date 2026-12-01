@@ -318,9 +318,7 @@ pub(super) async fn refresh_bridge_footer(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn complete_bridge_terminal_footer_or_status_panel<
-    G: TurnGateway + ?Sized,
->(
+pub async fn complete_bridge_terminal_footer_or_status_panel<G: TurnGateway + ?Sized>(
     shared: &SharedData,
     gateway: &G,
     channel_id: ChannelId,

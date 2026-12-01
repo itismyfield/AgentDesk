@@ -47,10 +47,7 @@ impl CompletionAdmission {
         self.mailbox_released = true;
     }
 
-    pub fn note_terminal_projection_settled(
-        &mut self,
-        allow_queue: bool,
-    ) {
+    pub fn note_terminal_projection_settled(&mut self, allow_queue: bool) {
         if self.terminal_projection_settled {
             return;
         }
@@ -58,10 +55,7 @@ impl CompletionAdmission {
         self.terminal_projection_allows_queue = allow_queue;
     }
 
-    pub fn note_terminal_disposition_settled(
-        &mut self,
-        allow_queue: bool,
-    ) {
+    pub fn note_terminal_disposition_settled(&mut self, allow_queue: bool) {
         if self.terminal_disposition_settled {
             return;
         }

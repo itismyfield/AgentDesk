@@ -136,11 +136,7 @@ fn current(shared: &SharedData, channel: ChannelId, tmux: &str, cancel: &Arc<Ato
         })
         && shared.tmux_watchers.owner_channel_for_tmux_session(tmux) == Some(channel)
 }
-pub fn applicable(
-    state: &InflightTurnState,
-    tmux: &str,
-    len: u64,
-) -> bool {
+pub fn applicable(state: &InflightTurnState, tmux: &str, len: u64) -> bool {
     state.provider == "codex"
         && state.runtime_kind == Some(RuntimeHandoffKind::CodexTui)
         && !state.runtime_kind_unknown_on_disk

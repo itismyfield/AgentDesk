@@ -1,9 +1,6 @@
 use super::*;
 
-pub fn synthetic_thread_channel_name(
-    parent_name: &str,
-    channel_id: ChannelId,
-) -> String {
+pub fn synthetic_thread_channel_name(parent_name: &str, channel_id: ChannelId) -> String {
     format!("{parent_name}-t{}", channel_id.get())
 }
 
@@ -33,10 +30,7 @@ pub(super) fn choose_restore_channel_name(
         .map(ToOwned::to_owned)
 }
 
-pub fn resolve_is_dm_channel(
-    dm_hint: Option<bool>,
-    live_channel_lookup_says_dm: bool,
-) -> bool {
+pub fn resolve_is_dm_channel(dm_hint: Option<bool>, live_channel_lookup_says_dm: bool) -> bool {
     // Prefer the gateway-provided DM hint when available so a transient
     // Discord channel lookup failure cannot disable DM default-agent fallback.
     dm_hint.unwrap_or(live_channel_lookup_says_dm)

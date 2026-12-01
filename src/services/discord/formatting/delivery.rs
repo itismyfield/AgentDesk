@@ -5,10 +5,7 @@ use super::*;
 const ATTACHMENT_FOOTER_PREFIX: &str = "📎 전문은 첨부 파일 참고";
 
 /// Send a message using poise Context, splitting if necessary
-pub async fn send_long_message_ctx(
-    ctx: Context<'_>,
-    text: &str,
-) -> Result<(), Error> {
+pub async fn send_long_message_ctx(ctx: Context<'_>, text: &str) -> Result<(), Error> {
     if !needs_multiple_messages(text) {
         tracing::debug!(
             target: "discord::chunker",
@@ -49,9 +46,7 @@ pub async fn send_long_message_ctx(
     Ok(())
 }
 
-pub fn long_message_reply_builders(
-    text: &str,
-) -> Vec<(usize, poise::CreateReply)> {
+pub fn long_message_reply_builders(text: &str) -> Vec<(usize, poise::CreateReply)> {
     if !needs_multiple_messages(text) {
         return vec![(text.len(), poise::CreateReply::default().content(text))];
     }
@@ -67,10 +62,7 @@ pub fn long_message_reply_builders(
 /// In slash-command contexts, poise maps the first call to an interaction
 /// response and later calls to interaction followups. That avoids direct
 /// channel sends from slash command handlers while preserving chunking.
-pub async fn send_long_message_reply_ctx(
-    ctx: Context<'_>,
-    text: &str,
-) -> Result<(), Error> {
+pub async fn send_long_message_reply_ctx(ctx: Context<'_>, text: &str) -> Result<(), Error> {
     let replies = long_message_reply_builders(text);
     let total = replies.len();
 

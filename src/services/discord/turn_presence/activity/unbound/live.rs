@@ -71,8 +71,7 @@ fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, St
     }
 }
 // Preserve registration precedence without config hardening or recovery-catalog mutation.
-pub fn registrations() -> Result<Vec<RegisteredChannelBinding>, String>
-{
+pub fn registrations() -> Result<Vec<RegisteredChannelBinding>, String> {
     let mut bindings = BTreeMap::new();
     if let Some(bytes) = read_optional(runtime_store::org_schema_path())? {
         let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
@@ -560,11 +559,7 @@ impl Snapshot {
         }
         inflight_identity::compare(&self.files, &other.files, phase)
     }
-    pub fn verdict(
-        &self,
-        shared: &SharedData,
-        inventory: &Inventory,
-    ) -> Verdict {
+    pub fn verdict(&self, shared: &SharedData, inventory: &Inventory) -> Verdict {
         let mut candidates = self.files.candidates.clone();
         let mut inventory = inventory.clone();
         if matches!(self.scope(shared).result, Scope::LocalInventory)
@@ -1080,10 +1075,7 @@ pub mod fixture_tests;
 
 impl super::super::Reading {
     /// Only a revalidated local Legacy absence releases queue admission, never teardown.
-    pub async fn local_legacy_absence_for_start(
-        &self,
-        name: Option<&str>,
-    ) -> bool {
+    pub async fn local_legacy_absence_for_start(&self, name: Option<&str>) -> bool {
         let proved = self
             .unbound
             .as_ref()

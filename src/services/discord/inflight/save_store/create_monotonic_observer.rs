@@ -184,10 +184,7 @@ pub mod test_seams {
             .remove(&(provider, channel));
     }
 
-    pub fn offset(
-        provider: ProviderKind,
-        channel: u64,
-    ) -> Option<u64> {
+    pub fn offset(provider: ProviderKind, channel: u64) -> Option<u64> {
         WITNESSES
             .lock()
             .unwrap_or_else(|error| error.into_inner())

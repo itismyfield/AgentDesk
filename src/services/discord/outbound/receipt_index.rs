@@ -245,10 +245,7 @@ impl ReceiptIndex {
     /// asked for them to be clipped. It also does not detect the rewrite — a
     /// transcript that shrank and then regrew past the old frontier presents the
     /// same length as one that never shrank.
-    pub fn with_frontier_clamped_to_eof(
-        mut self,
-        transcript_len: u64,
-    ) -> Self {
+    pub fn with_frontier_clamped_to_eof(mut self, transcript_len: u64) -> Self {
         if let Some(frontier) = self.frontier.as_mut() {
             frontier.end = frontier.end.min(transcript_len);
         }

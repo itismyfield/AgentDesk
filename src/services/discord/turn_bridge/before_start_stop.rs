@@ -392,7 +392,5 @@ pub mod test_hooks {
     pub use super::before_start_stop_hook_tests::STOP_AT;
     pub(super) use super::before_start_stop_hook_tests::{boundary, submitting};
     #[cfg(unix)]
-    pub use super::before_start_stop_hook_tests::{
-        observe, submitted,
-    };
+    pub use super::before_start_stop_hook_tests::{observe, submitted};
 }

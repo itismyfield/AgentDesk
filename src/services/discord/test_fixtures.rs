@@ -32,11 +32,7 @@ pub fn input_mailbox_for_test(
 pub const BOT_ID: u64 = 940_487_400_000_003;
 
 #[cfg(unix)]
-pub fn discord_user_json(
-    id: u64,
-    name: &str,
-    bot: bool,
-) -> serde_json::Value {
+pub fn discord_user_json(id: u64, name: &str, bot: bool) -> serde_json::Value {
     serde_json::json!({
         "id": id.to_string(),
         "username": name,
@@ -222,9 +218,7 @@ pub fn age_file(path: &std::path::Path, secs: i64) {
 }
 
 /// Bytes and mtime of a durable record; `None` when it does not exist.
-pub fn fingerprint(
-    path: &std::path::Path,
-) -> Option<(Vec<u8>, std::time::SystemTime)> {
+pub fn fingerprint(path: &std::path::Path) -> Option<(Vec<u8>, std::time::SystemTime)> {
     let bytes = std::fs::read(path).ok()?;
     Some((bytes, std::fs::metadata(path).ok()?.modified().ok()?))
 }

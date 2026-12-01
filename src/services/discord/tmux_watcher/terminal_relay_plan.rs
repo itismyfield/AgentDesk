@@ -51,12 +51,10 @@ pub struct TerminalRelayPlanLocals<'a> {
 }
 
 pub struct TerminalRelayPlanState<'a> {
-    pub all_data_session_bound_relay_ack:
-        &'a mut Option<SessionBoundRelayAckTarget>,
+    pub all_data_session_bound_relay_ack: &'a mut Option<SessionBoundRelayAckTarget>,
     pub monitor_auto_turn_claimed: &'a mut bool,
     pub monitor_auto_turn_finished: &'a mut bool,
-    pub monitor_auto_turn_synthetic_msg_id:
-        &'a mut Option<serenity::MessageId>,
+    pub monitor_auto_turn_synthetic_msg_id: &'a mut Option<serenity::MessageId>,
     pub monitor_auto_turn_ledger_generation: &'a mut Option<u64>,
 }
 

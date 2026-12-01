@@ -40,14 +40,12 @@ pub struct PreEmitGuardLocals<'a> {
 pub struct PreEmitGuardState<'a> {
     pub monitor_auto_turn_claimed: &'a mut bool,
     pub monitor_auto_turn_finished: &'a mut bool,
-    pub monitor_auto_turn_synthetic_msg_id:
-        &'a mut Option<serenity::MessageId>,
+    pub monitor_auto_turn_synthetic_msg_id: &'a mut Option<serenity::MessageId>,
     pub monitor_auto_turn_ledger_generation: &'a mut Option<u64>,
     pub all_data: &'a mut String,
     pub all_data_start_offset: &'a mut u64,
     pub all_data_fully_mirrored_to_session_relay: &'a mut bool,
-    pub all_data_session_bound_relay_ack:
-        &'a mut Option<SessionBoundRelayAckTarget>,
+    pub all_data_session_bound_relay_ack: &'a mut Option<SessionBoundRelayAckTarget>,
     pub all_data_first_forwarded_relay_sequence: &'a mut Option<u64>,
     pub last_relayed_offset: &'a mut Option<u64>,
     pub last_observed_generation_mtime_ns: &'a mut Option<i64>,

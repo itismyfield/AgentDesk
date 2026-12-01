@@ -1,11 +1,7 @@
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
-pub fn key(
-    kind: &str,
-    provider: &ProviderKind,
-    channel: u64,
-) -> String {
+pub fn key(kind: &str, provider: &ProviderKind, channel: u64) -> String {
     if kind == "session_retry_context" {
         format!("{kind}:{channel}")
     } else {

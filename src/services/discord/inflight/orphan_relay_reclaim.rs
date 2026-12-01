@@ -109,9 +109,7 @@ pub(in crate::services::discord) fn session_bound_relay_external_input_orphan_st
 }
 
 /// `now`-bound wrapper over [`session_bound_relay_external_input_orphan_shape_at`].
-pub fn session_bound_relay_external_input_orphan_shape(
-    state: &InflightTurnState,
-) -> bool {
+pub fn session_bound_relay_external_input_orphan_shape(state: &InflightTurnState) -> bool {
     session_bound_relay_external_input_orphan_shape_at(state, now_unix())
 }
 

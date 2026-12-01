@@ -67,10 +67,7 @@ impl Fixture {
     }
 
     /// A next input claims the released mailbox as a new turn, not a recovery.
-    pub async fn next_input_claims(
-        &self,
-        next: &inflight::InflightTurnState,
-    ) -> bool {
+    pub async fn next_input_claims(&self, next: &inflight::InflightTurnState) -> bool {
         self.shared
             .mailbox(ChannelId::new(next.channel_id))
             .try_start_turn(
@@ -85,11 +82,7 @@ impl Fixture {
             .await
     }
 
-    pub async fn settle<F, Fut>(
-        &self,
-        state: &inflight::InflightTurnState,
-        relay: F,
-    ) -> bool
+    pub async fn settle<F, Fut>(&self, state: &inflight::InflightTurnState, relay: F) -> bool
     where
         F: FnOnce(String) -> Fut,
         Fut: std::future::Future,

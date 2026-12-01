@@ -106,16 +106,11 @@ pub(super) mod test_override {
     }
 
     impl<T: Copy + 'static> TestOverrideGuard<T> {
-        pub fn current(
-            cell: &std::sync::Mutex<Option<T>>,
-        ) -> Option<T> {
+        pub fn current(cell: &std::sync::Mutex<Option<T>>) -> Option<T> {
             *cell.lock().unwrap_or_else(|poison| poison.into_inner())
         }
 
-        pub fn replace(
-            cell: &'static std::sync::Mutex<Option<T>>,
-            value: T,
-        ) -> Self {
+        pub fn replace(cell: &'static std::sync::Mutex<Option<T>>, value: T) -> Self {
             let previous = cell
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())

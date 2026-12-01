@@ -106,13 +106,7 @@ pub fn channel_key(shared: &SharedData, tmux_name: &str) -> String {
 }
 
 /// Seeds `stored` for `tmux_name` under `key` on `channel_id`.
-pub async fn seed(
-    pool: &PgPool,
-    key: &str,
-    tmux_name: &str,
-    channel_id: u64,
-    stored: Stored,
-) {
+pub async fn seed(pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64, stored: Stored) {
     let bound = || {
         wire(&record(
             &owner(&channel_id.to_string()),
@@ -177,11 +171,7 @@ pub async fn busy_turn(
 }
 
 /// Whether the seeded turn still owns its mailbox, uncancelled, with its inflight row.
-pub async fn turn_kept(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    token: &CancelToken,
-) -> bool {
+pub async fn turn_kept(shared: &SharedData, channel_id: ChannelId, token: &CancelToken) -> bool {
     let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;
     !token.cancelled.load(std::sync::atomic::Ordering::Relaxed)
         && snapshot.active_user_message_id == Some(MessageId::new(channel_id.get() + 1))

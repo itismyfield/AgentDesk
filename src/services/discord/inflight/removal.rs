@@ -256,10 +256,7 @@ pub(crate) fn log_inflight_remove_for_path(
 /// **once per provider** at dcserver boot, BEFORE
 /// `restore_inflight_turns`, so recovery does not revive a row from a
 /// generation whose tmux session no longer exists.
-pub fn invalidate_stale_generation(
-    provider: &ProviderKind,
-    current_generation: u64,
-) -> usize {
+pub fn invalidate_stale_generation(provider: &ProviderKind, current_generation: u64) -> usize {
     let Some(root) = inflight_runtime_root() else {
         return 0;
     };
@@ -670,10 +667,7 @@ pub struct InflightProbeLoad {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn load_inflight_probe_scoped(
-    provider: &ProviderKind,
-    channel: u64,
-) -> InflightProbeLoad {
+pub fn load_inflight_probe_scoped(provider: &ProviderKind, channel: u64) -> InflightProbeLoad {
     let Some(root) = inflight_runtime_root() else {
         return InflightProbeLoad {
             states: Vec::new(),

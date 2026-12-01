@@ -41,9 +41,7 @@ pub use stream_loop_patch::{
     save_stream_tick_state_preserving_current_message_races,
 };
 
-pub fn save_inflight_state_if_identity_unchanged<
-    T: GuardedStampTarget,
->(
+pub fn save_inflight_state_if_identity_unchanged<T: GuardedStampTarget>(
     state: T,
     caller: &'static str,
 ) -> GuardedSaveOutcome {
@@ -82,9 +80,7 @@ pub(in crate::services::discord::inflight) fn save_inflight_state_if_identity_un
 /// expected identity is captured before the caller mutates its restamp cursor,
 /// so the durable row must still have the loaded birth offset; the written state
 /// may then advance that cursor.
-pub fn save_inflight_state_if_identity_matches_allow_output_restamp<
-    T: GuardedStampTarget,
->(
+pub fn save_inflight_state_if_identity_matches_allow_output_restamp<T: GuardedStampTarget>(
     state: T,
     expected: &InflightTurnIdentity,
     caller: &'static str,

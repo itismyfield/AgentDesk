@@ -34,8 +34,7 @@ pub struct SharedData {
     /// entry is preserved across watcher-handle replacements so an outgoing
     /// watcher and an incoming watcher share the same emission-slot atomic
     /// and confirmed-offset watermark. See `TmuxRelayCoord`.
-    pub tmux_relay_coords:
-        Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
+    pub tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
     /// #3038 cluster F — live-placeholder/status-panel state: cleanup tombstones,
     /// edit controller, live-event feed, and live-event/status-panel gates.
     /// Field docs live on `shared_state::PlaceholderState`; call sites use `shared.ui.*`.
@@ -57,8 +56,7 @@ pub struct SharedData {
     /// flush can never permanently suppress the queued card. The gate is
     /// cleared by an RAII guard on every exit path (success, error, panic) so
     /// it never strands set.
-    pub answer_flush_barrier:
-        Arc<answer_flush_barrier::AnswerFlushBarrier>,
+    pub answer_flush_barrier: Arc<answer_flush_barrier::AnswerFlushBarrier>,
     /// #3038 cluster E — restart-lifecycle state (the per-channel recovery
     /// markers and reconcile bookkeeping for the current boot, the
     /// restart/shutdown drain flags and restart generation, and the
@@ -96,8 +94,7 @@ pub struct SharedData {
     /// checkpoints that may advance while the queued backlog drains.
     pub catch_up_retry_pending: dashmap::DashMap<ChannelId, CatchUpRetryState>,
     /// Serializes sweeps and retains retries handed to a busy channel.
-    pub catch_up_scan_in_progress:
-        dashmap::DashMap<ChannelId, (bool, Option<CatchUpRetryState>)>,
+    pub catch_up_scan_in_progress: dashmap::DashMap<ChannelId, (bool, Option<CatchUpRetryState>)>,
     /// This bot's non-preferred gateway tenure, which holds back history catch-up.
     pub tenure_gate: super::gateway_tenure::TenureCell,
     /// Per-channel known speakers collected lazily from incoming messages.
@@ -117,16 +114,14 @@ pub struct SharedData {
     /// Set of registered slash command names (populated at framework setup).
     /// Used by the router to distinguish known slash commands from arbitrary
     /// `/`-prefixed user text that should fall through to the AI provider.
-    pub known_slash_commands:
-        tokio::sync::OnceCell<std::collections::HashSet<String>>,
+    pub known_slash_commands: tokio::sync::OnceCell<std::collections::HashSet<String>>,
     /// #2448: process-wide broadcast of explicit inflight-lifecycle signals.
     /// turn_bridge's `CompletionGuard` publishes `InflightSignal::Completed`
     /// on terminal drop so subscribers (currently `run_standby_relay`) can
     /// exit immediately instead of polling against a 15min wall-clock
     /// timeout. Capacity is intentionally generous so a brief listener
     /// hiccup yields `RecvError::Lagged` rather than dropped channels.
-    pub inflight_signals:
-        tokio::sync::broadcast::Sender<inflight::InflightSignal>,
+    pub inflight_signals: tokio::sync::broadcast::Sender<inflight::InflightSignal>,
     /// #4048 S3: canonical finalize-completion edge bus for idle-queue drain.
     /// The TurnFinalizer publishes after the mailbox token release point, so this
     /// is not coupled to visible status-panel/footer rendering.
@@ -231,10 +226,7 @@ impl SharedData {
     /// on first access. Returned Arc is shared across all watcher instances
     /// (outgoing and incoming) for the channel, so they coordinate relay
     /// emission without duplicate-sending the same tmux range.
-    pub fn tmux_relay_coord(
-        &self,
-        channel_id: ChannelId,
-    ) -> Arc<TmuxRelayCoord> {
+    pub fn tmux_relay_coord(&self, channel_id: ChannelId) -> Arc<TmuxRelayCoord> {
         delivery_lease_cell::assert_payload_not_held();
         self.tmux_relay_coords
             .entry(channel_id)

@@ -240,10 +240,7 @@ impl NativePrepared {
     }
 }
 
-pub async fn reconcile(
-    entry: &mut LedgerEntry,
-    shared: &Arc<SharedData>,
-) {
+pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
     if entry.completion_admission.native_input != Some(false) || entry.native_inputs.is_empty() {
         return;
     }

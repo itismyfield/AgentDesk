@@ -261,10 +261,7 @@ impl OwnerInputs {
         matches!(self.nonces.get(name), Some(Ok(Some(bytes))) if bytes == nonce.as_bytes())
     }
 
-    pub fn with_current<R>(
-        &self,
-        publish: impl FnOnce() -> R,
-    ) -> Result<R, &'static str> {
+    pub fn with_current<R>(&self, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
         let shared = self.shared.upgrade().ok_or("membership")?;
         if !self.membership.current_registry(&shared) {
             return Err("membership");

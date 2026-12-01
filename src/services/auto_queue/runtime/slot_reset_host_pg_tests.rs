@@ -36,10 +36,12 @@ pub(crate) mod host {
         clear_slot_threads_for_slot_pg, reset_slot_thread_bindings_excluding_pg,
         test_support::{runtime_clear_completion_count, runtime_target_session_keys},
     };
-    use crate::services::discord::{health::slot_row_host_refusal, host_teardown_fixture_test_host};
     use crate::services::discord::host_teardown_gate::test_support::{
         Stored, busy_turn, channel_key, inflight_needing_backfill, mailbox_turn_active,
         nameless_turn, running_session, runtime_state, seed,
+    };
+    use crate::services::discord::{
+        health::slot_row_host_refusal, host_teardown_fixture_test_host,
     };
 
     /// Where `tmux` resolves: a live isolated server, a missing binary, or no server socket.

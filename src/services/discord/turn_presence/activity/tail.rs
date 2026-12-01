@@ -283,13 +283,7 @@ pub mod overrides {
     }
     pub struct Guard(u64);
     impl Guard {
-        pub fn new(
-            channel: u64,
-            full: u64,
-            tail: u64,
-            poll: u64,
-            worker: u64,
-        ) -> Self {
+        pub fn new(channel: u64, full: u64, tail: u64, poll: u64, worker: u64) -> Self {
             assert!(
                 lock(&LIMITS)
                     .insert(

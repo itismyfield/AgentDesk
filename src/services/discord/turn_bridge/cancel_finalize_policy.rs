@@ -99,10 +99,7 @@ pub fn is_done_setting_terminal_frame(
 /// Returns `true` iff the caller must drop the just-received frame and run
 /// cancel finalization.
 #[inline]
-pub fn should_finalize_cancel_after_recv(
-    done: bool,
-    cancel_requested: bool,
-) -> bool {
+pub fn should_finalize_cancel_after_recv(done: bool, cancel_requested: bool) -> bool {
     // `!done` enforces the documented "whichever observed terminal state
     // first wins" rule: if a previous iteration already set `done = true`
     // (e.g. a `Done` arrived during the drain window before the user's
@@ -110,9 +107,7 @@ pub fn should_finalize_cancel_after_recv(
     !done && cancel_requested
 }
 
-pub fn should_suppress_headless_delivery_for_cancel(
-    cancel_token: Option<&CancelToken>,
-) -> bool {
+pub fn should_suppress_headless_delivery_for_cancel(cancel_token: Option<&CancelToken>) -> bool {
     cancel_requested(cancel_token)
         && !cancel_token.is_some_and(crate::services::provider::CancelToken::is_completion_cleanup)
 }

@@ -22,8 +22,7 @@ pub(in crate::services::discord) fn record_epilogue_body(channel: u64, nonce: Op
 
 pub(in crate::services::discord) type PreflightRefusal =
     Option<(String, std::sync::Weak<tokio::sync::Notify>)>;
-pub static PREFLIGHT_REFUSED: std::sync::Mutex<PreflightRefusal> =
-    std::sync::Mutex::new(None);
+pub static PREFLIGHT_REFUSED: std::sync::Mutex<PreflightRefusal> = std::sync::Mutex::new(None);
 
 pub(super) fn preflight_refused(tmux: &str) {
     if let Some((key, notification)) = PREFLIGHT_REFUSED.lock().unwrap().as_ref()

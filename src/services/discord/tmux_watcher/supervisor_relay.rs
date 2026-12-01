@@ -44,8 +44,7 @@ pub(super) use self::supervisor_frame_source::{
 /// total no-op and adds no measurable overhead vs the pre-E5 hot path.
 #[derive(Clone)]
 pub struct SessionBoundRelayAckTarget {
-    pub metrics:
-        std::sync::Arc<crate::services::cluster::stream_relay::RelayMetrics>,
+    pub metrics: std::sync::Arc<crate::services::cluster::stream_relay::RelayMetrics>,
     pub sequence: u64,
     /// #3041 P1-3 (codex P1-3 R6): the `turn_start_offset` of the turn this ACK
     /// target belongs to — taken from the terminal frame's commit fence (the ONLY

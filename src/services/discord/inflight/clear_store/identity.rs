@@ -354,10 +354,7 @@ impl InflightTurnState {
 
     /// Hands the row the shown notice's ACK returned to the policy close's mailbox step, the
     /// only place its receipt clears.
-    pub fn into_policy_receipt(
-        self,
-        generation: u64,
-    ) -> Box<dyn PolicyReceipt> {
+    pub fn into_policy_receipt(self, generation: u64) -> Box<dyn PolicyReceipt> {
         Box::new(AckedPolicyReceipt {
             acked: self,
             generation,

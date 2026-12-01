@@ -24,10 +24,7 @@ pub fn unavailable_finish_turn_result() -> FinishTurnResult {
     }
 }
 
-pub async fn mailbox_clear_recovery_marker(
-    shared: &SharedData,
-    channel_id: ChannelId,
-) {
+pub async fn mailbox_clear_recovery_marker(shared: &SharedData, channel_id: ChannelId) {
     let handle = shared.mailbox(channel_id);
     // A closed actor held no marker; nothing to announce.
     if handle.clear_recovery_marker_or_refused().await.is_err() {

@@ -92,11 +92,7 @@ pub(super) fn inflight_provider_dir(root: &Path, provider: &ProviderKind) -> Pat
     root.join(provider.as_str())
 }
 
-pub fn inflight_state_path(
-    root: &Path,
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> PathBuf {
+pub fn inflight_state_path(root: &Path, provider: &ProviderKind, channel_id: u64) -> PathBuf {
     inflight_provider_dir(root, provider).join(format!("{channel_id}.json"))
 }
 

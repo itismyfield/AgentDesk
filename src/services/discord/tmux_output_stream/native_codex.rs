@@ -27,10 +27,7 @@ pub fn watcher_source_witness(
     }
 }
 
-pub fn is_native_codex_payload(
-    provider: &ProviderKind,
-    payload: &str,
-) -> bool {
+pub fn is_native_codex_payload(provider: &ProviderKind, payload: &str) -> bool {
     *provider == ProviderKind::Codex
         && payload.lines().any(|line| {
             serde_json::from_str(line).ok().is_some_and(|value| {
@@ -184,9 +181,7 @@ pub(super) fn process_native_codex_messages(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub use test_support::{
-    codex_native_read_for_tests, codex_source_witness_present_for_tests,
-};
+pub use test_support::{codex_native_read_for_tests, codex_source_witness_present_for_tests};
 
 #[cfg(any(test, feature = "test-support"))]
 mod test_support {

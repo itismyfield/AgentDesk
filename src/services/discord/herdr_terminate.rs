@@ -8,9 +8,7 @@ pub mod root_replaced;
 
 use crate::services::session_host::operation_policy::terminate_enabled;
 pub use crate::services::turn_orchestrator::RetiredExclusion;
-pub use never_started::{
-    NeverStartedTerminate, terminate_never_started,
-};
+pub use never_started::{NeverStartedTerminate, terminate_never_started};
 
 use super::shared_state::health_ports::ChannelRuntimeLookup;
 use super::turn_finalizer::cleanup::SyntheticClaimSnapshot;
@@ -638,10 +636,7 @@ pub(crate) async fn close_unrecorded(
     close_fenced(&target, &fence).await?;
     read_end(target, orphan.clone()).await
 }
-pub async fn load(
-    pool: &PgPool,
-    key: &str,
-) -> Result<HostedObservation, TerminationResult> {
+pub async fn load(pool: &PgPool, key: &str) -> Result<HostedObservation, TerminationResult> {
     match hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
         HostedLookup::Found(row) => Ok(row),
         HostedLookup::Missing => Err(TerminationResult::Refused("missing row".into())),
@@ -781,10 +776,7 @@ pub mod test_queue {
     }
 
     /// The idle-queue dequeue a kickoff performs; `None` means nothing may start yet.
-    pub async fn take_queued(
-        shared: &Arc<SharedData>,
-        channel: ChannelId,
-    ) -> Option<String> {
+    pub async fn take_queued(shared: &Arc<SharedData>, channel: ChannelId) -> Option<String> {
         super::super::idle_queue_take_next_soft_if_ready(shared, &ProviderKind::Claude, channel)
             .await
             .intervention
@@ -884,10 +876,7 @@ pub mod test_turn {
     }
 
     /// The channel's active token; a mailbox that does not answer fails the test.
-    pub async fn active(
-        shared: &SharedData,
-        channel: ChannelId,
-    ) -> Option<Arc<CancelToken>> {
+    pub async fn active(shared: &SharedData, channel: ChannelId) -> Option<Arc<CancelToken>> {
         let mailbox = shared.mailboxes.peek(channel)?;
         mailbox.cancel_token().await.expect("mailbox answers")
     }

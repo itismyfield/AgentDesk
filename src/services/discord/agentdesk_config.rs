@@ -170,10 +170,7 @@ fn agent_display_name(agent: &crate::config::AgentDef) -> String {
         .unwrap_or_else(|| agent.name.clone())
 }
 
-pub fn thread_inheritance_enabled(
-    channel_id: ChannelId,
-    channel_name: Option<&str>,
-) -> bool {
+pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
     let Some(config) = load_agentdesk_config() else {
         return true;
     };

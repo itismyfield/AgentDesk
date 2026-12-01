@@ -9,10 +9,7 @@ use super::SharedData;
 /// Unreachable reads as idle: a dead actor admits no turn either way, the one
 /// reclaim caller (session idle cleanup) has independent liveness guards, and
 /// "busy" would permanently hold a live parent channel or voice path.
-pub async fn mailbox_has_active_turn(
-    shared: &SharedData,
-    channel_id: ChannelId,
-) -> bool {
+pub async fn mailbox_has_active_turn(shared: &SharedData, channel_id: ChannelId) -> bool {
     let Some(mailbox) = shared.mailbox_peek(channel_id) else {
         return false;
     };
@@ -24,10 +21,7 @@ pub async fn mailbox_has_active_turn(
 /// `mailbox_has_active_turn` so a continuously-cycling background turn
 /// (monitor relay / self-paced TUI loop) does not starve a queued user
 /// intervention. Unreachable reads as idle, as in `mailbox_has_active_turn`.
-pub async fn mailbox_has_blocking_active_turn(
-    shared: &SharedData,
-    channel_id: ChannelId,
-) -> bool {
+pub async fn mailbox_has_blocking_active_turn(shared: &SharedData, channel_id: ChannelId) -> bool {
     let Some(mailbox) = shared.mailbox_peek(channel_id) else {
         return false;
     };

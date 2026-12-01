@@ -279,9 +279,7 @@ pub(super) fn restored_seed_reassigned_to_different_turn(
 /// Returns `Some(hint)` on first call per turn and flips `injected` to true;
 /// subsequent calls return `None` so the hint is never repeated within a
 /// single monitor auto-turn frame.
-pub fn consume_monitor_auto_turn_preamble_once(
-    injected: &mut bool,
-) -> Option<&'static str> {
+pub fn consume_monitor_auto_turn_preamble_once(injected: &mut bool) -> Option<&'static str> {
     if *injected {
         None
     } else {

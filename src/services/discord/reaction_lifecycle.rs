@@ -10,9 +10,7 @@ pub fn is_real_discord_message_id_value(id: u64) -> bool {
     id >= MIN_REAL_DISCORD_MESSAGE_ID && crate::services::tui_input::input_key::is_discord_key(id)
 }
 
-pub fn is_real_discord_message_id(
-    message_id: serenity::MessageId,
-) -> bool {
+pub fn is_real_discord_message_id(message_id: serenity::MessageId) -> bool {
     is_real_discord_message_id_value(message_id.get())
 }
 

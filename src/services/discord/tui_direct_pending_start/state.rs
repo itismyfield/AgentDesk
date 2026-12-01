@@ -44,8 +44,7 @@ pub const PENDING_START_MAX_BACKSTOP_CYCLES: u32 = 4;
 pub const PENDING_START_MAX_CLAIM_ATTEMPTS: u32 = 5;
 
 /// Backoff between claim retries after a transient `claimed == false`.
-pub const PENDING_START_CLAIM_RETRY_BACKOFF: Duration =
-    Duration::from_millis(250);
+pub const PENDING_START_CLAIM_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 
 /// #4030 mirrors the #4020 positive stale-owner age gate for reclaiming a row
 /// that still looks FOREIGN-live but has stopped advancing.
@@ -246,19 +245,13 @@ pub(super) fn active_worker_guard_for_spawn(provider: &str, channel_id: u64) -> 
 /// Cheap (in-memory) so it is safe to call inline on the hot paths. The durable
 /// record is the source of truth on restart; this index is rebuilt by
 /// `restore_pending_starts`.
-pub fn pending_synthetic_start_present(
-    provider: &str,
-    channel_id: u64,
-) -> bool {
+pub fn pending_synthetic_start_present(provider: &str, channel_id: u64) -> bool {
     present()
         .iter()
         .any(|(p, c, _)| p == provider && *c == channel_id)
 }
 
-pub fn pending_synthetic_start_blocks_idle_kickoff(
-    provider: &str,
-    channel_id: u64,
-) -> bool {
+pub fn pending_synthetic_start_blocks_idle_kickoff(provider: &str, channel_id: u64) -> bool {
     if !pending_synthetic_start_present(provider, channel_id) {
         return false;
     }
@@ -365,10 +358,7 @@ fn unlink_record_file(path: &std::path::Path) -> std::io::Result<()> {
 
 /// Delete the record of a turn whose output is already committed so neither its
 /// live worker nor a restart restore can construct an episode for it.
-pub fn retire_completed(
-    key: AnchorKey,
-    tmux_session_name: &str,
-) -> bool {
+pub fn retire_completed(key: AnchorKey, tmux_session_name: &str) -> bool {
     let Some(record) = records_for_channel(&key.0, key.1)
         .into_iter()
         .find(|record| {
@@ -390,9 +380,7 @@ pub fn retire_completed(
 /// The record's turn already finished; its worker exits without claiming or retrying.
 
 /// Save a claim's row only while its pending start is not retired (`Ok(false)` otherwise).
-pub fn save_row_unless_retired(
-    state: &inflight::InflightTurnState,
-) -> Result<bool, String> {
+pub fn save_row_unless_retired(state: &inflight::InflightTurnState) -> Result<bool, String> {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -478,10 +466,7 @@ fn channel_records_are_abandoned_locked(provider: &str, channel_id: u64) -> bool
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn pending_synthetic_start_abandoned(
-    provider: &str,
-    channel_id: u64,
-) -> bool {
+pub fn pending_synthetic_start_abandoned(provider: &str, channel_id: u64) -> bool {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -565,9 +550,7 @@ pub fn backstop_claim_is_safe(view: PriorTurnView) -> bool {
 /// reproduce the offset collision. When the prior turn is already finalized the
 /// inline claim is safe and the deferral machinery is skipped entirely (keeps
 /// the common no-interleave path on its existing fast path).
-pub fn should_defer_synthetic_turn_start(
-    prior: PriorTurnView,
-) -> bool {
+pub fn should_defer_synthetic_turn_start(prior: PriorTurnView) -> bool {
     !prior_turn_finalized(prior)
 }
 

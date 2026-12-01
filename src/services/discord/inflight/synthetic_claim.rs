@@ -14,9 +14,8 @@ pub struct Witness {
     pub pg_pin: Option<HookSessionActorPin>,
 }
 
-pub static CLAIMS: LazyLock<
-    Mutex<std::collections::HashMap<(String, u64), Witness>>,
-> = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+pub static CLAIMS: LazyLock<Mutex<std::collections::HashMap<(String, u64), Witness>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 /// Advance the matching live witness while the caller holds the row and source guards.
 pub fn preserve_admitted_source(
@@ -40,10 +39,7 @@ pub fn preserve_admitted_source(
 }
 
 /// Carry a live witness across a write to the same episode while the bridge still owns it.
-pub fn preserve_stamped_source(
-    before: &InflightEpisodePin,
-    stamped: &InflightTurnState,
-) {
+pub fn preserve_stamped_source(before: &InflightEpisodePin, stamped: &InflightTurnState) {
     if stamped.effective_relay_owner_kind() != RelayOwnerKind::None {
         return;
     }
@@ -125,9 +121,7 @@ pub fn clear_external_input_bridge_lease_if_current(
     )
 }
 
-pub fn bridge_adapter_owns_external_turn(
-    owner: ExternalInputRelayOwner,
-) -> bool {
+pub fn bridge_adapter_owns_external_turn(owner: ExternalInputRelayOwner) -> bool {
     owner == ExternalInputRelayOwner::BridgeAdapter
 }
 

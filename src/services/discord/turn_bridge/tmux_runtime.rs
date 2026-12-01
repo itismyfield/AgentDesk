@@ -51,9 +51,7 @@ pub(in crate::services::discord) use session_stop::SessionStop;
 pub use codex_stop_delivery::herdr_marked;
 #[cfg(any(test, feature = "test-support"))]
 pub use judged_stop::begin_command_stop;
-pub use judged_stop::{
-    ChannelJudgement, ChannelStop, CommandStop, begin_user_stop, keeps_turn,
-};
+pub use judged_stop::{ChannelJudgement, ChannelStop, CommandStop, begin_user_stop, keeps_turn};
 
 // #3169: `mod.rs`'s cancel epilogue records this sentinel via the
 // `tmux_runtime::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON` path, so re-export it

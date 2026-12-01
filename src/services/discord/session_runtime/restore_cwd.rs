@@ -33,10 +33,7 @@ pub fn select_restored_session_path(
 /// AgentDesk-managed, linked worktree sharing the parent repo's git common dir
 /// (mirrors `resolve_reusable_worktree`'s guard set). `false` with no
 /// configured parent falls through to the existing configured→db_cwd→yaml order.
-pub fn db_cwd_is_reusable_worktree(
-    configured_path: Option<&str>,
-    db_cwd: Option<&str>,
-) -> bool {
+pub fn db_cwd_is_reusable_worktree(configured_path: Option<&str>, db_cwd: Option<&str>) -> bool {
     match (configured_path, db_cwd) {
         (Some(parent), Some(cwd)) => {
             is_managed_worktree_path(cwd) && restored_worktree_belongs_to_parent(parent, cwd)

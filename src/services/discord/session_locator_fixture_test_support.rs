@@ -80,8 +80,7 @@ impl PromotionRig {
         let namespace = ChannelNamespace::new(channel, socket);
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let (shared, registry) =
-            super::host_teardown_fixture_test_host::runtime(&pool).await;
+        let (shared, registry) = super::host_teardown_fixture_test_host::runtime(&pool).await;
         let old_name = format!("s2-old-{channel}");
         let keeper_name = format!("s2-keeper-{channel}");
         let name = format!("스마트홈-cc-{channel}");
@@ -262,7 +261,7 @@ with os.fdopen(fd) as stream:
         let broadcast = crate::eventbus::new_broadcast();
         crate::app_state::AppState {
             pg_pool: Some(self.pool.clone()),
-            engine: crate::policy_engine_for_test(&config).unwrap(),
+            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast.clone()),
             broadcast_tx: broadcast,

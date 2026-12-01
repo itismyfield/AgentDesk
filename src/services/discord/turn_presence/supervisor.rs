@@ -27,9 +27,8 @@ const HELD_AFTER_WAKES: u32 = 2;
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
 
 /// Channels each provider runtime confirmed into turn mode.
-pub static REGISTERED: LazyLock<
-    Mutex<HashMap<String, BTreeSet<u64>>>,
-> = LazyLock::new(Default::default);
+pub static REGISTERED: LazyLock<Mutex<HashMap<String, BTreeSet<u64>>>> =
+    LazyLock::new(Default::default);
 /// What each supervised channel last published, for the turn endpoint.
 pub(in crate::services::discord) static PRESENCE: LazyLock<
     Mutex<HashMap<u64, Arc<Mutex<Presence>>>>,
@@ -294,9 +293,7 @@ pub enum Action {
 
 /// Everything the supervisor reads or sends outside its own state; tests script it.
 #[async_trait]
-pub trait Effects:
-    Send + Sync + 'static
-{
+pub trait Effects: Send + Sync + 'static {
     fn channels(&self) -> Vec<u64>;
     /// Whether an effect point is reading the channel; a read now would supersede it.
     fn effect_read_pending(&self, _channel: u64) -> bool {

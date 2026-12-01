@@ -87,11 +87,7 @@ impl Env {
     }
 
     /// Writes `state` verbatim into the Claude directory, `age` seconds old.
-    pub fn seed(
-        &self,
-        state: &InflightTurnState,
-        age: i64,
-    ) -> PathBuf {
+    pub fn seed(&self, state: &InflightTurnState, age: i64) -> PathBuf {
         let path = inflight_state_path(&self.dir(), &CLAUDE, state.channel_id);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         rewrite(&path, state, age);
@@ -190,12 +186,7 @@ pub async fn seed_session_row(
 }
 
 /// [`seed_session_row`] under a key the caller built.
-pub async fn seed_session_row_keyed(
-    pool: &PgPool,
-    key: &str,
-    channel_id: u64,
-    raw: Option<Value>,
-) {
+pub async fn seed_session_row_keyed(pool: &PgPool, key: &str, channel_id: u64, raw: Option<Value>) {
     seed_session_row_hashed(pool, key, channel_id, TOKEN, raw).await;
 }
 

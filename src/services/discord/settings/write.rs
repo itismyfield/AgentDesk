@@ -551,10 +551,7 @@ fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io:
 }
 
 impl DiscordBotSettings {
-    pub fn try_save_bot_settings(
-        &self,
-        token: &str,
-    ) -> std::io::Result<()> {
+    pub fn try_save_bot_settings(&self, token: &str) -> std::io::Result<()> {
         try_save_bot_settings(token, self)
     }
 }

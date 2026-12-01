@@ -227,10 +227,7 @@ pub fn confirm_turn_channels(
 }
 
 /// Boot confirmation over the channels whose O adoption this provider's boot policy committed.
-pub fn confirm_at_boot(
-    provider: &ProviderKind,
-    config: Option<&TuiOConfig>,
-) -> Vec<u64> {
+pub fn confirm_at_boot(provider: &ProviderKind, config: Option<&TuiOConfig>) -> Vec<u64> {
     confirm_turn_channels(provider, config.map(|c| &c.turn), || {
         let kind = match provider {
             ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,

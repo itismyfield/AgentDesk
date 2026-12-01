@@ -59,9 +59,7 @@ pub(super) fn transport_receipt(
 
 /// Receipt list -> message ids, shared by every legacy entry point that keeps
 /// its `Vec<MessageId>` return type over a receipt-returning body.
-pub fn message_ids_from_receipts(
-    receipts: Vec<TransportReceipt>,
-) -> Result<Vec<MessageId>, Error> {
+pub fn message_ids_from_receipts(receipts: Vec<TransportReceipt>) -> Result<Vec<MessageId>, Error> {
     receipts
         .into_iter()
         .map(|receipt| {

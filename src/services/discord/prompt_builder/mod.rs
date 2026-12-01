@@ -16,9 +16,7 @@ mod memory_guidance;
 mod session_anchors;
 pub mod system_prompt_audit;
 
-pub use channel_recent_context::{
-    ChannelRecentContextManifestInput, load_channel_recent_context,
-};
+pub use channel_recent_context::{ChannelRecentContextManifestInput, load_channel_recent_context};
 pub use dispatch_contract::CurrentTaskContext;
 pub use manifest::RecoveryContextManifestInput;
 

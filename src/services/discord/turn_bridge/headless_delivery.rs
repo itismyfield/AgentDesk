@@ -251,9 +251,7 @@ pub(super) fn headless_delivery_bot_alias<'a>(
 /// own provider (#5159's user-turn default) that preference is dropped, because
 /// the `shared` http this function falls through to already *is* that provider's
 /// bot — the identity the placeholder-edit arm would have posted under.
-pub fn headless_direct_fallback_prefers_notify_http(
-    delivery_bot: Option<&str>,
-) -> bool {
+pub fn headless_direct_fallback_prefers_notify_http(delivery_bot: Option<&str>) -> bool {
     caller_supplied_delivery_bot(delivery_bot).is_some()
 }
 

@@ -290,9 +290,7 @@ pub fn completion_footer_supersede_registered_target_for_owner(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn completion_footer_registered_failure_count(
-    channel_id: ChannelId,
-) -> Option<u8> {
+pub fn completion_footer_registered_failure_count(channel_id: ChannelId) -> Option<u8> {
     completion_footer_registry()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -626,9 +624,7 @@ fn freeze_completion_footer_block(block: &str) -> String {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn completion_footer_forget_registered_target(
-    channel_id: ChannelId,
-) {
+pub fn completion_footer_forget_registered_target(channel_id: ChannelId) {
     completion_footer_registry()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

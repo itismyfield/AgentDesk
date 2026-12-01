@@ -109,9 +109,7 @@ impl LockedInflightEpisode {
         }
     }
 
-    pub fn bind_synthetic_anchor_under_guard(
-        &mut self,
-    ) -> GuardedSaveOutcome {
+    pub fn bind_synthetic_anchor_under_guard(&mut self) -> GuardedSaveOutcome {
         if self.state.user_msg_id == 0
             || self.state.current_msg_id != 0
             || self.state.injected_prompt_message_id != Some(self.state.user_msg_id)
@@ -186,9 +184,7 @@ impl LockedInflightEpisode {
         self.adopt_reread_write(written)
     }
 
-    pub fn mark_readopted_under_guard(
-        &mut self,
-    ) -> GuardedSaveOutcome {
+    pub fn mark_readopted_under_guard(&mut self) -> GuardedSaveOutcome {
         if self.state.rebind_origin {
             return GuardedSaveOutcome::AuthorityPinned;
         }

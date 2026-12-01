@@ -60,8 +60,7 @@ pub struct TurnBridgeContext {
     /// in-flight turn. Fresh turns must allocate a new panel near the new
     /// response instead of editing an old panel buried in scrollback.
     pub reuse_status_panel_message: bool,
-    pub completion_tx:
-        Option<tokio::sync::oneshot::Sender<BridgeCompletionSignal>>,
+    pub completion_tx: Option<tokio::sync::oneshot::Sender<BridgeCompletionSignal>>,
     /// `true` ONLY at the two TUI external-input idle callers. Default `false`
     /// for every other bridge caller; used by footer/chrome decisions that need
     /// the origin without a `request_owner_name` string compare.

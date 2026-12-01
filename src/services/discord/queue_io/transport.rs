@@ -31,10 +31,7 @@ impl<'a> QueueTransport<'a> {
         })
     }
 
-    pub fn intake_deps<'b>(
-        &'b self,
-        shared: &'b Arc<SharedData>,
-    ) -> IntakeDeps<'b> {
+    pub fn intake_deps<'b>(&'b self, shared: &'b Arc<SharedData>) -> IntakeDeps<'b> {
         IntakeDeps {
             http: &self.http,
             cache: self.ctx.map(|ctx| &ctx.cache),

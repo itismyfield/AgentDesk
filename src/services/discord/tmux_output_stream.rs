@@ -140,9 +140,7 @@ pub fn flush_placeholder_live_events(
     dirty
 }
 
-pub fn force_next_watcher_status_update(
-    last_status_update: &mut tokio::time::Instant,
-) {
+pub fn force_next_watcher_status_update(last_status_update: &mut tokio::time::Instant) {
     *last_status_update =
         tokio::time::Instant::now() - crate::services::discord::status_update_interval();
 }
@@ -174,9 +172,7 @@ pub fn build_watcher_placeholder_status_block(
 #[path = "tmux_output_stream/native_codex.rs"]
 mod native_codex;
 use native_codex::process_native_codex_messages;
-pub use native_codex::{
-    is_native_codex_payload, read_native_codex_state, watcher_source_witness,
-};
+pub use native_codex::{is_native_codex_payload, read_native_codex_state, watcher_source_witness};
 
 /// Process buffered watcher lines, tracking text, tools, and terminal events.
 pub fn process_watcher_lines(
@@ -1658,6 +1654,4 @@ mod tests {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub use native_codex::{
-    codex_native_read_for_tests, codex_source_witness_present_for_tests,
-};
+pub use native_codex::{codex_native_read_for_tests, codex_source_witness_present_for_tests};

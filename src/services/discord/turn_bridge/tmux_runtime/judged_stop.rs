@@ -30,8 +30,7 @@ impl StopUnobserved {
 }
 
 /// A channel's judged stop; `Ok(None)` with no active turn.
-pub type ChannelJudgement =
-    Result<Option<ChannelStop>, StopUnobserved>;
+pub type ChannelJudgement = Result<Option<ChannelStop>, StopUnobserved>;
 
 /// Whether `judgement` keeps the turn: a refused host or a turn that could not be read.
 pub fn keeps_turn(judgement: &ChannelJudgement) -> bool {
@@ -113,9 +112,7 @@ impl ChannelStop {
     }
 
     /// Offline consumers may finish a directly observed closed receiver; reply loss stays unknown.
-    pub fn offline_if_closed(
-        judged: ChannelJudgement,
-    ) -> ChannelJudgement {
+    pub fn offline_if_closed(judged: ChannelJudgement) -> ChannelJudgement {
         match judged {
             Err(error) if error.closed_receiver => Ok(None),
             other => other,
@@ -224,10 +221,7 @@ impl ChannelStop {
         }
     }
 
-    pub async fn native(
-        &self,
-        reason: &str,
-    ) -> Option<super::NativeStop> {
+    pub async fn native(&self, reason: &str) -> Option<super::NativeStop> {
         super::NativeStop::begin(
             &self.shared,
             &self.provider,
@@ -272,11 +266,7 @@ impl ChannelStop {
     }
 
     /// Stops the judged token on the judged target.
-    pub async fn stop(
-        &self,
-        policy: TmuxCleanupPolicy,
-        reason: &str,
-    ) -> StopOutcome {
+    pub async fn stop(&self, policy: TmuxCleanupPolicy, reason: &str) -> StopOutcome {
         let (target, provider) = (&self.target, &self.provider);
         stop_active_turn_on(target, provider, &self.token, policy, reason).await
     }

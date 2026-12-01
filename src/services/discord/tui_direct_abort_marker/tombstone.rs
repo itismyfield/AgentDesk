@@ -9,9 +9,7 @@ use super::{AbortedAnchorMarker, commit_tombstone_matches_marker, now_ms};
 /// with the commit instant. The id-0-for-real-marker carve-out is the only
 /// exception: because id-0 is not an identity, that tombstone must be recorded
 /// at-or-after this marker was created.
-pub fn cover_from_commit_tombstone(
-    marker: &mut AbortedAnchorMarker,
-) -> bool {
+pub fn cover_from_commit_tombstone(marker: &mut AbortedAnchorMarker) -> bool {
     if marker.covered_at_ms.is_some() {
         return false;
     }
@@ -35,9 +33,7 @@ pub fn cover_from_commit_tombstone(
 /// ANSWERED anchors at the ms boundary (false `⚠`). The record-instant 대조
 /// above owns evidence predating the marker; this subsidiary guard mirrors the
 /// drain's.
-pub fn post_abort_commit_tombstone(
-    marker: &AbortedAnchorMarker,
-) -> Option<u64> {
+pub fn post_abort_commit_tombstone(marker: &AbortedAnchorMarker) -> Option<u64> {
     load_commit_tombstones(&marker.provider, marker.channel_id)
         .into_iter()
         .find(|t| {

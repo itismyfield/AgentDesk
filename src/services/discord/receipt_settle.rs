@@ -110,10 +110,7 @@ async fn commit(pool: &PgPool, receipt: &TurnReceipt<'_>) -> bool {
 
 /// Hands the origins of the execution a same-id retry continues to its receipt row before the
 /// dead attempt's row can go, so the retry's own terminal settles them.
-pub async fn carry_retry_origins(
-    pool: Option<&PgPool>,
-    state: &InflightTurnState,
-) {
+pub async fn carry_retry_origins(pool: Option<&PgPool>, state: &InflightTurnState) {
     let (Some(pool), Some(provider)) = (pool, state.provider_kind()) else {
         return;
     };

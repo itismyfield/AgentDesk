@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::discord::session_locator_fixture_test_support::{PromotionRig, SessionCleanup};
+use crate::services::discord::session_locator_fixture_test_support::{
+    PromotionRig, SessionCleanup,
+};
 use crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use std::{

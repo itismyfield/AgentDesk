@@ -188,8 +188,7 @@ pub(super) fn should_ensure_synthetic_claim_marker(
 #[derive(Clone, Debug)]
 pub struct SyntheticClaimSnapshot {
     /// Recovery captures this before transport; compare it in the mailbox actor.
-    pub recovery_actor:
-        Option<std::sync::Weak<crate::services::provider::CancelToken>>,
+    pub recovery_actor: Option<std::sync::Weak<crate::services::provider::CancelToken>>,
     pub user_msg_id: u64,
     pub turn_nonce: Option<String>,
     pub turn_source_external: bool,
@@ -216,9 +215,7 @@ pub(super) fn captured_recovery_actor(
 }
 
 impl SyntheticClaimSnapshot {
-    pub fn from_row(
-        row: &crate::services::discord::inflight::InflightTurnState,
-    ) -> Self {
+    pub fn from_row(row: &crate::services::discord::inflight::InflightTurnState) -> Self {
         use crate::services::discord::inflight::{RelayOwnerKind, TurnSource};
         Self {
             recovery_actor: None,

@@ -256,10 +256,7 @@ pub mod test_hooks {
         std::sync::Mutex::new(Vec::new());
 
     /// The crash rig's stop right after an admission made `channel`'s terminal kind durable.
-    pub fn stop_after_admitted_persist(
-        channel: u64,
-        stop: PersistStop,
-    ) {
+    pub fn stop_after_admitted_persist(channel: u64, stop: PersistStop) {
         let mut stops = AFTER_ADMITTED_PERSIST
             .lock()
             .unwrap_or_else(|e| e.into_inner());

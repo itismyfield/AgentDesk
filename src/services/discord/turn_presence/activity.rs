@@ -47,10 +47,7 @@ pub struct Observed {
     pub reason: &'static str,
 }
 
-pub const fn observed(
-    activity: Activity,
-    reason: &'static str,
-) -> Observed {
+pub const fn observed(activity: Activity, reason: &'static str) -> Observed {
     Observed { activity, reason }
 }
 
@@ -117,9 +114,7 @@ impl Default for Watch {
 pub(in crate::services::discord) type Job = Box<dyn FnOnce() + Send>;
 
 /// Everything the probe reads outside its own state; tests script it.
-pub trait Ports:
-    Send + Sync + 'static
-{
+pub trait Ports: Send + Sync + 'static {
     fn binding_seq(&self, channel: u64) -> Result<u64, String>;
     fn binding_events(
         &self,
@@ -227,9 +222,7 @@ impl Reading {
 
     /// The native end a `closed` judgment read, only when the reader read that turn from its
     /// opener and no queued input's receipt has arrived since without a turn opening for it.
-    pub fn closed_boundary(
-        &self,
-    ) -> Result<&ClosedBoundary, NoBoundary> {
+    pub fn closed_boundary(&self) -> Result<&ClosedBoundary, NoBoundary> {
         let stamp = self
             .stamp
             .as_ref()
@@ -245,10 +238,7 @@ impl Reading {
 
     /// Runs `publish` inside the watch's lock only while its key, generation and revision are
     /// still the ones this judgment read; a reading made before any lock holds nothing to check.
-    pub async fn publish_if_current<R>(
-        &self,
-        publish: impl FnOnce() -> R,
-    ) -> Option<R> {
+    pub async fn publish_if_current<R>(&self, publish: impl FnOnce() -> R) -> Option<R> {
         #[cfg(unix)]
         if let (Some(stamp), Some(watch)) = (&self.unbound, &self.watch) {
             return stamp.publish(watch, publish).await;

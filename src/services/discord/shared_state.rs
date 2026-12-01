@@ -10,9 +10,7 @@ pub mod gateway_lease_diagnostics;
 pub mod health_ports;
 #[path = "router_ports.rs"]
 mod router_ports;
-pub use router_ports::{
-    PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts,
-};
+pub use router_ports::{PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts};
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -40,17 +38,13 @@ type CatchUpRetrySweep = for<'a> fn(
 /// Catch-up and restart operations installed by the runtime bootstrap.
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
-    pub announce_restart:
-        fn(&RestartReportContext) -> Result<RestartAttempt, String>,
+    pub announce_restart: fn(&RestartReportContext) -> Result<RestartAttempt, String>,
     pub clear_restart_report: fn(&ProviderKind, u64, &RestartAttempt),
     pub clear_restart_report_for_orphan: fn(&ProviderKind, u64),
-    pub load_restart_report:
-        fn(&ProviderKind, u64) -> Option<RestartCompletionReport>,
-    pub clear_loaded_restart_report:
-        fn(Option<&RestartCompletionReport>),
+    pub load_restart_report: fn(&ProviderKind, u64) -> Option<RestartCompletionReport>,
+    pub clear_loaded_restart_report: fn(Option<&RestartCompletionReport>),
     #[cfg(unix)]
-    pub consent_endpoint:
-        fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
+    pub consent_endpoint: fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
 }
 
 /// #3038 cluster F — live-placeholder/status-panel state: cleanup
@@ -61,16 +55,13 @@ pub struct PlaceholderState {
     /// Last known placeholder cleanup outcome keyed by provider/channel/message.
     /// This local tombstone lets watcher finalization reason about cleanup
     /// even after the inflight file has already been cleared.
-    pub placeholder_cleanup:
-        Arc<placeholder_cleanup::PlaceholderCleanupRegistry>,
+    pub placeholder_cleanup: Arc<placeholder_cleanup::PlaceholderCleanupRegistry>,
     /// Lifecycle FSM + edit coalescer for live-turn placeholder cards (#1255).
     /// Serializes concurrent edits to the same placeholder message_id across
     /// both the async-dispatch and live-turn call paths.
-    pub placeholder_controller:
-        Arc<placeholder_controller::PlaceholderController>,
+    pub placeholder_controller: Arc<placeholder_controller::PlaceholderController>,
     /// Per-channel recent tool/system events rendered in Active placeholder cards.
-    pub placeholder_live_events:
-        Arc<placeholder_live_events::PlaceholderLiveEvents>,
+    pub placeholder_live_events: Arc<placeholder_live_events::PlaceholderLiveEvents>,
     /// Two-message panel rollout gate (default OFF, #3805). When ON, the
     /// status panel renders as a separate message below the answer instead
     /// of the single-message layout.
@@ -100,9 +91,7 @@ impl SharedData {
     ///
     /// Callers must treat `None` as a hard failure: they cannot post to
     /// Discord without an `Http` instance.
-    pub fn serenity_http_or_token_fallback(
-        &self,
-    ) -> Option<Arc<serenity::http::Http>> {
+    pub fn serenity_http_or_token_fallback(&self) -> Option<Arc<serenity::http::Http>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(http) = test_rest::current() {
             return Some(http);
@@ -124,9 +113,7 @@ mod shared_state_rest_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_rest {
     pub(super) use super::shared_state_rest_hook_tests::current;
-    pub use super::shared_state_rest_hook_tests::{
-        Guard, install, recording_mock,
-    };
+    pub use super::shared_state_rest_hook_tests::{Guard, install, recording_mock};
 }
 
 /// #3038 cluster C — queued-placeholder handoff state: the `📬 메시지 대기 중`
@@ -138,13 +125,11 @@ pub struct QueuedPlaceholderState {
     /// Discord placeholder message id showing the `📬 메시지 대기 중` card.
     /// Populated on start-turn race loss; consumed on dequeue so the card
     /// transitions to `Active` instead of leaking a duplicate.
-    pub queued_placeholders:
-        dashmap::DashMap<(ChannelId, MessageId), MessageId>,
+    pub queued_placeholders: dashmap::DashMap<(ChannelId, MessageId), MessageId>,
     /// Queue-exit placeholder cards removed from `queued_placeholders` while
     /// `cached_serenity_ctx` was not ready. Mirrored to a sidecar so ready-time
     /// drain can delete the stale `📬` cards once the HTTP client exists.
-    pub queue_exit_placeholder_clears:
-        dashmap::DashMap<(ChannelId, MessageId), MessageId>,
+    pub queue_exit_placeholder_clears: dashmap::DashMap<(ChannelId, MessageId), MessageId>,
     /// Per-channel mutex guarding `queued_placeholders` snapshot writes and
     /// any Discord PATCH asserting queued ownership, so a stale snapshot can
     /// never overwrite a newer mapping and the same Discord message is never
@@ -155,8 +140,7 @@ pub struct QueuedPlaceholderState {
     /// and the persistence write that follows. Only ownership-coupled
     /// mutations are serialized — the map fast-path stays lock-free. Async
     /// so it can be held across `.await` points.
-    pub queued_placeholders_persist_locks:
-        dashmap::DashMap<ChannelId, Arc<tokio::sync::Mutex<()>>>,
+    pub queued_placeholders_persist_locks: dashmap::DashMap<ChannelId, Arc<tokio::sync::Mutex<()>>>,
 }
 
 /// #3038 cluster C — inherent methods that exclusively own
@@ -353,9 +337,7 @@ impl SharedData {
         .await;
     }
 
-    pub fn pending_queue_exit_placeholder_clears(
-        &self,
-    ) -> Vec<(ChannelId, MessageId, MessageId)> {
+    pub fn pending_queue_exit_placeholder_clears(&self) -> Vec<(ChannelId, MessageId, MessageId)> {
         self.queued
             .queue_exit_placeholder_clears
             .iter()
@@ -396,8 +378,7 @@ pub struct SessionOverrideState {
     pub session_reset_pending: dashmap::DashSet<ChannelId>,
     /// Per-message staged model picker selection.
     /// Key: picker message id. Value tracks owner, target channel, and staged model until submit.
-    pub model_picker_pending:
-        dashmap::DashMap<MessageId, ModelPickerPendingState>,
+    pub model_picker_pending: dashmap::DashMap<MessageId, ModelPickerPendingState>,
 }
 
 /// #3479 — per-dispatch routing maps deciding whether an incoming bot message
@@ -531,10 +512,7 @@ pub fn clear_fast_mode_reset_pending_for_channel(
     had_entries
 }
 
-pub fn sync_session_reset_pending(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) {
+pub fn sync_session_reset_pending(shared: &Arc<SharedData>, channel_id: serenity::ChannelId) {
     if any_fast_mode_reset_pending(shared, channel_id)
         || shared
             .overrides
@@ -595,8 +573,7 @@ pub struct RestartLifecycle {
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
     /// Provider-local intake tick activity; the deferred-restart poller uses
     /// it to fence admissions before consuming this provider's shutdown slot.
-    pub intake_worker_lifecycle:
-        crate::services::cluster::intake_worker::IntakeWorkerLifecycle,
+    pub intake_worker_lifecycle: crate::services::cluster::intake_worker::IntakeWorkerLifecycle,
     /// Number of turns currently in finalization phase (response sending + cleanup).
     /// Deferred restart must wait until this reaches 0 to avoid killing mid-send turns.
     pub finalizing_turns: Arc<std::sync::atomic::AtomicUsize>,
@@ -612,8 +589,7 @@ pub struct RestartLifecycle {
     /// Number of queued deferred idle-queue kickoffs waiting to run.
     pub deferred_hook_backlog: std::sync::atomic::AtomicUsize,
     /// One deferred drain task per channel, retained until pending arm requests are evaluated.
-    pub deferred_hook_channels:
-        dashmap::DashMap<ChannelId, Arc<super::queue_io::BackstopSlot>>,
+    pub deferred_hook_channels: dashmap::DashMap<ChannelId, Arc<super::queue_io::BackstopSlot>>,
     /// When this provider started reconcile/recovery for the current boot.
     pub recovery_started_at: std::time::Instant,
     /// Captured reconcile/recovery duration for the current boot in milliseconds.
@@ -636,13 +612,11 @@ pub struct RestartLifecycle {
     pub gateway_waiter_cancellation: std::sync::Mutex<
         Option<crate::services::cluster::intake_worker_capabilities::GatewayWaiterCancellation>,
     >,
-    pub gateway_lease_diagnostics:
-        gateway_lease_diagnostics::Diagnostics,
+    pub gateway_lease_diagnostics: gateway_lease_diagnostics::Diagnostics,
     pub gateway_handback_health: GatewayHandbackHealth,
 }
 
-pub type GatewayHandbackHealth =
-    Arc<std::sync::RwLock<Option<(std::time::Instant, String)>>>;
+pub type GatewayHandbackHealth = Arc<std::sync::RwLock<Option<(std::time::Instant, String)>>>;
 
 /// #5485 — read-only view of the process-global shutdown flag for workers
 /// that only *observe* shutdown (intake poll loop, voice

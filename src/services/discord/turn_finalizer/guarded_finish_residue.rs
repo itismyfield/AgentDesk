@@ -9,9 +9,7 @@ use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 pub(super) type GuardedFinishResidues = dashmap::DashMap<ChannelId, GuardedFinishResidue>;
 
 impl super::TurnFinalizer {
-    pub const fn guarded_finish_residues(
-        &self,
-    ) -> &GuardedFinishResidues {
+    pub const fn guarded_finish_residues(&self) -> &GuardedFinishResidues {
         &self.guarded_finish_residues
     }
 }
@@ -114,10 +112,7 @@ impl GuardedFinishResidue {
     /// Does `snapshot` still show the exact foreground owner this residue
     /// recorded? A successor can reuse a Discord message id during recovery, so
     /// the nonce is mandatory alongside the id.
-    pub fn matches_observed_owner(
-        &self,
-        snapshot: &ChannelMailboxSnapshot,
-    ) -> bool {
+    pub fn matches_observed_owner(&self, snapshot: &ChannelMailboxSnapshot) -> bool {
         snapshot.cancel_token.is_some()
             && snapshot.active_user_message_id.map(|id| id.get()) == Some(self.active_user_msg_id)
             && snapshot.active_turn_nonce == self.active_turn_nonce
@@ -139,10 +134,7 @@ impl GuardedFinishResidue {
     /// The reconciler ACTS on it and health REPORTS it; a second spelling is the
     /// #5052 failure mode (health once read `None`/`None` nonces as "same
     /// episode", fail-open, where this is fail-closed).
-    pub fn release_authorized(
-        &self,
-        snapshot: &ChannelMailboxSnapshot,
-    ) -> bool {
+    pub fn release_authorized(&self, snapshot: &ChannelMailboxSnapshot) -> bool {
         self.same_terminal_episode(snapshot)
             || snapshot
                 .cancel_token

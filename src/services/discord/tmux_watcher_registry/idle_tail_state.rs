@@ -2,9 +2,8 @@ use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
 /// Tmux sessions whose Claude idle response tail is running; the tail's guard removes its entry.
-pub static CLAUDE_IDLE_RESPONSE_TAILS: LazyLock<
-    Mutex<HashSet<String>>,
-> = LazyLock::new(|| Mutex::new(HashSet::new()));
+pub static CLAUDE_IDLE_RESPONSE_TAILS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// Whether a Claude idle response tail runs for the session, read without deciding anything.
 pub fn claude_idle_tail_running(tmux_session_name: &str) -> bool {

@@ -103,10 +103,7 @@ impl DequeueRace {
         Self { channel, race }
     }
 
-    pub async fn wait_for_both(
-        &self,
-        timeout: Duration,
-    ) -> Vec<&'static str> {
+    pub async fn wait_for_both(&self, timeout: Duration) -> Vec<&'static str> {
         let _ = tokio::time::timeout(timeout, async {
             loop {
                 let arrived = self.race.arrival.notified();
@@ -133,10 +130,7 @@ impl DequeueRace {
             .clone()
     }
 
-    pub async fn wait_for_both_finished(
-        &self,
-        timeout: Duration,
-    ) -> Vec<&'static str> {
+    pub async fn wait_for_both_finished(&self, timeout: Duration) -> Vec<&'static str> {
         let _ = tokio::time::timeout(timeout, async {
             loop {
                 let finished = self.race.finish.notified();

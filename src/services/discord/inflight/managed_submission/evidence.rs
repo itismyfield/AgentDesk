@@ -9,10 +9,7 @@ pub(super) struct Evidence {
 }
 
 impl InflightTurnState {
-    pub fn with_live_submission_from(
-        mut self,
-        creator: &Self,
-    ) -> Self {
+    pub fn with_live_submission_from(mut self, creator: &Self) -> Self {
         if let Some(owner) = creator.managed_submission_capability()
             && owner.matches_attempt(&self)
         {

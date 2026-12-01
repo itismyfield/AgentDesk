@@ -44,10 +44,7 @@ pub fn install_owner_race_pause(
     (entered, resume)
 }
 
-pub async fn owner_race_pause(
-    channel: ChannelId,
-    stage: &'static str,
-) {
+pub async fn owner_race_pause(channel: ChannelId, stage: &'static str) {
     if stage == "kickoff_before_take"
         && let Some(entry) = OWNER_RACE_KICKS
             .lock()

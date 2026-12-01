@@ -25,9 +25,7 @@ use super::super::http::{delete_channel_message, edit_channel_message};
 use super::super::{QueueExitVisibleCard, SharedData};
 
 /// Deletes one stale queued placeholder card; boot cleanup and deferred retries plug in here.
-pub trait StalePlaceholderDeleter:
-    Send + Sync
-{
+pub trait StalePlaceholderDeleter: Send + Sync {
     fn delete<'a>(
         &'a self,
         channel_id: ChannelId,
@@ -303,18 +301,12 @@ pub async fn teardown_via_deleter(
 /// Consume the token with no Discord HTTP source yet: drops the controller
 /// row and hands back the card id to park in `queue_exit_placeholder_clears`,
 /// whose deferred drain re-enters the gate (this verdict goes stale meanwhile).
-pub fn teardown_defer(
-    shared: &SharedData,
-    teardown: QueuedCardTeardown,
-) -> MessageId {
+pub fn teardown_defer(shared: &SharedData, teardown: QueuedCardTeardown) -> MessageId {
     detach(shared, &teardown);
     teardown.card
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn boot_controller_attached(
-    shared: &SharedData,
-    key: &super::PlaceholderKey,
-) -> bool {
+pub fn boot_controller_attached(shared: &SharedData, key: &super::PlaceholderKey) -> bool {
     shared.ui.placeholder_controller.entries.contains_key(key)
 }

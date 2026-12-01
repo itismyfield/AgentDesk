@@ -382,10 +382,7 @@ impl BootInputs {
             .map_err(|error| error.to_string())?
     }
 
-    pub fn prepare(
-        root: &std::path::Path,
-        generation: u64,
-    ) -> Result<Self, String> {
+    pub fn prepare(root: &std::path::Path, generation: u64) -> Result<Self, String> {
         let records = inflight::native_boot_records(root, &ProviderKind::Claude)?;
         for record in &records {
             RestoredInput::capture(record.clone(), generation)?;
@@ -423,10 +420,7 @@ impl BootInputs {
         })
     }
 
-    pub async fn restore(
-        self,
-        shared: &Arc<SharedData>,
-    ) -> Result<(), String> {
+    pub async fn restore(self, shared: &Arc<SharedData>) -> Result<(), String> {
         self.send(self.inputs.clone(), RestoreStep::Register, shared)
             .await?;
         let history = Registry::runtime()?;
@@ -569,10 +563,7 @@ pub(super) async fn restore(
     failure.map_or(Ok(()), Err)
 }
 
-pub async fn boot_ready(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-) -> bool {
+pub async fn boot_ready(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     if !super::enabled() {
         return true;
     }

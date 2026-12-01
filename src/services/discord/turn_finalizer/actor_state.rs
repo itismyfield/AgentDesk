@@ -54,8 +54,7 @@ pub enum Phase {
 
 pub struct LedgerEntry {
     #[cfg(unix)]
-    pub native_inputs:
-        HashMap<String, super::terminal_handler::NativePrepared>,
+    pub native_inputs: HashMap<String, super::terminal_handler::NativePrepared>,
     #[cfg(unix)]
     pub(super) native_boot_inputs: HashMap<String, super::native_prepare::RestoredInput>,
     pub(super) recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
@@ -404,9 +403,7 @@ pub(super) fn panic_payload_summary(payload: &(dyn std::any::Any + Send)) -> Str
     "non-string panic payload".to_string()
 }
 
-pub async fn contain_panic<T>(
-    future: impl std::future::Future<Output = T>,
-) -> Result<T, String> {
+pub async fn contain_panic<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
     std::panic::AssertUnwindSafe(future).catch_unwind().await.map_err(|payload| {
         let message = panic_payload_summary(payload.as_ref());
         tracing::error!(panic = %message, "TurnFinalizer handler panicked; durable work retained");

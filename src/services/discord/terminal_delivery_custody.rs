@@ -320,10 +320,7 @@ async fn lock(path: &Path) -> Result<DeliveryRecordLock, String> {
 /// A successful return means the exact retry payload reached a file and
 /// `fsync_parent_dir` returned `Ok` (no flush on Windows). The initial snapshot cannot be replaced on retry;
 /// receipt/cleanup progress recorded by the terminal adapter is preserved.
-pub async fn persist(
-    key: &str,
-    payload: &Value,
-) -> Result<(), String> {
+pub async fn persist(key: &str, payload: &Value) -> Result<(), String> {
     persist_at(&root()?, key, payload).await
 }
 

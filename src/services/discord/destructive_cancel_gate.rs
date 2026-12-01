@@ -39,10 +39,7 @@ impl DestructiveCancelIdentityPin {
         }
     }
 
-    pub fn matches_state(
-        &self,
-        state: &inflight::InflightTurnState,
-    ) -> bool {
+    pub fn matches_state(&self, state: &inflight::InflightTurnState) -> bool {
         self.finalizer_turn_id == state.effective_finalizer_turn_id()
             && self.tmux_session_name == state.tmux_session_name
     }

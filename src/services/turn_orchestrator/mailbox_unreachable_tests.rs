@@ -1,5 +1,3 @@
-//! Mailbox actors that answer nothing, or only what a test asks for.
-
 use std::sync::Arc;
 
 use super::mailbox_fixture::reply_dropping_handle;
@@ -8,8 +6,8 @@ use super::{
     ChannelMailboxHandle, EnqueueRefusalReason, MailboxUnreachable, QueuePersistenceContext,
     RecoveryDoneSignal, save_channel_queue, spawn_channel_mailbox,
 };
-#[cfg(test)]
 use crate::services::provider::ProviderKind;
+use poise::serenity_prelude::ChannelId;
 
 async fn assert_turn_queries_unreachable(handle: &ChannelMailboxHandle) {
     assert_eq!(handle.has_active_turn().await, Err(MailboxUnreachable));
@@ -38,7 +36,6 @@ async fn measured_idle_is_distinct_from_unreachable_actor() {
     assert_turn_queries_unreachable(&reply_dropping_handle()).await;
 }
 
-#[cfg(test)]
 #[tokio::test]
 async fn requeue_front_to_unreachable_actor_names_the_refusal() {
     let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "unreachable", None);
@@ -55,7 +52,6 @@ async fn requeue_front_to_unreachable_actor_names_the_refusal() {
     );
 }
 
-#[cfg(test)]
 #[tokio::test]
 async fn fallible_queue_requests_report_an_unreachable_actor_instead_of_defaults() {
     let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "unreachable", None);
@@ -74,8 +70,22 @@ async fn fallible_queue_requests_report_an_unreachable_actor_instead_of_defaults
     }
 }
 
+fn live_mailbox(channel_id: u64) -> ChannelMailboxHandle {
+    spawn_channel_mailbox(
+        ChannelId::new(channel_id),
+        Default::default(),
+        Arc::new(RecoveryDoneSignal::new()),
+    )
+}
+
+fn flat_queue_path(channel_id: u64) -> std::path::PathBuf {
+    crate::services::discord::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join(ProviderKind::Claude.as_str())
+        .join(format!("{channel_id}.json"))
+}
+
 /// A token-less purge's empty save unlinks the flat queue file the all-token sweep skips.
-#[cfg(test)]
 #[tokio::test]
 async fn purge_counts_the_flat_queue_file_its_empty_save_unlinks() {
     let temp = tempfile::tempdir().unwrap();
@@ -104,7 +114,6 @@ async fn purge_counts_the_flat_queue_file_its_empty_save_unlinks() {
 }
 
 /// A purge whose empty save failed rolls its queue back, and its reply must say so.
-#[cfg(test)]
 #[tokio::test]
 async fn purge_reports_the_queue_it_rolled_back_after_a_failed_empty_save() {
     let temp = tempfile::tempdir().unwrap();

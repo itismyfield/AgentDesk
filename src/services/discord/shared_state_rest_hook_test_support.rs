@@ -26,10 +26,7 @@ impl Drop for Guard {
 pub(in crate::services::discord) type RestLog = Arc<std::sync::Mutex<Vec<(String, u64)>>>;
 
 /// A recording REST mock installed for this thread; created messages count up from `base`.
-pub async fn recording_mock(
-    base: u64,
-    channel: u64,
-) -> (RestLog, Guard) {
+pub async fn recording_mock(base: u64, channel: u64) -> (RestLog, Guard) {
     use axum::{Json, Router, http::Method, http::StatusCode, http::Uri, response::IntoResponse};
     let (log, next) = (RestLog::default(), Arc::new(std::sync::Mutex::new(base)));
     let recorded = Arc::clone(&log);

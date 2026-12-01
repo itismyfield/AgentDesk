@@ -1,10 +1,7 @@
 //! Exercised by the existing native collector -> sink -> receipt tests.
 use super::*;
 
-pub fn assert_admission_fences(
-    ctx: &TurnStreamCollectorContext,
-    custody: &mut Custody,
-) {
+pub fn assert_admission_fences(ctx: &TurnStreamCollectorContext, custody: &mut Custody) {
     ctx.paused.store(true, Ordering::Release);
     assert!(
         custody

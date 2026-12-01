@@ -43,15 +43,12 @@ pub struct TurnParseState<'a> {
     pub all_data: &'a mut String,
     pub all_data_start_offset: &'a mut u64,
     pub utf8_decoder: &'a mut Utf8ChunkDecoder,
-    pub pending_terminal_rewind_seed:
-        &'a mut Option<RestoredWatcherTurn>,
+    pub pending_terminal_rewind_seed: &'a mut Option<RestoredWatcherTurn>,
     pub restored_turn: &'a mut Option<RestoredWatcherTurn>,
-    pub terminal_rewind_attempt_key:
-        &'a mut Option<WatcherRewindAttemptKey>,
+    pub terminal_rewind_attempt_key: &'a mut Option<WatcherRewindAttemptKey>,
     pub terminal_rewind_attempts: &'a mut u8,
     pub watcher_turn_nonce: &'a Option<String>,
-    pub watcher_turn_identity:
-        &'a Option<crate::services::discord::inflight::InflightTurnIdentity>,
+    pub watcher_turn_identity: &'a Option<crate::services::discord::inflight::InflightTurnIdentity>,
     pub last_activity_heartbeat_at: &'a mut Option<std::time::Instant>,
     pub active_stream_inflight_reacquire_logged: &'a mut bool,
 }
@@ -67,8 +64,7 @@ pub struct SupervisorRelayState<'a> {
     pub producer_registry: &'a Arc<RelayProducerRegistry>,
     pub cached_relay_producer: &'a mut Option<RelayProducer>,
     pub all_data_fully_mirrored_to_session_relay: &'a mut bool,
-    pub all_data_session_bound_relay_ack:
-        &'a mut Option<SessionBoundRelayAckTarget>,
+    pub all_data_session_bound_relay_ack: &'a mut Option<SessionBoundRelayAckTarget>,
     pub all_data_first_forwarded_relay_sequence: &'a mut Option<u64>,
 }
 
@@ -132,8 +128,7 @@ pub struct CollectedTurnStream {
     pub status_panel_msg_id: Option<serenity::MessageId>,
     pub(in crate::services::discord::tmux::tmux_watcher) single_message_panel_footer_mode: bool,
     pub startup_inflight_snapshot: Option<InflightTurnState>,
-    pub completion_actor:
-        Option<std::sync::Weak<crate::services::provider::CancelToken>>,
+    pub completion_actor: Option<std::sync::Weak<crate::services::provider::CancelToken>>,
     pub(in crate::services::discord::tmux::tmux_watcher) summary_actor:
         Option<std::sync::Weak<crate::services::provider::CancelToken>>,
     // #3805 P2 (PR-C): this turn's status-panel generation epoch, SEEDED from
@@ -151,8 +146,7 @@ pub struct CollectedTurnStream {
     pub(in crate::services::discord::tmux::tmux_watcher) last_status_panel_text: String,
     pub last_edit_text: String,
     pub response_sent_offset: usize,
-    pub watcher_streaming_rollover_frozen_msg_ids:
-        Vec<serenity::MessageId>,
+    pub watcher_streaming_rollover_frozen_msg_ids: Vec<serenity::MessageId>,
     pub(in crate::services::discord::tmux::tmux_watcher) finish_mailbox_on_completion: bool,
     pub monitor_auto_turn_claimed: bool,
     pub monitor_auto_turn_deferred: bool,

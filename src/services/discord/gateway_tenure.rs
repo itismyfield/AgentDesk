@@ -230,10 +230,7 @@ pub async fn sweep_allowed_at(
 }
 
 /// [`sweep_allowed_at`] on the system clock.
-pub async fn sweep_allowed(
-    shared: &SharedData,
-    provider: &ProviderKind,
-) -> bool {
+pub async fn sweep_allowed(shared: &SharedData, provider: &ProviderKind) -> bool {
     history_allowed(shared, provider, system_sample())
         .await
         .is_ok()

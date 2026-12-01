@@ -27,13 +27,13 @@ pub struct HeadlessDeliveryArguments<'a> {
 }
 
 pub struct HeadlessDeliveryInputs<'a> {
-    pub(in crate::services::discord) shared: &'a Arc<SharedData>,
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) owning_user_msg_id: Option<MessageId>,
-    pub(in crate::services::discord) session_key: Option<&'a str>,
-    pub(in crate::services::discord) provider: &'a ProviderKind,
-    pub(in crate::services::discord) content: &'a str,
-    pub(in crate::services::discord) cancel_token: Option<&'a CancelToken>,
+    pub shared: &'a Arc<SharedData>,
+    pub channel_id: ChannelId,
+    pub owning_user_msg_id: Option<MessageId>,
+    pub session_key: Option<&'a str>,
+    pub provider: &'a ProviderKind,
+    pub content: &'a str,
+    pub cancel_token: Option<&'a CancelToken>,
 }
 
 #[derive(Clone)]

@@ -503,9 +503,7 @@ impl RelayHealthSnapshot {
     /// A dead tmux session is not available as one of those witnesses:
     /// `tmux_alive == Some(true)` is a conjunct here, so every shape this
     /// predicate describes is a live pane whose relay is dead.
-    pub fn relay_frontier_never_advanced_with_unread_tail(
-        &self,
-    ) -> bool {
+    pub fn relay_frontier_never_advanced_with_unread_tail(&self) -> bool {
         self.desynced
             && self.tmux_alive == Some(true)
             && self.last_relay_ts_ms.is_none()
@@ -576,10 +574,7 @@ impl RelayHealthSnapshot {
 /// two policies have different meanings and no reason to move together.
 pub(in crate::services::discord) const UNPAIRED_ACTIVE_TOKEN_GRACE_SECS: u64 = 600;
 
-pub fn observation_age_secs(
-    observed_at_ms: i64,
-    event_at_ms: Option<i64>,
-) -> Option<u64> {
+pub fn observation_age_secs(observed_at_ms: i64, event_at_ms: Option<i64>) -> Option<u64> {
     let elapsed_ms = observed_at_ms.checked_sub(event_at_ms?)?;
     (elapsed_ms >= 0).then_some(elapsed_ms as u64 / 1_000)
 }
@@ -587,9 +582,7 @@ pub fn observation_age_secs(
 pub struct RelayStallClassifier;
 
 impl RelayStallClassifier {
-    pub fn classify(
-        snapshot: &RelayHealthSnapshot,
-    ) -> RelayStallState {
+    pub fn classify(snapshot: &RelayHealthSnapshot) -> RelayStallState {
         if snapshot.tmux_alive == Some(true)
             && snapshot.desynced
             && (snapshot.watcher_binding_is_not_a_live_relay_owner()

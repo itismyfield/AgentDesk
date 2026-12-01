@@ -56,7 +56,6 @@ async fn scheduled_recovery_keeps_dispatch_unsettled_after_notice_delivery() {
     }
 }
 
-
 #[derive(Clone)]
 struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
 
@@ -601,7 +600,6 @@ async fn resume_pin_delivery_epilogue_stamps_only_current_incarnation() {
 }
 
 mod rest_delivery_tests;
-
 
 /// A delegated TUI body is O's through tick and terminal on any gateway. Without a direct gateway
 /// the channel is alarmed only while this process's writer is not taking it; Legacy raises none.

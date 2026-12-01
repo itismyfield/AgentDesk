@@ -28,10 +28,7 @@ impl Reader {
         }
     }
 
-    pub fn poll(
-        &mut self,
-        budget: u64,
-    ) -> Result<Option<Observation>, String> {
+    pub fn poll(&mut self, budget: u64) -> Result<Option<Observation>, String> {
         let registrations: Vec<_> = self
             .history
             .native_evidence_registrations_for_test()?

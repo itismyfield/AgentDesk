@@ -4,10 +4,7 @@ use poise::serenity_prelude as serenity;
 
 /// Clear the stored provider session_id from DB for a given session_key.
 /// Called when the user runs /clear so the next turn doesn't resume a dead session.
-pub async fn clear_provider_session_id(
-    session_key: &str,
-    _api_port: u16,
-) {
+pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
     if let Err(err) = super::super::internal_api::clear_session_id(session_key).await {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!("  [{ts}] ⚠ clear_provider_session_id failed: {err}");

@@ -43,9 +43,7 @@ pub fn prepare_root_replaced_candidate(
     })
 }
 impl RootReplacedProbe {
-    pub fn observe(
-        self,
-    ) -> Result<Option<RootReplacedCandidate>, String> {
+    pub fn observe(self) -> Result<Option<RootReplacedCandidate>, String> {
         let verdict = reconcile_hosted(&HostedLookup::Found(self.row.clone()), &self.reader);
         if verdict.admits_reconnect() {
             return Ok(None);

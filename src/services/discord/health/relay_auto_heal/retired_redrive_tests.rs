@@ -376,8 +376,8 @@ async fn empty_retired_set_keeps_the_legacy_nudge_outcome() {
     write_foreign_dead_marker(&fixture.session.0);
     assert!(result, "the Legacy key is nudged");
     assert_eq!(fixture.resumed_at(), Some(BIRTH_OFFSET));
-    let attempt = test_support::attempt(&fixture.shared, &fixture.provider, channel)
-        .expect("attempt");
+    let attempt =
+        test_support::attempt(&fixture.shared, &fixture.provider, channel).expect("attempt");
     let shield_started = attempt.shield_started_at_millis.expect("shield start");
     assert!((millis_before..=millis_after).contains(&shield_started));
     let episode = RedriveEpisode {
@@ -462,8 +462,8 @@ async fn empty_retired_set_keeps_the_legacy_reattach_outcome() {
         adopted.readopted_from_inflight,
         "the rebind adopted the row"
     );
-    let attempt = test_support::attempt(&fixture.shared, &fixture.provider, channel)
-        .expect("attempt");
+    let attempt =
+        test_support::attempt(&fixture.shared, &fixture.provider, channel).expect("attempt");
     let shield = test_support::shield(&fixture.shared, &fixture.provider, channel);
     let shield_started = attempt.shield_started_at_millis.expect("shield start");
     assert!((millis_before..=millis_after).contains(&shield_started));

@@ -258,11 +258,7 @@ impl Custody {
         })
     }
 
-    pub fn take_for_current(
-        &mut self,
-        shared: &SharedData,
-        channel: ChannelId,
-    ) -> Option<Pending> {
+    pub fn take_for_current(&mut self, shared: &SharedData, channel: ChannelId) -> Option<Pending> {
         if self.cancel.load(Ordering::Acquire) {
             return None;
         }
@@ -489,10 +485,7 @@ pub mod capsule_observation {
         pub utf8_state: String,
     }
 
-    pub async fn pending(
-        shared: &SharedData,
-        channel: ChannelId,
-    ) -> Vec<Summary> {
+    pub async fn pending(shared: &SharedData, channel: ChannelId) -> Vec<Summary> {
         let store = shared.tmux_relay_coord(channel).cancel_handoffs.clone();
         let pending = store.pending.lock().await;
         pending

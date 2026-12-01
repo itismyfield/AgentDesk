@@ -340,10 +340,7 @@ pub async fn defer_unstarted_turn(
     accepted
 }
 
-pub fn try_recovery(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Result<RecoveryRegistration, ()> {
+pub fn try_recovery(provider: &ProviderKind, channel_id: u64) -> Result<RecoveryRegistration, ()> {
     admit_recovery(
         provider,
         channel_id,

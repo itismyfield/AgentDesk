@@ -50,10 +50,7 @@ impl super::SharedData {
     /// (§5.2). The returned `Arc` is shared across all watcher instances for the
     /// channel so a replacement watcher sees the live holder and skips the
     /// duplicate send (B2).
-    pub fn delivery_lease(
-        &self,
-        channel_id: ChannelId,
-    ) -> Arc<DeliveryLeaseCell> {
+    pub fn delivery_lease(&self, channel_id: ChannelId) -> Arc<DeliveryLeaseCell> {
         self.tmux_relay_coord(channel_id).delivery_lease.clone()
     }
 }

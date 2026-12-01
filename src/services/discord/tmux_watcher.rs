@@ -187,9 +187,7 @@ pub mod post_stream_exit;
 #[path = "tmux_watcher/terminal_token_update.rs"]
 mod terminal_token_update;
 
-pub use self::completion_gate::{
-    TuiCompletionGateOutcome, run_tui_completion_gate,
-};
+pub use self::completion_gate::{TuiCompletionGateOutcome, run_tui_completion_gate};
 use self::completion_producer::*;
 use self::jsonl_rotation::*;
 use self::loop_poll_prologue::*;

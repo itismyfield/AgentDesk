@@ -82,10 +82,7 @@ impl OwnerEvidence {
         Ok(Self { watchers, routines })
     }
 
-    pub fn effective_owners(
-        &self,
-        target: u64,
-    ) -> BTreeMap<String, Option<u64>> {
+    pub fn effective_owners(&self, target: u64) -> BTreeMap<String, Option<u64>> {
         self.watchers
             .local
             .iter()

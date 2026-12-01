@@ -483,12 +483,7 @@ fn load_pending_entries_in_root(
 /// sweeper that re-observes the same orphan every pass does not grow the file.
 /// #3351: also accepts watcher relay-placeholder ids (not only v2 panel ids) —
 /// the drain semantics (delete or forget) are identical for both.
-pub fn enqueue(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-) {
+pub fn enqueue(provider: &ProviderKind, token_hash: &str, channel_id: u64, panel_msg_id: u64) {
     let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
         return;
     };

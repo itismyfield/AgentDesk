@@ -35,12 +35,10 @@ use crate::services::turn_orchestrator::{DispatchLease, Intervention, QueueIdent
 use super::super::{Error, SharedData};
 
 /// The hosted-TUI promote gate's future, borrowed from its arguments.
-pub type PromoteBlockedFuture<'a> =
-    Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+pub type PromoteBlockedFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
 /// A router future borrowed from its arguments.
-pub type PortFuture<'a, T> =
-    Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[cfg(unix)]
 type CaptureDormantPartial = for<'a> fn(

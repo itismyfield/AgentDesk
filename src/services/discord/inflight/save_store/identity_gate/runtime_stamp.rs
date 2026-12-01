@@ -337,9 +337,7 @@ impl TuiTerminalRange {
 
     /// Reconstruct only previously admitted evidence; live validation remains
     /// the existing publisher's responsibility.
-    pub fn from_retained_tui_terminal(
-        row: &InflightTurnState,
-    ) -> Option<Self> {
+    pub fn from_retained_tui_terminal(row: &InflightTurnState) -> Option<Self> {
         if !row.requires_pinned_terminal_recovery() {
             return None;
         }
@@ -508,10 +506,7 @@ impl TuiTerminalRange {
                         == Some(self.source.generation_mtime_ns)))
     }
 
-    pub fn revalidated_source(
-        &self,
-        local: &InflightTurnState,
-    ) -> Result<Option<CodexRange>, ()> {
+    pub fn revalidated_source(&self, local: &InflightTurnState) -> Result<Option<CodexRange>, ()> {
         self.with_revalidated_row(local, |fresh| {
             let source = &self.source;
             let (start, end) = source.range;
@@ -545,9 +540,7 @@ impl TuiTerminalRange {
     }
 }
 
-pub fn stamp_runtime_handoff_if_matches_identity<
-    T: GuardedStampTarget,
->(
+pub fn stamp_runtime_handoff_if_matches_identity<T: GuardedStampTarget>(
     state: T,
     expected: &InflightTurnIdentity,
     caller: &'static str,

@@ -158,9 +158,7 @@ pub fn saturating_decrement_counter(counter: &AtomicUsize) -> bool {
 
 /// Decrement `global_active` without allowing a stale/restored cleanup path
 /// to wrap the counter from 0 to `usize::MAX`.
-pub fn saturating_decrement_global_active(
-    shared: &SharedData,
-) -> bool {
+pub fn saturating_decrement_global_active(shared: &SharedData) -> bool {
     super::saturating_decrement_counter(shared.restart.global_active.as_ref())
 }
 
@@ -180,10 +178,7 @@ pub fn saturating_decrement_global_active(
 /// change WHEN the counter moves, only funnels HOW it moves so increment is
 /// single-authority/single-helper exactly like decrement. `reason` is recorded
 /// for observability so every increment is attributable to its activation site.
-pub fn increment_global_active(
-    shared: &SharedData,
-    reason: &str,
-) -> usize {
+pub fn increment_global_active(shared: &SharedData, reason: &str) -> usize {
     increment_counter(shared.restart.global_active.as_ref(), reason)
 }
 

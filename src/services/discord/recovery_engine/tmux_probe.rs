@@ -404,9 +404,7 @@ mod reader_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod reader_trace {
     pub(in crate::services::discord::recovery_engine) use super::reader_hook_tests::end_of;
-    pub use super::reader_hook_tests::{
-        Event, ended, events, runtime_ready,
-    };
+    pub use super::reader_hook_tests::{Event, ended, events, runtime_ready};
     pub(super) use super::reader_hook_tests::{Settling, observed};
 }
 

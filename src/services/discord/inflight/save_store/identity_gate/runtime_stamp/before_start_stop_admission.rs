@@ -377,10 +377,7 @@ mod fault {
     static RENAMES_ARMED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
     impl InflightTurnState {
-        pub fn arm_before_start_receipt_fault(
-            channel_id: u64,
-            rename: bool,
-        ) {
+        pub fn arm_before_start_receipt_fault(channel_id: u64, rename: bool) {
             FAULTS.lock().unwrap().push((channel_id, rename));
             if rename {
                 RENAMES_ARMED.lock().unwrap().push(channel_id);
@@ -389,9 +386,7 @@ mod fault {
 
         /// Whether every armed fault of `channel_id` was consumed by a receipt write, a rename
         /// fault only by one real rename attempt that the OS refused.
-        pub fn before_start_receipt_faults_consumed(
-            channel_id: u64,
-        ) -> bool {
+        pub fn before_start_receipt_faults_consumed(channel_id: u64) -> bool {
             let mut renames = RENAMES.lock().unwrap();
             let mut armed_here = RENAMES_ARMED.lock().unwrap();
             let requested = armed_here

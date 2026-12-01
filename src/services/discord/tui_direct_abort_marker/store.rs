@@ -132,11 +132,7 @@ pub(super) fn reload(marker: &AbortedAnchorMarker) -> Option<AbortedAnchorMarker
     serde_json::from_str(&text).ok()
 }
 
-pub fn holds_for_retention(
-    provider: &ProviderKind,
-    channel: u64,
-    anchor: u64,
-) -> io::Result<bool> {
+pub fn holds_for_retention(provider: &ProviderKind, channel: u64, anchor: u64) -> io::Result<bool> {
     let root = root().ok_or_else(|| io::Error::other("abort marker root unavailable"))?;
     let provider = provider.as_str();
     let path = root.join(format!("{provider}_{channel}_{anchor}.json"));
@@ -161,10 +157,7 @@ pub fn holds_for_retention(
 
 /// Markers scoped to one `(provider, channel)` — the terminal-commit drain's
 /// working set.
-pub fn load_for_channel(
-    provider: &str,
-    channel_id: u64,
-) -> Vec<AbortedAnchorMarker> {
+pub fn load_for_channel(provider: &str, channel_id: u64) -> Vec<AbortedAnchorMarker> {
     load_all()
         .into_iter()
         .filter(|m| m.channel_id == channel_id && m.provider.eq_ignore_ascii_case(provider))
@@ -395,10 +388,7 @@ fn tombstone_files() -> Vec<(std::path::PathBuf, CommitTombstone)> {
 }
 
 /// Retained tombstones for one `(provider, channel)` — the 대조 working set.
-pub fn load_commit_tombstones(
-    provider: &str,
-    channel_id: u64,
-) -> Vec<CommitTombstone> {
+pub fn load_commit_tombstones(provider: &str, channel_id: u64) -> Vec<CommitTombstone> {
     tombstone_files()
         .into_iter()
         .map(|(_, t)| t)
@@ -443,9 +433,7 @@ impl Drop for MarkerClaim {
 /// instant — skip; the loser's pass is idempotent and retries later. The claim
 /// is held across the Discord delivery deliberately: it is a file flock (no
 /// `await_holding_lock` site) and the only possible waiter skips, not blocks.
-pub fn try_claim_marker(
-    marker: &AbortedAnchorMarker,
-) -> Option<MarkerClaim> {
+pub fn try_claim_marker(marker: &AbortedAnchorMarker) -> Option<MarkerClaim> {
     let root = root()?;
     let lock_path = root.join(format!("{}.json.lock", marker.file_stem()));
     std::fs::create_dir_all(&root).ok()?;

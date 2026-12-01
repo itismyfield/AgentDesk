@@ -132,10 +132,7 @@ pub(in crate::services::discord) async fn mark_done(
     done(shared, channel, message, row.born_generation, "o_turn_done").await;
 }
 
-pub async fn capture(
-    provider: &ProviderKind,
-    row: &InflightTurnState,
-) {
+pub async fn capture(provider: &ProviderKind, row: &InflightTurnState) {
     if !o_answers_input(row) {
         return;
     }
@@ -227,11 +224,7 @@ fn insert(ledger: &mut CompletedTurnLedger, pending: &Pending, posted_ms: u64) {
 }
 
 /// Unknowns stay durable until another eligible projection call; quiet sweeps need not call here.
-pub async fn project(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: u64,
-) {
+pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64) {
     let Some(path) = path(provider, channel) else {
         return;
     };

@@ -73,10 +73,7 @@ impl SessionStop {
     }
 
     /// Re-read the same binding and parent turn at delivery, without publishing token ownership.
-    pub async fn interrupt(
-        &self,
-        reason: &str,
-    ) -> ProviderTurnInterruptOutcome {
+    pub async fn interrupt(&self, reason: &str) -> ProviderTurnInterruptOutcome {
         let (shared, provider, channel, expected) = (
             self.shared.clone(),
             self.provider.clone(),

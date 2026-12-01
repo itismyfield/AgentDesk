@@ -53,10 +53,7 @@ pub enum Recovery {
 #[derive(Clone, Debug)]
 pub struct RootReplacedCandidate(HostedObservation);
 impl RootReplacedCandidate {
-    pub fn from_refusal(
-        row: &HostedObservation,
-        attach: &HerdrSourceAttach,
-    ) -> Option<Self> {
+    pub fn from_refusal(row: &HostedObservation, attach: &HerdrSourceAttach) -> Option<Self> {
         matches!((&row.record, attach),
             (HostedRecord::Known(record), HerdrSourceAttach::Refused(HostReconcile::Herdr(
                 HerdrExecutionMatch::Mismatch(HerdrMismatch::RootReplaced)))) if record.state == HostedState::Bound

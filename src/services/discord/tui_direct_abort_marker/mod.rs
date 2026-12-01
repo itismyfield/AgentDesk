@@ -250,9 +250,7 @@ pub(in crate::services::discord) use sweep::sweep_expired;
 pub use sweep::sweep_expired_for_test;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use sweep::sweep_expired_with_applier;
-pub use tombstone::{
-    cover_from_commit_tombstone, post_abort_commit_tombstone, record_for_abort,
-};
+pub use tombstone::{cover_from_commit_tombstone, post_abort_commit_tombstone, record_for_abort};
 
 fn is_zero_id_commit_for_real_deferred_claim_marker(
     marker: &AbortedAnchorMarker,

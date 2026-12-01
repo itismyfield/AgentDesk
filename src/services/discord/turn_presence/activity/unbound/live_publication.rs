@@ -2,11 +2,7 @@
 use super::*;
 
 impl Stamp {
-    pub async fn publish<R>(
-        &self,
-        watch: &Mutex<Watch>,
-        publish: impl FnOnce() -> R,
-    ) -> Option<R> {
+    pub async fn publish<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {
         self.publish_checked(watch, || ())?;
         if let Some(snapshot) = &self.snapshot {
             if !Box::pin(snapshot.revalidate(self.namespace.as_ref()?)).await {

@@ -66,9 +66,7 @@ use self::completion_admission_actor::{
     apply_pending_completion_admission, handle_completion_admission_message,
     note_mailbox_release_after_finalize, take_exact_pending_completion_admission,
 };
-pub use self::completion_signal::{
-    CompletionSignal, completion_signal_from_transcript,
-};
+pub use self::completion_signal::{CompletionSignal, completion_signal_from_transcript};
 use self::episode::TerminalEvidence;
 pub use self::episode::{PolicyCloseIntent, claim_normal_episode};
 pub use self::guarded_finish_residue::{GuardedFinishResidue, handle_idle_queue_guard_skip};
@@ -141,11 +139,7 @@ pub struct TurnKey {
 }
 
 impl TurnKey {
-    pub fn new(
-        channel_id: ChannelId,
-        user_msg_id: u64,
-        generation: u64,
-    ) -> Self {
+    pub fn new(channel_id: ChannelId, user_msg_id: u64, generation: u64) -> Self {
         Self {
             episode: None,
             channel_id,
@@ -563,11 +557,7 @@ impl TurnFinalizer {
     /// task is gone (teardown) it returns `false`. #3016 phase-5b1: wired into
     /// the `bridge_handoff_finds_watcher_handle` invariant (`turn_bridge/mod.rs`)
     /// in place of the legacy `mailbox_finalize_owed.load()` consumer.
-    pub async fn has_live_watcher_pending(
-        &self,
-        channel_id: ChannelId,
-        generation: u64,
-    ) -> bool {
+    pub async fn has_live_watcher_pending(&self, channel_id: ChannelId, generation: u64) -> bool {
         let (ack, rx) = oneshot::channel();
         if self
             .tx

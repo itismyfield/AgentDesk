@@ -354,10 +354,7 @@ static MIRROR_WARNED: LazyLock<Mutex<HashMap<String, HashSet<ProviderKind>>>> =
     LazyLock::new(Default::default);
 
 #[cfg(unix)]
-pub fn retain_mirror_lookup_warnings(
-    provider: &ProviderKind,
-    is_target: impl Fn(&str) -> bool,
-) {
+pub fn retain_mirror_lookup_warnings(provider: &ProviderKind, is_target: impl Fn(&str) -> bool) {
     MIRROR_WARNED
         .lock()
         .unwrap_or_else(|error| error.into_inner())

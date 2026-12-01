@@ -20,9 +20,7 @@ use backstop::{
     emit_idle_queue_backstop_warn, idle_queue_backstop_backlog_units,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use backstop::{
-    idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests,
-};
+pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests};
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "queue_io/cancel_reclaim_support_test.rs"]

@@ -34,9 +34,8 @@ type BridgeCaptureRendezvous = (
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
-pub static BRIDGE_CAPTURE_PROBE: std::sync::Mutex<
-    Option<BridgeCaptureRendezvous>,
-> = std::sync::Mutex::new(None);
+pub static BRIDGE_CAPTURE_PROBE: std::sync::Mutex<Option<BridgeCaptureRendezvous>> =
+    std::sync::Mutex::new(None);
 pub(super) async fn after_bridge_capture(channel: ChannelId) {
     let probe = {
         let mut slot = BRIDGE_CAPTURE_PROBE.lock().unwrap();
@@ -72,8 +71,7 @@ pub(super) fn observe_bridge_completion(channel: ChannelId, task: tokio::task::J
     }
 }
 
-pub static WRONG_CAPTURE_CHANNEL: std::sync::Mutex<Option<ChannelId>> =
-    std::sync::Mutex::new(None);
+pub static WRONG_CAPTURE_CHANNEL: std::sync::Mutex<Option<ChannelId>> = std::sync::Mutex::new(None);
 pub(super) fn capture_channel(channel: ChannelId) -> ChannelId {
     let mut wrong = WRONG_CAPTURE_CHANNEL.lock().unwrap();
     if *wrong == Some(channel) {

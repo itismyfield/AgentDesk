@@ -77,8 +77,7 @@ pub struct TickRuntime<'a> {
     pub last_edit_text: &'a mut String,
     pub last_status_edit: &'a mut tokio::time::Instant,
     pub first_answer_relayed: &'a mut bool,
-    pub pending_long_running_open_after_state_save:
-        &'a mut PendingLongRunningOpenAfterStateSave,
+    pub pending_long_running_open_after_state_save: &'a mut PendingLongRunningOpenAfterStateSave,
     pub pending_long_running_retarget_after_state_save:
         &'a mut PendingLongRunningRetargetAfterStateSave,
     pub long_running_placeholder_active: &'a mut LongRunningPlaceholderActive,

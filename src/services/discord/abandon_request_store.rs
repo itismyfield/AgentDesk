@@ -305,10 +305,7 @@ pub fn enqueue(
 }
 
 /// All pending `(channel_id, record)` abandon requests for this bot.
-pub fn load_pending(
-    provider: &ProviderKind,
-    token_hash: &str,
-) -> Vec<(u64, AbandonRecord)> {
+pub fn load_pending(provider: &ProviderKind, token_hash: &str) -> Vec<(u64, AbandonRecord)> {
     let Some(root) = runtime_store::discord_abandon_requests_root() else {
         return Vec::new();
     };

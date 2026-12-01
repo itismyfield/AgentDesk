@@ -37,9 +37,9 @@ pub(crate) mod health;
 pub(crate) mod host_defer_gate;
 pub(crate) mod host_key_derivation;
 pub(crate) mod host_liveness;
-pub(crate) mod host_teardown_gate;
 #[cfg(test)]
 pub(crate) mod host_teardown_fixture_test_host;
+pub(crate) mod host_teardown_gate;
 pub(crate) mod http;
 mod id_bridge;
 mod idle_detector;
@@ -161,9 +161,9 @@ pub(crate) mod test_fixtures;
 mod tmux;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub(crate) use test_fixtures::{
-    RestGuardForTest, claim_cross_channel_tmux_watcher_for_high_risk_test, gateway_context_for_test,
-    input_mailbox_for_test, input_queue_path_for_test, ready_gateway_for_test, rest_for_test,
-    revoke_notice_author_for_test,
+    RestGuardForTest, claim_cross_channel_tmux_watcher_for_high_risk_test,
+    gateway_context_for_test, input_mailbox_for_test, input_queue_path_for_test,
+    ready_gateway_for_test, rest_for_test, revoke_notice_author_for_test,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use test_fixtures::{register_resume_watcher_for_tests, resume_owner_channel_for_tests};

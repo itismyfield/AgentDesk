@@ -29,10 +29,7 @@ impl BuiltSystemPrompt {
         }
     }
 
-    pub async fn with_session_anchors(
-        mut self,
-        request: SessionAnchorRequest<'_>,
-    ) -> Self {
+    pub async fn with_session_anchors(mut self, request: SessionAnchorRequest<'_>) -> Self {
         let agy_launch_channel = (!self.inspection
             && matches!(request.provider, ProviderKind::Antigravity)
             && (request.fresh || request.session_id.is_none()))

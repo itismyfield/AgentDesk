@@ -38,8 +38,7 @@ pub struct TerminalCommitEpilogueLocals<'a> {
     pub inflight_before_relay: &'a Option<InflightTurnState>,
     pub full_response: &'a String,
     /// An isolated scheduled turn adds nothing to the channel history.
-    pub channel_effects:
-        crate::services::discord::scheduled_turn::ChannelEffects,
+    pub channel_effects: crate::services::discord::scheduled_turn::ChannelEffects,
     pub watcher_turn_nonce: &'a Option<String>,
     pub resolved_did: &'a Option<String>,
     pub dispatch_ok: bool,
@@ -59,8 +58,7 @@ pub struct TerminalCommitEpilogueState<'a> {
     pub watcher_direct_terminal_idle_committed: &'a mut bool,
     pub monitor_auto_turn_claimed: &'a mut bool,
     pub monitor_auto_turn_finished: &'a mut bool,
-    pub monitor_auto_turn_synthetic_msg_id:
-        &'a mut Option<serenity::MessageId>,
+    pub monitor_auto_turn_synthetic_msg_id: &'a mut Option<serenity::MessageId>,
     pub monitor_auto_turn_ledger_generation: &'a mut Option<u64>,
 }
 

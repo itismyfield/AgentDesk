@@ -70,9 +70,7 @@ pub enum ResponseChunkDeliveryError {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait ResponseChunkTransport:
-    Send + Sync
-{
+pub trait ResponseChunkTransport: Send + Sync {
     async fn bot_user_id(&self) -> Result<u64, String>;
 
     async fn post_chunk(
@@ -104,10 +102,7 @@ pub struct DiscordResponseChunkTransport<'a> {
 }
 
 impl<'a> DiscordResponseChunkTransport<'a> {
-    pub fn new(
-        http: &'a serenity::Http,
-        shared: &'a Arc<SharedData>,
-    ) -> Self {
+    pub fn new(http: &'a serenity::Http, shared: &'a Arc<SharedData>) -> Self {
         Self { http, shared }
     }
 }
@@ -237,21 +232,14 @@ pub fn claim_at_post<'a, T: ResponseChunkTransport>(
 }
 
 impl<T> ClaimAtPost<'_, T> {
-    pub fn observing(
-        mut self,
-        source: BodySource,
-        site: BodySite,
-    ) -> Self {
+    pub fn observing(mut self, source: BodySource, site: BodySite) -> Self {
         self.source = Some((source, site));
         self
     }
 
     /// The send's own result, unless O owned the channel or the identity was held at a post.
     /// The whole response's transport is back by now, so the claimed send reports it.
-    pub fn settle<R>(
-        &self,
-        sent: R,
-    ) -> Result<BodySend<R>, IdentityError> {
+    pub fn settle<R>(&self, sent: R) -> Result<BodySend<R>, IdentityError> {
         self.reached(SendStage::SentUnsettled);
         match *self
             .state
@@ -266,10 +254,7 @@ impl<T> ClaimAtPost<'_, T> {
 
     /// Runs the sent response's follow-up settlement under the claimed send, which reports it
     /// done whatever it returned; the send still finishes only when this transport drops.
-    pub async fn settling<R>(
-        &self,
-        settlement: impl std::future::Future<Output = R>,
-    ) -> R {
+    pub async fn settling<R>(&self, settlement: impl std::future::Future<Output = R>) -> R {
         let settled = settlement.await;
         self.reached(SendStage::SettledUndropped);
         settled

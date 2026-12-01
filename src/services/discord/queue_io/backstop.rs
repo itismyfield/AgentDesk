@@ -87,8 +87,8 @@ struct IdleQueueBackstopRearm {
     backlog_units: usize,
 }
 
-pub const DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY:
-    std::time::Duration = std::time::Duration::from_secs(2);
+pub const DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY: std::time::Duration =
+    std::time::Duration::from_secs(2);
 pub const DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY: std::time::Duration =
     std::time::Duration::from_secs(60);
 const IDLE_QUEUE_BACKSTOP_WARN_TARGET: &str = "agentdesk::discord::idle_queue_backstop";
@@ -654,10 +654,7 @@ pub(in crate::services::discord) async fn reconcile_all_ready_idle_queues(
     super::kickoff_idle_queues_with_deps(&transport.intake_deps(shared), provider).await
 }
 
-pub fn spawn_turn_completion_idle_queue_listener(
-    shared: Arc<SharedData>,
-    provider: ProviderKind,
-) {
+pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provider: ProviderKind) {
     // #4048 S3 lost-wakeup ordering: subscribe/register the broadcast receiver
     // synchronously first, then the task's first action is a mailbox snapshot
     // reconcile through `kickoff_idle_queues`. A completion racing this

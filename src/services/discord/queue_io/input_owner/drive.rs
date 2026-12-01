@@ -267,10 +267,7 @@ async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
 mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
-pub async fn grant_stalled_for_tests(
-    mailbox: ChannelMailboxHandle,
-    channel: u64,
-) -> Option<Front> {
+pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64) -> Option<Front> {
     grant(
         &Drive {
             mailbox,

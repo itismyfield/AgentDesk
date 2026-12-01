@@ -41,11 +41,7 @@ struct Port {
     pending: Mutex<HashMap<String, Job>>,
 }
 
-pub fn port(
-    channel: u64,
-    shared: Arc<SharedData>,
-    bindings: Arc<dyn BindingEvents>,
-) -> NativePort {
+pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
     NativePort {
         inner: Arc::new(Port {
             channel,

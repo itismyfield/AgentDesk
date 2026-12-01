@@ -14,7 +14,9 @@ use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{
     Stored, channel_key, nameless_turn, seed,
 };
-use crate::services::discord::outbound::{completed_turn_ledger, o_delivery_evidence::tests::Fixture};
+use crate::services::discord::outbound::{
+    completed_turn_ledger, o_delivery_evidence::tests::Fixture,
+};
 use crate::services::discord::recovery_engine::o_cut_recorder;
 use crate::services::discord::recovery_engine::restore_inflight;
 use crate::services::discord::recovery_engine::restore_inflight_turns;

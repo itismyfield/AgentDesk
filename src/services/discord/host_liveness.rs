@@ -19,10 +19,7 @@ use crate::services::tmux_turn_liveness::IndependentTmuxReadiness;
 
 /// Tmux only when neither the `.host_kind` marker nor the inflight row records another
 /// host; only the hosted binding writes a row locator, so any locator is such a record.
-pub fn local_tmux(
-    name: &str,
-    row: Option<&InflightTurnState>,
-) -> bool {
+pub fn local_tmux(name: &str, row: Option<&InflightTurnState>) -> bool {
     let marker = read_host_kind_marker(name);
     let marker_tmux = crate::services::session_host::operation_policy::marker_is_tmux(&marker);
     let row_tmux =
@@ -39,10 +36,7 @@ pub fn local_tmux(
 }
 
 /// Pane liveness of a local tmux session; anything else is `Unknown` with no probe.
-pub fn observe_liveness(
-    name: &str,
-    row: Option<&InflightTurnState>,
-) -> SessionLiveness {
+pub fn observe_liveness(name: &str, row: Option<&InflightTurnState>) -> SessionLiveness {
     if !local_tmux(name, row) {
         return SessionLiveness::Unknown;
     }
@@ -116,9 +110,7 @@ pub const fn terminal_evidence_allows_mailbox_release(
 
 /// `Missing` is terminal evidence, not an error: a foreground turn whose tmux
 /// session no longer exists cannot be running.
-pub fn readiness_is_structurally_idle(
-    readiness: IndependentTmuxReadiness,
-) -> bool {
+pub fn readiness_is_structurally_idle(readiness: IndependentTmuxReadiness) -> bool {
     matches!(
         readiness,
         IndependentTmuxReadiness::Missing | IndependentTmuxReadiness::ReadyForInput
@@ -127,10 +119,7 @@ pub fn readiness_is_structurally_idle(
 
 /// Probe through the shared readiness authority. An absent or blank binding is
 /// unmeasured, so it cannot authorize releasing foreground ownership.
-pub fn tui_structurally_idle(
-    provider: &ProviderKind,
-    token: &Arc<CancelToken>,
-) -> Option<bool> {
+pub fn tui_structurally_idle(provider: &ProviderKind, token: &Arc<CancelToken>) -> Option<bool> {
     let Some(tmux_session) = token
         .tmux_session_name()
         .filter(|session| !session.trim().is_empty())

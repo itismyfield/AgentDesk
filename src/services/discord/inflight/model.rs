@@ -15,9 +15,7 @@ mod presence_identity;
 mod serde_adapters;
 mod turn_kinds;
 
-pub use identity::{
-    InflightTurnIdentity, opt_channel_id, opt_message_id, transfer_end,
-};
+pub use identity::{InflightTurnIdentity, opt_channel_id, opt_message_id, transfer_end};
 pub(in crate::services::discord) use legacy_replay_coordinate::{
     COORDINATE_HOLD_PREFIX, LegacyReplayCoordinate,
 };
@@ -1197,10 +1195,7 @@ impl InflightTurnState {
     /// boundary. Deserialization separately restores persisted state and is not
     /// a runtime wiring entry point. Once present, the identity is immutable so
     /// a later adoption attempt cannot replace the durable row association.
-    pub fn adopt_intake_outbox(
-        &mut self,
-        intake_outbox_id: Option<i64>,
-    ) {
+    pub fn adopt_intake_outbox(&mut self, intake_outbox_id: Option<i64>) {
         if self.intake_outbox_id.is_none() {
             self.intake_outbox_id = intake_outbox_id;
         }
@@ -1333,10 +1328,7 @@ impl InflightTurnState {
         self.watcher_owns_live_relay = matches!(kind, RelayOwnerKind::Watcher);
     }
 
-    pub fn set_watcher_owner_channel_id(
-        &mut self,
-        owner_channel_id: u64,
-    ) -> bool {
+    pub fn set_watcher_owner_channel_id(&mut self, owner_channel_id: u64) -> bool {
         let normalized = (owner_channel_id != 0).then_some(owner_channel_id);
         let changed = self.watcher_owner_channel_id != normalized;
         self.watcher_owner_channel_id = normalized;

@@ -605,9 +605,7 @@ pub(in crate::services::discord) fn ownerless_external_input_inflight_is_stale_a
                 )))
 }
 
-pub fn ownerless_external_input_inflight_is_stale(
-    state: &InflightTurnState,
-) -> bool {
+pub fn ownerless_external_input_inflight_is_stale(state: &InflightTurnState) -> bool {
     ownerless_external_input_inflight_is_stale_at(state, now_unix())
 }
 

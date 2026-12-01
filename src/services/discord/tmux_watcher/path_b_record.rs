@@ -234,9 +234,7 @@ pub struct WatcherDispatch<'a> {
     pub completion_is_stale_for_newer_turn: bool,
 }
 
-pub async fn finalize_dispatch(
-    request: WatcherDispatch<'_>,
-) -> (Option<String>, bool) {
+pub async fn finalize_dispatch(request: WatcherDispatch<'_>) -> (Option<String>, bool) {
     let WatcherDispatch {
         shared,
         channel_id,

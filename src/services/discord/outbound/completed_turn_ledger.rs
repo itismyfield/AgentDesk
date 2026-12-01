@@ -47,12 +47,12 @@ use serde::{Deserialize, Serialize};
 
 use super::delivery_record;
 use crate::services::discord::runtime_store;
-use crate::services::provider::ProviderKind;
 #[cfg(all(test, unix))]
 pub(crate) use crate::services::discord::runtime_store::completed_turn_ledger_model::settled_commit_ms_by_user_msg_id;
 pub use crate::services::discord::runtime_store::completed_turn_ledger_model::{
     CompletedTurnEntry, CompletedTurnLedger, MergedAlias, ledger_path, read_ledger, read_ledger_at,
 };
+use crate::services::provider::ProviderKind;
 
 /// Retain window for ledger entries: `max(catch_up_max_age = 5min, 48h) = 48h`.
 /// An entry older than this can no longer be inside the catch-up 5-minute
@@ -72,10 +72,7 @@ const ROWLESS_ALIAS_CAP: usize = 64;
 /// Production scans read through `catch_up::settled_ledger_consult`, which
 /// needs the same read for the restart arm; this is the plain set for tests.
 #[cfg(any(test, feature = "test-support"))]
-pub fn settled_user_msg_ids(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> HashSet<u64> {
+pub fn settled_user_msg_ids(provider: &ProviderKind, channel_id: u64) -> HashSet<u64> {
     read_ledger(provider, channel_id)
         .map(|ledger| ledger.settled_ids())
         .unwrap_or_default()
@@ -321,11 +318,7 @@ fn record_alias_at(
 /// effort: a path/IO failure is logged and swallowed (the ledger only suppresses
 /// a false notice; its absence falls through to the legacy TooOld/DLQ path, so a
 /// missed append is never silent loss).
-pub fn append_completed_turn(
-    provider: &ProviderKind,
-    channel_id: u64,
-    user_msg_id: u64,
-) {
+pub fn append_completed_turn(provider: &ProviderKind, channel_id: u64, user_msg_id: u64) {
     append_completed_episode(provider, channel_id, user_msg_id, None);
 }
 

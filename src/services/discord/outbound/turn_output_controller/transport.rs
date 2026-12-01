@@ -314,8 +314,7 @@ where
 /// Each raw request keeps the immutable artifact's guard; state callbacks run after it releases.
 pub struct OriginGateway<'a, G: ?Sized> {
     pub inner: &'a G,
-    pub scope:
-        Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
+    pub scope: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
     pub origin:
         Option<&'a crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub body: &'a str,

@@ -207,9 +207,7 @@ pub struct MailboxTakeNextSoftOutcome {
 }
 
 impl MailboxTakeNextSoftOutcome {
-    pub fn into_intervention(
-        self,
-    ) -> Option<(Intervention, bool, Option<DispatchLeaseHandle>)> {
+    pub fn into_intervention(self) -> Option<(Intervention, bool, Option<DispatchLeaseHandle>)> {
         self.intervention
             .map(|intervention| (intervention, self.has_more, self.dispatch_lease))
     }

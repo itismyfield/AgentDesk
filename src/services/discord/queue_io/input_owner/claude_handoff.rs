@@ -420,12 +420,7 @@ async fn refuse(
     schedule(shared.clone(), channel, front_tag(front), 1);
     Err(HELD.into())
 }
-pub fn schedule(
-    shared: Shared,
-    channel: Channel,
-    id: String,
-    failures: u32,
-) {
+pub fn schedule(shared: Shared, channel: Channel, id: String, failures: u32) {
     let key = (channel.get(), id.clone());
     if !WAITING
         .lock()

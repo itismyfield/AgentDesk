@@ -333,8 +333,7 @@ pub(super) async fn handle_policy_close(
 #[cfg(unix)]
 #[derive(Clone)]
 pub struct NativeAdmission {
-    pub evidence:
-        crate::services::tui_o::writer::input_facts::native::Evidence,
+    pub evidence: crate::services::tui_o::writer::input_facts::native::Evidence,
     registrations_fingerprint: String,
     devices: Vec<u64>,
     pub cleanup: Option<(TurnKey, Arc<CancelToken>)>,
@@ -384,8 +383,7 @@ impl NativeAdmission {
 pub struct NativePrepared {
     history: crate::services::tui_input::human_frame::history::v2::Registry,
     namespace: String,
-    pub ticket:
-        crate::services::tui_input::human_frame::history::v2::native::Ticket,
+    pub ticket: crate::services::tui_input::human_frame::history::v2::native::Ticket,
     key: TurnKey,
     actor: Option<Arc<CancelToken>>,
     pub started_before: std::time::Instant,

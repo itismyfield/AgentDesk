@@ -11,9 +11,8 @@ pub struct Pause {
     pub entered: tokio::sync::Notify,
     pub resume: tokio::sync::Notify,
 }
-pub static PAUSES: std::sync::LazyLock<
-    Mutex<BTreeMap<u64, Arc<Pause>>>,
-> = std::sync::LazyLock::new(Default::default);
+pub static PAUSES: std::sync::LazyLock<Mutex<BTreeMap<u64, Arc<Pause>>>> =
+    std::sync::LazyLock::new(Default::default);
 pub async fn after_files(channel: u64) {
     let pause = lock(&PAUSES).get(&channel).cloned();
     if let Some(pause) = pause {

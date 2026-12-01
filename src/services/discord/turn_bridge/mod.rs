@@ -141,9 +141,7 @@ pub use tmux_runtime::tmux_generation_file_mtime_ns;
 pub use tmux_runtime::{
     ChannelJudgement, ChannelStop, CommandStop, NativeStop, begin_user_stop, keeps_turn,
 };
-pub use tmux_runtime::{
-    stop_active_turn, stop_active_turn_with_outcome, stop_approved_turn,
-};
+pub use tmux_runtime::{stop_active_turn, stop_active_turn_with_outcome, stop_approved_turn};
 pub(in crate::services::discord) use two_message_panel::{
     two_message_should_reanchor_panel_on_rollover, two_message_status_edit_generation_is_stale,
 };
@@ -180,9 +178,7 @@ use memory_lifecycle::{
     BackgroundMemoryTask, BackgroundMemoryTaskKind, observe_background_memory_tasks,
     optional_metric_token_fields, plan_turn_end_memory, spawn_memory_capture_task,
 };
-pub use memory_lifecycle::{
-    spawn_memory_reflect_task, take_memento_reflect_request,
-};
+pub use memory_lifecycle::{spawn_memory_reflect_task, take_memento_reflect_request};
 use recall_feedback::{
     analyze_recall_feedback_turn, build_voluntary_feedback_reminder, reminder_transcript_event,
     transcript_contains_explicit_memento_tool_call,
@@ -988,9 +984,7 @@ pub mod resume_pin_tests {
         };
     }
 
-    pub use self::probes::{
-        BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE,
-    };
+    pub use self::probes::{BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE};
     pub use super::resume_pin_hook_test_support::completion_postlude_fixture;
     #[cfg(any(test, feature = "test-support"))]
     pub use super::resume_pin_hook_test_support::resume_incident_watcher;

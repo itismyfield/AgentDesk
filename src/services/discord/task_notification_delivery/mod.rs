@@ -69,10 +69,7 @@ pub struct TaskNotificationContext {
 }
 
 impl TaskNotificationContext {
-    pub fn from_stream_json(
-        value: &serde_json::Value,
-        state: &StreamLineState,
-    ) -> Option<Self> {
+    pub fn from_stream_json(value: &serde_json::Value, state: &StreamLineState) -> Option<Self> {
         if value.get("type").and_then(serde_json::Value::as_str) != Some("system")
             || value.get("subtype").and_then(serde_json::Value::as_str) != Some("task_notification")
         {
@@ -160,12 +157,7 @@ impl TaskNotificationContext {
         .then_some(self.event_key())
     }
 
-    pub fn to_event(
-        &self,
-        channel_id: u64,
-        provider: &str,
-        session_key: &str,
-    ) -> TaskCardEvent {
+    pub fn to_event(&self, channel_id: u64, provider: &str, session_key: &str) -> TaskCardEvent {
         let note = super::tui_task_card::TaskNotification {
             task_id: self.task_id.clone(),
             tool_use_id: self.tool_use_id.clone(),

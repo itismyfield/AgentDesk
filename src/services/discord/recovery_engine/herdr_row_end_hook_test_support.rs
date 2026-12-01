@@ -54,10 +54,7 @@ pub async fn settled_tasks() {
     .await;
     assert!(idle, "the end task finished");
 }
-pub async fn wait(
-    limit: Duration,
-    mut done: impl FnMut() -> bool,
-) -> bool {
+pub async fn wait(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if done() {

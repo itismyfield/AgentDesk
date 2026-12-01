@@ -110,10 +110,7 @@ impl Drop for Ending {
 }
 
 /// Starts one end task per target row no task is reading; the pass itself never waits on one.
-pub async fn row_end_pass(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
+pub async fn row_end_pass(shared: &Arc<SharedData>, provider: &ProviderKind) {
     if !shared.restart.reconcile_done.load(Ordering::Acquire) {
         return;
     }

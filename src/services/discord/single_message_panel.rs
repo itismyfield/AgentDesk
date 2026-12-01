@@ -43,9 +43,7 @@ fn configured_enabled() -> bool {
 }
 
 // Footer writes are retired; callers keep the flag arguments until the legacy panel path goes.
-pub fn footer_mode_enabled(
-    _single_message_panel_enabled: bool,
-) -> bool {
+pub fn footer_mode_enabled(_single_message_panel_enabled: bool) -> bool {
     false
 }
 

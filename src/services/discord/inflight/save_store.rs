@@ -86,9 +86,7 @@ mod outcome_decomposition_tests;
 /// Runtime writers must use a create-shaped API or a lock-held narrow RMW seam;
 /// identity checking alone does not make a stale whole-row snapshot safe.
 #[cfg(any(test, feature = "test-support"))]
-pub fn save_inflight_state(
-    state: &InflightTurnState,
-) -> Result<(), String> {
+pub fn save_inflight_state(state: &InflightTurnState) -> Result<(), String> {
     let Some(root) = inflight_runtime_root() else {
         return Err("Home directory not found".to_string());
     };
@@ -1261,10 +1259,7 @@ fn create_new_atomic_write(path: &Path, data: &str) -> Result<(), String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn save_inflight_state_in_root(
-    root: &Path,
-    state: &InflightTurnState,
-) -> Result<(), String> {
+pub fn save_inflight_state_in_root(root: &Path, state: &InflightTurnState) -> Result<(), String> {
     let Some(provider) = state.provider_kind() else {
         return Err(format!("Unknown provider '{}'", state.provider));
     };
@@ -1298,9 +1293,7 @@ pub fn save_inflight_state_in_root(
 /// AND write under the same `lock_inflight_state_path` sidecar lock the other
 /// save/clear paths serialize on, so the synthetic row is written only when
 /// there is genuinely no inflight at the moment of the atomic write.
-pub fn save_inflight_state_if_absent(
-    state: &InflightTurnState,
-) -> Result<bool, String> {
+pub fn save_inflight_state_if_absent(state: &InflightTurnState) -> Result<bool, String> {
     let Some(root) = inflight_runtime_root() else {
         return Err("Home directory not found".to_string());
     };

@@ -2,7 +2,7 @@
 //! and an approved event settles once: after its write, after a failure and after a restart.
 use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
 use crate::services::discord::queue_io::decision_drain::{
-    *, fail_for_test as fail, settle_for_test as settle,
+    fail_for_test as fail, settle_for_test as settle, *,
 };
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};

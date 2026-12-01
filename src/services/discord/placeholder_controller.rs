@@ -255,8 +255,7 @@ pub struct PlaceholderIncarnation {
 
 #[derive(Debug, Default)]
 pub struct PlaceholderController {
-    pub entries:
-        dashmap::DashMap<PlaceholderKey, Arc<PlaceholderEntrySlot>>,
+    pub entries: dashmap::DashMap<PlaceholderKey, Arc<PlaceholderEntrySlot>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

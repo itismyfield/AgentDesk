@@ -16,9 +16,7 @@ pub mod herdr_turn_evidence_test_support;
 pub(in crate::services::discord) mod herdr_turn_evidence_tests;
 #[cfg(unix)]
 pub(in crate::services::discord) use herdr_turn_evidence::current_bound_nonce;
-pub use herdr_turn_evidence::{
-    herdr_fresh_idle_signal, herdr_turn_held, install_turn_start_sink,
-};
+pub use herdr_turn_evidence::{herdr_fresh_idle_signal, herdr_turn_held, install_turn_start_sink};
 mod host_locator;
 pub(in crate::services::discord) use host_locator::PersistedHostLocator;
 mod host_recovery_guard;
@@ -56,9 +54,7 @@ mod native_stop_pin_serde_tests;
 #[path = "inflight/native_stop_pin/tests.rs"]
 mod native_stop_pin_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use native_stop_pin::{
-    native_pin_observation_count, wait_native_pin_observations,
-};
+pub use native_stop_pin::{native_pin_observation_count, wait_native_pin_observations};
 pub mod read_only_owner_snapshot;
 mod runtime_view;
 pub use runtime_view::{install_codex_absence_reader, install_engine_probes};
@@ -91,9 +87,7 @@ mod managed_submission;
 mod process_driver_start;
 pub mod relay_circuit_evidence;
 pub mod synthetic_claim;
-pub use process_driver_start::{
-    StartEntry, stamp_process_driver_start,
-};
+pub use process_driver_start::{StartEntry, stamp_process_driver_start};
 pub mod row_removed;
 mod store;
 pub(super) use circuit_removal::InflightDeleteRequest;
@@ -162,9 +156,7 @@ use removal::persist_native_boot_record;
 #[path = "inflight/removal/stale_read_test_support.rs"]
 pub mod stale_read_test_support;
 #[cfg(any(test, feature = "test-support"))]
-pub use removal::{
-    invalidate_stale_generation_scoped, load_inflight_probe_scoped,
-};
+pub use removal::{invalidate_stale_generation_scoped, load_inflight_probe_scoped};
 #[cfg(unix)]
 pub(in crate::services::discord) use removal::{
     native_boot_records, persist_native_boot_record_off_worker, preserve_native_before_discard,
@@ -188,9 +180,7 @@ pub use self::save_store::save_inflight_state_in_root;
 pub(super) use self::removal::{log_inflight_remove, log_inflight_remove_for_path};
 #[cfg(any(test, feature = "test-support"))]
 pub use self::restart_mark::short_pass_event_for_test;
-pub use self::restart_mark::{
-    ShortPass, mark_restart_mode_blocking, short_passes,
-};
+pub use self::restart_mark::{ShortPass, mark_restart_mode_blocking, short_passes};
 
 mod watcher_state;
 pub(in crate::services::discord) use self::watcher_state::{
@@ -400,9 +390,7 @@ pub fn inflight_state_version() -> u32 {
 /// with its file-mtime age in seconds. Used by `placeholder_sweeper` so the
 /// sweeper can read-then-act-then-evict in one pass, including the stale
 /// entries the regular load path hides.
-pub fn load_inflight_states_for_sweep(
-    provider: &ProviderKind,
-) -> Vec<(InflightTurnState, u64)> {
+pub fn load_inflight_states_for_sweep(provider: &ProviderKind) -> Vec<(InflightTurnState, u64)> {
     let Some(root) = inflight_runtime_root() else {
         return Vec::new();
     };
@@ -527,10 +515,7 @@ fn malformed_top_level_receipt_key(content: &str) -> bool {
 fn receipt_protected_path(path: &Path) -> bool {
     fs::read(path).is_ok_and(|bytes| raw_before_start_receipt(&String::from_utf8_lossy(&bytes)))
 }
-pub fn before_start_receipt_present(
-    provider: &ProviderKind,
-    channel: u64,
-) -> bool {
+pub fn before_start_receipt_present(provider: &ProviderKind, channel: u64) -> bool {
     inflight_runtime_root()
         .is_some_and(|root| receipt_protected_path(&inflight_state_path(&root, provider, channel)))
 }
@@ -735,9 +720,7 @@ fn record_inflight_invariant_with_severity(
     )
 }
 
-pub fn inflight_state_allows_idle_tmux_repair_state(
-    state: &InflightTurnState,
-) -> bool {
+pub fn inflight_state_allows_idle_tmux_repair_state(state: &InflightTurnState) -> bool {
     state.full_response.trim().is_empty()
         && state.response_sent_offset == 0
         && state.last_watcher_relayed_offset.is_none()
@@ -902,10 +885,7 @@ pub(in crate::services::discord) fn consume_stale_restart_marker_if_identity_unc
 }
 
 /// Load a single inflight state by provider + channel_id (returns None if missing).
-pub fn load_inflight_state(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<InflightTurnState> {
+pub fn load_inflight_state(provider: &ProviderKind, channel_id: u64) -> Option<InflightTurnState> {
     #[cfg(any(test, feature = "test-support"))]
     o_seed_observation::writable_load(provider, channel_id);
     let root = inflight_runtime_root()?;

@@ -181,10 +181,7 @@ pub struct TurnViewTarget {
 }
 
 impl TurnViewTarget {
-    pub fn intake_user_message(
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> Self {
+    pub fn intake_user_message(channel_id: ChannelId, message_id: MessageId) -> Self {
         Self {
             kind: TurnViewTargetKind::IntakeUserMessage,
             channel_id,
@@ -218,11 +215,7 @@ impl TurnViewOwner {
         }
     }
 
-    pub fn for_message(
-        channel_id: ChannelId,
-        message_id: MessageId,
-        generation: u64,
-    ) -> Self {
+    pub fn for_message(channel_id: ChannelId, message_id: MessageId, generation: u64) -> Self {
         Self::new(
             generation,
             format!("discord:{}:{}", channel_id.get(), message_id.get()),
@@ -919,9 +912,7 @@ impl TurnViewReconciler {
         self.test_http_reactions.store(true, Ordering::Relaxed);
     }
 
-    pub fn with_test_deliveries(
-        deliveries: Vec<TurnViewDelivery>,
-    ) -> Self {
+    pub fn with_test_deliveries(deliveries: Vec<TurnViewDelivery>) -> Self {
         let reconciler = Self::default();
         reconciler
             .test_deliveries

@@ -69,11 +69,7 @@ impl RoutinePresentation {
         self.isolation == Isolation::PerRun
     }
 
-    pub fn at_start(
-        provider: &ProviderKind,
-        source: Option<&str>,
-        routine_process: bool,
-    ) -> Self {
+    pub fn at_start(provider: &ProviderKind, source: Option<&str>, routine_process: bool) -> Self {
         Self {
             policy: if *provider == ProviderKind::Claude
                 && source == Some("routine")

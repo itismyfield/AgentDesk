@@ -300,10 +300,7 @@ fn worktree_has_unmerged_commits(wt_info: &WorktreeInfo) -> Result<bool, String>
 }
 
 /// Clean up a git worktree after session ends.
-pub fn cleanup_git_worktree(
-    pg_pool: Option<&sqlx::PgPool>,
-    wt_info: &WorktreeInfo,
-) {
+pub fn cleanup_git_worktree(pg_pool: Option<&sqlx::PgPool>, wt_info: &WorktreeInfo) {
     let ts = chrono::Local::now().format("%H:%M:%S");
 
     let has_changes = match worktree_has_local_changes(wt_info) {

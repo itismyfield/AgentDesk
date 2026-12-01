@@ -483,9 +483,7 @@ pub async fn mailbox_restart_drain_all(
     result
 }
 
-pub async fn mailbox_queue_snapshots(
-    shared: &SharedData,
-) -> HashMap<ChannelId, Vec<Intervention>> {
+pub async fn mailbox_queue_snapshots(shared: &SharedData) -> HashMap<ChannelId, Vec<Intervention>> {
     shared
         .mailboxes
         .snapshot_all()

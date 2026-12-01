@@ -31,11 +31,7 @@ pub(in crate::services::discord) fn before_publication(channel: u64) {
     }
 }
 
-pub fn install_publication_hook(
-    channel: u64,
-    nth: usize,
-    callback: PublicationCallback,
-) {
+pub fn install_publication_hook(channel: u64, nth: usize, callback: PublicationCallback) {
     let mut hooks = PUBLICATION_HOOKS.lock().unwrap();
     assert!(!hooks.iter().any(|hook| hook.channel == channel));
     hooks.push(PublicationHook {

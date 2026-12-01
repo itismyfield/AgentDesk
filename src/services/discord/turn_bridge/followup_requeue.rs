@@ -151,10 +151,7 @@ pub fn rewatch_draft_holds(
 
 /// Legacy holds can acquire their current pane binding only after watcher restoration.
 #[cfg(unix)]
-pub async fn rewatch_legacy_draft_holds(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
+pub async fn rewatch_legacy_draft_holds(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let live_queue_ids = super::super::mailbox_ops::collect_live_queue_message_ids(shared).await;
     rewatch_matching_draft_holds(shared, provider, &live_queue_ids, true);
 }

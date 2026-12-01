@@ -214,11 +214,7 @@ impl SharedData {
     /// #4370: drop the ledger entry once it can no longer be correct — after a
     /// successful reclaim frees the mailbox. (Stale entries are already inert, but
     /// evicting keeps the map bounded and makes the "reclaimed once" edge explicit.)
-    pub fn evict_readopted_mailbox_owner(
-        &self,
-        provider: &ProviderKind,
-        channel_id: u64,
-    ) {
+    pub fn evict_readopted_mailbox_owner(&self, provider: &ProviderKind, channel_id: u64) {
         self.readopted_mailbox_ledger
             .entries
             .remove(&(provider.clone(), channel_id));

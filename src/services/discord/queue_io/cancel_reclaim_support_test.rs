@@ -312,12 +312,7 @@ impl KickoffCompletion {
         .expect("queue kickoff processing completed");
     }
 
-    pub async fn owner_boot_holds(
-        &self,
-        message: u64,
-        count: usize,
-        budget: Duration,
-    ) {
+    pub async fn owner_boot_holds(&self, message: u64, count: usize, budget: Duration) {
         self.until(budget, |state| {
             state
                 .owner_boot_holds
@@ -329,12 +324,7 @@ impl KickoffCompletion {
         .await;
     }
 
-    pub async fn post_enqueue_snapshots(
-        &self,
-        queue_len: usize,
-        count: usize,
-        budget: Duration,
-    ) {
+    pub async fn post_enqueue_snapshots(&self, queue_len: usize, count: usize, budget: Duration) {
         self.until(budget, |state| {
             state
                 .post_enqueue_snapshots
@@ -350,22 +340,14 @@ impl KickoffCompletion {
         self.until(budget, |state| state.listener_ready).await;
     }
 
-    pub async fn processed(
-        &self,
-        listener_events: usize,
-        budget: Duration,
-    ) {
+    pub async fn processed(&self, listener_events: usize, budget: Duration) {
         self.until(budget, |state| {
             state.listener_events >= listener_events && state.pending_requests == 0
         })
         .await;
     }
 
-    pub async fn backstop_cycles(
-        &self,
-        cycles: usize,
-        budget: Duration,
-    ) {
+    pub async fn backstop_cycles(&self, cycles: usize, budget: Duration) {
         self.until(budget, |state| state.backstop_cycles >= cycles)
             .await;
     }

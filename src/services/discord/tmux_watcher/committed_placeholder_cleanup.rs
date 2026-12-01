@@ -34,8 +34,7 @@ pub struct CommittedEditFailureReconcileCtx<'a> {
     pub channel_id: ChannelId,
     pub tmux_session_name: &'a str,
     pub msg_id: MessageId,
-    pub inflight_before_relay:
-        Option<&'a crate::services::discord::InflightTurnState>,
+    pub inflight_before_relay: Option<&'a crate::services::discord::InflightTurnState>,
     pub range: (u64, u64),
     pub response_sent_offset: usize,
     pub edit_error: String,
@@ -122,9 +121,7 @@ pub struct ConfirmedPreviewCleanup<'a> {
     pub frozen: &'a mut Vec<MessageId>,
 }
 
-pub async fn reconcile_confirmed_preview(
-    ctx: ConfirmedPreviewCleanup<'_>,
-) {
+pub async fn reconcile_confirmed_preview(ctx: ConfirmedPreviewCleanup<'_>) {
     let load_current = || {
         let current = crate::services::discord::inflight::load_inflight_state(
             ctx.provider,

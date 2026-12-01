@@ -197,9 +197,7 @@ mod role_prompt_cache_tests {
 /// ```
 ///
 /// Files without any markers behave exactly like before (whole content kept).
-pub fn load_shared_prompt_for_profile(
-    profile: &str,
-) -> Option<String> {
+pub fn load_shared_prompt_for_profile(profile: &str) -> Option<String> {
     let path_str = agentdesk_config::load_shared_prompt_path().or_else(|| {
         if org_schema::org_schema_exists() {
             org_schema::load_shared_prompt_path()
@@ -572,9 +570,7 @@ pub(in crate::services::discord) fn invalidate_peer_guidance_cache_for_tests() {
     *guard = PeerGuidanceCacheState::default();
 }
 
-pub fn render_peer_agent_guidance(
-    current_role_id: &str,
-) -> Option<String> {
+pub fn render_peer_agent_guidance(current_role_id: &str) -> Option<String> {
     render_peer_agent_guidance_with_cache(current_role_id, true)
 }
 
@@ -657,9 +653,7 @@ fn render_peer_agent_guidance_with_cache(current_role_id: &str, memoize: bool) -
     Some(rendered)
 }
 
-pub fn channel_upload_dir(
-    channel_id: ChannelId,
-) -> Option<std::path::PathBuf> {
+pub fn channel_upload_dir(channel_id: ChannelId) -> Option<std::path::PathBuf> {
     discord_uploads_root().map(|p| p.join(channel_id.get().to_string()))
 }
 

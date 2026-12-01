@@ -1034,14 +1034,7 @@ async fn assert_row_keyed_force_kill_order(pool: &sqlx::PgPool) {
     let name = "AgentDesk-claude-row-keyed-stop-order";
     let shared = host_runtime::shared_on(pool).await;
     let key = host::channel_key(&shared, name);
-    host::seed(
-        pool,
-        &key,
-        name,
-        channel.get(),
-        host::Stored::Legacy,
-    )
-    .await;
+    host::seed(pool, &key, name, channel.get(), host::Stored::Legacy).await;
     host::busy_turn(&shared, channel, name).await;
     host::busy_turn(&shared, other, name).await;
     let inflight = host::inflight_needing_backfill(channel);

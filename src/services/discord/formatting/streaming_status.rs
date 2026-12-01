@@ -23,10 +23,7 @@ pub(super) fn char_count(s: &str) -> usize {
 
 use crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units};
 
-pub fn streaming_split_boundary(
-    text: &str,
-    max_units: usize,
-) -> Option<usize> {
+pub fn streaming_split_boundary(text: &str, max_units: usize) -> Option<usize> {
     if max_units == 0 || discord_message_units(text) <= max_units {
         return None;
     }
@@ -106,10 +103,7 @@ pub fn plan_streaming_rollover(
     })
 }
 
-pub fn build_streaming_placeholder_text(
-    current_portion: &str,
-    status_block: &str,
-) -> String {
+pub fn build_streaming_placeholder_text(current_portion: &str, status_block: &str) -> String {
     if current_portion.is_empty() {
         clamp_placeholder_status_block(super::super::footer_retirement::visible_anchor(
             status_block,

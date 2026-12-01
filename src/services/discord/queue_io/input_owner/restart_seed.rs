@@ -39,10 +39,7 @@ pub struct Target<'a> {
 
 impl Seed {
     /// The operation alone fixes the ticket and the original; a retry reuses the stored original.
-    pub async fn of(
-        mailbox: &ChannelMailboxHandle,
-        operation: &Operation,
-    ) -> Result<Self, String> {
+    pub async fn of(mailbox: &ChannelMailboxHandle, operation: &Operation) -> Result<Self, String> {
         let (message, raw) = operation.seed_identity();
         let channel = operation.channel();
         let generation = crate::services::discord::runtime_store::process_generation();
@@ -66,10 +63,7 @@ impl Seed {
         })
     }
 
-    pub async fn status(
-        &self,
-        mailbox: &ChannelMailboxHandle,
-    ) -> Result<SeedStatus, String> {
+    pub async fn status(&self, mailbox: &ChannelMailboxHandle) -> Result<SeedStatus, String> {
         mailbox.v2_seed_status(self.ticket.as_str().into()).await
     }
 
@@ -132,10 +126,7 @@ impl Seed {
     }
 
     /// Confirms removal before a clear releases delivery onto a possibly vacant session row.
-    pub async fn withdraw_confirmed(
-        &self,
-        mailbox: &ChannelMailboxHandle,
-    ) -> Result<(), String> {
+    pub async fn withdraw_confirmed(&self, mailbox: &ChannelMailboxHandle) -> Result<(), String> {
         if mailbox
             .v2_withdraw_seed(self.ticket.as_str().into())
             .await?

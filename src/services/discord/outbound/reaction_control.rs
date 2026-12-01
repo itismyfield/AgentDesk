@@ -98,8 +98,7 @@ pub(in crate::services::discord) async fn send_reaction_control_reply_http(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn take_test_reply_deliveries() -> Vec<ReactionControlReplyReason>
-{
+pub fn take_test_reply_deliveries() -> Vec<ReactionControlReplyReason> {
     TEST_REPLY_DELIVERIES.with(|deliveries| std::mem::take(&mut *deliveries.borrow_mut()))
 }
 

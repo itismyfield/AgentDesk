@@ -565,9 +565,7 @@ impl<L: DeliveryLease + ?Sized> Drop for ControllerLeaseGuard<'_, L> {
 // `Send + Sync` (#3089 A2b): see `ConfirmedAdvance` — the sink owner drives this
 // from a `Send` `async_trait` future, so the borrowed `&dyn PostHeartbeat` and
 // the boxed guard held across the POST await must both be `Send`.
-pub trait PostHeartbeat:
-    Send + Sync
-{
+pub trait PostHeartbeat: Send + Sync {
     /// Begin renewing `(holder, key)`'s lease deadline for the duration of the
     /// POST. Returns an opaque guard; dropping it stops the heartbeat (mirrors
     /// `DeliveryLeaseHeartbeat`'s `Drop`/`stop`). Called ONLY on the held-lease
@@ -579,18 +577,12 @@ pub trait PostHeartbeat:
 /// heartbeat task; the controller drops it explicitly BEFORE the inline commit
 /// so a last renew tick can never race the commit (#3151 ordering). `Send` so it
 /// can be held across the POST await inside a `Send` future (#3089 A2b).
-pub trait PostHeartbeatGuard:
-    Send
-{
-}
+pub trait PostHeartbeatGuard: Send {}
 
 /// Borrowed delivery context for one `deliver_turn_output` call. The controller
 /// drives the borrowed [`DeliveryLeaseCell`] through acquire → send → commit →
 /// release internally (I1).
-pub struct TurnOutputCtx<
-    'a,
-    L: DeliveryLease + ?Sized = DeliveryLeaseCell,
-> {
+pub struct TurnOutputCtx<'a, L: DeliveryLease + ?Sized = DeliveryLeaseCell> {
     #[allow(dead_code)] // Transport/finalizer metadata; lease identity is `lease_key`.
     pub turn: TurnKey,
     /// Canonical delivery-lease identity for real lease owners. `None` is reserved
@@ -650,10 +642,7 @@ pub struct TurnOutputCtx<
 ///
 /// A1 is a pure add — no live owner calls this yet (cutover starts at A2).
 #[allow(dead_code)] // #3089 A1: pure add; owners wired from A2.
-pub async fn deliver_turn_output<G, L>(
-    gateway: &G,
-    ctx: TurnOutputCtx<'_, L>,
-) -> DeliveryOutcome
+pub async fn deliver_turn_output<G, L>(gateway: &G, ctx: TurnOutputCtx<'_, L>) -> DeliveryOutcome
 where
     G: TurnGateway + ?Sized,
     L: DeliveryLease + ?Sized,

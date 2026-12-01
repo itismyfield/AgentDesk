@@ -222,9 +222,7 @@ impl queued_card_gate::StalePlaceholderDeleter for QueueExitPendingPlaceholderDe
     }
 }
 
-pub async fn drain_pending_queue_exit_placeholder_clears(
-    shared: &SharedData,
-) {
+pub async fn drain_pending_queue_exit_placeholder_clears(shared: &SharedData) {
     // Phase 5.2 of intake-node-routing (issue #2009): use gateway-or-token
     // fallback so the deferred drain that fires on `bot_connected` /
     // `runtime_bootstrap` can still run on standby workers.

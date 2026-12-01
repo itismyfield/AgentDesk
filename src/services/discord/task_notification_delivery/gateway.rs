@@ -24,10 +24,7 @@ pub struct CardBot {
 }
 
 impl CardBot {
-    pub fn new(
-        key: impl Into<String>,
-        http: Arc<serenity::Http>,
-    ) -> Self {
+    pub fn new(key: impl Into<String>, http: Arc<serenity::Http>) -> Self {
         Self {
             key: key.into(),
             http,
@@ -79,9 +76,7 @@ pub enum TaskCardTransportError {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait TaskCardTransport:
-    Send + Sync
-{
+pub trait TaskCardTransport: Send + Sync {
     async fn post_card(
         &self,
         bot: &CardBot,

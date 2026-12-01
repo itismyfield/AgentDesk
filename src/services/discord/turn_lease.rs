@@ -8,9 +8,7 @@ use super::SharedData;
 pub(crate) use super::turn_finalizer::operator_release::{
     LeaseError, LeaseIdentity, ReleaseRequest,
 };
-use super::turn_finalizer::operator_release::{
-    identity, matching_inflight, release_on,
-};
+use super::turn_finalizer::operator_release::{identity, matching_inflight, release_on};
 use crate::services::provider::ProviderKind;
 
 mod registry;

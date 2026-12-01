@@ -230,9 +230,7 @@ pub(in crate::services::discord) use self::completion_delivery::{
 // a by-name import of a cfg'd-out item is a hard E0432 on non-unix targets.
 #[cfg(unix)]
 use self::restore_inflight::detect_live_tmux_output_path;
-pub use self::restore_inflight::{
-    finish_recovered_turn_mailbox, restore_inflight_turns,
-};
+pub use self::restore_inflight::{finish_recovered_turn_mailbox, restore_inflight_turns};
 use self::restore_persist_outcome::{RestorePersistOutcome, restore_codex_rollout_output_path};
 pub use self::runtime::reregister_active_turn_from_inflight;
 pub use self::terminal_text_idempotency::RecoveryDeliveryContext;

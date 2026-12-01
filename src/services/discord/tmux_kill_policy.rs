@@ -15,16 +15,14 @@ pub const RECENT_TURN_STOP_METADATA_FALLBACK_TTL: std::time::Duration =
 pub const CANCEL_TEARDOWN_GRACE_BYTES: u64 = 4 * 1024;
 pub(in crate::services::discord) const MONITOR_AUTO_TURN_REASON_CODE: &str =
     "lifecycle.monitor_auto_turn";
-pub const MONITOR_AUTO_TURN_DEFERRED_REASON_CODE: &str =
-    "lifecycle.monitor_auto_turn.deferred";
+pub const MONITOR_AUTO_TURN_DEFERRED_REASON_CODE: &str = "lifecycle.monitor_auto_turn.deferred";
 /// #2441 (H4) — current cadence at which `tmux_output_watcher_with_restore`
 /// re-probes `probe_tmux_session_liveness` while waiting for new bytes.
 /// A session-local tmux `pane-exited` / `session-closed` hook writes the
 /// canonical `pane_dead` marker, and `JsonlWatcher` wakes the watcher on
 /// that marker. This 2s probe is retained as the hook-miss safety net for
 /// environments where tmux hooks or filesystem notifications are dropped.
-pub const TMUX_LIVENESS_PROBE_INTERVAL: tokio::time::Duration =
-    tokio::time::Duration::from_secs(2);
+pub const TMUX_LIVENESS_PROBE_INTERVAL: tokio::time::Duration = tokio::time::Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct RecentTurnStop {
@@ -319,9 +317,7 @@ async fn record_recent_turn_stop_with_offset(
 // `recent_turn_stop_for_watcher_range`; no live caller yet. Kept as part of the
 // cancel-suppression query surface.
 #[cfg(any(test, feature = "test-support"))]
-pub fn recent_turn_stop_for_channel(
-    channel_id: ChannelId,
-) -> Option<RecentTurnStop> {
+pub fn recent_turn_stop_for_channel(channel_id: ChannelId) -> Option<RecentTurnStop> {
     let now = std::time::Instant::now();
     let mut stops = recent_turn_stops();
     prune_recent_turn_stops(&mut stops, now);

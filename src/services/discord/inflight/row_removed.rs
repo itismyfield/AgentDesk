@@ -36,10 +36,7 @@ impl Watch {
 }
 // Registration and capture share the existing row lock, so a deletion cannot slip between them.
 #[cfg(unix)]
-pub fn watch(
-    provider: &ProviderKind,
-    channel: u64,
-) -> Result<Option<Watch>, String> {
+pub fn watch(provider: &ProviderKind, channel: u64) -> Result<Option<Watch>, String> {
     let root = inflight_runtime_root().ok_or("inflight root unavailable")?;
     let path = inflight_state_path(&root, provider, channel);
     let _lock = lock_inflight_state_path(&path)?;

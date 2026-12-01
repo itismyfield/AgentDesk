@@ -242,10 +242,8 @@ pub struct TerminalEvidence {
 pub struct PolicyCloseIntent {
     pub key: TurnKey,
     pub provider: ProviderKind,
-    pub mailbox:
-        crate::services::turn_orchestrator::ChannelMailboxHandle,
-    pub request:
-        crate::services::turn_orchestrator::policy_close::PolicyCloseRequest,
+    pub mailbox: crate::services::turn_orchestrator::ChannelMailboxHandle,
+    pub request: crate::services::turn_orchestrator::policy_close::PolicyCloseRequest,
     pub snapshot: SyntheticClaimSnapshot,
 }
 

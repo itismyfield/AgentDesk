@@ -16,10 +16,7 @@ pub(super) async fn owner_answered_for_tests(channel_id: ChannelId, owned: bool)
     }
 }
 
-pub fn set_owner_answered_hook(
-    channel: ChannelId,
-    hook: Option<OwnerAnsweredHook>,
-) {
+pub fn set_owner_answered_hook(channel: ChannelId, hook: Option<OwnerAnsweredHook>) {
     if let Some(hook) = hook {
         OWNER_ANSWERED_HOOKS.insert(channel, hook);
     } else {

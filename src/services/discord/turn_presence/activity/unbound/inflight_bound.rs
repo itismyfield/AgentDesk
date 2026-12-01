@@ -8,9 +8,7 @@ pub struct Admission {
     namespace: Observation,
 }
 impl Admission {
-    pub async fn current(
-        &self,
-    ) -> Result<(inflight_identity::Kind, Vec<&'static str>), Rejection> {
+    pub async fn current(&self) -> Result<(inflight_identity::Kind, Vec<&'static str>), Rejection> {
         Box::pin(self.snapshot.revalidate_inflight(&self.namespace)).await
     }
     pub(in crate::services::discord::turn_presence::activity) fn report(
@@ -124,11 +122,7 @@ async fn collect(
 
 impl Snapshot {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn inflight_session(
-        &self,
-        shared: &SharedData,
-        inventory: &Inventory,
-    ) -> Option<String> {
+    pub fn inflight_session(&self, shared: &SharedData, inventory: &Inventory) -> Option<String> {
         self.inflight_session_checked(shared, inventory).ok()
     }
     fn inflight_session_checked(

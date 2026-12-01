@@ -127,10 +127,7 @@ impl super::PlaceholderLiveEvents {
     /// can assert preserve-across-turn-reset / clear-on-reset without depending on
     /// the (config-dependent) rendered link.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn request_user_msg_id_for_test(
-        &self,
-        channel_id: ChannelId,
-    ) -> Option<u64> {
+    pub fn request_user_msg_id_for_test(&self, channel_id: ChannelId) -> Option<u64> {
         self.status_by_channel.get(&channel_id).and_then(|entry| {
             entry
                 .lock()

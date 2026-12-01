@@ -80,10 +80,7 @@ fn register(shared: &Arc<SharedData>, http: &Arc<serenity::Http>) {
 }
 
 /// Only the boot restore arms a runtime; source discovery alone has no restore authority.
-pub async fn restore_tmux_watchers(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-) {
+pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<SharedData>) {
     let settings = shared.settings.read().await;
     let codex = settings.provider == ProviderKind::Codex && settings.agent.is_none();
     drop(settings);
@@ -181,10 +178,7 @@ pub fn attempts(shared: &Arc<SharedData>) -> usize {
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn before_retry(
-    shared: &Arc<SharedData>,
-    action: impl FnOnce() + Send + 'static,
-) {
+pub fn before_retry(shared: &Arc<SharedData>, action: impl FnOnce() + Send + 'static) {
     let mut retries = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
     retries
         .iter_mut()
@@ -194,10 +188,7 @@ pub fn before_retry(
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn begin_for_test(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::Http>,
-) {
+pub fn begin_for_test(shared: &Arc<SharedData>, http: &Arc<serenity::Http>) {
     register(shared, http);
 }
 
