@@ -247,22 +247,6 @@ mod tests {
     }
 
     #[test]
-    fn a_live_watcher_disqualifies_the_session() {
-        assert!(
-            routable_unwatched_sessions(
-                &ProviderKind::Claude,
-                &incident_sessions(),
-                |_| Some(RuntimeHandoffKind::ClaudeTui),
-                |_| Some(ChannelId::new(ADK_CC_CHANNEL)),
-                |_| true,
-                &HashSet::new(),
-            )
-            .is_empty(),
-            "a watched channel is healthy and must never be armed"
-        );
-    }
-
-    #[test]
     fn a_session_without_an_authoritative_registry_entry_is_not_armed() {
         assert!(
             routable_unwatched_sessions(
@@ -280,35 +264,72 @@ mod tests {
     }
 
     #[test]
-    fn a_session_without_a_tui_runtime_binding_is_not_armed() {
-        assert!(
-            routable_unwatched_sessions(
-                &ProviderKind::Claude,
-                &incident_sessions(),
-                |_| None,
-                |_| Some(ChannelId::new(ADK_CC_CHANNEL)),
-                |_| false,
-                &HashSet::new(),
-            )
-            .is_empty(),
-            "an unadopted pane is not an idle-relay target"
-        );
-    }
-
-    #[test]
     fn a_foreign_provider_session_is_not_armed() {
-        let armed = routable_unwatched_sessions(
-            &ProviderKind::Claude,
-            &[session("AgentDesk-codex-adk-cc")],
-            |_| Some(RuntimeHandoffKind::ClaudeTui),
-            |_| Some(ChannelId::new(ADK_CC_CHANNEL)),
-            |_| false,
-            &HashSet::new(),
-        );
-        assert!(
-            armed.is_empty(),
-            "each provider's pass sweeps only its own sessions"
-        );
+        let claude = RuntimeHandoffKind::ClaudeTui;
+        let channel = ChannelId::new(ADK_CC_CHANNEL);
+        for (label, provider, sessions, binding, watched, covered) in [
+            (
+                "foreign provider",
+                ProviderKind::Claude,
+                vec![session("AgentDesk-codex-adk-cc")],
+                Some(claude),
+                false,
+                false,
+            ),
+            (
+                "live watcher",
+                ProviderKind::Claude,
+                incident_sessions(),
+                Some(claude),
+                true,
+                false,
+            ),
+            (
+                "unadopted pane",
+                ProviderKind::Claude,
+                incident_sessions(),
+                None,
+                false,
+                false,
+            ),
+            (
+                "wrong runtime",
+                ProviderKind::Claude,
+                incident_sessions(),
+                Some(RuntimeHandoffKind::CodexTui),
+                false,
+                false,
+            ),
+            (
+                "covered this tick",
+                ProviderKind::Claude,
+                incident_sessions(),
+                Some(claude),
+                false,
+                true,
+            ),
+            (
+                "provider without TUI",
+                ProviderKind::OpenCode,
+                vec![session("AgentDesk-opencode-adk-cc")],
+                Some(claude),
+                false,
+                false,
+            ),
+        ] {
+            assert!(
+                routable_unwatched_sessions(
+                    &provider,
+                    &sessions,
+                    |_| binding,
+                    |_| Some(channel),
+                    |_| watched,
+                    &covered.then_some(channel).into_iter().collect(),
+                )
+                .is_empty(),
+                "{label}: ineligible sessions must never be armed"
+            );
+        }
     }
 
     #[test]
@@ -324,40 +345,6 @@ mod tests {
         assert!(
             armed.is_empty(),
             "an unrelated pane is never a relay target"
-        );
-    }
-
-    #[test]
-    fn a_binding_of_the_wrong_runtime_kind_is_not_armed() {
-        let armed = routable_unwatched_sessions(
-            &ProviderKind::Claude,
-            &incident_sessions(),
-            |_| Some(RuntimeHandoffKind::CodexTui),
-            |_| Some(ChannelId::new(ADK_CC_CHANNEL)),
-            |_| false,
-            &HashSet::new(),
-        );
-        assert!(
-            armed.is_empty(),
-            "a Codex binding under a Claude name is drift, not a Claude relay target"
-        );
-    }
-
-    #[test]
-    fn a_channel_the_caller_already_covered_is_not_armed_twice() {
-        let mut seen = HashSet::new();
-        seen.insert(ChannelId::new(ADK_CC_CHANNEL));
-        assert!(
-            routable_unwatched_sessions(
-                &ProviderKind::Claude,
-                &incident_sessions(),
-                |_| Some(RuntimeHandoffKind::ClaudeTui),
-                |_| Some(ChannelId::new(ADK_CC_CHANNEL)),
-                |_| false,
-                &seen,
-            )
-            .is_empty(),
-            "the relay-work sweep already covered this channel on this tick"
         );
     }
 
@@ -378,22 +365,6 @@ mod tests {
             armed.len(),
             1,
             "the absence map is keyed provider+channel, so one channel arms once"
-        );
-    }
-
-    #[test]
-    fn a_provider_without_a_tui_runtime_arms_nothing() {
-        assert!(
-            routable_unwatched_sessions(
-                &ProviderKind::OpenCode,
-                &[session("AgentDesk-opencode-adk-cc")],
-                |_| Some(RuntimeHandoffKind::ClaudeTui),
-                |_| Some(ChannelId::new(ADK_CC_CHANNEL)),
-                |_| false,
-                &HashSet::new(),
-            )
-            .is_empty(),
-            "no TUI runtime means no idle relay to lose"
         );
     }
 
