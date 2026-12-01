@@ -164,6 +164,12 @@ claude-stop/ClaudeStopOpenTailOnly.cfg	ClaudeStop	ActiveScreenStops	-
 claude-stop/ClaudeStopUnreadEnded.cfg	ClaudeStop	UnreadFooterStops	-
 claude-stop/ClaudeStopUnreadSpinner.cfg	ClaudeStop	UnreadNeedsFooter	-
 claude-stop/ClaudeStopWideReader.cfg	ClaudeStop	NoEscapeOnIdleScreen,UnreadNeedsFooter	-
+cluster-leader/ClusterLeaderAfter.cfg	ClusterLeader	-	-
+cluster-leader/ClusterLeaderBefore.cfg	ClusterLeader	-	PreferredReturns
+cluster-leader/ClusterLeaderHookLeak.cfg	ClusterLeader	NoWorkOverlap,UnlockAfterWork	-
+cluster-leader/ClusterLeaderNoDefer.cfg	ClusterLeader	-	PreferredReturns
+cluster-leader/ClusterLeaderNoDrain.cfg	ClusterLeader	NoWorkOverlap,UnlockAfterWork	-
+cluster-leader/ClusterLeaderOneBeat.cfg	ClusterLeader	TwoBeatsBeforeDrain	-
 decision-request/Auth.cfg	DecisionRequest	OperatorOnly	-
 decision-request/BindOnlySweep.cfg	DecisionRequest	NoDecisionNotice	-
 decision-request/BusyForever.cfg	DecisionRequest	-	EventuallySettled
