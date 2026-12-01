@@ -116,6 +116,29 @@ describe("ReceiptWidget slow aggregation", () => {
     ]);
   });
 
+  it("drops the previous period's amounts and offers Retry when the next period fails to load", async () => {
+    const fetchMock = receiptServer((period) => period === "month"
+      ? new Response(JSON.stringify(receipt))
+      : new Response(JSON.stringify({ error: "gateway timeout" }), { status: 504 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const view = await mount();
+    await advance(0);
+    expect(view.textContent).toContain("1 models");
+
+    const press = (label: string) => act(async () => [...view.querySelectorAll("button")].find((button) => button.textContent === label)!.click());
+    await press("This Week");
+    await advance(5_000);
+    expect(view.textContent).not.toContain("1 models");
+    expect(view.textContent).toContain("Could not load receipt data.");
+
+    await press("This Month");
+    await advance(0);
+    expect(view.textContent).toContain("1 models");
+    await press("This Week");
+    await advance(0);
+    expect(view.textContent).not.toContain("1 models");
+  });
+
   it("triggers an immediate /api/receipt fetch when clicking Retry after a failed load", async () => {
     let attempts = 0;
     const fetchMock = receiptServer(() => {

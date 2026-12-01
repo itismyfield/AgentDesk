@@ -426,7 +426,7 @@ export default function AgentSetupWizard({
                         <div className="font-semibold">{tr("Dry-run 경고", "Dry-run warnings")}</div>
                         <ul className="mt-1 list-disc pl-5">
                           {(preview?.errors ?? liveValidation?.errors ?? []).map((e, i) => (
-                            <li key={i}>{e}</li>
+                            <li key={i}>{e.message}</li>
                           ))}
                         </ul>
                       </div>

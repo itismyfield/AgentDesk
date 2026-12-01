@@ -254,8 +254,8 @@ export function Step5OwnerConfirm({
       {completionChecklist && (
         <div className="text-xs leading-5" style={{ color: "var(--th-accent-success)" }}>
           {tr(
-            "설정이 실제로 저장되었습니다. 체크리스트를 검토한 뒤 직접 대시보드로 돌아가면 됩니다.",
-            "Setup has been applied. Review the checklist, then return to the dashboard when you are ready.",
+            "설정을 저장했습니다. Discord 봇에 적용하려면 터미널에서 agentdesk restart-dcserver로 서버를 다시 시작한 뒤 대시보드로 돌아가세요.",
+            "Setup is saved. To apply it to the Discord bot, restart the server with agentdesk restart-dcserver, then return to the dashboard.",
           )}
         </div>
       )}

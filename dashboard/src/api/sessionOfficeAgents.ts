@@ -85,7 +85,7 @@ export interface AgentSetupResponse {
   channel_id?: string;
   provider?: string;
   steps?: Array<{ name?: string; status?: string; detail?: string }>;
-  errors?: string[];
+  errors?: Array<{ step?: string; message: string; kind?: string }>;
   warnings?: string[];
   rollback?: unknown;
 }

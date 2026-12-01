@@ -73,7 +73,10 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
       const fresh = cached ? Date.now() - cached.fetchedAt < RECEIPT_CACHE_TTL[period] : false;
       const failedAt = receiptFailedAt.get(period);
       if (fresh || (failedAt !== undefined && Date.now() - failedAt < RECEIPT_RETRY_AFTER_FAILURE_MS)) {
-        if (mounted && requestId === generation) setLoading(false);
+        if (mounted && requestId === generation) {
+          if (!cached) setData(null);
+          setLoading(false);
+        }
         return;
       }
       if (mounted && requestId === generation) setLoading(true);
@@ -85,7 +88,9 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
         setData(json);
       } catch (error) {
         if (!mounted || requestId !== generation) return;
-        if (!(error instanceof Error && error.name === "AbortError")) receiptFailedAt.set(period, Date.now());
+        if (error instanceof Error && error.name === "AbortError") return;
+        receiptFailedAt.set(period, Date.now());
+        if (!cached) setData(null);
       } finally { if (mounted && requestId === generation) setLoading(false); }
     };
     void load();
@@ -108,16 +113,23 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
   ];
   const title = t({ ko: "토큰 영수증", en: "Token Receipt", ja: "トークンレシート", zh: "代币收据" });
 
+  const periodPicker = (
+    <div className="flex flex-wrap gap-1.5">
+      {periods.map((item) => <Button key={item.id} size="sm" variant={period === item.id ? "primary" : "secondary"} onClick={() => setPeriod(item.id)}>{item.label}</Button>)}
+    </div>
+  );
+
   if (!viewData) {
     return (
       <SectionCard title={title}>
+        <div className="px-3 pb-3 sm:px-4">{periodPicker}</div>
         {loading ? (
           <CardNote>
             {`${t({ ko: "서버가 영수증을 집계하는 중이에요. 1분 넘게 걸릴 수 있어요", en: "The server is aggregating the receipt; this can take over a minute", ja: "サーバーがレシートを集計中です。1分以上かかる場合があります", zh: "服务器正在汇总收据，可能需要一分钟以上" })} · ${loadingSeconds}s`}
           </CardNote>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-3 sm:px-4 sm:pb-3.5">
-            <CardNote className="!p-0">
+            <CardNote className="!border-t-0 !p-0">
               {t({ ko: "영수증 데이터를 불러올 수 없습니다.", en: "Could not load receipt data.", ja: "レシートデータを読み込めません。", zh: "无法加载收据数据。" })}
             </CardNote>
             <Button variant="secondary" size="sm" onClick={() => { receiptFailedAt.delete(period); setRetryNonce((n) => n + 1); }}>
@@ -140,9 +152,7 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
       </div>
     }>
       <InspSection className="gap-3">
-        <div className="flex flex-wrap gap-1.5">
-          {periods.map((item) => <Button key={item.id} size="sm" variant={period === item.id ? "primary" : "secondary"} onClick={() => setPeriod(item.id)}>{item.label}</Button>)}
-        </div>
+        {periodPicker}
         {providerOptions.length > 1 ? (
           <div className="flex flex-wrap gap-1.5">
             <Button size="sm" variant={selectedProvider === "all" ? "primary" : "ghost"} onClick={() => setSelectedProvider("all")}>{t({ ko: "전체 프로바이더", en: "All providers", ja: "全プロ바이ダー", zh: "全部提供方" })}</Button>
