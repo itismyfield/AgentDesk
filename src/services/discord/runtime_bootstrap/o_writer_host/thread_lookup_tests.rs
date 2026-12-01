@@ -18,11 +18,7 @@ async fn gateway_without_shadow_does_not_install_a_lookup() {
     let _lookups = test_override::force_channel_lookups();
     spawn(&shared(), &ProviderKind::Antigravity, None, false);
     assert!(test_override::channel_lookup_providers().is_empty());
-}
 
-#[tokio::test]
-async fn execution_without_shadow_does_not_install_a_lookup() {
-    let _lookups = test_override::force_channel_lookups();
     spawn_execution(&shared(), &ProviderKind::Antigravity, None);
     assert!(test_override::channel_lookup_providers().is_empty());
 }
