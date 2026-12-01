@@ -63,9 +63,11 @@ pub(super) async fn preferred_gateway_holds_lease(
     )
     .bind(lock_id)
     .bind(instance_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    .fetch_optional(pool);
+    let holder = tokio::time::timeout(Duration::from_secs(2), holder)
+        .await
+        .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+        .map_err(|e| e.to_string())?;
     let Some((name, pid)) = holder else {
         return Ok(false);
     };
