@@ -2,7 +2,7 @@ use poise::serenity_prelude as serenity;
 use serenity::MessageId;
 use std::sync::Arc;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::provider::CancelToken;
 use crate::services::provider::ProviderKind;
 
@@ -933,7 +933,7 @@ mod soft_clear_notify_tests {
 mod clear_end_tests;
 #[cfg(test)]
 mod clear_entry_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod clear_persist_failure_tests;
 
 async fn persist_fast_mode_reset_marker(

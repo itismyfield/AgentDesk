@@ -509,7 +509,7 @@ crate::router_upper_measure_visibility! { [
     use crate::services::discord::{SharedData, make_shared_data_for_tests};
     use std::sync::Arc;
 
-    pub(crate) async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {
+    crate::router_upper_measure_visibility! { [], pub(crate), async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {
         let registry = Arc::new(HealthRegistry::new());
         let mut shared = make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
@@ -522,6 +522,7 @@ crate::router_upper_measure_visibility! { [
             .register(provider.into(), Arc::clone(&shared))
             .await;
         (registry, shared)
+    }
     }
 }
 }

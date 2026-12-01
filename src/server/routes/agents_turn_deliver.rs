@@ -52,10 +52,15 @@ crate::router_upper_measure_visibility! { [
 }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "test-support")))]
 tokio::task_local! {
     pub(super) static ADMISSION_ENABLED_FOR_TEST: bool;
     pub(crate) static DELIVERY_PROBE_FOR_TEST: DeliveryProbe;
+}
+#[cfg(feature = "test-support")]
+tokio::task_local! {
+    pub(super) static ADMISSION_ENABLED_FOR_TEST: bool;
+    pub static DELIVERY_PROBE_FOR_TEST: DeliveryProbe;
 }
 
 fn admission_enabled() -> bool {
@@ -83,7 +88,7 @@ async fn observed_delivery(
 async fn observed_execution(
     delivery: impl std::future::Future<Output = Result<HumanInputDelivery, HumanInputError>>,
 ) -> Result<HumanInputDelivery, HumanInputError> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Ok(probe) = DELIVERY_PROBE_FOR_TEST.try_with(Clone::clone) {
         probe
             .calls

@@ -107,7 +107,7 @@ impl InjectPane {
     pub(crate) const SESSION: &str = "0b5ac7e2-6d1f-4a3e-9c84-2f7d1e6a9b30";
     pub(crate) const TRANSCRIPT: &str = "0b5ac7e2-6d1f-4a3e-9c84-2f7d1e6a9b30.jsonl";
 
-    pub(crate) fn new(channel: u64, mode: &str) -> Self {
+    crate::router_upper_measure_visibility! { [], pub(crate), fn new(channel: u64, mode: &str) -> Self {
         let root = Path::new(crate::runtime_layout::REPO_ROOT).join("target/busy-inject-tmp");
         fs::create_dir_all(&root).unwrap();
         let pane = Self {
@@ -160,6 +160,7 @@ impl InjectPane {
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(&session, binding);
         test_hook::set(channel, InjectMode::parse(Some(mode)), program);
         pane
+    }
     }
 
     /// Uses the shared stash simulator with four attached clients and an exact multiline draft.

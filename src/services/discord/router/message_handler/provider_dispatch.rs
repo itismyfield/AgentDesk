@@ -138,7 +138,7 @@ crate::router_upper_measure_visibility! { [
     Option<InputEffectProbe>,
 > = std::sync::Mutex::new(None);
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) type InputEffectObserver = Box<dyn FnOnce(String) + Send>;
 crate::router_upper_measure_visibility! { [
 #[cfg(any(test, feature = "test-support"))]

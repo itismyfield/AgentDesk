@@ -39,15 +39,17 @@ crate::router_upper_measure_visibility! { [], pub(crate), type StatusAnswer =
 }
 
 impl Recorder {
-    pub(crate) async fn start() -> Self {
+    crate::router_upper_measure_visibility! { [], pub(crate), async fn start() -> Self {
         Self::start_with(Arc::new(|_: &Method, _: &str| None)).await
     }
+    }
 
-    pub(crate) async fn start_with(answer: Answer) -> Self {
+    crate::router_upper_measure_visibility! { [], pub(crate), async fn start_with(answer: Answer) -> Self {
         Self::start_with_status(Arc::new(move |method, uri| {
             answer(method, uri.path()).map(|body| (StatusCode::OK, body))
         }))
         .await
+    }
     }
 
     pub(crate) async fn start_with_status(answer: StatusAnswer) -> Self {

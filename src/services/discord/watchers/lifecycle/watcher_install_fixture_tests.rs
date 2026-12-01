@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(in crate::services::discord) struct InstallFixture {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), struct InstallFixture {
     pub shared: Arc<SharedData>,
     pub registry: Arc<HealthRegistry>,
     pub http: Arc<serenity::Http>,
@@ -20,6 +20,7 @@ pub(in crate::services::discord) struct InstallFixture {
     pub channel: ChannelId,
     pub session: String,
     pub output: String,
+}
 }
 
 impl InstallFixture {
@@ -106,7 +107,7 @@ pub(in crate::services::discord) async fn fixture(
     fixture_with_pool(provider, channel, None).await
 }
 
-pub(in crate::services::discord) async fn fixture_with_pool(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn fixture_with_pool(
     provider: ProviderKind,
     channel: u64,
     pool: Option<sqlx::PgPool>,
@@ -142,6 +143,7 @@ pub(in crate::services::discord) async fn fixture_with_pool(
     .unwrap();
     list_sessions(&[&fixture.session]);
     (fixture, discord)
+}
 }
 
 pub(in crate::services::discord) fn observe(fixture: &InstallFixture) -> Guard {

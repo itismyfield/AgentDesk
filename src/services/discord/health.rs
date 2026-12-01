@@ -134,7 +134,7 @@ pub(in crate::services::discord) use watcher_respawn::lock_watcher_absence_for_t
 pub(in crate::services::discord) use watcher_respawn::reclaim_watcherless_session_bound_relay;
 
 // Keep the reservation type re-exported for the reserve/start API surface.
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use super::turn_presence::activity::tests::{
     BindingRoot, ReadyPane, bind_turn_mode_transcript, settled_reason,
 };

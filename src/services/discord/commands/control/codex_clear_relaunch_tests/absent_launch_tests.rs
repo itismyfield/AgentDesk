@@ -16,6 +16,7 @@ pub(in crate::services::discord) mod custody_tests;
 pub mod custody_tests;
 mod late_tests;
 mod negative_tests;
+#[cfg(test)]
 mod source_boundary_tests;
 
 #[derive(Clone, Copy, Debug)]

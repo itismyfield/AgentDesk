@@ -6,9 +6,11 @@
 
 use super::*;
 
+crate::router_upper_measure_visibility! { [
 #[cfg(unix)]
-pub(in crate::services::discord) async fn carried_restart_marked(provider: &ProviderKind) -> bool {
+], pub(in crate::services::discord), async fn carried_restart_marked(provider: &ProviderKind) -> bool {
     super::deferred_restart_marked(provider).await
+}
 }
 
 #[tokio::test]

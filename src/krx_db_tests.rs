@@ -8,6 +8,8 @@ pub(crate) mod canonical_identity_pg;
 #[cfg(feature = "test-support")]
 pub mod canonical_identity_pg;
 #[path = "db/auto_queue/run_owner_guard_pg_tests.rs"]
+#[cfg(test)]
 mod run_owner_guard_pg_tests;
 #[path = "db/scheduled_messages/attachments_pg_tests.rs"]
+#[cfg(test)]
 mod scheduled_messages_attachments_pg;

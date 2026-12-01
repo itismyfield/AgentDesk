@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+#[cfg(not(feature = "test-support"))]
 mod decision;
+#[cfg(feature = "test-support")]
+pub mod decision;
 pub use decision::{
     HoldInput, IntentResolution, Marker, PREFIX, REARM_PREFIX, RearmMarker, is_unresolved, marker,
     permits_custody,

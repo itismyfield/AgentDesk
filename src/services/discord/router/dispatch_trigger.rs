@@ -134,7 +134,7 @@ crate::router_upper_measure_visibility! { [
 }
 }
 
-pub(super) fn dispatch_should_recover_session_worktree(
+crate::router_upper_measure_visibility! { [], pub(super), fn dispatch_should_recover_session_worktree(
     has_dispatch: bool,
     dispatch_type: Option<&str>,
     has_worktree_path: bool,
@@ -142,6 +142,7 @@ pub(super) fn dispatch_should_recover_session_worktree(
     has_dispatch
         && !has_worktree_path
         && crate::dispatch::dispatch_type_requires_fresh_worktree(dispatch_type)
+}
 }
 
 #[cfg(test)]

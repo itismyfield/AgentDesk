@@ -599,7 +599,7 @@ pub(super) fn run(
         .finish(&context, watch, result)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type CommitGate = (
     u64,
     tokio::sync::oneshot::Sender<()>,
@@ -647,7 +647,7 @@ async fn token_released(
 }
 mod herdr_unsent_unwind;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type FactSender = (
     u64,
     tokio::sync::mpsc::UnboundedSender<(String, &'static str)>,

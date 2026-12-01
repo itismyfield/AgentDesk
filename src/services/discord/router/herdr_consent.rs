@@ -73,7 +73,7 @@ fn source(consent: &Consent) -> Result<Arc<dyn PeerSource>, String> {
 
 fn peer(endpoint: &HerdrLaunchEndpoint) -> Result<Arc<dyn PeerSource>, String> {
     require_local(endpoint)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(source) = TEST_SOURCE.with(|source| source.borrow().clone()) {
         return Ok(source);
     }
@@ -468,9 +468,13 @@ crate::router_upper_measure_visibility! { [
 ], , static STORE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "test-support")))]
 thread_local! {
     static TEST_SOURCE: std::cell::RefCell<Option<Arc<dyn PeerSource>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(feature = "test-support")]
+thread_local! {
+    pub static TEST_SOURCE: std::cell::RefCell<Option<Arc<dyn PeerSource>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

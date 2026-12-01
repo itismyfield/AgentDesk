@@ -78,7 +78,7 @@ impl CanonicalIdentityPgDatabase {
     }
 }
 
-pub(crate) fn params<'a>(key: &'a str, channel_id: &'a str) -> HookSessionUpsert<'a> {
+crate::router_upper_measure_visibility! { [], pub(crate), fn params<'a>(key: &'a str, channel_id: &'a str) -> HookSessionUpsert<'a> {
     HookSessionUpsert {
         session_key: key,
         instance_id: Some("test-node"),
@@ -97,6 +97,7 @@ pub(crate) fn params<'a>(key: &'a str, channel_id: &'a str) -> HookSessionUpsert
         turn_start_nonce: None,
         dispatched_origin: false,
     }
+}
 }
 
 fn identity<'a>(channel_id: &'a str) -> CanonicalSessionIdentity<'a> {
@@ -1843,13 +1844,14 @@ async fn insert_session(pool: &PgPool, key: &str, status: &str, thread: Option<&
     .unwrap()
 }
 
-pub(crate) async fn set_raw(pool: &PgPool, key: &str, raw: Option<Value>) {
+crate::router_upper_measure_visibility! { [], pub(crate), async fn set_raw(pool: &PgPool, key: &str, raw: Option<Value>) {
     sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
         .bind(key)
         .bind(raw)
         .execute(pool)
         .await
         .unwrap();
+}
 }
 
 async fn remaining_keys(pool: &PgPool) -> Vec<String> {
@@ -2192,12 +2194,13 @@ fn owner_other() -> HostedOwner {
     owner("1479671301387059999")
 }
 
-pub(crate) async fn raw_of(pool: &PgPool, key: &str) -> Option<Value> {
+crate::router_upper_measure_visibility! { [], pub(crate), async fn raw_of(pool: &PgPool, key: &str) -> Option<Value> {
     sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE session_key = $1")
         .bind(key)
         .fetch_one(pool)
         .await
         .unwrap()
+}
 }
 
 #[tokio::test]

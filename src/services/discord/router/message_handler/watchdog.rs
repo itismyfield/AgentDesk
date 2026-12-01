@@ -54,12 +54,12 @@ crate::router_upper_measure_visibility! { [
     std::time::Duration::from_millis(10);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE: std::sync::OnceLock<
     std::sync::Mutex<Option<std::collections::HashSet<String>>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 

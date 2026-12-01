@@ -616,8 +616,13 @@ pub(super) fn run_bot_spawn_queue_exit_clear_retry(shared: &Arc<SharedData>) {
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "spawns_tests.rs"]
+#[cfg(not(feature = "test-support"))]
 mod tests;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "spawns_tests.rs"]
+#[cfg(feature = "test-support")]
+pub mod tests;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use tests::carried_restart_marked;

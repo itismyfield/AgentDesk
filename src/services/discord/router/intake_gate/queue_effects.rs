@@ -55,6 +55,7 @@ async fn queued_interventions(
     mailbox_snapshot(shared, channel).await.intervention_queue
 }
 
+crate::router_upper_measure_visibility! { [
 /// #3182: add the queue-pending reaction (📬 standalone / ➕ merged) and
 /// self-heal the late-add race.
 ///
@@ -76,7 +77,7 @@ async fn queued_interventions(
 /// head-only check would wrongly remove it. Reconciled queue-marker removal is
 /// best-effort (no-op when already cleared), and only the calling provider bot's
 /// own @me reaction is removed.
-pub(super) async fn add_queue_pending_reaction_self_healing(
+], pub(super), async fn add_queue_pending_reaction_self_healing(
     ctx: &serenity::Context,
     data: &Data,
     channel_id: serenity::ChannelId,
@@ -123,6 +124,7 @@ pub(super) async fn add_queue_pending_reaction_self_healing(
         );
     }
     true
+}
 }
 
 pub(super) struct IntakeGateQueueEffects<'a> {

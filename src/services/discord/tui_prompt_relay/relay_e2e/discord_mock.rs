@@ -20,7 +20,8 @@ pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
     BOT_ID, discord_user_json, gateway_context_for_test as serenity_context_over, serenity_context,
 };
 
-pub(in crate::services::discord) const CHANNEL_ID: u64 = 940_487_400_000_001;
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), const CHANNEL_ID: u64 = 940_487_400_000_001;
+}
 pub(in crate::services::discord) const USER_ID: u64 = 940_487_400_000_002;
 const FIRST_RESPONSE_MESSAGE_ID: u64 = 940_487_400_000_021;
 
@@ -767,7 +768,7 @@ async fn gateway_socket(ws: WebSocketUpgrade) -> impl IntoResponse {
     ws.on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} })
 }
 
-pub(in crate::services::discord) async fn start(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn start(
     state: DiscordMockState,
 ) -> (String, String, tokio::task::JoinHandle<()>) {
     let app = Router::new()
@@ -789,9 +790,11 @@ pub(in crate::services::discord) async fn start(
         server,
     )
 }
+}
 
+crate::router_upper_measure_visibility! { [
 /// An inbound user message on the fixture's private channel.
-pub(in crate::services::discord) fn user_message(id: u64, text: &str) -> serenity::Message {
+], pub(in crate::services::discord), fn user_message(id: u64, text: &str) -> serenity::Message {
     let mut message = serenity::Message::default();
     message.id = MessageId::new(id);
     message.channel_id = ChannelId::new(CHANNEL_ID);
@@ -800,4 +803,5 @@ pub(in crate::services::discord) fn user_message(id: u64, text: &str) -> serenit
     message.content = text.to_string();
     message.timestamp = message.id.created_at();
     message
+}
 }

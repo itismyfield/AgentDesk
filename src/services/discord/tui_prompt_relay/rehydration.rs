@@ -169,7 +169,7 @@ fn codex_tui_session_is_dead_orphaned(
     tmux_pane_is_dead_orphaned(shared, tmux_session_name, epoch, codex_pass_pane_is_live)
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 thread_local! {
     /// Live sessions a test pins for the Codex periodic pass on this thread.
     static CODEX_PASS_TMUX_VIEW: std::cell::RefCell<Option<Vec<String>>> =
@@ -178,7 +178,7 @@ thread_local! {
 
 #[cfg(unix)]
 fn codex_pass_tmux_session_names() -> Result<Vec<String>, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(sessions) = CODEX_PASS_TMUX_VIEW.with_borrow(Clone::clone) {
         return Ok(sessions);
     }
@@ -187,7 +187,7 @@ fn codex_pass_tmux_session_names() -> Result<Vec<String>, String> {
 
 #[cfg(unix)]
 fn codex_pass_pane_is_live(tmux_session_name: &str) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(sessions) = CODEX_PASS_TMUX_VIEW.with_borrow(Clone::clone) {
         return sessions.iter().any(|session| session == tmux_session_name);
     }
@@ -309,7 +309,7 @@ pub(super) fn rehydrate_existing_claude_tui_bindings(shared: &Arc<SharedData>) {
 }
 
 /// One pane of the rehydrate pass; a durable Pending is restored before the binding judgment.
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 fn rehydrate_claude_tui_pane(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
@@ -507,7 +507,7 @@ fn wake_observed_source(
     }))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 type ObserverKickoff = Arc<dyn Fn() + Send + Sync>;
 crate::router_upper_measure_visibility! { [
 #[cfg(all(any(test, feature = "test-support"), unix))]

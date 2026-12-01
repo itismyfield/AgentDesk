@@ -3,7 +3,7 @@ use super::*;
 use crate::services::discord::turn_finalizer::{TurnKey, native_prepare};
 use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
 
-pub(super) struct Producer {
+crate::router_upper_measure_visibility! { [], pub(super), struct Producer {
     shared: Shared,
     key: TurnKey,
     actor: Option<std::sync::Arc<CancelToken>>,
@@ -11,6 +11,7 @@ pub(super) struct Producer {
     started_before: std::time::Instant,
     #[cfg(test)]
     binding_root: Option<std::path::PathBuf>,
+}
 }
 
 impl Producer {

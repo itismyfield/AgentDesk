@@ -214,7 +214,7 @@ fn custody_source_matches(tmux: &str, path: &Path, session: Option<&str>) -> Opt
     Some(linked)
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub(crate) fn run_codex_rehydrate_pass_for_tests(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,

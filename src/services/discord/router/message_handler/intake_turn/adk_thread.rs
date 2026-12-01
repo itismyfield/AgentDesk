@@ -291,7 +291,7 @@ crate::router_upper_measure_visibility! { [], pub(super), async fn redirect_disp
             role,
         },
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     route_reached(route.target).await;
     Ok(Some((route, bootstrapped_fresh_thread_session)))
 }
@@ -301,13 +301,13 @@ crate::router_upper_measure_visibility! { [], pub(super), async fn redirect_disp
 #[path = "route_claim_tests.rs"]
 mod route_claim_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type RouteHold = (
     ChannelId,
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static ROUTE_HOLD: std::sync::Mutex<Option<RouteHold>> = std::sync::Mutex::new(None);
 
 crate::router_upper_measure_visibility! { [
@@ -327,7 +327,7 @@ crate::router_upper_measure_visibility! { [
 }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn route_reached(target: ChannelId) {
     let held = {
         let mut hold = ROUTE_HOLD.lock().unwrap();

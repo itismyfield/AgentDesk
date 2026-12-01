@@ -150,11 +150,55 @@ def render(original, edits):
     return apply(0, len(original), ordered)
 
 
+def apply_support_gates(index, edits, plan):
+    for entry in plan.get("support_gates", []):
+        file, line = entry["source"], entry["line"]
+        source = index.source(file)
+        lines = source.splitlines(keepends=True)
+        offset = sum(map(len, lines[:line - 1]))
+        text = lines[line - 1].rstrip(b"\r\n")
+        stripped = text.lstrip()
+        start = offset + len(text) - len(stripped)
+        end = offset + len(text)
+        if entry["action"] == "enable":
+            assert stripped.startswith(b"#[cfg(") and b"test" in stripped, entry
+            edits[file][start, end] = feature_test_cfg
+        elif entry["action"] == "keep-test":
+            assert re.match(rb"(?:pub(?:\([^)]*\))? )?mod \w+", stripped), entry
+            indentation = source[offset:start]
+            edits[file][start, start] = lambda _, pad=indentation: b"#[cfg(test)]\n" + pad
+        else:
+            raise ValueError(f"unknown support action {entry['action']}")
+
+
+def promote_local_static(index, record, edits):
+    module = index.module(record["crate"], tuple(record["module"]))
+    pattern = re.compile(
+        rb"(?m)^([ \t]*)(?:pub(?:\([^)]*\))? )?static " + re.escape(record["name"].encode()) + rb"\b"
+    )
+    matches = [node for node, _ in module.items()
+               if node.type == "macro_invocation" and pattern.search(node.text)]
+    assert len(matches) == 1, record
+    node = matches[0]
+    attr = node.prev_named_sibling
+    assert attr.text == b"#[cfg(test)]", record
+    file = record["source"]
+    edits[file][attr.start_byte, attr.end_byte] = lambda _: b'#[cfg(all(test, not(' + FEATURE + b')))]'
+    edits[file][node.start_byte, node.end_byte] = lambda invocation: (
+        invocation + b'\n#[cfg(' + FEATURE + b')]\n' +
+        pattern.sub(rb'\1pub static ' + record["name"].encode(), invocation, count=1)
+    )
+
+
 def apply_plan(plan, check=False):
     index = Index()
     edits = defaultdict(dict)
     macros = set()
+    apply_support_gates(index, edits, plan)
     for record in plan["open"].values():
+        if record["kind"] in {"thread_local", "task_local"}:
+            promote_local_static(index, record, edits)
+            continue
         d = index_declaration(index, record)
         src = index.source(d.file)
         if d.test_only:

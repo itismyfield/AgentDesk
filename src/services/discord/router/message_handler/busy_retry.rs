@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn present_or_accepted(outcome: &MailboxEnqueueOutcome) -> bool {
+crate::router_upper_measure_visibility! { [], pub(super), fn present_or_accepted(outcome: &MailboxEnqueueOutcome) -> bool {
     outcome.enqueued
         || matches!(
             outcome.refusal_reason,
@@ -9,6 +9,7 @@ pub(super) fn present_or_accepted(outcome: &MailboxEnqueueOutcome) -> bool {
                     | crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdPendingOrActive
             )
         )
+}
 }
 
 pub(super) struct FinalizeEnqueueContext<'a> {

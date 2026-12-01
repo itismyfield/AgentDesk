@@ -30,7 +30,10 @@ use crate::services::cluster::intake_router_hook::owner_record::custody as route
 mod attachment;
 #[cfg(feature = "test-support")]
 pub mod attachment;
+#[cfg(not(feature = "test-support"))]
 mod boot_custody;
+#[cfg(feature = "test-support")]
+pub mod boot_custody;
 #[cfg(test)]
 mod home_order_tests;
 #[cfg(test)]
@@ -624,14 +627,16 @@ crate::router_upper_measure_visibility! { [
 }
 }
 
+crate::router_upper_measure_visibility! { [
 /// A turn-selected Codex channel may queue a live input for turn mode, so its checkpoint waits too.
-pub(crate) fn live_checkpoint_waits(
+], pub(crate), fn live_checkpoint_waits(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
 ) -> bool {
     checkpoint_waits_for_admission(channel_id)
         || (*provider == ProviderKind::Codex
             && crate::services::tui_o::cutover::turn_selected(channel_id.get()))
+}
 }
 
 crate::router_upper_measure_visibility! { [
@@ -903,9 +908,10 @@ fn defer_with_all_sources<'a, 'b: 'a>(
     Box::pin(defer_live_submission(deps, submission, true))
 }
 
+crate::router_upper_measure_visibility! { [
 /// Queues a live input behind the slow backstop, with every absorbed source when asked; true once
 /// the queue durably holds it.
-pub(in crate::services::discord::router) async fn defer_live_submission(
+], pub(in crate::services::discord::router), async fn defer_live_submission(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
     all_sources: bool,
@@ -921,6 +927,7 @@ pub(in crate::services::discord::router) async fn defer_live_submission(
         );
         (outcome.enqueued || outcome.merged || duplicate) && outcome.persistence_error.is_none()
     })
+}
 }
 
 /// The live enqueue behind [`defer_live_submission`]; `None` for a queued drain the queue holds.

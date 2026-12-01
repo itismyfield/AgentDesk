@@ -74,9 +74,10 @@ impl InjectMode {
     }
 }
 
+crate::router_upper_measure_visibility! { [
 /// Where the input came from. A Discord message carries its id, the queue entry a vetoed paste
 /// becomes, and the claim the owner holds on it until the injection ends.
-pub(crate) enum Origin {
+], pub(crate), enum Origin {
     External,
     /// An admitted iMessage: its paste carries the reply contract, and its GUID is bound to the
     /// holder's episode before any pane effect.
@@ -93,6 +94,7 @@ pub(crate) enum Origin {
         /// The author's name as Discord shows it for this message.
         name: String,
     },
+}
 }
 
 impl Origin {

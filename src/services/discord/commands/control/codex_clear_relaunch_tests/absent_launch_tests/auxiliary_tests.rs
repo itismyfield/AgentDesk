@@ -13,7 +13,7 @@ pub(in crate::services::discord) const Q2: &str = "B1 restored FIFO second instr
 const Q3: &str = "B1 instruction after the second incarnation disappeared";
 const THIRD_NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c745";
 
-pub(in crate::services::discord) fn instruction(message: u64, text: &str) -> Intervention {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), fn instruction(message: u64, text: &str) -> Intervention {
     Intervention {
         author_id: serenity::UserId::new(1),
         author_is_bot: false,
@@ -31,8 +31,9 @@ pub(in crate::services::discord) fn instruction(message: u64, text: &str) -> Int
         pending_uploads: Vec::new(),
     }
 }
+}
 
-pub(in crate::services::discord) async fn restore_instructions(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn restore_instructions(
     fixture: &mut CanaryFixture,
     instructions: Vec<Intervention>,
 ) -> Vec<QueueIdentity> {
@@ -63,8 +64,9 @@ pub(in crate::services::discord) async fn restore_instructions(
     assert_eq!(queue_identities(fixture).await, identities);
     identities
 }
+}
 
-pub(in crate::services::discord) async fn queue_identities(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn queue_identities(
     fixture: &CanaryFixture,
 ) -> Vec<QueueIdentity> {
     fixture
@@ -76,6 +78,7 @@ pub(in crate::services::discord) async fn queue_identities(
         .iter()
         .map(QueueIdentity::of)
         .collect()
+}
 }
 
 async fn warm_diagnostic(fixture: &CanaryFixture, context: &BindingContext) {
@@ -160,13 +163,14 @@ pub(in crate::services::discord) async fn recorder(
     api
 }
 
-pub(in crate::services::discord) fn target_missing(fixture: &CanaryFixture, remove_markers: bool) {
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), fn target_missing(fixture: &CanaryFixture, remove_markers: bool) {
     fixture.fake.mark_missing();
     fixture.alive.store(false, Ordering::SeqCst);
     crate::services::session_backend::remove_process_session(CANARY_TMUX);
     if remove_markers {
         crate::services::tmux_common::cleanup_session_temp_files(CANARY_TMUX);
     }
+}
 }
 
 pub(in crate::services::discord) async fn kickoff(

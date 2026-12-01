@@ -1,6 +1,6 @@
 //! Session restore keeps the original policy and side-effect order.
 use super::*;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
 crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), struct Restore<'a> {

@@ -86,14 +86,16 @@ fn listed_target(channel: ChannelId, parent: Option<ChannelId>) -> bool {
     is_listed(channel) || parent.is_some_and(is_listed)
 }
 
+crate::router_upper_measure_visibility! { [
 /// Whether the legacy live offer may take a message on `channel`: a listed target that no Herdr
 /// host runs. A channel an input owner holds never reaches this check; see [`owner_takes`].
-pub(in crate::services::discord) fn covers(channel: ChannelId, parent: Option<ChannelId>) -> bool {
+], pub(in crate::services::discord), fn covers(channel: ChannelId, parent: Option<ChannelId>) -> bool {
     if !listed_target(channel, parent) {
         return false;
     }
     let herdr = crate::services::herdr_launch::herdr_configured_for_tui_launch;
     !herdr(Some(channel.get())) && !parent.is_some_and(|id| herdr(Some(id.get())))
+}
 }
 
 crate::router_upper_measure_visibility! { [
@@ -313,15 +315,17 @@ pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveTex
     settle(ctx, data, live, attempt).await
 }
 
+crate::router_upper_measure_visibility! { [
 /// An input owner takes every arrival on its channel, Herdr-hosted ones included, through intake,
 /// so the legacy offer never registers the same original beside it.
-pub(in crate::services::discord) async fn owner_takes(
+], pub(in crate::services::discord), async fn owner_takes(
     shared: &SharedData,
     channel: ChannelId,
 ) -> bool {
     crate::services::discord::queue_io::input_ingress::adopt(shared, &shared.provider, channel)
         .await
         != Ok(false)
+}
 }
 
 crate::router_upper_measure_visibility! { [], , async fn attempt(

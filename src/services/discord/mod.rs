@@ -108,7 +108,7 @@ mod session_relay_sink;
 pub mod session_relay_sink;
 #[cfg(unix)]
 pub(crate) use session_relay_sink::journal::append_exact_metadata;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use session_relay_sink::journal::install_exact_append;
 #[cfg(all(test, unix))]
 pub(crate) use session_relay_sink::journal::{
@@ -179,7 +179,7 @@ use adk_discord::services::discord::task_notification_delivery;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 use adk_engine::services::discord::synthetic_headless_message_id;
 mod terminal_coordinate;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use adk_discord::services::discord::test_fixtures;
 #[cfg(unix)]
 use adk_discord::services::discord::tmux;
@@ -271,7 +271,7 @@ pub(crate) use tmux::commit_codex_watcher_restore_to_empty_registry_for_tests;
 pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
 pub(crate) mod turn_lease;
 use adk_discord::services::discord::turn_view_reconciler;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use adk_discord::services::discord::watcher_lifecycle_decision;
 pub(crate) use adk_discord::services::discord::zombie_foreground_release;
 #[cfg(test)]
@@ -297,7 +297,7 @@ pub(in crate::services::discord) use {
 pub(in crate::services::discord) use catch_up::catch_up_missed_messages;
 #[cfg(test)]
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_cancelled_turn;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_turn_if_matches;
 pub(in crate::services::discord) use mailbox_finish::{
     MailboxLookup, mailbox_clear_channel, mailbox_clear_recovery_marker,
@@ -327,9 +327,9 @@ pub(crate) use queue_io::input_owner::{
     drive as owner_drive_for_test, effect as owner_effect_for_test,
     held_watch as owner_held_watch_for_test, recovery as owner_recovery_for_test,
 };
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use router::TurnKind;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use router::{checkpoint_waits_for_admission, execute_intake_turn_core};
 #[cfg(unix)]
 pub(crate) use session_relay_sink::run_session_bound_discord_relay_supervisor;
@@ -502,11 +502,11 @@ pub(super) use bot_settings_state::ModelPickerPendingState;
 pub(super) use crate::services::engine_runtime::session::CoreState;
 
 use adk_discord::services::discord::shared_data;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests;
 #[cfg(test)]
 pub(super) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_barrier;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_storage;
 pub(crate) use shared_data::SharedData;
 

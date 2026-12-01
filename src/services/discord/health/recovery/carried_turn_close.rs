@@ -550,7 +550,7 @@ fn same_source(left: &Path, right: &Path) -> bool {
         )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "carried_turn_close_tests.rs"]
 mod tests;
 

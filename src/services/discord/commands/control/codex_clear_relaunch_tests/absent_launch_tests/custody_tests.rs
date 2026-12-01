@@ -20,7 +20,7 @@ const BODY: &str = "B1 captured terminal answer retained before its successor di
 const FIRST: &str = "B1 restored FIFO first instruction";
 const SECOND: &str = "B1 restored FIFO second instruction";
 
-pub(in crate::services::discord) async fn admitted_terminal(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn admitted_terminal(
     fixture: &CanaryFixture,
     empty_body: bool,
 ) -> (InflightTurnState, CodexRange) {
@@ -107,8 +107,9 @@ pub(in crate::services::discord) async fn admitted_terminal(
     assert!(released.removed_token.is_some());
     (baseline, range)
 }
+}
 
-pub(in crate::services::discord) async fn retain_after_successor(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn retain_after_successor(
     fixture: &CanaryFixture,
     local: &InflightTurnState,
     range: &CodexRange,
@@ -128,6 +129,7 @@ pub(in crate::services::discord) async fn retain_after_successor(
             .is_none()
     );
     key
+}
 }
 
 fn install_successor(local: &InflightTurnState) -> InflightTurnState {

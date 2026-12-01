@@ -112,7 +112,7 @@ use retry_state::{
 };
 use settled_frontier::{RetainedBarrier, SettledFrontier};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn new_retry_state(checkpoint: u64) -> CatchUpRetryState {
     CatchUpRetryState::new_at(checkpoint, Instant::now())
 }

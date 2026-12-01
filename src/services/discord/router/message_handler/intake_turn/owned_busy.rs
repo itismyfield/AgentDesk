@@ -593,7 +593,7 @@ fn held_front(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type DriveResults = std::collections::HashMap<u64, Vec<String>>;
 crate::router_upper_measure_visibility! { [
 #[cfg(any(test, feature = "test-support"))]

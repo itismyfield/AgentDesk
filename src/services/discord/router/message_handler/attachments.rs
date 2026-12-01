@@ -34,15 +34,21 @@ crate::router_upper_measure_visibility! { [], pub(super), fn is_allowed_discord_
 }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "test-support")))]
 thread_local! {
     /// Bytes a test serves for an attachment URL in place of the CDN.
     pub(in crate::services::discord::router) static TEST_DOWNLOADS:
         std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>> = Default::default();
 }
+#[cfg(feature = "test-support")]
+thread_local! {
+    /// Bytes a test serves for an attachment URL in place of the CDN.
+    pub static TEST_DOWNLOADS:
+        std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>> = Default::default();
+}
 
 pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(bytes) = TEST_DOWNLOADS.with(|served| served.borrow().get(raw_url).cloned()) {
         return Ok(bytes);
     }
@@ -154,12 +160,14 @@ pub(in crate::services::discord::router) fn describe_attachments(
     msg.attachments.iter().map(Into::into).collect()
 }
 
+crate::router_upper_measure_visibility! { [
 /// Opaque capability for the local attachment materialization boundary.
 ///
 /// The intake coordinator issues this capability only after central admission
 /// has granted local execution.
 #[derive(Debug)]
-pub(in crate::services::discord::router) struct LocalAttachmentPreparationPermit(());
+], pub(in crate::services::discord::router), struct LocalAttachmentPreparationPermit(());
+}
 
 impl LocalAttachmentPreparationPermit {
     crate::router_upper_measure_visibility! { [], pub(in crate::services::discord::router), fn after_local_admission() -> Self {

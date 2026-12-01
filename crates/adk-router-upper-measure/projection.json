@@ -24,6 +24,20 @@
         "path": "agentdesk::router_upper_measure::ke_engine_test_host::test_support::policy_engine"
       }
     ],
+    "krx_db_tests::canonical_identity_pg": [
+      {
+        "name": "params",
+        "path": "agentdesk::router_upper_measure::krx_db_tests::canonical_identity_pg::params"
+      },
+      {
+        "name": "raw_of",
+        "path": "agentdesk::router_upper_measure::krx_db_tests::canonical_identity_pg::raw_of"
+      },
+      {
+        "name": "set_raw",
+        "path": "agentdesk::router_upper_measure::krx_db_tests::canonical_identity_pg::set_raw"
+      }
+    ],
     "krx_services_tests::intake_worker_executor_tests": [
       {
         "name": "PORT",
@@ -56,6 +70,10 @@
       {
         "name": "AppState",
         "path": "agentdesk::router_upper_measure::server::routes::AppState"
+      },
+      {
+        "name": "DELIVERY_PROBE_FOR_TEST",
+        "path": "agentdesk::router_upper_measure::server::routes::agents_turn_deliver::DELIVERY_PROBE_FOR_TEST"
       }
     ],
     "server::routes::agents": [
@@ -308,6 +326,62 @@
       {
         "name": "mailbox_clear_pending_dispatch_reservation",
         "path": "adk_discord::services::discord::mailbox_ops::mailbox_clear_pending_dispatch_reservation"
+      },
+      {
+        "name": "mailbox_has_pending_soft_queue",
+        "path": "adk_discord::services::discord::mailbox_ops::mailbox_has_pending_soft_queue"
+      },
+      {
+        "name": "resolve_runtime_channel_binding_status",
+        "path": "adk_discord::services::discord::session_runtime::channel_routing::resolve_runtime_channel_binding_status"
+      },
+      {
+        "name": "RuntimeChannelBindingStatus",
+        "path": "adk_discord::services::discord::session_runtime::channel_routing::RuntimeChannelBindingStatus"
+      },
+      {
+        "name": "provider_handles_channel",
+        "path": "adk_discord::services::discord::session_runtime::channel_routing::provider_handles_channel"
+      },
+      {
+        "name": "check_auth",
+        "path": "adk_discord::services::discord::discord_io::check_auth"
+      },
+      {
+        "name": "is_synthetic_headless_message_id_raw",
+        "path": "adk_engine::services::discord::synthetic_headless_message_id::is_synthetic_headless_message_id_raw"
+      },
+      {
+        "name": "turn_bridge",
+        "path": "adk_discord::services::discord::turn_bridge"
+      },
+      {
+        "name": "scheduled_turn",
+        "path": "adk_discord::services::discord::scheduled_turn"
+      },
+      {
+        "name": "mailbox_try_start_turn_kinded",
+        "path": "adk_discord::services::discord::mailbox_ops::mailbox_try_start_turn_kinded"
+      },
+      {
+        "name": "outbound",
+        "path": "adk_discord::services::discord::outbound"
+      },
+      {
+        "name": "saturating_decrement_global_active",
+        "path": "adk_discord::services::discord::bot_runtime::saturating_decrement_global_active"
+      },
+      {
+        "name": "turn_presence",
+        "path": "adk_discord::services::discord::turn_presence"
+      },
+      {
+        "name": "policy_op",
+        "path": "adk_discord::services::discord::inflight::policy_op"
+      },
+      {
+        "name": "CancelToken",
+        "path": "adk_runtime::services::provider::CancelToken"
       }
     ],
     "services::discord::admin_host_guard": [
@@ -368,6 +442,10 @@
       {
         "name": "channel_fast_mode_setting",
         "path": "agentdesk::router_upper_measure::discord::commands::config::channel_fast_mode_setting"
+      },
+      {
+        "name": "SESSION_CLEARED_RESPONSE",
+        "path": "agentdesk::router_upper_measure::discord::commands::SESSION_CLEARED_RESPONSE"
       }
     ],
     "services::discord::commands::cancel_backstop_tests::slash_clear": [
@@ -400,10 +478,48 @@
         "path": "agentdesk::router_upper_measure::discord::commands::control::codex_clear_relaunch_tests::NATIVE_ID"
       }
     ],
+    "services::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::auxiliary_tests": [
+      {
+        "name": "target_missing",
+        "path": "agentdesk::router_upper_measure::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::auxiliary_tests::target_missing"
+      },
+      {
+        "name": "instruction",
+        "path": "agentdesk::router_upper_measure::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::auxiliary_tests::instruction"
+      },
+      {
+        "name": "restore_instructions",
+        "path": "agentdesk::router_upper_measure::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::auxiliary_tests::restore_instructions"
+      },
+      {
+        "name": "queue_identities",
+        "path": "agentdesk::router_upper_measure::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::auxiliary_tests::queue_identities"
+      }
+    ],
+    "services::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::custody_tests": [
+      {
+        "name": "admitted_terminal",
+        "path": "agentdesk::router_upper_measure::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::custody_tests::admitted_terminal"
+      },
+      {
+        "name": "retain_after_successor",
+        "path": "agentdesk::router_upper_measure::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::custody_tests::retain_after_successor"
+      }
+    ],
     "services::discord::commands::stop": [
       {
         "name": "run_slash_stop",
         "path": "agentdesk::router_upper_measure::discord::commands::stop::run_slash_stop"
+      }
+    ],
+    "services::discord::dl_tmux_watcher_test_host::watcher_install_fixture": [
+      {
+        "name": "InstallFixture",
+        "path": "agentdesk::router_upper_measure::discord::dl_tmux_watcher_test_host::watcher_install_fixture::InstallFixture"
+      },
+      {
+        "name": "fixture_with_pool",
+        "path": "agentdesk::router_upper_measure::discord::dl_tmux_watcher_test_host::watcher_install_fixture::fixture_with_pool"
       }
     ],
     "services::discord::health": [
@@ -470,6 +586,26 @@
       {
         "name": "HumanInputDelivery",
         "path": "adk_runtime::domain::human_input::HumanInputDelivery"
+      },
+      {
+        "name": "ExternalHold",
+        "path": "adk_runtime::domain::human_input::ExternalHold"
+      },
+      {
+        "name": "InjectOrigin",
+        "path": "agentdesk::router_upper_measure::discord::health::turn_deliver::inject::Origin"
+      },
+      {
+        "name": "BindingRoot",
+        "path": "adk_discord::services::discord::turn_presence::activity::tests::BindingRoot"
+      },
+      {
+        "name": "ReadyPane",
+        "path": "adk_discord::services::discord::turn_presence::activity::observation_hook_test_support::ReadyPane"
+      },
+      {
+        "name": "inject_hook",
+        "path": "agentdesk::router_upper_measure::discord::health::turn_deliver::inject::test_hook"
       }
     ],
     "services::discord::health::liveness_authority": [
@@ -512,6 +648,12 @@
       {
         "name": "runtime_registry",
         "path": "agentdesk::router_upper_measure::discord::health::runtime_registry::runtime_registry"
+      }
+    ],
+    "services::discord::health::runtime_resolve::owner_runtime_for_tests": [
+      {
+        "name": "registered",
+        "path": "agentdesk::router_upper_measure::discord::health::runtime_resolve::owner_runtime_for_tests::registered"
       }
     ],
     "services::discord::health::test_support": [
@@ -638,12 +780,20 @@
       {
         "name": "set_hosted_tui_promote_busy_for_tests",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::tui_followup::set_hosted_tui_promote_busy_for_tests"
+      },
+      {
+        "name": "input_payload",
+        "path": "agentdesk::router_upper_measure::discord::router::message_handler::input_payload"
       }
     ],
     "services::discord::router::dispatch_trigger": [
       {
         "name": "dispatch_session_path_should_update",
         "path": "agentdesk::router_upper_measure::discord::router::dispatch_trigger::dispatch_session_path_should_update"
+      },
+      {
+        "name": "dispatch_should_recover_session_worktree",
+        "path": "agentdesk::router_upper_measure::discord::router::dispatch_trigger::dispatch_should_recover_session_worktree"
       }
     ],
     "services::discord::router::herdr_consent": [
@@ -666,10 +816,6 @@
       {
         "name": "recover",
         "path": "agentdesk::router_upper_measure::discord::router::herdr_consent::recover"
-      },
-      {
-        "name": "consent",
-        "path": "adk_runtime::services::session_host::herdr::policy::consent"
       },
       {
         "name": "Arc",
@@ -702,6 +848,22 @@
       {
         "name": "retry",
         "path": "agentdesk::router_upper_measure::discord::router::herdr_consent::retry"
+      },
+      {
+        "name": "TEST_SOURCE",
+        "path": "agentdesk::router_upper_measure::discord::router::herdr_consent::TEST_SOURCE"
+      },
+      {
+        "name": "consent",
+        "path": "adk_runtime::services::session_host::herdr::policy::consent"
+      },
+      {
+        "name": "preview",
+        "path": "adk_runtime::services::session_host::herdr::policy::consent::preview"
+      },
+      {
+        "name": "session_hosts",
+        "path": "adk_runtime::config::session_hosts"
       }
     ],
     "services::discord::router::herdr_consent::admission": [
@@ -800,6 +962,18 @@
       {
         "name": "worker",
         "path": "agentdesk::router_upper_measure::discord::router::herdr_consent::admission::worker"
+      },
+      {
+        "name": "TEST_SOURCE",
+        "path": "agentdesk::router_upper_measure::discord::router::herdr_consent::TEST_SOURCE"
+      },
+      {
+        "name": "custody",
+        "path": "agentdesk::router_upper_measure::discord::router::herdr_consent::custody"
+      },
+      {
+        "name": "session_hosts",
+        "path": "adk_runtime::config::session_hosts"
       }
     ],
     "services::discord::router::herdr_consent::admission::refusal": [
@@ -824,6 +998,18 @@
       {
         "name": "consent_handoff",
         "path": "adk_runtime::db::intake_outbox::consent_handoff"
+      },
+      {
+        "name": "ConsentStore",
+        "path": "adk_runtime::services::session_host::herdr::policy::consent::ConsentStore"
+      },
+      {
+        "name": "HoldInput",
+        "path": "adk_base::domain::intake_consent::decision::HoldInput"
+      },
+      {
+        "name": "durable",
+        "path": "adk_runtime::services::session_host::herdr::policy::durable"
       }
     ],
     "services::discord::router::herdr_consent::custody": [
@@ -924,6 +1110,26 @@
       {
         "name": "component",
         "path": "agentdesk::router_upper_measure::discord::router::herdr_consent::component"
+      },
+      {
+        "name": "consent",
+        "path": "adk_runtime::services::session_host::herdr::policy::consent"
+      },
+      {
+        "name": "preview",
+        "path": "adk_runtime::services::session_host::herdr::policy::consent::preview"
+      },
+      {
+        "name": "TEST_SOURCE",
+        "path": "agentdesk::router_upper_measure::discord::router::herdr_consent::TEST_SOURCE"
+      },
+      {
+        "name": "session_hosts",
+        "path": "adk_runtime::config::session_hosts"
+      },
+      {
+        "name": "startup",
+        "path": "agentdesk::router_upper_measure::discord::router::herdr_consent::startup"
       }
     ],
     "services::discord::router::herdr_consent::startup": [
@@ -958,6 +1164,14 @@
       {
         "name": "restore_only",
         "path": "agentdesk::router_upper_measure::discord::router::herdr_consent::startup::restore_only"
+      },
+      {
+        "name": "session_hosts",
+        "path": "adk_runtime::config::session_hosts"
+      },
+      {
+        "name": "BootState",
+        "path": "adk_runtime::services::session_host::herdr::policy::consent::boot_recovery::BootState"
       }
     ],
     "services::discord::router::herdr_consent::transport": [
@@ -1087,6 +1301,22 @@
       {
         "name": "admit_start",
         "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::replay_admission::admit_start"
+      },
+      {
+        "name": "resolve_attachment_admission",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::attachment::resolve_attachment_admission"
+      },
+      {
+        "name": "defer_live_submission",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::defer_live_submission"
+      },
+      {
+        "name": "live_checkpoint_waits",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::live_checkpoint_waits"
+      },
+      {
+        "name": "writer_boot_held",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::boot_custody::writer_boot_held"
       }
     ],
     "services::discord::router::intake_dispatch::attachment": [
@@ -1101,6 +1331,12 @@
       {
         "name": "resolve_attachment_admission_with",
         "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::attachment::resolve_attachment_admission_with"
+      }
+    ],
+    "services::discord::router::intake_dispatch::boot_custody": [
+      {
+        "name": "can_hold",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::boot_custody::can_hold"
       }
     ],
     "services::discord::router::intake_dispatch::notice": [
@@ -1229,6 +1465,22 @@
       {
         "name": "dormant_start",
         "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::replay_admission::dormant_start"
+      },
+      {
+        "name": "admit_start",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::replay_admission::admit_start"
+      },
+      {
+        "name": "StartRefusal",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::replay_admission::StartRefusal"
+      },
+      {
+        "name": "ReplayCandidate",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::replay_admission::ReplayCandidate"
+      },
+      {
+        "name": "ReplayDefer",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_dispatch::replay_admission::ReplayDefer"
       }
     ],
     "services::discord::router::intake_gate": [
@@ -1319,6 +1571,14 @@
       {
         "name": "handback",
         "path": "agentdesk::router_upper_measure::discord::router::intake_gate::busy_inject::handback"
+      },
+      {
+        "name": "owner_takes",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_gate::busy_inject::owner_takes"
+      },
+      {
+        "name": "covers",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_gate::busy_inject::covers"
       }
     ],
     "services::discord::router::intake_gate::busy_queue": [
@@ -1449,6 +1709,10 @@
       {
         "name": "queue_pending_reaction_for",
         "path": "agentdesk::router_upper_measure::discord::router::intake_gate::queue_effects::queue_pending_reaction_for"
+      },
+      {
+        "name": "add_queue_pending_reaction_self_healing",
+        "path": "agentdesk::router_upper_measure::discord::router::intake_gate::queue_effects::add_queue_pending_reaction_self_healing"
       }
     ],
     "services::discord::router::intake_gate::reply_context": [
@@ -1793,6 +2057,22 @@
       {
         "name": "hosted_tui_promote_readiness_blocked",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::tui_followup::nameless_gate::hosted_tui_promote_readiness_blocked"
+      },
+      {
+        "name": "TEST_DOWNLOADS",
+        "path": "agentdesk::router_upper_measure::discord::router::message_handler::attachments::TEST_DOWNLOADS"
+      },
+      {
+        "name": "start_reserved_headless_turn_with_owner",
+        "path": "agentdesk::router_upper_measure::discord::router::message_handler::headless_turn::entrypoints::start_reserved_headless_turn_with_owner"
+      },
+      {
+        "name": "LocalAttachmentPreparationPermit",
+        "path": "agentdesk::router_upper_measure::discord::router::message_handler::attachments::LocalAttachmentPreparationPermit"
+      },
+      {
+        "name": "InflightTurnState",
+        "path": "adk_discord::services::discord::inflight::model::InflightTurnState"
       }
     ],
     "services::discord::router::message_handler::attachments": [
@@ -1811,6 +2091,20 @@
       {
         "name": "prepare_admitted_local_attachment",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::attachments::prepare_admitted_local_attachment"
+      },
+      {
+        "name": "TEST_DOWNLOADS",
+        "path": "agentdesk::router_upper_measure::discord::router::message_handler::attachments::TEST_DOWNLOADS"
+      },
+      {
+        "name": "settings",
+        "path": "adk_discord::services::discord::settings"
+      }
+    ],
+    "services::discord::router::message_handler::busy_retry": [
+      {
+        "name": "present_or_accepted",
+        "path": "agentdesk::router_upper_measure::discord::router::message_handler::busy_retry::present_or_accepted"
       }
     ],
     "services::discord::router::message_handler::foreign_row": [
@@ -1973,6 +2267,14 @@
       {
         "name": "headless_session_key",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::headless_turn::entrypoints::headless_session_key"
+      },
+      {
+        "name": "register_headless_original",
+        "path": "adk_discord::services::discord::live_bridge::register_without_requeue"
+      },
+      {
+        "name": "CancelToken",
+        "path": "adk_runtime::services::provider::CancelToken"
       }
     ],
     "services::discord::router::message_handler::headless_turn::process_mailbox": [
@@ -2059,6 +2361,10 @@
       {
         "name": "routine_tmux_session_name",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::headless_turn::routine_metadata::routine_tmux_session_name"
+      },
+      {
+        "name": "settings",
+        "path": "adk_discord::services::discord::settings"
       }
     ],
     "services::discord::router::message_handler::input_payload": [
@@ -2175,6 +2481,10 @@
       {
         "name": "build_intake_inflight_state",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::intake_turn::intake_dispatch::build_intake_inflight_state"
+      },
+      {
+        "name": "InflightTurnState",
+        "path": "adk_discord::services::discord::inflight::model::InflightTurnState"
       }
     ],
     "services::discord::router::message_handler::intake_turn::adk_thread": [
@@ -2237,6 +2547,10 @@
       {
         "name": "redirect_dispatch",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::intake_turn::adk_thread::redirect_dispatch"
+      },
+      {
+        "name": "CancelToken",
+        "path": "adk_runtime::services::provider::CancelToken"
       }
     ],
     "services::discord::router::message_handler::intake_turn::claim_bootstrap": [
@@ -2437,6 +2751,14 @@
       {
         "name": "ingress",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::intake_turn::retry_prompt::ingress"
+      },
+      {
+        "name": "InflightTurnState",
+        "path": "adk_discord::services::discord::inflight::model::InflightTurnState"
+      },
+      {
+        "name": "RetryPromptContext",
+        "path": "adk_engine::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext"
       }
     ],
     "services::discord::router::message_handler::intake_turn::runtime_transition": [
@@ -2467,6 +2789,10 @@
       {
         "name": "acquire_after_redirect_or_requeue",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::intake_turn::runtime_transition::acquire_after_redirect_or_requeue"
+      },
+      {
+        "name": "pre_admission_control",
+        "path": "agentdesk::router_upper_measure::discord::router::message_handler::pre_admission_control"
       }
     ],
     "services::discord::router::message_handler::intake_turn::session_preparation": [
@@ -3051,6 +3377,18 @@
       {
         "name": "execute_owned",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::provider_dispatch::owner_input::execute_owned"
+      },
+      {
+        "name": "intake_route",
+        "path": "adk_runtime::services::tui_o::cutover::intake_route"
+      },
+      {
+        "name": "held_watch",
+        "path": "adk_discord::services::discord::queue_io::input_owner::held_watch"
+      },
+      {
+        "name": "restart_seed",
+        "path": "adk_discord::services::discord::queue_io::input_owner::restart_seed"
       }
     ],
     "services::discord::router::message_handler::provider_dispatch::owner_input::busy_source": [
@@ -3109,6 +3447,22 @@
       {
         "name": "scope",
         "path": "adk_runtime::services::claude_tui::owner_input"
+      },
+      {
+        "name": "effect",
+        "path": "adk_discord::services::discord::queue_io::input_owner::effect"
+      },
+      {
+        "name": "pump",
+        "path": "adk_discord::services::discord::queue_io::input_owner::pump"
+      },
+      {
+        "name": "TurnKey",
+        "path": "adk_discord::services::discord::turn_finalizer::TurnKey"
+      },
+      {
+        "name": "Producer",
+        "path": "agentdesk::router_upper_measure::discord::router::message_handler::provider_dispatch::owner_input::native_input::Producer"
       }
     ],
     "services::discord::router::message_handler::provider_dispatch::owner_input::owned_busy": [
@@ -3179,6 +3533,10 @@
       {
         "name": "recoverable_probe",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::provider_dispatch::owner_input::owned_busy::recoverable_probe"
+      },
+      {
+        "name": "CancelToken",
+        "path": "adk_runtime::services::provider::CancelToken"
       }
     ],
     "services::discord::router::message_handler::provider_dispatch::owner_input::owned_busy::dead_bound": [
@@ -3520,6 +3878,10 @@
       {
         "name": "select_final_path",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::provider_isolation::select_final_path"
+      },
+      {
+        "name": "prelaunch_inflight_runtime_seed_without_codex_raw",
+        "path": "agentdesk::router_upper_measure::discord::router::message_handler::provider_isolation::prelaunch_inflight_runtime_seed_without_codex_raw"
       }
     ],
     "services::discord::router::message_handler::provider_isolation::feature_settings": [
@@ -3638,6 +4000,10 @@
       {
         "name": "mailbox_try_start_turn_with_terminal_marker_cleanup",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup"
+      },
+      {
+        "name": "CancelToken",
+        "path": "adk_runtime::services::provider::CancelToken"
       }
     ],
     "services::discord::router::message_handler::unverified_thread_resume": [
@@ -3702,6 +4068,10 @@
       {
         "name": "attach_paused_turn_watcher_for_inflight",
         "path": "agentdesk::router_upper_measure::discord::router::message_handler::watchdog::attach_paused_turn_watcher_for_inflight"
+      },
+      {
+        "name": "InflightTurnState",
+        "path": "adk_discord::services::discord::inflight::model::InflightTurnState"
       }
     ],
     "services::discord::router::response_format": [
@@ -3790,6 +4160,10 @@
       {
         "name": "register_standby_and_settle_reconcile",
         "path": "agentdesk::router_upper_measure::discord::runtime_bootstrap::register_standby_and_settle_reconcile"
+      },
+      {
+        "name": "carried_restart_marked",
+        "path": "agentdesk::router_upper_measure::discord::runtime_bootstrap::spawns::tests::carried_restart_marked"
       }
     ],
     "services::discord::runtime_bootstrap::shared_data::test_fixture": [
@@ -3824,6 +4198,10 @@
       {
         "name": "rehydrate_owner_pane_for_tests",
         "path": "agentdesk::router_upper_measure::discord::tui_prompt_relay::rehydration::claude_pass_tests::rehydrate_owner_pane_for_tests"
+      },
+      {
+        "name": "spawn_tui_prompt_relay",
+        "path": "agentdesk::router_upper_measure::discord::tui_prompt_relay::spawn_tui_prompt_relay"
       }
     ],
     "services::discord::tui_prompt_relay::herdr_source": [
@@ -3870,75 +4248,22 @@
       {
         "name": "serenity_context",
         "path": "adk_discord::services::discord::test_fixtures::serenity_context"
+      },
+      {
+        "name": "start",
+        "path": "agentdesk::router_upper_measure::discord::tui_prompt_relay::relay_e2e::discord_mock::start"
+      },
+      {
+        "name": "CHANNEL_ID",
+        "path": "agentdesk::router_upper_measure::discord::tui_prompt_relay::relay_e2e::discord_mock::CHANNEL_ID"
+      },
+      {
+        "name": "user_message",
+        "path": "agentdesk::router_upper_measure::discord::tui_prompt_relay::relay_e2e::discord_mock::user_message"
       }
     ]
   },
-  "deferred": {
-    "src/services/discord/admin_host_guard_tests.rs:39:Recorder::start": {
-      "category": "cfg(test) 훅·픽스처",
-      "crate": "agentdesk",
-      "evidence": "E0433 src/services/discord/router/message_handler/provider_dispatch/owner_input_rollback_tests.rs:184",
-      "key": "src/services/discord/admin_host_guard_tests.rs:39:Recorder::start",
-      "kind": "method",
-      "line": 39,
-      "module": [
-        "services",
-        "discord",
-        "admin_host_guard",
-        "tests"
-      ],
-      "name": "start",
-      "owner": "Recorder",
-      "reason": "private method/associated item used by an upper test",
-      "source": "src/services/discord/admin_host_guard_tests.rs",
-      "stage": "r0",
-      "test_only": true,
-      "visibility": "pub(crate)"
-    },
-    "src/services/discord/admin_host_guard_tests.rs:43:Recorder::start_with": {
-      "category": "cfg(test) 훅·픽스처",
-      "crate": "agentdesk",
-      "evidence": "E0433 src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs:161",
-      "key": "src/services/discord/admin_host_guard_tests.rs:43:Recorder::start_with",
-      "kind": "method",
-      "line": 43,
-      "module": [
-        "services",
-        "discord",
-        "admin_host_guard",
-        "tests"
-      ],
-      "name": "start_with",
-      "owner": "Recorder",
-      "reason": "private method/associated item used by an upper test",
-      "source": "src/services/discord/admin_host_guard_tests.rs",
-      "stage": "r0",
-      "test_only": true,
-      "visibility": "pub(crate)"
-    },
-    "src/services/discord/health/turn_deliver/inject_tests.rs:108:InjectPane::new": {
-      "category": "cfg(test) 훅·픽스처",
-      "crate": "agentdesk",
-      "evidence": "E0433 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs:1017",
-      "key": "src/services/discord/health/turn_deliver/inject_tests.rs:108:InjectPane::new",
-      "kind": "method",
-      "line": 108,
-      "module": [
-        "services",
-        "discord",
-        "health",
-        "turn_deliver",
-        "inject_tests"
-      ],
-      "name": "new",
-      "owner": "InjectPane",
-      "reason": "private method/associated item used by an upper test",
-      "source": "src/services/discord/health/turn_deliver/inject_tests.rs",
-      "stage": "r0",
-      "test_only": true,
-      "visibility": "pub(crate)"
-    }
-  },
+  "deferred": {},
   "facade": [
     "services::discord",
     "server",
@@ -4021,6 +4346,82 @@
       "stage": "r0",
       "test_only": false,
       "visibility": "pub(crate)"
+    },
+    "src/db/dispatched_sessions/canonical_identity_pg_tests.rs:1846:set_raw": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:666",
+      "key": "src/db/dispatched_sessions/canonical_identity_pg_tests.rs:1846:set_raw",
+      "kind": "function_item",
+      "line": 1846,
+      "module": [
+        "krx_db_tests",
+        "canonical_identity_pg"
+      ],
+      "name": "set_raw",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/db/dispatched_sessions/canonical_identity_pg_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(crate)"
+    },
+    "src/db/dispatched_sessions/canonical_identity_pg_tests.rs:2195:raw_of": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:413",
+      "key": "src/db/dispatched_sessions/canonical_identity_pg_tests.rs:2195:raw_of",
+      "kind": "function_item",
+      "line": 2195,
+      "module": [
+        "krx_db_tests",
+        "canonical_identity_pg"
+      ],
+      "name": "raw_of",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/db/dispatched_sessions/canonical_identity_pg_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(crate)"
+    },
+    "src/db/dispatched_sessions/canonical_identity_pg_tests.rs:81:params": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:79",
+      "key": "src/db/dispatched_sessions/canonical_identity_pg_tests.rs:81:params",
+      "kind": "function_item",
+      "line": 81,
+      "module": [
+        "krx_db_tests",
+        "canonical_identity_pg"
+      ],
+      "name": "params",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/db/dispatched_sessions/canonical_identity_pg_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(crate)"
+    },
+    "src/domain/intake_consent.rs:9:decision": {
+      "category": "비공개 모듈",
+      "crate": "adk_base",
+      "evidence": "R5 E0433 target/mem-upper-router/upper.rs:598",
+      "key": "src/domain/intake_consent.rs:9:decision",
+      "kind": "mod_item",
+      "line": 9,
+      "module": [
+        "domain",
+        "intake_consent"
+      ],
+      "name": "decision",
+      "owner": "",
+      "reason": "product module needed to address a diagnosed symbol",
+      "source": "src/domain/intake_consent.rs",
+      "stage": "r6",
+      "test_only": false,
+      "visibility": ""
     },
     "src/domain/provider.rs:3:execution": {
       "category": "비공개 모듈",
@@ -4248,6 +4649,26 @@
       "reason": "directly referenced by an upper test",
       "source": "src/server/routes/agents_turn_deliver.rs",
       "stage": "r2",
+      "test_only": true,
+      "visibility": "pub(crate)"
+    },
+    "src/server/routes/agents_turn_deliver.rs:56:DELIVERY_PROBE_FOR_TEST": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 R5 provider_dispatch_herdr_http_start_tests.rs:667,1380",
+      "key": "src/server/routes/agents_turn_deliver.rs:56:DELIVERY_PROBE_FOR_TEST",
+      "kind": "task_local",
+      "line": 56,
+      "module": [
+        "server",
+        "routes",
+        "agents_turn_deliver"
+      ],
+      "name": "DELIVERY_PROBE_FOR_TEST",
+      "owner": "",
+      "reason": "same task-local in upper tests and root delivery",
+      "source": "src/server/routes/agents_turn_deliver.rs",
+      "stage": "r6",
       "test_only": true,
       "visibility": "pub(crate)"
     },
@@ -4597,6 +5018,27 @@
       "test_only": true,
       "visibility": "pub(crate)"
     },
+    "src/services/discord/admin_host_guard_tests.rs:39:Recorder::start": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0433 src/services/discord/router/message_handler/provider_dispatch/owner_input_rollback_tests.rs:184",
+      "key": "src/services/discord/admin_host_guard_tests.rs:39:Recorder::start",
+      "kind": "method",
+      "line": 39,
+      "module": [
+        "services",
+        "discord",
+        "admin_host_guard",
+        "tests"
+      ],
+      "name": "start",
+      "owner": "Recorder",
+      "reason": "private method/associated item used by an upper test",
+      "source": "src/services/discord/admin_host_guard_tests.rs",
+      "stage": "r0",
+      "test_only": true,
+      "visibility": "pub(crate)"
+    },
     "src/services/discord/admin_host_guard_tests.rs:422:Host": {
       "category": "cfg(test) 훅·픽스처",
       "crate": "agentdesk",
@@ -4615,6 +5057,27 @@
       "reason": "directly referenced by an upper test",
       "source": "src/services/discord/admin_host_guard_tests.rs",
       "stage": "r2",
+      "test_only": true,
+      "visibility": "pub(crate)"
+    },
+    "src/services/discord/admin_host_guard_tests.rs:43:Recorder::start_with": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0433 src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs:161",
+      "key": "src/services/discord/admin_host_guard_tests.rs:43:Recorder::start_with",
+      "kind": "method",
+      "line": 43,
+      "module": [
+        "services",
+        "discord",
+        "admin_host_guard",
+        "tests"
+      ],
+      "name": "start_with",
+      "owner": "Recorder",
+      "reason": "private method/associated item used by an upper test",
+      "source": "src/services/discord/admin_host_guard_tests.rs",
+      "stage": "r0",
       "test_only": true,
       "visibility": "pub(crate)"
     },
@@ -4983,6 +5446,150 @@
       "test_only": true,
       "visibility": "pub(in crate::services::discord)"
     },
+    "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs:163:target_missing": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/initial_fresh_tests.rs:228",
+      "key": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs:163:target_missing",
+      "kind": "function_item",
+      "line": 163,
+      "module": [
+        "services",
+        "discord",
+        "commands",
+        "control",
+        "codex_clear_relaunch_tests",
+        "absent_launch_tests",
+        "auxiliary_tests"
+      ],
+      "name": "target_missing",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
+    "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs:16:instruction": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/initial_fresh_tests.rs:309",
+      "key": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs:16:instruction",
+      "kind": "function_item",
+      "line": 16,
+      "module": [
+        "services",
+        "discord",
+        "commands",
+        "control",
+        "codex_clear_relaunch_tests",
+        "absent_launch_tests",
+        "auxiliary_tests"
+      ],
+      "name": "instruction",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
+    "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs:35:restore_instructions": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/initial_fresh_tests.rs:324",
+      "key": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs:35:restore_instructions",
+      "kind": "function_item",
+      "line": 35,
+      "module": [
+        "services",
+        "discord",
+        "commands",
+        "control",
+        "codex_clear_relaunch_tests",
+        "absent_launch_tests",
+        "auxiliary_tests"
+      ],
+      "name": "restore_instructions",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
+    "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs:67:queue_identities": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/initial_fresh_tests.rs:419",
+      "key": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs:67:queue_identities",
+      "kind": "function_item",
+      "line": 67,
+      "module": [
+        "services",
+        "discord",
+        "commands",
+        "control",
+        "codex_clear_relaunch_tests",
+        "absent_launch_tests",
+        "auxiliary_tests"
+      ],
+      "name": "queue_identities",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
+    "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/custody_tests.rs:111:retain_after_successor": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/initial_fresh_tests.rs:234",
+      "key": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/custody_tests.rs:111:retain_after_successor",
+      "kind": "function_item",
+      "line": 111,
+      "module": [
+        "services",
+        "discord",
+        "commands",
+        "control",
+        "codex_clear_relaunch_tests",
+        "absent_launch_tests",
+        "custody_tests"
+      ],
+      "name": "retain_after_successor",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/custody_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
+    "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/custody_tests.rs:23:admitted_terminal": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/initial_fresh_tests.rs:233",
+      "key": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/custody_tests.rs:23:admitted_terminal",
+      "kind": "function_item",
+      "line": 23,
+      "module": [
+        "services",
+        "discord",
+        "commands",
+        "control",
+        "codex_clear_relaunch_tests",
+        "absent_launch_tests",
+        "custody_tests"
+      ],
+      "name": "admitted_terminal",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/custody_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
     "src/services/discord/commands/mod.rs:21:cancel_backstop_tests": {
       "category": "cfg(test) 훅·픽스처",
       "crate": "agentdesk",
@@ -5082,6 +5689,26 @@
       "stage": "r0",
       "test_only": false,
       "visibility": ""
+    },
+    "src/services/discord/commands/mod.rs:53:SESSION_CLEARED_RESPONSE": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/message_handler/root_replaced_recovery_tests/legacy_clear_tests.rs:87",
+      "key": "src/services/discord/commands/mod.rs:53:SESSION_CLEARED_RESPONSE",
+      "kind": "const_item",
+      "line": 53,
+      "module": [
+        "services",
+        "discord",
+        "commands"
+      ],
+      "name": "SESSION_CLEARED_RESPONSE",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/commands/mod.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(super)"
     },
     "src/services/discord/commands/stop.rs:87:run_slash_stop": {
       "category": "pub(super)/pub(crate)/pub(in)",
@@ -5764,6 +6391,28 @@
       "test_only": true,
       "visibility": "pub(crate)"
     },
+    "src/services/discord/health/runtime_resolve.rs:509:registered": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0603 src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:1188",
+      "key": "src/services/discord/health/runtime_resolve.rs:509:registered",
+      "kind": "function_item",
+      "line": 509,
+      "module": [
+        "services",
+        "discord",
+        "health",
+        "runtime_resolve",
+        "owner_runtime_for_tests"
+      ],
+      "name": "registered",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/health/runtime_resolve.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(crate)"
+    },
     "src/services/discord/health/test_support.rs:33:install_runtime_ports_for_tests": {
       "category": "cfg(test) 훅·픽스처",
       "crate": "agentdesk",
@@ -5870,6 +6519,28 @@
       "test_only": false,
       "visibility": "pub(crate)"
     },
+    "src/services/discord/health/turn_deliver/inject.rs:79:Origin": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "R5 E0432/E0433/E0425 services::discord::health::InjectOrigin",
+      "key": "src/services/discord/health/turn_deliver/inject.rs:79:Origin",
+      "kind": "enum_item",
+      "line": 79,
+      "module": [
+        "services",
+        "discord",
+        "health",
+        "turn_deliver",
+        "inject"
+      ],
+      "name": "Origin",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/health/turn_deliver/inject.rs",
+      "stage": "r6",
+      "test_only": false,
+      "visibility": "pub(crate)"
+    },
     "src/services/discord/health/turn_deliver/inject.rs:968:test_hook": {
       "category": "cfg(test) 훅·픽스처",
       "crate": "agentdesk",
@@ -5912,6 +6583,28 @@
       "reason": "directly referenced by an upper test",
       "source": "src/services/discord/health/turn_deliver/inject/test_hook.rs",
       "stage": "r2",
+      "test_only": true,
+      "visibility": "pub(crate)"
+    },
+    "src/services/discord/health/turn_deliver/inject_tests.rs:108:InjectPane::new": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0433 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs:1017",
+      "key": "src/services/discord/health/turn_deliver/inject_tests.rs:108:InjectPane::new",
+      "kind": "method",
+      "line": 108,
+      "module": [
+        "services",
+        "discord",
+        "health",
+        "turn_deliver",
+        "inject_tests"
+      ],
+      "name": "new",
+      "owner": "InjectPane",
+      "reason": "private method/associated item used by an upper test",
+      "source": "src/services/discord/health/turn_deliver/inject_tests.rs",
+      "stage": "r0",
       "test_only": true,
       "visibility": "pub(crate)"
     },
@@ -6493,6 +7186,27 @@
       "test_only": false,
       "visibility": "pub(super)"
     },
+    "src/services/discord/router/dispatch_trigger.rs:134:dispatch_should_recover_session_worktree": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 target/mem-upper-router/upper.rs:420",
+      "key": "src/services/discord/router/dispatch_trigger.rs:134:dispatch_should_recover_session_worktree",
+      "kind": "function_item",
+      "line": 134,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "dispatch_trigger"
+      ],
+      "name": "dispatch_should_recover_session_worktree",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/dispatch_trigger.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(super)"
+    },
     "src/services/discord/router/dispatch_trigger.rs:15:parse_dispatch_context_hints": {
       "category": "pub(super)/pub(crate)/pub(in)",
       "crate": "agentdesk",
@@ -6679,6 +7393,27 @@
       "reason": "directly referenced by an upper test",
       "source": "src/services/discord/router/herdr_consent.rs",
       "stage": "r2",
+      "test_only": true,
+      "visibility": ""
+    },
+    "src/services/discord/router/herdr_consent.rs:451:TEST_SOURCE": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 R0 admission_tests.rs:1258",
+      "key": "src/services/discord/router/herdr_consent.rs:451:TEST_SOURCE",
+      "kind": "thread_local",
+      "line": 451,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "herdr_consent"
+      ],
+      "name": "TEST_SOURCE",
+      "owner": "",
+      "reason": "single root-owned state used by the original test and product read",
+      "source": "src/services/discord/router/herdr_consent.rs",
+      "stage": "r4",
       "test_only": true,
       "visibility": ""
     },
@@ -7227,6 +7962,27 @@
       "test_only": false,
       "visibility": ""
     },
+    "src/services/discord/router/intake_dispatch.rs:28:boot_custody": {
+      "category": "비공개 모듈",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/tests.rs:429",
+      "key": "src/services/discord/router/intake_dispatch.rs:28:boot_custody",
+      "kind": "mod_item",
+      "line": 28,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "intake_dispatch"
+      ],
+      "name": "boot_custody",
+      "owner": "",
+      "reason": "product module needed to address a diagnosed symbol",
+      "source": "src/services/discord/router/intake_dispatch.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": ""
+    },
     "src/services/discord/router/intake_dispatch.rs:34:notice": {
       "category": "비공개 모듈",
       "crate": "agentdesk",
@@ -7416,6 +8172,27 @@
       "test_only": false,
       "visibility": "pub(crate)"
     },
+    "src/services/discord/router/intake_dispatch.rs:595:live_checkpoint_waits": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/tests/codex_turn_hold.rs:121",
+      "key": "src/services/discord/router/intake_dispatch.rs:595:live_checkpoint_waits",
+      "kind": "function_item",
+      "line": 595,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "intake_dispatch"
+      ],
+      "name": "live_checkpoint_waits",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/intake_dispatch.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(crate)"
+    },
     "src/services/discord/router/intake_dispatch.rs:606:dispatch_live_text_intake": {
       "category": "pub(super)/pub(crate)/pub(in)",
       "crate": "agentdesk",
@@ -7500,6 +8277,27 @@
       "test_only": false,
       "visibility": "pub(crate)"
     },
+    "src/services/discord/router/intake_dispatch.rs:871:defer_live_submission": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/herdr_consent/admission_tests.rs:316",
+      "key": "src/services/discord/router/intake_dispatch.rs:871:defer_live_submission",
+      "kind": "function_item",
+      "line": 871,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "intake_dispatch"
+      ],
+      "name": "defer_live_submission",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/intake_dispatch.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(in crate::services::discord::router)"
+    },
     "src/services/discord/router/intake_dispatch.rs:93:LocalAdmissionPermit": {
       "category": "pub(super)/pub(crate)/pub(in)",
       "crate": "agentdesk",
@@ -7542,6 +8340,72 @@
       "stage": "r0",
       "test_only": false,
       "visibility": ""
+    },
+    "src/services/discord/router/intake_dispatch/attachment.rs:21:resolve_attachment_admission": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/herdr_consent/admission_tests.rs:190",
+      "key": "src/services/discord/router/intake_dispatch/attachment.rs:21:resolve_attachment_admission",
+      "kind": "function_item",
+      "line": 21,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "intake_dispatch",
+        "attachment"
+      ],
+      "name": "resolve_attachment_admission",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/intake_dispatch/attachment.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(crate)"
+    },
+    "src/services/discord/router/intake_dispatch/boot_custody.rs:12:can_hold": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/tests.rs:429",
+      "key": "src/services/discord/router/intake_dispatch/boot_custody.rs:12:can_hold",
+      "kind": "function_item",
+      "line": 12,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "intake_dispatch",
+        "boot_custody"
+      ],
+      "name": "can_hold",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/intake_dispatch/boot_custody.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(super)"
+    },
+    "src/services/discord/router/intake_dispatch/boot_custody.rs:39:writer_boot_held": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/message_handler/provider_dispatch/owner_input_idle_tests/restart_gate_tests.rs:66",
+      "key": "src/services/discord/router/intake_dispatch/boot_custody.rs:39:writer_boot_held",
+      "kind": "function_item",
+      "line": 39,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "intake_dispatch",
+        "boot_custody"
+      ],
+      "name": "writer_boot_held",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/intake_dispatch/boot_custody.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(in crate::services::discord)"
     },
     "src/services/discord/router/intake_dispatch/notice.rs:12:claim_blocked_notice_slot": {
       "category": "비공개 함수·타입·상수 등",
@@ -8437,6 +9301,28 @@
       "test_only": false,
       "visibility": ""
     },
+    "src/services/discord/router/intake_gate/busy_inject.rs:303:owner_takes": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/tests/owner_ingress_tests.rs:498",
+      "key": "src/services/discord/router/intake_gate/busy_inject.rs:303:owner_takes",
+      "kind": "function_item",
+      "line": 303,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "intake_gate",
+        "busy_inject"
+      ],
+      "name": "owner_takes",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/intake_gate/busy_inject.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(in crate::services::discord)"
+    },
     "src/services/discord/router/intake_gate/busy_inject.rs:312:attempt": {
       "category": "비공개 함수·타입·상수 등",
       "crate": "agentdesk",
@@ -8502,6 +9388,28 @@
       "stage": "r0",
       "test_only": false,
       "visibility": ""
+    },
+    "src/services/discord/router/intake_gate/busy_inject.rs:87:covers": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_dispatch/tests/owner_ingress_tests.rs:530",
+      "key": "src/services/discord/router/intake_gate/busy_inject.rs:87:covers",
+      "kind": "function_item",
+      "line": 87,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "intake_gate",
+        "busy_inject"
+      ],
+      "name": "covers",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/intake_gate/busy_inject.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(in crate::services::discord)"
     },
     "src/services/discord/router/intake_gate/busy_inject.rs:96:queued_head_covers": {
       "category": "pub(super)/pub(crate)/pub(in)",
@@ -8810,6 +9718,28 @@
       "stage": "r0",
       "test_only": false,
       "visibility": ""
+    },
+    "src/services/discord/router/intake_gate/queue_effects.rs:77:add_queue_pending_reaction_self_healing": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/intake_gate/busy_inject_test_support.rs:118",
+      "key": "src/services/discord/router/intake_gate/queue_effects.rs:77:add_queue_pending_reaction_self_healing",
+      "kind": "function_item",
+      "line": 77,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "intake_gate",
+        "queue_effects"
+      ],
+      "name": "add_queue_pending_reaction_self_healing",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/intake_gate/queue_effects.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(super)"
     },
     "src/services/discord/router/intake_gate/queue_effects.rs:811:pick_channel_queued_placeholder": {
       "category": "비공개 함수·타입·상수 등",
@@ -9522,6 +10452,27 @@
       "test_only": false,
       "visibility": ""
     },
+    "src/services/discord/router/message_handler.rs:44:busy_retry": {
+      "category": "비공개 모듈",
+      "crate": "agentdesk",
+      "evidence": "E0425 target/mem-upper-router/upper.rs:7475",
+      "key": "src/services/discord/router/message_handler.rs:44:busy_retry",
+      "kind": "mod_item",
+      "line": 44,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "message_handler"
+      ],
+      "name": "busy_retry",
+      "owner": "",
+      "reason": "product module needed to address a diagnosed symbol",
+      "source": "src/services/discord/router/message_handler.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": ""
+    },
     "src/services/discord/router/message_handler.rs:46:foreign_row": {
       "category": "비공개 모듈",
       "crate": "agentdesk",
@@ -9838,6 +10789,28 @@
       "test_only": false,
       "visibility": "pub(in crate::services::discord::router)"
     },
+    "src/services/discord/router/message_handler/attachments.rs:156:LocalAttachmentPreparationPermit": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "R5 E0432/E0433/E0425 services::discord::router::message_handler::LocalAttachmentPreparationPermit",
+      "key": "src/services/discord/router/message_handler/attachments.rs:156:LocalAttachmentPreparationPermit",
+      "kind": "struct_item",
+      "line": 156,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "message_handler",
+        "attachments"
+      ],
+      "name": "LocalAttachmentPreparationPermit",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/message_handler/attachments.rs",
+      "stage": "r6",
+      "test_only": false,
+      "visibility": "pub(in crate::services::discord::router)"
+    },
     "src/services/discord/router/message_handler/attachments.rs:159:LocalAttachmentPreparationPermit::after_local_admission": {
       "category": "pub(super)/pub(crate)/pub(in)",
       "crate": "agentdesk",
@@ -9926,6 +10899,28 @@
       "test_only": false,
       "visibility": "pub(super)"
     },
+    "src/services/discord/router/message_handler/attachments.rs:36:TEST_DOWNLOADS": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0432 R2 codex_turn_hold.rs:6",
+      "key": "src/services/discord/router/message_handler/attachments.rs:36:TEST_DOWNLOADS",
+      "kind": "thread_local",
+      "line": 36,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "message_handler",
+        "attachments"
+      ],
+      "name": "TEST_DOWNLOADS",
+      "owner": "",
+      "reason": "single root-owned state used by the original test and product read",
+      "source": "src/services/discord/router/message_handler/attachments.rs",
+      "stage": "r4",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord::router)"
+    },
     "src/services/discord/router/message_handler/attachments.rs:7:busy_inject": {
       "category": "비공개 모듈",
       "crate": "agentdesk",
@@ -9970,6 +10965,28 @@
       "stage": "r0",
       "test_only": false,
       "visibility": "pub(in crate::services::discord::router)"
+    },
+    "src/services/discord/router/message_handler/busy_retry.rs:3:present_or_accepted": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 target/mem-upper-router/upper.rs:7475",
+      "key": "src/services/discord/router/message_handler/busy_retry.rs:3:present_or_accepted",
+      "kind": "function_item",
+      "line": 3,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "message_handler",
+        "busy_retry"
+      ],
+      "name": "present_or_accepted",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/message_handler/busy_retry.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(super)"
     },
     "src/services/discord/router/message_handler/foreign_row.rs:37:admit_headless": {
       "category": "pub(super)/pub(crate)/pub(in)",
@@ -13459,6 +14476,30 @@
       "test_only": false,
       "visibility": "pub(super)"
     },
+    "src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:6:Producer": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "R5 E0433 src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input/tests.rs:196",
+      "key": "src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:6:Producer",
+      "kind": "struct_item",
+      "line": 6,
+      "module": [
+        "services",
+        "discord",
+        "router",
+        "message_handler",
+        "provider_dispatch",
+        "owner_input",
+        "native_input"
+      ],
+      "name": "Producer",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs",
+      "stage": "r6",
+      "test_only": false,
+      "visibility": "pub(super)"
+    },
     "src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:157:live_rollout": {
       "category": "비공개 함수·타입·상수 등",
       "crate": "agentdesk",
@@ -15884,6 +16925,49 @@
       "test_only": true,
       "visibility": "pub(in crate::services::discord)"
     },
+    "src/services/discord/runtime_bootstrap/spawns.rs:617:tests": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/message_handler/provider_dispatch/owner_input_carried_restart_tests.rs:366",
+      "key": "src/services/discord/runtime_bootstrap/spawns.rs:617:tests",
+      "kind": "mod_item",
+      "line": 617,
+      "module": [
+        "services",
+        "discord",
+        "runtime_bootstrap",
+        "spawns"
+      ],
+      "name": "tests",
+      "owner": "",
+      "reason": "product module needed to address a diagnosed symbol",
+      "source": "src/services/discord/runtime_bootstrap/spawns.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": ""
+    },
+    "src/services/discord/runtime_bootstrap/spawns_tests.rs:10:carried_restart_marked": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/message_handler/provider_dispatch/owner_input_carried_restart_tests.rs:366",
+      "key": "src/services/discord/runtime_bootstrap/spawns_tests.rs:10:carried_restart_marked",
+      "kind": "function_item",
+      "line": 10,
+      "module": [
+        "services",
+        "discord",
+        "runtime_bootstrap",
+        "spawns",
+        "tests"
+      ],
+      "name": "carried_restart_marked",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/runtime_bootstrap/spawns_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
     "src/services/discord/session_canonical_identity/krx_services_dl_tests/intake_worker_executor_tests.rs:8:PORT": {
       "category": "cfg(test) 훅·픽스처",
       "crate": "agentdesk",
@@ -16124,6 +17208,26 @@
       "test_only": false,
       "visibility": ""
     },
+    "src/services/discord/tui_prompt_relay.rs:283:spawn_tui_prompt_relay": {
+      "category": "pub(super)/pub(crate)/pub(in)",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/message_handler/provider_dispatch_codex_t14_composed_tests.rs:253",
+      "key": "src/services/discord/tui_prompt_relay.rs:283:spawn_tui_prompt_relay",
+      "kind": "function_item",
+      "line": 283,
+      "module": [
+        "services",
+        "discord",
+        "tui_prompt_relay"
+      ],
+      "name": "spawn_tui_prompt_relay",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/tui_prompt_relay.rs",
+      "stage": "r5",
+      "test_only": false,
+      "visibility": "pub(super)"
+    },
     "src/services/discord/tui_prompt_relay.rs:73:rehydration": {
       "category": "pub(super)/pub(crate)/pub(in)",
       "crate": "agentdesk",
@@ -16312,6 +17416,28 @@
       "test_only": true,
       "visibility": "pub(crate)"
     },
+    "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs:23:CHANNEL_ID": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/herdr_consent/admission_tests.rs:94",
+      "key": "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs:23:CHANNEL_ID",
+      "kind": "const_item",
+      "line": 23,
+      "module": [
+        "services",
+        "discord",
+        "tui_prompt_relay",
+        "relay_e2e",
+        "discord_mock"
+      ],
+      "name": "CHANNEL_ID",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
     "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs:51:DiscordMockState": {
       "category": "cfg(test) 훅·픽스처",
       "crate": "agentdesk",
@@ -16331,6 +17457,50 @@
       "reason": "directly referenced by an upper test",
       "source": "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs",
       "stage": "r2",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
+    "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs:768:start": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/herdr_consent/admission_tests.rs:41",
+      "key": "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs:768:start",
+      "kind": "function_item",
+      "line": 768,
+      "module": [
+        "services",
+        "discord",
+        "tui_prompt_relay",
+        "relay_e2e",
+        "discord_mock"
+      ],
+      "name": "start",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
+    "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs:792:user_message": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/herdr_consent/admission_tests.rs:1281",
+      "key": "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs:792:user_message",
+      "kind": "function_item",
+      "line": 792,
+      "module": [
+        "services",
+        "discord",
+        "tui_prompt_relay",
+        "relay_e2e",
+        "discord_mock"
+      ],
+      "name": "user_message",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs",
+      "stage": "r5",
       "test_only": true,
       "visibility": "pub(in crate::services::discord)"
     },
@@ -16456,6 +17626,48 @@
       "test_only": false,
       "visibility": ""
     },
+    "src/services/discord/watchers/lifecycle/watcher_install_fixture_tests.rs:109:fixture_with_pool": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/message_handler/codex_resume_companion_queue_tests.rs:72",
+      "key": "src/services/discord/watchers/lifecycle/watcher_install_fixture_tests.rs:109:fixture_with_pool",
+      "kind": "function_item",
+      "line": 109,
+      "module": [
+        "services",
+        "discord",
+        "dl_tmux_watcher_test_host",
+        "watcher_install_fixture"
+      ],
+      "name": "fixture_with_pool",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/watchers/lifecycle/watcher_install_fixture_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
+    "src/services/discord/watchers/lifecycle/watcher_install_fixture_tests.rs:15:InstallFixture": {
+      "category": "cfg(test) 훅·픽스처",
+      "crate": "agentdesk",
+      "evidence": "E0425 src/services/discord/router/message_handler/codex_resume_companion_queue_tests.rs:39",
+      "key": "src/services/discord/watchers/lifecycle/watcher_install_fixture_tests.rs:15:InstallFixture",
+      "kind": "struct_item",
+      "line": 15,
+      "module": [
+        "services",
+        "discord",
+        "dl_tmux_watcher_test_host",
+        "watcher_install_fixture"
+      ],
+      "name": "InstallFixture",
+      "owner": "",
+      "reason": "directly referenced by an upper test",
+      "source": "src/services/discord/watchers/lifecycle/watcher_install_fixture_tests.rs",
+      "stage": "r5",
+      "test_only": true,
+      "visibility": "pub(in crate::services::discord)"
+    },
     "src/services/org_catalog.rs:3:document": {
       "category": "비공개 모듈",
       "crate": "adk_runtime",
@@ -16556,7 +17768,8 @@
     "server::routes",
     "services::discord::health::runtime_resolve",
     "services::discord::health::runtime_resolve::owner_runtime_for_tests",
-    "services::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::custody_tests"
+    "services::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::custody_tests",
+    "services::discord::session_relay_sink"
   ],
   "shells": [
     "services",
@@ -16613,6 +17826,531 @@
     "server::routes::agents_turn_deliver",
     "server::routes::queue_api",
     "server::routes::queue_api::forwarding_tests",
-    "ke_engine_test_host::test_support"
+    "ke_engine_test_host::test_support",
+    "services::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests",
+    "services::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::auxiliary_tests",
+    "services::discord::commands::control::codex_clear_relaunch_tests::absent_launch_tests::custody_tests",
+    "krx_db_tests",
+    "krx_db_tests::canonical_identity_pg",
+    "services::discord::dl_tmux_watcher_test_host",
+    "services::discord::dl_tmux_watcher_test_host::watcher_install_fixture",
+    "services::discord::health::runtime_resolve",
+    "services::discord::health::runtime_resolve::owner_runtime_for_tests"
+  ],
+  "support_gates": [
+    {
+      "action": "keep-test",
+      "line": 4,
+      "source": "src/ke_engine_test_host.rs",
+      "symbol": "contract_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 6,
+      "source": "src/ke_engine_test_host.rs",
+      "symbol": "epoch_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 8,
+      "source": "src/ke_engine_test_host.rs",
+      "symbol": "exec_allowlist_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 7,
+      "source": "src/krx_db_tests.rs",
+      "symbol": "run_owner_guard_pg_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 9,
+      "source": "src/krx_db_tests.rs",
+      "symbol": "scheduled_messages_attachments_pg"
+    },
+    {
+      "action": "keep-test",
+      "line": 5,
+      "source": "src/krx_services_tests.rs",
+      "symbol": "cluster_fallback_route"
+    },
+    {
+      "action": "keep-test",
+      "line": 7,
+      "source": "src/krx_services_tests.rs",
+      "symbol": "cluster_intake_worker_o_route"
+    },
+    {
+      "action": "keep-test",
+      "line": 9,
+      "source": "src/krx_services_tests.rs",
+      "symbol": "cluster_intake_worker_owner_fence_pg"
+    },
+    {
+      "action": "keep-test",
+      "line": 11,
+      "source": "src/krx_services_tests.rs",
+      "symbol": "cluster_intake_worker_replay_hold"
+    },
+    {
+      "action": "keep-test",
+      "line": 13,
+      "source": "src/krx_services_tests.rs",
+      "symbol": "cluster_owner_record_event"
+    },
+    {
+      "action": "keep-test",
+      "line": 16,
+      "source": "src/krx_services_tests.rs",
+      "symbol": "legacy_body_census_entry_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 18,
+      "source": "src/krx_services_tests.rs",
+      "symbol": "session_forwarding_probe"
+    },
+    {
+      "action": "enable",
+      "evidence": "R5 E0425",
+      "line": 84,
+      "source": "src/server/routes/agents_turn_deliver.rs",
+      "symbol": "original DELIVERY_PROBE_FOR_TEST product read"
+    },
+    {
+      "action": "enable",
+      "line": 102,
+      "source": "src/server/routes/mod.rs",
+      "symbol": "Arc"
+    },
+    {
+      "action": "enable",
+      "line": 105,
+      "source": "src/server/routes/mod.rs",
+      "symbol": "PolicyEngine"
+    },
+    {
+      "action": "enable",
+      "line": 710,
+      "source": "src/server/routes/mod.rs",
+      "symbol": "api_router_with_pg_and_cluster"
+    },
+    {
+      "action": "keep-test",
+      "line": 934,
+      "source": "src/services/claude_tui/hook_server/rehydration_ingress_tests.rs",
+      "symbol": "pending"
+    },
+    {
+      "action": "keep-test",
+      "line": 937,
+      "source": "src/services/claude_tui/hook_server/rehydration_ingress_tests.rs",
+      "symbol": "headless"
+    },
+    {
+      "action": "keep-test",
+      "line": 1128,
+      "source": "src/services/claude_tui/hook_server/rehydration_ingress_tests.rs",
+      "symbol": "o_restart"
+    },
+    {
+      "action": "enable",
+      "line": 112,
+      "source": "src/services/discord/catch_up.rs",
+      "symbol": "new_retry_state"
+    },
+    {
+      "action": "enable",
+      "line": 5,
+      "source": "src/services/discord/commands/control.rs",
+      "symbol": "CancelToken"
+    },
+    {
+      "action": "enable",
+      "line": 926,
+      "source": "src/services/discord/commands/control.rs",
+      "symbol": "clear_persist_failure_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 13,
+      "source": "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests.rs",
+      "symbol": "source_boundary_tests"
+    },
+    {
+      "action": "enable",
+      "line": 84,
+      "source": "src/services/discord/commands/mod.rs",
+      "symbol": "build_health_report, build_status_report"
+    },
+    {
+      "action": "keep-test",
+      "line": 5,
+      "source": "src/services/discord/dl_tmux_watcher_test_host.rs",
+      "symbol": "adopted_run_first_output_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 14,
+      "source": "src/services/discord/dl_tmux_watcher_test_host.rs",
+      "symbol": "o_seed_install_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 18,
+      "source": "src/services/discord/dl_tmux_watcher_test_host.rs",
+      "symbol": "o_capsule_origin_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 22,
+      "source": "src/services/discord/dl_tmux_watcher_test_host.rs",
+      "symbol": "read_source_switch_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 26,
+      "source": "src/services/discord/dl_tmux_watcher_test_host.rs",
+      "symbol": "receipt_watcher_harness_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 30,
+      "source": "src/services/discord/dl_tmux_watcher_test_host.rs",
+      "symbol": "synthetic_mailbox_release_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 34,
+      "source": "src/services/discord/dl_tmux_watcher_test_host.rs",
+      "symbol": "native_collector_tests"
+    },
+    {
+      "action": "enable",
+      "evidence": "R4 root diagnostics",
+      "line": 105,
+      "source": "src/services/discord/health.rs",
+      "symbol": "carried_turn_close activity fixture aliases"
+    },
+    {
+      "action": "enable",
+      "line": 553,
+      "source": "src/services/discord/health/recovery/carried_turn_close.rs",
+      "symbol": "before_carried_archive_for_tests hook state"
+    },
+    {
+      "action": "enable",
+      "line": 91,
+      "source": "src/services/discord/mod.rs",
+      "symbol": "install_exact_append"
+    },
+    {
+      "action": "enable",
+      "line": 150,
+      "source": "src/services/discord/mod.rs",
+      "symbol": "test_fixtures"
+    },
+    {
+      "action": "enable",
+      "evidence": "R4 root diagnostics",
+      "line": 235,
+      "source": "src/services/discord/mod.rs",
+      "symbol": "watcher_lifecycle_decision alias"
+    },
+    {
+      "action": "enable",
+      "line": 261,
+      "source": "src/services/discord/mod.rs",
+      "symbol": "mailbox_finish_turn_if_matches"
+    },
+    {
+      "action": "enable",
+      "line": 291,
+      "source": "src/services/discord/mod.rs",
+      "symbol": "TurnKind"
+    },
+    {
+      "action": "enable",
+      "line": 293,
+      "source": "src/services/discord/mod.rs",
+      "symbol": "checkpoint_waits_for_admission, execute_intake_turn_core"
+    },
+    {
+      "action": "enable",
+      "line": 466,
+      "source": "src/services/discord/mod.rs",
+      "symbol": "make_shared_data_for_tests"
+    },
+    {
+      "action": "enable",
+      "line": 470,
+      "source": "src/services/discord/mod.rs",
+      "symbol": "make_shared_data_for_tests_with_storage"
+    },
+    {
+      "action": "enable",
+      "line": 63,
+      "source": "src/services/discord/router/herdr_consent.rs",
+      "symbol": "TEST_SOURCE product read"
+    },
+    {
+      "action": "enable",
+      "line": 41,
+      "source": "src/services/discord/router/message_handler/attachments.rs",
+      "symbol": "TEST_DOWNLOADS product read"
+    },
+    {
+      "action": "enable",
+      "evidence": "R4 root diagnostics",
+      "line": 291,
+      "source": "src/services/discord/router/message_handler/intake_turn/adk_thread.rs",
+      "symbol": "route_reached product hook call"
+    },
+    {
+      "action": "enable",
+      "evidence": "R4 root diagnostics",
+      "line": 300,
+      "source": "src/services/discord/router/message_handler/intake_turn/adk_thread.rs",
+      "symbol": "RouteHold"
+    },
+    {
+      "action": "enable",
+      "line": 306,
+      "source": "src/services/discord/router/message_handler/intake_turn/adk_thread.rs",
+      "symbol": "ROUTE_HOLD"
+    },
+    {
+      "action": "enable",
+      "evidence": "R4 root diagnostics",
+      "line": 324,
+      "source": "src/services/discord/router/message_handler/intake_turn/adk_thread.rs",
+      "symbol": "route_reached"
+    },
+    {
+      "action": "enable",
+      "line": 588,
+      "source": "src/services/discord/router/message_handler/intake_turn/owned_busy.rs",
+      "symbol": "DriveResults"
+    },
+    {
+      "action": "enable",
+      "line": 3,
+      "source": "src/services/discord/router/message_handler/intake_turn/session_preparation.rs",
+      "symbol": "RetryPromptContext"
+    },
+    {
+      "action": "enable",
+      "line": 121,
+      "source": "src/services/discord/router/message_handler/provider_dispatch.rs",
+      "symbol": "InputEffectObserver"
+    },
+    {
+      "action": "enable",
+      "line": 594,
+      "source": "src/services/discord/router/message_handler/provider_dispatch/start_failure.rs",
+      "symbol": "CommitGate"
+    },
+    {
+      "action": "enable",
+      "line": 638,
+      "source": "src/services/discord/router/message_handler/provider_dispatch/start_failure.rs",
+      "symbol": "FactSender"
+    },
+    {
+      "action": "enable",
+      "line": 583,
+      "source": "src/services/discord/router/message_handler/tui_followup.rs",
+      "symbol": "HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS"
+    },
+    {
+      "action": "enable",
+      "line": 588,
+      "source": "src/services/discord/router/message_handler/tui_followup.rs",
+      "symbol": "HostedTuiPromoteBusyHookResetForTests"
+    },
+    {
+      "action": "enable",
+      "line": 591,
+      "source": "src/services/discord/router/message_handler/tui_followup.rs",
+      "symbol": "HostedTuiPromoteBusyHookResetForTests::drop"
+    },
+    {
+      "action": "enable",
+      "line": 53,
+      "source": "src/services/discord/router/message_handler/watchdog.rs",
+      "symbol": "TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE"
+    },
+    {
+      "action": "enable",
+      "line": 58,
+      "source": "src/services/discord/router/message_handler/watchdog.rs",
+      "symbol": "TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN"
+    },
+    {
+      "action": "enable",
+      "line": 53,
+      "source": "src/services/discord/router/mod.rs",
+      "symbol": "claim_reserved_headless_turn"
+    },
+    {
+      "action": "enable",
+      "line": 79,
+      "source": "src/services/discord/runtime_bootstrap.rs",
+      "symbol": "test_fixture alias"
+    },
+    {
+      "action": "enable",
+      "evidence": "R4 root diagnostics",
+      "line": 159,
+      "source": "src/services/discord/tui_prompt_relay.rs",
+      "symbol": "tui_direct_watcher_synthetic_inflight_matches alias"
+    },
+    {
+      "action": "enable",
+      "evidence": "R4 root diagnostics",
+      "line": 163,
+      "source": "src/services/discord/tui_prompt_relay/rehydration.rs",
+      "symbol": "CODEX_PASS_TMUX_VIEW hook state"
+    },
+    {
+      "action": "enable",
+      "evidence": "R4 root diagnostics",
+      "line": 172,
+      "source": "src/services/discord/tui_prompt_relay/rehydration.rs",
+      "symbol": "CODEX_PASS_TMUX_VIEW product session names"
+    },
+    {
+      "action": "enable",
+      "evidence": "R4 root diagnostics",
+      "line": 181,
+      "source": "src/services/discord/tui_prompt_relay/rehydration.rs",
+      "symbol": "CODEX_PASS_TMUX_VIEW product pane liveness"
+    },
+    {
+      "action": "enable",
+      "line": 303,
+      "source": "src/services/discord/tui_prompt_relay/rehydration.rs",
+      "symbol": "rehydrate_claude_tui_pane"
+    },
+    {
+      "action": "enable",
+      "line": 501,
+      "source": "src/services/discord/tui_prompt_relay/rehydration.rs",
+      "symbol": "ObserverKickoff"
+    },
+    {
+      "action": "enable",
+      "line": 217,
+      "source": "src/services/discord/tui_prompt_relay/rehydration/codex_marker.rs",
+      "symbol": "run_codex_rehydrate_pass_for_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 17,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "agent_text_command_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 20,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "busy_inject_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 23,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "cancel_backstop_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 25,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "catch_up_pagination_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 28,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "codex_o_handoff_replay"
+    },
+    {
+      "action": "keep-test",
+      "line": 30,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "consumed_command_guard_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 35,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "idle_phase_split"
+    },
+    {
+      "action": "keep-test",
+      "line": 54,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "n1a_turn_mode"
+    },
+    {
+      "action": "keep-test",
+      "line": 58,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "prompt_identity_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 60,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "queue_recovery_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 63,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "reconcile_stale_turn_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 65,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "registered_bootstrap_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 67,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "replay_defer_intake_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 69,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "stale_resume_retry_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 71,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "stop_command_catch_up_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 74,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "thread_guard_host_e2e"
+    },
+    {
+      "action": "keep-test",
+      "line": 750,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "headless_turn_provider_tests"
+    },
+    {
+      "action": "keep-test",
+      "line": 933,
+      "source": "src/services/discord/tui_prompt_relay/relay_e2e/relay_e2e_tests.rs",
+      "symbol": "test_thread_stack_budget"
+    }
   ]
 }

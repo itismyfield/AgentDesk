@@ -44,7 +44,10 @@ use url::Url;
 mod attachments;
 #[cfg(feature = "test-support")]
 pub mod attachments;
+#[cfg(not(feature = "test-support"))]
 mod busy_retry;
+#[cfg(feature = "test-support")]
+pub mod busy_retry;
 mod control;
 #[cfg(not(feature = "test-support"))]
 mod foreign_row;

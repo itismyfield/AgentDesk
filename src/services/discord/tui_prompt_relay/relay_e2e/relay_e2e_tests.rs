@@ -14,19 +14,25 @@
 
 #[cfg(unix)]
 #[path = "agent_text_command_e2e_tests.rs"]
+#[cfg(test)]
 mod agent_text_command_e2e;
 #[cfg(unix)]
 #[path = "busy_inject_e2e_tests.rs"]
+#[cfg(test)]
 mod busy_inject_e2e;
 #[cfg(unix)]
 #[path = "cancel_backstop_e2e_tests.rs"]
+#[cfg(test)]
 mod cancel_backstop_e2e;
 #[path = "catch_up_pagination_e2e_tests.rs"]
+#[cfg(test)]
 mod catch_up_pagination_e2e;
 #[cfg(unix)]
 #[path = "codex_o_handoff_replay_tests.rs"]
+#[cfg(test)]
 mod codex_o_handoff_replay;
 #[path = "consumed_command_guard_e2e_tests.rs"]
+#[cfg(test)]
 mod consumed_command_guard_e2e;
 #[path = "discord_mock.rs"]
 #[cfg(not(feature = "test-support"))]
@@ -36,6 +42,7 @@ pub(in crate::services::discord) mod discord_mock;
 pub mod discord_mock;
 #[cfg(unix)]
 #[path = "idle_phase_split_tests.rs"]
+#[cfg(test)]
 mod idle_phase_split;
 // The literal test gate keeps the source censuses from reading this file as production.
 #[cfg(test)]
@@ -55,26 +62,35 @@ mod herdr_terminate_e2e;
 #[path = "herdr_terminate_o_e2e_tests.rs"]
 mod herdr_terminate_o_e2e;
 #[path = "n1a_turn_mode_tests.rs"]
+#[cfg(test)]
 pub(in crate::services::discord) mod n1a_turn_mode;
 #[path = "pending_admission_e2e_tests.rs"]
 mod pending_admission_e2e;
 #[path = "prompt_identity_e2e_tests.rs"]
+#[cfg(test)]
 mod prompt_identity_e2e;
 #[path = "queue_recovery_e2e_tests.rs"]
+#[cfg(test)]
 mod queue_recovery_e2e;
 #[cfg(unix)]
 #[path = "reconcile_stale_turn_e2e_tests.rs"]
+#[cfg(test)]
 mod reconcile_stale_turn_e2e;
 #[path = "registered_bootstrap_e2e_tests.rs"]
+#[cfg(test)]
 mod registered_bootstrap_e2e;
 #[path = "replay_defer_intake_e2e_tests.rs"]
+#[cfg(test)]
 mod replay_defer_intake_e2e;
 #[path = "stale_resume_retry_e2e_tests.rs"]
+#[cfg(test)]
 mod stale_resume_retry_e2e;
 #[path = "stop_command_catch_up_e2e_tests.rs"]
+#[cfg(test)]
 mod stop_command_catch_up_e2e;
 #[cfg(unix)]
 #[path = "thread_guard_host_e2e_tests.rs"]
+#[cfg(test)]
 mod thread_guard_host_e2e;
 // The literal test gate keeps the source censuses from reading this file as production.
 #[cfg(test)]
@@ -751,6 +767,7 @@ impl RelayE2eHarness {
     }
 }
 
+#[cfg(test)]
 mod headless_turn_provider_tests {
     use super::*;
     use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
@@ -934,6 +951,7 @@ mod headless_turn_provider_tests {
 
 /// A debug intake future polled inline overflows the 2 MiB test thread, so what a
 /// scenario awaits for intake stays under this budget.
+#[cfg(test)]
 mod test_thread_stack_budget {
     use super::*;
 

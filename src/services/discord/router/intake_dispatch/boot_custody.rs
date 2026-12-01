@@ -8,8 +8,9 @@ use crate::services::tui_o::{cutover, ownership, writer::host};
 
 pub(in crate::services::discord) const WRITER_HELD: &str = "NotSent(\"writer_boot_held\")";
 
+crate::router_upper_measure_visibility! { [
 /// Gateway custody and channel execution use independent gates on managed hosts.
-pub(super) fn can_hold(provider: &str, channel: u64) -> bool {
+], pub(super), fn can_hold(provider: &str, channel: u64) -> bool {
     let gateway = ownership::gate(provider);
     if !matches!(gateway.current(), GatewayOwnership::Owned { .. }) {
         return false;
@@ -35,8 +36,9 @@ pub(super) fn can_hold(provider: &str, channel: u64) -> bool {
         && permit.identity.raw_channel_id() == channel.to_string()
         && permit.gate().current().epoch().is_some()
 }
+}
 
-pub(in crate::services::discord) async fn writer_boot_held(
+crate::router_upper_measure_visibility! { [], pub(in crate::services::discord), async fn writer_boot_held(
     provider: &ProviderKind,
     channel: u64,
 ) -> bool {
@@ -46,6 +48,7 @@ pub(in crate::services::discord) async fn writer_boot_held(
             intake_route::for_input_placement(provider.as_str(), channel).await,
             IntakeRoute::Hold(_)
         )
+}
 }
 
 pub(super) async fn retain(

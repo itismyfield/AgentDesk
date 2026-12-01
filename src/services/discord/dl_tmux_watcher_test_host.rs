@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 #[path = "tmux_watcher/adopted_run_first_output_tests.rs"]
+#[cfg(test)]
 mod adopted_run_first_output_tests;
 
 #[cfg(unix)]
@@ -11,26 +12,32 @@ mod judged_stop_harness_tests;
 
 #[cfg(unix)]
 #[path = "tmux_watcher/o_seed_install_tests.rs"]
+#[cfg(test)]
 mod o_seed_install_tests;
 
 #[cfg(unix)]
 #[path = "tmux_watcher/o_capsule_origin_tests.rs"]
+#[cfg(test)]
 mod o_capsule_origin_tests;
 
 #[cfg(unix)]
 #[path = "tmux_watcher/read_source_switch_tests.rs"]
+#[cfg(test)]
 mod read_source_switch_tests;
 
 #[cfg(unix)]
 #[path = "tmux_watcher/receipt_watcher_harness_tests.rs"]
+#[cfg(test)]
 mod receipt_watcher_harness_tests;
 
 #[cfg(unix)]
 #[path = "tmux_watcher/terminal_commit_epilogue/synthetic_mailbox_release_tests.rs"]
+#[cfg(test)]
 mod synthetic_mailbox_release_tests;
 
 #[cfg(unix)]
 #[path = "tmux_watcher/streaming_status_tick/native_collector_tests.rs"]
+#[cfg(test)]
 mod native_collector_tests;
 
 #[cfg(unix)]

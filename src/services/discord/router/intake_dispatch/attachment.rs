@@ -19,8 +19,9 @@ crate::router_upper_measure_visibility! { [], , fn resolve_attachment_admission_
 }
 }
 
-pub(crate) fn resolve_attachment_admission(admission: IntakeAdmission) -> AttachmentAdmissionGate {
+crate::router_upper_measure_visibility! { [], pub(crate), fn resolve_attachment_admission(admission: IntakeAdmission) -> AttachmentAdmissionGate {
     resolve_attachment_admission_with(admission, std::convert::identity)
+}
 }
 
 /// A non-local attachment is received here once its outbox row hands it to the owning node.

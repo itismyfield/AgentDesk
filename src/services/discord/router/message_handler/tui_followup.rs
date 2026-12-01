@@ -606,15 +606,15 @@ fn codex_turn_state(
 /// #4270 test seam for [`hosted_tui_promote_readiness_blocked`]: lets pin tests
 /// force the busy/ready verdict without a live tmux pane + hook server. `None`
 /// (production) falls through to the real diagnostic.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS: std::sync::Mutex<
     Option<bool>,
 > = std::sync::Mutex::new(None);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) struct HostedTuiPromoteBusyHookResetForTests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for HostedTuiPromoteBusyHookResetForTests {
     fn drop(&mut self) {
         *HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS

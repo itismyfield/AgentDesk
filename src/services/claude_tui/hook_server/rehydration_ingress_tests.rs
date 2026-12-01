@@ -933,9 +933,11 @@ async fn a_stalled_adoption_does_not_delay_a_neighbours_first_rehydration() {
 }
 
 #[path = "../../discord/tui_prompt_relay/rehydration_pending_tests.rs"]
+#[cfg(test)]
 mod pending;
 
 #[path = "../../discord/tui_prompt_relay/headless_tests.rs"]
+#[cfg(test)]
 mod headless;
 
 // The restart pass does not adopt a live pane by name when its `.host_kind` marker names
@@ -1127,6 +1129,7 @@ fn a_rehydrated_replacement_execution_uses_its_matching_launch_context_once() {
 }
 
 #[path = "o_restart_preservation_tests.rs"]
+#[cfg(test)]
 mod o_restart;
 
 #[test]
