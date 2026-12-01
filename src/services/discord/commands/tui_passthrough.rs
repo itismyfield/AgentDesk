@@ -222,6 +222,13 @@ async fn passthrough_block(
     (!live).then(|| live_session_required_notice(command))
 }
 
+fn prompt_ready_timeout_notice(command: ClaudeSlashPassthrough) -> String {
+    let name = command.slash_name();
+    format!(
+        "{name} 명령을 전달하지 않았습니다. Claude의 입력 준비를 기다리다 시간이 초과됐습니다. 자동 재시도하지 않으니 현재 작업이 끝난 뒤 {name} 명령을 다시 실행해 주세요."
+    )
+}
+
 fn live_session_required_notice(command: ClaudeSlashPassthrough) -> String {
     format!(
         "{} needs a live Claude tmux session for this channel. Start or resume the Claude session first.",
@@ -313,11 +320,7 @@ async fn run_claude_passthrough(
             .await?;
         }
         Err(error) if crate::services::claude_tui::input::is_prompt_ready_timeout_error(&error) => {
-            ctx.say(format!(
-                "{} 전달 대기 중 timeout이 났습니다. Claude turn이 아직 바쁘거나 prompt ready 상태가 아닙니다.",
-                command.slash_name(),
-            ))
-            .await?;
+            ctx.say(prompt_ready_timeout_notice(command)).await?;
         }
         Err(error)
             if crate::services::claude_tui::input::is_prompt_ready_cancelled_error(&error) =>
@@ -405,13 +408,13 @@ mod tests {
 
     #[test]
     fn compact_readiness_timeout_explains_how_to_retry() {
-        let (_, rest) = include_str!("tui_passthrough.rs")
-            .split_once("is_prompt_ready_timeout_error(&error) => {")
-            .expect("readiness timeout handler");
-        let (notice, _) = rest.split_once("Err(error)").expect("next send outcome");
-        assert!(notice.contains("전달하지 않았습니다."), "{notice}");
-        assert!(notice.contains("자동 재시도하지"), "{notice}");
-        assert!(notice.contains("다시 실행해 주세요."), "{notice}");
+        let notice = prompt_ready_timeout_notice(ClaudeSlashPassthrough::Compact);
+        assert!(notice.contains("/compact 명령을 전달하지 않았습니다."), "{notice}");
+        assert!(notice.contains("자동 재시도하지 않으니"), "{notice}");
+        assert!(
+            notice.contains("현재 작업이 끝난 뒤 /compact 명령을 다시 실행해 주세요."),
+            "{notice}"
+        );
     }
 
     /// Every `ClaudeSlashPassthrough` variant in this file is a LOCAL-completing
