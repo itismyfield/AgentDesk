@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use crate::utils::format::safe_prefix;
+
 /// 50 GB threshold (bytes).
 pub const DISK_THRESHOLD_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 
@@ -133,9 +135,6 @@ pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
         });
     }
 
-    // Run: `cargo sweep --time <N>` in the workspace root. Output is parsed
-    // loosely for a "bytes freed" / "files removed" line; on parse miss we
-    // still report invocation success.
     let output = tokio::process::Command::new("cargo")
         .arg("sweep")
         .arg("--time")
@@ -144,8 +143,32 @@ pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
         .output()
         .await?;
 
+    const OUTPUT_EXCERPT_BYTES: usize = 512;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!(
+            "cargo sweep failed ({}): {}",
+            output.status,
+            safe_prefix(stderr.trim(), OUTPUT_EXCERPT_BYTES)
+        );
+    }
+
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let (removed_files, removed_bytes) = parse_cargo_sweep_output(&stdout);
+    if let Some(error) = stdout
+        .lines()
+        .find(|line| line.starts_with("[ERROR] ") || line.starts_with("[WARN] Failed to remove:"))
+    {
+        anyhow::bail!(
+            "cargo sweep reported an error: {}",
+            safe_prefix(error, OUTPUT_EXCERPT_BYTES)
+        );
+    }
+    let (removed_files, removed_bytes) = parse_cargo_sweep_output(&stdout).ok_or_else(|| {
+        anyhow::anyhow!(
+            "unrecognized cargo sweep output: {}",
+            safe_prefix(stdout.trim(), OUTPUT_EXCERPT_BYTES)
+        )
+    })?;
 
     Ok(SweepReport {
         target_exists: true,
@@ -195,30 +218,41 @@ fn measure_dir_size(dir: &Path) -> Result<u64> {
     Ok(total)
 }
 
-/// Parse `cargo sweep` stdout for summary lines. `cargo-sweep` prints a line
-/// like `Total bytes cleaned: 1234567890` and per-file remove lines; we match
-/// the former and count the latter.
-fn parse_cargo_sweep_output(stdout: &str) -> (u64, u64) {
+fn parse_cargo_sweep_output(stdout: &str) -> Option<(u64, u64)> {
     let mut removed_files = 0u64;
-    let mut removed_bytes = 0u64;
+    let mut removed_bytes = None;
     for line in stdout.lines() {
-        let lower = line.to_ascii_lowercase();
-        if lower.contains("removing") {
+        let line = line.strip_prefix("[INFO] ").unwrap_or(line);
+        if let Some(summary) = line.strip_prefix("Cleaned ") {
+            let (amount, _) = summary.split_once(" from ")?;
+            removed_bytes = Some(parse_cleaned_amount(amount)?);
+        } else if let Some(rest) = line.strip_prefix("Total bytes cleaned:") {
+            let amount = rest.split_whitespace().next()?.replace(['_', ','], "");
+            removed_bytes = Some(amount.parse().ok()?);
+        } else if line.to_ascii_lowercase().contains("removing") {
             removed_files = removed_files.saturating_add(1);
         }
-        if let Some(rest) = line.split("cleaned:").nth(1) {
-            // Accept either bare integer or human-readable variants; keep it simple.
-            if let Some(num) = rest
-                .trim()
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.replace(['_', ','], "").parse::<u64>().ok())
-            {
-                removed_bytes = num;
-            }
-        }
     }
-    (removed_files, removed_bytes)
+    Some((removed_files, removed_bytes?))
+}
+
+fn parse_cleaned_amount(amount: &str) -> Option<u64> {
+    if amount == "nothing" {
+        return Some(0);
+    }
+    let (value, unit) = amount.split_once(' ')?;
+    let power = match unit {
+        "B" => 0,
+        "KiB" => 1,
+        "MiB" => 2,
+        "GiB" => 3,
+        "TiB" => 4,
+        _ => return None,
+    };
+    let bytes = value.parse::<f64>().ok()? * 1024_f64.powi(power);
+    (0.0..u64::MAX as f64)
+        .contains(&bytes)
+        .then_some(bytes.round() as u64)
 }
 
 #[cfg(test)]
@@ -256,5 +290,147 @@ mod tests {
         assert_eq!(report.disk_usage_bytes, 17);
         assert!(report.threshold_triggered);
         assert!(!report.invoked_sweep);
+    }
+
+    #[cfg(unix)]
+    async fn with_fake_cargo_sweep(script: &str, check: impl FnOnce(Result<SweepReport>)) {
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use std::os::unix::fs::PermissionsExt;
+
+        const FIXTURE_MARKER: &str = ".adk-test-target-sweep";
+        let thread = std::thread::current();
+        let name = thread.name().expect("named libtest worker");
+        let workspace_root = std::env::current_dir().unwrap();
+        if workspace_root.join(FIXTURE_MARKER).is_file() {
+            check(
+                await_within(
+                    collect_and_sweep(Config {
+                        workspace_root,
+                        sweep_time_days: 30,
+                        disk_threshold_bytes: DISK_THRESHOLD_BYTES,
+                        dry_run: false,
+                    }),
+                    WAIT_CAP,
+                )
+                .await,
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::File::create(root.path().join(FIXTURE_MARKER)).unwrap();
+        std::fs::create_dir(root.path().join("target")).unwrap();
+        for program in ["cargo", "cargo-sweep"] {
+            let path = root.path().join(program);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(root.path())
+            .env("PATH", root.path())
+            .kill_on_drop(true);
+        let output = await_within(child.output(), WAIT_CAP).await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{name}: {stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed; 0 failed"), "{stdout}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_reports_nonzero_exit_and_stderr() {
+        with_fake_cargo_sweep(
+            "printf '[INFO] Cleaned nothing from target\\n'\n\
+             printf 'sweep could not remove artifact\\n' >&2\n\
+             exit 1",
+            |result| {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("exit status: 1"), "{error}");
+                assert!(error.contains("sweep could not remove artifact"), "{error}");
+            },
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_rejects_remove_warning_with_success_exit() {
+        with_fake_cargo_sweep(
+            "printf '[WARN] Failed to remove: \"target/debug/deps/example\" Permission denied\\n'\n\
+             printf '[INFO] Cleaned 1.50 GiB from \"target\"\\n'\n\
+             exit 0",
+            |result| {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("[WARN] Failed to remove:"), "{error}");
+                assert!(error.contains("Permission denied"), "{error}");
+            },
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_rejects_error_with_success_exit() {
+        with_fake_cargo_sweep(
+            "printf '%s\\n' '[ERROR] could not inspect target' '[INFO] Cleaned nothing from target'\n\
+             exit 0",
+            |result| {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("[ERROR] could not inspect target"), "{error}");
+            },
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_accepts_other_warning_with_success_exit() {
+        with_fake_cargo_sweep(
+            "printf '%s\\n' '[WARN] unrelated diagnostic' '[INFO] Cleaned 1.50 KiB from target'\n\
+             exit 0",
+            |result| {
+                let report = result.unwrap();
+                assert!(report.invoked_sweep);
+                assert_eq!(report.removed_bytes, 1536);
+            },
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_accepts_zero_removed() {
+        with_fake_cargo_sweep("printf '[INFO] Cleaned nothing from target\\n'", |result| {
+            let report = result.unwrap();
+            assert!(report.invoked_sweep);
+            assert_eq!((report.removed_files, report.removed_bytes), (0, 0));
+        })
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_records_reported_cleaned_bytes() {
+        with_fake_cargo_sweep(
+            "printf '[INFO] Cleaned 1.50 KiB from target\\n'",
+            |result| {
+                let report = result.unwrap();
+                assert!(report.invoked_sweep);
+                assert_eq!(report.removed_bytes, 1536);
+            },
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_rejects_unrecognized_output() {
+        with_fake_cargo_sweep("printf 'unexpected output\\n'", |result| {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("cargo sweep output"), "{error}");
+        })
+        .await;
     }
 }
