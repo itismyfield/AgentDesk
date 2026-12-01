@@ -439,3 +439,36 @@ fn manual_compact_cannot_supply_a_missing_turn_end_or_consume_a_pending_input() 
         assert!(!r.ready(), "pending {pending}");
     }
 }
+
+#[test]
+fn manual_compact_pairs_prompt_ids_only_when_both_rows_supply_one() {
+    use crate::services::tui_turn_state::idle_compaction_tests::manual_compaction;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for (command, output, expected) in [
+        (None, Some(json!("orchard")), true),
+        (Some(json!("orchard")), None, true),
+        (Some(json!("orchard")), Some(json!("pear")), false),
+        (Some(json!(7)), Some(json!("orchard")), false),
+    ] {
+        let r = Rig::new();
+        r.append(end_turn());
+        r.terminal();
+        let mut records = manual_compaction();
+        for (idx, id) in [(4, &command), (5, &output)] {
+            let row = records[idx].as_object_mut().unwrap();
+            match id {
+                Some(id) => {
+                    row.insert("promptId".into(), id.clone());
+                }
+                None => {
+                    row.remove("promptId");
+                }
+            }
+        }
+        for row in records {
+            r.append(row);
+        }
+        assert_eq!(r.ready(), expected, "{command:?} / {output:?}");
+    }
+}
