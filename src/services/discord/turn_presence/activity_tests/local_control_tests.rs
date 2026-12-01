@@ -88,10 +88,6 @@ fn assert_fast_echo_stays_idle(on: bool) {
 #[test]
 fn fast_on_ansi_echo_stays_idle_while_real_prompts_keep_their_turn() {
     assert_fast_echo_stays_idle(true);
-}
-
-#[test]
-fn fast_off_plain_echo_stays_idle_while_real_prompts_keep_their_turn() {
     assert_fast_echo_stays_idle(false);
 }
 
