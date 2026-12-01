@@ -676,6 +676,7 @@ async fn untrimmed_split_ledger_never_settles_the_body_after_a_dropped_blank_pie
                 epoch: 1,
                 local_retry: None,
                 notice_origin: None,
+                reply_to: None,
             });
             if serial == 0 {
                 append(LedgerEntry::Posted {

@@ -274,8 +274,8 @@ impl Fixture {
 
     async fn trimmed(channel: u64, bodies: &[&str]) -> Self {
         let evidence = (0, false, false, PostEvidence::Trimmed);
-        let (provider, prefix) = (ProviderKind::Claude, Some((0, true)));
-        Self::new_scoped(channel, provider, bodies, 0, None, prefix, evidence).await
+        let provider = ProviderKind::Claude;
+        Self::new_scoped(channel, provider, bodies, 0, None, None, evidence).await
     }
 
     async fn new_scoped(
