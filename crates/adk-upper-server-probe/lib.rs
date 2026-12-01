@@ -192,9 +192,11 @@ pub(crate) mod server {
     #[path = ""]
     pub(crate) mod maintenance {
         pub(crate) use agentdesk::server::maintenance::*;
+        pub(crate) use agentdesk::server::maintenance::MaintenanceJob;
         #[path = ""]
         pub(crate) mod storage_jobs {
             pub(crate) use agentdesk::server::maintenance::storage_jobs::*;
+            pub(crate) use agentdesk::server::maintenance::MaintenanceJob;
             agentdesk::__adk_upper_server_maintenance_storage_jobs_tests!();
         }
         agentdesk::__adk_upper_server_maintenance_registry_membership_tests!();
@@ -517,9 +519,9 @@ pub(crate) mod server {
         #[path = ""]
         pub(crate) mod etag {
             pub(crate) use agentdesk::server::routes::etag::*;
-            pub(crate) use axum::response::IntoResponse;
             pub(crate) use axum::http::HeaderMap;
             pub(crate) use axum::http::HeaderValue;
+            pub(crate) use axum::response::IntoResponse;
             pub(crate) use axum::http::StatusCode;
             pub(crate) use axum::http::header;
             agentdesk::__adk_upper_server_routes_etag_tests!();
@@ -611,8 +613,8 @@ pub(crate) mod server {
             #[path = ""]
             pub(crate) mod session_repair {
                 pub(crate) use agentdesk::server::routes::health_api::session_repair::*;
-                pub(crate) use axum::response::IntoResponse;
                 pub(crate) use crate::services::health_diagnostics::ChannelSessionState;
+                pub(crate) use axum::response::IntoResponse;
                 pub(crate) use axum::Json;
                 pub(crate) use axum::http::StatusCode;
                 pub(crate) use crate::services::discord::health;

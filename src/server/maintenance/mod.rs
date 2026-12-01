@@ -52,12 +52,22 @@ const CANCEL_TOMBSTONE_PRUNE_STARTUP_STAGGER: Duration = Duration::from_secs(20)
 /// retention sweep does not pile on top of the other storage jobs at boot.
 const PROMPT_MANIFEST_RETENTION_STARTUP_STAGGER: Duration = Duration::from_secs(45);
 
+macro_rules! __adk_probe_item_53_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct MaintenanceSchedule {
+$__vis0 struct MaintenanceSchedule {
     every: Duration,
     startup_stagger: Duration,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_53_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_53_1!(pub);
 
+macro_rules! __adk_probe_item_58_1 {
+    ($__vis0:vis) => {
 impl MaintenanceSchedule {
     pub(crate) const fn every(every: Duration, startup_stagger: Duration) -> Self {
         Self {
@@ -66,7 +76,7 @@ impl MaintenanceSchedule {
         }
     }
 
-    fn every_ms(self) -> i64 {
+    $__vis0 fn every_ms(self) -> i64 {
         duration_millis_i64(self.every)
     }
 
@@ -74,12 +84,26 @@ impl MaintenanceSchedule {
         duration_millis_i64(self.startup_stagger)
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_58_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_58_1!(pub);
 
-pub(crate) trait MaintenanceJob: Send + Sync {
+macro_rules! __adk_probe_item_75_1 {
+    ($__vis0:vis) => {
+$__vis0 trait MaintenanceJob: Send + Sync {
     fn name(&self) -> &'static str;
     fn schedule(&self) -> MaintenanceSchedule;
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a>;
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_75_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_75_1!(pub);
 
 macro_rules! __adk_probe_item_82_1 {
     ($__vis0:vis) => {

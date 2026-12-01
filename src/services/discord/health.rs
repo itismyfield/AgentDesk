@@ -23,7 +23,15 @@ use crate::services::provider::ProviderKind;
 pub(in crate::services::discord) mod boot_hold;
 mod consumer_ports;
 pub(super) use consumer_ports::registry_for;
-pub(crate) use consumer_ports::resume_ports;
+macro_rules! __adk_probe_item_26_1 {
+    ($__vis0:vis) => {
+$__vis0 use consumer_ports::resume_ports;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_26_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_26_1!(pub);
 mod headless_turn;
 pub(in crate::services::discord) mod liveness_authority;
 pub(in crate::services::discord) mod mailbox;
@@ -441,7 +449,7 @@ impl UtilityBotUserIdResolution {
 }
 
 macro_rules! __adk_probe_item_429_1 {
-    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis, $__vis4:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis, $__vis4:vis, $__vis5:vis) => {
 impl HealthRegistry {
     #[cfg(test)]
     pub(in crate::services::discord) fn age_for_tests(&mut self, seconds: i64) {
@@ -487,8 +495,8 @@ impl HealthRegistry {
     }
 
     /// Test-only: installs a utility-bot client pointed at a mock Discord.
-    #[cfg(test)]
-    pub(crate) async fn set_utility_bot_http_for_tests(
+    #[cfg(any(test, feature = "test-support"))]
+    $__vis0 async fn set_utility_bot_http_for_tests(
         &self,
         role: UtilityBotRole,
         http: Arc<serenity::Http>,
@@ -511,17 +519,17 @@ impl HealthRegistry {
         self.utility_bot_http_clone(UtilityBotRole::Announce).await
     }
 
-    $__vis0 async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
+    $__vis1 async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Standby)
             .await;
     }
 
-    $__vis1 async fn register_worker(&self, name: String, shared: Arc<SharedData>) {
+    $__vis2 async fn register_worker(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Worker)
             .await;
     }
 
-    $__vis2 async fn all_providers_are_standby(&self) -> bool {
+    $__vis3 async fn all_providers_are_standby(&self) -> bool {
         let providers = self.providers.lock().await;
         !providers.is_empty()
             && providers
@@ -538,7 +546,7 @@ impl HealthRegistry {
             .collect()
     }
 
-    $__vis3 async fn register(&self, name: String, shared: Arc<SharedData>) {
+    $__vis4 async fn register(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Gateway)
             .await;
     }
@@ -698,7 +706,7 @@ impl HealthRegistry {
     }
 
     /// Bot token hashes of the runtimes registered under `provider`, sorted and deduplicated.
-    $__vis4 async fn registered_token_hashes(&self, provider: &ProviderKind) -> Vec<String> {
+    $__vis5 async fn registered_token_hashes(&self, provider: &ProviderKind) -> Vec<String> {
         let mut hashes: Vec<String> = self
             .providers
             .lock()
@@ -1013,9 +1021,9 @@ impl HealthRegistry {
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_429_1!(pub(crate), pub(crate), pub(crate), pub(crate), pub(crate));
+__adk_probe_item_429_1!(pub(crate), pub(crate), pub(crate), pub(crate), pub(crate), pub(crate));
 #[cfg(feature = "test-support")]
-__adk_probe_item_429_1!(pub, pub, pub, pub, pub);
+__adk_probe_item_429_1!(pub, pub, pub, pub, pub, pub);
 
 #[cfg(test)]
 #[path = "health/registry_tests.rs"]

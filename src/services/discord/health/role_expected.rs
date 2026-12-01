@@ -12,7 +12,7 @@ pub(crate) fn standby_is_role_expected(cluster: &ClusterConfig) -> bool {
 macro_rules! __adk_probe_item_12_1 {
     ($__vis0:vis) => {
 $__vis0 fn configured_runner() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(runner) = TEST_OVERRIDE.with(std::cell::Cell::get) {
         return runner;
     }
@@ -65,14 +65,22 @@ __adk_probe_item_29_1!(pub(crate));
 #[cfg(feature = "test-support")]
 __adk_probe_item_29_1!(pub);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Restores the previous override on drop; thread-local so concurrent tests keep their own.
-#[cfg(test)]
-pub(crate) struct ConfiguredRunnerOverride(Option<bool>);
+macro_rules! __adk_probe_item_59_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 struct ConfiguredRunnerOverride(Option<bool>);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_59_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_59_1!(pub);
 
 macro_rules! __adk_probe_item_62_1 {
     ($__vis0:vis) => {
@@ -87,7 +95,7 @@ __adk_probe_item_62_1!(pub(crate));
 #[cfg(feature = "test-support")]
 __adk_probe_item_62_1!(pub);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for ConfiguredRunnerOverride {
     fn drop(&mut self) {
         TEST_OVERRIDE.with(|cell| cell.set(self.0));

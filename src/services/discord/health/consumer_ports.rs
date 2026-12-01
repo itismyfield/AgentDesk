@@ -286,7 +286,9 @@ impl ResumeRuntimePort for HealthRegistry {
     }
 }
 
-pub(crate) fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_, HealthRegistry> {
+macro_rules! __adk_probe_item_289_1 {
+    ($__vis0:vis) => {
+$__vis0 fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_, HealthRegistry> {
     ResumePorts {
         registry,
         host_refusal: |pool, provider, channel, key, tmux| {
@@ -296,6 +298,12 @@ pub(crate) fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_,
         },
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_289_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_289_1!(pub);
 
 pub(in crate::services::discord) fn registry_for(
     shared: &SharedData,
