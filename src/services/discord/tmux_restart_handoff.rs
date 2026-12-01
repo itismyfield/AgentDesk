@@ -926,6 +926,7 @@ mod retirement_await {
     }
 
     impl HeldAwait {
+        #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
         pub fn new(site: &'static str) -> Self {
             Self {
                 site,

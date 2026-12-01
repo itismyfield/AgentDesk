@@ -114,9 +114,9 @@ pub(super) fn clear_local_session_state(
 
 #[path = "retry_state/delivery_rewind.rs"]
 mod delivery_rewind;
-#[cfg(test)]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub(super) use delivery_rewind::sync_terminal_error_delivery_state;
-#[cfg(test)]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 use delivery_rewind::{
     DeliveryRewindPersistOutcome, persist_reclaim_delivery_rewind,
     persist_terminal_error_delivery_rewind, refresh_delivery_rewind_state,

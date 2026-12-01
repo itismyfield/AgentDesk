@@ -17,7 +17,7 @@ impl<'a, const MAX_BYTES: usize> HeadlessSessionRoutingKey<'a, MAX_BYTES> {
             .then_some(Self(value))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn as_str(self) -> &'a str {
         self.0
     }

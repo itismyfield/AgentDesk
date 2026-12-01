@@ -23,14 +23,14 @@ pub use identity::clear_inflight_state_for_captured_episode;
 
 pub use self::abandon::request_inflight_abandon_for_captured_episode;
 pub use self::abandon::request_inflight_abandon_if_matches;
-#[cfg(test)]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub(crate) use self::abandon::request_inflight_abandon_if_matches_zero_owned;
-#[cfg(test)]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub(super) use self::abandon::{
     request_inflight_abandon_if_matches_in_root,
     request_inflight_abandon_if_matches_zero_owned_in_root, row_has_finalizable_placeholder,
 };
-#[cfg(test)]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub(super) use self::identity::clear_inflight_state_if_matches_identity_in_root;
 pub(super) use self::identity::{
     clear_inflight_state_if_matches_identity_returning_row_in_root,

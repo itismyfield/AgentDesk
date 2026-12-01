@@ -4,7 +4,7 @@ pub(crate) use crate::services::engine_runtime::relay_state::FrontierPublication
 pub use crate::services::engine_runtime::relay_state::RelayFrontierToken;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
-#[cfg(test)]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 use std::sync::atomic::Ordering;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 thread_local! {

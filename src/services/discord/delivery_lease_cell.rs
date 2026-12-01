@@ -115,7 +115,7 @@ impl PositiveByteRange {
 pub(in crate::services::discord) struct PermitId(u64);
 
 impl PermitId {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn for_test(value: u64) -> Self {
         Self(value)
     }
@@ -129,12 +129,12 @@ pub(in crate::services::discord) struct ZeroWidthPermit {
 }
 
 impl ZeroWidthPermit {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn for_test(permit_id: PermitId) -> Self {
         Self { permit_id }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn permit_id(self) -> PermitId {
         self.permit_id
     }

@@ -394,7 +394,7 @@ fn planned_restart_retention_secs(restart_mode: InflightRestartMode) -> u64 {
     }
 }
 
-#[cfg(test)]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub(super) use super::stale_read_test_support::set_test_tmux_alive_override;
 
 /// A stale row is kept unless tmux confirms its pane dead; another host keeps it too.
@@ -869,10 +869,12 @@ pub(super) mod receipt_test_events {
                 .push(format!("{}:{channel}:{user}:{reason}", provider.as_str()))
         });
     }
+    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn take() -> Vec<String> {
         EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
     }
     #[cfg(unix)]
+    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn reap_after_snapshot(
         root: &std::path::Path,
         entered: std::sync::mpsc::SyncSender<()>,
@@ -891,7 +893,7 @@ pub(super) mod receipt_test_events {
         )
     }
 }
-#[cfg(test)]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub(in crate::services::discord) use custody_notice::custody_notice_text;
 #[cfg(test)]
 mod boot_custody_tests;

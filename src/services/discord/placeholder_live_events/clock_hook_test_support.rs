@@ -10,8 +10,10 @@ pub(super) fn offset() -> Duration {
     OFFSET.get()
 }
 
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub struct Guard(Duration);
 impl Guard {
+    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn new() -> Self {
         let previous = OFFSET.replace(Duration::ZERO);
         Self(previous)
@@ -23,6 +25,7 @@ impl Drop for Guard {
     }
 }
 
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub fn aged_stamp(state: &mut StatusPanelState, age: Duration) -> Instant {
     let recorded = panel_now();
     for slot in &mut state.tasks {

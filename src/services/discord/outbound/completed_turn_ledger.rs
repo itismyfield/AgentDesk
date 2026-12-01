@@ -35,7 +35,7 @@
 #[cfg(unix)]
 pub mod o_pending;
 
-#[cfg(test)]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 use std::collections::HashMap;
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashSet;

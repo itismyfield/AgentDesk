@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix))] // cfg-test-in-crate: allow only this crate's own tests use it
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
 

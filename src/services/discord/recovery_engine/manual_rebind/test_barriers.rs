@@ -29,10 +29,10 @@ fn episode_authority_held_barrier_slot() -> &'static Mutex<Option<EpisodeAuthori
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub struct PostAdoptionClaimBarrierGuard(Option<PostAdoptionClaimBarrier>);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub struct EpisodeAuthorityHeldBarrierGuard(Option<EpisodeAuthorityHeldBarrier>);
 
 #[cfg(any(test, feature = "test-support"))]
@@ -53,7 +53,7 @@ impl Drop for EpisodeAuthorityHeldBarrierGuard {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub fn install_post_adoption_claim_barrier(
     barrier: PostAdoptionClaimBarrier,
 ) -> PostAdoptionClaimBarrierGuard {
@@ -64,7 +64,7 @@ pub fn install_post_adoption_claim_barrier(
     PostAdoptionClaimBarrierGuard(previous)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
 pub fn install_episode_authority_held_barrier(
     barrier: EpisodeAuthorityHeldBarrier,
 ) -> EpisodeAuthorityHeldBarrierGuard {

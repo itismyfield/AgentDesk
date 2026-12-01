@@ -147,6 +147,7 @@ pub(in crate::services::discord) mod chunk_transport_test_hook {
 
     static EDIT_HOOK: LazyLock<Mutex<Option<ChunkEditHook>>> = LazyLock::new(|| Mutex::new(None));
 
+    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub struct Guard;
 
     impl Drop for Guard {
@@ -155,6 +156,7 @@ pub(in crate::services::discord) mod chunk_transport_test_hook {
         }
     }
 
+    #[cfg(test)] // cfg-test-in-crate: allow only this crate's own tests use it
     pub fn install(edit: ChunkEditHook) -> Guard {
         *EDIT_HOOK.lock().unwrap_or_else(|error| error.into_inner()) = Some(edit);
         Guard
