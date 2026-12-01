@@ -6,8 +6,8 @@ use super::args::{
     ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs,
     DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs,
     IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, QueryAction, QueryArgs,
-    QwenTmuxWrapperArgs, ReportProvider, RestartDcserverArgs, ReviewDecisionArgs,
-    ReviewVerdictArgs, SendArgs, SendToAgentArgs, ShowAction, TmuxWrapperArgs,
+    QwenTmuxWrapperArgs, ReportProvider, RestartDcserverArgs, ReviewDecisionArgs, SendArgs,
+    SendToAgentArgs, ShowAction, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -65,7 +65,6 @@ fn command_supports_json(command: &Commands) -> bool {
         // that honour a `--json` toggle.
         Commands::Send(_)
         | Commands::SendToAgent(_)
-        | Commands::ReviewVerdict(_)
         | Commands::ReviewDecision(_)
         | Commands::Docs(_)
         | Commands::Decision(_)
@@ -204,21 +203,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             !no_prefix,
             expect_reply,
             start_turn,
-        ))),
-        Commands::ReviewVerdict(ReviewVerdictArgs {
-            dispatch_id,
-            verdict,
-            notes,
-            feedback,
-            provider,
-            commit,
-        }) => exit_for_cli(super::direct::run_async(super::direct::cmd_review_verdict(
-            &dispatch_id,
-            &verdict,
-            notes.as_deref(),
-            feedback.as_deref(),
-            provider.as_deref(),
-            commit.as_deref(),
         ))),
         Commands::ReviewDecision(ReviewDecisionArgs {
             card_id,

@@ -112,28 +112,6 @@ pub(crate) struct SendToAgentArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct ReviewVerdictArgs {
-    /// Review dispatch ID
-    #[arg(long = "dispatch")]
-    pub(crate) dispatch_id: String,
-    /// Verdict: pass, improve, rework, reject, approved
-    #[arg(long = "verdict")]
-    pub(crate) verdict: String,
-    /// Optional verdict notes
-    #[arg(long)]
-    pub(crate) notes: Option<String>,
-    /// Optional detailed feedback
-    #[arg(long)]
-    pub(crate) feedback: Option<String>,
-    /// Reviewer provider id for counter-model reviews
-    #[arg(long)]
-    pub(crate) provider: Option<String>,
-    /// Reviewed commit SHA
-    #[arg(long)]
-    pub(crate) commit: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct ReviewDecisionArgs {
     /// Kanban card ID
     #[arg(long = "card")]

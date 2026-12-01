@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 48
-- Commands including nested subcommands: 92
+- Top-level commands: 47
+- Commands including nested subcommands: 91
 
 ## Global options
 
@@ -38,7 +38,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord-senddm`](#agentdesk-discord-senddm) | Deprecated: send a direct message to a Discord user | deprecated |
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message without HTTP server dependency |  |
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send a trigger-capable agent handoff through the announce bot |  |
-| [`agentdesk review-verdict`](#agentdesk-review-verdict) | Submit a review verdict without HTTP server dependency |  |
 | [`agentdesk review-decision`](#agentdesk-review-decision) | Submit a review decision without HTTP server dependency |  |
 | [`agentdesk docs`](#agentdesk-docs) | Read API documentation without HTTP server dependency |  |
 | [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
@@ -265,21 +264,6 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 | `--no-prefix` | flag |  | Send the body without the automatic handoff prefix |
 | `--expect-reply <EXPECT_REPLY>` (required) | `true`, `false` |  | Required: `true` → 회신 필수, `false` → 회신 불필요. |
 | `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting an announce message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default announce-post behavior. |
-
-## `agentdesk review-verdict`
-
-Submit a review verdict without HTTP server dependency
-
-Usage: `agentdesk review-verdict [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--dispatch <DISPATCH_ID>` (required) | `String` |  | Review dispatch ID |
-| `--verdict <VERDICT>` (required) | `String` |  | Verdict: pass, improve, rework, reject, approved |
-| `--notes <NOTES>` | `String` |  | Optional verdict notes |
-| `--feedback <FEEDBACK>` | `String` |  | Optional detailed feedback |
-| `--provider <PROVIDER>` | `String` |  | Reviewer provider id for counter-model reviews |
-| `--commit <COMMIT>` | `String` |  | Reviewed commit SHA |
 
 ## `agentdesk review-decision`
 

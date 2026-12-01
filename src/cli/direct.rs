@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -361,39 +361,6 @@ pub(crate) async fn cmd_send_to_agent(
         .await
         .map_err(|error| error.one_line())?;
         Ok(response.to_value())
-    })
-    .await
-}
-
-pub(crate) async fn cmd_review_verdict(
-    dispatch_id: &str,
-    verdict: &str,
-    notes: Option<&str>,
-    feedback: Option<&str>,
-    provider: Option<&str>,
-    commit: Option<&str>,
-) -> Result<(), String> {
-    run_command(false, true, |state| async move {
-        let body = crate::services::review_decision::SubmitVerdictBody {
-            dispatch_id: dispatch_id.to_string(),
-            overall: verdict.to_string(),
-            items: None,
-            notes: notes.map(str::to_string),
-            feedback: feedback.map(str::to_string),
-            commit: commit.map(str::to_string),
-            provider: provider.map(str::to_string),
-        };
-        let (status, body) = match crate::server::routes::review_verdict::submit_verdict(
-            State(state),
-            HeaderMap::new(),
-            Json(body),
-        )
-        .await
-        {
-            Ok((status, body)) => (status, body),
-            Err(error) => (error.status(), Json(error.to_json_value())),
-        };
-        route_json(status, body)
     })
     .await
 }

@@ -50,8 +50,6 @@ pub(crate) enum Commands {
     Send(SendArgs),
     /// Send a trigger-capable agent handoff through the announce bot
     SendToAgent(SendToAgentArgs),
-    /// Submit a review verdict without HTTP server dependency
-    ReviewVerdict(ReviewVerdictArgs),
     /// Submit a review decision without HTTP server dependency
     ReviewDecision(ReviewDecisionArgs),
     /// Read API documentation without HTTP server dependency
@@ -630,6 +628,7 @@ mod tests {
             "terminations",
             "github-sync",
             "auto-queue",
+            "review-verdict",
         ] {
             match Cli::try_parse_from(["agentdesk", name]) {
                 Err(error) if error.kind() == ErrorKind::InvalidSubcommand => {}
@@ -659,7 +658,6 @@ mod tests {
             "discord-senddm",
             "send",
             "send-to-agent",
-            "review-verdict",
             "review-decision",
             "docs",
             "turn-lease",
