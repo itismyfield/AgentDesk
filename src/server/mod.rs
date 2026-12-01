@@ -1639,26 +1639,12 @@ fn message_outbox_failure_action(retry_count: i64) -> MessageOutboxFailureAction
 
 #[cfg(test)]
 mod message_outbox_retry_tests {
-    use super::outbox_delivery_alert::outbox_alert_snippet;
     use super::{
         MessageOutboxFailureAction, MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once,
         is_terminal_turn_delivery_outbox_source, mark_message_outbox_sent_pg,
         message_outbox_failure_action, session_can_be_released_for_terminal_outbox_failure,
     };
     use sqlx::Row as _;
-
-    #[test]
-    fn outbox_alert_snippet_truncates_and_handles_empty() {
-        assert_eq!(outbox_alert_snippet("  hello  "), "hello");
-        assert_eq!(outbox_alert_snippet("   "), "(빈 내용)");
-        let long: String = "a".repeat(200);
-        let snippet = outbox_alert_snippet(&long);
-        assert!(
-            snippet.chars().count() <= 121,
-            "120 content chars + one ellipsis"
-        );
-        assert!(snippet.ends_with('…'));
-    }
 
     /// Via the hourly `relay_signal_alerter` entry point, a breached signal is reported (WARN and
     /// event, see the `relay_signal_alert` tests) and never becomes an outbox row.

@@ -9,21 +9,6 @@
 
 use super::PendingMessageOutboxRow;
 
-/// Truncate outbox content to a compact snippet for the quality event payload —
-/// never echo a full (possibly large) failed message.
-pub(super) fn outbox_alert_snippet(content: &str) -> String {
-    const MAX: usize = 120;
-    let trimmed = content.trim();
-    let mut snippet: String = trimmed.chars().take(MAX).collect();
-    if trimmed.chars().count() > MAX {
-        snippet.push('…');
-    }
-    if snippet.is_empty() {
-        snippet.push_str("(빈 내용)");
-    }
-    snippet
-}
-
 /// A message hit its terminal (non-retryable) outbox failure. Emits a structured
 /// warn (relay-standard `channel_id` / `session_key` keys) and an
 /// `outbox_delivery_failed` quality event (0012 enum). Both are non-DB, so the
@@ -34,7 +19,6 @@ pub(super) fn note_terminal_outbox_delivery_failure(
     error_text: &str,
 ) {
     let channel_id = row.target.strip_prefix("channel:").map(str::to_string);
-    let content_snippet = outbox_alert_snippet(&row.content);
 
     tracing::warn!(
         outbox_id = row.id,
@@ -61,7 +45,6 @@ pub(super) fn note_terminal_outbox_delivery_failure(
                 "target": row.target,
                 "reason": error_text,
                 "session_key": row.session_key,
-                "content_snippet": content_snippet,
             }),
         },
     );
@@ -109,10 +92,7 @@ mod tests {
         assert_eq!(recorded.len(), 2, "{recorded:?}");
         for event in recorded {
             assert_eq!(event.payload["channel_id"], "123");
-            assert_eq!(
-                event.payload["payload"]["content_snippet"],
-                "undeliverable body"
-            );
+            assert!(event.payload["payload"].get("content_snippet").is_none());
         }
     }
 }
