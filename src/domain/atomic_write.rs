@@ -44,11 +44,49 @@ pub struct Published;
 #[derive(Debug)]
 pub struct PreparedWrite<'a> {
     target: &'a Path,
-    temp: PathBuf,
     file: fs::File,
+    // Close the file before trying to remove its path on drop.
+    temp: UnpublishedTemp,
+}
+
+#[derive(Debug)]
+struct UnpublishedTemp {
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for UnpublishedTemp {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 pub fn prepare<'a>(path: &'a Path, data: &str) -> Result<PreparedWrite<'a>, NotPublished> {
+    prepare_file(path, data, None)
+}
+
+pub(crate) fn prepare_with_permissions<'a>(
+    path: &'a Path,
+    data: &str,
+    permissions: fs::Permissions,
+) -> Result<PreparedWrite<'a>, NotPublished> {
+    prepare_file(path, data, Some(permissions))
+}
+
+fn create_temp(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+}
+
+fn prepare_file<'a>(
+    path: &'a Path,
+    data: &str,
+    permissions: Option<fs::Permissions>,
+) -> Result<PreparedWrite<'a>, NotPublished> {
     if let Some(parent) = path.parent() {
         #[cfg(test)]
         tests::inject(path, Stage::CreateDir).map_err(|error| Stage::CreateDir.failed(error))?;
@@ -56,15 +94,24 @@ pub fn prepare<'a>(path: &'a Path, data: &str) -> Result<PreparedWrite<'a>, NotP
     }
     let unique = uuid::Uuid::new_v4().simple();
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let temp = path.with_file_name(format!(".{file_name}.{unique}.tmp"));
+    let temp_path = path.with_file_name(format!(".{file_name}.{unique}.tmp"));
     #[cfg(test)]
     tests::inject(path, Stage::CreateTemp).map_err(|error| Stage::CreateTemp.failed(error))?;
-    let file = fs::File::create(&temp).map_err(|error| Stage::CreateTemp.failed(error))?;
+    let file = create_temp(&temp_path).map_err(|error| Stage::CreateTemp.failed(error))?;
     let mut prepared = PreparedWrite {
         target: path,
-        temp,
         file,
+        temp: UnpublishedTemp {
+            path: temp_path,
+            published: false,
+        },
     };
+    if let Some(permissions) = permissions {
+        prepared
+            .file
+            .set_permissions(permissions)
+            .map_err(|error| Stage::CreateTemp.failed(error))?;
+    }
     #[cfg(test)]
     tests::inject(path, Stage::Write).map_err(|error| Stage::Write.failed(error))?;
     prepared
@@ -82,12 +129,13 @@ pub fn prepare<'a>(path: &'a Path, data: &str) -> Result<PreparedWrite<'a>, NotP
 
 impl PreparedWrite<'_> {
     /// Only rename publishes the whole file; parent sync is deliberately separate.
-    pub fn publish(self) -> Result<Published, NotPublished> {
+    pub fn publish(mut self) -> Result<Published, NotPublished> {
         #[cfg(test)]
         tests::inject(self.target, Stage::Rename).map_err(|error| Stage::Rename.failed(error))?;
         #[cfg(any(test, feature = "test-support"))]
-        rename_fault::before(self.target, &self.temp);
-        let renamed = fs::rename(&self.temp, self.target);
+        rename_fault::before(self.target, &self.temp.path);
+        let renamed = fs::rename(&self.temp.path, self.target);
+        self.temp.published = renamed.is_ok();
         #[cfg(any(test, feature = "test-support"))]
         rename_fault::after(self.target, &renamed);
         renamed
