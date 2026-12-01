@@ -69,6 +69,9 @@ async fn preferred_holder_at_boot_enters_standby_before_first_poll_pg() {
         matches!(outcome, Ok(GatewayLeaseOutcome::Standby)),
         "confirmed preferred holder must settle before the first 5s poll"
     );
+    let view = shared.restart.gateway_lease_diagnostics.projection();
+    assert_eq!(view.last_result, Some(LeaseResult::Held));
+    assert!(!view.results.contains_key(&LeaseResult::Waiting));
     assert!(!observability_logs(reader).contains("still waiting after"));
 }
 
