@@ -687,8 +687,6 @@ mod tests {
             RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
         let shared = make_shared_data_for_tests_with_storage(None);
         assert_engine_runtime_identity(&shared);
-        assert!(std::ptr::eq(&shared.mailboxes, &shared.engine.mailboxes));
-        assert!(shared.engine.mailboxes.snapshot_all().await.is_empty());
         assert!(shared.engine.core.lock().await.sessions.is_empty());
         assert!(shared.engine.mailboxes.snapshot_all().await.is_empty());
         let channel = ChannelId::new(8_192_101);
