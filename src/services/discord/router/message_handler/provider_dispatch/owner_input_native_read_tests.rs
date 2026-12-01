@@ -131,7 +131,22 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let mut rig = IntakeRig::turn_start_stored(id, pool.clone(), ORIGIN).await;
+    // The earlier Bound record remains the channel's: the waiting routine names its own live pane.
+    let mut rig = if host.is_some() {
+        let label = format!("a1-rollback-{id}");
+        IntakeRig::build_labeled(
+            id,
+            true,
+            ProviderKind::Claude,
+            Some(pool.clone()),
+            Some(true),
+            (Some(ORIGIN), Some(&label)),
+            None,
+        )
+        .await
+    } else {
+        IntakeRig::turn_start_stored(id, pool.clone(), ORIGIN).await
+    };
     if host.is_some() {
         Arc::get_mut(&mut rig.shared)
             .unwrap()
