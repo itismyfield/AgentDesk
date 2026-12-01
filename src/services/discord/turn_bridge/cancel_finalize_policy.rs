@@ -163,53 +163,34 @@ mod dispatch_kind_tests {
 
     #[test]
     fn marks_auto_queue_context() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(
+        for (context, kind, expected) in [
+            (
                 Some(r#"{"auto_queue":true,"worktree_path":"/tmp/wt"}"#),
                 Some("implementation"),
+                Some("auto_queue"),
             ),
-            Some("auto_queue")
-        );
-    }
-
-    #[test]
-    fn marks_nested_auto_queue_context_to_match_slo_sql_filter() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(
+            (
                 Some(r#"{"phase_gate":{"auto_queue":true}}"#),
                 Some("implementation"),
+                Some("auto_queue"),
             ),
-            Some("auto_queue")
-        );
-    }
-
-    #[test]
-    fn marks_review_decision_type() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(None, Some("review-decision")),
-            Some("review_decision")
-        );
-    }
-
-    #[test]
-    fn auto_queue_takes_precedence_over_review_decision_type() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(
+            (None, Some("review-decision"), Some("review_decision")),
+            (
                 Some(r#"{"auto_queue":true}"#),
                 Some("review-decision"),
+                Some("auto_queue"),
             ),
-            Some("auto_queue")
-        );
+            (None, None, None),
+            (Some(r#"{"auto_queue":false}"#), Some("review"), None),
+        ] {
+            assert_eq!(
+                classify_turn_finished_dispatch_kind(context, kind),
+                expected,
+                "context={context:?}, kind={kind:?}"
+            );
+        }
     }
 
-    #[test]
-    fn keeps_interactive_unclassified() {
-        assert_eq!(classify_turn_finished_dispatch_kind(None, None), None);
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(Some(r#"{"auto_queue":false}"#), Some("review")),
-            None
-        );
-    }
 }
 
 #[cfg(test)]
