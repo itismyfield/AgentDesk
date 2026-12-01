@@ -510,6 +510,25 @@ impl BridgeClaim {
     }
 }
 
+/// The direct turn's owning agent by the same evidence a session hook uses, including the
+/// parent channel this process confirmed for a thread.
+async fn direct_turn_agent_id(
+    pool: &sqlx::PgPool,
+    session_key: &str,
+    channel: ChannelId,
+) -> Option<String> {
+    let channel_id = channel.get().to_string();
+    let parent_channel_id = crate::services::discord::session_runtime::known_thread_parent(channel)
+        .map(|parent| parent.to_string());
+    let evidence = crate::db::session_agent_resolution::SessionAgentEvidence {
+        session_key: Some(session_key),
+        channel_id: Some(&channel_id),
+        parent_channel_id: parent_channel_id.as_deref(),
+        ..Default::default()
+    };
+    crate::db::session_agent_resolution::resolve_session_agent_pg(pool, evidence).await
+}
+
 pub(in crate::services::discord::tui_prompt_relay) async fn capture(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -586,6 +605,7 @@ pub(in crate::services::discord::tui_prompt_relay) async fn capture(
     drop(locked);
     let mut pg_pin = witness.pg_pin.clone();
     if let (Some(pool), Some(session_key)) = (shared.pg_pool.as_ref(), row.session_key.as_deref()) {
+        let agent_id = direct_turn_agent_id(pool, session_key, channel).await;
         pg_pin = Some(
             session_actor::upsert_hook_session_with_actor_pin_pg(
                 pool,
@@ -596,7 +616,7 @@ pub(in crate::services::discord::tui_prompt_relay) async fn capture(
                     channel_id: Some(&channel.get().to_string()),
                     turn_start_nonce: row.turn_nonce.as_deref(),
                     instance_id: None,
-                    agent_id: None,
+                    agent_id: agent_id.as_deref(),
                     session_info: None,
                     model: None,
                     tokens: None,
