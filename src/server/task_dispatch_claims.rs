@@ -412,7 +412,7 @@ fn clean_optional(value: Option<&str>) -> Option<String> {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_task_dispatch_claims_task_dispatch_claims_pg_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 pub(crate) mod task_dispatch_claims_pg_tests {
     use super::*;
@@ -544,14 +544,14 @@ pub(crate) mod task_dispatch_claims_pg_tests {
                 .any(|reason| reason.contains("missing label"))
         );
 
-        let status: String = sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $__dollar1")
+        let status: String = sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $1")
             .bind("disp-ok")
             .fetch_one(&pool)
             .await
             .unwrap();
         assert_eq!(status, "dispatched");
         let diagnostics: Option<Value> =
-            sqlx::query_scalar("SELECT routing_diagnostics FROM task_dispatches WHERE id = $__dollar1")
+            sqlx::query_scalar("SELECT routing_diagnostics FROM task_dispatches WHERE id = $1")
                 .bind("disp-skip")
                 .fetch_one(&pool)
                 .await
@@ -755,7 +755,7 @@ pub(crate) mod task_dispatch_claims_pg_tests {
                 .iter()
                 .any(|reason| reason.contains("exhausted"))
         );
-        let status: String = sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $__dollar1")
+        let status: String = sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $1")
             .bind("disp-work")
             .fetch_one(&pool)
             .await
@@ -821,7 +821,7 @@ pub(crate) mod task_dispatch_claims_pg_tests {
                 .iter()
                 .any(|reason| reason.contains("exhausted"))
         );
-        let status: String = sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $__dollar1")
+        let status: String = sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $1")
             .bind("disp-work")
             .fetch_one(&pool)
             .await
@@ -921,7 +921,7 @@ pub(crate) mod task_dispatch_claims_pg_tests {
             "dispatched",
         )
         .await;
-        sqlx::query("UPDATE task_dispatches SET claim_expires_at = NULL WHERE id = $__dollar1")
+        sqlx::query("UPDATE task_dispatches SET claim_expires_at = NULL WHERE id = $1")
             .bind("disp-holder")
             .execute(&pool)
             .await
@@ -1038,7 +1038,7 @@ pub(crate) mod task_dispatch_claims_pg_tests {
         );
 
         let (status, claim_owner): (String, Option<String>) =
-            sqlx::query_as("SELECT status, claim_owner FROM task_dispatches WHERE id = $__dollar1")
+            sqlx::query_as("SELECT status, claim_owner FROM task_dispatches WHERE id = $1")
                 .bind("disp-offline-owner")
                 .fetch_one(&pool)
                 .await
@@ -1046,7 +1046,7 @@ pub(crate) mod task_dispatch_claims_pg_tests {
         assert_eq!(status, "pending");
         assert_eq!(claim_owner, None);
         let diagnostics: Option<Value> =
-            sqlx::query_scalar("SELECT routing_diagnostics FROM task_dispatches WHERE id = $__dollar1")
+            sqlx::query_scalar("SELECT routing_diagnostics FROM task_dispatches WHERE id = $1")
                 .bind("disp-offline-owner")
                 .fetch_one(&pool)
                 .await
@@ -1225,7 +1225,7 @@ pub(crate) mod task_dispatch_claims_pg_tests {
         .unwrap(); // agentdesk-audit: allow-unwrap — PG test fixture; a broken step must fail the test
 
         let (status, claim_owner): (String, Option<String>) =
-            sqlx::query_as("SELECT status, claim_owner FROM task_dispatches WHERE id = $__dollar1")
+            sqlx::query_as("SELECT status, claim_owner FROM task_dispatches WHERE id = $1")
                 .bind(dispatch_id)
                 .fetch_one(pool)
                 .await
@@ -1267,9 +1267,9 @@ pub(crate) mod task_dispatch_claims_pg_tests {
                 last_heartbeat_at, started_at, updated_at
              )
              VALUES (
-                $__dollar1, $__dollar2, 'worker', 'worker', 'online',
-                jsonb_build_array($__dollar3::TEXT), '{\"providers\":[\"codex\"]}'::jsonb,
-                NOW() - ($__dollar4::BIGINT * INTERVAL '1 second'), NOW(), NOW()
+                $1, $2, 'worker', 'worker', 'online',
+                jsonb_build_array($3::TEXT), '{\"providers\":[\"codex\"]}'::jsonb,
+                NOW() - ($4::BIGINT * INTERVAL '1 second'), NOW(), NOW()
              )",
         )
         .bind(instance_id)
@@ -1318,8 +1318,8 @@ pub(crate) mod task_dispatch_claims_pg_tests {
                 dispatch_id, expires_at
              )
              VALUES (
-                'ue_editor', $__dollar1, $__dollar2, 0, $__dollar3, $__dollar4,
-                NOW() + ($__dollar5::BIGINT * INTERVAL '1 second')
+                'ue_editor', $1, $2, 0, $3, $4,
+                NOW() + ($5::BIGINT * INTERVAL '1 second')
              )",
         )
         .bind(scope)
@@ -1355,7 +1355,7 @@ pub(crate) mod task_dispatch_claims_pg_tests {
                 id, kanban_card_id, to_agent_id, dispatch_type, status, title,
                 required_capabilities, created_at, updated_at
              )
-             VALUES ($__dollar1, 'card-1', 'agent-1', 'implementation', $__dollar2, $__dollar3, $__dollar4, NOW(), NOW())",
+             VALUES ($1, 'card-1', 'agent-1', 'implementation', $2, $3, $4, NOW(), NOW())",
         )
         .bind(dispatch_id)
         .bind(status)
@@ -1370,7 +1370,7 @@ pub(crate) mod task_dispatch_claims_pg_tests {
                     SET claim_owner = 'mac-mini-release',
                         claimed_at = NOW(),
                         claim_expires_at = NOW() + INTERVAL '10 minutes'
-                  WHERE id = $__dollar1",
+                  WHERE id = $1",
             )
             .bind(dispatch_id)
             .execute(pool)
@@ -1393,4 +1393,4 @@ pub(crate) mod task_dispatch_claims_pg_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_task_dispatch_claims_task_dispatch_claims_pg_tests!($);
+__adk_upper_server_task_dispatch_claims_task_dispatch_claims_pg_tests!();

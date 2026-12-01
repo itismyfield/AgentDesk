@@ -645,7 +645,7 @@ fn log_fatal_ledger_save_error(path: &Path, error: &io::Error) {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_worker_recovery_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1227,13 +1227,13 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_worker_recovery_tests!($);
+__adk_upper_server_worker_recovery_tests!();
 
 /// Its own `tests` family so the Windows PR lane can run exactly this set.
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_worker_recovery_windows_contract {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod windows_contract {
     mod tests {
@@ -1257,4 +1257,4 @@ mod windows_contract {
     };
 }
 #[cfg(test)]
-__adk_upper_server_worker_recovery_windows_contract!($);
+__adk_upper_server_worker_recovery_windows_contract!();

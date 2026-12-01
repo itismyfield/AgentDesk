@@ -510,7 +510,7 @@ pub async fn channel_info(
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_discord_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,4 +835,4 @@ Retry-After: 2\r\nConnection: close\r\n\r\n<html>error 1015</html>",
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_discord_tests!($);
+__adk_upper_server_routes_discord_tests!();

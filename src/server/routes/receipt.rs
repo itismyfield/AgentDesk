@@ -656,7 +656,7 @@ fn parse_token_analytics_fresh_param(value: Option<&str>) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_receipt_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1504,4 +1504,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_receipt_tests!($);
+__adk_upper_server_routes_receipt_tests!();

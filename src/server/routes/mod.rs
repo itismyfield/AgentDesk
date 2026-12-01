@@ -277,7 +277,7 @@ pub fn audit_explicit_auth_routes_on_boot(config: &crate::config::Config) {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_audit_explicit_auth_routes_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod audit_explicit_auth_routes_tests {
     use super::*;
@@ -525,12 +525,12 @@ mod audit_explicit_auth_routes_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_audit_explicit_auth_routes_tests!($);
+__adk_upper_server_routes_audit_explicit_auth_routes_tests!();
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_bind_security_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod bind_security_tests {
     //! #3870 — startup must fail closed (force-loopback) for the precise
@@ -701,7 +701,7 @@ mod bind_security_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_bind_security_tests!($);
+__adk_upper_server_routes_bind_security_tests!();
 
 #[cfg(test)]
 pub fn api_router_with_pg(

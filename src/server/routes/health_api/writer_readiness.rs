@@ -37,7 +37,7 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_health_api_writer_readiness_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,4 +96,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_health_api_writer_readiness_tests!($);
+__adk_upper_server_routes_health_api_writer_readiness_tests!();

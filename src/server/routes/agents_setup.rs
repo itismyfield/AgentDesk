@@ -1359,7 +1359,7 @@ mod validation_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_agents_setup_config_secret_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod config_secret_tests {
     use super::*;
@@ -1405,4 +1405,4 @@ mod config_secret_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_agents_setup_config_secret_tests!($);
+__adk_upper_server_routes_agents_setup_config_secret_tests!();

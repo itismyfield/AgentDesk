@@ -1,7 +1,7 @@
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_multinode_regression_multinode_regression_pg_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod multinode_regression_pg_tests {
     use crate::db::postgres::AdvisoryLockLease;
@@ -466,7 +466,7 @@ mod multinode_regression_pg_tests {
                     instance_id, hostname, role, effective_role, status, labels, capabilities,
                     last_heartbeat_at, started_at, updated_at
                  )
-                 VALUES ($__dollar1, $__dollar1, 'worker', 'worker', 'online',
+                 VALUES ($1, $1, 'worker', 'worker', 'online',
                          '[\"mac\"]'::jsonb, '{\"providers\":[\"codex\"]}'::jsonb,
                          NOW(), NOW(), NOW())",
             )
@@ -491,7 +491,7 @@ mod multinode_regression_pg_tests {
         .unwrap();
 
         let required: Option<Value> =
-            sqlx::query_scalar("SELECT required_capabilities FROM task_dispatches WHERE id = $__dollar1")
+            sqlx::query_scalar("SELECT required_capabilities FROM task_dispatches WHERE id = $1")
                 .bind("dispatch-multinode-1")
                 .fetch_one(pool)
                 .await
@@ -502,4 +502,4 @@ mod multinode_regression_pg_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_multinode_regression_multinode_regression_pg_tests!($);
+__adk_upper_server_multinode_regression_multinode_regression_pg_tests!();

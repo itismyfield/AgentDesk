@@ -432,7 +432,7 @@ fn load_memento_feedback_counts_legacy(_state: &AppState) -> Option<(i64, i64)> 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_stats_memento_feedback_stats_pg_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod memento_feedback_stats_pg_tests {
     use super::{AppState, load_memento_feedback_counts};
@@ -577,7 +577,7 @@ mod memento_feedback_stats_pg_tests {
             ("open-clear", "ready", None),
         ] {
             sqlx::query(
-                "INSERT INTO kanban_cards (id, title, status, blocked_reason) VALUES ($__dollar1, $__dollar1, $__dollar2, $__dollar3)",
+                "INSERT INTO kanban_cards (id, title, status, blocked_reason) VALUES ($1, $1, $2, $3)",
             )
             .bind(id)
             .bind(status)
@@ -599,4 +599,4 @@ mod memento_feedback_stats_pg_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_stats_memento_feedback_stats_pg_tests!($);
+__adk_upper_server_routes_stats_memento_feedback_stats_pg_tests!();

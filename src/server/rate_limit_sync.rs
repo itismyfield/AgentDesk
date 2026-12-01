@@ -332,7 +332,7 @@ pub(super) async fn fetch_grok_billing_usage(
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_rate_limit_sync_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::backoff::{ClaudeSyncBackoff, ClaudeSyncOutcome, ClaudeUsageRateLimited};
@@ -557,4 +557,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_rate_limit_sync_tests!($);
+__adk_upper_server_rate_limit_sync_tests!();

@@ -624,7 +624,7 @@ pub async fn submit_verdict(
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_review_verdict_verdict_route_commit_validation_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod commit_validation_tests {
     use super::{is_valid_commit_sha, stamp_review_passed_marker};
@@ -692,4 +692,4 @@ mod commit_validation_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_review_verdict_verdict_route_commit_validation_tests!($);
+__adk_upper_server_routes_review_verdict_verdict_route_commit_validation_tests!();

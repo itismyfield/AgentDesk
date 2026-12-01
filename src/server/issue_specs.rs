@@ -285,7 +285,7 @@ fn clean_optional(value: Option<&str>) -> Option<String> {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_issue_specs_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,12 +333,12 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_issue_specs_tests!($);
+__adk_upper_server_issue_specs_tests!();
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_issue_specs_issue_specs_pg_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod issue_specs_pg_tests {
     use super::*;
@@ -406,4 +406,4 @@ mod issue_specs_pg_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_issue_specs_issue_specs_pg_tests!($);
+__adk_upper_server_issue_specs_issue_specs_pg_tests!();

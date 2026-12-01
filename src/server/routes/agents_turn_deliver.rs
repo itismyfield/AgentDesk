@@ -400,7 +400,7 @@ fn delivery_response(
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_agents_turn_deliver_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -675,7 +675,7 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_agents_turn_deliver_tests!($);
+__adk_upper_server_routes_agents_turn_deliver_tests!();
 
 #[cfg(test)]
 mod pg_tests;

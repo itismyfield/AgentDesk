@@ -218,7 +218,7 @@ pub use self::handlers::{
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_routines_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -344,7 +344,7 @@ mod tests {
     }
 
     /// #2395 — present timestamp flows through to the store as
-    /// `Some(Some(ts))`, producing a real SQL `SET next_due_at = $__dollar1`.
+    /// `Some(Some(ts))`, producing a real SQL `SET next_due_at = $1`.
     #[test]
     fn resume_body_present_next_due_at_is_applied() {
         let body: ResumeRoutineBody = serde_json::from_value(json!({
@@ -359,4 +359,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_routines_tests!($);
+__adk_upper_server_routes_routines_tests!();

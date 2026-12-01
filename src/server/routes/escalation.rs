@@ -605,7 +605,7 @@ pub async fn emit_escalation(
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_escalation_manual_decision_gate_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod manual_decision_gate_tests {
     use super::*;
@@ -836,7 +836,7 @@ mod manual_decision_gate_tests {
                 "INSERT INTO kanban_cards (
                     id, title, status, priority, review_status, blocked_reason, created_at, updated_at
                  )
-                 VALUES ($__dollar1, $__dollar2, $__dollar3, 'medium', $__dollar4, $__dollar5, NOW(), NOW())",
+                 VALUES ($1, $2, $3, 'medium', $4, $5, NOW(), NOW())",
             )
             .bind(card_id)
             .bind(format!("Superseded {card_id}"))
@@ -964,7 +964,7 @@ mod manual_decision_gate_tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($__dollar1, $__dollar2)")
+        sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
             .bind(concat!("escalation-settings", "-override"))
             .bind(r#"{"mode":"pm","owner_user_id":999,"pm_channel_id":"222"}"#)
             .execute(&pool)
@@ -1005,12 +1005,12 @@ mod manual_decision_gate_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_escalation_manual_decision_gate_tests!($);
+__adk_upper_server_routes_escalation_manual_decision_gate_tests!();
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_escalation_retired_settings_route_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod retired_settings_route_tests {
     use crate::server::routes::AppState;
@@ -1075,4 +1075,4 @@ mod retired_settings_route_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_escalation_retired_settings_route_tests!($);
+__adk_upper_server_routes_escalation_retired_settings_route_tests!();

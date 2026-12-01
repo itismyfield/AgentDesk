@@ -116,7 +116,7 @@ pub(super) fn audit_routine_delete(routine_id: &str, result: &DeleteRoutineResul
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_routines_audit_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::{RoutineDeleteAuditLevel, routine_delete_audit_record};
@@ -195,4 +195,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_routines_audit_tests!($);
+__adk_upper_server_routes_routines_audit_tests!();

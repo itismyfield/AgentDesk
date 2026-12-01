@@ -249,7 +249,7 @@ pub(super) fn failure_action(
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_outbox_actionable_delivery_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::{delivery_content, should_fallback_to_notify};
@@ -351,4 +351,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_outbox_actionable_delivery_tests!($);
+__adk_upper_server_outbox_actionable_delivery_tests!();

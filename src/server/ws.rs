@@ -133,7 +133,7 @@ async fn handle_socket(socket: WebSocket, tx: BroadcastTx, last_event_id: Option
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_ws_ws_auth_gate_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod ws_auth_gate_tests {
     use super::ws_token_authorized;
@@ -169,4 +169,4 @@ mod ws_auth_gate_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_ws_ws_auth_gate_tests!($);
+__adk_upper_server_ws_ws_auth_gate_tests!();

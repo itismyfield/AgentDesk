@@ -69,7 +69,7 @@ mod server {
     #[path = ""]
     mod dashboard_provision {
         use agentdesk::server::dashboard_provision::*;
-        agentdesk::__adk_upper_server_dashboard_provision_tests!($);
+        agentdesk::__adk_upper_server_dashboard_provision_tests!();
     }
     #[cfg(test)]
     #[path = "../../src/server/database_fixture_invariant_tests.rs"]
@@ -80,19 +80,19 @@ mod server {
         #[path = ""]
         mod agents {
             use agentdesk::server::dto::agents::*;
-            agentdesk::__adk_upper_server_dto_agents_tests!($);
+            agentdesk::__adk_upper_server_dto_agents_tests!();
         }
         #[path = ""]
         mod dispatches {
             use agentdesk::server::dto::dispatches::*;
-            agentdesk::__adk_upper_server_dto_dispatches_tests!($);
+            agentdesk::__adk_upper_server_dto_dispatches_tests!();
         }
     }
     #[path = ""]
     mod issue_specs {
         use agentdesk::server::issue_specs::*;
-        agentdesk::__adk_upper_server_issue_specs_tests!($);
-        agentdesk::__adk_upper_server_issue_specs_issue_specs_pg_tests!($);
+        agentdesk::__adk_upper_server_issue_specs_tests!();
+        agentdesk::__adk_upper_server_issue_specs_issue_specs_pg_tests!();
     }
     #[path = ""]
     mod maintenance {
@@ -100,14 +100,14 @@ mod server {
         #[path = ""]
         mod storage_jobs {
             use agentdesk::server::maintenance::storage_jobs::*;
-            agentdesk::__adk_upper_server_maintenance_storage_jobs_tests!($);
+            agentdesk::__adk_upper_server_maintenance_storage_jobs_tests!();
         }
-        agentdesk::__adk_upper_server_maintenance_registry_membership_tests!($);
+        agentdesk::__adk_upper_server_maintenance_registry_membership_tests!();
     }
     #[path = ""]
     mod multinode_regression {
         use agentdesk::server::multinode_regression::*;
-        agentdesk::__adk_upper_server_multinode_regression_multinode_regression_pg_tests!($);
+        agentdesk::__adk_upper_server_multinode_regression_multinode_regression_pg_tests!();
     }
     #[path = ""]
     mod outbox_actionable_delivery {
@@ -115,17 +115,17 @@ mod server {
         #[path = ""]
         mod routine_incident {
             use agentdesk::server::outbox_actionable_delivery::routine_incident::*;
-            agentdesk::__adk_upper_server_outbox_actionable_delivery_routine_incident_tests!($);
+            agentdesk::__adk_upper_server_outbox_actionable_delivery_routine_incident_tests!();
         }
         #[cfg(test)]
         #[path = "../../src/server/outbox_actionable_delivery/routine_incident_pg_tests.rs"]
         mod routine_incident_pg_tests;
-        agentdesk::__adk_upper_server_outbox_actionable_delivery_tests!($);
+        agentdesk::__adk_upper_server_outbox_actionable_delivery_tests!();
     }
     #[path = ""]
     mod outbox_delivery_alert {
         use agentdesk::server::outbox_delivery_alert::*;
-        agentdesk::__adk_upper_server_outbox_delivery_alert_tests!($);
+        agentdesk::__adk_upper_server_outbox_delivery_alert_tests!();
     }
     #[path = ""]
     mod outbox_worker {
@@ -136,7 +136,7 @@ mod server {
         #[cfg(test)]
         #[path = "../../src/server/outbox_worker/session_notice_pg_tests.rs"]
         mod session_notice_pg_tests;
-        agentdesk::__adk_upper_server_outbox_worker_origin_fixture!($);
+        agentdesk::__adk_upper_server_outbox_worker_origin_fixture!();
         #[cfg(test)]
         #[path = "../../src/server/outbox_worker/guard_retry_pg_tests.rs"]
         mod guard_retry_pg_tests;
@@ -144,7 +144,7 @@ mod server {
     #[path = ""]
     mod policy_tick_logging {
         use agentdesk::server::policy_tick_logging::*;
-        agentdesk::__adk_upper_server_policy_tick_logging_tests!($);
+        agentdesk::__adk_upper_server_policy_tick_logging_tests!();
     }
     #[path = ""]
     mod rate_limit_sync {
@@ -152,14 +152,14 @@ mod server {
         #[path = ""]
         mod backoff {
             use agentdesk::server::rate_limit_sync::backoff::*;
-            agentdesk::__adk_upper_server_rate_limit_sync_backoff_tests!($);
+            agentdesk::__adk_upper_server_rate_limit_sync_backoff_tests!();
         }
-        agentdesk::__adk_upper_server_rate_limit_sync_tests!($);
+        agentdesk::__adk_upper_server_rate_limit_sync_tests!();
     }
     #[path = ""]
     mod resource_locks {
         use agentdesk::server::resource_locks::*;
-        agentdesk::__adk_upper_server_resource_locks_resource_locks_pg_tests!($);
+        agentdesk::__adk_upper_server_resource_locks_resource_locks_pg_tests!();
     }
     #[path = ""]
     mod routes {
@@ -170,7 +170,7 @@ mod server {
         #[path = ""]
         mod agents {
             use agentdesk::server::routes::agents::*;
-            agentdesk::__adk_upper_server_routes_agents_tmux_relay_adoption_state_tests!($);
+            agentdesk::__adk_upper_server_routes_agents_tmux_relay_adoption_state_tests!();
             #[cfg(all(test, unix))]
             #[path = "../../src/server/routes/agents_host_guard_tests.rs"]
             mod host_guard_tests;
@@ -178,9 +178,9 @@ mod server {
         #[path = ""]
         mod agents_crud {
             use agentdesk::server::routes::agents_crud::*;
-            agentdesk::__adk_upper_server_routes_agents_crud_restart_gate_tests!($);
-            agentdesk::__adk_upper_server_routes_agents_crud_config_secret_tests!($);
-            agentdesk::__adk_upper_server_routes_agents_crud_prompt_auto_commit_tests!($);
+            agentdesk::__adk_upper_server_routes_agents_crud_restart_gate_tests!();
+            agentdesk::__adk_upper_server_routes_agents_crud_config_secret_tests!();
+            agentdesk::__adk_upper_server_routes_agents_crud_prompt_auto_commit_tests!();
         }
         #[path = ""]
         mod agents_input_result {
@@ -195,12 +195,12 @@ mod server {
             #[cfg(test)]
             #[path = "../../src/server/routes/agents_setup_validation_tests.rs"]
             mod validation_tests;
-            agentdesk::__adk_upper_server_routes_agents_setup_config_secret_tests!($);
+            agentdesk::__adk_upper_server_routes_agents_setup_config_secret_tests!();
         }
         #[path = ""]
         mod agents_turn_deliver {
             use agentdesk::server::routes::agents_turn_deliver::*;
-            agentdesk::__adk_upper_server_routes_agents_turn_deliver_tests!($);
+            agentdesk::__adk_upper_server_routes_agents_turn_deliver_tests!();
             #[cfg(test)]
             #[path = "../../src/server/routes/agents_turn_deliver/pg_tests.rs"]
             mod pg_tests;
@@ -214,7 +214,7 @@ mod server {
         #[path = ""]
         mod agents_turn_target {
             use agentdesk::server::routes::agents_turn_target::*;
-            agentdesk::__adk_upper_server_routes_agents_turn_target_tests!($);
+            agentdesk::__adk_upper_server_routes_agents_turn_target_tests!();
         }
         #[cfg(test)]
         #[path = "../../src/server/routes/api_transport_tests.rs"]
@@ -229,17 +229,17 @@ mod server {
                 #[path = "../../src/server/routes/auth/tailnet_peer_tests.rs"]
                 mod tests;
             }
-            agentdesk::__adk_upper_server_routes_auth_tests!($);
+            agentdesk::__adk_upper_server_routes_auth_tests!();
         }
         #[path = ""]
         mod campaigns {
             use agentdesk::server::routes::campaigns::*;
-            agentdesk::__adk_upper_server_routes_campaigns_tests!($, "../../src/server/routes/campaigns/tests/patch_tests.rs");
+            agentdesk::__adk_upper_server_routes_campaigns_tests!("../../src/server/routes/campaigns/tests/patch_tests.rs");
         }
         #[path = ""]
         mod cluster {
             use agentdesk::server::routes::cluster::*;
-            agentdesk::__adk_upper_server_routes_cluster_idle_kill_config_tests!($);
+            agentdesk::__adk_upper_server_routes_cluster_idle_kill_config_tests!();
         }
         #[cfg(test)]
         #[path = "../../src/server/routes/decisions_tests.rs"]
@@ -247,12 +247,12 @@ mod server {
         #[path = ""]
         mod departments {
             use agentdesk::server::routes::departments::*;
-            agentdesk::__adk_upper_server_routes_departments_tests!($);
+            agentdesk::__adk_upper_server_routes_departments_tests!();
         }
         #[path = ""]
         mod discord {
             use agentdesk::server::routes::discord::*;
-            agentdesk::__adk_upper_server_routes_discord_tests!($);
+            agentdesk::__adk_upper_server_routes_discord_tests!();
         }
         #[path = ""]
         mod dispatched_sessions {
@@ -267,8 +267,8 @@ mod server {
             #[path = ""]
             mod crud {
                 use agentdesk::server::routes::dispatches::crud::*;
-                agentdesk::__adk_upper_server_routes_dispatches_crud_status_conflict_tests!($);
-                agentdesk::__adk_upper_server_routes_dispatches_crud_tests!($);
+                agentdesk::__adk_upper_server_routes_dispatches_crud_status_conflict_tests!();
+                agentdesk::__adk_upper_server_routes_dispatches_crud_tests!();
             }
         }
         #[path = ""]
@@ -277,7 +277,7 @@ mod server {
             #[path = ""]
             mod group_response {
                 use agentdesk::server::routes::docs::group_response::*;
-                agentdesk::__adk_upper_server_routes_docs_group_response_tests!($);
+                agentdesk::__adk_upper_server_routes_docs_group_response_tests!();
             }
             #[path = ""]
             mod inventory {
@@ -289,23 +289,23 @@ mod server {
             #[cfg(test)]
             #[path = "../../src/server/routes/docs/snapshot_tests.rs"]
             mod snapshot_tests;
-            agentdesk::__adk_upper_server_routes_docs_tests!($);
+            agentdesk::__adk_upper_server_routes_docs_tests!();
         }
         #[path = ""]
         mod e2e_control {
             use agentdesk::server::routes::e2e_control::*;
-            agentdesk::__adk_upper_server_routes_e2e_control_tests!($);
+            agentdesk::__adk_upper_server_routes_e2e_control_tests!();
         }
         #[path = ""]
         mod escalation {
             use agentdesk::server::routes::escalation::*;
-            agentdesk::__adk_upper_server_routes_escalation_manual_decision_gate_tests!($);
-            agentdesk::__adk_upper_server_routes_escalation_retired_settings_route_tests!($);
+            agentdesk::__adk_upper_server_routes_escalation_manual_decision_gate_tests!();
+            agentdesk::__adk_upper_server_routes_escalation_retired_settings_route_tests!();
         }
         #[path = ""]
         mod etag {
             use agentdesk::server::routes::etag::*;
-            agentdesk::__adk_upper_server_routes_etag_tests!($);
+            agentdesk::__adk_upper_server_routes_etag_tests!();
         }
         #[path = ""]
         mod github {
@@ -317,7 +317,7 @@ mod server {
                 #[path = "../../src/server/routes/github/issue_duplicate_tests.rs"]
                 mod tests;
             }
-            agentdesk::__adk_upper_server_routes_github_tests!($);
+            agentdesk::__adk_upper_server_routes_github_tests!();
         }
         #[path = ""]
         mod health_api {
@@ -364,12 +364,12 @@ mod server {
                     #[path = "../../src/server/routes/health_api/runtime_profile/managed_herdr_tests.rs"]
                     mod tests;
                 }
-                agentdesk::__adk_upper_server_routes_health_api_runtime_profile_tests!($);
+                agentdesk::__adk_upper_server_routes_health_api_runtime_profile_tests!();
             }
             #[path = ""]
             mod session_repair {
                 use agentdesk::server::routes::health_api::session_repair::*;
-                agentdesk::__adk_upper_server_routes_health_api_session_repair_tests!($);
+                agentdesk::__adk_upper_server_routes_health_api_session_repair_tests!();
             }
             #[cfg(all(test, unix))]
             #[path = "../../src/server/routes/health_api/unread_tail_attribution_tests.rs"]
@@ -377,7 +377,7 @@ mod server {
             #[path = ""]
             mod writer_readiness {
                 use agentdesk::server::routes::health_api::writer_readiness::*;
-                agentdesk::__adk_upper_server_routes_health_api_writer_readiness_tests!($);
+                agentdesk::__adk_upper_server_routes_health_api_writer_readiness_tests!();
             }
             #[cfg(test)]
             #[path = "../../src/server/routes/health_api/tests/mod.rs"]
@@ -396,12 +396,12 @@ mod server {
         #[path = ""]
         mod kakao_calendar {
             use agentdesk::server::routes::kakao_calendar::*;
-            agentdesk::__adk_upper_server_routes_kakao_calendar_tests!($);
+            agentdesk::__adk_upper_server_routes_kakao_calendar_tests!();
         }
         #[path = ""]
         mod kanban {
             use agentdesk::server::routes::kanban::*;
-            agentdesk::__adk_upper_server_routes_kanban_update_card_validation_tests!($);
+            agentdesk::__adk_upper_server_routes_kanban_update_card_validation_tests!();
             #[cfg(test)]
             #[path = "../../src/server/routes/kanban_snapshot_tests.rs"]
             mod snapshot_tests;
@@ -412,12 +412,12 @@ mod server {
         #[path = ""]
         mod memory_api {
             use agentdesk::server::routes::memory_api::*;
-            agentdesk::__adk_upper_server_routes_memory_api_request_body_tests!($);
+            agentdesk::__adk_upper_server_routes_memory_api_request_body_tests!();
         }
         #[path = ""]
         mod message_outbox {
             use agentdesk::server::routes::message_outbox::*;
-            agentdesk::__adk_upper_server_routes_message_outbox_tests!($);
+            agentdesk::__adk_upper_server_routes_message_outbox_tests!();
         }
         #[path = ""]
         mod pipeline {
@@ -429,7 +429,7 @@ mod server {
         #[path = ""]
         mod pr_summary {
             use agentdesk::server::routes::pr_summary::*;
-            agentdesk::__adk_upper_server_routes_pr_summary_tests!($);
+            agentdesk::__adk_upper_server_routes_pr_summary_tests!();
         }
         #[path = ""]
         mod prompt_audit {
@@ -441,7 +441,7 @@ mod server {
         #[path = ""]
         mod provider_auth_profiles {
             use agentdesk::server::routes::provider_auth_profiles::*;
-            agentdesk::__adk_upper_server_routes_provider_auth_profiles_tests!($);
+            agentdesk::__adk_upper_server_routes_provider_auth_profiles_tests!();
             #[cfg(all(test, unix))]
             #[path = "../../src/server/routes/provider_auth_profiles_identity_tests.rs"]
             mod identity_tests;
@@ -449,8 +449,8 @@ mod server {
         #[path = ""]
         mod queue_api {
             use agentdesk::server::routes::queue_api::*;
-            agentdesk::__adk_upper_server_routes_queue_api_cancel_force_tests!($);
-            agentdesk::__adk_upper_server_routes_queue_api_cancel_queue_preserve_pg_tests!($);
+            agentdesk::__adk_upper_server_routes_queue_api_cancel_force_tests!();
+            agentdesk::__adk_upper_server_routes_queue_api_cancel_queue_preserve_pg_tests!();
             #[cfg(test)]
             #[path = "../../src/server/routes/queue_api_forwarding_tests.rs"]
             pub(crate) mod forwarding_tests;
@@ -461,9 +461,9 @@ mod server {
             #[path = ""]
             mod single_flight {
                 use agentdesk::server::routes::receipt::single_flight::*;
-                agentdesk::__adk_upper_server_routes_receipt_single_flight_tests!($);
+                agentdesk::__adk_upper_server_routes_receipt_single_flight_tests!();
             }
-            agentdesk::__adk_upper_server_routes_receipt_tests!($);
+            agentdesk::__adk_upper_server_routes_receipt_tests!();
         }
         #[path = ""]
         mod review_verdict {
@@ -471,14 +471,14 @@ mod server {
             #[path = ""]
             mod verdict_route {
                 use agentdesk::server::routes::review_verdict::verdict_route::*;
-                agentdesk::__adk_upper_server_routes_review_verdict_verdict_route_commit_validation_tests!($);
+                agentdesk::__adk_upper_server_routes_review_verdict_verdict_route_commit_validation_tests!();
             }
         }
         #[path = ""]
         mod reviews {
             use agentdesk::server::routes::reviews::*;
-            agentdesk::__adk_upper_server_routes_reviews_recovery_commit_validation_tests!($);
-            agentdesk::__adk_upper_server_routes_reviews_decision_retention_pg_tests!($);
+            agentdesk::__adk_upper_server_routes_reviews_recovery_commit_validation_tests!();
+            agentdesk::__adk_upper_server_routes_reviews_decision_retention_pg_tests!();
         }
         #[path = ""]
         mod routines {
@@ -486,7 +486,7 @@ mod server {
             #[path = ""]
             mod audit {
                 use agentdesk::server::routes::routines::audit::*;
-                agentdesk::__adk_upper_server_routes_routines_audit_tests!($);
+                agentdesk::__adk_upper_server_routes_routines_audit_tests!();
             }
             #[cfg(test)]
             #[path = "../../src/server/routes/routines/execution_mode_http_tests.rs"]
@@ -494,19 +494,19 @@ mod server {
             #[path = ""]
             mod handlers {
                 use agentdesk::server::routes::routines::handlers::*;
-                agentdesk::__adk_upper_server_routes_routines_handlers_list_item_tests!($);
+                agentdesk::__adk_upper_server_routes_routines_handlers_list_item_tests!();
             }
             #[path = ""]
             mod helpers {
                 use agentdesk::server::routes::routines::helpers::*;
-                agentdesk::__adk_upper_server_routes_routines_helpers_tests!($);
+                agentdesk::__adk_upper_server_routes_routines_helpers_tests!();
             }
             #[path = ""]
             mod responses {
                 use agentdesk::server::routes::routines::responses::*;
-                agentdesk::__adk_upper_server_routes_routines_responses_tests!($);
+                agentdesk::__adk_upper_server_routes_routines_responses_tests!();
             }
-            agentdesk::__adk_upper_server_routes_routines_tests!($);
+            agentdesk::__adk_upper_server_routes_routines_tests!();
         }
         #[cfg(test)]
         #[path = "../../src/server/routes/runtime_profile_tests.rs"]
@@ -521,7 +521,7 @@ mod server {
             #[path = ""]
             mod discord_mentions {
                 use agentdesk::server::routes::scheduled_messages::discord_mentions::*;
-                agentdesk::__adk_upper_server_routes_scheduled_messages_discord_mentions_tests!($);
+                agentdesk::__adk_upper_server_routes_scheduled_messages_discord_mentions_tests!();
             }
             #[path = ""]
             mod image_input {
@@ -536,12 +536,12 @@ mod server {
             #[path = ""]
             mod provider_targets {
                 use agentdesk::server::routes::scheduled_messages::provider_targets::*;
-                agentdesk::__adk_upper_server_routes_scheduled_messages_provider_targets_tests!($);
+                agentdesk::__adk_upper_server_routes_scheduled_messages_provider_targets_tests!();
             }
             #[cfg(test)]
             #[path = "../../src/server/routes/scheduled_messages/postgres_tests.rs"]
             mod postgres_tests;
-            agentdesk::__adk_upper_server_routes_scheduled_messages_tests!($);
+            agentdesk::__adk_upper_server_routes_scheduled_messages_tests!();
         }
         #[path = ""]
         mod server_campaigns {
@@ -570,7 +570,7 @@ mod server {
         #[path = ""]
         mod stats {
             use agentdesk::server::routes::stats::*;
-            agentdesk::__adk_upper_server_routes_stats_memento_feedback_stats_pg_tests!($);
+            agentdesk::__adk_upper_server_routes_stats_memento_feedback_stats_pg_tests!();
         }
         #[path = ""]
         mod transcript_rotation {
@@ -595,13 +595,13 @@ mod server {
         #[cfg(test)]
         #[path = "../../src/server/routes/auto_queue_lifecycle_pg_tests.rs"]
         mod auto_queue_lifecycle_pg_tests;
-        agentdesk::__adk_upper_server_routes_audit_explicit_auth_routes_tests!($);
-        agentdesk::__adk_upper_server_routes_bind_security_tests!($);
+        agentdesk::__adk_upper_server_routes_audit_explicit_auth_routes_tests!();
+        agentdesk::__adk_upper_server_routes_bind_security_tests!();
     }
     #[path = ""]
     mod startup_preflight {
         use agentdesk::server::startup_preflight::*;
-        agentdesk::__adk_upper_server_startup_preflight_tests!($);
+        agentdesk::__adk_upper_server_startup_preflight_tests!();
     }
     #[path = ""]
     mod task_dispatch_claims {
@@ -616,12 +616,12 @@ mod server {
         #[cfg(test)]
         #[path = "../../src/server/task_dispatch_claims_replay_tests.rs"]
         mod replay_tests;
-        agentdesk::__adk_upper_server_task_dispatch_claims_task_dispatch_claims_pg_tests!($);
+        agentdesk::__adk_upper_server_task_dispatch_claims_task_dispatch_claims_pg_tests!();
     }
     #[path = ""]
     mod test_phase_runs {
         use agentdesk::server::test_phase_runs::*;
-        agentdesk::__adk_upper_server_test_phase_runs_tests!($);
+        agentdesk::__adk_upper_server_test_phase_runs_tests!();
     }
     #[path = ""]
     mod web_surface {
@@ -629,7 +629,7 @@ mod server {
         #[path = ""]
         mod host_allowlist {
             use agentdesk::server::web_surface::host_allowlist::*;
-            agentdesk::__adk_upper_server_web_surface_host_allowlist_tests!($);
+            agentdesk::__adk_upper_server_web_surface_host_allowlist_tests!();
         }
         #[cfg(test)]
         #[path = "../../src/server/web_surface/tests.rs"]
@@ -638,8 +638,8 @@ mod server {
     #[path = ""]
     mod worker_recovery {
         use agentdesk::server::worker_recovery::*;
-        agentdesk::__adk_upper_server_worker_recovery_tests!($);
-        agentdesk::__adk_upper_server_worker_recovery_windows_contract!($);
+        agentdesk::__adk_upper_server_worker_recovery_tests!();
+        agentdesk::__adk_upper_server_worker_recovery_windows_contract!();
     }
     #[path = ""]
     mod worker_registry {
@@ -651,16 +651,16 @@ mod server {
             #[path = "../../src/server/worker_registry/outbox_slot_reset_pg_tests.rs"]
             mod outbox_slot_reset_pg_tests;
         }
-        agentdesk::__adk_upper_server_worker_registry_leader_takeover_tests!($);
+        agentdesk::__adk_upper_server_worker_registry_leader_takeover_tests!();
     }
     #[path = ""]
     mod ws {
         use agentdesk::server::ws::*;
-        agentdesk::__adk_upper_server_ws_ws_auth_gate_tests!($);
+        agentdesk::__adk_upper_server_ws_ws_auth_gate_tests!();
     }
-    agentdesk::__adk_upper_server_policy_tick_schedule_tests!($);
-    agentdesk::__adk_upper_server_rate_limit_header_tests!($);
-    agentdesk::__adk_upper_server_claude_oauth_usage_tests!($);
-    agentdesk::__adk_upper_server_message_outbox_retry_tests!($);
-    agentdesk::__adk_upper_server_control_plane_auth_tests!($);
+    agentdesk::__adk_upper_server_policy_tick_schedule_tests!();
+    agentdesk::__adk_upper_server_rate_limit_header_tests!();
+    agentdesk::__adk_upper_server_claude_oauth_usage_tests!();
+    agentdesk::__adk_upper_server_message_outbox_retry_tests!();
+    agentdesk::__adk_upper_server_control_plane_auth_tests!();
 }

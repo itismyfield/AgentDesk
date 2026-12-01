@@ -543,7 +543,7 @@ fn profile_error(error: AuthProfileError) -> AppError {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_provider_auth_profiles_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,7 +657,7 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_provider_auth_profiles_tests!($);
+__adk_upper_server_routes_provider_auth_profiles_tests!();
 
 #[cfg(all(test, unix))]
 #[path = "provider_auth_profiles_identity_tests.rs"]

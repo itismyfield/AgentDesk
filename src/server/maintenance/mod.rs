@@ -680,7 +680,7 @@ fn kv_key(job_name: &str, field: &str) -> String {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_maintenance_registry_membership_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod registry_membership_tests {
     use super::*;
@@ -734,4 +734,4 @@ mod registry_membership_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_maintenance_registry_membership_tests!($);
+__adk_upper_server_maintenance_registry_membership_tests!();

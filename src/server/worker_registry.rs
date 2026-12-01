@@ -516,7 +516,7 @@ impl Drop for SupervisedWorkerRegistry {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_worker_registry_leader_takeover_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod leader_takeover_tests {
     use super::{
@@ -808,4 +808,4 @@ mod leader_takeover_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_worker_registry_leader_takeover_tests!($);
+__adk_upper_server_worker_registry_leader_takeover_tests!();

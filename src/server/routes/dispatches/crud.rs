@@ -609,7 +609,7 @@ async fn list_dispatches_pg(
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_dispatches_crud_status_conflict_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod status_conflict_tests {
     use super::*;
@@ -640,7 +640,7 @@ mod status_conflict_tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_dispatches_crud_status_conflict_tests!($);
+__adk_upper_server_routes_dispatches_crud_status_conflict_tests!();
 
 async fn resolve_dispatch_target_agent_id_pg(
     pool: &sqlx::PgPool,
@@ -795,7 +795,7 @@ async fn update_dispatch_result_pg(
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_dispatches_crud_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::{
@@ -936,7 +936,7 @@ mod tests {
             sqlx::query(
                 "INSERT INTO task_dispatches (
                  id, status, dispatch_type, context, result
-             ) VALUES ($__dollar1, 'failed', 'phase-gate', $__dollar2, $__dollar3)",
+             ) VALUES ($1, 'failed', 'phase-gate', $2, $3)",
             )
             .bind("dispatch-publish-only")
             .bind(context.to_string())
@@ -1006,7 +1006,7 @@ mod tests {
 
             sqlx::query(
                 "INSERT INTO task_dispatches (id, status, title, created_at, updated_at)
-             VALUES ($__dollar1, 'completed', 'Delivery event route test', NOW(), NOW())",
+             VALUES ($1, 'completed', 'Delivery event route test', NOW(), NOW())",
             )
             .bind("dispatch-events-route")
             .execute(&pool)
@@ -1017,7 +1017,7 @@ mod tests {
                 dispatch_id, correlation_id, semantic_event_id, operation, target_kind,
                 status, attempt, error, result_json, created_at, updated_at
              ) VALUES (
-                $__dollar1, 'dispatch:dispatch-events-route', 'dispatch:dispatch-events-route:notify',
+                $1, 'dispatch:dispatch-events-route', 'dispatch:dispatch-events-route:notify',
                 'send', 'channel', 'failed', 1, 'first failure',
                 '{\"status\":\"failed\"}'::jsonb,
                 NOW() - INTERVAL '1 minute',
@@ -1034,7 +1034,7 @@ mod tests {
                 target_channel_id, status, attempt, message_id, messages_json, result_json,
                 created_at, updated_at
              ) VALUES (
-                $__dollar1, 'dispatch:dispatch-events-route', 'dispatch:dispatch-events-route:notify',
+                $1, 'dispatch:dispatch-events-route', 'dispatch:dispatch-events-route:notify',
                 'send', 'channel', '1500000000000000000', 'sent', 2,
                 '1500000000000000001',
                 '[{\"channel_id\":\"1500000000000000000\",\"message_id\":\"1500000000000000001\"}]'::jsonb,
@@ -1081,7 +1081,7 @@ mod tests {
 
             sqlx::query(
                 "INSERT INTO task_dispatches (id, status, title)
-             VALUES ($__dollar1, 'pending', 'Delivery reconcile route test')",
+             VALUES ($1, 'pending', 'Delivery reconcile route test')",
             )
             .bind("dispatch-route-reconcile")
             .execute(&pool)
@@ -1123,4 +1123,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_dispatches_crud_tests!($);
+__adk_upper_server_routes_dispatches_crud_tests!();

@@ -150,7 +150,7 @@ mod session_notice_pg_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_outbox_worker_origin_fixture {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 pub(crate) mod origin_fixture {
     pub(crate) use super::session_notice_pg_tests::Discord;
@@ -183,7 +183,7 @@ pub(crate) mod origin_fixture {
             super::drain_message_outbox_once(&pool, &registry, "stampless-consumer").await,
             1
         );
-        let status: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$__dollar1")
+        let status: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
             .bind(id)
             .fetch_one(pool.as_ref())
             .await
@@ -195,7 +195,7 @@ pub(crate) mod origin_fixture {
     };
 }
 #[cfg(test)]
-__adk_upper_server_outbox_worker_origin_fixture!($);
+__adk_upper_server_outbox_worker_origin_fixture!();
 
 #[cfg(test)]
 mod guard_retry_pg_tests;

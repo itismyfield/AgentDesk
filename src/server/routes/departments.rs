@@ -236,7 +236,7 @@ fn department_row_to_json_pg(row: &sqlx::postgres::PgRow) -> serde_json::Value {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_routes_departments_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,4 +316,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_routes_departments_tests!($);
+__adk_upper_server_routes_departments_tests!();

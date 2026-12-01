@@ -142,7 +142,7 @@ impl ClaudeSyncBackoff {
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_rate_limit_sync_backoff_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,4 +264,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_rate_limit_sync_backoff_tests!($);
+__adk_upper_server_rate_limit_sync_backoff_tests!();

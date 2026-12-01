@@ -70,7 +70,7 @@ pub(super) fn note_terminal_outbox_delivery_failure(
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
 macro_rules! __adk_upper_server_outbox_delivery_alert_tests {
-    ($__dollar:tt) => {
+    () => {
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,4 +123,4 @@ mod tests {
     };
 }
 #[cfg(test)]
-__adk_upper_server_outbox_delivery_alert_tests!($);
+__adk_upper_server_outbox_delivery_alert_tests!();
