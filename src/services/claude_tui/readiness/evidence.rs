@@ -144,11 +144,6 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 line.clear();
                 continue;
             }
-            CompactionStep::Quiet if record["type"] != "permission-mode" => {
-                after_mode = record["type"] == "mode";
-                line.clear();
-                continue;
-            }
             CompactionStep::Broken => before = None,
             _ => {}
         }
