@@ -39,6 +39,13 @@ pub fn tail() -> Vec<Value> {
     records
 }
 
+pub fn manual_compaction() -> Vec<Value> {
+    include_str!("../../../tests/fixtures/claude_compact/local-command-2.1.333.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 /// A synthetic idle compaction: boundary, summary and re-attachments, then `tail`.
 pub fn compacted_tail() -> Vec<Value> {
     let mut records = vec![
@@ -257,4 +264,27 @@ fn an_unlisted_record_cannot_close_a_compaction_no_notice_closed() {
     let mut records = bracketed(json!({"type":"future-record"}));
     records.retain(|record| record["subtype"] != "informational");
     assert_ne!(observe(records), TuiTurnState::Idle);
+}
+
+#[test]
+fn cleanup_readers_require_a_consumed_idle_turn_behind_manual_compact() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let manual = manual_compaction();
+    for (prior, expected) in [
+        (json!({"type":"system","subtype":"turn_duration"}), TuiReadyState::Ready),
+        (json!({"type":"assistant","message":{"stop_reason":"tool_use"}}), TuiReadyState::Busy),
+    ] {
+        for marker in [false, true] {
+            let mut rows = vec![prior.clone()];
+            rows.extend_from_slice(if marker { &manual } else { &manual[..6] });
+            let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            std::fs::write(file.path(), &text).unwrap();
+            let read = |offset| jsonl_ready_for_input(&ProviderKind::Claude,
+                Some(RuntimeHandoffKind::ClaudeTui), file.path(), offset);
+            assert_eq!(read(Some(0)), Some(TuiReadyState::Busy));
+            let consumed = if marker { TuiReadyState::Unknown } else { expected };
+            assert_eq!(read(Some(text.len() as u64)), Some(consumed));
+            assert_eq!(read(None), Some(consumed));
+        }
+    }
 }

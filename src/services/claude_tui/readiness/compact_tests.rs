@@ -432,7 +432,7 @@ fn compact_completion_does_not_release_unknown_foreign_source_or_newer_reservati
 }
 
 #[test]
-fn compact_completion_preserves_root_continuation_and_rejects_unowned_commands() {
+fn compact_completion_preserves_root_continuation_and_accepts_unowned_manual_completion() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     for owned in [false, true] {
         let r = Rig::new();
@@ -467,7 +467,7 @@ fn compact_completion_preserves_root_continuation_and_rejects_unowned_commands()
             assert_eq!(poll(&mut pending, &r.session), Outcome::Completed);
         }
         tmux.show(&view("", false));
-        assert!(!r.ready());
+        assert_eq!(r.ready(), !owned);
         assert_eq!(tmux.sends().len(), if owned { 2 } else { 0 });
     }
 }
