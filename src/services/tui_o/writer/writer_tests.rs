@@ -642,3 +642,139 @@ async fn a_gateway_return_ends_the_pause_in_process_health() {
     assert_eq!(writer.deliver(&piece("m2", "b")).await, Step::NoGateway);
     assert_eq!(health_reasons(), paused);
 }
+
+#[test]
+fn shadow_pieces_drop_the_edge_and_blank_whitespace_discord_trims() {
+    let a = "a".repeat(1985);
+    for (text, expected) in [
+        (
+            format!("{a}\n\n{}", "b".repeat(100)),
+            vec![(0, a.clone()), (1, "b".repeat(100))],
+        ),
+        (
+            format!("{a}\n  - item"),
+            vec![(0, a.clone()), (1, "- item".into())],
+        ),
+        (
+            format!("{a}\n{}\nb", " ".repeat(1995)),
+            vec![(0, a.clone()), (2, "b".into())],
+        ),
+    ] {
+        for (payload, units) in crate::domain::message_split::split_for_shadow(&text) {
+            assert_eq!(units, payload.encode_utf16().count());
+        }
+        let mut line = row("msg_edges", &text);
+        let end = line.len() as u64;
+        assert_eq!(line.pop(), Some(b'\n'));
+        let work = UnitDeriver::new(CHANNEL, ShadowProvider::Claude).derive(&CapturedRecord {
+            start: 0,
+            end,
+            line,
+        });
+        let pieces: Vec<_> = work
+            .into_iter()
+            .map(|item| match item {
+                Derived::Piece(piece) => (piece.index, piece.payload),
+                item => panic!("unexpected work: {item:?}"),
+            })
+            .collect();
+        assert_eq!(pieces, expected);
+    }
+}
+
+/// A ledger from the untrimmed split names pieces by split index, so the outcome of a blank piece
+/// that is now dropped never settles the body after it.
+#[tokio::test(start_paused = true)]
+async fn untrimmed_split_ledger_never_settles_the_body_after_a_dropped_blank_piece() {
+    let body = format!("{}\n{}\nB tail", "A".repeat(1985), " ".repeat(1995));
+    for state in ["authorized", "posted", "unresolved", "rejected", "open"] {
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let line = row("msg_blank", &body);
+        let (end, line) = (line.len() as u64, line[..line.len() - 1].to_vec());
+        let record = CapturedRecord {
+            start: 0,
+            end,
+            line,
+        };
+        let work = UnitDeriver::new(CHANNEL, ShadowProvider::Claude).derive(&record);
+        let Some(Derived::Piece(first)) = work.first() else {
+            panic!("{work:?}")
+        };
+        let mut channel = harness.channel();
+        let mut append = |entry| channel.append_ledger(entry).unwrap();
+        for (serial, payload) in [(0, "A".repeat(1985)), (1, " ".repeat(1990))] {
+            let (unit_key, piece_index) = (first.unit_key.clone(), serial as u32);
+            append(LedgerEntry::Prepared {
+                serial,
+                unit_key,
+                piece_index,
+                payload,
+                // Posted A raises the ledger anchor to its message id.
+                anchor_id: if serial == 0 { 100 } else { 900 },
+                epoch: 1,
+                local_retry: None,
+                notice_origin: None,
+                reply_to: None,
+            });
+            if serial == 0 {
+                append(LedgerEntry::Posted {
+                    serial,
+                    msg_id: 900,
+                    confirmation: None,
+                });
+            }
+        }
+        match state {
+            "posted" => append(LedgerEntry::Posted {
+                serial: 1,
+                msg_id: 901,
+                confirmation: None,
+            }),
+            "unresolved" => append(LedgerEntry::Unresolved {
+                serial: 1,
+                reason: "withheld".into(),
+            }),
+            "open" => {
+                harness.port.say(BOT + 1, "user");
+            }
+            _ => append(LedgerEntry::Rejected {
+                serial: 1,
+                status: 400,
+            }),
+        }
+        drop(channel);
+        if state == "authorized" {
+            harness
+                .store
+                .record_operator_resume(CHANNEL, 1, "operator", "restored")
+                .unwrap();
+        }
+        assert_eq!(harness.channel().ledger().violation(), None, "{state}");
+        // An unapproved refusal still blocks the writer at construction, as before.
+        let blocked = state == "rejected";
+        let mut writer = harness.writer();
+        let cause = writer.stop_cause().map(|cause| &cause.alarm);
+        let refused = matches!(cause, Some(WriterAlarm::Blocked { status: 400 }));
+        assert_eq!(refused, blocked, "{state}: {cause:?}");
+        for item in &work {
+            let step = writer.deliver(item).await;
+            assert_eq!(
+                step,
+                [Step::Done, Step::Stopped][usize::from(blocked)],
+                "{state}"
+            );
+        }
+        let sent: &[&str] = if blocked { &[] } else { &["B tail"] };
+        assert_eq!(harness.port.posts(), sent, "{state}: sent once");
+        if blocked {
+            continue;
+        }
+        let latest = writer.store().ledger().latest_piece(&first.unit_key, 2);
+        let outcome = latest.and_then(|(_, piece)| piece.outcome.clone());
+        assert!(
+            matches!(outcome, Some(PieceOutcome::Posted(_))),
+            "{state}: {outcome:?}"
+        );
+    }
+}
