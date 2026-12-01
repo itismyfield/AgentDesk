@@ -2,7 +2,7 @@ use super::*;
 use crate::services::cluster::stream_relay::RelayProducer;
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn tmux_output_watcher(
+pub async fn tmux_output_watcher(
     channel_id: ChannelId,
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,

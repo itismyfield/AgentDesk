@@ -312,13 +312,12 @@ where
 }
 
 /// Each raw request keeps the immutable artifact's guard; state callbacks run after it releases.
-pub(in crate::services::discord) struct OriginGateway<'a, G: ?Sized> {
-    pub(in crate::services::discord) inner: &'a G,
-    pub(in crate::services::discord) scope:
-        Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
-    pub(in crate::services::discord) origin:
+pub struct OriginGateway<'a, G: ?Sized> {
+    pub inner: &'a G,
+    pub scope: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
+    pub origin:
         Option<&'a crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-    pub(in crate::services::discord) body: &'a str,
+    pub body: &'a str,
 }
 
 impl<G: TurnGateway + ?Sized> OriginGateway<'_, G> {

@@ -1,11 +1,7 @@
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
-pub(in crate::services::discord) fn key(
-    kind: &str,
-    provider: &ProviderKind,
-    channel: u64,
-) -> String {
+pub fn key(kind: &str, provider: &ProviderKind, channel: u64) -> String {
     if kind == "session_retry_context" {
         format!("{kind}:{channel}")
     } else {
@@ -13,7 +9,7 @@ pub(in crate::services::discord) fn key(
     }
 }
 
-pub(in crate::services::discord) async fn consume_confirmed(
+pub async fn consume_confirmed(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
     channel: u64,

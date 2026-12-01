@@ -653,7 +653,7 @@ mod cancel_queue_preserve_pg_tests {
             // A forced cancel through the runtime is kept unless its host guard can read the
             // sessions table, so the forced rows' runtime runs on the test pool.
             let shared = if matches!(row, "purge-empty" | "rollback" | "corrupt") {
-                crate::services::discord::host_teardown_gate::test_support::shared_on(&pool).await
+                crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await
             } else {
                 make_shared_data_for_tests()
             };
@@ -1175,7 +1175,7 @@ mod cancel_queue_preserve_pg_tests {
             .execute(&pool)
             .await
             .unwrap();
-        let shared = crate::services::discord::host_teardown_gate::test_support::shared_on(&pool);
+        let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool);
         let shared = shared.await;
         let (mailboxes, token) = shared.queue_fixture_parts();
         let handle = mailboxes.handle(channel);

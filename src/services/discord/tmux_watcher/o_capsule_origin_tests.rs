@@ -2,7 +2,7 @@ use super::o_seed_install_tests as seed_cases;
 use crate::services::discord::inflight::load_inflight_state_read_only_result;
 use crate::services::discord::outbound::delivery_record as dr;
 use crate::services::discord::tmux::tmux_watcher::cancel_handoff;
-use crate::services::discord::tmux::tmux_watcher::tests::streaming_harness_tests::{
+use crate::services::discord::tmux::tmux_watcher::fixture_test_support::streaming_harness_tests::{
     CLAUDE, isolated_in_module, said,
 };
 
@@ -93,8 +93,8 @@ mod evidence_ack {
     };
     use crate::services::discord::outbound::o_delivery_evidence::tests::{Fixture, bounded};
     use crate::services::discord::tmux::WatcherTerminalKind;
+    use crate::services::discord::tmux::tmux_watcher::fixture_test_support::plan;
     use crate::services::discord::tmux::tmux_watcher::loop_poll_prologue::WatcherSourceAuthority;
-    use crate::services::discord::tmux::tmux_watcher::o_evidence_tests::plan;
     use crate::services::discord::tmux::tmux_watcher::session_bound_ack::{
         SessionBoundRelayAckOutcome, wait_for_session_bound_relay_delivery_ack,
     };

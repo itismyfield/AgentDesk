@@ -9,7 +9,7 @@ use super::super::agentdesk_config::shared_prompt_fallback_path;
 use super::super::settings::read_canon_prompt;
 use crate::services::channel_roles::config_projection::default_prompt_path;
 
-pub(crate) async fn current_session(
+pub async fn current_session(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: u64,
@@ -33,13 +33,13 @@ pub(crate) async fn current_session(
         .and_then(|state| state.session_id.clone())
 }
 
-pub(crate) struct CanonPrompt {
+pub struct CanonPrompt {
     pub name: &'static str,
     pub path: &'static str,
     pub content: String,
 }
 
-pub(crate) fn canon(config: &Config, agent_id: &str, provider: &ProviderKind) -> Vec<CanonPrompt> {
+pub fn canon(config: &Config, agent_id: &str, provider: &ProviderKind) -> Vec<CanonPrompt> {
     let live = crate::config::snapshot();
     let config = live.as_deref().unwrap_or(config);
     let role = config

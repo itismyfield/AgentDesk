@@ -29,7 +29,7 @@ fn idle_session_watcher_cleanup(has_watcher: bool) -> IdleSessionWatcherCleanup 
 /// 가 부모 `mod.rs` 의 재수출 바인딩을 집어간다. 따라서 `mod.rs` 쪽 `use` 는
 /// 그 파일 안에서 호출되지 않더라도 load-bearing 이다 — 제거하면 호출부가
 /// 이름을 해석하지 못한다.
-pub(in crate::services::discord) async fn maybe_cleanup_sessions(shared: &Arc<SharedData>) {
+pub async fn maybe_cleanup_sessions(shared: &Arc<SharedData>) {
     use std::sync::OnceLock;
     static LAST_CLEANUP: OnceLock<tokio::sync::Mutex<tokio::time::Instant>> = OnceLock::new();
     let last = LAST_CLEANUP.get_or_init(|| tokio::sync::Mutex::new(tokio::time::Instant::now()));
@@ -42,7 +42,7 @@ pub(in crate::services::discord) async fn maybe_cleanup_sessions(shared: &Arc<Sh
     cleanup_expired_sessions(shared).await;
 }
 
-pub(in crate::services::discord) async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
+pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
     struct ExpiredSessionCleanup {
         channel_id: ChannelId,
         channel_name: Option<String>,
@@ -209,7 +209,7 @@ pub(in crate::services::discord) async fn cleanup_expired_sessions(shared: &Arc<
     tracing::info!("  [cleanup] Removed {} idle session(s)", expired.len());
 }
 
-pub(in crate::services::discord) async fn mark_session_disconnected_for_idle_cleanup(
+pub async fn mark_session_disconnected_for_idle_cleanup(
     pg_pool: Option<&sqlx::PgPool>,
     session_key: &str,
 ) -> bool {
@@ -339,7 +339,7 @@ pub(crate) async fn lookup_active_recap_for_channel(
     Ok(row.map(|(k, c, m)| (k, c as u64, m as u64)))
 }
 
-pub(in crate::services::discord) async fn spawn_clear_captured_idle_recap_for_channel(
+pub async fn spawn_clear_captured_idle_recap_for_channel(
     http: std::sync::Arc<serenity::Http>,
     pool: PgPool,
     channel_id: u64,
@@ -373,8 +373,8 @@ async fn clear_specific_idle_recap_card(
     let _ = clear_recap_pointer(pool, session_key, message_id).await;
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) mod recap_cleanup_tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
     use super::*;
     use axum::{
         Json, Router,
@@ -383,7 +383,7 @@ pub(in crate::services::discord) mod recap_cleanup_tests {
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    pub(in crate::services::discord) async fn discord(
+    pub async fn discord(
         content: &str,
         with_button: bool,
     ) -> (
@@ -429,24 +429,12 @@ pub(in crate::services::discord) mod recap_cleanup_tests {
         (http, deletes, server)
     }
 
-    async fn seed(pool: &PgPool, message: i64) {
-        seed_for_channel(pool, message, 777).await;
-    }
-
-    pub(in crate::services::discord) async fn seed_for_channel(
-        pool: &PgPool,
-        message: i64,
-        channel: u64,
-    ) {
+    pub async fn seed_for_channel(pool: &PgPool, message: i64, channel: u64) {
         sqlx::query("INSERT INTO sessions (session_key, provider, idle_recap_message_id, idle_recap_channel_id) VALUES ('recap-cleanup', 'claude', $1, $2)")
             .bind(message).bind(channel as i64).execute(pool).await.unwrap();
     }
 
-    pub(in crate::services::discord) async fn assert_cleared(
-        pool: &PgPool,
-        deletes: &AtomicUsize,
-        boundary: &str,
-    ) {
+    pub async fn assert_cleared(pool: &PgPool, deletes: &AtomicUsize, boundary: &str) {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while pointer(pool).await.is_some() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -461,13 +449,24 @@ pub(in crate::services::discord) mod recap_cleanup_tests {
         );
     }
 
-    pub(in crate::services::discord) async fn pointer(pool: &PgPool) -> Option<i64> {
+    pub async fn pointer(pool: &PgPool) -> Option<i64> {
         sqlx::query_scalar(
             "SELECT idle_recap_message_id FROM sessions WHERE session_key = 'recap-cleanup'",
         )
         .fetch_one(pool)
         .await
         .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod recap_cleanup_tests {
+    use super::test_support::{discord, pointer, seed_for_channel};
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    async fn seed(pool: &PgPool, message: i64) {
+        seed_for_channel(pool, message, 777).await;
     }
 
     #[tokio::test]

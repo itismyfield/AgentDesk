@@ -23,7 +23,7 @@ type Writes = Arc<Mutex<Vec<(Method, (u64, u64))>>>;
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_stale_leak_resend_stays_counted_through_its_edit_and_continuations() {
-    use crate::services::discord::outbound::raw_output::tests as observation;
+    use crate::services::discord::outbound::raw_output::test_support as observation;
     if observation::isolated(
         concat!(
             module_path!(),

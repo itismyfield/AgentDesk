@@ -23,11 +23,11 @@ use crate::services::session_host::herdr_endpoints;
 use crate::services::tui_prompt_dedupe::herdr_execution_listed;
 
 /// Captures the exact registered reader before its blocking observation moves to another thread.
-pub(in crate::services::discord) struct RootReplacedProbe {
+pub struct RootReplacedProbe {
     row: HostedObservation,
     reader: SocketHerdrReader,
 }
-pub(in crate::services::discord) fn prepare_root_replaced_candidate(
+pub fn prepare_root_replaced_candidate(
     row: &HostedObservation,
 ) -> Result<RootReplacedProbe, String> {
     let HostedRecord::Known(record) = &row.record else {
@@ -43,9 +43,7 @@ pub(in crate::services::discord) fn prepare_root_replaced_candidate(
     })
 }
 impl RootReplacedProbe {
-    pub(in crate::services::discord) fn observe(
-        self,
-    ) -> Result<Option<RootReplacedCandidate>, String> {
+    pub fn observe(self) -> Result<Option<RootReplacedCandidate>, String> {
         let verdict = reconcile_hosted(&HostedLookup::Found(self.row.clone()), &self.reader);
         if verdict.admits_reconnect() {
             return Ok(None);
@@ -143,9 +141,9 @@ thread_local! {
     /// Tests see only the passes run on their own thread.
     static RECONNECTS: std::cell::RefCell<Pass> = const { std::cell::RefCell::new(NO_PASS) };
     /// Passes on this thread that got past the endpoint switch.
-    pub(crate) static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Restart attaches this thread's passes ran.
-    pub(crate) static ATTACHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static ATTACHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -161,7 +159,7 @@ fn codex_row(row: &HostedRecord) -> bool {
 
 /// After a restart, reconnects this node's Bound Herdr rows of `provider`'s pass; a settled one is
 /// not read again. Without a local endpoint, or in the Codex pass off Herdr, it reads nothing.
-pub(in crate::services::discord) fn reconnect_restarted_herdr_with_shared(
+pub fn reconnect_restarted_herdr_with_shared(
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
 ) {
@@ -477,7 +475,7 @@ async fn reconnect(
 
 /// The latest pass's counts: rows read, then published, refused or withheld, unknown and pending.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct ReconnectCounts {
+pub struct ReconnectCounts {
     pub channels: usize,
     pub published: usize,
     pub withheld: usize,
@@ -490,14 +488,14 @@ type HeldInputs = Option<Result<usize, String>>;
 
 /// A node with a local endpoint: the latest pass's counts and held inputs, without file reads.
 /// `None` without one.
-pub(crate) fn local_reconnect_health() -> Option<(ReconnectCounts, HeldInputs)> {
+pub fn local_reconnect_health() -> Option<(ReconnectCounts, HeldInputs)> {
     if herdr_endpoints().is_empty() {
         return None;
     }
     Some((reconnect_counts(), with_pass(|pass| pass.holds.clone())))
 }
 
-pub(crate) fn reconnect_counts() -> ReconnectCounts {
+pub fn reconnect_counts() -> ReconnectCounts {
     let results: Vec<Reconnect> =
         with_pass(|pass| pass.results.values().map(|r| r.reconnect).collect());
     let mut counts = ReconnectCounts {

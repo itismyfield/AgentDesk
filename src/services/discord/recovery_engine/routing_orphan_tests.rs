@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::{self as serenity, ChannelId};
 
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, busy_turn, channel_key, seed, shared_on, turn_kept,
+    Stored, busy_turn, channel_key, seed, turn_kept,
 };
 use crate::services::discord::inflight;
 use crate::services::discord::outbound::restart_report_types::RestartReportContext;

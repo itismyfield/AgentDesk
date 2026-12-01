@@ -1,6 +1,7 @@
 //! Real Codex and Claude screens through `/stop`, the Herdr socket's `pane.read` and Escape.
 
 use crate::services::discord::commands::stop::run_slash_stop;
+use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_bridge::tmux_runtime::claude_stop_delivery::claude_tui_stop_pane_evidence;
 use crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery::{
     HerdrDelivery, HerdrNotSent, HerdrStop,
@@ -179,7 +180,7 @@ fn stop_over(
     screen: &str,
     edit: Edit<'_>,
 ) -> (&'static str, usize, Vec<String>) {
-    let case = runtime.block_on(Case::new(pool, root, provider, n));
+    let case = runtime.block_on(Case::new(make, pool, root, provider, n));
     let (append, bytes) = match edit {
         Edit::Append(bytes) => (true, bytes),
         Edit::Replace(bytes) => (false, bytes),

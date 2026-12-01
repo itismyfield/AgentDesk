@@ -20,7 +20,7 @@ use crate::domain::outbound::result::DeliveryResult;
 use crate::services::discord::SharedData;
 use crate::services::dispatches::http_outbound::{Edit, HttpOutbound};
 
-pub(crate) async fn post_serenity_message_with_nonce(
+pub async fn post_serenity_message_with_nonce(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -52,7 +52,7 @@ pub(crate) async fn post_serenity_message_with_nonce(
 
 /// Short stable fingerprint for outbound idempotency keys. Parts are separated
 /// before hashing so concatenated inputs cannot collide by boundary changes.
-pub(crate) fn outbound_fingerprint(parts: &[&str]) -> String {
+pub fn outbound_fingerprint(parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
     for part in parts {
         hasher.update(part.as_bytes());
@@ -67,7 +67,7 @@ pub(crate) fn outbound_fingerprint(parts: &[&str]) -> String {
 /// Follow-up slices can swap this for a durable table without touching
 /// callers.
 #[derive(Clone, Default)]
-pub(crate) struct OutboundDeduper {
+pub struct OutboundDeduper {
     inner: Arc<Mutex<HashMap<String, OutboundDedupState>>>,
 }
 
@@ -169,19 +169,19 @@ enum OutboundDedupState {
     Delivered(String),
 }
 
-pub(crate) enum OutboundDedupClaim {
+pub enum OutboundDedupClaim {
     Reserved(OutboundDedupReservation),
     Duplicate(String),
     InFlight(OutboundDedupInFlight),
 }
 
-pub(crate) enum OutboundDedupWait {
+pub enum OutboundDedupWait {
     Delivered(String),
     Released,
     TimedOut,
 }
 
-pub(crate) struct OutboundDedupReservation {
+pub struct OutboundDedupReservation {
     key: String,
     dedup: OutboundDeduper,
     completed: bool,
@@ -207,7 +207,7 @@ impl Drop for OutboundDedupReservation {
     }
 }
 
-pub(crate) struct OutboundDedupInFlight {
+pub struct OutboundDedupInFlight {
     key: String,
     dedup: OutboundDeduper,
     notify: Arc<Notify>,
@@ -249,7 +249,7 @@ impl OutboundDedupInFlight {
 
 /// Reqwest-backed [`DiscordOutboundClient`] used by production call sites.
 #[derive(Clone)]
-pub(crate) struct HttpOutboundClient {
+pub struct HttpOutboundClient {
     client: reqwest::Client,
     token: String,
     discord_api_base: String,

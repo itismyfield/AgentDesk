@@ -40,7 +40,7 @@ pub(in crate::services::discord::tui_direct_pending_start) fn take_retired(
     was_retired
 }
 
-pub(in crate::services::discord) fn discard_legacy_waiting(
+pub fn discard_legacy_waiting(
     provider: &str,
     channel: u64,
     logical: &str,

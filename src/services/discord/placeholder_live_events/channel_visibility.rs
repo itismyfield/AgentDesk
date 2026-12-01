@@ -81,7 +81,7 @@ impl PanelChannelKinds {
 
 impl super::PlaceholderLiveEvents {
     /// Records the gateway DM hint and a successful lookup; absent ones record nothing.
-    pub(in crate::services::discord) fn observe_panel_channel_kind(
+    pub fn observe_panel_channel_kind(
         &self,
         channel_id: ChannelId,
         dm_hint: Option<bool>,

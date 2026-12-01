@@ -9,12 +9,11 @@ use std::sync::{Arc, Mutex};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use super::tests::{clear_redrive_test_state, watcher_handle};
-use super::{
-    HealthRegistry, REDRIVE_ATTEMPTS, REDRIVE_PLACEHOLDER_SHIELDS, RedriveEpisode, stall_liveness,
-};
+use super::{HealthRegistry, stall_liveness};
 use crate::services::discord::SharedData;
 use crate::services::discord::health::test_support::{MockDiscord, tree_fingerprint};
 use crate::services::discord::inflight::{self, InflightTurnIdentity, InflightTurnState};
+use crate::services::discord::relay_health::redrive::test_support::{self, RedriveEpisode};
 use crate::services::platform::tmux;
 use crate::services::provider::ProviderKind;
 
@@ -377,11 +376,8 @@ async fn empty_retired_set_keeps_the_legacy_nudge_outcome() {
     write_foreign_dead_marker(&fixture.session.0);
     assert!(result, "the Legacy key is nudged");
     assert_eq!(fixture.resumed_at(), Some(BIRTH_OFFSET));
-    let key = fixture.shared.redrive_key(&fixture.provider, channel);
-    let attempt = REDRIVE_ATTEMPTS
-        .get(&key)
-        .map(|state| state.clone())
-        .expect("attempt");
+    let attempt =
+        test_support::attempt(&fixture.shared, &fixture.provider, channel).expect("attempt");
     let shield_started = attempt.shield_started_at_millis.expect("shield start");
     assert!((millis_before..=millis_after).contains(&shield_started));
     let episode = RedriveEpisode {
@@ -411,9 +407,7 @@ async fn empty_retired_set_keeps_the_legacy_nudge_outcome() {
         (1, base, false, None)
     );
     assert_eq!(
-        REDRIVE_PLACEHOLDER_SHIELDS
-            .get(&key)
-            .map(|shield| shield.clone()),
+        test_support::shield(&fixture.shared, &fixture.provider, channel),
         Some((episode, shield_started)),
         "the shield carries the committed episode and the attempt's own start time"
     );
@@ -468,14 +462,9 @@ async fn empty_retired_set_keeps_the_legacy_reattach_outcome() {
         adopted.readopted_from_inflight,
         "the rebind adopted the row"
     );
-    let key = fixture.shared.redrive_key(&fixture.provider, channel);
-    let attempt = REDRIVE_ATTEMPTS
-        .get(&key)
-        .map(|state| state.clone())
-        .expect("attempt");
-    let shield = REDRIVE_PLACEHOLDER_SHIELDS
-        .get(&key)
-        .map(|shield| shield.clone());
+    let attempt =
+        test_support::attempt(&fixture.shared, &fixture.provider, channel).expect("attempt");
+    let shield = test_support::shield(&fixture.shared, &fixture.provider, channel);
     let shield_started = attempt.shield_started_at_millis.expect("shield start");
     assert!((millis_before..=millis_after).contains(&shield_started));
     // The rebind bumps the reconnect count and the committed episode follows it.

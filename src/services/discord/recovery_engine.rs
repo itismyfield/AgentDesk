@@ -30,9 +30,9 @@ use std::path::Path;
 #[path = "recovery_engine/idle_captured_response.rs"]
 mod idle_captured_response;
 #[cfg(unix)]
-pub(in crate::services::discord) use idle_captured_response::recover_idle_partial_response;
+pub use idle_captured_response::recover_idle_partial_response;
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub(in crate::services::discord) use idle_captured_response::recover_idle_partial_response_from_ready_source;
+pub use idle_captured_response::recover_idle_partial_response_from_ready_source;
 
 #[path = "recovery_engine/status_panel.rs"]
 mod recovery_status_panel;
@@ -59,7 +59,7 @@ mod phase_policy;
 #[path = "recovery_engine/terminal_watcher.rs"]
 mod terminal_watcher;
 #[path = "recovery_engine/tmux_probe.rs"]
-pub(in crate::services::discord) mod tmux_probe;
+pub mod tmux_probe;
 // #3479 item-2: behavior-preserving extraction of the inflight-state derivation
 // helper cluster (handoff message, ready-for-input probes, worktree info /
 // spawn-cwd derivation) into a leaf module.
@@ -67,11 +67,11 @@ pub(in crate::services::discord) mod tmux_probe;
 mod analytics_transcript;
 #[cfg(unix)]
 #[path = "recovery_engine/producer_resume.rs"]
-pub(in crate::services::discord) mod producer_resume;
+pub mod producer_resume;
 #[path = "recovery_engine/rebind_runtime.rs"]
 mod rebind_runtime;
 #[path = "recovery_engine/relay_output_replacements.rs"]
-pub(in crate::services::discord) mod relay_output_replacements;
+pub mod relay_output_replacements;
 #[path = "recovery_engine/state_extractors.rs"]
 mod state_extractors;
 // #3834: behavior-preserving extraction of the manual-rebind recovery path
@@ -80,13 +80,13 @@ mod state_extractors;
 // in this root module (shared with `rebind_runtime` + external callers); the entry
 // point is re-exported below so external call sites stay byte-identical.
 #[path = "recovery_engine/manual_rebind/mod.rs"]
-pub(in crate::services::discord) mod manual_rebind;
+pub mod manual_rebind;
 #[path = "recovery_engine/manual_rebind_output_path.rs"]
 mod manual_rebind_output_path;
 #[path = "recovery_engine/manual_rebind_override.rs"]
 mod manual_rebind_override;
 #[path = "recovery_engine/routing_orphan.rs"] // #3869 routing-orphan finalize
-pub(in crate::services::discord) mod routing_orphan;
+pub mod routing_orphan;
 #[path = "recovery_engine/terminal_text_idempotency.rs"]
 mod terminal_text_idempotency;
 // #3834: behavior-preserving extraction of the runtime-rediscovery recovery path
@@ -102,44 +102,44 @@ mod runtime;
 // are re-imported below so sibling modules and restart recovery call sites keep
 // their existing names.
 #[path = "recovery_engine/completion_delivery.rs"]
-pub(in crate::services::discord) mod completion_delivery;
+pub mod completion_delivery;
 // #3834 r2: behavior-preserving extraction of the restart-path inflight recovery
 // scan (`restore_inflight_turns`) plus its tmux retry/output-path helpers into a
 // leaf module. Entry points are re-exported below so external paths stay stable.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "recovery_engine/o_cut_recorder.rs"]
-pub(in crate::services::discord) mod o_cut_recorder;
+pub mod o_cut_recorder;
 #[cfg(test)]
 #[path = "recovery_engine/o_recovery_cut_tests.rs"]
 mod o_recovery_cut_tests;
 #[path = "recovery_engine/restore_inflight.rs"]
-pub(in crate::services::discord) mod restore_inflight;
-pub(crate) use completion_delivery::CapturedReadyDeliveryCommit;
+pub mod restore_inflight;
+pub use completion_delivery::CapturedReadyDeliveryCommit;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_admitted_restart.rs"]
-pub(in crate::services::discord) mod herdr_admitted_restart;
+pub mod herdr_admitted_restart;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_before_start_restart.rs"]
 mod herdr_before_start_restart;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_row_end.rs"]
-pub(in crate::services::discord) mod herdr_row_end;
+pub mod herdr_row_end;
 #[cfg(all(test, unix))]
 #[path = "recovery_engine/turn_mode_restart_tests.rs"]
 mod turn_mode_restart_tests;
 // Unix only, like the `tmux::execution_identity` comparison it calls.
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_attach.rs"]
-pub(in crate::services::discord) mod herdr_attach;
+pub mod herdr_attach;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_reader.rs"]
-pub(in crate::services::discord) mod herdr_reader;
+pub mod herdr_reader;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_server_replaced.rs"]
-pub(in crate::services::discord) mod herdr_server_replaced;
+pub mod herdr_server_replaced;
 #[cfg(unix)]
 #[path = "recovery_engine/host_reconcile.rs"]
-pub(in crate::services::discord) mod host_reconcile;
+pub mod host_reconcile;
 // #4111: behavior-preserving extraction of guarded Codex rollout persist-outcome
 // handling before restart-path watcher spawn into a leaf module.
 #[path = "recovery_engine/restore_persist_outcome.rs"]
@@ -175,7 +175,7 @@ use self::phase_policy::{
 // `extract_response_from_output_pub` is re-exported (not just re-imported) so the
 // `recovery_engine::extract_response_from_output_pub` path stays valid for the
 // turn_bridge / tmux_restart_handoff external callers.
-pub(super) use self::jsonl_extract::{
+pub use self::jsonl_extract::{
     extract_response_from_output_pub, extract_response_from_output_range,
     success_result_end_offset_after_offset,
 };
@@ -205,10 +205,10 @@ pub(super) use self::state_extractors::save_missing_session_handoff;
 // #3834: `rebind_inflight_for_channel` is re-exported (not just re-imported) so the
 // `recovery_engine::rebind_inflight_for_channel` path stays valid for its `health`
 // caller. Its private cluster (`codex_tui_*`, `Pending*`) is not re-exported.
-pub(crate) use self::manual_rebind::{
+pub use self::manual_rebind::{
     rebind_inflight_for_channel, rebind_inflight_for_channel_with_minimum_start_offset,
 };
-pub(crate) use self::manual_rebind_override::ManualRebindOverrides;
+pub use self::manual_rebind_override::ManualRebindOverrides;
 pub(in crate::services::discord) use self::runtime::reregister_active_turn_from_inflight_under_episode_guard;
 // #3834: `reregister_active_turn_from_inflight` is re-exported (not just
 // re-imported) so the `recovery_engine::reregister_active_turn_from_inflight`
@@ -230,12 +230,10 @@ pub(in crate::services::discord) use self::completion_delivery::{
 // a by-name import of a cfg'd-out item is a hard E0432 on non-unix targets.
 #[cfg(unix)]
 use self::restore_inflight::detect_live_tmux_output_path;
-pub(in crate::services::discord) use self::restore_inflight::{
-    finish_recovered_turn_mailbox, restore_inflight_turns,
-};
+pub use self::restore_inflight::{finish_recovered_turn_mailbox, restore_inflight_turns};
 use self::restore_persist_outcome::{RestorePersistOutcome, restore_codex_rollout_output_path};
-pub(super) use self::runtime::reregister_active_turn_from_inflight;
-pub(in crate::services::discord) use self::terminal_text_idempotency::RecoveryDeliveryContext;
+pub use self::runtime::reregister_active_turn_from_inflight;
+pub use self::terminal_text_idempotency::RecoveryDeliveryContext;
 use self::tmux_probe::observe_liveness_with_retry;
 // #3479: re-import the analytics + transcript helpers so root call sites stay
 // byte-identical. `recovered_transcript_turn_id` is gated on test builds — the root
@@ -569,18 +567,18 @@ impl std::fmt::Display for RebindError {
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use rebind_runtime::codex_rebind_complete_for_tests;
+pub use rebind_runtime::codex_rebind_complete_for_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use rebind_runtime::codex_rebind_spawn_for_tests;
+pub use rebind_runtime::codex_rebind_spawn_for_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use restore_persist_outcome::codex_restart_output_for_tests;
+pub use restore_persist_outcome::codex_restart_output_for_tests;
 
 #[cfg(all(test, unix))]
 #[path = "recovery_engine/o_settlement_tests.rs"]
 pub(in crate::services::discord) mod o_settlement_tests;
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub(in crate::services::discord) fn interrupted_recovery_message_for_test(
+pub fn interrupted_recovery_message_for_test(
     row: &inflight::InflightTurnState,
     text: &str,
 ) -> String {

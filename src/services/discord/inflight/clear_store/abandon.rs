@@ -91,7 +91,7 @@ fn enqueue_abandon_request_for_row(
 /// then the row is DELETED — freeing the channel immediately like the pre-#3859
 /// path. The abandon-request is decoupled from the inflight lifecycle, so a
 /// re-adopt (new row + new placeholder) never collides with it (#3859 r4).
-pub(crate) fn request_inflight_abandon_if_matches(
+pub fn request_inflight_abandon_if_matches(
     provider: &ProviderKind,
     channel_id: u64,
     expected_user_msg_id: u64,
@@ -131,7 +131,7 @@ pub(in crate::services::discord::inflight) fn request_inflight_abandon_if_matche
 /// Drop cleanup for one captured actor episode, including zero-id synthetic
 /// turns. The pin is checked under the same sidecar lock as the durable handoff
 /// and unlink; a same-user successor cannot be abandoned by an older future.
-pub(in crate::services::discord) fn request_inflight_abandon_for_captured_episode(
+pub fn request_inflight_abandon_for_captured_episode(
     provider: &ProviderKind,
     channel_id: u64,
     episode: &InflightEpisodePin,

@@ -53,7 +53,7 @@ mod turn_lifecycle;
 pub(in crate::services::discord) use self::relay_decisions::sniff_background_agent_pending_for_completion;
 #[cfg(any(test, feature = "test-support"))]
 use self::relay_decisions::watcher_should_yield_to_inflight_state;
-pub(super) use self::relay_decisions::{
+pub use self::relay_decisions::{
     WatcherLineOutcome, WatcherTerminalKind, should_gate_completion_for_tui_quiescence,
 };
 use self::relay_decisions::{
@@ -63,14 +63,14 @@ use self::relay_decisions::{
     watcher_ready_for_input_turn_completed, watcher_should_yield_to_active_bridge_turn,
     watcher_stop_decision_after_terminal_finalize,
 };
-pub(in crate::services::discord) use self::turn_lifecycle::build_monitor_triggered_inflight_state;
+pub use self::turn_lifecycle::build_monitor_triggered_inflight_state;
 use self::turn_lifecycle::{
     MonitorAutoTurnStart, WatcherStreamSeed, enqueue_monitor_auto_turn_deferred_notification,
     finish_monitor_auto_turn_if_claimed, next_monitor_auto_turn_ledger_generation,
     normalize_response_sent_offset, restored_seed_reassigned_to_different_turn,
     should_discard_restored_seed_for_idle_direct_prompt, watcher_stream_seed,
 };
-pub(super) use self::turn_lifecycle::{
+pub use self::turn_lifecycle::{
     RestoredWatcherTurn, SeedBodySource, consume_monitor_auto_turn_preamble_once,
     restored_watcher_turn_from_inflight,
 };
@@ -81,7 +81,7 @@ pub(super) use self::turn_lifecycle::{
 // unix-gated, so the module is visible module-wide behind that file's own
 // `cfg(unix)`/`cfg(not(unix))` shim pair.
 #[path = "execution_identity.rs"]
-pub(in crate::services::discord) mod execution_identity;
+pub mod execution_identity;
 mod monitor_auto_turn_inflight;
 #[cfg(test)]
 #[path = "tmux/n1a_monitor_tests.rs"]
@@ -93,21 +93,21 @@ mod tmux_reattach_offsets;
 #[path = "tmux_session_files.rs"]
 mod tmux_session_files;
 #[path = "watchers/lifecycle.rs"]
-pub(in crate::services::discord) mod watcher_lifecycle;
+pub mod watcher_lifecycle;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use watcher_lifecycle::commit_codex_watcher_restore_for_tests;
+pub use watcher_lifecycle::commit_codex_watcher_restore_for_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use watcher_lifecycle::commit_codex_watcher_restore_to_empty_registry_for_tests;
+pub use watcher_lifecycle::commit_codex_watcher_restore_to_empty_registry_for_tests;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use watcher_lifecycle::watcher_install_fixture;
+pub use watcher_lifecycle::watcher_install_fixture;
 
 use self::monitor_auto_turn_inflight::ensure_monitor_auto_turn_inflight;
 use self::placeholder_suppression::*;
 use self::tmux_reattach_offsets::matching_recent_watcher_reattach_offset;
-pub(in crate::services::discord) use self::tmux_session_files::committed_frontier_for_current_generation;
-pub(in crate::services::discord) use self::tmux_session_files::reset_relay_watermark_on_generation_change;
-pub(in crate::services::discord) use self::tmux_session_files::reset_stale_relay_watermark_if_output_regressed;
+pub use self::tmux_session_files::committed_frontier_for_current_generation;
+pub use self::tmux_session_files::reset_relay_watermark_on_generation_change;
+pub use self::tmux_session_files::reset_stale_relay_watermark_if_output_regressed;
 pub(super) use self::tmux_session_files::session_panel_instance_key;
 use self::tmux_session_files::{
     preserve_session_generation_mtime_after_write,
@@ -115,10 +115,10 @@ use self::tmux_session_files::{
 };
 #[rustfmt::skip]
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use self::watcher_lifecycle::{CLAIM_PAUSE, claim_cross_channel_tmux_watcher_for_test, claim_or_replace_watcher, claim_or_reuse_watcher, evict_claim_before_adoption_for_test};
+pub use self::watcher_lifecycle::{CLAIM_PAUSE, claim_cross_channel_tmux_watcher_for_test, claim_or_replace_watcher, claim_or_reuse_watcher, evict_claim_before_adoption_for_test};
 pub(super) use self::watcher_lifecycle::inflight_duration_ms;
 use self::watcher_lifecycle::*;
-pub(in crate::services::discord) use self::watcher_lifecycle::{
+pub use self::watcher_lifecycle::{
     HostSnapshot, ThreadFollowUpParent, WatchHost, WatchWithheld, WatcherClaimIncarnation,
     claim_or_replace_watcher_for_host, claim_or_reuse_watcher_for_host,
     clear_recovery_handled_channels, fail_dispatch_for_ready_for_input_stall,
@@ -128,7 +128,7 @@ pub(in crate::services::discord) use self::watcher_lifecycle::{
 };
 use super::watcher_lifecycle_decision::*;
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub(in crate::services::discord) use watcher_lifecycle::ReaderStartObservation;
+pub use watcher_lifecycle::ReaderStartObservation;
 const READY_FOR_INPUT_IDLE_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 const SOFT_TERMINAL_DEBOUNCE: Duration = Duration::from_millis(1500);
 pub(super) const WATCHER_ACTIVITY_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
@@ -137,9 +137,9 @@ const READY_FOR_INPUT_STUCK_REASON: &str = "agent ended at Ready for input witho
 #[path = "tmux_kill_policy.rs"]
 mod tmux_kill_policy;
 #[cfg(any(test, feature = "test-support"))]
-pub(super) use self::tmux_kill_policy::recent_turn_stop_for_channel;
+pub use self::tmux_kill_policy::recent_turn_stop_for_channel;
 #[allow(unused_imports)]
-pub(super) use self::tmux_kill_policy::{
+pub use self::tmux_kill_policy::{
     CANCEL_TEARDOWN_GRACE_BYTES, MONITOR_AUTO_TURN_DEFERRED_REASON_CODE,
     RECENT_TURN_STOP_METADATA_FALLBACK_TTL, TMUX_LIVENESS_PROBE_INTERVAL,
     cancel_induced_watcher_death_async, recent_turn_stop_for_watcher_range,
@@ -611,7 +611,7 @@ const MONITOR_AUTO_TURN_MISSED_SIGNAL_FALLBACK: tokio::time::Duration =
 
 /// The monitor auto-turn start a test races against a recovery; `true` once its token is registered.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn restored_watcher_should_yield(
+pub fn restored_watcher_should_yield(
     state: &crate::services::discord::inflight::InflightTurnState,
     tmux_session_name: &str,
     data_start_offset: u64,
@@ -626,7 +626,7 @@ pub(in crate::services::discord) fn restored_watcher_should_yield(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) async fn monitor_start_for_test(
+pub async fn monitor_start_for_test(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     cancel: &std::sync::atomic::AtomicBool,
@@ -760,7 +760,7 @@ async fn start_monitor_auto_turn_when_available(
 /// idempotent: a second `Delivered` commit of an already-confirmed range
 /// observes `cur >= committed_end_offset` and does not move (and does not
 /// refresh the mtime), so no double-advance.
-pub(in crate::services::discord) fn advance_watcher_confirmed_end(
+pub fn advance_watcher_confirmed_end(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -808,11 +808,11 @@ pub(in crate::services::discord) fn advance_watcher_confirmed_end_for_generation
 /// delivery advance is scoped to. Bundled so the guarded funnel's helpers stay
 /// within the argument-count ratchet instead of carrying an `allow`.
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) struct WatcherDeliveryTarget<'a> {
-    pub(in crate::services::discord) shared: &'a SharedData,
-    pub(in crate::services::discord) provider: &'a ProviderKind,
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) tmux_session_name: &'a str,
+pub struct WatcherDeliveryTarget<'a> {
+    pub shared: &'a SharedData,
+    pub provider: &'a ProviderKind,
+    pub channel_id: ChannelId,
+    pub tmux_session_name: &'a str,
 }
 
 fn advance_watcher_confirmed_end_inner(
@@ -1727,16 +1727,16 @@ async fn finish_restored_watcher_active_turn_with_ctx(
 /// When Claude produces output from terminal input (not Discord), relay it to Discord.
 #[path = "tmux_watcher.rs"]
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) mod tmux_watcher;
+pub mod tmux_watcher;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use self::tmux_watcher::pinned_delivery_lease_key_for_test;
-pub(super) use self::tmux_watcher::{
+pub use self::tmux_watcher::pinned_delivery_lease_key_for_test;
+pub use self::tmux_watcher::{
     TuiCompletionGateOutcome, emit_explicit_inflight_cleanup_signal, run_tui_completion_gate,
     tmux_output_watcher, tmux_output_watcher_with_restore,
 };
 #[path = "tmux_output_stream.rs"]
-pub(super) mod tmux_output_stream;
-pub(in crate::services::discord) use self::tmux_output_stream::{
+pub mod tmux_output_stream;
+pub use self::tmux_output_stream::{
     WatcherToolState, build_watcher_placeholder_status_block, flush_placeholder_live_events,
     force_next_watcher_status_update, process_watcher_lines, process_watcher_lines_for_turn,
 };
@@ -2137,4 +2137,4 @@ mod streaming_rollover_frozen_prefix_persistence_tests {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use tmux_watcher::first_terminal_plan;
+pub use tmux_watcher::first_terminal_plan;

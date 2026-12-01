@@ -81,7 +81,7 @@ fn pending_clear_channel_file_path(
 /// Empty channels remove the file so the load path returns nothing for them.
 ///
 /// `entries` is `(user_msg_id, placeholder_msg_id)` pairs.
-pub(super) fn save_channel_queued_placeholders(
+pub fn save_channel_queued_placeholders(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: ChannelId,
@@ -150,14 +150,14 @@ pub(super) fn save_channel_queue_exit_placeholder_clears(
 ///
 /// On read error or stale file, the file is removed so a future write starts
 /// from a clean slate.
-pub(super) fn load_queued_placeholders(
+pub fn load_queued_placeholders(
     provider: &ProviderKind,
     token_hash: &str,
 ) -> HashMap<(ChannelId, MessageId), MessageId> {
     load_entries(store_root(), provider, token_hash)
 }
 
-pub(super) fn load_channel_queued_placeholders_checked(
+pub fn load_channel_queued_placeholders_checked(
     provider: &ProviderKind,
     token_hash: &str,
     channel: ChannelId,
@@ -188,7 +188,7 @@ pub(super) fn load_channel_queued_placeholders_checked(
     Ok(loaded)
 }
 
-pub(super) fn load_queue_exit_placeholder_clears(
+pub fn load_queue_exit_placeholder_clears(
     provider: &ProviderKind,
     token_hash: &str,
 ) -> HashMap<(ChannelId, MessageId), MessageId> {
@@ -241,7 +241,7 @@ fn load_entries(
 
 /// Snapshot every in-memory mapping for `channel_id` from a `DashMap` and
 /// persist it. Used as the write-through helper after each insert/remove.
-pub(super) fn persist_channel_from_map(
+pub fn persist_channel_from_map(
     map: &dashmap::DashMap<(ChannelId, MessageId), MessageId>,
     provider: &ProviderKind,
     token_hash: &str,

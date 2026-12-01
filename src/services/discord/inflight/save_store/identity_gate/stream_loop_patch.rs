@@ -9,7 +9,7 @@ use crate::services::discord::inflight::store::{
 /// self-handoff (watcher/standby); callers must suppress Discord mutations
 /// without treating that exact projection as loss of turn lifecycle authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct StreamRelayAuthority {
+pub struct StreamRelayAuthority {
     watcher_owner_channel_id: Option<u64>,
     watcher_owns_live_relay: bool,
     relay_owner_kind: RelayOwnerKind,
@@ -34,7 +34,7 @@ impl StreamRelayAuthority {
 /// durable same-turn owner/session/tool changes win conflicts, response progress
 /// merges only when the two bodies are identical or prefix-compatible, and a
 /// divergent body fails closed without mutating either snapshot.
-pub(in crate::services::discord) fn save_stream_tick_state_preserving_current_message_races(
+pub fn save_stream_tick_state_preserving_current_message_races(
     persisted_baseline: &mut InflightTurnState,
     state: &mut InflightTurnState,
     expected: &InflightTurnIdentity,
@@ -60,7 +60,7 @@ pub(in crate::services::discord) fn save_stream_tick_state_preserving_current_me
 /// ordinary stream merge, this refuses to apply any local delta after a
 /// durable relay handoff or current-message epoch change.  The check and write
 /// happen under the same inflight-row lock.
-pub(in crate::services::discord) fn save_stream_tick_state_if_bridge_authority(
+pub fn save_stream_tick_state_if_bridge_authority(
     persisted_baseline: &mut InflightTurnState,
     state: &mut InflightTurnState,
     expected: &InflightTurnIdentity,
@@ -423,7 +423,7 @@ fn save_stream_tick_state_preserving_current_message_races_in_root_with_mode(
     }
 }
 
-pub(in crate::services::discord) fn patch_restart_mode_if_matches_identity(
+pub fn patch_restart_mode_if_matches_identity(
     state: &InflightTurnState,
     expected: &InflightTurnIdentity,
     previous_restart_mode: Option<InflightRestartMode>,
@@ -525,7 +525,7 @@ fn patch_restart_mode_if_matches_identity_in_root(
     }
 }
 
-pub(in crate::services::discord) fn clear_long_running_placeholder_if_matches_identity(
+pub fn clear_long_running_placeholder_if_matches_identity(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,

@@ -43,7 +43,7 @@ use super::herdr_row_end::held_at_restore;
 
 #[path = "restore_inflight/kickoff_identity.rs"]
 mod kickoff_identity;
-pub(in crate::services::discord) use kickoff_identity::finish_recovered_turn_mailbox;
+pub use kickoff_identity::finish_recovered_turn_mailbox;
 #[path = "restore_inflight/output_paths.rs"]
 mod output_paths;
 #[cfg(unix)]
@@ -53,7 +53,7 @@ mod replay_hold;
 #[path = "restore_inflight/routine_presentation.rs"]
 mod routine_presentation;
 pub(super) use routine_presentation::adopt_quiet_drain_restart;
-pub(in crate::services::discord) use routine_presentation::settle_routine_no_visible;
+pub use routine_presentation::settle_routine_no_visible;
 
 #[path = "restore_inflight/replay_decision.rs"]
 mod replay_decision;
@@ -94,7 +94,7 @@ fn consume_refused_o_restart_marker(
     }
 }
 
-pub(in crate::services::discord) async fn restore_inflight_turns(
+pub async fn restore_inflight_turns(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -116,7 +116,7 @@ pub(in crate::services::discord) async fn restore_inflight_turns(
     replay_decision::spawn_pg_only(shared.pg_pool.as_ref(), provider.as_str());
 }
 
-pub(in crate::services::discord) async fn restore_inflight_states(
+pub async fn restore_inflight_states(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -2767,7 +2767,7 @@ mod tests {
 mod kickoff_identity_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "restore_inflight/ready_without_output_fixture_test_support.rs"]
-pub(in crate::services::discord) mod ready_without_output_fixture_tests;
+pub mod ready_without_output_fixture_tests;
 
 #[cfg(test)]
 #[path = "restore_inflight/ready_without_output_tests.rs"]

@@ -4,40 +4,40 @@ use super::{ChannelId, DEFAULT_ALLOWED_TOOLS, Instant, ProviderKind, UserId};
 
 /// Bot-level settings persisted to disk
 #[derive(Clone)]
-pub(in crate::services) struct DiscordBotSettings {
+pub struct DiscordBotSettings {
     /// Optional agent identity (e.g. "codex", "spark") for same-provider isolation.
-    pub(in crate::services) agent: Option<String>,
-    pub(in crate::services) provider: ProviderKind,
-    pub(in crate::services) allowed_tools: Vec<String>,
+    pub agent: Option<String>,
+    pub provider: ProviderKind,
+    pub allowed_tools: Vec<String>,
     /// Explicit Discord channel allowlist for this bot token.
     /// Empty means "no channel restriction".
-    pub(in crate::services) allowed_channel_ids: Vec<u64>,
+    pub allowed_channel_ids: Vec<u64>,
     /// Channels that require an explicit bot mention before intake proceeds.
-    pub(in crate::services) require_mention_channel_ids: Vec<u64>,
+    pub require_mention_channel_ids: Vec<u64>,
     /// channel_id (string) → persisted model override
-    pub(in crate::services) channel_model_overrides: std::collections::HashMap<String, String>,
+    pub channel_model_overrides: std::collections::HashMap<String, String>,
     /// channel_id (string) → native fast mode enabled
-    pub(in crate::services) channel_fast_modes: std::collections::HashMap<String, bool>,
+    pub channel_fast_modes: std::collections::HashMap<String, bool>,
     /// channel_id (string) → pending native fast mode reset on the next turn
-    pub(in crate::services) channel_fast_mode_reset_pending: std::collections::HashSet<String>,
+    pub channel_fast_mode_reset_pending: std::collections::HashSet<String>,
     /// channel_id (string) → Codex goals feature enabled
-    pub(in crate::services) channel_codex_goals: std::collections::HashMap<String, bool>,
+    pub channel_codex_goals: std::collections::HashMap<String, bool>,
     /// channel_id (string) → pending Codex goals session reset on the next turn
-    pub(in crate::services) channel_codex_goals_reset_pending: std::collections::HashSet<String>,
+    pub channel_codex_goals_reset_pending: std::collections::HashSet<String>,
     /// channel_id (string) → pending same-session relaunch of the channel's local Claude TUI
-    pub(in crate::services) channel_relaunch_pending: std::collections::HashSet<String>,
+    pub channel_relaunch_pending: std::collections::HashSet<String>,
     /// channel_id (string) → effort level a local Claude TUI launches with
-    pub(in crate::services) channel_effort_levels: std::collections::HashMap<String, String>,
+    pub channel_effort_levels: std::collections::HashMap<String, String>,
     /// channel_id (string) → selected cluster node instance for intake routing
-    pub(in crate::services) channel_node_overrides: std::collections::HashMap<String, String>,
+    pub channel_node_overrides: std::collections::HashMap<String, String>,
     /// Discord user ID of the registered owner (must be configured explicitly)
-    pub(in crate::services) owner_user_id: Option<u64>,
+    pub owner_user_id: Option<u64>,
     /// Additional authorized user IDs (bot settings `allowed_user_ids`)
-    pub(in crate::services) allowed_user_ids: Vec<u64>,
+    pub allowed_user_ids: Vec<u64>,
     /// When true, any Discord user may talk to this bot in allowed channels.
-    pub(in crate::services) allow_all_users: bool,
+    pub allow_all_users: bool,
     /// Bot IDs whose messages are NOT ignored (e.g. announce bot for CEO directives)
-    pub(in crate::services) allowed_bot_ids: Vec<u64>,
+    pub allowed_bot_ids: Vec<u64>,
 }
 
 impl Default for DiscordBotSettings {
@@ -68,17 +68,17 @@ impl Default for DiscordBotSettings {
 }
 
 #[derive(Clone)]
-pub(in crate::services) struct ModelPickerPendingState {
-    pub(in crate::services) owner_user_id: UserId,
-    pub(in crate::services) target_channel_id: ChannelId,
-    pub(in crate::services) pending_model: Option<String>,
-    pub(in crate::services) updated_at: Instant,
+pub struct ModelPickerPendingState {
+    pub owner_user_id: UserId,
+    pub target_channel_id: ChannelId,
+    pub pending_model: Option<String>,
+    pub updated_at: Instant,
 }
 
-pub(super) const CHANNEL_ROSTER_MAX_USERS: usize = 64;
+pub const CHANNEL_ROSTER_MAX_USERS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services) struct UserRecord {
+pub struct UserRecord {
     pub(in crate::services) id: UserId,
     pub(in crate::services) name: String,
 }

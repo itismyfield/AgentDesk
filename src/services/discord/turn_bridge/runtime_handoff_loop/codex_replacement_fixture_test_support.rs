@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 /// The actual RuntimeReady dispatch, using the fixture REST client and gateway seam. It must
 /// replace this exact paused incumbent and publish its successor's actual adopted claim pin.
-pub(in crate::services::discord) async fn adopt_codex_replacement_for_test(
+pub async fn adopt_codex_replacement_for_test(
     shared: &Arc<SharedData>,
     state: &mut InflightTurnState,
     handoff: RuntimeHandoff,

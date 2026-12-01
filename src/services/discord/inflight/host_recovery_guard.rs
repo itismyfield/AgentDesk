@@ -80,7 +80,7 @@ impl SessionTargetEvidenceSource for KeyedEvidence {
 }
 
 /// What an automatic teardown of one tmux session may do.
-pub(in crate::services::discord) enum KeyedTeardown {
+pub enum KeyedTeardown {
     /// A found legacy row with no host trace: the keyed teardown runs.
     Cleared(ClearedHostSession),
     /// No sessions row yet and no marker or inflight trace of another host; only a
@@ -91,7 +91,7 @@ pub(in crate::services::discord) enum KeyedTeardown {
 
 /// Admits `tmux_name` for a kill or cleanup only when the sessions row behind the
 /// caller's key is a found legacy row and no marker or inflight row says otherwise.
-pub(in crate::services::discord) async fn clear_channel_session(
+pub async fn clear_channel_session(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
@@ -125,7 +125,7 @@ pub(in crate::services::discord) async fn clear_channel_session(
 
 /// The guard verdict on the rows as stored, before the caller changes anything;
 /// `observed` is the liveness probe the caller already ran, if any.
-pub(in crate::services::discord) async fn keyed_teardown(
+pub async fn keyed_teardown(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
@@ -154,7 +154,7 @@ pub(in crate::services::discord) async fn keyed_teardown(
 
 /// [`keyed_teardown`] on a sessions-row lookup the caller already ran, with the
 /// same marker and inflight evidence and the same verdict.
-pub(in crate::services::discord) fn teardown_for_lookup(
+pub fn teardown_for_lookup(
     lookup: HostedLookup,
     provider: &ProviderKind,
     channel_id: u64,
@@ -176,7 +176,7 @@ pub(in crate::services::discord) fn teardown_for_lookup(
 }
 
 /// Keeps the host kind before the teardown verdict erases the tmux/process distinction.
-pub(in crate::services::discord) async fn keyed_is_legacy_tmux(
+pub async fn keyed_is_legacy_tmux(
     pool: &PgPool,
     provider: &ProviderKind,
     channel_id: u64,

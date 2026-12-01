@@ -53,7 +53,7 @@ fn spawn_bridge(
         is_external_input_tui_direct: false,
         inflight_state: state,
     };
-    bridge.spawn_for_native_pin_test(shared, token, rx);
+    crate::services::discord::turn_bridge::spawn_turn_bridge(shared, token, rx, bridge);
     tx
 }
 
@@ -487,9 +487,8 @@ async fn hand_busy_children(
 
 #[test]
 fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
-    use crate::services::discord::host_teardown_gate::test_support::{
-        Stored, channel_key, seed, shared_on,
-    };
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
     use crate::services::discord::turn_bridge::{CommandStop, begin_user_stop};
     use crate::services::session_host::test_support::{
         InjectedLivenessGuard, InjectedPresenceGuard,
@@ -652,9 +651,8 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
 
 #[test]
 fn c2_c3_c4_actual_restart_rechecks_only_persisted_proof_pg() {
-    use crate::services::discord::host_teardown_gate::test_support::{
-        Stored, channel_key, seed, shared_on,
-    };
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
     use crate::services::session_host::test_support::{
         InjectedLivenessGuard, InjectedPresenceGuard,
     };

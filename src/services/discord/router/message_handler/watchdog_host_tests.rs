@@ -3,9 +3,8 @@
 
 use super::cold_start_retry_tests::RetryTestGuard;
 use super::*;
-use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, channel_key, seed, shared_on,
-};
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
 use crate::services::tmux_common::session_temp_path;
 use crate::services::tui_prompt_dedupe::{admit_herdr_execution, install_herdr_execution};
 

@@ -1,4 +1,5 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
+use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::turn_presence::activity::tests::{log_turn_source, settled_reason};
@@ -53,7 +54,7 @@ struct Relaunched {
 
 impl Relaunched {
     async fn new(id: u64, case: Case) -> Self {
-        let mut rig = Rig::new(id, false, false).await;
+        let mut rig = Rig::new_on(make, id, false, false).await;
         let provider = ProviderKind::Claude;
         let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
         let pool = rig.shared.pg_pool.clone().unwrap();

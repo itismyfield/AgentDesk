@@ -25,7 +25,7 @@ mod orphan_sweep;
 mod api;
 mod apply;
 mod injected;
-pub(in crate::services::discord) use api::*;
+pub use api::*;
 mod queue_repair;
 #[cfg(any(test, feature = "test-support"))]
 mod reaction_hook_test_support;
@@ -33,8 +33,8 @@ mod reaction_set;
 mod resolution;
 mod store;
 // The TUI-direct prompt anchor `⏳ → ✅` completers the relay and the watcher call.
-pub(in crate::services::discord) mod anchor_completion;
-pub(in crate::services::discord) use orphan_sweep::sweep_orphan_tui_anchor_reactions;
+pub mod anchor_completion;
+pub use orphan_sweep::sweep_orphan_tui_anchor_reactions;
 
 const TURN_VIEW_REACTIONS: [char; 7] = ['📬', '📥', '🔄', '⏳', '✅', '⚠', '🛑'];
 const QUEUE_EXIT_FEEDBACK_REACTIONS: [char; 3] = ['🚫', '⌛', '⏏'];
@@ -48,7 +48,7 @@ const RECENTLY_FINALIZED_TARGET_MAX: usize = 1024;
 const RECENTLY_FINALIZED_TARGET_TTL: time::Duration = time::Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum TurnViewState {
+pub enum TurnViewState {
     Queued,
     QueuedMerged,
     QueuedReconcile,
@@ -60,7 +60,7 @@ pub(in crate::services::discord) enum TurnViewState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum TurnViewDelivery {
+pub enum TurnViewDelivery {
     Delivered,
     Failed,
     FailedPermanent,
@@ -174,17 +174,14 @@ impl TurnViewTargetKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::services::discord) struct TurnViewTarget {
+pub struct TurnViewTarget {
     pub(in crate::services::discord) kind: TurnViewTargetKind,
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) message_id: MessageId,
+    pub channel_id: ChannelId,
+    pub message_id: MessageId,
 }
 
 impl TurnViewTarget {
-    pub(in crate::services::discord) fn intake_user_message(
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> Self {
+    pub fn intake_user_message(channel_id: ChannelId, message_id: MessageId) -> Self {
         Self {
             kind: TurnViewTargetKind::IntakeUserMessage,
             channel_id,
@@ -205,7 +202,7 @@ impl TurnViewTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct TurnViewOwner {
+pub struct TurnViewOwner {
     generation: u64,
     turn_id: String,
 }
@@ -218,11 +215,7 @@ impl TurnViewOwner {
         }
     }
 
-    pub(in crate::services::discord) fn for_message(
-        channel_id: ChannelId,
-        message_id: MessageId,
-        generation: u64,
-    ) -> Self {
+    pub fn for_message(channel_id: ChannelId, message_id: MessageId, generation: u64) -> Self {
         Self::new(
             generation,
             format!("discord:{}:{}", channel_id.get(), message_id.get()),
@@ -231,7 +224,7 @@ impl TurnViewOwner {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(in crate::services::discord) struct TurnStartAttempt(u64);
+pub struct TurnStartAttempt(u64);
 
 impl TurnStartAttempt {
     fn get(self) -> u64 {
@@ -240,7 +233,7 @@ impl TurnStartAttempt {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct TurnViewStartRecord {
+pub struct TurnViewStartRecord {
     delivered: bool,
     attempt: Option<TurnStartAttempt>,
 }
@@ -250,13 +243,13 @@ impl TurnViewStartRecord {
         self.delivered
     }
 
-    pub(in crate::services::discord) fn attempt(self) -> Option<TurnStartAttempt> {
+    pub fn attempt(self) -> Option<TurnStartAttempt> {
         self.attempt
     }
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) enum TurnViewIdentity {
+pub enum TurnViewIdentity {
     IntakeHttp(Arc<serenity::http::Http>),
     IntakeShared,
     ProviderBot,
@@ -353,7 +346,7 @@ struct PersistedTargetState {
 }
 
 #[derive(Default)]
-pub(in crate::services::discord) struct TurnViewReconciler {
+pub struct TurnViewReconciler {
     injected: injected::Pending,
     targets: DashMap<TurnViewTarget, AppliedTarget>,
     target_locks: std::sync::Mutex<HashMap<TurnViewTarget, Arc<tokio::sync::Mutex<()>>>>,
@@ -372,7 +365,7 @@ pub(in crate::services::discord) struct TurnViewReconciler {
 }
 
 impl TurnViewReconciler {
-    pub(in crate::services::discord) async fn note_turn_started(
+    pub async fn note_turn_started(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -385,7 +378,7 @@ impl TurnViewReconciler {
             .delivered()
     }
 
-    pub(in crate::services::discord) async fn note_turn_started_with_attempt(
+    pub async fn note_turn_started_with_attempt(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -457,7 +450,7 @@ impl TurnViewReconciler {
         Some(start_attempt)
     }
 
-    pub(in crate::services::discord) async fn note_queue_marker_added(
+    pub async fn note_queue_marker_added(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -494,7 +487,7 @@ impl TurnViewReconciler {
             .delivered()
     }
 
-    pub(in crate::services::discord) async fn note_queue_marker_removed(
+    pub async fn note_queue_marker_removed(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -508,7 +501,7 @@ impl TurnViewReconciler {
             .delivered()
     }
 
-    pub(in crate::services::discord) async fn note_untracked_reaction_added(
+    pub async fn note_untracked_reaction_added(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -915,13 +908,11 @@ pub(in crate::services::discord) use reaction_hook_test_support::TestReactionOp;
 #[cfg(any(test, feature = "test-support"))]
 impl TurnViewReconciler {
     /// Opt only this reconciler into real REST requests against a test HTTP client.
-    pub(in crate::services::discord) fn enable_test_http_reactions(&self) {
+    pub fn enable_test_http_reactions(&self) {
         self.test_http_reactions.store(true, Ordering::Relaxed);
     }
 
-    pub(in crate::services::discord) fn with_test_deliveries(
-        deliveries: Vec<TurnViewDelivery>,
-    ) -> Self {
+    pub fn with_test_deliveries(deliveries: Vec<TurnViewDelivery>) -> Self {
         let reconciler = Self::default();
         reconciler
             .test_deliveries

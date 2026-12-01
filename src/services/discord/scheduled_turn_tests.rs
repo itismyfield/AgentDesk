@@ -276,9 +276,8 @@ async fn boot_settlement_records_each_committed_row_with_its_stored_outcome_pg()
 /// postlude record: the boot scan settles it before the committed row is cleared.
 #[tokio::test]
 async fn restart_after_the_delivery_commit_settles_the_turn_without_resending_pg() {
-    use crate::services::discord::host_teardown_gate::test_support::{
-        Stored, channel_key, seed, shared_on,
-    };
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
     use crate::services::discord::recovery_engine::{o_cut_recorder, restore_inflight_turns};
     use crate::services::session_host::test_support::{
         InjectedLivenessGuard, InjectedPresenceGuard,

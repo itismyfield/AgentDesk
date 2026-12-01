@@ -9,10 +9,10 @@ use super::drive::{Drive, wake};
 use crate::services::claude_tui::busy_inject::Screen;
 
 #[path = "held_watch/readiness.rs"]
-pub(crate) mod readiness;
+pub mod readiness;
 
 /// One read of the refusing pane or of the cause that refused it.
-pub(crate) type ScreenProbe = Box<dyn FnMut() -> Screen + Send>;
+pub type ScreenProbe = Box<dyn FnMut() -> Screen + Send>;
 
 /// A held pane is read this often; each read is a few bounded tmux queries and no handoff.
 const LOOK: Duration = Duration::from_secs(2);
@@ -32,20 +32,20 @@ struct Watch {
 
 /// What one look decides for the hold it read.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Verdict {
+pub enum Verdict {
     Wake,
     Keep,
     End,
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) struct Observation {
-    pub(crate) generation: u64,
-    pub(crate) verdict: Verdict,
+pub struct Observation {
+    pub generation: u64,
+    pub verdict: Verdict,
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn watch_observed(
+pub fn watch_observed(
     drive: Arc<Drive>,
     message: u64,
 ) -> (u64, tokio::sync::oneshot::Receiver<Observation>) {
@@ -77,25 +77,25 @@ fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
 
 /// Whether a refusal left `channel` a probe no drive has taken yet.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn armed(channel: u64) -> bool {
+pub fn armed(channel: u64) -> bool {
     watches().get(&channel).is_some_and(|w| w.armed.is_some())
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn has_watch(channel: u64) -> bool {
+pub fn has_watch(channel: u64) -> bool {
     watches()
         .get(&channel)
         .is_some_and(|watch| watch.armed.is_some() || watch.probe.is_some() || watch.running)
 }
 
 /// Leaves the probe of the pane that just refused `channel`'s front, for the drive to watch.
-pub(crate) fn arm(channel: u64, probe: ScreenProbe) {
+pub fn arm(channel: u64, probe: ScreenProbe) {
     watches().entry(channel).or_default().armed = Some(probe);
 }
 
 /// Watches the pane that held `message` until its screen would submit, then wakes the drive once.
 /// One task runs per channel; a newer hold replaces the one it watches, never ending with it.
-pub(crate) fn watch(drive: Arc<Drive>, message: u64) {
+pub fn watch(drive: Arc<Drive>, message: u64) {
     {
         let mut all = watches();
         let Some(watch) = all.get_mut(&drive.channel) else {

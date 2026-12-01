@@ -9,9 +9,9 @@ use crate::services::tui_o::turn_mode::TurnConfig;
 use std::path::{Path, PathBuf};
 
 #[path = "turn_retirement/claude.rs"]
-pub(in crate::services::discord) mod claude;
+pub mod claude;
 #[path = "turn_retirement/codex.rs"]
-pub(in crate::services::discord) mod codex;
+pub mod codex;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(in crate::services::discord) struct Retirement {
@@ -176,7 +176,7 @@ pub(in crate::services::discord) fn retire_channel(
 
 /// Confirms each selected channel of `owned` once its retirement left nothing behind; a failed or
 /// partial retirement keeps the channel on Legacy turns for this process.
-pub(in crate::services::discord) fn confirm_turn_channels(
+pub fn confirm_turn_channels(
     provider: &ProviderKind,
     config: Option<&TurnConfig>,
     owned: impl FnOnce() -> Vec<u64>,
@@ -227,10 +227,7 @@ pub(in crate::services::discord) fn confirm_turn_channels(
 }
 
 /// Boot confirmation over the channels whose O adoption this provider's boot policy committed.
-pub(in crate::services::discord) fn confirm_at_boot(
-    provider: &ProviderKind,
-    config: Option<&TuiOConfig>,
-) -> Vec<u64> {
+pub fn confirm_at_boot(provider: &ProviderKind, config: Option<&TuiOConfig>) -> Vec<u64> {
     confirm_turn_channels(provider, config.map(|c| &c.turn), || {
         let kind = match provider {
             ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,

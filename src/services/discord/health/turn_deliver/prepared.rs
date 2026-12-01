@@ -135,38 +135,3 @@ impl HealthRegistry {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-pub(crate) struct ReadyGatewayForTests {
-    server: tokio::task::JoinHandle<()>,
-}
-
-#[cfg(all(test, unix))]
-impl Drop for ReadyGatewayForTests {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
-}
-
-#[cfg(all(test, unix))]
-impl super::SharedData {
-    /// Supplies a real context through the existing loopback Discord fixture.
-    pub(crate) async fn gateway_ready_for_tests(&self, channels: &[u64]) -> ReadyGatewayForTests {
-        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-
-        let state = discord_mock::DiscordMockState::new();
-        for channel in channels {
-            state.allow_channel(*channel);
-        }
-        let (proxy, gateway, server) = discord_mock::start(state).await;
-        let ctx = discord_mock::serenity_context(proxy, gateway).await;
-        assert!(self.http.cached_serenity_ctx.set(ctx).is_ok());
-        assert!(
-            self.http
-                .cached_bot_token
-                .set("test-token".to_string())
-                .is_ok()
-        );
-        ReadyGatewayForTests { server }
-    }
-}

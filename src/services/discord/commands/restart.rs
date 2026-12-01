@@ -413,8 +413,9 @@ mod host_guard_tests {
     use crate::services::discord::host_defer_gate::tests::{
         Case, ScriptedTmux, map_channel, postgres,
     };
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
     use crate::services::discord::host_teardown_gate::test_support::{
-        busy_turn, channel_key, shared_on, turn_kept,
+        busy_turn, channel_key, turn_kept,
     };
 
     // `/restart` on a session the host guard keeps, or on a Herdr-configured channel, leaves its

@@ -13,20 +13,20 @@ pub(super) struct StatusHookTarget<'a> {
     pub(super) turn_nonce: Option<&'a str>,
 }
 
-pub(super) struct TurnTerminalStatus<'a> {
-    pub(super) session_key: Option<&'a str>,
-    pub(super) name: Option<&'a str>,
-    pub(super) model: Option<&'a str>,
-    pub(super) status: &'a str,
-    pub(super) provider: &'a ProviderKind,
-    pub(super) session_info: Option<&'a str>,
-    pub(super) tokens: Option<u64>,
-    pub(super) cwd: Option<&'a str>,
-    pub(super) dispatch_id: Option<&'a str>,
-    pub(super) thread_channel_id: Option<u64>,
-    pub(super) channel_id: Option<serenity::ChannelId>,
-    pub(super) agent_id: Option<&'a str>,
-    pub(super) turn_nonce: Option<&'a str>,
+pub struct TurnTerminalStatus<'a> {
+    pub session_key: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub status: &'a str,
+    pub provider: &'a ProviderKind,
+    pub session_info: Option<&'a str>,
+    pub tokens: Option<u64>,
+    pub cwd: Option<&'a str>,
+    pub dispatch_id: Option<&'a str>,
+    pub thread_channel_id: Option<u64>,
+    pub channel_id: Option<serenity::ChannelId>,
+    pub agent_id: Option<&'a str>,
+    pub turn_nonce: Option<&'a str>,
 }
 
 pub(super) async fn post_status(
@@ -101,7 +101,7 @@ fn clean_nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-pub(super) async fn post_canonical(
+pub async fn post_canonical(
     session_key: Option<&str>,
     name: Option<&str>,
     model: Option<&str>,
@@ -148,7 +148,7 @@ pub(super) async fn post_canonical(
     .await;
 }
 
-pub(super) async fn post_channel_turn(
+pub async fn post_channel_turn(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     session_key: Option<&str>,
@@ -181,7 +181,7 @@ pub(super) async fn post_channel_turn(
     .await;
 }
 
-pub(super) async fn post_legacy(
+pub async fn post_legacy(
     session_key: Option<&str>,
     name: Option<&str>,
     model: Option<&str>,
@@ -217,7 +217,7 @@ pub(super) async fn post_legacy(
     .await;
 }
 
-pub(super) async fn post_turn_terminal(request: TurnTerminalStatus<'_>) {
+pub async fn post_turn_terminal(request: TurnTerminalStatus<'_>) {
     let Some(session_key) = request.session_key else {
         return;
     };

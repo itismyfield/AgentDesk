@@ -8,7 +8,7 @@ async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
     use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
 
     let id = 69_185_301;
-    let rig = Rig::new(id, false, false).await;
+    let rig = Rig::new_on(make, id, false, false).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     let no_database = crate::services::discord::make_shared_data_for_tests_with_storage(None);
     let watch = rig.watch();

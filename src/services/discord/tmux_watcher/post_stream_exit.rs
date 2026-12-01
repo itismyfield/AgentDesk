@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 #[path = "host_gate.rs"]
-pub(in crate::services::discord) mod host_gate;
+pub mod host_gate;
 
 /// #4229 S5: post-stream-exit finalize tail of `tmux_output_watcher_with_restore`
 /// (DashMap slot removal, dispatch-protection resolve + dead-session dispatch fail,

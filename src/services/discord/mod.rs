@@ -9,6 +9,8 @@ pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
 #[cfg(unix)]
 pub(crate) mod herdr_terminate;
 pub(crate) mod session_locator;
+#[cfg(all(test, unix))]
+pub(crate) mod session_locator_fixture_test_support;
 // #3479 item-2: restart-gap message recovery extracted to its catch-up sibling.
 mod catch_up;
 pub(crate) use adk_runtime::services::discord::codex_absence;
@@ -30,10 +32,13 @@ mod footer_view_reconciler;
 pub(crate) mod formatting;
 mod gateway;
 mod gateway_queue_owner;
+pub mod gateway_tenure;
 pub(crate) mod health;
 pub(crate) mod host_defer_gate;
 pub(crate) mod host_key_derivation;
 pub(crate) mod host_liveness;
+#[cfg(test)]
+pub(crate) mod host_teardown_fixture_test_host;
 pub(crate) mod host_teardown_gate;
 pub(crate) mod http;
 mod id_bridge;
@@ -150,30 +155,18 @@ use adk_engine::services::discord::synthetic_headless_message_id;
 mod task_notification_delivery;
 pub(in crate::services::discord) mod task_supervisor;
 mod terminal_coordinate;
-#[cfg(test)]
-mod test_fixtures;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_fixtures;
 #[cfg(unix)]
 mod tmux;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::RestGuardForTest;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::claim_cross_channel_tmux_watcher_for_high_risk_test;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::gateway_context_for_test;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::input_mailbox_for_test;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::input_queue_path_for_test;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::ready_gateway_for_test;
-#[cfg(test)]
-pub(crate) use test_fixtures::register_resume_watcher_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::rest_for_test;
-#[cfg(test)]
-pub(crate) use test_fixtures::resume_owner_channel_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use test_fixtures::revoke_notice_author_for_test;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub(crate) use test_fixtures::{
+    RestGuardForTest, claim_cross_channel_tmux_watcher_for_high_risk_test,
+    gateway_context_for_test, input_mailbox_for_test, input_queue_path_for_test,
+    ready_gateway_for_test, rest_for_test, revoke_notice_author_for_test,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use test_fixtures::{register_resume_watcher_for_tests, resume_owner_channel_for_tests};
 
 #[cfg(unix)]
 use adk_engine::services::discord::tmux_error_detect;
@@ -242,9 +235,10 @@ pub(crate) use tui_direct_pending_start::turn_retirement::claude::note_ended as 
 mod herdr_owner_port;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
-#[cfg(test)]
-pub(crate) use tui_direct_pending_start::turn_retirement::claude::{
-    confirmed_now as claude_takeover_confirmed_now, tests::seed_takeover as seed_claude_takeover,
+#[cfg(any(test, feature = "test-support"))]
+pub use tui_direct_pending_start::turn_retirement::claude::{
+    confirmed_now as claude_takeover_confirmed_now,
+    test_support::seed_takeover as seed_claude_takeover,
 };
 mod tui_prompt_relay;
 pub(crate) use adk_runtime::services::discord::replay_policy;

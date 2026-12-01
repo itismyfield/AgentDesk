@@ -34,7 +34,7 @@ impl TargetKey {
 
 /// What the target was observed doing when the attempt was prepared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Phase {
+pub enum Phase {
     /// No live execution: only an actual create may take the input as its first prompt.
     Absent,
     Idle,
@@ -42,7 +42,7 @@ pub(crate) enum Phase {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Route {
+pub enum Route {
     ClaudeBusy,
     ClaudeIdle,
     /// A busy Codex tmux pane: main's Codex busy transaction aimed at the open model turn.
@@ -60,7 +60,7 @@ pub(crate) enum Route {
 }
 
 /// `None` when the owner does not take the input at all; every owned input gets a route.
-pub(crate) fn route(
+pub fn route(
     execution: Execution,
     origin: InputOrigin,
     provider: &str,

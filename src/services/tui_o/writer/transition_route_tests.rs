@@ -372,7 +372,7 @@ mod pg {
         HostedLocation, HostedOwner, HostedState,
     };
     use crate::services::discord::health::o_transition::{Target, resolve_context};
-    use crate::services::discord::host_teardown_gate::test_support::runtime;
+    use crate::services::discord::host_teardown_fixture_test_host::runtime;
     use crate::services::session_host::herdr_socket_rig_tests::{
         HerdrRig, KEY, NODE, PANE, SESSION,
     };
@@ -705,7 +705,7 @@ mod pg {
     #[test]
     fn transition_route_inspect_reports_the_folded_execution_it_judged_pg() {
         use crate::services::claude_tui::hook_server::adoption_retry::retry_deferred_claude_adoptions;
-        use crate::services::discord::krx_tui_o_test_host::host_start::{
+        use crate::services::discord::krx_tui_o_test_host::host_start_support::{
             ProducerPane, session_row,
         };
         use crate::services::tui_prompt_dedupe::binding_events::claude_history;

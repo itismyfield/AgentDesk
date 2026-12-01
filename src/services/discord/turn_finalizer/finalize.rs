@@ -17,7 +17,7 @@ use super::*;
 /// `clear_inflight (per-site) + mailbox_finish_turn + counter-- + trailing
 /// terminal side-effects` sequence so each routed call-site stays
 /// behaviourally identical during the incremental landing.
-pub(in crate::services::discord) async fn do_finalize(
+pub async fn do_finalize(
     key: TurnKey,
     provider: ProviderKind,
     event: &TerminalEvent,
@@ -38,7 +38,7 @@ pub(in crate::services::discord) async fn do_finalize(
     .await
 }
 
-pub(in crate::services::discord) async fn do_finalize_with_release(
+pub async fn do_finalize_with_release(
     key: TurnKey,
     provider: ProviderKind,
     event: &TerminalEvent,

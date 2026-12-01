@@ -194,7 +194,7 @@ pub(super) fn classify_tui_interrupt_phase(
 }
 
 /// Pane evidence at a Claude TUI stop: `(prompt painted, interruptible turn, editable draft)`.
-pub(crate) fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool, bool) {
+pub fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool, bool) {
     let (ready, active, draft) = super::claude_stop_pane::legacy_evidence(pane);
     (
         ready,

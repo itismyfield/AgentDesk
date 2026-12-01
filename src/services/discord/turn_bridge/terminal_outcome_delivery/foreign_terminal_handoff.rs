@@ -320,10 +320,10 @@ pub(super) async fn preserve_or_publish(ctx: Handoff<'_>) -> Outcome {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod custody_test_adapter {
+pub mod custody_test_adapter {
     use super::*;
 
-    pub(in crate::services::discord) async fn retain(
+    pub async fn retain(
         local: &InflightTurnState,
         admitted: &CodexRange,
     ) -> Result<String, String> {
@@ -362,7 +362,7 @@ pub(in crate::services::discord) mod custody_test_adapter {
         }
     }
 
-    pub(in crate::services::discord) async fn resume(
+    pub async fn resume(
         shared: &Arc<SharedData>,
         http: &Arc<serenity::Http>,
     ) -> Result<usize, String> {

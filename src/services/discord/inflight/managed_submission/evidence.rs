@@ -9,10 +9,7 @@ pub(super) struct Evidence {
 }
 
 impl InflightTurnState {
-    pub(in crate::services::discord) fn with_live_submission_from(
-        mut self,
-        creator: &Self,
-    ) -> Self {
+    pub fn with_live_submission_from(mut self, creator: &Self) -> Self {
         if let Some(owner) = creator.managed_submission_capability()
             && owner.matches_attempt(&self)
         {
@@ -43,7 +40,7 @@ impl ManagedSubmission {
                 .birth
                 .is_same_episode_as(&InflightEpisodePin::from_state(state))
     }
-    pub(in crate::services::discord) fn preparation_hold(&self) -> Option<PreparationHold> {
+    pub fn preparation_hold(&self) -> Option<PreparationHold> {
         self.0
             .evidence
             .lock()

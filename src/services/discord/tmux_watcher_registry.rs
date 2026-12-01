@@ -7,25 +7,21 @@ use super::*;
 // `let _guard = set_...(..)` and never names the type, so re-exporting them
 // would only add an import nothing uses.
 mod fences;
-pub(in crate::services::discord) mod idle_tail_state;
+pub mod idle_tail_state;
 mod owner_observation;
 mod session_binding;
 
 use owner_observation::bump_owner_observation_epoch;
-pub(in crate::services::discord) use owner_observation::{
-    owner_observation_epoch, with_owner_publication,
-};
+pub use owner_observation::{owner_observation_epoch, with_owner_publication};
 
-pub(in crate::services::discord) use session_binding::{
-    AuthoritativeSessionBinding, TmuxWatcherBinding,
-};
+pub use session_binding::{AuthoritativeSessionBinding, TmuxWatcherBinding};
 
-pub(in crate::services::discord) use fences::{
+pub use fences::{
     TerminalDeliveryFence, WatcherIdentityFence, capture_watcher_identity_fence,
     execution_identity_mode,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use fences::{
+pub use fences::{
     set_delivery_fence_permitted_hook_for_tests, set_execution_identity_mode_for_tests,
     test_override::TestOverrideGuard,
 };
@@ -33,15 +29,15 @@ pub(in crate::services::discord) use fences::{
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::ReservationRecord;
 use crate::services::engine_runtime::relay_state::registry::{RegistryObservers, RegistryState};
-pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::{
+pub use crate::services::engine_runtime::relay_state::registry::{
     TMUX_WATCHER_STALE_HEARTBEAT_MS, TmuxWatcherHandle, tmux_watcher_now_ms,
 };
-pub(in crate::services::discord) type TmuxWatcherRegistryGuard = std::sync::MutexGuard<'static, ()>;
+pub type TmuxWatcherRegistryGuard = std::sync::MutexGuard<'static, ()>;
 
 static TMUX_WATCHER_REGISTRY_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
 
-pub(in crate::services::discord) fn lock_tmux_watcher_registry() -> TmuxWatcherRegistryGuard {
+pub fn lock_tmux_watcher_registry() -> TmuxWatcherRegistryGuard {
     TMUX_WATCHER_REGISTRY_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -65,7 +61,7 @@ pub(in crate::services::discord) fn lock_tmux_watcher_registry() -> TmuxWatcherR
 /// binder added in a file the compiler is happy with but reviewers should see).
 ///
 /// [ratchet]: ../../../scripts/check_destructive_call_site_ratchet.py
-pub(in crate::services::discord) struct IdentityFencePendingDelivery<'a> {
+pub struct IdentityFencePendingDelivery<'a> {
     registry: &'a TmuxWatcherRegistry,
     fence: WatcherIdentityFence,
 }
@@ -77,7 +73,7 @@ impl<'a> IdentityFencePendingDelivery<'a> {
     /// ratchet counts, and REQUIRED because a caller that has no lease
     /// coordinate to pin must be a compile error rather than a silently `None`
     /// argument.
-    pub(in crate::services::discord) fn with_terminal_delivery_fence(
+    pub fn with_terminal_delivery_fence(
         self,
         delivery: TerminalDeliveryFence,
     ) -> IdentityFencedRegistry<'a> {
@@ -98,7 +94,7 @@ impl<'a> IdentityFencePendingDelivery<'a> {
 /// purpose: the #5071 T3-A4 destructive-call-site ratchet counts those names
 /// lexically, so routing a destructive removal through this view must not make
 /// the call site disappear from the inventory.
-pub(in crate::services::discord) struct IdentityFencedRegistry<'a> {
+pub struct IdentityFencedRegistry<'a> {
     registry: &'a TmuxWatcherRegistry,
     fence: WatcherIdentityFence,
     delivery: TerminalDeliveryFence,
@@ -107,7 +103,7 @@ pub(in crate::services::discord) struct IdentityFencedRegistry<'a> {
 impl IdentityFencedRegistry<'_> {
     /// Only REMOVES — like the unfenced original it never writes `cancel`, so
     /// the caller stores it after a `Some` return.
-    pub(in crate::services::discord) fn remove_tmux_session_if_current(
+    pub fn remove_tmux_session_if_current(
         &self,
         tmux_session_name: &str,
         expected_cancel: &Arc<std::sync::atomic::AtomicBool>,
@@ -124,7 +120,7 @@ impl IdentityFencedRegistry<'_> {
 
     /// Cancels internally, so a `true` return already means the removed
     /// handle's `cancel` was stored — and a `false` return means nothing was.
-    pub(in crate::services::discord) fn cancel_and_remove_channel_if_current(
+    pub fn cancel_and_remove_channel_if_current(
         &self,
         channel_id: &ChannelId,
         expected_tmux_session_name: &str,
@@ -143,7 +139,7 @@ impl IdentityFencedRegistry<'_> {
     }
 }
 
-pub(in crate::services) struct TmuxWatcherRegistry {
+pub struct TmuxWatcherRegistry {
     storage: Arc<RegistryState>,
     tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
 }
@@ -155,12 +151,12 @@ impl std::ops::Deref for TmuxWatcherRegistry {
 }
 impl TmuxWatcherRegistry {
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn new_with_coords(
+    pub fn new_with_coords(
         tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
     ) -> Self {
         Self::from_storage(Arc::new(RegistryState::new()), tmux_relay_coords)
     }
-    pub(in crate::services::discord) fn from_storage(
+    pub fn from_storage(
         storage: Arc<RegistryState>,
         tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
     ) -> Self {
@@ -187,14 +183,14 @@ impl TmuxWatcherRegistry {
         Arc::clone(&coord.delivery_lease)
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn relay_coords_share_identity_for_test(
+    pub fn relay_coords_share_identity_for_test(
         &self,
         coords: &Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
     ) -> bool {
         Arc::ptr_eq(&self.tmux_relay_coords, coords)
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn insert(
+    pub fn insert(
         &self,
         channel_id: ChannelId,
         handle: TmuxWatcherHandle,
@@ -202,7 +198,7 @@ impl TmuxWatcherRegistry {
         let guard = lock_tmux_watcher_registry();
         self.insert_locked(&guard, channel_id, handle)
     }
-    pub(in crate::services::discord) fn under_identity_fence(
+    pub fn under_identity_fence(
         &self,
         fence: WatcherIdentityFence,
     ) -> IdentityFencePendingDelivery<'_> {
@@ -212,7 +208,7 @@ impl TmuxWatcherRegistry {
         }
     }
 
-    pub(in crate::services::discord) fn insert_locked(
+    pub fn insert_locked(
         &self,
         guard: &TmuxWatcherRegistryGuard,
         channel_id: ChannelId,
@@ -223,14 +219,11 @@ impl TmuxWatcherRegistry {
                 self.resolve_delivery_cell(channel)
             })
     }
-    pub(in crate::services::discord) fn remove(
-        &self,
-        channel: &ChannelId,
-    ) -> Option<(ChannelId, TmuxWatcherHandle)> {
+    pub fn remove(&self, channel: &ChannelId) -> Option<(ChannelId, TmuxWatcherHandle)> {
         let guard = lock_tmux_watcher_registry();
         self.remove_locked(&guard, channel)
     }
-    pub(in crate::services::discord) fn remove_locked(
+    pub fn remove_locked(
         &self,
         guard: &TmuxWatcherRegistryGuard,
         channel: &ChannelId,
@@ -238,7 +231,7 @@ impl TmuxWatcherRegistry {
         self.storage
             .remove_locked(Self::observers(), guard, channel)
     }
-    pub(in crate::services::discord) fn remove_tmux_session_locked(
+    pub fn remove_tmux_session_locked(
         &self,
         guard: &TmuxWatcherRegistryGuard,
         session: &str,
@@ -246,7 +239,7 @@ impl TmuxWatcherRegistry {
         self.storage
             .remove_tmux_session_locked(Self::observers(), guard, session)
     }
-    pub(in crate::services::discord) fn remove_tmux_session_if_current(
+    pub fn remove_tmux_session_if_current(
         &self,
         tmux_session_name: &str,
         expected_cancel: &Arc<std::sync::atomic::AtomicBool>,
@@ -260,7 +253,7 @@ impl TmuxWatcherRegistry {
             None,
         )
     }
-    pub(in crate::services::discord) fn cancel_and_remove_channel_if_current(
+    pub fn cancel_and_remove_channel_if_current(
         &self,
         channel_id: &ChannelId,
         expected_tmux_session_name: &str,
@@ -316,7 +309,7 @@ impl TmuxWatcherRegistry {
             (Self::observers(), fences.0, fences.1),
         )
     }
-    pub(in crate::services::discord) fn restore_owner_channel_for_tmux_session(
+    pub fn restore_owner_channel_for_tmux_session(
         &self,
         session: &str,
         channel: ChannelId,
@@ -329,32 +322,21 @@ impl TmuxWatcherRegistry {
             channel,
         )
     }
-    pub(in crate::services::discord) fn clear_restored_owner_for_tmux_session(
-        &self,
-        session: &str,
-    ) {
+    pub fn clear_restored_owner_for_tmux_session(&self, session: &str) {
         let guard = lock_tmux_watcher_registry();
         self.clear_restored_owner_locked(&guard, session);
     }
-    pub(in crate::services::discord) fn clear_restored_owner_locked(
-        &self,
-        guard: &TmuxWatcherRegistryGuard,
-        session: &str,
-    ) {
+    pub fn clear_restored_owner_locked(&self, guard: &TmuxWatcherRegistryGuard, session: &str) {
         self.storage
             .clear_restored_owner_locked(Self::observers(), guard, session);
     }
-    pub(in crate::services::discord) fn retain_owner_during_session_rebind(
-        &self,
-        session: &str,
-        channel: ChannelId,
-    ) -> bool {
+    pub fn retain_owner_during_session_rebind(&self, session: &str, channel: ChannelId) -> bool {
         let guard = lock_tmux_watcher_registry();
         self.storage
             .retain_owner_during_session_rebind(Self::observers(), &guard, session, channel)
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn replace_paired_cancel_for_test(
+    pub fn replace_paired_cancel_for_test(
         &self,
         session: &str,
         cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -364,19 +346,13 @@ impl TmuxWatcherRegistry {
         drop(guard);
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn remove_pair_without_payload_for_test(
-        &self,
-        session: &str,
-    ) -> Option<ReservationRecord> {
+    pub fn remove_pair_without_payload_for_test(&self, session: &str) -> Option<ReservationRecord> {
         let guard = lock_tmux_watcher_registry();
         self.storage
             .remove_pair_without_payload_for_test(Self::observers(), &guard, session)
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn clear_reservation_for_test(
-        &self,
-        record: ReservationRecord,
-    ) -> bool {
+    pub fn clear_reservation_for_test(&self, record: ReservationRecord) -> bool {
         let guard = lock_tmux_watcher_registry();
         self.storage.clear_reservation_for_test(&guard, record)
     }
@@ -387,15 +363,15 @@ impl TmuxWatcherRegistry {
 // target; the type itself only touches registry handles, so it is
 // platform-independent. The unix-only capture path stays gated below.
 #[derive(Debug, Clone)]
-pub(in crate::services::discord) struct WatcherClaimIncarnation {
+pub struct WatcherClaimIncarnation {
     owner_channel_id: ChannelId,
     // Was module-private while this type lived in `watchers/lifecycle/claims.rs`;
     // that module still reads it for the reservation-identity invariant, so the
     // field carries the same discord-scoped visibility as its siblings here.
-    pub(in crate::services::discord) cancel: Arc<std::sync::atomic::AtomicBool>,
-    pub(in crate::services::discord) paused: Arc<std::sync::atomic::AtomicBool>,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub paused: Arc<std::sync::atomic::AtomicBool>,
     pub(in crate::services::discord) resume_offset: Arc<std::sync::Mutex<Option<u64>>>,
-    pub(in crate::services::discord) turn_delivered: Arc<std::sync::atomic::AtomicBool>,
+    pub turn_delivered: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl WatcherClaimIncarnation {
@@ -413,7 +389,7 @@ impl WatcherClaimIncarnation {
     }
 
     #[cfg(unix)]
-    pub(in crate::services::discord) fn capture_for_source(
+    pub fn capture_for_source(
         watchers: &TmuxWatcherRegistry,
         tmux_session_name: &str,
         output_path: &std::path::Path,
@@ -431,7 +407,7 @@ impl WatcherClaimIncarnation {
     }
 
     #[rustfmt::skip]
-    pub(in crate::services::discord) fn adopt_if_current<T>(
+    pub fn adopt_if_current<T>(
         &self,
         watchers: &TmuxWatcherRegistry,
         adopt: impl FnOnce(&Self) -> T,
@@ -460,7 +436,7 @@ impl WatcherClaimIncarnation {
 static EVICT_CLAIM_BEFORE_ADOPTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) struct ClaimAdoptionEvictionGuard(u64);
+pub struct ClaimAdoptionEvictionGuard(u64);
 
 #[cfg(any(test, feature = "test-support"))]
 #[rustfmt::skip]
@@ -474,7 +450,7 @@ impl Drop for ClaimAdoptionEvictionGuard {
 
 #[cfg(any(test, feature = "test-support"))]
 #[rustfmt::skip]
-pub(in crate::services::discord) fn evict_claim_before_adoption_for_test(owner: ChannelId) -> ClaimAdoptionEvictionGuard {
+pub fn evict_claim_before_adoption_for_test(owner: ChannelId) -> ClaimAdoptionEvictionGuard {
     EVICT_CLAIM_BEFORE_ADOPTION.store(owner.get(), std::sync::atomic::Ordering::SeqCst);
     ClaimAdoptionEvictionGuard(owner.get())
 }

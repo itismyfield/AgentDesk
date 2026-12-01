@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(in crate::services::discord) fn save_existing_inflight_rebind_adoption_if_matches_identity(
+pub fn save_existing_inflight_rebind_adoption_if_matches_identity(
     state: &InflightTurnState,
     expected: &InflightTurnIdentity,
     expected_turn_start_offset: Option<u64>,
@@ -18,7 +18,7 @@ pub(in crate::services::discord) fn save_existing_inflight_rebind_adoption_if_ma
     )
 }
 
-pub(in crate::services::discord) fn save_existing_inflight_rebind_adoption_if_matches_episode(
+pub fn save_existing_inflight_rebind_adoption_if_matches_episode(
     state: &InflightTurnState,
     expected: &InflightTurnIdentity,
     expected_episode: &InflightEpisodePin,
@@ -37,7 +37,7 @@ pub(in crate::services::discord) fn save_existing_inflight_rebind_adoption_if_ma
     )
 }
 
-pub(in crate::services::discord) fn save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity(
+pub fn save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity(
     state: &InflightTurnState,
     expected: &InflightTurnIdentity,
     expected_turn_start_offset: Option<u64>,
@@ -55,7 +55,7 @@ pub(in crate::services::discord) fn save_existing_inflight_rebind_adoption_with_
     )
 }
 
-pub(in crate::services::discord) fn save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_episode(
+pub fn save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_episode(
     state: &InflightTurnState,
     expected: &InflightTurnIdentity,
     expected_episode: &InflightEpisodePin,

@@ -153,34 +153,38 @@ async fn health_status(shared: &Arc<SharedData>, channel_id: ChannelId) -> &'sta
 
 #[tokio::test(flavor = "current_thread")]
 async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
-    crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root(|| async move {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel_id = ChannelId::new(5_068_050);
-        let active_user_msg_id = 5_068_051;
-        let queued_user_msg_id = 5_068_052;
-        seed_active_with_queue(&shared, channel_id, active_user_msg_id, queued_user_msg_id).await;
+    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
+        || async move {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel_id = ChannelId::new(5_068_050);
+            let active_user_msg_id = 5_068_051;
+            let queued_user_msg_id = 5_068_052;
+            seed_active_with_queue(&shared, channel_id, active_user_msg_id, queued_user_msg_id)
+                .await;
 
-        let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-        handle_idle_queue_guard_skip(&shared, &ProviderKind::Claude, channel_id, &snapshot).await;
+            let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+            handle_idle_queue_guard_skip(&shared, &ProviderKind::Claude, channel_id, &snapshot)
+                .await;
 
-        let after = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-        assert_eq!(
-            after.intervention_queue.len(),
-            1,
-            "guard skip must not dequeue"
-        );
-        assert_eq!(
-            after.intervention_queue[0].message_id.get(),
-            queued_user_msg_id
-        );
-        assert!(
-            shared
-                .restart
-                .deferred_hook_channels
-                .contains_key(&channel_id),
-            "guard skip with preserved backlog must leave a retry owner"
-        );
-    })
+            let after = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+            assert_eq!(
+                after.intervention_queue.len(),
+                1,
+                "guard skip must not dequeue"
+            );
+            assert_eq!(
+                after.intervention_queue[0].message_id.get(),
+                queued_user_msg_id
+            );
+            assert!(
+                shared
+                    .restart
+                    .deferred_hook_channels
+                    .contains_key(&channel_id),
+                "guard skip with preserved backlog must leave a retry owner"
+            );
+        },
+    )
     .await;
 }
 
@@ -195,45 +199,47 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
 /// says the mailbox is held rather than pretending it is busy.
 #[tokio::test(flavor = "current_thread")]
 async fn health_names_the_permanently_held_residue_instead_of_calling_it_active() {
-    crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root(|| async move {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel_id = ChannelId::new(5_068_500);
-        let terminal_user_msg_id = 5_068_501;
-        seed_owner(
-            &shared,
-            channel_id,
-            5_068_502,
-            5_068_503,
-            Arc::new(CancelToken::from_persisted_turn_nonce(None)),
-        )
-        .await;
-        let mut nonceless_terminal = terminal_snapshot(terminal_user_msg_id, "");
-        nonceless_terminal.turn_nonce = None;
+    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
+        || async move {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel_id = ChannelId::new(5_068_500);
+            let terminal_user_msg_id = 5_068_501;
+            seed_owner(
+                &shared,
+                channel_id,
+                5_068_502,
+                5_068_503,
+                Arc::new(CancelToken::from_persisted_turn_nonce(None)),
+            )
+            .await;
+            let mut nonceless_terminal = terminal_snapshot(terminal_user_msg_id, "");
+            nonceless_terminal.turn_nonce = None;
 
-        do_finalize(
-            TurnKey::new(channel_id, terminal_user_msg_id, 0),
-            ProviderKind::Claude,
-            &TerminalEvent::Complete,
-            FinalizeContext::bridge(),
-            Some(&nonceless_terminal),
-            &shared,
-        )
-        .await;
-        reconcile_once(&shared).await;
+            do_finalize(
+                TurnKey::new(channel_id, terminal_user_msg_id, 0),
+                ProviderKind::Claude,
+                &TerminalEvent::Complete,
+                FinalizeContext::bridge(),
+                Some(&nonceless_terminal),
+                &shared,
+            )
+            .await;
+            reconcile_once(&shared).await;
 
-        assert!(
-            crate::services::discord::mailbox_snapshot(&shared, channel_id)
-                .await
-                .cancel_token
-                .is_some(),
-            "fixture premise: the reconciler holds this residue and never resolves it"
-        );
-        assert_eq!(
-            health_status(&shared, channel_id).await,
-            "residual_held",
-            "an indefinitely stranded mailbox must not be reported as an ordinary active turn"
-        );
-    })
+            assert!(
+                crate::services::discord::mailbox_snapshot(&shared, channel_id)
+                    .await
+                    .cancel_token
+                    .is_some(),
+                "fixture premise: the reconciler holds this residue and never resolves it"
+            );
+            assert_eq!(
+                health_status(&shared, channel_id).await,
+                "residual_held",
+                "an indefinitely stranded mailbox must not be reported as an ordinary active turn"
+            );
+        },
+    )
     .await;
 }
 
@@ -248,51 +254,53 @@ async fn health_names_the_permanently_held_residue_instead_of_calling_it_active(
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn health_still_shows_residual_while_an_inflight_owner_holds_the_release() {
-    crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root(|| async move {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel_id = ChannelId::new(5_068_600);
-        let terminal_user_msg_id = 5_068_601;
-        let token = seed_active_with_queue(&shared, channel_id, 5_068_602, 5_068_603).await;
-        let nonce = token.turn_nonce().expect("fresh token nonce").to_string();
-        let inflight_row = seed_inflight_row(channel_id);
+    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
+        || async move {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel_id = ChannelId::new(5_068_600);
+            let terminal_user_msg_id = 5_068_601;
+            let token = seed_active_with_queue(&shared, channel_id, 5_068_602, 5_068_603).await;
+            let nonce = token.turn_nonce().expect("fresh token nonce").to_string();
+            let inflight_row = seed_inflight_row(channel_id);
 
-        do_finalize(
-            TurnKey::new(channel_id, terminal_user_msg_id, 0),
-            ProviderKind::Claude,
-            &TerminalEvent::Complete,
-            FinalizeContext::bridge(),
-            Some(&terminal_snapshot(terminal_user_msg_id, &nonce)),
-            &shared,
-        )
-        .await;
-        reconcile_once(&shared).await;
+            do_finalize(
+                TurnKey::new(channel_id, terminal_user_msg_id, 0),
+                ProviderKind::Claude,
+                &TerminalEvent::Complete,
+                FinalizeContext::bridge(),
+                Some(&terminal_snapshot(terminal_user_msg_id, &nonce)),
+                &shared,
+            )
+            .await;
+            reconcile_once(&shared).await;
 
-        assert!(
-            crate::services::discord::mailbox_snapshot(&shared, channel_id)
-                .await
-                .cancel_token
-                .is_some(),
-            "fixture premise: the inflight row makes the reconciler hold this tick"
-        );
-        assert_eq!(
-            health_status(&shared, channel_id).await,
-            "residual",
-            "a residue held only by an I/O gate stays visible as residual"
-        );
+            assert!(
+                crate::services::discord::mailbox_snapshot(&shared, channel_id)
+                    .await
+                    .cancel_token
+                    .is_some(),
+                "fixture premise: the inflight row makes the reconciler hold this tick"
+            );
+            assert_eq!(
+                health_status(&shared, channel_id).await,
+                "residual",
+                "a residue held only by an I/O gate stays visible as residual"
+            );
 
-        // And the label tracks the decider: once the gate clears and the
-        // reconciler releases, health stops reporting occupancy at all.
-        std::fs::remove_file(&inflight_row).expect("clear inflight row");
-        reconcile_once(&shared).await;
-        assert_eq!(health_status(&shared, channel_id).await, "idle");
-    })
+            // And the label tracks the decider: once the gate clears and the
+            // reconciler releases, health stops reporting occupancy at all.
+            std::fs::remove_file(&inflight_row).expect("clear inflight row");
+            reconcile_once(&shared).await;
+            assert_eq!(health_status(&shared, channel_id).await, "idle");
+        },
+    )
     .await;
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink() {
-    crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root(|| async {
+    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(|| async {
         for (channel_id, foreign_row) in [(5_754_401, false), (5_754_411, true)] {
             let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
             let channel = ChannelId::new(channel_id);
@@ -396,7 +404,7 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
-    crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root(|| async {
+    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(|| async {
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
         let channel = ChannelId::new(5_754_301);
         let terminal_id = 5_754_302;
@@ -451,124 +459,126 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearms_queue() {
-    crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root(|| async move {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel_id = ChannelId::new(5_068_100);
-        let terminal_user_msg_id = 5_068_101;
-        let residual_user_msg_id = 5_068_102;
-        let queued_user_msg_id = 5_068_103;
-        let token = seed_active_with_queue(
-            &shared,
-            channel_id,
-            residual_user_msg_id,
-            queued_user_msg_id,
-        )
-        .await;
-        let nonce = token.turn_nonce().expect("fresh token nonce").to_string();
-        let terminal_snapshot = terminal_snapshot(terminal_user_msg_id, &nonce);
+    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
+        || async move {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel_id = ChannelId::new(5_068_100);
+            let terminal_user_msg_id = 5_068_101;
+            let residual_user_msg_id = 5_068_102;
+            let queued_user_msg_id = 5_068_103;
+            let token = seed_active_with_queue(
+                &shared,
+                channel_id,
+                residual_user_msg_id,
+                queued_user_msg_id,
+            )
+            .await;
+            let nonce = token.turn_nonce().expect("fresh token nonce").to_string();
+            let terminal_snapshot = terminal_snapshot(terminal_user_msg_id, &nonce);
 
-        let outcome = do_finalize(
-            TurnKey::new(channel_id, terminal_user_msg_id, 0),
-            ProviderKind::Claude,
-            &TerminalEvent::Complete,
-            FinalizeContext::bridge(),
-            Some(&terminal_snapshot),
-            &shared,
-        )
-        .await;
-        assert!(matches!(
-            outcome,
-            FinalizeOutcome::Finalized {
-                removed_token: None,
-                ..
-            }
-        ));
-        assert!(
-            shared
+            let outcome = do_finalize(
+                TurnKey::new(channel_id, terminal_user_msg_id, 0),
+                ProviderKind::Claude,
+                &TerminalEvent::Complete,
+                FinalizeContext::bridge(),
+                Some(&terminal_snapshot),
+                &shared,
+            )
+            .await;
+            assert!(matches!(
+                outcome,
+                FinalizeOutcome::Finalized {
+                    removed_token: None,
+                    ..
+                }
+            ));
+            assert!(
+                shared
+                    .turn_finalizer
+                    .guarded_finish_residues()
+                    .contains_key(&channel_id),
+                "guarded miss must leave a reconciler-owned residue"
+            );
+            let residue = shared
                 .turn_finalizer
                 .guarded_finish_residues()
-                .contains_key(&channel_id),
-            "guarded miss must leave a reconciler-owned residue"
-        );
-        let residue = shared
-            .turn_finalizer
-            .guarded_finish_residues()
-            .get(&channel_id)
-            .expect("residue asserted present");
-        assert_eq!(residue.expected_user_msg_id, terminal_user_msg_id);
-        assert_eq!(residue.active_user_msg_id, residual_user_msg_id);
-        assert_eq!(residue.reason(), "active_owner_identity_mismatch");
-        drop(residue);
+                .get(&channel_id)
+                .expect("residue asserted present");
+            assert_eq!(residue.expected_user_msg_id, terminal_user_msg_id);
+            assert_eq!(residue.active_user_msg_id, residual_user_msg_id);
+            assert_eq!(residue.reason(), "active_owner_identity_mismatch");
+            drop(residue);
 
-        // #5068 r2 (R4): the inflight conjunct was vacuously true in every r1
-        // fixture. A live turn-bridge owner holds the release even here, where
-        // the terminal episode is proven, and the residue survives for retry.
-        let inflight_row = seed_inflight_row(channel_id);
-        reconcile_once(&shared).await;
-        assert!(
-            crate::services::discord::mailbox_snapshot(&shared, channel_id)
-                .await
-                .cancel_token
-                .is_some(),
-            "an inflight owner must hold the release despite a proven terminal episode"
-        );
-        assert!(
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .contains_key(&channel_id),
-            "a held residue stays armed for the next reconcile tick"
-        );
-        std::fs::remove_file(&inflight_row).expect("clear inflight row");
+            // #5068 r2 (R4): the inflight conjunct was vacuously true in every r1
+            // fixture. A live turn-bridge owner holds the release even here, where
+            // the terminal episode is proven, and the residue survives for retry.
+            let inflight_row = seed_inflight_row(channel_id);
+            reconcile_once(&shared).await;
+            assert!(
+                crate::services::discord::mailbox_snapshot(&shared, channel_id)
+                    .await
+                    .cancel_token
+                    .is_some(),
+                "an inflight owner must hold the release despite a proven terminal episode"
+            );
+            assert!(
+                shared
+                    .turn_finalizer
+                    .guarded_finish_residues()
+                    .contains_key(&channel_id),
+                "a held residue stays armed for the next reconcile tick"
+            );
+            std::fs::remove_file(&inflight_row).expect("clear inflight row");
 
-        let tmux_name = token.tmux_session_name().unwrap();
-        *token.tmux_binding.lock().unwrap() = None;
-        reconcile_once(&shared).await;
-        let held = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-        assert!(
-            held.cancel_token
-                .as_ref()
-                .is_some_and(|active| Arc::ptr_eq(active, &token))
-        );
-        assert_eq!(held.intervention_queue.len(), 1);
-        assert!(
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .contains_key(&channel_id)
-        );
-        token.bind_unmanaged_session_name(&tmux_name);
-        reconcile_once(&shared).await;
+            let tmux_name = token.tmux_session_name().unwrap();
+            *token.tmux_binding.lock().unwrap() = None;
+            reconcile_once(&shared).await;
+            let held = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+            assert!(
+                held.cancel_token
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &token))
+            );
+            assert_eq!(held.intervention_queue.len(), 1);
+            assert!(
+                shared
+                    .turn_finalizer
+                    .guarded_finish_residues()
+                    .contains_key(&channel_id)
+            );
+            token.bind_unmanaged_session_name(&tmux_name);
+            reconcile_once(&shared).await;
 
-        let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-        assert!(
-            snapshot.cancel_token.is_none(),
-            "the same terminal episode must release its residual mailbox owner"
-        );
-        assert_eq!(
-            snapshot
-                .intervention_queue
-                .iter()
-                .map(|item| item.message_id)
-                .collect::<Vec<_>>(),
-            vec![MessageId::new(queued_user_msg_id)],
-            "recovery must preserve the queued user message"
-        );
-        assert!(
-            shared
-                .restart
-                .deferred_hook_channels
-                .contains_key(&channel_id),
-            "residual release must leave a queue kickoff owner"
-        );
-        assert!(
-            !shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .contains_key(&channel_id)
-        );
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-    })
+            let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+            assert!(
+                snapshot.cancel_token.is_none(),
+                "the same terminal episode must release its residual mailbox owner"
+            );
+            assert_eq!(
+                snapshot
+                    .intervention_queue
+                    .iter()
+                    .map(|item| item.message_id)
+                    .collect::<Vec<_>>(),
+                vec![MessageId::new(queued_user_msg_id)],
+                "recovery must preserve the queued user message"
+            );
+            assert!(
+                shared
+                    .restart
+                    .deferred_hook_channels
+                    .contains_key(&channel_id),
+                "residual release must leave a queue kickoff owner"
+            );
+            assert!(
+                !shared
+                    .turn_finalizer
+                    .guarded_finish_residues()
+                    .contains_key(&channel_id)
+            );
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+        },
+    )
     .await;
 }
 
@@ -589,104 +599,109 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
 /// owner's job (`STALE_FOREIGN_INFLIGHT_MIN_AGE_SECS` demotion), not this fix.
 #[tokio::test(flavor = "current_thread")]
 async fn issue_shape_surviving_inflight_row_holds_recovery_on_every_tick() {
-    crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root(|| async move {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel_id = ChannelId::new(5_068_400);
-        let terminal_user_msg_id = 5_068_401;
-        let token = seed_active_with_queue(&shared, channel_id, 5_068_402, 5_068_403).await;
-        let nonce = token.turn_nonce().expect("fresh token nonce").to_string();
-        let inflight_row = seed_inflight_row(channel_id);
+    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
+        || async move {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel_id = ChannelId::new(5_068_400);
+            let terminal_user_msg_id = 5_068_401;
+            let token = seed_active_with_queue(&shared, channel_id, 5_068_402, 5_068_403).await;
+            let nonce = token.turn_nonce().expect("fresh token nonce").to_string();
+            let inflight_row = seed_inflight_row(channel_id);
 
-        do_finalize(
-            TurnKey::new(channel_id, terminal_user_msg_id, 0),
-            ProviderKind::Claude,
-            &TerminalEvent::Complete,
-            FinalizeContext::bridge(),
-            Some(&terminal_snapshot(terminal_user_msg_id, &nonce)),
-            &shared,
-        )
-        .await;
-        assert!(
-            inflight_row.exists(),
-            "the incident's premise is a row the guarded-miss finalize does NOT clear"
-        );
+            do_finalize(
+                TurnKey::new(channel_id, terminal_user_msg_id, 0),
+                ProviderKind::Claude,
+                &TerminalEvent::Complete,
+                FinalizeContext::bridge(),
+                Some(&terminal_snapshot(terminal_user_msg_id, &nonce)),
+                &shared,
+            )
+            .await;
+            assert!(
+                inflight_row.exists(),
+                "the incident's premise is a row the guarded-miss finalize does NOT clear"
+            );
 
-        // The report's escalation budget spans ~24s of 1s reconcile ticks.
-        for _ in 0..5 {
-            reconcile_once(&shared).await;
-        }
+            // The report's escalation budget spans ~24s of 1s reconcile ticks.
+            for _ in 0..5 {
+                reconcile_once(&shared).await;
+            }
 
-        assert!(
-            crate::services::discord::mailbox_snapshot(&shared, channel_id)
-                .await
-                .cancel_token
-                .is_some(),
-            "MEASURED: while the FOREIGN row survives the reconciler holds every tick, so the \
+            assert!(
+                crate::services::discord::mailbox_snapshot(&shared, channel_id)
+                    .await
+                    .cancel_token
+                    .is_some(),
+                "MEASURED: while the FOREIGN row survives the reconciler holds every tick, so the \
              reported symptom is NOT recovered by this commit alone"
-        );
-        assert!(
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .contains_key(&channel_id),
-            "the residue stays armed, so recovery is owned rather than abandoned"
-        );
-    })
+            );
+            assert!(
+                shared
+                    .turn_finalizer
+                    .guarded_finish_residues()
+                    .contains_key(&channel_id),
+                "the residue stays armed, so recovery is owned rather than abandoned"
+            );
+        },
+    )
     .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn guarded_miss_residue_reconcile_preserves_live_newer_episode() {
-    crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root(|| async move {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel_id = ChannelId::new(5_068_200);
-        let stale_terminal_user_msg_id = 5_068_201;
-        let live_user_msg_id = 5_068_202;
-        let queued_user_msg_id = 5_068_203;
-        let live_token =
-            seed_active_with_queue(&shared, channel_id, live_user_msg_id, queued_user_msg_id).await;
-        let stale_terminal_snapshot =
-            terminal_snapshot(stale_terminal_user_msg_id, "different-terminal-episode");
+    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
+        || async move {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel_id = ChannelId::new(5_068_200);
+            let stale_terminal_user_msg_id = 5_068_201;
+            let live_user_msg_id = 5_068_202;
+            let queued_user_msg_id = 5_068_203;
+            let live_token =
+                seed_active_with_queue(&shared, channel_id, live_user_msg_id, queued_user_msg_id)
+                    .await;
+            let stale_terminal_snapshot =
+                terminal_snapshot(stale_terminal_user_msg_id, "different-terminal-episode");
 
-        let outcome = do_finalize(
-            TurnKey::new(channel_id, stale_terminal_user_msg_id, 0),
-            ProviderKind::Claude,
-            &TerminalEvent::Complete,
-            FinalizeContext::bridge(),
-            Some(&stale_terminal_snapshot),
-            &shared,
-        )
-        .await;
-        assert!(matches!(
-            outcome,
-            FinalizeOutcome::Finalized {
-                removed_token: None,
-                ..
-            }
-        ));
+            let outcome = do_finalize(
+                TurnKey::new(channel_id, stale_terminal_user_msg_id, 0),
+                ProviderKind::Claude,
+                &TerminalEvent::Complete,
+                FinalizeContext::bridge(),
+                Some(&stale_terminal_snapshot),
+                &shared,
+            )
+            .await;
+            assert!(matches!(
+                outcome,
+                FinalizeOutcome::Finalized {
+                    removed_token: None,
+                    ..
+                }
+            ));
 
-        reconcile_once(&shared).await;
+            reconcile_once(&shared).await;
 
-        let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-        assert_eq!(
-            snapshot.active_user_message_id,
-            Some(MessageId::new(live_user_msg_id))
-        );
-        assert!(Arc::ptr_eq(
-            snapshot.cancel_token.as_ref().expect("live token survives"),
-            &live_token
-        ));
-        assert!(!live_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(snapshot.intervention_queue.len(), 1);
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-        assert!(
-            !shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .contains_key(&channel_id),
-            "a nonce-proven newer episode consumes the stale residue without being released"
-        );
-    })
+            let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+            assert_eq!(
+                snapshot.active_user_message_id,
+                Some(MessageId::new(live_user_msg_id))
+            );
+            assert!(Arc::ptr_eq(
+                snapshot.cancel_token.as_ref().expect("live token survives"),
+                &live_token
+            ));
+            assert!(!live_token.cancelled.load(Ordering::Relaxed));
+            assert_eq!(snapshot.intervention_queue.len(), 1);
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
+            assert!(
+                !shared
+                    .turn_finalizer
+                    .guarded_finish_residues()
+                    .contains_key(&channel_id),
+                "a nonce-proven newer episode consumes the stale residue without being released"
+            );
+        },
+    )
     .await;
 }
 
@@ -702,58 +717,60 @@ async fn guarded_miss_residue_reconcile_preserves_live_newer_episode() {
 /// proved terminal and the assertions below fail on their own.
 #[tokio::test(flavor = "current_thread")]
 async fn guarded_miss_residue_without_terminal_nonce_is_held() {
-    crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root(|| async move {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel_id = ChannelId::new(5_068_300);
-        let terminal_user_msg_id = 5_068_301;
-        let token = seed_owner(
-            &shared,
-            channel_id,
-            5_068_302,
-            5_068_303,
-            Arc::new(CancelToken::from_persisted_turn_nonce(None)),
-        )
-        .await;
-        let mut nonceless_terminal = terminal_snapshot(terminal_user_msg_id, "");
-        nonceless_terminal.turn_nonce = None;
+    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
+        || async move {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel_id = ChannelId::new(5_068_300);
+            let terminal_user_msg_id = 5_068_301;
+            let token = seed_owner(
+                &shared,
+                channel_id,
+                5_068_302,
+                5_068_303,
+                Arc::new(CancelToken::from_persisted_turn_nonce(None)),
+            )
+            .await;
+            let mut nonceless_terminal = terminal_snapshot(terminal_user_msg_id, "");
+            nonceless_terminal.turn_nonce = None;
 
-        do_finalize(
-            TurnKey::new(channel_id, terminal_user_msg_id, 0),
-            ProviderKind::Claude,
-            &TerminalEvent::Complete,
-            FinalizeContext::bridge(),
-            Some(&nonceless_terminal),
-            &shared,
-        )
-        .await;
+            do_finalize(
+                TurnKey::new(channel_id, terminal_user_msg_id, 0),
+                ProviderKind::Claude,
+                &TerminalEvent::Complete,
+                FinalizeContext::bridge(),
+                Some(&nonceless_terminal),
+                &shared,
+            )
+            .await;
 
-        let observed = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-        assert!(
-            observed.active_turn_nonce.is_none(),
-            "this fixture exists to exercise the both-nonces-absent shape"
-        );
-        reconcile_once(&shared).await;
+            let observed = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+            assert!(
+                observed.active_turn_nonce.is_none(),
+                "this fixture exists to exercise the both-nonces-absent shape"
+            );
+            reconcile_once(&shared).await;
 
-        let after = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-        assert!(
-            Arc::ptr_eq(
-                after
-                    .cancel_token
-                    .as_ref()
-                    .expect("a missing terminal nonce must never authorize a release"),
-                &token
-            ),
-            "the residual owner is still the exact token the reconciler refused to release"
-        );
-        assert!(!token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-        assert!(
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .contains_key(&channel_id),
-            "a residue held for want of evidence stays armed instead of being dropped"
-        );
-    })
+            let after = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+            assert!(
+                Arc::ptr_eq(
+                    after
+                        .cancel_token
+                        .as_ref()
+                        .expect("a missing terminal nonce must never authorize a release"),
+                    &token
+                ),
+                "the residual owner is still the exact token the reconciler refused to release"
+            );
+            assert!(!token.cancelled.load(Ordering::Relaxed));
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
+            assert!(
+                shared
+                    .turn_finalizer
+                    .guarded_finish_residues()
+                    .contains_key(&channel_id),
+                "a residue held for want of evidence stays armed instead of being dropped"
+            );
+        },
+    )
     .await;
 }

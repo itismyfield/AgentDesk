@@ -2,7 +2,7 @@ use super::finalize_epilogue::resume_pinned_watcher;
 use super::*;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn resume_incident_watcher(
+pub fn resume_incident_watcher(
     shared: &Arc<SharedData>,
     row: &crate::services::discord::inflight::InflightTurnState,
     pin: &WatcherClaimIncarnation,
@@ -34,9 +34,8 @@ type BridgeCaptureRendezvous = (
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
-pub(in crate::services::discord) static BRIDGE_CAPTURE_PROBE: std::sync::Mutex<
-    Option<BridgeCaptureRendezvous>,
-> = std::sync::Mutex::new(None);
+pub static BRIDGE_CAPTURE_PROBE: std::sync::Mutex<Option<BridgeCaptureRendezvous>> =
+    std::sync::Mutex::new(None);
 pub(super) async fn after_bridge_capture(channel: ChannelId) {
     let probe = {
         let mut slot = BRIDGE_CAPTURE_PROBE.lock().unwrap();
@@ -52,7 +51,7 @@ pub(super) async fn after_bridge_capture(channel: ChannelId) {
     }
 }
 
-pub(in crate::services::discord) static BRIDGE_COMPLETION_PROBE: std::sync::Mutex<
+pub static BRIDGE_COMPLETION_PROBE: std::sync::Mutex<
     Option<(ChannelId, tokio::sync::oneshot::Sender<()>)>,
 > = std::sync::Mutex::new(None);
 pub(super) fn observe_bridge_completion(channel: ChannelId, task: tokio::task::JoinHandle<()>) {
@@ -72,8 +71,7 @@ pub(super) fn observe_bridge_completion(channel: ChannelId, task: tokio::task::J
     }
 }
 
-pub(in crate::services::discord) static WRONG_CAPTURE_CHANNEL: std::sync::Mutex<Option<ChannelId>> =
-    std::sync::Mutex::new(None);
+pub static WRONG_CAPTURE_CHANNEL: std::sync::Mutex<Option<ChannelId>> = std::sync::Mutex::new(None);
 pub(super) fn capture_channel(channel: ChannelId) -> ChannelId {
     let mut wrong = WRONG_CAPTURE_CHANNEL.lock().unwrap();
     if *wrong == Some(channel) {
@@ -84,7 +82,7 @@ pub(super) fn capture_channel(channel: ChannelId) -> ChannelId {
     }
 }
 
-pub(in crate::services::discord) fn completion_postlude_fixture(
+pub fn completion_postlude_fixture(
     bridge: &mut TurnBridgeContext,
     durable: InflightTurnState,
     shared: &Arc<SharedData>,

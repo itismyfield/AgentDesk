@@ -91,7 +91,7 @@ impl<'a> DiscordTurnSessionBanner<'a> {
 
 /// Whether `text` is `body` as relayed, with or without the session banner prefixed below.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn relays_body(text: &str, body: &str) -> bool {
+pub fn relays_body(text: &str, body: &str) -> bool {
     text == body
         || text.split_once("\n\n").is_some_and(|(banner, rest)| {
             rest == body
@@ -126,7 +126,7 @@ pub(in crate::services::discord) fn with_session_banner_prefix(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn with_discord_turn_session_banner_identity_prefix(
+pub fn with_discord_turn_session_banner_identity_prefix(
     shared: &SharedData,
     channel_id: ChannelId,
     provider: &ProviderKind,

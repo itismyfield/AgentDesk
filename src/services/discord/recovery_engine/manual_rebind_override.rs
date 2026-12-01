@@ -4,13 +4,13 @@ use super::rebind_runtime::RebindRuntimeState;
 use super::*;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ManualRebindOverrides {
+pub struct ManualRebindOverrides {
     output_path: Option<String>,
     session_id: Option<String>,
 }
 
 impl ManualRebindOverrides {
-    pub(crate) fn validated(
+    pub fn validated(
         provider: &ProviderKind,
         output_path: Option<&str>,
         session_id: Option<&str>,
@@ -38,7 +38,7 @@ impl ManualRebindOverrides {
         self.output_path.as_deref()
     }
 
-    pub(crate) fn session_id(&self) -> Option<&str> {
+    pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }
 

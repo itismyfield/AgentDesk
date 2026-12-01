@@ -35,7 +35,7 @@ pub(super) fn record(channel: ChannelId, handle: AbortHandle) {
     owned.changed.notify_waiters();
 }
 
-pub(crate) async fn pause(channel: ChannelId) {
+pub async fn pause(channel: ChannelId) {
     let Some(owned) = BRIDGES.get(&channel).map(|slot| slot.value().clone()) else {
         return;
     };
@@ -52,19 +52,19 @@ pub(crate) async fn pause(channel: ChannelId) {
     }
 }
 
-pub(in crate::services::discord) struct BridgePause {
+pub struct BridgePause {
     channel: ChannelId,
     owned: Arc<OwnedBridge>,
 }
 
 impl BridgePause {
-    pub(in crate::services::discord) fn install(channel: ChannelId) -> Self {
+    pub fn install(channel: ChannelId) -> Self {
         let owned = Arc::new(OwnedBridge::default());
         assert!(BRIDGES.insert(channel, owned.clone()).is_none());
         Self { channel, owned }
     }
 
-    pub(in crate::services::discord) async fn wait_for_entry(&self, timeout: Duration) -> bool {
+    pub async fn wait_for_entry(&self, timeout: Duration) -> bool {
         tokio::time::timeout(timeout, async {
             loop {
                 let changed = self.owned.changed.notified();
@@ -87,7 +87,7 @@ impl BridgePause {
         .is_ok()
     }
 
-    pub(in crate::services::discord) async fn abort_and_wait(&self, timeout: Duration) -> bool {
+    pub async fn abort_and_wait(&self, timeout: Duration) -> bool {
         let handle = self
             .owned
             .handle

@@ -2,7 +2,7 @@ use super::*;
 
 const RECENT_TURN_STOP_CAPACITY: usize = 128;
 const RECENT_TURN_STOP_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-pub(in crate::services::discord) const RECENT_TURN_STOP_METADATA_FALLBACK_TTL: std::time::Duration =
+pub const RECENT_TURN_STOP_METADATA_FALLBACK_TTL: std::time::Duration =
     std::time::Duration::from_secs(60);
 /// Slack between the cancel boundary recorded at stop time and the wrapper's
 /// post-cancel teardown bytes that flush into the same jsonl before the
@@ -12,30 +12,28 @@ pub(in crate::services::discord) const RECENT_TURN_STOP_METADATA_FALLBACK_TTL: s
 /// teardown lines (final stream item, "[stderr] killed", etc.). Keep the
 /// bound below the smallest observed Codex TUI follow-up rollout frame so a
 /// reset/cancel tombstone cannot suppress the next pane-death lifecycle.
-pub(in crate::services::discord) const CANCEL_TEARDOWN_GRACE_BYTES: u64 = 4 * 1024;
+pub const CANCEL_TEARDOWN_GRACE_BYTES: u64 = 4 * 1024;
 pub(in crate::services::discord) const MONITOR_AUTO_TURN_REASON_CODE: &str =
     "lifecycle.monitor_auto_turn";
-pub(in crate::services::discord) const MONITOR_AUTO_TURN_DEFERRED_REASON_CODE: &str =
-    "lifecycle.monitor_auto_turn.deferred";
+pub const MONITOR_AUTO_TURN_DEFERRED_REASON_CODE: &str = "lifecycle.monitor_auto_turn.deferred";
 /// #2441 (H4) — current cadence at which `tmux_output_watcher_with_restore`
 /// re-probes `probe_tmux_session_liveness` while waiting for new bytes.
 /// A session-local tmux `pane-exited` / `session-closed` hook writes the
 /// canonical `pane_dead` marker, and `JsonlWatcher` wakes the watcher on
 /// that marker. This 2s probe is retained as the hook-miss safety net for
 /// environments where tmux hooks or filesystem notifications are dropped.
-pub(in crate::services::discord) const TMUX_LIVENESS_PROBE_INTERVAL: tokio::time::Duration =
-    tokio::time::Duration::from_secs(2);
+pub const TMUX_LIVENESS_PROBE_INTERVAL: tokio::time::Duration = tokio::time::Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
-pub(in crate::services::discord) struct RecentTurnStop {
+pub struct RecentTurnStop {
     /// #1309 codex round-3/4 fix: the same UUID is also stamped on the
     /// PG `cancel_tombstones.client_id` row that mirrors this entry. Async
     /// consumers wait for the durable write to finish, then delete exactly
     /// this UUID from PG before reporting the tombstone consumed.
     pub(in crate::services::discord) id: uuid::Uuid,
     pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) tmux_session_name: Option<String>,
-    pub(in crate::services::discord) stop_output_offset: Option<u64>,
+    pub tmux_session_name: Option<String>,
+    pub stop_output_offset: Option<u64>,
     pub(in crate::services::discord) stop_generation_mtime_ns: Option<i64>,
     pub(in crate::services::discord) reason: String,
     pub(in crate::services::discord) recorded_at: std::time::Instant,
@@ -119,7 +117,7 @@ fn prune_recent_turn_stops(stops: &mut VecDeque<RecentTurnStop>, now: std::time:
     stops.retain(|entry| now.saturating_duration_since(entry.recorded_at) <= RECENT_TURN_STOP_TTL);
 }
 
-pub(in crate::services::discord) fn tmux_output_offset(tmux_session_name: &str) -> Option<u64> {
+pub fn tmux_output_offset(tmux_session_name: &str) -> Option<u64> {
     let (output_path, _) =
         crate::services::discord::turn_bridge::tmux_runtime_paths(tmux_session_name);
     std::fs::metadata(output_path).ok().map(|meta| meta.len())
@@ -210,7 +208,7 @@ fn generation_unavailable_reason(tmux_session_name: &str) -> &'static str {
     }
 }
 
-pub(in crate::services::discord) async fn record_recent_turn_stop(
+pub async fn record_recent_turn_stop(
     channel_id: ChannelId,
     tmux_session_name: Option<&str>,
     reason: &str,
@@ -319,9 +317,7 @@ async fn record_recent_turn_stop_with_offset(
 // `recent_turn_stop_for_watcher_range`; no live caller yet. Kept as part of the
 // cancel-suppression query surface.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn recent_turn_stop_for_channel(
-    channel_id: ChannelId,
-) -> Option<RecentTurnStop> {
+pub fn recent_turn_stop_for_channel(channel_id: ChannelId) -> Option<RecentTurnStop> {
     let now = std::time::Instant::now();
     let mut stops = recent_turn_stops();
     prune_recent_turn_stops(&mut stops, now);
@@ -410,7 +406,7 @@ fn recent_turn_stop_matches_watcher_death(
 /// dcserver restart between cancel and watcher-death observation can still
 /// suppress the misleading lifecycle notice. The PG row is consumed (DELETEd)
 /// in the same tx so suppression remains one-shot per cancel.
-pub(in crate::services::discord) async fn cancel_induced_watcher_death_async(
+pub async fn cancel_induced_watcher_death_async(
     channel_id: ChannelId,
     tmux_session_name: &str,
     current_output_offset: Option<u64>,
@@ -482,7 +478,7 @@ pub(in crate::services::discord) async fn cancel_induced_watcher_death_async(
     pg_hit
 }
 
-pub(in crate::services::discord) fn recent_turn_stop_for_watcher_range(
+pub fn recent_turn_stop_for_watcher_range(
     channel_id: ChannelId,
     tmux_session_name: &str,
     data_start_offset: u64,

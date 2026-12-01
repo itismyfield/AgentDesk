@@ -2,8 +2,8 @@ use super::codex_stop_delivery::{HerdrDelivery, HerdrNotSent, HerdrStop};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) static AFTER_IDENTITY: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
-pub(crate) static AFTER_SEND: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+pub static AFTER_IDENTITY: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+pub static AFTER_SEND: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 
 /// Takes the post-send action so the lock is released before it runs.
 pub(super) fn take_after_send() -> Option<Box<dyn FnOnce() + Send>> {
@@ -11,29 +11,29 @@ pub(super) fn take_after_send() -> Option<Box<dyn FnOnce() + Send>> {
 }
 
 pub(crate) type Step = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
-pub(crate) static BEFORE_LATE_STOP: Mutex<Option<Step>> = Mutex::new(None);
+pub static BEFORE_LATE_STOP: Mutex<Option<Step>> = Mutex::new(None);
 
 thread_local! {
-    pub(crate) static AFTER_HERDR_INTENT: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
+    pub static AFTER_HERDR_INTENT: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) async fn after_herdr_intent() {
+pub async fn after_herdr_intent() {
     if let Some(step) = AFTER_HERDR_INTENT.with_borrow_mut(Option::take) {
         step.await;
     }
 }
 
 /// Runs the step a test placed between a stop's first Pending and its late arming.
-pub(crate) async fn before_late_stop() {
+pub async fn before_late_stop() {
     let step = BEFORE_LATE_STOP.lock().unwrap().take();
     if let Some(step) = step {
         step.await;
     }
 }
 
-pub(crate) struct TestBindingRoot(Option<PathBuf>);
+pub struct TestBindingRoot(Option<PathBuf>);
 impl TestBindingRoot {
-    pub(crate) fn enter(root: Option<&Path>) -> Self {
+    pub fn enter(root: Option<&Path>) -> Self {
         use crate::services::tui_prompt_dedupe::binding_events as events;
         let old = events::test_root();
         events::set_test_root(root);
@@ -48,19 +48,19 @@ impl Drop for TestBindingRoot {
 
 /// A boundary a stop reached in a cut child.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cut {
+pub enum Cut {
     /// The mailbox recorded the stop's intent.
     IntentRecorded,
     /// The Escape write returned and its claim settled.
     EscapeReturned,
 }
 
-pub(crate) const PHASE: &str = "ADK_CUT_PHASE";
-pub(crate) static REACHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub const PHASE: &str = "ADK_CUT_PHASE";
+pub static REACHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Ends a cut child at its own boundary with what that boundary saw.
-pub(crate) type Exit = Box<dyn FnOnce() + Send>;
-pub(crate) static EXIT: Mutex<Option<(Cut, Exit)>> = Mutex::new(None);
+pub type Exit = Box<dyn FnOnce() + Send>;
+pub static EXIT: Mutex<Option<(Cut, Exit)>> = Mutex::new(None);
 
 /// The delivery word the stop's own log uses for `delivery`.
 fn word(delivery: Result<HerdrDelivery, HerdrNotSent>) -> &'static str {

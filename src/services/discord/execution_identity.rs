@@ -42,7 +42,7 @@ pub(crate) mod herdr_report_order;
 /// #5399: re-exported here because `tmux_session_files` is private to `tmux`,
 /// while the fence whose reads it tallies lives in `tmux_watcher_registry`.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use super::tmux_session_files::spawn_nonce_reads_for;
+pub use super::tmux_session_files::spawn_nonce_reads_for;
 
 /// One tmux session's execution identity as the on-disk markers describe it.
 ///
@@ -205,7 +205,7 @@ pub(in crate::services::discord) fn record_incarnation_observation(
 /// Reading is the whole operation, so capturing is safe on any path. `None`
 /// means the marker is missing, unreadable, or empty — an absence of evidence
 /// that [`compare_spawn_nonce`] never widens into a match.
-pub(in crate::services::discord) fn capture_spawn_nonce(tmux_session_name: &str) -> Option<String> {
+pub fn capture_spawn_nonce(tmux_session_name: &str) -> Option<String> {
     SessionIncarnationRef::capture(tmux_session_name)
         .spawn_nonce()
         .map(str::to_string)

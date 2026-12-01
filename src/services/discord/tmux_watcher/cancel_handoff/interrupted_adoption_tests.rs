@@ -1,10 +1,7 @@
 //! Exercised by the existing native collector -> sink -> receipt tests.
 use super::*;
 
-pub(in crate::services::discord) fn assert_admission_fences(
-    ctx: &TurnStreamCollectorContext,
-    custody: &mut Custody,
-) {
+pub fn assert_admission_fences(ctx: &TurnStreamCollectorContext, custody: &mut Custody) {
     ctx.paused.store(true, Ordering::Release);
     assert!(
         custody
@@ -47,7 +44,7 @@ pub(in crate::services::discord) fn assert_admission_fences(
     marker.set_modified(modified).unwrap();
 }
 
-pub(in crate::services::discord) async fn interrupt_before_poll(
+pub async fn interrupt_before_poll(
     ctx: &mut TurnStreamCollectorContext,
     custody: Custody,
     original: Pending,
@@ -122,7 +119,7 @@ pub(in crate::services::discord) async fn interrupt_before_poll(
 }
 
 /// A corrupt projection is NOT a missing projection. Test both before removal.
-pub(in crate::services::discord) fn remove_projection_without_granting_delivery(
+pub fn remove_projection_without_granting_delivery(
     ctx: &TurnStreamCollectorContext,
     custody: &mut Custody,
     original: &InflightTurnState,
@@ -153,7 +150,7 @@ pub(in crate::services::discord) fn remove_projection_without_granting_delivery(
 
 /// Exercise the real outer-watcher preflight after the sink has already committed.
 /// Without the exemption this returned Continue and stranded the original actor.
-pub(in crate::services::discord) async fn assert_committed_preflight_reaches_settlement(
+pub async fn assert_committed_preflight_reaches_settlement(
     ctx: &TurnStreamCollectorContext,
     turn: &mut CollectedTurnStream,
     buffer: &String,

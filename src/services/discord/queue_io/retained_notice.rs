@@ -5,7 +5,7 @@ use crate::services::message_outbox::{
 };
 use sha2::{Digest, Sha256};
 
-pub(crate) async fn enqueue(
+pub async fn enqueue(
     pool: &sqlx::PgPool,
     provider: &str,
     channel: u64,
@@ -64,7 +64,7 @@ pub(crate) async fn enqueue(
 
 /// The one notice an original owes when its input was pasted beside a draft C-s could not park;
 /// keyed by the original's sources, so a retry of the same original posts nothing more.
-pub(crate) async fn draft_unproven(
+pub async fn draft_unproven(
     pool: &sqlx::PgPool,
     provider: &str,
     channel: u64,
@@ -92,7 +92,7 @@ pub(crate) async fn draft_unproven(
 
 /// The one notice a carried turn closed without proof its input ran owes; keyed by that turn, so
 /// a repeat close of the same row posts nothing more.
-pub(crate) async fn carried_unverified_closed(
+pub async fn carried_unverified_closed(
     pool: &sqlx::PgPool,
     provider: &str,
     channel: u64,
@@ -120,7 +120,7 @@ pub(crate) async fn carried_unverified_closed(
 
 /// The one notice an input hold owes, keyed by the hold; its one text serves a hold that stays
 /// and one released unconfirmed, since a hold never posts a second row.
-pub(crate) async fn input_hold(
+pub async fn input_hold(
     pool: &sqlx::PgPool,
     provider: &str,
     channel: u64,
@@ -145,7 +145,7 @@ pub(crate) async fn input_hold(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn is_non_turn(text: &str) -> bool {
+pub fn is_non_turn(text: &str) -> bool {
     super::super::dispatch_policy::has_non_turn_provenance(text)
         && !super::super::dispatch_policy::should_process_allowed_bot_turn_text(text)
 }

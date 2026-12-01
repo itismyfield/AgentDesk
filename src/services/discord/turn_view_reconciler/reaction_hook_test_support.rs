@@ -17,23 +17,23 @@ impl Route {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct TestReactionOp {
-    pub(in crate::services::discord) target: TurnViewTarget,
-    pub(in crate::services::discord) emoji: char,
-    pub(in crate::services::discord) add: bool,
+pub struct TestReactionOp {
+    pub target: TurnViewTarget,
+    pub emoji: char,
+    pub add: bool,
     pub(in crate::services::discord) identity: String,
 }
 
 impl TurnViewReconciler {
-    pub(in crate::services::discord) fn record_test_reactions(&self, http: Arc<serenity::Http>) {
+    pub fn record_test_reactions(&self, http: Arc<serenity::Http>) {
         assert!(self.test_reaction_route.set(Route::Record(http)).is_ok());
     }
 
-    pub(in crate::services::discord) fn use_test_reaction_http(&self, http: Arc<serenity::Http>) {
+    pub fn use_test_reaction_http(&self, http: Arc<serenity::Http>) {
         assert!(self.test_reaction_route.set(Route::Http(http)).is_ok());
     }
 
-    pub(in crate::services::discord) fn ops(&self) -> Vec<TestReactionOp> {
+    pub fn ops(&self) -> Vec<TestReactionOp> {
         self.ops.lock().expect("turn view test op lock").clone()
     }
 

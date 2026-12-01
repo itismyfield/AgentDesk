@@ -2,9 +2,8 @@
 
 use poise::serenity_prelude::ChannelId;
 
-use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, channel_key, runtime, seed,
-};
+use crate::services::discord::host_teardown_fixture_test_host::runtime;
+use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
 use crate::services::discord::inflight::{load_inflight_state, save_inflight_state};
 use crate::services::provider::ProviderKind;
 

@@ -5,7 +5,7 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use crate::services::discord::inflight::{InflightTurnState, RelayOwnerKind};
 use crate::services::discord::recovery_engine::o_cut_recorder::start;
-use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
 use crate::services::provider::{CancelToken, ProviderKind};
 
 /// Watcher-death cleanup of a turn whose bridge no longer owns the relay returns the mailbox

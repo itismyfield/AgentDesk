@@ -21,7 +21,7 @@ struct ObservedTurn {
     native_turn_id: Option<String>,
 }
 
-pub(in crate::services::discord) struct SessionStop {
+pub struct SessionStop {
     target: StopTarget,
     provider: ProviderKind,
     shared: Arc<SharedData>,
@@ -32,7 +32,7 @@ pub(in crate::services::discord) struct SessionStop {
 }
 
 impl SessionStop {
-    pub(in crate::services::discord) async fn judge(
+    pub async fn judge(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
@@ -73,10 +73,7 @@ impl SessionStop {
     }
 
     /// Re-read the same binding and parent turn at delivery, without publishing token ownership.
-    pub(in crate::services::discord) async fn interrupt(
-        &self,
-        reason: &str,
-    ) -> ProviderTurnInterruptOutcome {
+    pub async fn interrupt(&self, reason: &str) -> ProviderTurnInterruptOutcome {
         let (shared, provider, channel, expected) = (
             self.shared.clone(),
             self.provider.clone(),
@@ -176,4 +173,4 @@ fn observe(
 #[path = "session_stop_hook_test_support.rs"]
 mod session_stop_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use session_stop_hook_tests::TestBindingRoot;
+pub use session_stop_hook_tests::TestBindingRoot;

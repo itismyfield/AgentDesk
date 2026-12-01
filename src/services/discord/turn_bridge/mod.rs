@@ -1,25 +1,25 @@
 mod activity_heartbeat;
-pub(in crate::services::discord) mod before_start_stop;
-pub(in crate::services::discord) mod bridge_entry_persist;
-pub(crate) mod bridge_latency_spans;
+pub mod before_start_stop;
+pub mod bridge_entry_persist;
+pub mod bridge_latency_spans;
 mod cancel_finalize_policy;
 pub(in crate::services::discord) mod chunk_compose;
 mod completion_guard;
 mod completion_postlude;
 mod context_window;
-pub(in crate::services::discord) mod current_message_anchor;
+pub mod current_message_anchor;
 #[cfg(unix)]
 mod early_tui_completion;
-pub(in crate::services::discord) mod finalize_epilogue;
-pub(in crate::services::discord) mod followup_requeue;
+pub mod finalize_epilogue;
+pub mod followup_requeue;
 mod guards;
-pub(in crate::services::discord) mod headless_delivery;
+pub mod headless_delivery;
 mod memory_lifecycle;
-pub(crate) mod output_lifecycle;
+pub mod output_lifecycle;
 mod panel_lifecycle;
 mod post_loop_finalize;
 mod recall_feedback;
-pub(in crate::services::discord) mod recovery_text;
+pub mod recovery_text;
 #[cfg(test)]
 pub(crate) mod replay_policy;
 mod response_delivery;
@@ -27,36 +27,36 @@ pub(super) use response_delivery::stream_body_ownership_peek;
 #[cfg(any(test, feature = "test-support"))]
 mod stream_trace_test_support;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use stream_trace_test_support::{STREAM_TEST_EVENTS, record_stream_test_event};
-pub(in crate::services::discord) mod retry_prompt_store;
+pub use stream_trace_test_support::{STREAM_TEST_EVENTS, record_stream_test_event};
+pub mod retry_prompt_store;
 mod retry_state;
-pub(in crate::services::discord) mod runtime_handoff_loop;
-pub(in crate::services::discord) mod single_message_footer;
+pub mod runtime_handoff_loop;
+pub mod single_message_footer;
 mod skill_usage;
 pub(in crate::services::discord) use adk_runtime::services::discord::turn_bridge::stale_resume;
 
-pub(in crate::services::discord) mod native_input;
+pub mod native_input;
 mod status_panel;
-pub(in crate::services::discord) mod stream_loop;
+pub mod stream_loop;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use stream_loop::types::terminal_prepare_test::{
+pub use stream_loop::types::terminal_prepare_test::{
     TERMINAL_PREPARE_TEST_HOOK, TerminalPrepareTestHook,
 };
-pub(crate) mod session_row_writer;
+pub mod session_row_writer;
 mod stream_receiver;
-pub(in crate::services::discord) mod stream_tick;
+pub mod stream_tick;
 mod streaming_edit_text;
 mod task_notification_lifecycle;
 mod terminal_controller_cutover;
 #[cfg(unix)]
 pub(in crate::services::discord) use stream_loop::types::publish_retained_terminal_recovery;
-pub(in crate::services::discord) mod terminal_delivery;
-pub(in crate::services::discord) mod terminal_outcome_delivery;
+pub mod terminal_delivery;
+pub mod terminal_outcome_delivery;
 mod thinking;
-pub(in crate::services::discord) mod tmux_runtime;
+pub mod tmux_runtime;
 mod turn_analytics;
 mod two_message_panel;
-pub(crate) mod watcher_handoff;
+pub mod watcher_handoff;
 mod watcher_orphan_cleanup;
 use super::gateway::TurnGateway;
 use super::outbound::restart_report_types::{RestartAttempt, RestartReportContext};
@@ -91,20 +91,20 @@ use std::collections::VecDeque;
 pub(super) use activity_heartbeat::maybe_refresh_active_turn_activity_heartbeat;
 use bridge_latency_spans::BridgeLatencySpans;
 pub(super) use cancel_finalize_policy::sync_inflight_restart_mode_from_cancel;
-pub(super) use cancel_finalize_policy::{
+pub use cancel_finalize_policy::{
     classify_turn_finished_dispatch_kind, is_done_setting_terminal_frame,
     resolve_bridge_owner_channel, should_finalize_cancel_after_recv,
     should_record_final_turn_transcript, should_suppress_headless_delivery_for_cancel,
 };
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use completion_guard::RuntimeDatabase;
+pub use completion_guard::RuntimeDatabase;
 pub(crate) use completion_guard::build_work_dispatch_completion_result;
 pub(super) use completion_guard::{
     fail_dispatch_tmux_session_died, fail_dispatch_with_retry, guard_review_dispatch_completion,
     queue_dispatch_followup_with_handles, runtime_db_fallback_complete_with_result,
     streaming_final_complete_dispatch_with_result,
 };
-pub(super) use recovery_text::{
+pub use recovery_text::{
     auto_retry_with_history, release_retry_pending, take_session_retry_context_for_turn_with_audit,
 };
 use single_message_footer::*;
@@ -131,19 +131,17 @@ pub(super) use task_notification_lifecycle::{
     merge_task_notification_kind, release_task_notification_kind,
     task_notification_closes_background_child,
 };
-pub(super) use tmux_runtime::bind_cancel_token_tmux_runtime;
-pub(super) use tmux_runtime::cancel_active_token;
+pub use tmux_runtime::bind_cancel_token_tmux_runtime;
+pub use tmux_runtime::cancel_active_token;
 pub(super) use tmux_runtime::handoff_interrupted_message;
 #[cfg(unix)]
-pub(super) use tmux_runtime::herdr_marked;
-pub(super) use tmux_runtime::stale_inflight_message;
-pub(super) use tmux_runtime::tmux_generation_file_mtime_ns;
-pub(super) use tmux_runtime::{
+pub use tmux_runtime::herdr_marked;
+pub use tmux_runtime::stale_inflight_message;
+pub use tmux_runtime::tmux_generation_file_mtime_ns;
+pub use tmux_runtime::{
     ChannelJudgement, ChannelStop, CommandStop, NativeStop, begin_user_stop, keeps_turn,
 };
-pub(super) use tmux_runtime::{
-    stop_active_turn, stop_active_turn_with_outcome, stop_approved_turn,
-};
+pub use tmux_runtime::{stop_active_turn, stop_active_turn_with_outcome, stop_approved_turn};
 pub(in crate::services::discord) use two_message_panel::{
     two_message_should_reanchor_panel_on_rollover, two_message_status_edit_generation_is_stale,
 };
@@ -152,14 +150,14 @@ pub(super) use watcher_orphan_cleanup::{
     should_delete_bridge_created_watcher_orphan_response,
 };
 // Re-export pub(crate) items
-pub(crate) use tmux_runtime::tmux_runtime_paths;
+pub use tmux_runtime::tmux_runtime_paths;
 
 // Items used by spawn_turn_bridge from submodules
 use super::watcher_lifecycle_decision::should_resume_watcher_after_turn;
 use crate::db::session_status::{AWAITING_BG, AWAITING_USER, IDLE, TURN_ACTIVE};
 use bridge_entry_persist::bridge_stream_relay_suppressed;
 use bridge_entry_persist::unwind_and_notify;
-pub(in crate::services::discord) use completion_guard::complete_work_dispatch_on_turn_end;
+pub use completion_guard::complete_work_dispatch_on_turn_end;
 #[cfg(unix)]
 pub(in crate::services::discord) use completion_postlude::native_completion_scope;
 use context_window::{apply_context_token_update, persisted_context_tokens, resolve_done_response};
@@ -180,9 +178,7 @@ use memory_lifecycle::{
     BackgroundMemoryTask, BackgroundMemoryTaskKind, observe_background_memory_tasks,
     optional_metric_token_fields, plan_turn_end_memory, spawn_memory_capture_task,
 };
-pub(in crate::services::discord) use memory_lifecycle::{
-    spawn_memory_reflect_task, take_memento_reflect_request,
-};
+pub use memory_lifecycle::{spawn_memory_reflect_task, take_memento_reflect_request};
 use recall_feedback::{
     analyze_recall_feedback_turn, build_voluntary_feedback_reminder, reminder_transcript_event,
     transcript_contains_explicit_memento_tool_call,
@@ -215,7 +211,7 @@ use terminal_delivery::{
     terminal_delivery_should_send_new_chunks, turn_bridge_replace_outcome_committed,
     warn_preserved_uncommitted as td_warn,
 };
-pub(in crate::services::discord) use terminal_outcome_delivery::NoVisibleResultLease;
+pub use terminal_outcome_delivery::NoVisibleResultLease;
 use tmux_runtime::is_dcserver_restart_command;
 pub(super) use turn_analytics::persist_turn_analytics_row_with_handles;
 use turn_analytics::{
@@ -224,12 +220,12 @@ use turn_analytics::{
     turn_duration_ms,
 };
 use watcher_handoff::{live_watcher_registered_for_relay, should_delegate_bridge_relay_to_watcher};
-pub(in crate::services::discord) mod context;
+pub mod context;
 use super::tmux_watcher_registry::WatcherClaimIncarnation;
-pub(super) use bridge_entry_persist::spawn_turn_bridge;
-pub(super) use context::{BridgeCompletionSignal, TurnBridgeContext, WatcherHandoffClaimOutcome};
+pub use bridge_entry_persist::spawn_turn_bridge;
+pub use context::{BridgeCompletionSignal, TurnBridgeContext, WatcherHandoffClaimOutcome};
 use context::{LIVE_LONG_RUN_HEARTBEAT_INTERVAL, SPINNER};
-pub(in crate::services::discord) fn spawn_turn_bridge_with_pin(
+pub fn spawn_turn_bridge_with_pin(
     shared_owned: Arc<SharedData>,
     cancel_token: Arc<CancelToken>,
     rx: mpsc::Receiver<StreamMessage>,
@@ -975,25 +971,23 @@ pub(in crate::services::discord) fn spawn_turn_bridge_with_pin(
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) mod cancel_backstop_test_support;
+pub mod cancel_backstop_test_support;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use terminal_outcome_delivery::custody_test_adapter;
+pub use terminal_outcome_delivery::custody_test_adapter;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 mod resume_pin_hook_test_support;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) mod resume_pin_tests {
-    pub(in crate::services::discord) mod probes {
-        pub(in crate::services::discord) use super::super::resume_pin_hook_test_support::{
+pub mod resume_pin_tests {
+    pub mod probes {
+        pub use super::super::resume_pin_hook_test_support::{
             BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE, WRONG_CAPTURE_CHANNEL,
         };
     }
 
-    pub(in crate::services::discord) use self::probes::{
-        BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE,
-    };
-    pub(in crate::services::discord) use super::resume_pin_hook_test_support::completion_postlude_fixture;
+    pub use self::probes::{BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE};
+    pub use super::resume_pin_hook_test_support::completion_postlude_fixture;
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) use super::resume_pin_hook_test_support::resume_incident_watcher;
+    pub use super::resume_pin_hook_test_support::resume_incident_watcher;
     pub(super) use super::resume_pin_hook_test_support::{
         after_bridge_capture, capture_channel, observe_bridge_completion,
     };
@@ -1001,6 +995,6 @@ pub(in crate::services::discord) mod resume_pin_tests {
 pub(in crate::services::discord) use terminal_outcome_delivery::resume_foreign_terminal_custody;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use runtime_handoff_loop::adopt_codex_replacement_for_test;
+pub use runtime_handoff_loop::adopt_codex_replacement_for_test;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use runtime_handoff_loop::hand_failed_followup_read_to_watcher_for_test;
+pub use runtime_handoff_loop::hand_failed_followup_read_to_watcher_for_test;

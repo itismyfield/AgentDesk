@@ -54,7 +54,7 @@ fn tally_spawn_nonce_read(tmux_session_name: &str) {
 /// How many times `read_spawn_nonce` has been entered for `tmux_session_name`
 /// in this process.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn spawn_nonce_reads_for(tmux_session_name: &str) -> u64 {
+pub fn spawn_nonce_reads_for(tmux_session_name: &str) -> u64 {
     SPAWN_NONCE_READS_BY_SESSION
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -289,7 +289,7 @@ pub(super) fn committed_frontier_for_same_generation(
 /// only when the watermark belongs to the CURRENT wrapper for `tmux_session_name`,
 /// else `None` (the synthetic carry-forward's sole input — see
 /// `synthetic_start_offset_carry_forward`).
-pub(in crate::services::discord) fn committed_frontier_for_current_generation(
+pub fn committed_frontier_for_current_generation(
     shared: &SharedData,
     channel_id: ChannelId,
     tmux_session_name: &str,
@@ -330,7 +330,7 @@ pub(in crate::services::discord) fn committed_frontier_for_current_generation(
 /// wrapper identity is unchanged, the watermark is already 0, or either
 /// `.generation` mtime is unavailable (0) — in which case the EOF-regression
 /// path remains the authority.
-pub(in crate::services::discord) fn reset_relay_watermark_on_generation_change(
+pub fn reset_relay_watermark_on_generation_change(
     shared: &SharedData,
     channel_id: ChannelId,
     tmux_session_name: &str,
@@ -373,7 +373,7 @@ pub(in crate::services::discord) fn reset_relay_watermark_on_generation_change(
     false
 }
 
-pub(in crate::services::discord) fn reset_stale_relay_watermark_if_output_regressed(
+pub fn reset_stale_relay_watermark_if_output_regressed(
     shared: &SharedData,
     channel_id: ChannelId,
     tmux_session_name: &str,

@@ -9,7 +9,7 @@ use crate::services::session_host::{HostKind, HostedRuntimeLocator};
 use crate::services::tui_o::cutover::{BodyClaim, claude_thread};
 
 #[derive(Debug, Clone, PartialEq)]
-pub(in crate::services::discord) enum PersistedHostLocator {
+pub enum PersistedHostLocator {
     Known(HostedRuntimeLocator),
     /// Unknown host, missing/mistyped/blank field or an unrecognized key; the
     /// value is kept verbatim and must never admit a tmux-only path.

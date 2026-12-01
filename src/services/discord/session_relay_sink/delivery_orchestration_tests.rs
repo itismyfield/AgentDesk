@@ -174,7 +174,7 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
     drop(_root);
     native_codex_restart_sink_fixture().await;
 
-    use crate::services::discord::outbound::raw_output::tests as recording;
+    use crate::services::discord::outbound::raw_output::test_support as recording;
     use crate::services::discord::shared_state::test_rest;
     use serde_json::{Value, json};
     let root = tempfile::tempdir().unwrap();

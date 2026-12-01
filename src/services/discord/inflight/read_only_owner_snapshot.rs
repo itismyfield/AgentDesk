@@ -7,14 +7,14 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxReg
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
-pub(crate) struct CodexEpisodeOwnerSnapshot {
+pub struct CodexEpisodeOwnerSnapshot {
     mailbox: ChannelMailboxHandle,
     token: Arc<CancelToken>,
     episode: TurnEpisodeRef,
     tmux: String,
 }
 
-pub(crate) async fn codex_episode_snapshot(
+pub async fn codex_episode_snapshot(
     channel: u64,
     tmux: &str,
     token: &Arc<CancelToken>,
@@ -41,7 +41,7 @@ pub(crate) async fn codex_episode_snapshot(
 }
 
 impl CodexEpisodeOwnerSnapshot {
-    pub(crate) fn episode(&self) -> &TurnEpisodeRef {
+    pub fn episode(&self) -> &TurnEpisodeRef {
         &self.episode
     }
 
@@ -280,7 +280,7 @@ mod tests {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn save_actual_episode_for_tests(
+pub fn save_actual_episode_for_tests(
     channel: u64,
     tmux: &str,
     message: u64,

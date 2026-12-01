@@ -1,10 +1,10 @@
 use super::*;
 use crate::services::discord::inflight;
 use crate::services::discord::turn_completion_events::{self, TurnCompletionPhase};
-use crate::services::discord::turn_finalizer::terminal_handler::operator_release::{
+use crate::services::discord::turn_finalizer::operator_release::{
     OPERATOR_CLAIM_PAUSE, OperatorRelease,
 };
-use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
 use crate::services::discord::turn_finalizer::{
     CompletionAdmissionPlan, FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot,
     TerminalEvent, TurnKey,

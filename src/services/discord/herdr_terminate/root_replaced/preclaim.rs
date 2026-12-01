@@ -8,10 +8,10 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::{GrantedServer, herdr_endpoints};
 use std::sync::Arc;
 
-pub(in crate::services::discord) const HELD: &str = "NotSent(\"herdr_root_recovery_held\")";
+pub const HELD: &str = "NotSent(\"herdr_root_recovery_held\")";
 
 /// Returns true only for a fresh exact match; legacy dequeue may omit its broad server hold.
-pub(in crate::services::discord) async fn before_idle(
+pub async fn before_idle(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

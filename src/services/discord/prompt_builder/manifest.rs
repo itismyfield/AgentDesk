@@ -57,9 +57,9 @@ pub(super) fn prompt_manifest_layer(
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RecoveryContextManifestInput<'a> {
-    pub(crate) raw_context: &'a str,
-    pub(crate) audit_record: Option<&'a RecoveryAuditRecord>,
+pub struct RecoveryContextManifestInput<'a> {
+    pub raw_context: &'a str,
+    pub audit_record: Option<&'a RecoveryAuditRecord>,
 }
 
 pub(super) fn current_task_manifest_layer(

@@ -9,7 +9,8 @@ use super::*;
 use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
-use crate::services::discord::host_teardown_gate::test_support::{channel_key, shared_on};
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+use crate::services::discord::host_teardown_gate::test_support::channel_key;
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 
@@ -110,7 +111,7 @@ async fn seeded_cases(
                 (format!("{mode:?} {host:?}"), host.admitted(), host.probed())
             }
             None => {
-                let seed = crate::services::discord::host_key_derivation::tests::seed_row;
+                let seed = crate::services::discord::host_key_derivation::test_support::seed_row;
                 seed(pool, "claude", None, &key, channel.get(), None).await;
                 (format!("{mode:?} key-only legacy"), true, true)
             }
@@ -702,8 +703,10 @@ async fn thread_guard_clears_the_witnessed_row_from_the_thread_file_only_pg() {
 /// and goes straight on while that server still answers.
 #[tokio::test(flavor = "current_thread")]
 async fn a_live_input_queues_only_behind_a_replaced_herdr_server_pg() {
-    use crate::services::discord::recovery_engine::herdr_server_replaced::tests::{CHANNEL, Fx};
-    let fx = Fx::new().await;
+    use crate::services::discord::recovery_engine::herdr_server_replaced::test_support::{
+        CHANNEL, Fx,
+    };
+    let fx = Fx::new(crate::services::discord::make_shared_data_for_tests_with_storage).await;
     fx.bound().await;
     let _server =
         std::os::unix::net::UnixListener::bind(std::path::Path::new(&fx.socket_addr())).unwrap();

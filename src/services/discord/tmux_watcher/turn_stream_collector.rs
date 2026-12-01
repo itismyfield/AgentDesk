@@ -8,17 +8,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 #[path = "turn_stream_collector/chunk_forward.rs"]
-pub(in crate::services::discord) mod chunk_forward;
+pub mod chunk_forward;
 use chunk_forward::{forward_turn_chunk_to_supervisor_relay, forwarded_chunk};
 #[path = "turn_stream_collector/state.rs"]
 mod state;
 pub(in crate::services::discord) use state::*;
+#[cfg(any(test, feature = "test-support"))]
+pub use state::{
+    CollectOutcome, CollectedTurnStream, MonitorAutoTurnState, RenderSeedState,
+    SupervisorRelayState, TurnParseState, TurnStreamCollectorContext, TurnStreamCollectorIo,
+};
 
 #[path = "turn_stream_collector/entry.rs"]
 mod entry;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "turn_stream_collector/observations_tests.rs"]
 mod o_test;
+#[cfg(any(test, feature = "test-support"))]
+pub use entry::collect_turn_stream_until_terminal;
+#[cfg(not(any(test, feature = "test-support")))]
 pub(in crate::services::discord) use entry::collect_turn_stream_until_terminal;
 
 #[path = "turn_stream_collector/stream_seed.rs"]

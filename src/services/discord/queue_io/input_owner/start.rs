@@ -10,7 +10,7 @@ use super::origin::{Execution, InputOrigin};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 /// Builds the start once, then resumes that ticket's stored original on a retry or restart.
-pub(crate) async fn original(
+pub async fn original(
     mailbox: &ChannelMailboxHandle,
     (turn, channel, text): (&str, u64, &str),
     context: &mut serde_json::Value,
@@ -53,7 +53,7 @@ pub(crate) async fn original(
 
 /// `None` leaves the start to its legacy path. Otherwise the preflight refuses before any
 /// admission, and Pending stays its own non-success answer with the caller's ticket.
-pub(crate) async fn admit_synthetic(
+pub async fn admit_synthetic(
     drive: Arc<Drive>,
     (execution, origin): (Execution, InputOrigin),
     (original, ticket): (&PendingQueueItem, AdmissionTicket),
@@ -81,17 +81,17 @@ pub(crate) async fn admit_synthetic(
 }
 
 /// What a headless start's caller resolved before it, kept with the original it admits.
-pub(crate) struct HeadlessProvenance<'a> {
-    pub(crate) owner: (u64, &'a str),
-    pub(crate) source: Option<&'a str>,
-    pub(crate) metadata: Option<serde_json::Value>,
-    pub(crate) channel_hint: Option<&'a str>,
-    pub(crate) label: Option<&'a str>,
-    pub(crate) dm: Option<bool>,
+pub struct HeadlessProvenance<'a> {
+    pub owner: (u64, &'a str),
+    pub source: Option<&'a str>,
+    pub metadata: Option<serde_json::Value>,
+    pub channel_hint: Option<&'a str>,
+    pub label: Option<&'a str>,
+    pub dm: Option<bool>,
 }
 
 impl HeadlessProvenance<'_> {
-    pub(crate) fn json(self, turn_id: &str) -> serde_json::Value {
+    pub fn json(self, turn_id: &str) -> serde_json::Value {
         serde_json::json!({"origin":"headless","turn_id":turn_id,"request_owner":self.owner.0,
             "request_owner_name":self.owner.1,"source":self.source,"metadata":self.metadata,
             "channel_name_hint":self.channel_hint,"synthetic_label":self.label,"is_dm":self.dm})

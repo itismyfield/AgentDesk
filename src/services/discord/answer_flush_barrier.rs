@@ -66,7 +66,7 @@ struct ChannelFlushState {
 }
 
 #[derive(Default)]
-pub(in crate::services::discord) struct AnswerFlushBarrier {
+pub struct AnswerFlushBarrier {
     /// Per-channel flush bookkeeping. A channel is "flushing" while its
     /// `inflight` count is > 0.
     channels: Mutex<HashMap<ChannelId, ChannelFlushState>>,

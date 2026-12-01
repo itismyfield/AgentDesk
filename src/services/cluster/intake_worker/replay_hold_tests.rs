@@ -140,7 +140,7 @@ async fn replay_hold_survives_worker_replacement_and_foreign_claim_owners_pg() {
                 "claude",
                 "old-owner",
                 &|| false,
-                crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT
+                crate::krx_services_tests::intake_worker_executor_tests::PORT
             )
             .await
             .unwrap(),
@@ -159,7 +159,7 @@ async fn replay_hold_survives_worker_replacement_and_foreign_claim_owners_pg() {
                     "claude",
                     owner,
                     &|| false,
-                    crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT
+                    crate::krx_services_tests::intake_worker_executor_tests::PORT
                 )
                 .await
                 .unwrap(),
@@ -221,7 +221,7 @@ async fn replay_hold_committed_after_worker_claim_blocks_accept_and_provider_pg(
         "claude",
         "race-owner",
         &|| false,
-        crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT,
+        crate::krx_services_tests::intake_worker_executor_tests::PORT,
     )
     .await;
     assert_eq!(
@@ -307,7 +307,7 @@ async fn replay_schema_preserves_normal_worker_delivery_and_preaccept_attempt_bu
             "claude",
             "normal-owner",
             &|| false,
-            crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT
+            crate::krx_services_tests::intake_worker_executor_tests::PORT
         )
         .await
         .unwrap(),
@@ -347,7 +347,7 @@ async fn replay_schema_preserves_normal_worker_delivery_and_preaccept_attempt_bu
                 "claude",
                 "retry-owner",
                 &|| false,
-                crate::services::discord::session_canonical_identity::krx_services_dl_tests::intake_worker_executor_tests::PORT
+                crate::krx_services_tests::intake_worker_executor_tests::PORT
             )
             .await
             .unwrap(),

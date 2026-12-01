@@ -45,7 +45,7 @@ pub(in crate::services::discord) async fn sniff_background_agent_pending_for_com
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct WatcherLineOutcome {
+pub struct WatcherLineOutcome {
     pub found_result: bool,
     pub terminal_kind: Option<WatcherTerminalKind>,
     pub terminal_evidence_offset: Option<u64>,
@@ -61,7 +61,7 @@ pub(in crate::services::discord) struct WatcherLineOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum WatcherTerminalKind {
+pub enum WatcherTerminalKind {
     HardResult,
     SoftStopHookSummary,
     SoftUserBoundary,
@@ -227,7 +227,7 @@ pub(super) fn is_terminal_finalize_stop_candidate(
 /// observation — a Background or MonitorAutoTurn that runs inside ClaudeTui
 /// still emits a visible status transition (`✅ 백그라운드 완료`).
 #[inline]
-pub(in crate::services::discord) fn should_gate_completion_for_tui_quiescence(
+pub fn should_gate_completion_for_tui_quiescence(
     runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
     rebind_origin: bool,
     _task_notification_kind: Option<crate::services::agent_protocol::TaskNotificationKind>,

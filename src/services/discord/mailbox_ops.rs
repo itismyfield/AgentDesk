@@ -18,7 +18,7 @@ use super::{
     turn_bridge,
 };
 
-pub(super) async fn mailbox_snapshot(
+pub async fn mailbox_snapshot(
     shared: &SharedData,
     channel_id: ChannelId,
 ) -> ChannelMailboxSnapshot {
@@ -28,7 +28,7 @@ pub(super) async fn mailbox_snapshot(
     }
 }
 
-pub(super) fn infer_inflight_tmux_session_for_channel(channel_id: ChannelId) -> Option<String> {
+pub fn infer_inflight_tmux_session_for_channel(channel_id: ChannelId) -> Option<String> {
     [
         ProviderKind::Claude,
         ProviderKind::Codex,
@@ -42,7 +42,7 @@ pub(super) fn infer_inflight_tmux_session_for_channel(channel_id: ChannelId) -> 
 }
 
 #[cfg(unix)]
-pub(crate) async fn record_turn_stop_tombstone(
+pub async fn record_turn_stop_tombstone(
     channel_id: ChannelId,
     tmux_session_name: Option<&str>,
     reason: &str,
@@ -58,7 +58,7 @@ pub(crate) async fn record_turn_stop_tombstone(
 ) {
 }
 
-pub(super) fn cleanup_retry_inflight_blocks_idle_kickoff(
+pub fn cleanup_retry_inflight_blocks_idle_kickoff(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -76,7 +76,7 @@ pub(super) fn cleanup_retry_inflight_blocks_idle_kickoff(
         .terminal_cleanup_retry_pending(provider, channel_id, current_msg_id)
 }
 
-pub(super) fn idle_queue_snapshot_has_pending_or_marker_backlog(
+pub fn idle_queue_snapshot_has_pending_or_marker_backlog(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -113,7 +113,7 @@ pub(super) fn idle_queue_snapshot_has_pending_or_marker_backlog(
     }
 }
 
-pub(super) fn idle_queue_snapshot_has_kickable_backlog(
+pub fn idle_queue_snapshot_has_kickable_backlog(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -143,7 +143,7 @@ pub(super) fn idle_queue_snapshot_has_kickable_backlog(
         )
 }
 
-pub(super) async fn idle_queue_channel_has_kickable_backlog(
+pub async fn idle_queue_channel_has_kickable_backlog(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -156,7 +156,7 @@ pub(super) async fn idle_queue_channel_has_kickable_backlog(
         )
 }
 
-pub(super) async fn mailbox_try_start_turn(
+pub async fn mailbox_try_start_turn(
     shared: &SharedData,
     channel_id: ChannelId,
     cancel_token: Arc<CancelToken>,
@@ -178,7 +178,7 @@ pub(super) async fn mailbox_try_start_turn(
 /// and the self-paced TUI loop claim the slot as `ActiveTurnKind::Background`
 /// so a queued external USER intervention is not perpetually deferred behind
 /// the continuously-cycling background turn.
-pub(super) async fn mailbox_try_start_turn_kinded(
+pub async fn mailbox_try_start_turn_kinded(
     shared: &SharedData,
     channel_id: ChannelId,
     cancel_token: Arc<CancelToken>,
@@ -197,7 +197,7 @@ pub(super) async fn mailbox_try_start_turn_kinded(
     .await
 }
 
-pub(super) fn ensure_cancel_token_bound_from_inflight_state(
+pub fn ensure_cancel_token_bound_from_inflight_state(
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
     cancel_token: &Arc<CancelToken>,
@@ -217,7 +217,7 @@ pub(super) fn ensure_cancel_token_bound_from_inflight_state(
     true
 }
 
-pub(super) async fn mailbox_enqueue_intervention(
+pub async fn mailbox_enqueue_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -238,7 +238,7 @@ pub(super) async fn mailbox_enqueue_intervention(
     outcome
 }
 
-pub(super) async fn mailbox_has_pending_soft_queue(
+pub async fn mailbox_has_pending_soft_queue(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -251,7 +251,7 @@ pub(super) async fn mailbox_has_pending_soft_queue(
     result
 }
 
-pub(super) fn maybe_schedule_catch_up_retry_after_queue_drain(
+pub fn maybe_schedule_catch_up_retry_after_queue_drain(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -268,7 +268,7 @@ pub(super) fn maybe_schedule_catch_up_retry_after_queue_drain(
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         return false;
     };
-    if !super::catch_up::tenure_gate::retry_may_take(shared, provider) {
+    if !super::gateway_tenure::retry_may_take(shared, provider) {
         return false;
     }
 
@@ -300,7 +300,7 @@ pub(super) fn maybe_schedule_catch_up_retry_after_queue_drain(
     true
 }
 
-pub(super) async fn idle_queue_take_next_soft_if_ready(
+pub async fn idle_queue_take_next_soft_if_ready(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -375,7 +375,7 @@ pub(super) async fn idle_queue_take_next_soft_if_ready(
     mailbox_take_next_automatic_intervention(shared, provider, channel_id).await
 }
 
-pub(in crate::services::discord) async fn mailbox_abandon_pending_dispatch(
+pub async fn mailbox_abandon_pending_dispatch(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -390,7 +390,7 @@ pub(in crate::services::discord) async fn mailbox_abandon_pending_dispatch(
         .await
 }
 
-pub(super) async fn mailbox_clear_pending_dispatch_reservation(
+pub async fn mailbox_clear_pending_dispatch_reservation(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -411,7 +411,7 @@ pub(super) async fn mailbox_clear_pending_dispatch_reservation(
 /// live reconcile-window `Enqueue` landing between its snapshot and its
 /// replace. The actor reads, dedups, front-inserts and persists in one
 /// serialized step (cf. `mailbox_hydrate_pending_queue_from_disk`, #1683).
-pub(super) async fn mailbox_merge_restored_queue_items(
+pub async fn mailbox_merge_restored_queue_items(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -425,7 +425,7 @@ pub(super) async fn mailbox_merge_restored_queue_items(
     .await
 }
 
-pub(super) async fn mailbox_merge_restored_dispatch_marker(
+pub async fn mailbox_merge_restored_dispatch_marker(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -444,7 +444,7 @@ pub(super) async fn mailbox_merge_restored_dispatch_marker(
 }
 
 /// Read and merge disk items inside the actor so stale snapshots cannot reintroduce dequeued work.
-pub(super) async fn mailbox_hydrate_pending_queue_from_disk(
+pub async fn mailbox_hydrate_pending_queue_from_disk(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -460,7 +460,7 @@ pub(super) async fn mailbox_hydrate_pending_queue_from_disk(
     .await
 }
 
-pub(super) async fn mailbox_restart_drain_all(
+pub async fn mailbox_restart_drain_all(
     shared: &SharedData,
     provider: &ProviderKind,
 ) -> crate::services::turn_orchestrator::RestartDrainAllResult {
@@ -483,9 +483,7 @@ pub(super) async fn mailbox_restart_drain_all(
     result
 }
 
-pub(super) async fn mailbox_queue_snapshots(
-    shared: &SharedData,
-) -> HashMap<ChannelId, Vec<Intervention>> {
+pub async fn mailbox_queue_snapshots(shared: &SharedData) -> HashMap<ChannelId, Vec<Intervention>> {
     shared
         .mailboxes
         .snapshot_all()
@@ -506,7 +504,7 @@ pub(super) async fn mailbox_queue_snapshots(
 /// `intervention.source_message_ids` entry per channel. The result is the
 /// set of user message ids the queued-placeholder filter accepts as
 /// "still live" on this channel.
-pub(in crate::services::discord) async fn collect_live_queue_message_ids(
+pub async fn collect_live_queue_message_ids(
     shared: &SharedData,
 ) -> std::collections::HashMap<ChannelId, std::collections::HashSet<u64>> {
     let mut by_channel: std::collections::HashMap<ChannelId, std::collections::HashSet<u64>> =

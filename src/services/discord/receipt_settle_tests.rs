@@ -323,7 +323,7 @@ async fn a_boot_records_marked_and_silently_removed_rows_pg() {
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let shared = crate::services::discord::host_teardown_gate::test_support::shared_on(&pool).await;
+    let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
     let provider = ProviderKind::Claude;
 
     let mut marked = row(&provider, 7_340_941, Some(ORIGIN));

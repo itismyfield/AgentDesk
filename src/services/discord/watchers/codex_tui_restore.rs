@@ -37,7 +37,7 @@ pub(super) fn native_initial_offset(
 }
 
 #[derive(Debug)]
-pub(in crate::services::discord) struct DirectResumeFallback {
+pub struct DirectResumeFallback {
     output_path: String,
     #[cfg(unix)]
     binding: TuiRuntimeBinding,
@@ -127,7 +127,7 @@ fn live_direct_resume_fallback(
 
 /// Idle fresh Codex panes leave no inflight row and no `codex resume` argv, so restore
 /// adopts the rollout boot rehydration already published for this exact owner channel.
-pub(in crate::services::discord) fn rollout_fallback_for_rehydrated_binding(
+pub fn rollout_fallback_for_rehydrated_binding(
     provider: &ProviderKind,
     tmux_session_name: &str,
     channel_id: ChannelId,
@@ -190,7 +190,7 @@ fn rehydrated_binding_fallback(
     })
 }
 
-pub(in crate::services::discord) fn commit_live_direct_resume_fallback(
+pub fn commit_live_direct_resume_fallback(
     tmux_session_name: &str,
     channel_id: ChannelId,
     fallback: Option<DirectResumeFallback>,
@@ -348,7 +348,7 @@ pub(in crate::services::discord) fn commit_live_direct_resume_fallback(
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) fn commit_codex_watcher_restore_for_tests(
+pub fn commit_codex_watcher_restore_for_tests(
     tmux_session_name: &str,
     channel_id: ChannelId,
     candidate: Option<TuiRuntimeBinding>,
@@ -484,7 +484,7 @@ mod codex_direct_resume_args_tests {
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) fn commit_codex_watcher_restore_to_empty_registry_for_tests(
+pub fn commit_codex_watcher_restore_to_empty_registry_for_tests(
     tmux: &str,
     channel: ChannelId,
     candidate: Option<TuiRuntimeBinding>,

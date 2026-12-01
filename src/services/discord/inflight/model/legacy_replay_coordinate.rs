@@ -12,7 +12,7 @@ pub(in crate::services::discord) fn is_coordinate_hold_reason(reason: &str) -> b
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum CoordinateInstallPhase {
+pub enum CoordinateInstallPhase {
     /// A proof and normalized file are being prepared; the prior source still names the offsets.
     Preparing,
     /// The reconstructed normalized source is published; offsets name its byte namespace.
@@ -21,7 +21,7 @@ pub(in crate::services::discord) enum CoordinateInstallPhase {
 
 /// Normalized coordinates the row named before replay. Never a raw seek position.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct PriorNormalizedCoordinate {
+pub struct PriorNormalizedCoordinate {
     pub output_path: Option<String>,
     pub last_offset: u64,
     pub turn_start_offset: Option<u64>,
@@ -29,7 +29,7 @@ pub(in crate::services::discord) struct PriorNormalizedCoordinate {
 
 /// The raw rollout turn and composed-prefix boundary a proof verified.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct RawTurnWitness {
+pub struct RawTurnWitness {
     pub path: String,
     pub file_identity: (u64, u64),
     pub session_id: String,
@@ -41,14 +41,14 @@ pub(in crate::services::discord) struct RawTurnWitness {
 
 /// The reconstructed normalized byte namespace an install published.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct InstalledSourceWitness {
+pub struct InstalledSourceWitness {
     pub output_path: String,
     pub file_identity: (u64, u64),
     pub generation_mtime_ns: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct LegacyReplayCoordinate {
+pub struct LegacyReplayCoordinate {
     pub version: u32,
     pub install_id: String,
     pub phase: CoordinateInstallPhase,

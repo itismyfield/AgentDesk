@@ -11,17 +11,17 @@ struct Forced {
 }
 static FORCED: LazyLock<Mutex<std::collections::HashMap<u64, Forced>>> =
     LazyLock::new(Default::default);
-pub(in crate::services::discord) struct Guard(u64);
+pub struct Guard(u64);
 impl Drop for Guard {
     fn drop(&mut self) {
         FORCED.lock().unwrap().remove(&self.0);
     }
 }
-pub(crate) fn force_host(channel: u64, key: String, row: HostedObservation) -> impl Drop {
+pub fn force_host(channel: u64, key: String, row: HostedObservation) -> impl Drop {
     install_forced(channel, key, row, false, None)
 }
 
-pub(in crate::services::discord) fn install_forced(
+pub fn install_forced(
     channel: u64,
     key: String,
     row: HostedObservation,
@@ -41,7 +41,7 @@ pub(in crate::services::discord) fn install_forced(
     Guard(channel)
 }
 
-pub(in crate::services::discord) fn close_attempts(channel: u64) -> usize {
+pub fn close_attempts(channel: u64) -> usize {
     FORCED.lock().unwrap()[&channel].attempts
 }
 
@@ -53,7 +53,7 @@ impl Drop for Refusing {
     }
 }
 /// The channel stays mapped while its judged host refuses every turn.
-pub(in crate::services::discord) fn refuse_host(channel: u64) -> impl Drop {
+pub fn refuse_host(channel: u64) -> impl Drop {
     REFUSED.lock().unwrap().insert(channel);
     Refusing(channel)
 }
@@ -68,7 +68,7 @@ impl Drop for Rowless {
 }
 /// The channel's host takes Herdr turns under `key` with no row; its old pane's close succeeds
 /// unless `close_fails`.
-pub(crate) fn herdr_host(channel: u64, key: &str, close_fails: bool) -> impl Drop {
+pub fn herdr_host(channel: u64, key: &str, close_fails: bool) -> impl Drop {
     let host = (key.to_string(), close_fails);
     ROWLESS.lock().unwrap().insert(channel, host);
     Rowless(channel)
@@ -120,7 +120,7 @@ pub(super) fn finished(channel: u64) {
     }
 }
 
-pub(in crate::services::discord) fn retry_waiting(channel: u64, handoff: &str) -> bool {
+pub fn retry_waiting(channel: u64, handoff: &str) -> bool {
     WAITING
         .lock()
         .unwrap()

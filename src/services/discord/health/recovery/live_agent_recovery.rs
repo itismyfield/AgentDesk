@@ -315,8 +315,9 @@ mod host_guard_tests {
         OrgAgentInput, OrgChannelInput, RecoveryCatalog, RecoveryConfigWire, RecoveryLease,
         build_recovery_catalog, test_store,
     };
+    use crate::services::discord::host_teardown_fixture_test_host::runtime;
     use crate::services::discord::host_teardown_gate::test_support::{
-        Stored, busy_turn, channel_key, runtime, seed, turn_kept,
+        Stored, busy_turn, channel_key, seed, turn_kept,
     };
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::test_support::InjectedLivenessGuard;

@@ -49,7 +49,7 @@ pub(in crate::services::discord) fn watcher_outcome(
 
 /// Commits the terminal of the managed execution `state` ran, retrying briefly. True once it is
 /// durable or there is nothing to commit (no database, or a message-less execution).
-pub(in crate::services::discord) async fn record(
+pub async fn record(
     pool: Option<&PgPool>,
     state: &InflightTurnState,
     outcome: TerminalOutcome,
@@ -110,10 +110,7 @@ async fn commit(pool: &PgPool, receipt: &TurnReceipt<'_>) -> bool {
 
 /// Hands the origins of the execution a same-id retry continues to its receipt row before the
 /// dead attempt's row can go, so the retry's own terminal settles them.
-pub(in crate::services::discord) async fn carry_retry_origins(
-    pool: Option<&PgPool>,
-    state: &InflightTurnState,
-) {
+pub async fn carry_retry_origins(pool: Option<&PgPool>, state: &InflightTurnState) {
     let (Some(pool), Some(provider)) = (pool, state.provider_kind()) else {
         return;
     };
@@ -182,7 +179,7 @@ pub(in crate::services::discord) async fn retry_refused(
 
 /// Records the terminal before the caller removes the row. False when the row must stay: the
 /// commit failed and the row still owes an origin its receipt, marked when the mark was written.
-pub(in crate::services::discord) async fn record_or_stamp(
+pub async fn record_or_stamp(
     pool: Option<&PgPool>,
     state: &InflightTurnState,
     outcome: TerminalOutcome,
@@ -284,7 +281,7 @@ async fn settle_marked(shared: &SharedData, state: &InflightTurnState) -> bool {
 }
 
 /// The next admission on a channel held by a marked row records that row and frees the channel.
-pub(in crate::services::discord) async fn settle_marked_row(
+pub async fn settle_marked_row(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: u64,
@@ -296,13 +293,13 @@ pub(in crate::services::discord) async fn settle_marked_row(
 }
 
 /// The managed rows a boot restore was handed, to settle any it removes without an ending.
-pub(in crate::services::discord) struct BootReceipts {
+pub struct BootReceipts {
     watched: Vec<InflightTurnState>,
 }
 
 /// Boot settlement before any restore branch: committed scheduled deliveries, marked rows
 /// (recorded and kept out of restore, which must not revive them) and already-delivered rows.
-pub(in crate::services::discord) async fn settle_boot(
+pub async fn settle_boot(
     shared: &SharedData,
     states: Vec<InflightTurnState>,
 ) -> (Vec<InflightTurnState>, BootReceipts) {
@@ -445,7 +442,7 @@ impl ClaimClear for FinalizerClear {
 
 /// A forced stop that removes the row cancelled the execution; that receipt commits first. A
 /// `judged` token binds it to the row of the same episode nonce.
-pub(in crate::services::discord) async fn stopped(
+pub async fn stopped(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -521,4 +518,4 @@ pub(in crate::services::discord) async fn entry_aborted(
 }
 
 /// Removed inputs' owed receipts settle in the queue layer that also settles a forced purge.
-pub(crate) use crate::services::queue::settle_v2_drops;
+pub use crate::services::queue::settle_v2_drops;

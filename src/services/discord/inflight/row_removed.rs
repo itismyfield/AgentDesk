@@ -19,13 +19,13 @@ fn watches() -> &'static Mutex<Vec<Weak<Observed>>> {
     WATCHES.get_or_init(Default::default)
 }
 #[cfg(unix)]
-pub(in crate::services::discord) struct Watch(Arc<Observed>);
+pub struct Watch(Arc<Observed>);
 #[cfg(unix)]
 impl Watch {
-    pub(in crate::services::discord) fn key(&self) -> serde_json::Value {
+    pub fn key(&self) -> serde_json::Value {
         self.0.key.clone()
     }
-    pub(in crate::services::discord) async fn removed(self) {
+    pub async fn removed(self) {
         let ready = self.0.ready.notified();
         tokio::pin!(ready);
         ready.as_mut().enable();
@@ -36,10 +36,7 @@ impl Watch {
 }
 // Registration and capture share the existing row lock, so a deletion cannot slip between them.
 #[cfg(unix)]
-pub(in crate::services::discord) fn watch(
-    provider: &ProviderKind,
-    channel: u64,
-) -> Result<Option<Watch>, String> {
+pub fn watch(provider: &ProviderKind, channel: u64) -> Result<Option<Watch>, String> {
     let root = inflight_runtime_root().ok_or("inflight root unavailable")?;
     let path = inflight_state_path(&root, provider, channel);
     let _lock = lock_inflight_state_path(&path)?;

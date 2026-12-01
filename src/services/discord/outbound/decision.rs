@@ -20,9 +20,9 @@ use super::message::{
 use super::policy::{FallbackPolicy, LengthStrategy};
 use crate::domain::outbound::result::FallbackUsed;
 
-pub(crate) use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS;
+pub use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS;
 /// Conservative chunk target used by new outbound policy planning.
-pub(crate) const DISCORD_MESSAGE_SAFE_CHARS: usize = 1900;
+pub const DISCORD_MESSAGE_SAFE_CHARS: usize = 1900;
 pub(crate) const DEFAULT_TEXT_ATTACHMENT_NAME: &str = "agentdesk-discord-message.txt";
 pub(crate) const TEXT_ATTACHMENT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 

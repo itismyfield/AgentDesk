@@ -7,7 +7,7 @@ impl TurnFinalizer {
     /// the ledger only refreshes the relay owner. #3016 phase-5a: `shared` is
     /// downgraded to a `Weak` carried on the `Start` so the actor primes its
     /// `cached_shared` from the first register (see `FinalizeMsg::Start`).
-    pub(in crate::services::discord) fn register_start(
+    pub fn register_start(
         &self,
         key: TurnKey,
         provider: ProviderKind,
@@ -23,7 +23,7 @@ impl TurnFinalizer {
         );
     }
 
-    pub(in crate::services::discord) fn register_start_with_completion_admission(
+    pub fn register_start_with_completion_admission(
         &self,
         key: TurnKey,
         provider: ProviderKind,
@@ -46,29 +46,28 @@ impl TurnFinalizer {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(in crate::services::discord) enum Phase {
+pub enum Phase {
     Pending,
     Finalizing,
     Finalized,
 }
 
-pub(in crate::services::discord) struct LedgerEntry {
+pub struct LedgerEntry {
     #[cfg(unix)]
-    pub(in crate::services::discord) native_inputs:
-        HashMap<String, super::terminal_handler::NativePrepared>,
+    pub native_inputs: HashMap<String, super::terminal_handler::NativePrepared>,
     #[cfg(unix)]
     pub(super) native_boot_inputs: HashMap<String, super::native_prepare::RestoredInput>,
     pub(super) recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
-    pub(in crate::services::discord) phase: Phase,
+    pub phase: Phase,
     pub(super) relay_owner: RelayOwnerKind,
     pub(super) provider: ProviderKind,
     pub(super) turn_key: TurnKey,
-    pub(in crate::services::discord) terminal_deadline: Option<Instant>,
-    pub(in crate::services::discord) watcher_backstop_deadline: Option<Instant>,
+    pub terminal_deadline: Option<Instant>,
+    pub watcher_backstop_deadline: Option<Instant>,
     pub(super) watcher_backstop_probe_at: Option<Instant>,
     pub(super) watcher_backstop_terminal_streak: u8,
     pub(super) watcher_backstop_deadline_pulled: bool,
-    pub(in crate::services::discord) completion_admission: CompletionAdmission,
+    pub completion_admission: CompletionAdmission,
     pub(super) finalized_at: Option<Instant>,
     /// The exact policy close this entry owns until it finalizes; never shared with another key.
     pub(super) pending_policy_commit: Option<Arc<super::terminal_handler::PolicyCommit>>,
@@ -89,7 +88,7 @@ impl LedgerEntry {
     }
 
     /// A fresh `Pending` entry, from `register_start` or a terminal that arrived first.
-    pub(in crate::services::discord) fn registered(
+    pub fn registered(
         key: TurnKey,
         provider: ProviderKind,
         relay_owner: RelayOwnerKind,
@@ -121,12 +120,12 @@ impl LedgerEntry {
     }
 }
 
-pub(in crate::services::discord) struct PendingCompletionAdmission {
+pub struct PendingCompletionAdmission {
     pub(super) completion_admission: CompletionAdmission,
     pub(super) updated_at: Instant,
 }
 
-pub(in crate::services::discord) enum FinalizeMsg {
+pub enum FinalizeMsg {
     #[cfg(unix)]
     NativeBoot {
         inputs: Vec<super::native_prepare::RestoredInput>,
@@ -270,7 +269,7 @@ pub(in crate::services::discord) enum FinalizeMsg {
 }
 
 /// Registers the exact start and applies only its pending admission edges.
-pub(in crate::services::discord) fn handle_start(
+pub fn handle_start(
     msg: FinalizeMsg,
     ledger: &mut HashMap<LedgerKey, LedgerEntry>,
     pending_admission: &mut HashMap<LedgerKey, PendingCompletionAdmission>,
@@ -339,7 +338,7 @@ pub(in crate::services::discord) fn handle_start(
 
 #[cfg(unix)]
 impl TurnFinalizer {
-    pub(in crate::services::discord) async fn submit_native(
+    pub async fn submit_native(
         &self,
         work: super::terminal_handler::NativeCleanup,
         history: crate::services::tui_input::human_frame::history::v2::Registry,
@@ -404,9 +403,7 @@ pub(super) fn panic_payload_summary(payload: &(dyn std::any::Any + Send)) -> Str
     "non-string panic payload".to_string()
 }
 
-pub(in crate::services::discord) async fn contain_panic<T>(
-    future: impl std::future::Future<Output = T>,
-) -> Result<T, String> {
+pub async fn contain_panic<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
     std::panic::AssertUnwindSafe(future).catch_unwind().await.map_err(|payload| {
         let message = panic_payload_summary(payload.as_ref());
         tracing::error!(panic = %message, "TurnFinalizer handler panicked; durable work retained");

@@ -35,13 +35,13 @@ pub(super) fn should_advance_recovery_dispatch_after_relay(relay_ok: bool) -> bo
     relay_ok
 }
 
-pub(in crate::services::discord) struct CapturedRecoveryDelivery {
+pub struct CapturedRecoveryDelivery {
     pub(super) outcome: RecoveryRelayOutcome,
     pub(super) pending_anchor: Option<terminal_text_idempotency::PendingRecoveryAnchor>,
 }
 
 /// Only this captured recovery outcome can cross into the mailbox commit command.
-pub(crate) struct CapturedReadyDeliveryCommit {
+pub struct CapturedReadyDeliveryCommit {
     pub(super) shared: Arc<SharedData>,
     pub(super) state: inflight::InflightTurnState,
     pub(super) actor: Option<Arc<CancelToken>>,
@@ -146,7 +146,7 @@ pub(super) async fn relay_captured_recovery_terminal_notice(
     .await
 }
 
-pub(in crate::services::discord) async fn relay_captured_recovery_terminal_notice_with_gateway(
+pub async fn relay_captured_recovery_terminal_notice_with_gateway(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

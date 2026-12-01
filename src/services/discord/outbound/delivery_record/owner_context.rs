@@ -19,7 +19,7 @@ pub(super) fn pinned_source_receipt(
     ))
 }
 /// Append only the exact historical receipt; never alter the current frontier.
-pub(in crate::services::discord) fn record_historical_pinned_delivery(
+pub fn record_historical_pinned_delivery(
     source: &ExactJsonlSourceIdentity,
     message_id: u64,
 ) -> Result<(), String> {
@@ -33,7 +33,7 @@ pub(in crate::services::discord) fn record_historical_pinned_delivery(
     append_confirmed_receipt(&mut record, receipt);
     write_record_at(&path, &record)
 }
-pub(in crate::services::discord) fn historical_pinned_delivery_exists(
+pub fn historical_pinned_delivery_exists(
     source: &ExactJsonlSourceIdentity,
     message_id: u64,
 ) -> bool {
@@ -85,7 +85,7 @@ pub(super) fn commit_ordered_jsonl_range_at_with_before_lock(
 
 /// Durably commit a confirmed idle/catch-up JSONL range. Unlike the rollout
 /// shadow writer, this is delivery authority and is therefore flag-independent.
-pub(in crate::services::discord) fn commit_ordered_jsonl_range(
+pub fn commit_ordered_jsonl_range(
     provider: &ProviderKind,
     channel: ChannelId,
     tmux_session_name: &str,
@@ -126,7 +126,7 @@ pub(super) fn write_watcher_owner_context_at(
 /// sidecar writer records the owner under the delivery channel in the separate
 /// `discord_delivery_owner_context` subtree that old binaries never scan and
 /// known delivery-record mutators never rewrite.
-pub(in crate::services::discord) fn record_watcher_owner_channel_context(
+pub fn record_watcher_owner_channel_context(
     provider: &ProviderKind,
     delivery_channel: ChannelId,
     watcher_owner_channel: ChannelId,
@@ -165,7 +165,7 @@ pub(super) fn watcher_owner_channel_from_context_at(
     Some(context.watcher_owner_channel_id)
 }
 
-pub(in crate::services::discord) fn watcher_owner_channel_for_delivery_channel(
+pub fn watcher_owner_channel_for_delivery_channel(
     provider: &ProviderKind,
     delivery_channel: ChannelId,
     tmux_session_name: &str,
@@ -212,7 +212,7 @@ fn resolved_receipt_owner_channel(
 /// Re-read the durable receipt at restored-seed consumption time and require an
 /// exact match on both JSONL source identity and Discord destination identity.
 /// Missing/legacy/partially populated records fail closed (seed is preserved).
-pub(in crate::services::discord) fn confirmed_delivery_receipt_exists(
+pub fn confirmed_delivery_receipt_exists(
     provider: &ProviderKind,
     delivery_channel: ChannelId,
     message_id: u64,

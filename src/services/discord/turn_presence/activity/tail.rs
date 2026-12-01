@@ -91,7 +91,7 @@ impl TailMeta {
                 || matches!(self.codex, CodexBoundary::Closed { .. }))
     }
 }
-pub(in crate::services::discord) struct TailReader {
+pub struct TailReader {
     pub(super) facts: InputFacts,
     meta: TailMeta,
     remaining: u64,
@@ -174,7 +174,7 @@ impl TailReader {
         }
         Ok(())
     }
-    pub(in crate::services::discord) fn diagnostics(&self) -> (u64, u64, u64, u64) {
+    pub fn diagnostics(&self) -> (u64, u64, u64, u64) {
         (
             self.meta.window_start,
             self.meta.bootstrap_end,
@@ -275,21 +275,15 @@ pub(super) mod handoff {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod overrides {
+pub mod overrides {
     use super::*;
     static LIMITS: LazyLock<Mutex<HashMap<u64, Limits>>> = LazyLock::new(Default::default);
     pub(super) fn limits_for(channel: u64) -> Option<Limits> {
         lock(&LIMITS).get(&channel).copied()
     }
-    pub(in crate::services::discord) struct Guard(u64);
+    pub struct Guard(u64);
     impl Guard {
-        pub(in crate::services::discord) fn new(
-            channel: u64,
-            full: u64,
-            tail: u64,
-            poll: u64,
-            worker: u64,
-        ) -> Self {
+        pub fn new(channel: u64, full: u64, tail: u64, poll: u64, worker: u64) -> Self {
             assert!(
                 lock(&LIMITS)
                     .insert(

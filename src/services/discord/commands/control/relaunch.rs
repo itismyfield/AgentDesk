@@ -126,7 +126,7 @@ enum Resume {
 fn launch_agent(channel_id: serenity::ChannelId, channel_name: &str) -> Option<String> {
     let binding = crate::services::discord::settings::resolve_role_binding;
     binding(channel_id, Some(channel_name))
-        .or_else(|| SharedData::feature_settings_parent(channel_id).and_then(|p| binding(p, None)))
+        .or_else(|| feature_settings_parent(channel_id).and_then(|p| binding(p, None)))
         .map(|binding| binding.role_id)
 }
 

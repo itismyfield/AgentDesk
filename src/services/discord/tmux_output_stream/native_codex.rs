@@ -3,7 +3,7 @@
 //! outer reader; normalized render bytes never become source coordinates.
 use super::*;
 
-pub(in crate::services::discord) fn watcher_source_witness(
+pub fn watcher_source_witness(
     provider: &ProviderKind,
     session: &str,
     path: &str,
@@ -27,10 +27,7 @@ pub(in crate::services::discord) fn watcher_source_witness(
     }
 }
 
-pub(in crate::services::discord) fn is_native_codex_payload(
-    provider: &ProviderKind,
-    payload: &str,
-) -> bool {
+pub fn is_native_codex_payload(provider: &ProviderKind, payload: &str) -> bool {
     *provider == ProviderKind::Codex
         && payload.lines().any(|line| {
             serde_json::from_str(line).ok().is_some_and(|value| {
@@ -41,7 +38,7 @@ pub(in crate::services::discord) fn is_native_codex_payload(
         })
 }
 
-pub(in crate::services::discord) fn read_native_codex_state(
+pub fn read_native_codex_state(
     path: &str,
     start: u64,
     end: u64,
@@ -184,15 +181,13 @@ pub(super) fn process_native_codex_messages(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use test_support::{
-    codex_native_read_for_tests, codex_source_witness_present_for_tests,
-};
+pub use test_support::{codex_native_read_for_tests, codex_source_witness_present_for_tests};
 
 #[cfg(any(test, feature = "test-support"))]
 mod test_support {
     use super::*;
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn codex_native_read_for_tests(tmux: &str, path: &str) -> Result<(), String> {
+    pub fn codex_native_read_for_tests(tmux: &str, path: &str) -> Result<(), String> {
         let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
         std::fs::write(generation_path, "1").map_err(|error| error.to_string())?;
         let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
@@ -211,7 +206,7 @@ mod test_support {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn codex_source_witness_present_for_tests(tmux: &str, path: &str) -> bool {
+    pub fn codex_source_witness_present_for_tests(tmux: &str, path: &str) -> bool {
         watcher_source_witness(&ProviderKind::Codex, tmux, path).is_some()
     }
 }

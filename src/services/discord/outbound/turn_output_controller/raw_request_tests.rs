@@ -456,7 +456,7 @@ use crate::services::provider::ProviderKind;
         use crate::services::discord::formatting::ReplaceLongMessageOutcome;
         use crate::services::discord::outbound::delivery_record as dr;
         use crate::services::discord::recovery_paths::controller_cutover::{
-            deliver_recovery_replace_via_controller, tests::RecoveryFakeGateway,
+            deliver_recovery_replace_via_controller, test_support::RecoveryFakeGateway,
         };
         use crate::services::tui_prompt_dedupe as dedupe;
         let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();

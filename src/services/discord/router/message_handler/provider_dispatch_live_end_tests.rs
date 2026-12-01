@@ -500,7 +500,9 @@ fn retired_live_tick_edits_the_o_placeholder_once_while_settlement_fails_pg() {
 
 fn repeated_live_ticks(o_owned: bool, anchored: bool) {
     use crate::services::tui_o::cutover::test_override::force_channels;
-    use discord::recovery_engine::herdr_row_end::{row_end_pass, tests::settled_tasks};
+    use discord::recovery_engine::herdr_row_end::{
+        row_end_hook_tests::settled_tasks, row_end_pass,
+    };
 
     let fx = super::Fixture::new("repeatedend", None);
     let (_, _, seen) = claude_live_turn(&fx, |live, token| {
@@ -519,7 +521,7 @@ fn repeated_live_ticks(o_owned: bool, anchored: bool) {
         let generation = live.row().unwrap().save_generation;
         let settle_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let attempts = settle_attempts.clone();
-        let _hook = discord::recovery_engine::herdr_row_end::tests::on_while(
+        let _hook = discord::recovery_engine::herdr_row_end::row_end_hook_tests::on_while(
             "live_before_settle",
             move || {
                 attempts.fetch_add(1, Ordering::Relaxed);
@@ -606,7 +608,7 @@ fn a_live_claude_turn_whose_provider_died_ends_once_and_frees_its_channel_pg() {
             token.clone(),
             at_settle.clone(),
         );
-        let _hooked = discord::recovery_engine::herdr_row_end::tests::on_while(
+        let _hooked = discord::recovery_engine::herdr_row_end::row_end_hook_tests::on_while(
             "live_before_settle",
             move || {
                 let (shared, held, seen) = (shared.clone(), held.clone(), seen.clone());
@@ -689,15 +691,16 @@ fn a_terminal_flushed_as_the_provider_died_is_left_to_its_reader_pg() {
             "content": [{"type": "text", "text": "답"}]}});
         let done = json!({"type": "system", "subtype": "turn_duration", "sessionId": session});
         let flush = Mutex::new(Some((PathBuf::from(binding.output_path), [answer, done])));
-        let _flushed = crate::services::discord::recovery_engine::herdr_row_end::tests::on_while(
-            "live_after_end",
-            move || {
-                if let Some((path, lines)) = flush.lock().unwrap().take() {
-                    super::append(&path, &lines);
-                }
-                Box::pin(async {})
-            },
-        );
+        let _flushed =
+            crate::services::discord::recovery_engine::herdr_row_end::row_end_hook_tests::on_while(
+                "live_after_end",
+                move || {
+                    if let Some((path, lines)) = flush.lock().unwrap().take() {
+                        super::append(&path, &lines);
+                    }
+                    Box::pin(async {})
+                },
+            );
         kill(&fx);
         live.pass(Duration::from_secs(3));
         (live.texts(), live.row().is_some(), fx.row())

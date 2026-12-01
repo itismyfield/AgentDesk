@@ -22,7 +22,7 @@ mod registry;
 pub(in crate::services::discord) use registry::CompletionFooterOwner;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use registry::{
+pub use registry::{
     completion_footer_edit_for_registered_target_at,
     completion_footer_edit_for_registered_target_at_for_owner,
     completion_footer_edit_still_registered, completion_footer_forget_registered_target,
@@ -542,7 +542,7 @@ pub(in crate::services::discord) async fn note_footer_suppressed_for_tui_mirror(
     }
 }
 
-pub(in crate::services::discord) fn note_footer_suppressed_for_message_takeover(
+pub fn note_footer_suppressed_for_message_takeover(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> bool {

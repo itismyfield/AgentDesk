@@ -9,14 +9,14 @@ mod nonce_collision_tests;
 impl InflightTurnState {
     /// Exact `Option` equality with the nonce a turn captured when it started; `None` matches only
     /// `None`. An empty nonce counts as `None`, as `CancelToken::from_persisted_turn_nonce` reads it.
-    pub(in crate::services::discord) fn owned_by_turn_nonce(&self, captured: Option<&str>) -> bool {
+    pub fn owned_by_turn_nonce(&self, captured: Option<&str>) -> bool {
         let own = self.turn_nonce.as_deref().filter(|nonce| !nonce.is_empty());
         own == captured.filter(|nonce| !nonce.is_empty())
     }
 
     /// The one writer that may move a persisted episode to a newly admitted actor's nonce. `self`
     /// is the row read before the claim; the durable row must still equal it in pin and version.
-    pub(in crate::services::discord) fn save_admitted_nonce_transition(
+    pub fn save_admitted_nonce_transition(
         &self,
         refreshed: &InflightTurnState,
         caller: &'static str,

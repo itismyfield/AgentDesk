@@ -9,7 +9,7 @@ use super::{
 
 type ConfirmationResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-pub(crate) async fn send_command_confirmation_message(
+pub async fn send_command_confirmation_message(
     token: &str,
     channel_id: ChannelId,
     content: impl Into<String>,
@@ -75,7 +75,7 @@ where
     gateway.send_notice_once(channel_id, content).await
 }
 
-pub(in crate::services::discord) async fn send_terminal_notice_http_once(
+pub async fn send_terminal_notice_http_once(
     http: &poise::serenity_prelude::Http,
     shared: &crate::services::discord::SharedData,
     channel_id: ChannelId,

@@ -1,5 +1,5 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HeadlessDeliveryOutcome {
+pub enum HeadlessDeliveryOutcome {
     Delivered,
     Cancelled,
     Ambiguous { surfaced_error: Option<String> },

@@ -77,7 +77,7 @@ impl NativePrepared {
             }
     }
 
-    pub(in crate::services::discord) async fn install_control(
+    pub async fn install_control(
         &self,
         history: &Registry,
         shared: &Arc<SharedData>,
@@ -240,10 +240,7 @@ impl NativePrepared {
     }
 }
 
-pub(in crate::services::discord) async fn reconcile(
-    entry: &mut LedgerEntry,
-    shared: &Arc<SharedData>,
-) {
+pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
     if entry.completion_admission.native_input != Some(false) || entry.native_inputs.is_empty() {
         return;
     }

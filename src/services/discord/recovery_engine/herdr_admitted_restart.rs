@@ -7,7 +7,7 @@ use crate::services::agent_protocol::NativeTerminalKind;
 
 /// What restart shows for an admitted Aborted: the provider stopped this turn, so its transcript
 /// result is never relayed as an answer.
-pub(in crate::services::discord) const ADMITTED_ABORT_NOTICE: &str = "⏹ 중단됨";
+pub const ADMITTED_ABORT_NOTICE: &str = "⏹ 중단됨";
 
 /// The persisted admitted kind of a prior process's Herdr turn, read as restart's terminal.
 pub(super) struct AdmittedRestartTerminal {
@@ -225,7 +225,7 @@ pub(super) fn admitted(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod test_hooks {
+pub mod test_hooks {
     use std::cell::RefCell;
     use std::future::Future;
     use std::pin::Pin;
@@ -256,10 +256,7 @@ pub(in crate::services::discord) mod test_hooks {
         std::sync::Mutex::new(Vec::new());
 
     /// The crash rig's stop right after an admission made `channel`'s terminal kind durable.
-    pub(in crate::services::discord) fn stop_after_admitted_persist(
-        channel: u64,
-        stop: PersistStop,
-    ) {
+    pub fn stop_after_admitted_persist(channel: u64, stop: PersistStop) {
         let mut stops = AFTER_ADMITTED_PERSIST
             .lock()
             .unwrap_or_else(|e| e.into_inner());

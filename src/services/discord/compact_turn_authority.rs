@@ -8,7 +8,7 @@ use crate::services::claude_compact_trigger::CompactTurnIdentity;
 use crate::services::provider::ProviderKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services) struct ManagedCompactTurnIdentity {
+pub struct ManagedCompactTurnIdentity {
     channel_id: u64,
     user_msg_id: u64,
     started_at: String,
@@ -20,7 +20,7 @@ pub(in crate::services) struct ManagedCompactTurnIdentity {
 /// `Managed` is the AgentDesk-launched path; `ExternalInput`/`ExternalAdopted`
 /// are interactive Discord-bound sessions (tty / adopted) that #4652 wrongly
 /// gated out. `MonitorTriggered` stays excluded (synthetic auto-turn).
-pub(in crate::services::discord) fn compact_eligible_turn_source(source: TurnSource) -> bool {
+pub fn compact_eligible_turn_source(source: TurnSource) -> bool {
     matches!(
         source,
         TurnSource::Managed | TurnSource::ExternalInput | TurnSource::ExternalAdopted
@@ -59,7 +59,7 @@ impl ManagedCompactTurnIdentity {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services) fn test_fixture(channel_id: u64, tmux_session_name: &str) -> Self {
+    pub fn test_fixture(channel_id: u64, tmux_session_name: &str) -> Self {
         Self {
             channel_id,
             user_msg_id: 9001,

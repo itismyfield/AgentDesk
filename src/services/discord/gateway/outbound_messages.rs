@@ -159,7 +159,7 @@ pub(super) async fn await_answer_flush_if_queued_notice(
     }
 }
 
-pub(in crate::services::discord) async fn edit_intake_placeholder(
+pub async fn edit_intake_placeholder(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
     channel_id: ChannelId,
@@ -169,7 +169,7 @@ pub(in crate::services::discord) async fn edit_intake_placeholder(
     edit_outbound_message_classified(http, shared, channel_id, message_id, &placeholder).await
 }
 
-pub(in crate::services::discord) async fn send_intake_placeholder(
+pub async fn send_intake_placeholder(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
     channel_id: ChannelId,
@@ -193,7 +193,7 @@ pub(in crate::services::discord) async fn send_intake_placeholder(
         .and_then(|id| id.ok_or_else(|| "intake placeholder delivery was skipped".to_string()))
 }
 
-pub(in crate::services::discord) async fn send_outbound_message(
+pub async fn send_outbound_message(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
     channel_id: ChannelId,
@@ -206,7 +206,7 @@ pub(in crate::services::discord) async fn send_outbound_message(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum ClassifiedOutboundPostError {
+pub enum ClassifiedOutboundPostError {
     Transient(String),
     Permanent(String),
 }
@@ -227,7 +227,7 @@ fn classify_terminal_post_result(result: &DeliveryResult) -> Option<ClassifiedOu
     }
 }
 
-pub(in crate::services::discord) async fn send_outbound_message_with_nonce_classified(
+pub async fn send_outbound_message_with_nonce_classified(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
     channel_id: ChannelId,
@@ -336,7 +336,7 @@ mod classified_post_tests {
 }
 
 #[derive(Debug)]
-pub(in crate::services::discord) enum ClassifiedOutboundEditError {
+pub enum ClassifiedOutboundEditError {
     ConfirmedMissing(String),
     Other(String),
 }
@@ -367,7 +367,7 @@ impl std::fmt::Display for ClassifiedOutboundEditError {
     }
 }
 
-pub(in crate::services::discord) async fn edit_outbound_message_classified(
+pub async fn edit_outbound_message_classified(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
     channel_id: ChannelId,
@@ -419,7 +419,7 @@ mod classified_edit_tests {
     }
 }
 
-pub(in crate::services::discord) async fn edit_outbound_message(
+pub async fn edit_outbound_message(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
     channel_id: ChannelId,

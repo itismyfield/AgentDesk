@@ -1,5 +1,5 @@
 //! Native collector -> sink -> receipt -> preview test: synthetic JSONL and local HTTP only.
-use crate::services::discord::tmux::tmux_watcher::streaming_status_tick::committed_progress_tests::{TRAILING_BODY, capture_warns, isolate_root, recorder_for_cycle, seed_recovered_row};
+use crate::services::discord::tmux::tmux_watcher::streaming_status_tick::committed_progress_test_support::{TRAILING_BODY, capture_warns, isolate_root, recorder_for_cycle, seed_recovered_row};
 use crate::services::discord::inflight::{InflightTurnIdentity, load_inflight_state, save_inflight_state};
 use crate::services::discord::tmux::tmux_watcher::turn_stream_collector::*;
 use crate::services::discord::tmux::{HostSnapshot, WatchHost};
@@ -359,7 +359,7 @@ fn native_collector_case(test_name: &str, mode: u8) {
                 assert_eq!(turn.full_response, format!("0: {TRAILING_BODY}"));
             } else {
                 assert!(turn.full_response.is_empty());
-                assert!(parser.utf8_decoder.has_pending());
+                assert!(parser.has_pending_utf8());
                 assert!(!parser.all_data.is_empty());
             }
             // Complete the original source BEFORE successor admission. There is

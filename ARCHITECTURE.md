@@ -1834,6 +1834,8 @@ src/
 │   │   │   ├── herdr_observation_tests.rs
 │   │   │   ├── herdr_report_order.rs
 │   │   │   └── herdr_report_order_tests.rs
+│   │   ├── fixtures/
+│   │   │   └── herdr_termination_rig_socket.rs
 │   │   ├── footer_view_reconciler/
 │   │   │   ├── mod.rs
 │   │   │   └── registry.rs
@@ -2155,6 +2157,7 @@ src/
 │   │   │   ├── episode_guard.rs
 │   │   │   ├── finalizer_identity.rs
 │   │   │   ├── herdr_turn_evidence.rs
+│   │   │   ├── herdr_turn_evidence_test_support.rs
 │   │   │   ├── herdr_turn_evidence_tests.rs
 │   │   │   ├── host_locator.rs
 │   │   │   ├── host_recovery_guard.rs
@@ -2254,8 +2257,12 @@ src/
 │   │   │   │   └── child_debt_tests.rs
 │   │   │   ├── o_writer_repost_io_tests/
 │   │   │   │   └── owner_tests.rs
+│   │   │   ├── raw_output/
+│   │   │   │   └── test_support.rs
 │   │   │   ├── serenity_reference/
 │   │   │   │   └── recovery_notice.rs
+│   │   │   ├── test_support/
+│   │   │   │   └── o_writer_repost_io.rs
 │   │   │   ├── turn_output_controller/
 │   │   │   │   ├── fresh_send.rs
 │   │   │   │   ├── fresh_send_tests.rs
@@ -2468,6 +2475,8 @@ src/
 │   │   │   │   ├── outcome.rs
 │   │   │   │   ├── owner.rs
 │   │   │   │   └── placeholder.rs
+│   │   │   ├── herdr_server_replaced/
+│   │   │   │   └── test_support.rs
 │   │   │   ├── legacy_restart_replay/
 │   │   │   │   └── proof_tests.rs
 │   │   │   ├── manual_rebind/
@@ -2577,6 +2586,7 @@ src/
 │   │   │   └── shared.rs
 │   │   ├── relay_health/
 │   │   │   ├── frontier.rs
+│   │   │   ├── redrive.rs
 │   │   │   └── retry_delay.rs
 │   │   ├── relay_recovery/
 │   │   │   ├── tests/
@@ -3200,6 +3210,7 @@ src/
 │   │   │   ├── pre_emit_guard/
 │   │   │   │   └── replay.rs
 │   │   │   ├── streaming_status_tick/
+│   │   │   │   ├── committed_progress_test_support.rs
 │   │   │   │   ├── committed_progress_tests.rs
 │   │   │   │   ├── existing_panel_update.rs
 │   │   │   │   ├── first_admission_tests.rs
@@ -3210,6 +3221,7 @@ src/
 │   │   │   ├── supervisor_relay/
 │   │   │   │   └── supervisor_frame_source.rs
 │   │   │   ├── terminal_commit_epilogue/
+│   │   │   │   ├── continuation_marker_test_support.rs
 │   │   │   │   ├── continuation_marker_tests.rs
 │   │   │   │   └── synthetic_mailbox_release_tests.rs
 │   │   │   ├── turn_identity/
@@ -3234,6 +3246,7 @@ src/
 │   │   │   ├── controller_heartbeat.rs
 │   │   │   ├── discrete_trigger_marker.rs
 │   │   │   ├── entry.rs
+│   │   │   ├── fixture_test_support.rs
 │   │   │   ├── footer_retirement_tests.rs
 │   │   │   ├── herdr_entry_host_tests.rs
 │   │   │   ├── host_gate.rs
@@ -3333,6 +3346,8 @@ src/
 │   │   │   │   ├── restarted_herdr_sweep_tests.rs
 │   │   │   │   └── retire_tests.rs
 │   │   │   ├── turn_retirement/
+│   │   │   │   ├── claude/
+│   │   │   │   │   └── test_support.rs
 │   │   │   │   ├── claude.rs
 │   │   │   │   ├── claude_tests.rs
 │   │   │   │   ├── codex.rs
@@ -3578,6 +3593,7 @@ src/
 │   │   │   │   ├── o_panel.rs
 │   │   │   │   ├── o_tool_activity_tests.rs
 │   │   │   │   ├── output.rs
+│   │   │   │   ├── provider_output_guard_test_support.rs
 │   │   │   │   ├── reclaim.rs
 │   │   │   │   ├── rollover_guard.rs
 │   │   │   │   ├── routine_stream_tests.rs
@@ -3615,6 +3631,7 @@ src/
 │   │   │   │   ├── completion_proof.rs
 │   │   │   │   ├── contracts.rs
 │   │   │   │   ├── delivery_epilogue.rs
+│   │   │   │   ├── delivery_epilogue_test_support.rs
 │   │   │   │   ├── delivery_epilogue_tests.rs
 │   │   │   │   ├── empty_response_recovery.rs
 │   │   │   │   ├── foreign_o_settlement_tests.rs
@@ -3622,7 +3639,9 @@ src/
 │   │   │   │   ├── prompt_too_long_guidance.rs
 │   │   │   │   ├── queue_retry_silence.rs
 │   │   │   │   ├── recovery_retry.rs
-│   │   │   │   └── rowless_receipt.rs
+│   │   │   │   ├── recovery_retry_guard_test_support.rs
+│   │   │   │   ├── rowless_receipt.rs
+│   │   │   │   └── rowless_receipt_test_support.rs
 │   │   │   ├── tmux_runtime/
 │   │   │   │   ├── claude_stop_delivery.rs
 │   │   │   │   ├── claude_stop_identity.rs
@@ -3778,6 +3797,7 @@ src/
 │   │   │   ├── policy_commit.rs
 │   │   │   ├── reconcile.rs
 │   │   │   ├── terminal_handler.rs
+│   │   │   ├── test_support.rs
 │   │   │   └── watcher_backstop.rs
 │   │   ├── turn_lease/
 │   │   │   └── registry.rs
@@ -3874,6 +3894,7 @@ src/
 │   │   │   ├── supervisor_worker_tests.rs
 │   │   │   ├── typing_indicator.rs
 │   │   │   ├── unknown_notice.rs
+│   │   │   ├── unknown_notice_settle_test_support.rs
 │   │   │   ├── unknown_notice_store.rs
 │   │   │   └── unknown_notice_tests.rs
 │   │   ├── turn_view_reconciler/
@@ -3978,18 +3999,22 @@ src/
 │   │   ├── gateway_lease_diagnostics.rs
 │   │   ├── gateway_lease_diagnostics_tests.rs
 │   │   ├── gateway_queue_owner.rs
+│   │   ├── gateway_tenure.rs
 │   │   ├── health.rs
 │   │   ├── herdr_owner_port.rs
 │   │   ├── herdr_terminate.rs
 │   │   ├── herdr_terminate_exit_tests.rs
 │   │   ├── herdr_terminate_route_tests.rs
 │   │   ├── herdr_terminate_tests.rs
+│   │   ├── herdr_termination_rig_test_support.rs
 │   │   ├── host_defer_gate.rs
 │   │   ├── host_defer_gate_fixture_test_support.rs
 │   │   ├── host_defer_gate_tests.rs
 │   │   ├── host_key_derivation.rs
+│   │   ├── host_key_derivation_test_support.rs
 │   │   ├── host_key_derivation_tests.rs
 │   │   ├── host_liveness.rs
+│   │   ├── host_teardown_fixture_test_host.rs
 │   │   ├── host_teardown_gate.rs
 │   │   ├── http.rs
 │   │   ├── id_bridge.rs
@@ -4072,6 +4097,7 @@ src/
 │   │   ├── session_idle_cleanup.rs
 │   │   ├── session_idle_cleanup_tests.rs
 │   │   ├── session_locator.rs
+│   │   ├── session_locator_fixture_test_support.rs
 │   │   ├── session_locator_pg_tests.rs
 │   │   ├── session_notice.rs
 │   │   ├── session_notice_delivery.rs
@@ -4940,6 +4966,7 @@ src/
 │   │   │   ├── mod.rs
 │   │   │   ├── pg_statements_tests.rs
 │   │   │   ├── probe.rs
+│   │   │   ├── probe_test_support.rs
 │   │   │   ├── probe_tests.rs
 │   │   │   ├── projection.rs
 │   │   │   ├── projection_tests.rs
@@ -5209,6 +5236,7 @@ src/
 │   │   │   ├── confirm.rs
 │   │   │   ├── current_host_tests.rs
 │   │   │   ├── deferred.rs
+│   │   │   ├── deferred_fixture_test_support.rs
 │   │   │   ├── deferred_pg_tests.rs
 │   │   │   ├── deferred_tests.rs
 │   │   │   ├── deliver.rs
@@ -5232,6 +5260,7 @@ src/
 │   │   │   ├── host_codex_takeover_tests.rs
 │   │   │   ├── host_codex_turn_mark_tests.rs
 │   │   │   ├── host_first_init_tests.rs
+│   │   │   ├── host_fixture_test_support.rs
 │   │   │   ├── host_io_tests.rs
 │   │   │   ├── host_managed_tests.rs
 │   │   │   ├── host_renumber_tests.rs

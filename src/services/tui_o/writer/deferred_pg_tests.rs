@@ -6,8 +6,8 @@ use crate::db::o_channel_activation::{activation_rows, fenced_activation_rows};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::krx_tui_o_test_host::host_start::deferred::*;
-use crate::services::discord::krx_tui_o_test_host::host_start::{
+use crate::services::discord::krx_tui_o_test_host::host_deferred_support::*;
+use crate::services::discord::krx_tui_o_test_host::host_start_support::{
     Raised, TestIo, adoption, init_path, root,
 };
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_returning_id_with_ttl};

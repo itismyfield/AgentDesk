@@ -29,7 +29,7 @@ pub(super) fn bridge_single_message_panel_footer_enabled() -> bool {
 #[path = "panel_mode_hook_test_support.rs"]
 mod panel_mode_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use panel_mode_hook_tests::SEPARATE_PANEL_FOR_TESTS;
+pub use panel_mode_hook_tests::SEPARATE_PANEL_FOR_TESTS;
 pub(super) fn bridge_status_panel_dirty_should_edit_separate_panel(
     status_panel_dirty: bool,
     single_message_panel_footer_mode: bool,
@@ -167,7 +167,7 @@ pub(super) async fn maybe_create_bridge_separate_status_panel_response<G: TurnGa
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_bridge_single_message_panel_status_block(
+pub fn build_bridge_single_message_panel_status_block(
     shared: &SharedData,
     channel_id: ChannelId,
     provider: &ProviderKind,
@@ -318,9 +318,7 @@ pub(super) async fn refresh_bridge_footer(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn complete_bridge_terminal_footer_or_status_panel<
-    G: TurnGateway + ?Sized,
->(
+pub async fn complete_bridge_terminal_footer_or_status_panel<G: TurnGateway + ?Sized>(
     shared: &SharedData,
     gateway: &G,
     channel_id: ChannelId,

@@ -118,7 +118,7 @@ where
 
 impl TurnViewReconciler {
     /// Leaves an absorption receipt, with completion tracking only for supervised channels.
-    pub(in crate::services::discord) async fn note_confirmed_injection(
+    pub async fn note_confirmed_injection(
         &self,
         shared: &SharedData,
         provider: &crate::services::provider::ProviderKind,
@@ -191,7 +191,7 @@ impl TurnViewReconciler {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn pending_injected_count(&self, channel: ChannelId) -> usize {
+    pub fn pending_injected_count(&self, channel: ChannelId) -> usize {
         self.injected
             .channels
             .lock()

@@ -7,7 +7,7 @@ use super::{Activity, Observed, Outcome, Watch, observed};
 /// A `closed` judgment's native end: the source, its session and position read, when that
 /// position last grew, and whether the close was an interrupt.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct ClosedBoundary {
+pub struct ClosedBoundary {
     pub source: std::path::PathBuf,
     /// The session the binding names for `source`; empty when it named none.
     pub session: String,
@@ -18,7 +18,7 @@ pub(in crate::services::discord) struct ClosedBoundary {
 
 /// Why a judgment carries no native end, for the close's observation log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct NoBoundary {
+pub struct NoBoundary {
     pub reason: &'static str,
     /// Received inputs whose run has not started, when that is the reason.
     pub owed_inputs: usize,

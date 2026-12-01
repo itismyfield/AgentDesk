@@ -16,8 +16,9 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::services::discord::health::test_support::MockDiscord;
+use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, channel_key, seed as seed_host, shared_on,
+    Stored, channel_key, seed as seed_host,
 };
 use crate::services::discord::inflight::{self, RelayOwnerKind, TurnSource};
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;

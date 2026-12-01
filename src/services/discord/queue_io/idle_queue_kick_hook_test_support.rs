@@ -15,7 +15,7 @@ pub(in crate::services::discord) type IdleQueueKickHookForTests = std::sync::Arc
 static IDLE_QUEUE_KICK_HOOK_FOR_TESTS: std::sync::Mutex<Option<IdleQueueKickHookForTests>> =
     std::sync::Mutex::new(None);
 
-pub(in crate::services::discord) struct IdleQueueKickHookResetForTests;
+pub struct IdleQueueKickHookResetForTests;
 
 impl Drop for IdleQueueKickHookResetForTests {
     fn drop(&mut self) {
@@ -25,7 +25,7 @@ impl Drop for IdleQueueKickHookResetForTests {
     }
 }
 
-pub(in crate::services::discord) fn set_idle_queue_kick_hook_for_tests(
+pub fn set_idle_queue_kick_hook_for_tests(
     hook: IdleQueueKickHookForTests,
 ) -> IdleQueueKickHookResetForTests {
     *IDLE_QUEUE_KICK_HOOK_FOR_TESTS

@@ -7,14 +7,14 @@ use super::{
 use crate::services::provider::ProviderKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum DestructiveCancelPinField {
+pub enum DestructiveCancelPinField {
     Identity,
     UpdatedAt,
     SaveGeneration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum DestructiveCancelCommitOutcome {
+pub enum DestructiveCancelCommitOutcome {
     /// The pin matched and the callback reported a pinned watcher to cancel.
     /// Since #5071 T3-A1 neither caller cancels inside the callback, so this
     /// records that the row pin held over a watcher-bearing turn — not that any
@@ -40,13 +40,13 @@ pub(in crate::services::discord) enum DestructiveCancelCommitOutcome {
 /// store now happens after this function returns, inside the watcher-registry
 /// CAS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum CommitEvidence {
+pub enum CommitEvidence {
     CancelledWatcher,
     NoWatcher,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct CommitError {
+pub struct CommitError {
     pub message: String,
 }
 
@@ -96,7 +96,7 @@ pub(in crate::services::discord) struct CommitError {
 /// fsync a temporary intent before this call, but while the advisory lock is held its
 /// callback may only rename that prepared file; directory fsync belongs after
 /// this function returns and before destruction proceeds.
-pub(in crate::services::discord) fn commit_destructive_cancel_locked(
+pub fn commit_destructive_cancel_locked(
     provider: &ProviderKind,
     channel_id: u64,
     expected_identity: &InflightTurnIdentity,

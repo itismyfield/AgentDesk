@@ -5,21 +5,21 @@ use crate::services::tui_prompt_dedupe as dedupe;
 use serenity::all::{ChannelId, MessageId, UserId};
 use std::sync::Arc;
 
-pub(in crate::services::discord) struct Fixture {
-    pub(in crate::services::discord) shared: Arc<crate::services::discord::SharedData>,
-    pub(in crate::services::discord) actor: Arc<CancelToken>,
-    pub(in crate::services::discord) local: InflightTurnState,
-    pub(in crate::services::discord) baseline: InflightTurnState,
-    pub(in crate::services::discord) expected: InflightTurnIdentity,
-    pub(in crate::services::discord) transcript: PathBuf,
-    pub(in crate::services::discord) tmux: String,
+pub struct Fixture {
+    pub shared: Arc<crate::services::discord::SharedData>,
+    pub actor: Arc<CancelToken>,
+    pub local: InflightTurnState,
+    pub baseline: InflightTurnState,
+    pub expected: InflightTurnIdentity,
+    pub transcript: PathBuf,
+    pub tmux: String,
     pub(in crate::services::discord) generation: i64,
     pub(in crate::services::discord) file: (u64, u64),
-    pub(in crate::services::discord) end: u64,
+    pub end: u64,
 }
 
 impl Fixture {
-    pub(in crate::services::discord) async fn new(
+    pub async fn new(
         root: &Path,
         index: u64,
         provider: ProviderKind,
@@ -101,7 +101,7 @@ impl Fixture {
         }
     }
 
-    pub(in crate::services::discord) fn frame(&self) -> StreamMessage {
+    pub fn frame(&self) -> StreamMessage {
         if self.local.provider_kind() == Some(ProviderKind::Codex) {
             return StreamMessage::CodexTuiTerminalDone {
                 result: "answer".into(),
@@ -136,7 +136,7 @@ impl Fixture {
         }
     }
 
-    pub(in crate::services::discord) async fn admit(
+    pub async fn admit(
         &mut self,
         frame: StreamMessage,
     ) -> Result<(StreamMessage, Option<TuiTerminalRange>, bool), GuardedSaveOutcome> {
@@ -153,7 +153,7 @@ impl Fixture {
             .map(|(message, range, terminal, _)| (message, range, terminal))
     }
 
-    pub(in crate::services::discord) fn durable(&self) -> Vec<u8> {
+    pub fn durable(&self) -> Vec<u8> {
         std::fs::read(inflight_state_path(
             &inflight_runtime_root().unwrap(),
             &self.local.provider_kind().unwrap(),

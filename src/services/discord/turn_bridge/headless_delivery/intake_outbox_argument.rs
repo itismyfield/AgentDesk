@@ -10,7 +10,7 @@ impl IntakeOutboxArgument {
     }
 }
 
-pub(in crate::services::discord) struct HeadlessDeliveryArguments<'a> {
+pub struct HeadlessDeliveryArguments<'a> {
     shared: &'a Arc<SharedData>,
     channel_id: ChannelId,
     // `None` for a recovery turn with no anchored user message (user_msg_id == 0).
@@ -26,14 +26,14 @@ pub(in crate::services::discord) struct HeadlessDeliveryArguments<'a> {
     cancel_token: Option<&'a CancelToken>,
 }
 
-pub(in crate::services::discord) struct HeadlessDeliveryInputs<'a> {
-    pub(in crate::services::discord) shared: &'a Arc<SharedData>,
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) owning_user_msg_id: Option<MessageId>,
-    pub(in crate::services::discord) session_key: Option<&'a str>,
-    pub(in crate::services::discord) provider: &'a ProviderKind,
-    pub(in crate::services::discord) content: &'a str,
-    pub(in crate::services::discord) cancel_token: Option<&'a CancelToken>,
+pub struct HeadlessDeliveryInputs<'a> {
+    pub shared: &'a Arc<SharedData>,
+    pub channel_id: ChannelId,
+    pub owning_user_msg_id: Option<MessageId>,
+    pub session_key: Option<&'a str>,
+    pub provider: &'a ProviderKind,
+    pub content: &'a str,
+    pub cancel_token: Option<&'a CancelToken>,
 }
 
 #[derive(Clone)]
@@ -75,7 +75,7 @@ impl<'a> HeadlessDeliveryArguments<'a> {
     }
 }
 
-pub(in crate::services::discord) fn assemble_headless_delivery_arguments<'a>(
+pub fn assemble_headless_delivery_arguments<'a>(
     inflight_state: &'a InflightTurnState,
     inputs: HeadlessDeliveryInputs<'a>,
 ) -> HeadlessDeliveryArguments<'a> {

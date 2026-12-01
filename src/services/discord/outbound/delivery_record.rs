@@ -67,12 +67,12 @@ mod content;
 mod frontier;
 mod owner_context;
 #[cfg(unix)]
-pub(in crate::services::discord) mod parked_owner;
+pub mod parked_owner;
 mod rollout;
 mod store;
 
 use content::record_delivered_content_fingerprint_for_generation;
-pub(in crate::services::discord) use content::{
+pub use content::{
     recent_delivered_content_matches, recent_delivered_content_matches_for_generation,
     record_delivered_content_fingerprint,
 };
@@ -81,7 +81,7 @@ use content::{recent_delivered_content_matches_at, record_delivered_content_fing
 pub(in crate::services::discord::outbound) use content::{
     recent_fresh_send_content_matches, record_fresh_send_content_fingerprint,
 };
-pub(in crate::services::discord) use frontier::{
+pub use frontier::{
     EditFailureTranscriptIdentity, authority_blocks_backward_inflight_write,
     capture_edit_failure_transcript_identity, committed_floor_for_resend_dedup,
     current_generation_mtime_ns, delivered_frontier_end_current_generation,
@@ -98,7 +98,7 @@ use frontier::{
     reanchor_current_generation_frontier_at, stable_edit_failure_frontier_at,
 };
 use owner_context::pinned_source_receipt;
-pub(in crate::services::discord) use owner_context::{
+pub use owner_context::{
     commit_ordered_jsonl_range, confirmed_delivery_receipt_exists,
     historical_pinned_delivery_exists, record_historical_pinned_delivery,
     record_watcher_owner_channel_context, watcher_owner_channel_for_delivery_channel,
@@ -114,7 +114,7 @@ pub(in crate::services::discord) use rollout::outcome_is_shadow_delivered;
 pub(in crate::services::discord) use store::write_proven_gone_equal_range_frontier;
 #[cfg(all(test, unix))]
 use store::write_proven_gone_equal_range_frontier_at_with_before_lock;
-pub(in crate::services::discord) use store::{
+pub use store::{
     ConfirmedDeliveryReceipt, DeliveredCommit, DeliveredContentFingerprint, DeliveryRecord,
     DeliveryRecordLock, ExactJsonlSourceIdentity, RecoveryDeliveryRecordAuthority,
     WatcherDeliveryRecordAuthority, WatcherOwnerContext, delivery_record_path, lock_record_path,
@@ -141,7 +141,7 @@ use store::{
 /// pre-restart holder (reclaim immediately) from a live one.
 #[allow(dead_code)] // #3089 B0: constructed by B1's lease writer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::services::discord) struct DurableLease {
+pub struct DurableLease {
     /// Stable serialized holder id. The in-memory `LeaseHolder` enum
     /// (Watcher/Sink/Bridge) maps to this in B1's writer — kept a plain `u64`
     /// here so the durable record carries no cross-module / serde-fragile dep.
@@ -170,10 +170,7 @@ fn delivery_record_path_in_root(
 /// Read the durable record. `None` when the runtime root is unavailable, the
 /// file is missing, or the content is malformed (I3 conservative).
 #[allow(dead_code)] // #3089 B0: read by B1 shadow assert / B2 read-authority.
-pub(in crate::services::discord) fn read_record(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<DeliveryRecord> {
+pub fn read_record(provider: &ProviderKind, channel_id: u64) -> Option<DeliveryRecord> {
     read_record_at(&delivery_record_path(provider, channel_id)?)
 }
 
@@ -209,7 +206,7 @@ pub(in crate::services::discord) fn write_confirmed_delivery(
 }
 
 #[allow(dead_code)]
-pub(in crate::services::discord) fn record_current_pinned_delivery(
+pub fn record_current_pinned_delivery(
     source: &ExactJsonlSourceIdentity,
     message_id: u64,
 ) -> Result<(), String> {
@@ -227,7 +224,7 @@ pub(in crate::services::discord) fn record_current_pinned_delivery(
         receipt,
     )
 }
-pub(in crate::services::discord) fn record_pinned_delivery_metadata(
+pub fn record_pinned_delivery_metadata(
     source: &ExactJsonlSourceIdentity,
     body: &str,
     user_msg_id: u64,

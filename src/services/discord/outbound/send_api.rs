@@ -18,7 +18,7 @@ use crate::services::discord::session_notice::ChannelRuntimeHttp;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::message_outbox::source_registry::SendCallerClass;
 
-pub(crate) async fn handle_send<'a>(
+pub async fn handle_send<'a>(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     body: &str,
@@ -26,7 +26,7 @@ pub(crate) async fn handle_send<'a>(
     handle_send_with_caller(registry, pg_pool, body, SendCallerClass::LoopbackInternal).await
 }
 
-pub(crate) async fn handle_send_with_caller<'a>(
+pub async fn handle_send_with_caller<'a>(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     body: &str,
@@ -120,7 +120,7 @@ fn parse_transcript_options(json: &serde_json::Value) -> ManualOutboundOptions {
 /// Handle POST /api/discord/send-dm — send a DM to a Discord user.
 /// Accepts JSON:
 /// {"user_id":"...", "content":"...", "bot":"announce|notify|claude|codex"}
-pub(crate) async fn handle_senddm(
+pub async fn handle_senddm(
     registry: &(impl RuntimeHealth + ?Sized),
     body: &str,
 ) -> (&'static str, String) {

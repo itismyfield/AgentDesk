@@ -6,7 +6,7 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::ProviderKind;
 
-pub(in crate::services::discord) fn finish_confirmed_parked_owners(
+pub fn finish_confirmed_parked_owners(
     tmux: &str,
     expected: Option<&crate::services::discord::inflight::CodexRange>,
 ) {

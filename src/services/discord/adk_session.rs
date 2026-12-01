@@ -16,7 +16,7 @@ pub(super) const CONTEXT_COMPACTION_PRESERVED_SECTIONS: [&str; 5] =
     ["Goal", "Progress", "Decisions", "Files", "Next"];
 
 /// Parse `DISPATCH:<uuid> - <title>` format and return the dispatch_id (uuid part).
-pub(super) fn parse_dispatch_id(text: &str) -> Option<String> {
+pub fn parse_dispatch_id(text: &str) -> Option<String> {
     // Search each line for "DISPATCH:" prefix (the message may have a
     // decorative header line like "── implementation dispatch ──" before it).
     for line in text.lines() {
@@ -35,7 +35,7 @@ pub(super) fn parse_dispatch_id(text: &str) -> Option<String> {
 /// #222: Look up a pending implementation/rework dispatch for a thread channel
 /// via the ADK API. Used as fallback when parse_dispatch_id fails (unified threads
 /// where user_text doesn't contain DISPATCH: prefix).
-pub(super) async fn lookup_pending_dispatch_for_thread(
+pub async fn lookup_pending_dispatch_for_thread(
     _api_port: u16,
     thread_channel_id: u64,
 ) -> Option<String> {
@@ -47,7 +47,7 @@ pub(super) async fn lookup_pending_dispatch_for_thread(
         .map(|s| s.to_string())
 }
 
-pub(super) fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
+pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
     let pos = channel_name.rfind("-t")?;
     let suffix = &channel_name[pos + 2..];
     if suffix.len() < 15 || !suffix.chars().all(|c| c.is_ascii_digit()) {
@@ -56,7 +56,7 @@ pub(super) fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u6
     suffix.parse::<u64>().ok()
 }
 
-pub(super) async fn build_adk_session_key(
+pub async fn build_adk_session_key(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
@@ -92,7 +92,7 @@ pub(super) async fn build_adk_session_key(
 
 /// [`build_adk_session_key`] for a turn; a channel with no name takes the key of its row returning
 /// to tmux, so the queue gate and the turn judge the same row.
-pub(super) async fn turn_session_key(
+pub async fn turn_session_key(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
@@ -120,7 +120,7 @@ pub(in crate::services::discord) fn resolve_session_key_basis(
     }
 }
 
-pub(super) fn registered_channel_fallback_name(
+pub fn registered_channel_fallback_name(
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
 ) -> Option<String> {
@@ -132,7 +132,7 @@ pub(super) fn registered_channel_fallback_name(
         .and_then(|binding| binding.fallback_name)
 }
 
-pub(in crate::services::discord) fn build_namespaced_session_key(
+pub fn build_namespaced_session_key(
     token_hash: &str,
     provider: &ProviderKind,
     tmux_name: &str,
@@ -163,7 +163,7 @@ pub(in crate::services::discord) fn build_session_key_candidates(
     ]
 }
 
-pub(super) fn legacy_session_key_from_namespaced(session_key: &str) -> Option<String> {
+pub fn legacy_session_key_from_namespaced(session_key: &str) -> Option<String> {
     let mut parts = session_key.splitn(3, '/');
     let _provider = parts.next()?;
     let _token_hash = parts.next()?;
@@ -174,7 +174,7 @@ pub(super) fn legacy_session_key_from_namespaced(session_key: &str) -> Option<St
     Some(legacy.to_string())
 }
 
-pub(super) fn derive_adk_session_info(
+pub fn derive_adk_session_info(
     user_text: Option<&str>,
     channel_name: Option<&str>,
     current_path: Option<&str>,
@@ -213,7 +213,7 @@ pub(super) fn derive_adk_session_info(
 /// Persist the origin classification at turn start. Every started turn overwrites
 /// the previous marker, so an ordinary interactive turn can never inherit a
 /// dispatched-origin marker from an older turn.
-pub(super) async fn record_turn_start_origin(
+pub async fn record_turn_start_origin(
     shared: &SharedData,
     session_key: Option<&str>,
     provider: &ProviderKind,
@@ -257,14 +257,14 @@ pub(super) async fn record_turn_start_origin(
     }
 }
 
-pub(super) use super::session_status_hook::post_legacy as post_adk_session_status;
-pub(super) use super::session_status_hook::{
+pub use super::session_status_hook::post_legacy as post_adk_session_status;
+pub use super::session_status_hook::{
     TurnTerminalStatus, post_turn_terminal as post_adk_turn_terminal_status,
 };
 
 /// Delete a session row from the DB by session_key.
 /// Used to clean up thread sessions after dispatch completion.
-pub(super) async fn delete_adk_session(session_key: &str, _api_port: u16) {
+pub async fn delete_adk_session(session_key: &str, _api_port: u16) {
     if let Err(err) = super::internal_api::delete_session(session_key).await {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!("  [{ts}] ⚠ ADK session DELETE failed: {err}");
@@ -277,11 +277,11 @@ pub(super) async fn delete_adk_session(session_key: &str, _api_port: u16) {
 
 #[path = "adk_session_selector.rs"]
 mod selector;
-pub(super) use selector::{
+pub use selector::{
     clear_provider_session_id, clear_provider_session_id_pg, save_provider_session_id,
 };
 
-pub(crate) fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
+pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
     if context_window == 0 {
         return 0;
     }
@@ -361,7 +361,7 @@ pub(super) async fn emit_context_compacted_lifecycle_for_inflight(
 /// Prefer the server-resolved `session_id` field: it may distrust a stale
 /// legacy `claude_session_id` when the raw provider selector points at the
 /// growing transcript. Legacy fields remain fallbacks for older endpoints.
-pub(super) async fn fetch_provider_session_id(
+pub async fn fetch_provider_session_id(
     session_key: &str,
     provider: &ProviderKind,
     api_port: u16,
@@ -857,7 +857,7 @@ mod compact_threshold_tests {
 
 /// Context window management thresholds, resolved through the settings key table.
 /// Provider-specific overrides: `context_compact_percent_codex`, `context_compact_percent_claude`.
-pub(super) struct ContextThresholds {
+pub struct ContextThresholds {
     pub compact_pct: u64,
     pub compact_pct_codex: u64,
     /// Falls back to `compact_pct` when no Claude-specific value is set.
@@ -894,7 +894,7 @@ static CONTEXT_KV_READ_FAILING: std::sync::atomic::AtomicBool =
 
 /// Context thresholds from the `kv_meta` rows, else the live YAML snapshot, else the defaults.
 /// An unreadable kv layer never blocks the turn; it is logged with the fallback sources.
-pub(super) async fn fetch_context_thresholds(pg_pool: Option<&sqlx::PgPool>) -> ContextThresholds {
+pub async fn fetch_context_thresholds(pg_pool: Option<&sqlx::PgPool>) -> ContextThresholds {
     let read = load_context_threshold_rows(pg_pool).await;
     let live = crate::config_live_reload::current();
     let (thresholds, notice) =

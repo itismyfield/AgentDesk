@@ -7,6 +7,10 @@ use super::super::recovery_retry::{
     RecoveryRetryContext, RecoveryRetryMessage, RecoveryRetryOutcome, RecoveryRetryState,
     handle_recovery_retry,
 };
+pub(super) use super::super::recovery_retry_guard_test_support::assert_completed_summary;
+pub(crate) use super::super::recovery_retry_guard_test_support::{
+    assert_body_and_summary, resumable_session,
+};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
@@ -14,18 +18,6 @@ use crate::services::discord::inflight::seed_session_row;
 use crate::services::provider::CancelToken;
 
 mod turn_mode_retry_tests;
-
-pub(super) fn assert_completed_summary(summary: &str) {
-    crate::services::turn_summary_line::assert_completed_footer(summary);
-}
-
-pub(crate) fn assert_body_and_summary(shown: &[String], body: &str, summary: bool) {
-    assert_eq!(shown.len(), 1 + usize::from(summary), "{shown:?}");
-    assert_eq!(shown[0], body, "{shown:?}");
-    if summary {
-        assert_completed_summary(&shown[1]);
-    }
-}
 
 pub(super) fn assert_terminal_publications(driver: &TerminalDeliveryDriver, summary: bool) {
     let bodies = driver.published_bodies.lock().unwrap();
@@ -129,24 +121,6 @@ impl TurnGateway for RetryCounter {
 
     fn bot_owner_provider(&self) -> Option<ProviderKind> {
         Some(ProviderKind::Claude)
-    }
-}
-
-pub(crate) fn resumable_session() -> crate::services::discord::DiscordSession {
-    crate::services::discord::DiscordSession {
-        session_id: Some("sid-core".to_string()),
-        memento_context_loaded: false,
-        memento_reflected: false,
-        current_path: None,
-        history: Vec::new(),
-        pending_uploads: Vec::new(),
-        cleared: false,
-        channel_id: None,
-        channel_name: None,
-        category_name: None,
-        last_active: tokio::time::Instant::now(),
-        worktree: None,
-        born_generation: 0,
     }
 }
 

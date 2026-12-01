@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 mod delivery;
 pub(super) mod retention;
-pub(crate) use delivery::fence_custody_notice;
+pub use delivery::fence_custody_notice;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]

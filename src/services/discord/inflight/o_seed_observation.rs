@@ -7,22 +7,22 @@ use crate::services::provider::ProviderKind;
 type Key = (String, u64);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in crate::services::discord) struct Snapshot {
-    pub(in crate::services::discord) writable_inflight_load_calls: usize,
-    pub(in crate::services::discord) readonly_inflight_load_calls: usize,
-    pub(in crate::services::discord) compatibility_backfill_attempts: usize,
-    pub(in crate::services::discord) legacy_prefix_restore_calls: usize,
+pub struct Snapshot {
+    pub writable_inflight_load_calls: usize,
+    pub readonly_inflight_load_calls: usize,
+    pub compatibility_backfill_attempts: usize,
+    pub legacy_prefix_restore_calls: usize,
     pub(in crate::services::discord) decoded_source_chunks: usize,
-    pub(in crate::services::discord) watcher_initialization_observed: bool,
-    pub(in crate::services::discord) stream_decoder_initialization_observed: bool,
-    pub(in crate::services::discord) decoded_chunks: Vec<String>,
-    pub(in crate::services::discord) source_reads: Vec<(u64, u64)>,
-    pub(in crate::services::discord) parser_responses: Vec<String>,
+    pub watcher_initialization_observed: bool,
+    pub stream_decoder_initialization_observed: bool,
+    pub decoded_chunks: Vec<String>,
+    pub source_reads: Vec<(u64, u64)>,
+    pub parser_responses: Vec<String>,
     pub(in crate::services::discord) events: BTreeMap<&'static str, usize>,
 }
 
 impl Snapshot {
-    pub(in crate::services::discord) fn event_count(&self, event: &'static str) -> usize {
+    pub fn event_count(&self, event: &'static str) -> usize {
         self.events.get(event).copied().unwrap_or_default()
     }
 
@@ -74,14 +74,14 @@ struct Observations {
 
 static OBSERVATIONS: LazyLock<Mutex<Observations>> = LazyLock::new(Mutex::default);
 
-pub(in crate::services::discord) struct Guard {
+pub struct Guard {
     key: Key,
     key_baseline: Snapshot,
     process_baseline: Snapshot,
 }
 
 impl Guard {
-    pub(in crate::services::discord) fn new(provider: &ProviderKind, channel_id: u64) -> Self {
+    pub fn new(provider: &ProviderKind, channel_id: u64) -> Self {
         let key = (provider.as_str().to_owned(), channel_id);
         let mut observations = OBSERVATIONS.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
@@ -96,7 +96,7 @@ impl Guard {
         }
     }
 
-    pub(in crate::services::discord) fn register_source(&self, path: &std::path::Path) {
+    pub fn register_source(&self, path: &std::path::Path) {
         let file = std::fs::File::open(path).expect("open observed source");
         let source = SourceFileIdentity::from_open_file(&file);
         assert_ne!(source, SourceFileIdentity::Unavailable);
@@ -108,7 +108,7 @@ impl Guard {
             .expect("active observation guard") = Some(source);
     }
 
-    pub(in crate::services::discord) fn snapshot(&self) -> Snapshot {
+    pub fn snapshot(&self) -> Snapshot {
         OBSERVATIONS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -119,7 +119,7 @@ impl Guard {
             .since(&self.key_baseline)
     }
 
-    pub(in crate::services::discord) fn raw_process_snapshot(&self) -> Snapshot {
+    pub fn raw_process_snapshot(&self) -> Snapshot {
         raw_process_totals().since(&self.process_baseline)
     }
 }
@@ -142,10 +142,7 @@ pub(in crate::services::discord) fn raw_process_totals() -> Snapshot {
         .clone()
 }
 
-pub(in crate::services::discord) fn key_totals(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Snapshot {
+pub fn key_totals(provider: &ProviderKind, channel_id: u64) -> Snapshot {
     OBSERVATIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -184,11 +181,7 @@ pub(super) fn backfill_attempt(provider: &ProviderKind, channel_id: u64) {
     });
 }
 
-pub(in crate::services::discord) fn record_event(
-    provider: &ProviderKind,
-    channel_id: u64,
-    event: &'static str,
-) {
+pub fn record_event(provider: &ProviderKind, channel_id: u64, event: &'static str) {
     update(provider, channel_id, |s| {
         *s.events.entry(event).or_default() += 1;
         s.watcher_initialization_observed |= event == "watcher_initialized";

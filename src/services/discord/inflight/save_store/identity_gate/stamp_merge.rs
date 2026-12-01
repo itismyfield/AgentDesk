@@ -4,7 +4,7 @@ use super::*;
 /// read-only callers while allowing bridge callers to adopt the exact row
 /// stamped under the inflight lock. A `(baseline, local)` target additionally
 /// exposes the pre-mutation runtime projection for three-way field groups.
-pub(in crate::services::discord) trait GuardedStampTarget {
+pub trait GuardedStampTarget {
     fn local_state(&self) -> &InflightTurnState;
 
     fn baseline_state(&self) -> Option<&InflightTurnState> {

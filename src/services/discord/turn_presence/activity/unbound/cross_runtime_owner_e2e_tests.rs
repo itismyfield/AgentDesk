@@ -203,7 +203,14 @@ impl Fixture {
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
         eprintln!("A2_PREP migrate_start channel={id}");
-        let mut rig = Rig::with_live_guard(id, false, false, live).await;
+        let mut rig = Rig::with_live_guard_on(
+            crate::services::discord::make_shared_data_for_tests_with_storage,
+            id,
+            false,
+            false,
+            live,
+        )
+        .await;
         eprintln!("A2_PREP migrate_done channel={id}");
         let registry = Arc::new(HealthRegistry::new());
         let root = rig.root.path();
