@@ -195,6 +195,7 @@ async fn original_retry_and_approved_notice_share_clear_first_without_preparing_
             let mut store = harness.channel();
             store
                 .append_ledger(LedgerEntry::Prepared {
+                    reply_to: None,
                     serial: 0,
                     unit_key: item.unit_key.clone(),
                     piece_index: 0,

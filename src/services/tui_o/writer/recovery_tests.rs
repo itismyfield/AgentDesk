@@ -236,6 +236,7 @@ async fn h4_retained_prepared_payload_identity_and_posted_delivery_survive_resto
     writer
         .store()
         .append_ledger(LedgerEntry::Prepared {
+            reply_to: None,
             notice_origin: None,
             local_retry: None,
             serial,

@@ -854,6 +854,7 @@ async fn refilter_after_notice_settlement_ends_the_pass_before_any_later_body_st
     actor
         .writer_mut_for_test()
         .record_for_test(LedgerEntry::Prepared {
+            reply_to: None,
             serial: 0,
             unit_key: key.clone(),
             piece_index: 0,

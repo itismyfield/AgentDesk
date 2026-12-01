@@ -224,6 +224,7 @@ fn owe(
 fn attempt(ledger: &mut LedgerState, key: &UnitKey, msg_id: Option<u64>) -> u64 {
     let serial = ledger.next_serial();
     let prepared = LedgerEntry::Prepared {
+        reply_to: None,
         serial,
         unit_key: key.clone(),
         piece_index: 0,

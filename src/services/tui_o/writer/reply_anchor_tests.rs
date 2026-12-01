@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::tui_o::shadow::{ShadowProvider, capture::renumber};
+use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::store::{InitSource, fault};
 use crate::services::tui_o::writer::actor::Actor;
 use crate::services::tui_o::writer::binding::{BindingCause, BindingRecord, BindingTarget};
@@ -16,6 +17,14 @@ use sha2::Digest;
 
 const A: u64 = 9001;
 const B: u64 = 9002;
+const C: u64 = 9003;
+type Range = std::ops::Range<u64>;
+/// A case name, the piece prepared first from the two answers' ranges, and its expected reply.
+type Case = (
+    &'static str,
+    fn(&Fixture, Range, Range) -> Derived,
+    Option<u64>,
+);
 
 fn absorbed(body: &str) -> Value {
     let mut row = queue("remove", body);
@@ -107,17 +116,48 @@ fn piece(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
     })
 }
 
-/// A Discord input absorbed into a TUI-opened turn, with or without its queued command, gets the
-/// merged answer as a reply, one joined mark, and no answer of its own.
+/// The replies a binary without `Prepared.reply_to` rebuilds: from `ReplyTo` records only.
+fn older_replies(harness: &Harness) -> std::collections::BTreeMap<u64, u64> {
+    let path = harness.port.ledger.lock().unwrap().clone().unwrap();
+    let lines = std::fs::read_to_string(path).unwrap();
+    let entries = lines
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["entry"].take());
+    let reply =
+        |e: Value| (e["type"] == "reply_to").then(|| (e["serial"].as_u64(), e["anchor"].as_u64()));
+    entries
+        .filter_map(reply)
+        .map(|(s, a)| (s.unwrap(), a.unwrap()))
+        .collect()
+}
+
+/// The piece with its reply source replaced, as a retry or a notice carries it.
+fn fixed(item: Derived, reply: Option<ReplyRef>) -> Derived {
+    let Derived::Piece(mut work) = item else {
+        unreachable!("a piece")
+    };
+    work.reply = reply;
+    Derived::Piece(work)
+}
+
+/// A tool card or turn tail line: the same coordinate under a tool unit.
+fn tool(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
+    let mut item = piece(f, key, range);
+    if let Derived::Piece(work) = &mut item {
+        work.unit_key.kind = crate::services::tui_o::shadow::UnitKind::Tool;
+    }
+    item
+}
+
+/// An input absorbed into a TUI-opened turn, in any absorption order: only its first answer replies
+/// to it, never earlier or blank text, a tool card or the tail line; one joined mark.
 #[tokio::test]
 async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
     for order in 0..3 {
         let f = Fixture::new();
         f.register("b", "ours");
-        f.append(&[
-            user("external", "direct TUI input"),
-            queue("enqueue", "ours"),
-        ]);
+        let early = append(&f, &[user("external", "direct TUI input"), answer("zero")]);
+        f.append(&[queue("enqueue", "ours")]);
         match order {
             0 => f.append(&[absorbed("ours"), command("command", "ours")]),
             1 => f.append(&[command("command", "ours"), absorbed("ours")]),
@@ -130,15 +170,119 @@ async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
         let (mut writer, anchors) = (harness.writer(), Anchors::default());
         writer.attach_reply_anchors(anchors.clone());
         settle(&f, &anchors, &registrations(&f, &[("b", B)]));
-        assert_eq!(writer.deliver(&piece(&f, "first", first)).await, Step::Done);
-        assert_eq!(writer.deliver(&piece(&f, "last", last)).await, Step::Done);
-        assert_eq!(harness.port.posts(), ["first", "last"], "order={order}");
+        let Derived::Piece(mut blank) = piece(&f, "blank", first.clone()) else {
+            unreachable!("a piece")
+        };
+        blank.payload = " \n".into();
+        for item in [
+            piece(&f, "zero", early),
+            Derived::Piece(blank),
+            tool(&f, "card", first.clone()),
+            piece(&f, "first", first),
+            piece(&f, "last", last.clone()),
+            tool(&f, "tail", last),
+        ] {
+            assert_eq!(writer.deliver(&item).await, Step::Done, "order={order}");
+        }
         assert_eq!(
             *harness.port.reply_to.lock().unwrap(),
-            [Some(B), Some(B)],
+            [None, None, None, Some(B), None, None],
             "order={order}"
         );
         assert_eq!(*harness.port.joined.lock().unwrap(), [B], "order={order}");
+        let ledger = writer.store().ledger();
+        let replies = (0..ledger.next_serial()).filter_map(|s| Some((s, ledger.reply_to(s)?)));
+        let current: std::collections::BTreeMap<_, _> = replies.collect();
+        assert_eq!(older_replies(&harness), current, "order={order}");
+    }
+}
+
+/// Joined inputs take answers first in, first out: each gets one reply on the first answer not
+/// given to an earlier input, and one left without an answer keeps only its joined mark.
+#[tokio::test]
+async fn each_joined_input_gets_one_reply() {
+    // Whether an answer comes between the two inputs, and how many answers follow the second.
+    for (between, after, expected) in [
+        (true, 1, &[Some(B), Some(A)][..]),
+        (false, 1, &[Some(B)][..]),
+        (false, 2, &[Some(B), Some(A)][..]),
+    ] {
+        let f = Fixture::new();
+        f.register("b", "first");
+        f.register("c", "second");
+        f.append(&[
+            user("external", "TUI"),
+            queue("enqueue", "first"),
+            absorbed("first"),
+        ]);
+        let one = between.then(|| append(&f, &[answer("one")]));
+        let mut answers: Vec<_> = one.into_iter().collect();
+        f.append(&[queue("enqueue", "second"), absorbed("second")]);
+        answers.extend((0..after).map(|i| append(&f, &[answer(&format!("a{i}"))])));
+        f.append(&[close()]);
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let (mut writer, anchors) = (harness.writer(), Anchors::default());
+        writer.attach_reply_anchors(anchors.clone());
+        settle(&f, &anchors, &registrations(&f, &[("b", B), ("c", A)]));
+        for (i, at) in answers.into_iter().enumerate() {
+            let item = piece(&f, &format!("p{i}"), at);
+            assert_eq!(writer.deliver(&item).await, Step::Done);
+        }
+        let case = format!("between={between} after={after}");
+        assert_eq!(*harness.port.reply_to.lock().unwrap(), expected, "{case}");
+        assert_eq!(*harness.port.joined.lock().unwrap(), [B, A], "{case}");
+    }
+}
+
+/// A `ReplyTo` an older writer left before its `Prepared` belongs to no piece: whichever piece
+/// prepares that serial keeps its own reply, also after a restart re-reads the ledger.
+#[tokio::test]
+async fn reply_to_left_before_its_prepared_is_no_other_pieces_reply() {
+    let cases: [Case; 5] = [
+        ("same", |f, x, _| piece(f, "x", x), Some(B)),
+        ("tool", |f, x, _| tool(f, "card", x), None),
+        ("other input", |f, _, y| piece(f, "y", y), Some(C)),
+        (
+            "retry",
+            |f, x, _| fixed(piece(f, "retry", x), Some(ReplyRef::Fixed(A))),
+            Some(A),
+        ),
+        (
+            "no reply",
+            |f, x, _| fixed(piece(f, "plain", x), None),
+            None,
+        ),
+    ];
+    for (case, first, reply) in cases {
+        let f = Fixture::new();
+        f.register("b", "first");
+        f.register("c", "second");
+        f.append(&[
+            user("u1", "TUI"),
+            queue("enqueue", "first"),
+            absorbed("first"),
+        ]);
+        let x = append(&f, &[answer("x")]);
+        f.append(&[close(), user("u2", "TUI 2"), queue("enqueue", "second")]);
+        f.append(&[absorbed("second")]);
+        let y = append(&f, &[answer("y"), close()]);
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let orphan = LedgerEntry::ReplyTo {
+            serial: 0,
+            anchor: B,
+        };
+        harness.channel().append_ledger(orphan).unwrap();
+        let (mut writer, anchors) = (harness.writer(), Anchors::default());
+        writer.attach_reply_anchors(anchors.clone());
+        settle(&f, &anchors, &registrations(&f, &[("b", B), ("c", C)]));
+        assert_eq!(writer.deliver(&first(&f, x, y)).await, Step::Done, "{case}");
+        assert_eq!(*harness.port.reply_to.lock().unwrap(), [reply], "{case}");
+        drop(writer);
+        let ledger = harness.writer().store().ledger().clone();
+        let replies = (ledger.violation(), ledger.reply_to(0));
+        assert_eq!(replies, (None, reply), "{case}");
     }
 }
 
@@ -238,6 +382,83 @@ fn ambiguous_or_withdrawn_inputs_bind_nothing() {
     }
 }
 
+#[tokio::test]
+async fn single_opener_only_replies_on_the_first_body_piece() {
+    use crate::services::tui_o::shadow::{
+        CaptureOutcome, CaptureSource, IDENTITY_VERSION, MAX_READ_BYTES, capture::SourceCapture,
+    };
+    use crate::services::tui_o::writer::pieces::{SummaryInputs, ToolCardInputs};
+    use std::sync::Arc;
+
+    let f = Fixture::new();
+    f.register("a", "hello A");
+    f.append(&[user("ua", "hello A")]);
+    // Fill one tool card and start the next before any body arrives.
+    for i in 1..=15 {
+        let id = format!("tool-{i}");
+        f.append(&[json!({
+            "type": "assistant", "uuid": id, "apiBlockIndex": 0,
+            "message": {"id": id, "content": [{
+                "type": "tool_use", "id": format!("call-{i}"), "name": "Bash",
+                "input": {"command": "pwd"}
+            }]}
+        })]);
+    }
+    f.append(&[answer("one"), answer("two"), close()]);
+
+    let harness = Harness::build_channel(f.binding.channel_id, |_| Vec::new());
+    harness.gate.acquired();
+    let (mut writer, anchors) = (harness.writer(), Anchors::default());
+    writer.attach_reply_anchors(anchors.clone());
+    settle(&f, &anchors, &registrations(&f, &[("a", A)]));
+
+    let source = &f.binding.source;
+    let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("transcript capture failed");
+    };
+    let mut deriver = UnitDeriver::new(harness.channel_id, ShadowProvider::Claude)
+        .with_tool_cards(ToolCardInputs {
+            known: Default::default(),
+            recorded_cards: Default::default(),
+            switch: Arc::new(|| true),
+        })
+        .with_turn_summary(SummaryInputs {
+            turn_marks: Default::default(),
+            disposed: Default::default(),
+            context_window: None,
+        });
+    deriver.enter_source(source);
+    let mut pieces = Vec::new();
+    for record in &batch.records {
+        let items =
+            deriver.derive_scoped(record, source, IDENTITY_VERSION, Err(String::new()), || {
+                None
+            });
+        for item in items {
+            if let Derived::Piece(work) = &item {
+                pieces.push(work.unit_key.native_key.clone());
+            }
+            assert_eq!(writer.deliver(&item).await, Step::Done, "{item:?}");
+        }
+    }
+    assert_eq!(
+        pieces,
+        [
+            "tool-14:0#card",
+            "tool-15:0#card",
+            "one:0",
+            "two:0",
+            "tool-1:0#turn_end"
+        ]
+    );
+    assert_eq!(
+        *harness.port.reply_to.lock().unwrap(),
+        [None, None, Some(A), None, None]
+    );
+    assert!(harness.port.joined.lock().unwrap().is_empty());
+}
+
 /// An untagged idle opener and a tagged input absorbed into its turn: the answer replies to the
 /// opener even when it is derived before analysis settles, and only the joined input is marked.
 #[tokio::test]
@@ -271,8 +492,8 @@ async fn untagged_opener_keeps_the_reply_when_its_answer_arrives_first() {
     assert_eq!(writer.store().ledger().reply_to(0), Some(A));
 }
 
-/// After a restart the anchor comes back: from a persisted receipt when no binding was recorded,
-/// and from the recorded binding even when the registrations no longer name it.
+/// Across a source rekey and restart, a tool card's binding from a persisted receipt gives the
+/// first answer its anchor though the registrations no longer name it; a later answer posts plain.
 #[tokio::test]
 async fn restart_recovers_the_same_anchor_before_and_after_its_record() {
     for interrupted in [
@@ -299,11 +520,9 @@ async fn restart_recovers_the_same_anchor_before_and_after_its_record() {
         let (mut writer, anchors) = (harness.writer(), Anchors::default());
         writer.attach_reply_anchors(anchors.clone());
         settle(&f, &anchors, &persisted);
-        assert_eq!(
-            writer.deliver(&piece(&f, "receipted", at.clone())).await,
-            Step::Done
-        );
-        assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(A)]);
+        let card = tool(&f, "card", at.clone());
+        assert_eq!(writer.deliver(&card).await, Step::Done);
+        assert_eq!(*harness.port.reply_to.lock().unwrap(), [None]);
         assert_eq!(*harness.port.joined.lock().unwrap(), [B]);
         let [binding] = writer
             .store()
@@ -348,13 +567,13 @@ async fn restart_recovers_the_same_anchor_before_and_after_its_record() {
         let anchors = Anchors::default();
         restarted.attach_reply_anchors(anchors.clone());
         settle(&f, &anchors, &[]);
-        assert_eq!(
-            restarted.deliver(&piece(&f, "recorded", at)).await,
-            Step::Done
-        );
+        for key in ["recorded", "later"] {
+            let item = piece(&f, key, at.clone());
+            assert_eq!(restarted.deliver(&item).await, Step::Done);
+        }
         assert_eq!(
             *harness.port.reply_to.lock().unwrap(),
-            [Some(A), Some(A)],
+            [None, Some(A), None],
             "{interrupted:?}"
         );
         assert_eq!(
@@ -419,11 +638,9 @@ async fn source_rekey_keeps_the_loaded_anchor_without_registrations() {
         .unwrap();
     sources.follow(&mut writer).unwrap();
     settle(&f, &anchors, &registrations(&f, &[("a", A)]));
-    assert_eq!(
-        writer.deliver(&piece(&f, "first", at.clone())).await,
-        Step::Done
-    );
-    assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(A)]);
+    let card = tool(&f, "card", at.clone());
+    assert_eq!(writer.deliver(&card).await, Step::Done);
+    assert_eq!(*harness.port.reply_to.lock().unwrap(), [None]);
 
     let old = f.binding.source.clone();
     let _device = renumber::shift(&old.path, 1 << 40);
@@ -431,8 +648,8 @@ async fn source_rekey_keeps_the_loaded_anchor_without_registrations() {
     commit_refresh(&bindings, &old, &f.binding.source);
     sources.follow(&mut writer).unwrap();
     settle(&f, &anchors, &[]);
-    assert_eq!(writer.deliver(&piece(&f, "second", at)).await, Step::Done);
-    assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(A), Some(A)]);
+    assert_eq!(writer.deliver(&piece(&f, "first", at)).await, Step::Done);
+    assert_eq!(*harness.port.reply_to.lock().unwrap(), [None, Some(A)]);
 }
 
 #[tokio::test]

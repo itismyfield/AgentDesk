@@ -82,6 +82,7 @@ impl Writer {
         let serial = self.store.ledger().next_serial();
         self.store
             .append_ledger(LedgerEntry::Prepared {
+                reply_to: None,
                 notice_origin: None,
                 local_retry: None,
                 serial,

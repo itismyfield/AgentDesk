@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 
 fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
     LedgerEntry::Prepared {
+        reply_to: None,
         notice_origin: None,
         serial,
         unit_key: unit("retry"),
@@ -439,6 +440,7 @@ async fn a_retry_debt_below_the_migration_floor_is_excluded_and_never_posted() {
             entry: Box::new(NoticeEntry::MigrationStarted { snapshot }),
         },
         LedgerEntry::Prepared {
+            reply_to: None,
             notice_origin: past.notice_origin.clone(),
             serial: 0,
             unit_key: past.unit_key.clone(),

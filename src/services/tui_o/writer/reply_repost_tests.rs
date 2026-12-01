@@ -1,11 +1,12 @@
 use super::*;
+use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::writer::pieces::Derived;
 use crate::services::tui_o::writer::reply_anchor::ReplyRef;
 
 const ANCHOR: u64 = 4242;
 
-/// A re-post keeps its original's reply in the new serial's `ReplyTo` and its one request's
-/// reference, with payload, nonce and marker, and a restart posts nothing more.
+/// A re-post keeps its original's reply in the new serial and its one request's reference, with
+/// payload, nonce and marker, and a restart posts nothing more.
 #[tokio::test]
 async fn repost_replies_to_the_original_anchor_pg() {
     let db = TestPostgresDb::create().await;
@@ -19,6 +20,14 @@ async fn repost_replies_to_the_original_anchor_pg() {
     };
     original.reply = Some(ReplyRef::Fixed(ANCHOR));
     assert_eq!(writer.deliver(&Derived::Piece(original)).await, Step::Done);
+    // An older writer's `ReplyTo` left before the next `Prepared` names no reply for the re-post.
+    drop(writer);
+    let orphan = LedgerEntry::ReplyTo {
+        serial: 1,
+        anchor: 7,
+    };
+    harness.channel().append_ledger(orphan).unwrap();
+    let mut writer = harness.writer();
     writer.set_live(true);
     let mut runner = Runner::new(pool.clone(), BOT, run_scope());
     let io = Io::over(&harness.port);
