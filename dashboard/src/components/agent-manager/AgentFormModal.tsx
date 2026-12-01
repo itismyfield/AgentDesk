@@ -14,7 +14,7 @@ import { TextField } from "../../kit/free/text-field-clean";
 import AgentPersona from "../AgentPersona";
 import EmojiPicker from "./EmojiPicker";
 import AgentPromptEditor, { hasMaskedPromptValue } from "./AgentPromptEditor";
-import { AgentOverlay } from "./AgentOverlay";
+import { AgentDetailGate, AgentOverlay, type DetailPending } from "./AgentOverlay";
 import type { FormData } from "./types";
 
 const agentFormSchema = z.object({
@@ -29,11 +29,11 @@ type AgentFormValues = z.infer<typeof agentFormSchema>;
 type TextKey = "name" | "name_ko" | "name_ja" | "name_zh" | "personality";
 
 export default function AgentFormModal({
-  locale, tr, form, isEdit, agentId, saving, onSave, onClose,
+  locale, tr, form, isEdit, agentId, saving, pending, onRetry, onSave, onClose,
 }: {
   isKo: boolean; locale: string; tr: (ko: string, en: string) => string;
   form: FormData; isEdit: boolean; agentId?: string;
-  saving: boolean; onSave: (values: FormData) => void | Promise<void>; onClose: () => void;
+  saving: boolean; pending?: DetailPending; onRetry?: () => void; onSave: (values: FormData) => void | Promise<void>; onClose: () => void;
 }) {
   const inRouter = useInRouterContext(), navigate = useNavigate();
   const { handleSubmit, reset, setValue, watch, formState: { errors, isDirty } } = useForm<AgentFormValues>({
@@ -44,8 +44,7 @@ export default function AgentFormModal({
   const [confirmMaskedSave, setConfirmMaskedSave] = useState(false);
   const [confirmAuditOpen, setConfirmAuditOpen] = useState(false);
 
-  // The detail can arrive while the operator is typing: fill only the untouched fields.
-  useEffect(() => { reset(form, { keepDirtyValues: true }); setConfirmMaskedSave(false); setConfirmAuditOpen(false); }, [form, reset]);
+  useEffect(() => { reset(form); setConfirmMaskedSave(false); setConfirmAuditOpen(false); }, [form, reset]);
 
   const maskGuardActive = isEdit && hasMaskedPromptValue(formValues.prompt_content) && formValues.prompt_content !== form.prompt_content;
   const saveBlockedByMask = maskGuardActive && !confirmMaskedSave;
@@ -81,6 +80,7 @@ export default function AgentFormModal({
       <AgentOverlay
         as="form" variant="sheet" ariaLabelledBy="agent-modal-title" onClose={onClose} onSubmit={handleSave}
         widthClassName="sm:max-w-4xl" testId="agent-form-overlay"
+        pending={pending} gate={<AgentDetailGate pending={pending} tr={tr} onRetry={onRetry} />}
         header={
           <div className="flex items-center gap-3">
             <AgentPersona agent={{ id: agentId ?? (formValues.name || "new-agent"), name: formValues.name || "Agent" }} state="idle" size={36} />

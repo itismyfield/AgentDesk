@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, CliProvider, Department } from "../../types";
+import type { DetailPending } from "./AgentOverlay";
 import type { Translator } from "./types";
 import * as api from "../../api";
 import {
@@ -21,6 +22,8 @@ export interface AgentSetupWizardProps {
   open: boolean;
   mode: WizardMode;
   sourceAgent?: Agent | null;
+  pending?: DetailPending;
+  onRetry?: () => void;
   departments?: Department[];
   locale: string;
   tr: Translator;
@@ -91,23 +94,11 @@ export function useAgentSetupWizardState({
   const [providerAuto, setProviderAuto] = useState<string | null>(null);
   const [channelName, setChannelName] = useState<string | null>(null);
   const providerTouchedRef = useRef(false);
-  /** The draft as opened; a source that arrives later replaces only the fields still equal to it. */
-  const openedDraft = useRef<WizardDraft | null>(null);
 
   useEffect(() => {
-    const opened = openedDraft.current;
-    openedDraft.current = open ? buildDefaultDraft(sourceAgent) : null;
-    const next = openedDraft.current;
-    if (!next) return;
-    if (opened) {
-      setDraft((draft) => {
-        const untouched = (Object.keys(next) as Array<keyof WizardDraft>).filter((key) => draft[key] === opened[key]);
-        return { ...draft, ...Object.fromEntries(untouched.map((key) => [key, next[key]])) };
-      });
-      return;
-    }
+    if (!open) return;
     setStepIndex(0);
-    setDraft(next);
+    setDraft(buildDefaultDraft(sourceAgent));
     setPreview(null);
     setLiveValidation(null);
     setLiveValidationError(null);

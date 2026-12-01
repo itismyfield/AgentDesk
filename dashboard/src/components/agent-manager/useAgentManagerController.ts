@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import type { Agent, DispatchedSession } from "../../types";
 import type { UiLanguage } from "../../i18n";
 import * as api from "../../api";
+import type { DetailPending } from "./AgentOverlay";
 import { BLANK } from "./constants";
 import type { FormData } from "./types";
 import {
@@ -13,6 +14,32 @@ import {
 } from "./agent-list-controls";
 
 export type { AgentSortMode };
+
+const agentToForm = (agent: Agent | null): FormData => ({
+  ...BLANK,
+  name: agent?.name ?? "",
+  name_ko: agent?.name_ko ?? "",
+  name_ja: agent?.name_ja ?? "",
+  name_zh: agent?.name_zh ?? "",
+  cli_provider: agent?.cli_provider ?? "claude",
+  avatar_emoji: agent?.avatar_emoji ?? "🤖",
+  personality: agent?.personality ?? "",
+  prompt_content: agent?.prompt_content ?? "",
+  auto_commit: false,
+});
+
+/** Opens a dialog on `agent`, pending until its detail is read; the answer is dropped once the dialog has moved on. */
+function openWithDetail<S extends { pending?: DetailPending }>(agent: Agent, opened: (agent: Agent) => S, set: Dispatch<SetStateAction<S>>) {
+  const loading: S = { ...opened(agent), pending: "loading" };
+  set(loading);
+  api.getAgent(agent.id).then(
+    (detail) => set((current) => (current === loading ? opened(detail) : current)),
+    (error) => {
+      console.error("Agent detail load failed:", error);
+      set((current) => (current === loading ? { ...loading, pending: "failed" } : current));
+    },
+  );
+}
 
 export type AgentManagerTab = "agents" | "skills" | "dispatch";
 
@@ -50,13 +77,15 @@ export function useAgentManagerController({
   const [agentModal, setAgentModal] = useState<{
     open: boolean;
     editAgent: Agent | null;
+    pending?: DetailPending;
   }>({ open: false, editAgent: null });
+  const form = useMemo(() => agentToForm(agentModal.editAgent), [agentModal.editAgent]);
   const [setupWizard, setSetupWizard] = useState<{
     open: boolean;
     mode: "create" | "duplicate";
     sourceAgent: Agent | null;
+    pending?: DetailPending;
   }>({ open: false, mode: "create", sourceAgent: null });
-  const [form, setForm] = useState<FormData>(BLANK);
 
   const handleTabChange = useCallback((nextTab: AgentManagerTab) => {
     onTabChange?.(nextTab);
@@ -72,51 +101,12 @@ export function useAgentManagerController({
     setSetupWizard({ open: true, mode: "create", sourceAgent: null });
   }, []);
 
-  const latestEdit = useRef(0);
   const openEditAgent = useCallback((agent: Agent) => {
-    const edit = ++latestEdit.current;
-    const applyAgentToForm = (target: Agent) => setForm({
-      ...BLANK,
-      name: target.name,
-      name_ko: target.name_ko ?? "",
-      name_ja: target.name_ja ?? "",
-      name_zh: target.name_zh ?? "",
-      cli_provider: target.cli_provider ?? "claude",
-      avatar_emoji: target.avatar_emoji ?? "🤖",
-      personality: target.personality ?? "",
-      prompt_content: target.prompt_content ?? "",
-      auto_commit: false,
-    });
-    applyAgentToForm(agent);
-    setAgentModal({ open: true, editAgent: agent });
-    api.getAgent(agent.id)
-      .then((detail) => {
-        if (edit !== latestEdit.current) return;
-        applyAgentToForm(detail);
-        setAgentModal((current) =>
-          current.open && current.editAgent?.id === agent.id
-            ? { open: true, editAgent: detail }
-            : current,
-        );
-      })
-      .catch((error) => {
-        console.error("Agent detail load failed:", error);
-      });
+    openWithDetail(agent, (editAgent) => ({ open: true, editAgent }), setAgentModal);
   }, []);
 
   const openDuplicateAgent = useCallback((agent: Agent) => {
-    setSetupWizard({ open: true, mode: "duplicate", sourceAgent: agent });
-    api.getAgent(agent.id)
-      .then((detail) => {
-        setSetupWizard((current) =>
-          current.open && current.mode === "duplicate" && current.sourceAgent?.id === agent.id
-            ? { open: true, mode: "duplicate", sourceAgent: detail }
-            : current,
-        );
-      })
-      .catch((error) => {
-        console.error("Agent detail load failed:", error);
-      });
+    openWithDetail(agent, (sourceAgent) => ({ open: true, mode: "duplicate" as const, sourceAgent }), setSetupWizard);
   }, []);
 
   const handleSaveAgent = useCallback(async (values: FormData) => {
@@ -177,7 +167,6 @@ export function useAgentManagerController({
     saving,
     search,
     setAgentModal,
-    setForm,
     setIncludeTests,
     setSearch,
     setSortMode,

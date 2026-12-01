@@ -217,6 +217,8 @@ export default function AgentManagerView({
           isEdit={!!agentModal.editAgent}
           agentId={agentModal.editAgent?.id}
           saving={saving}
+          pending={agentModal.pending}
+          onRetry={() => openEditAgent(agentModal.editAgent!)}
           onSave={handleSaveAgent}
           onClose={() => setAgentModal({ open: false, editAgent: null })}
         />
@@ -226,6 +228,8 @@ export default function AgentManagerView({
         open={setupWizard.open}
         mode={setupWizard.mode}
         sourceAgent={setupWizard.sourceAgent}
+        pending={setupWizard.pending}
+        onRetry={() => openDuplicateAgent(setupWizard.sourceAgent!)}
         locale={locale}
         tr={tr}
         onClose={() => setSetupWizard({ open: false, mode: "create", sourceAgent: null })}
