@@ -439,7 +439,6 @@ mod tests {
             assert!(!LOCAL_ONLY_SLASH_COMMANDS.contains(&name));
         }
     }
-
 }
 
 #[cfg(test)]

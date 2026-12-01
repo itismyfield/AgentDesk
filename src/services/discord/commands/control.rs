@@ -916,7 +916,6 @@ mod soft_clear_notify_tests {
             );
         }
     }
-
 }
 
 #[cfg(test)]
