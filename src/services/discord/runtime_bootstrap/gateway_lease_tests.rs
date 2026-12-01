@@ -1131,3 +1131,6 @@ async fn gateway_observability_yield_wait_free_is_a_real_short_circuit_pg() {
     pool.close().await;
     fixture.drop().await;
 }
+
+#[path = "gateway_preferred_holder_tests.rs"]
+mod preferred_holder;

@@ -24,6 +24,19 @@ Model: [GatewayLease.tla](GatewayLease.tla). One provider (Claude), two nodes: P
 
 No chart is generated: the `statechart` skill is not installed on the WSL lane.
 
+## A preferred holder during backup startup (#8520)
+
+The preferred process advertises its provider while waiting and while serving. At startup
+and on each yield poll, the backup checks who holds this gateway's lock. A matching
+preferred holder takes the normal lock-attempt path to standby. A genuine waiter gets
+the grace period. `graceExpired` represents the timeout warning before the fallback attempt.
+
+`GatewayLeaseAfter.cfg` checks `PreferredHolderSettles` on both decisions along with
+`LeaseMatchesRuntime` and the existing liveness properties. TLC explored 386 distinct
+states (1,351 generated) without an error. Removing the holder check at startup produced
+`booting → yielding` with P holding. Removing it at the next poll produced
+`yielding → graceExpired` after P acquired. Both mutations violated `PreferredHolderSettles`.
+
 ## Before counterexample (matches the 11-23 incident)
 
 1. P restarts (`PRestart`). The restart leaves a native record whose boot restore refuses (`blocker = TRUE`).
