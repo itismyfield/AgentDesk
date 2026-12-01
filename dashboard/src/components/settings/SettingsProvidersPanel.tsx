@@ -103,6 +103,24 @@ export function buildSettingsProviderStatusItems(
       };
     }
 
+    // A provider whose usage cannot be read must not look available.
+    const usageUnsupported = primaryAccount?.usage?.unsupported === true;
+    if (status === "operational" && (usageUnsupported || primaryMaxPct === null)) {
+      status = "unknown";
+      incident = {
+        id: `settings-provider-unknown-${provider.id}`,
+        title: tr(`${name} 사용량 확인 불가`, `${name} usage unknown`),
+        startedAt: primaryLabel,
+        updates: [{
+          stage: "monitoring",
+          at: tr("사용량", "Usage"),
+          message: usageUnsupported
+            ? tr("이 서비스는 사용량 조회를 지원하지 않아서 남은 한도를 알 수 없어요.", "This service does not report usage, so the remaining limit is unknown.")
+            : tr("사용량을 아직 읽지 못해서 남은 한도를 알 수 없어요.", "Usage has not been read yet, so the remaining limit is unknown."),
+        }],
+      };
+    }
+
     const detail = [
       tr(`계정 ${accountCount}개`, `${accountCount} ${accountCount === 1 ? "account" : "accounts"}`),
       accountCount > 0 ? `${tr("기본", "primary")}: ${primaryLabel}` : null,
@@ -154,7 +172,7 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
     [providers, warningPct, dangerPct, tr],
   );
   const statusLabels = useMemo(
-    () => providerStatusLabels(tr, { operational: tr("사용 가능", "Available"), degraded: tr("주의", "Attention"), outage: tr("사용 불가", "Unavailable") }),
+    () => providerStatusLabels(tr, { operational: tr("사용 가능", "Available"), degraded: tr("주의", "Attention"), outage: tr("사용 불가", "Unavailable"), unknown: tr("확인 불가", "Unknown") }),
     [tr],
   );
   const slots = useMemo(() => buildSettingsProviderSlots(providers, tr), [providers, tr]);

@@ -389,7 +389,7 @@ export function PetriNet({
   // Automated `run` playback when provided and motion is permitted
   const hasRun = Array.isArray(run) && run.length > 0;
   useEffect(() => {
-    if (!hasRun || paused || reduced || workingIds.size > 0) return;
+    if (!hasRun || readOnly || paused || reduced || workingIds.size > 0) return;
 
     if (runCursor >= run!.length) {
       if (!loop) return;
@@ -425,7 +425,7 @@ export function PetriNet({
       setRunCursor((c) => c + 1);
     }, waitDelay);
     timersRef.current.push(stepTimer);
-  }, [hasRun, paused, reduced, workingIds.size, runCursor, run, loop, places, safePace, tokens, transitionById, triggerFire]);
+  }, [hasRun, readOnly, paused, reduced, workingIds.size, runCursor, run, loop, places, safePace, tokens, transitionById, triggerFire]);
 
   const getTransitionState = useCallback(
     (t: PetriTransition): PetriTransitionState => {

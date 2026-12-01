@@ -49,6 +49,8 @@ describe("Step2ProviderVerification", () => {
       { id: "qwen", status: "outage", latencyMs: undefined, days: [] },
     ]);
 
+    expect(buildStep2ProviderStatusItems(["claude"], {}, true, ko)[0]?.status).toBe("unknown");
+
     const goToStep = vi.fn();
     const onCheckProviders = vi.fn(async () => undefined);
     const container = document.createElement("div");
