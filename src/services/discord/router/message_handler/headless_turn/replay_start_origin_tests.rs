@@ -52,7 +52,7 @@ fn p7340_start_route_origin_reaches_the_started_execution_pg() {
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = crate::app_state::AppState {
             pg_pool: Some(host.pool.clone()),
-            engine: crate::policy_engine_for_test(&config).unwrap(),
+            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,

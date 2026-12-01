@@ -43,7 +43,7 @@ async fn health_gate_kv_timeout_does_not_report_fallback_as_effective() {
     engine_config.policies.hot_reload = false;
     let tx = crate::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
-        crate::policy_engine_for_test(&engine_config).unwrap(),
+        crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         crate::config::Config::default(),
         tx.clone(),
         crate::eventbus::spawn_batch_flusher(tx),

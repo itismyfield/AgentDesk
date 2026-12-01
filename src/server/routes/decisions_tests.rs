@@ -22,7 +22,7 @@ fn app(root: &std::path::Path, pool: sqlx::PgPool) -> Router {
     config.data.dir = root.join("data");
     std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = AppState {
-        engine: crate::policy_engine_for_test(&config).unwrap(),
+        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: Some(pool),
         broadcast_tx: crate::eventbus::new_broadcast(),

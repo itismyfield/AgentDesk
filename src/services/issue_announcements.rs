@@ -86,10 +86,10 @@ pub struct IssueCompletionEvent {
 
 #[derive(Clone, Debug)]
 pub struct IssueAnnouncementRow {
-    pub(crate) title: String,
-    pub(crate) channel_id: String,
-    pub(crate) message_id: String,
-    pub(crate) created_at: DateTime<Utc>,
+    pub title: String,
+    pub channel_id: String,
+    pub message_id: String,
+    pub created_at: DateTime<Utc>,
 }
 
 pub async fn create_issue_announcement_pg(

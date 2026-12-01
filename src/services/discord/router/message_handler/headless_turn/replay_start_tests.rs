@@ -97,7 +97,7 @@ sys.exit(result.returncode)
         let broadcast_tx = crate::eventbus::new_broadcast();
         let app_state = crate::app_state::AppState::<health::HealthRegistry> {
             pg_pool: Some(pool.clone()),
-            engine: crate::policy_engine_for_test(&config).unwrap(),
+            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,

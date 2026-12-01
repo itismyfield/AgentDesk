@@ -536,7 +536,7 @@ impl Fixture {
 /// Serves the real runtime API on `pool`, so the selector hook writes and reads real rows.
 async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::AbortHandle {
     let config = crate::config::Config::default();
-    let engine = crate::policy_engine_for_test(&config).unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
     let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());

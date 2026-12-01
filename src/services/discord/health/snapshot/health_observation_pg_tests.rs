@@ -61,7 +61,7 @@ pub(in crate::services::discord::health) async fn serve(
 ) -> SocketAddr {
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
-    let engine = crate::policy_engine_for_test(&engine_config).unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
     let api = crate::server::routes::api_router_with_pg(

@@ -114,7 +114,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     registry.register("claude".into(), shared.clone()).await;
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
-    let engine = crate::policy_engine_for_test(&engine_config).unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
     let config = crate::config::Config::default();

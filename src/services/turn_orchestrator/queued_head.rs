@@ -62,22 +62,22 @@ pub enum HeadPhase {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PersistedHeadInjection {
-    pub(crate) identity: QueueIdentity,
-    pub(crate) original: PendingQueueItem,
-    pub(crate) phase: HeadPhase,
+    pub identity: QueueIdentity,
+    pub original: PendingQueueItem,
+    pub phase: HeadPhase,
     /// The paste this head may have become, named before it could start; only an older binary's
     /// record lacks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) attempt: Option<mend::HeadAttempt>,
+    pub attempt: Option<mend::HeadAttempt>,
 }
 
 /// The part of a channel snapshot beyond its items; written only while one of them is set.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct SnapshotMeta {
     #[serde(default)]
-    pub(crate) head_injection: Option<PersistedHeadInjection>,
+    pub head_injection: Option<PersistedHeadInjection>,
     #[serde(default)]
-    pub(crate) terminal_identities: Vec<QueueIdentity>,
+    pub terminal_identities: Vec<QueueIdentity>,
 }
 
 impl SnapshotMeta {

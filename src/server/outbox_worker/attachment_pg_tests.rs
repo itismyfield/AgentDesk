@@ -619,7 +619,7 @@ async fn image_api_fire_outbox_authorized_wire_and_sent_cleanup_pg() {
     use serde_json::json;
     let (db, pool) = image_pool().await;
     let config = crate::config::Config::default();
-    let engine = crate::policy_engine_for_test(&config).unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     let state = crate::server::routes::AppState {

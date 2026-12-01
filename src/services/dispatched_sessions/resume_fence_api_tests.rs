@@ -35,7 +35,7 @@ async fn selector_get_hides_fenced_ids_and_returns_the_new_id_after_release_pg()
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = AppState::<()> {
         pg_pool: Some(pool.clone()),
-        engine: crate::policy_engine_for_test(&config).unwrap(),
+        engine: crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

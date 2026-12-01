@@ -664,7 +664,7 @@ fn app_state(pool: &PgPool, runtime_root: &std::path::Path) -> crate::server::ro
     let broadcast_tx = crate::eventbus::new_broadcast();
     crate::server::routes::AppState {
         pg_pool: Some(pool.clone()),
-        engine: crate::policy_engine_for_test(&config).unwrap(),
+        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

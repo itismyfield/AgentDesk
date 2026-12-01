@@ -60,7 +60,7 @@ fn assert_policy_engine_failure(config: &Config, pool: &sqlx::PgPool) {
 }
 
 async fn assert_http_startup_failure(config: &Config) {
-    let engine = crate::policy_engine_for_test(config).unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(config).unwrap();
     let error = tokio::time::timeout(
         Duration::from_secs(5),
         crate::server::run(config.clone(), engine, None, None),

@@ -118,7 +118,7 @@ async fn probe_receiver(
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::server::routes::AppState {
         pg_pool: None,
-        engine: crate::policy_engine_for_test(&config).unwrap(),
+        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
@@ -295,7 +295,7 @@ async fn cluster_nodes_show_a_peer_build_only_for_its_registered_boot_pg() {
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::server::routes::AppState {
         pg_pool: Some(pool.clone()),
-        engine: crate::policy_engine_for_test(&config).unwrap(),
+        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

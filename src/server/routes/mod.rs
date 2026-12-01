@@ -361,7 +361,7 @@ mod audit_explicit_auth_routes_tests {
         config.policies.dir = temp.path().join("empty-policies");
         config.policies.hot_reload = false;
         std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let engine = crate::policy_engine_for_test(&config).unwrap();
+        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let routes = [
             ("/kanban-cards/card/rereview", "{}", "rereview"),
             (

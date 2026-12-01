@@ -19,7 +19,8 @@ mod tests {
     fn test_state(pool: sqlx::PgPool) -> AppState {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some(AUTH_TOKEN.to_string());
-        let engine = crate::policy_engine_for_test(&config).expect("construct policy engine");
+        let engine =
+            crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
         AppState {

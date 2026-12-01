@@ -19,7 +19,8 @@ fn snapshot_order_diagnostic_uses_published_manager_channel_pg() {
                 let pool = db.connect_and_migrate().await;
                 let config = crate::config::runtime_config();
                 std::fs::create_dir_all(&config.policies.dir).unwrap();
-                let engine = crate::policy_engine_for_test(&config).unwrap();
+                let engine =
+                    crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap();
                 let broadcast_tx = crate::eventbus::new_broadcast();
                 let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
                 let state = AppState::<()> {

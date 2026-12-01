@@ -68,7 +68,7 @@ async fn dashboard_session_probe_and_ticket_route_require_real_credentials_for_r
     let config = config();
     let access = DashboardAccess::new(&config);
     let state = AppState {
-        engine: crate::policy_engine_for_test(&config).unwrap(),
+        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),

@@ -88,7 +88,8 @@
 mod bootstrap;
 mod cli;
 // Legacy path shims remain available while runtime-layout migrations settle.
-pub(crate) mod compat;
+pub(crate) use adk_engine::compat;
+use adk_engine::dispatch;
 // Config helpers are shared by CLI/server/tests, with some provider-onboarding
 // helpers only called from rollout flows.
 use adk_runtime::config;
@@ -97,37 +98,37 @@ pub(crate) use adk_runtime::credential;
 // Database repositories intentionally expose cross-route helpers that are only
 // wired from selected API/maintenance paths.
 use adk_runtime::db;
-mod dispatch;
 use adk_runtime::domain;
 #[cfg(unix)]
 use adk_runtime::intake_consent_authority;
 // Policy-engine loader/runtime helpers cover hot-reload and test-only entry
 // points outside the default server launch path.
-mod engine;
+use adk_engine::engine;
+use adk_engine::github;
 // Error-code helpers are kept for API response boundaries that only some
 // routes currently surface.
 use adk_runtime::error;
 // In-process broadcast event bus shared by the WS server layer and background
 // services; lives at crate root to avoid a service→server backflow (#3037).
 use adk_runtime::eventbus;
-mod github;
 // Shared HTTP route handler state; lives at crate root (below server+services)
 // so service-layer handlers reference it without a service→server backflow (#3037).
-pub(crate) mod api_caller_observability;
-mod app_state;
-pub(crate) mod kanban;
+pub(crate) use adk_engine::api_caller_observability;
+use adk_engine::app_state;
+pub(crate) use adk_engine::kanban;
 mod launch;
+pub(crate) use adk_engine::manual_intervention;
 use adk_runtime::logging;
-pub(crate) mod manual_intervention;
 // Pipeline policy structs include retry/override fields retained for policy
 // compatibility across staged rollout paths.
+#[cfg(test)]
 pub(crate) use adk_runtime::phase_gate;
 pub(crate) use adk_runtime::pipeline;
 pub(crate) use adk_runtime::queue_contract;
 pub(crate) use adk_runtime::receipt;
 // Reconciliation sweep jobs are invoked by maintenance scheduling, not by every
 // compile target.
-pub(crate) mod reconcile;
+pub(crate) use adk_engine::reconcile;
 // Runtime layout exposes migration helpers used by setup and repair commands.
 pub(crate) use adk_runtime::runtime_layout;
 mod server;
@@ -248,11 +249,12 @@ pub use services::routines::agent_executor::test_support as routine_agent_execut
 pub use services::claude_command::ClaudeBinary;
 
 // Supervisor test hooks are intentionally retained for dispatch/runtime tests.
-pub(crate) mod supervisor;
-mod ui;
+pub(crate) use adk_engine::supervisor;
+use adk_engine::ui;
 // Utility detectors are shared opportunistically across provider paths.
 use adk_runtime::utils;
 // `#[macro_export]` puts the macro at the runtime crate root; callers keep `crate::auto_queue_log!`.
+#[cfg(test)]
 pub(crate) use adk_runtime::auto_queue_log;
 
 #[cfg(test)]

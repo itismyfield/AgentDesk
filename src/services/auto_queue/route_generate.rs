@@ -920,7 +920,7 @@ mod deploy_gate_request_rejection_tests {
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
         AppState {
             pg_pool,
-            engine: crate::policy_engine_for_test(&config)
+            engine: crate::engine::PolicyEngine::new_without_pg_for_tests(&config)
                 .expect("construct policy engine for validation test"), // agentdesk-audit: allow-unwrap — test fixture construction
             config: Arc::new(config),
             broadcast_tx,

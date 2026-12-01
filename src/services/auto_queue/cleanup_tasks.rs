@@ -132,7 +132,7 @@ use crate::services::engine_runtime::health_port::{SlotRowGuard, SlotRuntimeHeal
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleasedSlot {
     pub agent_id: String,
-    pub(crate) slot_index: i64,
+    pub slot_index: i64,
 }
 
 /// One durable unit of post-commit cleanup.

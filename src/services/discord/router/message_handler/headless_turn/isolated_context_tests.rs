@@ -203,7 +203,7 @@ async fn start_turn(
 /// Serves the real runtime API on the fixture's database, so session hooks write real rows.
 async fn real_api(fixture: &Fixture) -> tokio::task::AbortHandle {
     let config = crate::config::Config::default();
-    let engine = crate::policy_engine_for_test(&config).unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
     let app = crate::server::routes::api_router_with_pg(

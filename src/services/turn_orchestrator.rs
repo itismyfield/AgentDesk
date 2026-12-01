@@ -30,6 +30,10 @@ mod incarnation;
 mod injected_inputs;
 mod intervention;
 mod lease_release;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "turn_orchestrator/mailbox_unreachable_tests/health_barrier_tests.rs"]
+mod mailbox_fixture;
+mod mailbox_observation;
 #[cfg(test)]
 #[path = "turn_orchestrator/mailbox_unreachable_test_support.rs"]
 mod mailbox_case_support;
@@ -2594,9 +2598,6 @@ fn input_mailbox_step(
 // All env-touching test modules below now share THIS one lock, so any two such
 // tests are mutually exclusive regardless of which module they live in.
 #[cfg(test)]
-#[path = "turn_orchestrator/test_support_tests.rs"]
-pub(crate) mod test_support;
-#[cfg(all(not(test), feature = "test-support"))]
 #[path = "turn_orchestrator/test_support_tests.rs"]
 pub mod test_support;
 

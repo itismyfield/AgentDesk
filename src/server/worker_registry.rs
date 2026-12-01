@@ -532,7 +532,7 @@ mod leader_takeover_tests {
         config.policies.hot_reload = false;
         config.data.dir = dir.path().join("data");
         std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let engine = crate::policy_engine_for_test(&config).unwrap();
+        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let pool = sqlx::PgPool::connect_lazy("postgres://fixture@127.0.0.1:1/unused").unwrap();
         let mut registry = SupervisedWorkerRegistry::new(
             config,
@@ -586,7 +586,7 @@ mod leader_takeover_tests {
             config.policies.hot_reload = false;
             config.data.dir = dir.path().join("data");
             std::fs::create_dir_all(&config.policies.dir).unwrap();
-            let engine = crate::policy_engine_for_test(&config).unwrap();
+            let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
             let mut registry = SupervisedWorkerRegistry::new(
                 config,
                 engine,
@@ -673,7 +673,8 @@ mod leader_takeover_tests {
 
         let mut config = crate::config::Config::default();
         config.policies.hot_reload = false;
-        let engine = crate::policy_engine_for_test(&config).expect("build a policy engine");
+        let engine =
+            crate::ke_engine_test_host::policy_engine(&config).expect("build a policy engine");
         // `start_worker` only requires the pool to exist. Nothing here issues a
         // query, and the address is deliberately unroutable so a regression that
         // did issue one could never reach a real PostgreSQL server.

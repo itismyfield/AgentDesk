@@ -441,12 +441,12 @@ pub(super) async fn finalize_restore_run_pg(
 
 #[derive(Clone)]
 pub struct AutoQueueActivateDeps {
-    pub(crate) pg_pool: Option<sqlx::PgPool>,
-    pub(crate) engine: crate::engine::PolicyEngine,
-    pub(crate) config: Arc<crate::config::Config>,
-    pub(crate) health_registry: Option<SlotRuntimeHealth>,
-    pub(crate) slot_row_guard: SlotRowGuard,
-    pub(crate) guild_id: Option<String>,
+    pub pg_pool: Option<sqlx::PgPool>,
+    pub engine: crate::engine::PolicyEngine,
+    pub config: Arc<crate::config::Config>,
+    pub health_registry: Option<SlotRuntimeHealth>,
+    pub slot_row_guard: SlotRowGuard,
+    pub guild_id: Option<String>,
 }
 
 impl AutoQueueActivateDeps {

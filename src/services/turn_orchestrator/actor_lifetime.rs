@@ -33,16 +33,6 @@ impl Retirement {
             true
         });
     }
-
-    #[cfg(test)]
-    pub(super) fn epoch(&self) -> ActorEpoch {
-        self.epoch
-    }
-
-    #[cfg(test)]
-    fn subscribe(&self) -> watch::Receiver<Option<Retired>> {
-        self.retired.subscribe()
-    }
 }
 
 pub(super) struct RetireOnDrop(pub(super) Arc<RecoveryDoneSignal>);
@@ -107,6 +97,16 @@ mod tests {
     use super::*;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use poise::serenity_prelude::ChannelId;
+
+    impl Retirement {
+        pub(in crate::services::turn_orchestrator) fn epoch(&self) -> ActorEpoch {
+            self.epoch
+        }
+
+        fn subscribe(&self) -> watch::Receiver<Option<Retired>> {
+            self.retired.subscribe()
+        }
+    }
 
     #[tokio::test]
     async fn drive_foundation_retirement_is_latched_on_the_exact_actor() {

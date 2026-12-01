@@ -127,12 +127,7 @@ async fn hook_api(
     tokio::task::JoinHandle<()>,
 ) {
     let config = crate::config::Config::default();
-    let engine = crate::engine::PolicyEngine::new_with_pg(
-        &config,
-        None,
-        crate::services::discord::health::slot_row_host_refusal,
-    )
-    .unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::server::routes::AppState {
         pg_pool: Some(pool.clone()),

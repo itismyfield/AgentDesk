@@ -32,7 +32,7 @@ pub(crate) fn app(
 ) -> Router {
     let mut engine_config = crate::config::Config::default();
     engine_config.policies.hot_reload = false;
-    let engine = crate::policy_engine_for_test(&engine_config).unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
     let mut config = crate::config::Config::default();
@@ -53,7 +53,7 @@ fn state(token: Option<&str>, pool: sqlx::PgPool) -> crate::server::routes::AppS
     let broadcast_tx = crate::eventbus::new_broadcast();
     crate::server::routes::AppState {
         pg_pool: Some(pool),
-        engine: crate::policy_engine_for_test(&engine_config).unwrap(),
+        engine: crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         config: Arc::new(config(token)),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
