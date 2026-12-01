@@ -5,13 +5,23 @@ use axum::response::{IntoResponse, Response};
 
 /// Weak ETag shared across content encodings. Sorted serde_json object keys
 /// keep equal values hashing equally.
-pub(crate) fn json_etag(serialized: &str) -> String {
+macro_rules! __adk_probe_item_8_1 {
+    ($__vis0:vis) => {
+$__vis0 fn json_etag(serialized: &str) -> String {
     format!("W/\"{}\"", blake3::hash(serialized.as_bytes()).to_hex())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_8_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_8_1!(pub);
 
 /// 304 when `If-None-Match` already names `etag` (weak or strong) or `*`, otherwise `full()`.
 /// Both carry the ETag and content-encoding variation headers.
-pub(crate) fn revalidate(
+macro_rules! __adk_probe_item_14_1 {
+    ($__vis0:vis) => {
+$__vis0 fn revalidate(
     headers: &HeaderMap,
     etag: &str,
     full: impl FnOnce() -> Response,
@@ -29,6 +39,12 @@ pub(crate) fn revalidate(
         .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     response
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_14_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_14_1!(pub);
 
 fn if_none_match_hits(headers: &HeaderMap, etag: &str) -> bool {
     let etag = etag.trim_start_matches("W/");

@@ -51,9 +51,17 @@ fn ensure_pg(state: &AppState) -> AppResult<&PgPool> {
 
 /// Map a `sqlx` failure onto the standard 500, preserving the exact
 /// `format!("{error}")` message the ad-hoc `json!({"error": …})` bodies emitted.
-fn db_error(error: sqlx::Error) -> AppError {
+macro_rules! __adk_probe_item_54_1 {
+    ($__vis0:vis) => {
+$__vis0 fn db_error(error: sqlx::Error) -> AppError {
     AppError::internal(format!("{error}")).with_code(ErrorCode::Database)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_54_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_54_1!(pub);
 
 // ── Handlers ──────────────────────────────────────────────────
 

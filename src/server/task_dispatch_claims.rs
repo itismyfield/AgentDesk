@@ -10,7 +10,10 @@ use crate::services::cluster::{capability_routing, node_registry};
 const DEFAULT_TASK_DISPATCH_CLAIM_TTL_SECS: i64 = 10 * 60;
 const DEFAULT_TASK_DISPATCH_CLAIM_LIMIT: i64 = 10;
 
+#[cfg(not(feature = "test-support"))]
 mod config_read;
+#[cfg(feature = "test-support")]
+pub mod config_read;
 pub use config_read::claim_task_dispatches;
 
 #[cfg(test)]
@@ -57,7 +60,9 @@ pub struct TaskDispatchClaimSkip {
     pub required_capabilities: Option<Value>,
 }
 
-async fn claim_task_dispatches_with_cluster_config(
+macro_rules! __adk_probe_item_60_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn claim_task_dispatches_with_cluster_config(
     pool: &PgPool,
     request: &TaskDispatchClaimRequest,
     cluster_config: &ClusterConfig,
@@ -261,6 +266,12 @@ async fn claim_task_dispatches_with_cluster_config(
         .map_err(|error| format!("claim task dispatches commit: {error}"))?;
     Ok(TaskDispatchClaimOutcome { claimed, skipped })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_60_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_60_1!(pub);
 
 async fn semaphore_aware_route_candidates_on_pg_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,

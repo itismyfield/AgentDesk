@@ -22,12 +22,21 @@ use crate::db::scheduled_messages::{
 use crate::error::{AppError, AppResult, ErrorCode};
 
 mod create;
+#[cfg(not(feature = "test-support"))]
 mod discord_mentions;
+#[cfg(feature = "test-support")]
+pub mod discord_mentions;
+#[cfg(not(feature = "test-support"))]
 mod image_input;
+#[cfg(feature = "test-support")]
+pub mod image_input;
 use create::validate_create;
 pub use image_input::CreateScheduledMessageBody;
 pub(super) const IMAGE_BODY_LIMIT: usize = image_input::BODY_LIMIT;
+#[cfg(not(feature = "test-support"))]
 mod provider_targets;
+#[cfg(feature = "test-support")]
+pub mod provider_targets;
 mod snapshot_capture;
 
 use discord_mentions::{
@@ -79,12 +88,20 @@ fn parse_rfc3339(field: &str, value: &str) -> Result<DateTime<Utc>, AppError> {
         })
 }
 
-fn scheduled_message_bot_or_default(bot: Option<&str>) -> String {
+macro_rules! __adk_probe_item_82_1 {
+    ($__vis0:vis) => {
+$__vis0 fn scheduled_message_bot_or_default(bot: Option<&str>) -> String {
     bot.map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(DEFAULT_SCHEDULED_MESSAGE_BOT)
         .to_string()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_82_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_82_1!(pub);
 
 // ── Create ──────────────────────────────────────────────────────────────────
 /// POST /api/scheduled-messages
@@ -129,7 +146,9 @@ pub async fn create_scheduled_message(
     }
 }
 
-fn validate_agent_only_fields(
+macro_rules! __adk_probe_item_132_1 {
+    ($__vis0:vis) => {
+$__vis0 fn validate_agent_only_fields(
     delivery_kind: &str,
     agent_id: Option<&str>,
     agent_instruction: Option<&str>,
@@ -158,8 +177,16 @@ fn validate_agent_only_fields(
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_132_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_132_1!(pub);
 
-async fn validate_targeting(
+macro_rules! __adk_probe_item_162_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn validate_targeting(
     pool: &PgPool,
     delivery_kind: &str,
     target_channel_id: Option<&str>,
@@ -216,6 +243,12 @@ async fn validate_targeting(
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_162_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_162_1!(pub);
 
 fn resolve_channel_reference(value: &str) -> Option<u64> {
     let value = value.trim();
@@ -224,7 +257,9 @@ fn resolve_channel_reference(value: &str) -> Option<u64> {
         .filter(|channel_id| *channel_id > 0)
 }
 
-fn normalize_target_channel_id(value: Option<String>) -> Result<Option<String>, AppError> {
+macro_rules! __adk_probe_item_227_1 {
+    ($__vis0:vis) => {
+$__vis0 fn normalize_target_channel_id(value: Option<String>) -> Result<Option<String>, AppError> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -237,6 +272,12 @@ fn normalize_target_channel_id(value: Option<String>) -> Result<Option<String>, 
             )
         })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_227_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_227_1!(pub);
 
 // ── List / Get ──────────────────────────────────────────────────────────────
 
@@ -413,7 +454,9 @@ fn patch_string(
     }
 }
 
-fn normalize_effective_scheduled_at(
+macro_rules! __adk_probe_item_416_1 {
+    ($__vis0:vis) => {
+$__vis0 fn normalize_effective_scheduled_at(
     scheduled_at: DateTime<Utc>,
     schedule: Option<&str>,
     timezone: &str,
@@ -440,11 +483,19 @@ fn normalize_effective_scheduled_at(
     }
     Ok(scheduled_at)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_416_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_416_1!(pub);
 
 /// #4658 F4: the source-binding fields a snapshot definition may NOT change via
 /// PATCH (they would silently retarget the frozen context). Returns the first
 /// offending key present in the patch body, or `None` when the patch is allowed.
-fn snapshot_patch_retarget_key(
+macro_rules! __adk_probe_item_447_1 {
+    ($__vis0:vis) => {
+$__vis0 fn snapshot_patch_retarget_key(
     context_strategy: &str,
     body: &serde_json::Map<String, JsonValue>,
 ) -> Option<&'static str> {
@@ -455,8 +506,16 @@ fn snapshot_patch_retarget_key(
         .into_iter()
         .find(|key| body.contains_key(*key))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_447_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_447_1!(pub);
 
-async fn build_patch(
+macro_rules! __adk_probe_item_459_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn build_patch(
     pool: &PgPool,
     body: &serde_json::Map<String, JsonValue>,
     existing: &ScheduledMessageRow,
@@ -629,6 +688,12 @@ async fn build_patch(
 
     Ok(patch)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_459_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_459_1!(pub);
 
 // ── Cancel / trigger-now / deliveries ───────────────────────────────────────
 

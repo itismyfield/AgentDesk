@@ -39,9 +39,11 @@ pub(super) struct CreateAgentBody {
     discord_channel_cdx: Option<String>,
 }
 
+macro_rules! __adk_probe_item_44_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
-pub(super) struct UpdateAgentBody {
+$__vis0 struct UpdateAgentBody {
     name: Option<String>,
     name_ko: Option<String>,
     provider: Option<String>,
@@ -77,6 +79,12 @@ pub(super) struct UpdateAgentBody {
     )]
     auth_profile: Option<serde_json::Value>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_44_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_44_1!(pub);
 
 #[derive(Debug, Deserialize)]
 pub(super) struct DuplicateAgentBody {
@@ -285,8 +293,10 @@ fn attach_management_fields(mut agent: Value, fields: AgentManagementFields) -> 
     agent
 }
 
+macro_rules! __adk_probe_item_289_1 {
+    ($__vis0:vis) => {
 #[allow(clippy::result_large_err)]
-async fn run_prompt_auto_commit(
+$__vis0 async fn run_prompt_auto_commit(
     prompt_path: &FsPath,
     message: Option<&str>,
 ) -> Result<Value, String> {
@@ -348,6 +358,12 @@ async fn run_prompt_auto_commit(
         "stdout": String::from_utf8_lossy(&commit.stdout).trim(),
     }))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_289_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_289_1!(pub);
 
 async fn write_prompt_if_changed(
     agent_id: &str,
@@ -361,7 +377,9 @@ async fn write_prompt_if_changed(
     write_prompt_at_path_if_changed(&prompt_path, content, auto_commit, commit_message).await
 }
 
-async fn write_prompt_at_path_if_changed(
+macro_rules! __adk_probe_item_364_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn write_prompt_at_path_if_changed(
     prompt_path: &FsPath,
     content: &str,
     auto_commit: bool,
@@ -395,6 +413,12 @@ async fn write_prompt_at_path_if_changed(
         "auto_commit": auto_commit_result,
     }))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_364_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_364_1!(pub);
 
 // ── Handlers ─────────────────────────────────────────────────────
 
@@ -734,7 +758,9 @@ async fn load_duplicate_source_pg(
     load_agent_pg(pool, source_id).await
 }
 
-fn update_duplicate_config_metadata(
+macro_rules! __adk_probe_item_737_1 {
+    ($__vis0:vis) => {
+$__vis0 fn update_duplicate_config_metadata(
     new_agent_id: &str,
     name: Option<&str>,
     name_ko: Option<&str>,
@@ -762,6 +788,12 @@ fn update_duplicate_config_metadata(
     crate::config::save_to_path(&path, &config)
         .map_err(|error| format!("write config '{}': {error}", path.display()))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_737_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_737_1!(pub);
 
 pub(super) async fn duplicate_agent(
     State(state): State<AppState>,

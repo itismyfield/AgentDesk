@@ -20,7 +20,9 @@ pub(crate) fn run() {
     crate::services::discord::health::spawn_tmux_probe_preflight();
 }
 
-fn run_with<Resolve, Probe, Check>(resolve: Resolve, probe: Probe, check: Check)
+macro_rules! __adk_probe_item_23_1 {
+    ($__vis0:vis) => {
+$__vis0 fn run_with<Resolve, Probe, Check>(resolve: Resolve, probe: Probe, check: Check)
 where
     Resolve: FnOnce() -> Option<String>,
     Probe: FnOnce(&str) -> Option<String>,
@@ -35,6 +37,12 @@ where
         codex_cli_path.as_deref(),
     );
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_23_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_23_1!(pub);
 
 // The startup stage is diagnostics-only. Changing it to propagate a `Result`
 // becomes a compile error instead of a runtime boot failure.

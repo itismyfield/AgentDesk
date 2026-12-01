@@ -30,7 +30,9 @@ fn operator<'a>(state: &'a AppState, headers: &HeaderMap) -> Result<&'a sqlx::Pg
         .ok_or_else(|| AppError::internal("PostgreSQL unavailable"))
 }
 
-fn verify_operator_token(expected: Option<&str>, headers: &HeaderMap) -> Result<(), AppError> {
+macro_rules! __adk_probe_item_33_1 {
+    ($__vis0:vis) => {
+$__vis0 fn verify_operator_token(expected: Option<&str>, headers: &HeaderMap) -> Result<(), AppError> {
     let expected = expected.filter(|value| !value.is_empty());
     let presented = headers
         .get("authorization")
@@ -48,8 +50,16 @@ fn verify_operator_token(expected: Option<&str>, headers: &HeaderMap) -> Result<
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_33_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_33_1!(pub);
 
-fn key(headers: &HeaderMap) -> Result<&str, AppError> {
+macro_rules! __adk_probe_item_52_1 {
+    ($__vis0:vis) => {
+$__vis0 fn key(headers: &HeaderMap) -> Result<&str, AppError> {
     headers
         .get("idempotency-key")
         .and_then(|h| h.to_str().ok())
@@ -60,6 +70,12 @@ fn key(headers: &HeaderMap) -> Result<&str, AppError> {
             )
         })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_52_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_52_1!(pub);
 
 fn map_error(error: service::CalendarError) -> AppError {
     match error {

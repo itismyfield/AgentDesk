@@ -10,7 +10,9 @@ use axum::{
     extract::{Path, State},
 };
 
-pub(crate) async fn get(
+macro_rules! __adk_probe_item_13_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn get(
     State(state): State<AppState>,
     Path(identifier): Path<String>,
 ) -> AppResult<Json<SessionEvidence>> {
@@ -31,6 +33,12 @@ pub(crate) async fn get(
         _ => Err(AppError::conflict("session evidence binding is ambiguous")),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_13_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_13_1!(pub);
 
 #[cfg(all(test, unix))]
 #[path = "session_evidence_tests.rs"]

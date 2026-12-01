@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-pub(super) async fn provision_off_runtime(dashboard_dir: PathBuf) {
+macro_rules! __adk_probe_item_3_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn provision_off_runtime(dashboard_dir: PathBuf) {
     let dashboard_dir_for_task = dashboard_dir.clone();
     match tokio::task::spawn_blocking(move || provision(&dashboard_dir_for_task)).await {
         Ok(ProvisionResult::AlreadyPresent) => {}
@@ -34,6 +36,12 @@ pub(super) async fn provision_off_runtime(dashboard_dir: PathBuf) {
         ),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_3_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_3_1!(pub);
 
 #[derive(Debug, PartialEq, Eq)]
 enum ProvisionResult {
@@ -51,10 +59,18 @@ enum ProvisionResult {
     },
 }
 
-#[cfg(test)]
-static PROVISION_THREAD_OBSERVER: std::sync::Mutex<
+macro_rules! __adk_probe_item_55_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 static PROVISION_THREAD_OBSERVER: std::sync::Mutex<
     Option<std::sync::mpsc::Sender<std::thread::ThreadId>>,
 > = std::sync::Mutex::new(None);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_55_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_55_1!(pub);
 
 fn provision(dashboard_dir: &Path) -> ProvisionResult {
     #[cfg(test)]

@@ -14,8 +14,12 @@ use super::PendingMessageOutboxRow;
 use crate::domain::outbound::outbox::source::RETIRED_SEND_SOURCES;
 use crate::services::discord::health::HealthRegistry;
 
+#[cfg(not(feature = "test-support"))]
 #[path = "outbox_actionable_delivery/routine_incident.rs"]
 pub(super) mod routine_incident;
+#[cfg(feature = "test-support")]
+#[path = "outbox_actionable_delivery/routine_incident.rs"]
+pub mod routine_incident;
 #[cfg(test)]
 #[path = "outbox_actionable_delivery/routine_incident_pg_tests.rs"]
 mod routine_incident_pg_tests;
@@ -35,15 +39,25 @@ fn should_fallback_to_notify(
         && crate::services::message_outbox::is_actionable_ops_alert(source, reason_code)
 }
 
-fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> String {
+macro_rules! __adk_probe_item_38_1 {
+    ($__vis0:vis) => {
+$__vis0 fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> String {
     if crate::services::message_outbox::is_non_turn_operational_alert(source, reason_code) {
         crate::domain::outbound::alert_origin::prepend_operational_alert_origin(content)
     } else {
         content.to_string()
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_38_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_38_1!(pub);
 
-pub(super) fn delivery_options(
+macro_rules! __adk_probe_item_46_1 {
+    ($__vis0:vis) => {
+$__vis0 fn delivery_options(
     row: &PendingMessageOutboxRow,
 ) -> Result<crate::services::discord::health::ManualOutboundOptions, &'static str> {
     let attachment = row.attachment.clone()?;
@@ -65,6 +79,12 @@ pub(super) fn delivery_options(
         ..Default::default()
     })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_46_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_46_1!(pub);
 
 async fn deliver_with_bot(
     registry: &HealthRegistry,
@@ -215,7 +235,9 @@ async fn deliver_row(
     (fallback_status.to_string(), fallback_error)
 }
 
-pub(super) fn failure_action(
+macro_rules! __adk_probe_item_218_1 {
+    ($__vis0:vis) => {
+$__vis0 fn failure_action(
     row: &PendingMessageOutboxRow,
     status: &str,
 ) -> super::MessageOutboxFailureAction {
@@ -245,6 +267,12 @@ pub(super) fn failure_action(
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_218_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_218_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

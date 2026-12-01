@@ -72,11 +72,19 @@ pub struct MessagesQuery {
 
 /// Parse a channel id string into a `ChannelId`. Returns 400 if it isn't a
 /// valid u64.
-fn parse_channel_id(raw: &str) -> AppResult<ChannelId> {
+macro_rules! __adk_probe_item_75_1 {
+    ($__vis0:vis) => {
+$__vis0 fn parse_channel_id(raw: &str) -> AppResult<ChannelId> {
     raw.parse::<u64>()
         .map(ChannelId::new)
         .map_err(|_| AppError::bad_request("invalid channel id"))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_75_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_75_1!(pub);
 
 /// Issue #2047 Finding 5 — confused-deputy fix. The proxy uses the announce
 /// bot token which is a member of *many* channels. Without an authorisation
@@ -174,7 +182,9 @@ fn discord_channel_name(payload: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn thread_parent_id(payload: &Value) -> Option<ChannelId> {
+macro_rules! __adk_probe_item_177_1 {
+    ($__vis0:vis) => {
+$__vis0 fn thread_parent_id(payload: &Value) -> Option<ChannelId> {
     let is_thread = matches!(
         payload.get("type").and_then(|value| value.as_u64()),
         Some(10 | 11 | 12)
@@ -189,6 +199,12 @@ fn thread_parent_id(payload: &Value) -> Option<ChannelId> {
         .and_then(|raw| raw.parse::<u64>().ok())
         .map(ChannelId::new)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_177_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_177_1!(pub);
 
 /// GET /api/discord/channels/:id/messages
 ///
@@ -203,12 +219,20 @@ pub async fn channel_messages(
 }
 
 /// Discord endpoint, read deadline and role-map lookups; tests point them at a stub upstream.
-struct DiscordRead<'a> {
+macro_rules! __adk_probe_item_206_1 {
+    ($__vis0:vis) => {
+$__vis0 struct DiscordRead<'a> {
     api_base: &'a str,
     deadline: Duration,
     token: fn() -> Option<String>,
     mapped: fn(ChannelId, Option<&str>) -> bool,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_206_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_206_1!(pub);
 
 impl DiscordRead<'static> {
     /// A stalled Discord used to hold the caller forever; a whole read now ends within 10 s.
@@ -229,7 +253,9 @@ fn live_role_mapped(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
 }
 
 /// One deadline spans the role-map lookups and the message read, so no stage restarts the clock.
-async fn read_channel_messages(
+macro_rules! __adk_probe_item_232_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn read_channel_messages(
     read: &DiscordRead<'_>,
     channel_id: ChannelId,
     params: &MessagesQuery,
@@ -275,6 +301,12 @@ async fn read_channel_messages(
         .await
         .unwrap_or_else(|_| Err(channel_messages_timed_out(channel_id.get())))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_232_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_232_1!(pub);
 
 async fn fetch_channel_messages(
     channel_id: u64,
@@ -320,7 +352,9 @@ fn channel_messages_timed_out(channel_id: u64) -> AppError {
 /// Split out of the handler so a stub upstream can exercise the real
 /// `reqwest` decode path: the status and its retry hint have to survive a body
 /// that is not JSON at all, which is what Cloudflare serves for an edge 429.
-async fn channel_messages_outcome(
+macro_rules! __adk_probe_item_323_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn channel_messages_outcome(
     channel_id: u64,
     response: reqwest::Response,
 ) -> AppResult<Value> {
@@ -365,6 +399,12 @@ async fn channel_messages_outcome(
 
     interpret_channel_messages_response(upstream_status, retry_after.as_deref(), body)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_323_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_323_1!(pub);
 
 /// Interpret the upstream `GET /channels/{id}/messages` response (#5702).
 ///
@@ -373,7 +413,9 @@ async fn channel_messages_outcome(
 /// as a successful, empty-looking message list. Non-2xx statuses now propagate
 /// with their retry hint even when the body never decoded as JSON (`body` is
 /// `None`, #5787), and a success must carry a JSON array.
-fn interpret_channel_messages_response(
+macro_rules! __adk_probe_item_376_1 {
+    ($__vis0:vis) => {
+$__vis0 fn interpret_channel_messages_response(
     upstream_status: StatusCode,
     retry_after: Option<&str>,
     body: Option<Value>,
@@ -420,6 +462,12 @@ fn interpret_channel_messages_response(
 
     Ok(body)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_376_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_376_1!(pub);
 
 /// Normalize a `Retry-After` header to seconds (#5787).
 ///
@@ -455,7 +503,9 @@ fn json_retry_after_seconds(value: &Value) -> Option<f64> {
 /// Snowflake validator — Discord IDs are decimal u64. Anything else is
 /// dropped so a caller cannot smuggle extra `&key=value` segments through the
 /// `before` / `after` parameters.
-fn snowflake_or_none(value: &String) -> Option<String> {
+macro_rules! __adk_probe_item_458_1 {
+    ($__vis0:vis) => {
+$__vis0 fn snowflake_or_none(value: &String) -> Option<String> {
     let trimmed = value.trim();
     if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
         Some(trimmed.to_string())
@@ -463,6 +513,12 @@ fn snowflake_or_none(value: &String) -> Option<String> {
         None
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_458_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_458_1!(pub);
 
 /// GET /api/discord/channels/:id
 ///

@@ -117,9 +117,17 @@ fn validate_inventory(endpoints: &[EndpointDoc]) {
     }
 }
 
-pub(super) fn all_endpoints() -> &'static [EndpointDoc] {
+macro_rules! __adk_probe_item_120_1 {
+    ($__vis0:vis) => {
+$__vis0 fn all_endpoints() -> &'static [EndpointDoc] {
     &ENDPOINTS
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_120_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_120_1!(pub);
 
 #[cfg(test)]
 #[path = "inventory/endpoints_tests.rs"]

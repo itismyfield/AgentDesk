@@ -5,13 +5,21 @@ use sqlx::PgPool;
 use super::super::{MessageOutboxFailureAction, PendingMessageOutboxRow};
 use crate::services::message_outbox::routine_incident::{self, Lease};
 
+macro_rules! __adk_probe_item_9_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, PartialEq, Eq)]
-enum Outcome {
+$__vis0 enum Outcome {
     Ack(String),
     /// Refused before any Discord request was made.
     NotSent,
     MayHaveSent,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_9_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_9_1!(pub);
 
 /// Statuses the send path returns before it reaches Discord; 403 and 404 are its target and
 /// source refusals, and Discord's own 403 or 404 creates no message either.
@@ -50,7 +58,9 @@ fn outcome(status: &str, body: &str) -> Outcome {
     }
 }
 
-pub(in crate::server) async fn deliver<F, Fut>(
+macro_rules! __adk_probe_item_53_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn deliver<F, Fut>(
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
     send: F,
@@ -111,6 +121,12 @@ pub(in crate::server) async fn deliver<F, Fut>(
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_53_1!(pub(in crate::server));
+#[cfg(feature = "test-support")]
+__adk_probe_item_53_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

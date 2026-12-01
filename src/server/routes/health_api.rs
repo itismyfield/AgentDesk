@@ -18,7 +18,10 @@ use crate::services::{disk_monitor, health_diagnostics};
 
 use super::AppState;
 
+#[cfg(not(feature = "test-support"))]
 mod db_collection;
+#[cfg(feature = "test-support")]
+pub mod db_collection;
 #[cfg(test)]
 mod db_deadline_tests;
 #[cfg(test)]
@@ -26,13 +29,28 @@ mod host_guard_tests;
 #[cfg(all(test, unix))]
 mod presence_unknown_tests;
 /// Disclosure rules for the unauthenticated `/api/health` body.
+#[cfg(not(feature = "test-support"))]
 mod public_projection;
+#[cfg(feature = "test-support")]
+pub mod public_projection;
+#[cfg(not(feature = "test-support"))]
 mod response;
+#[cfg(feature = "test-support")]
+pub mod response;
+#[cfg(not(feature = "test-support"))]
 mod runtime_profile;
+#[cfg(feature = "test-support")]
+pub mod runtime_profile;
+#[cfg(not(feature = "test-support"))]
 mod session_repair;
+#[cfg(feature = "test-support")]
+pub mod session_repair;
 #[cfg(all(test, unix))]
 mod unread_tail_attribution_tests;
+#[cfg(not(feature = "test-support"))]
 mod writer_readiness;
+#[cfg(feature = "test-support")]
+pub mod writer_readiness;
 use public_projection::public_health_json;
 use runtime_profile::attach_runtime_profile;
 
@@ -121,7 +139,9 @@ pub(super) fn read_rejection(
 
 /// `fully_recovered` tracks startup/recovery completion only; live degradation is
 /// reported by `status` and `degraded_reasons`, so operators can tell the two apart.
-fn compute_fully_recovered(
+macro_rules! __adk_probe_item_124_1 {
+    ($__vis0:vis) => {
+$__vis0 fn compute_fully_recovered(
     snapshot_fully_recovered: bool,
     status: health::HealthStatus,
     degraded_reasons: &[serde_json::Value],
@@ -129,6 +149,12 @@ fn compute_fully_recovered(
     let _ = (status, degraded_reasons);
     snapshot_fully_recovered
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_124_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_124_1!(pub);
 
 fn provider_deferred_hooks_backlog_recovered(
     live_deferred_hooks: u64,
@@ -296,8 +322,10 @@ fn stale_mailbox_repair_applied(
 
 /// Whether the optional mailbox-registry purge may run after a stale-mailbox
 /// repair, and the skip reason to report when it may not.
+macro_rules! __adk_probe_item_300_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RegistryPurgeDecision {
+$__vis0 enum RegistryPurgeDecision {
     /// `purge` was not requested — report nothing.
     NotRequested,
     /// Repair fully applied (no residual inflight/session/token evidence) —
@@ -306,8 +334,16 @@ enum RegistryPurgeDecision {
     /// Purge requested but the repair did not fully apply — refuse.
     Skip(&'static str),
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_300_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_300_1!(pub);
 
-fn registry_purge_decision(purge_requested: bool, repair_status: &str) -> RegistryPurgeDecision {
+macro_rules! __adk_probe_item_310_1 {
+    ($__vis0:vis) => {
+$__vis0 fn registry_purge_decision(purge_requested: bool, repair_status: &str) -> RegistryPurgeDecision {
     if !purge_requested {
         return RegistryPurgeDecision::NotRequested;
     }
@@ -317,6 +353,12 @@ fn registry_purge_decision(purge_requested: bool, repair_status: &str) -> Regist
         RegistryPurgeDecision::Skip("repair_not_fully_applied")
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_310_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_310_1!(pub);
 
 /// Build the `opencode` warm-pool diagnostics block: counts only, plus the redacted
 /// per-server array when `detailed`. `None` (field omitted) when no resident server exists.

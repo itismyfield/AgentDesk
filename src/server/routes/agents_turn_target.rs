@@ -85,7 +85,9 @@ fn target_error(
     (status, Json(json!({"ok": false, "error": message.into()})))
 }
 
-fn resolve_direct_bound_target(
+macro_rules! __adk_probe_item_88_1 {
+    ($__vis0:vis) => {
+$__vis0 fn resolve_direct_bound_target(
     bindings: &crate::db::agents::AgentChannelBindings,
     id: &str,
     provider_override: Option<&str>,
@@ -164,6 +166,12 @@ fn resolve_direct_bound_target(
         thread: None,
     })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_88_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_88_1!(pub);
 
 /// The start metadata with the body's `origin_id` in place, or the 400 that refuses it.
 pub(super) fn start_metadata(

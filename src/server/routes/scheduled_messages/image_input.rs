@@ -35,7 +35,15 @@ pub struct CreateScheduledMessageBody {
     pub on_context_failure: Option<String>,
 }
 
-pub(super) const BODY_LIMIT: usize = 12 * 1024 * 1024;
+macro_rules! __adk_probe_item_38_1 {
+    ($__vis0:vis) => {
+$__vis0 const BODY_LIMIT: usize = 12 * 1024 * 1024;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_38_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_38_1!(pub);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -49,7 +57,9 @@ fn invalid(message: &str) -> AppError {
     app_error(StatusCode::BAD_REQUEST, message)
 }
 
-pub(super) fn decode(
+macro_rules! __adk_probe_item_52_1 {
+    ($__vis0:vis) => {
+$__vis0 fn decode(
     value: Option<&JsonValue>,
 ) -> Result<Option<crate::db::scheduled_messages::ScheduledMessageImageAttachment>, AppError> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
@@ -96,6 +106,12 @@ pub(super) fn decode(
         },
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_52_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_52_1!(pub);
 
 pub(super) fn reject_mixed(has_provider_targets: bool) -> Result<(), AppError> {
     if has_provider_targets {
@@ -106,15 +122,25 @@ pub(super) fn reject_mixed(has_provider_targets: bool) -> Result<(), AppError> {
     Ok(())
 }
 
-pub(super) struct Context<'a> {
+macro_rules! __adk_probe_item_109_1 {
+    ($__vis0:vis) => {
+$__vis0 struct Context<'a> {
     pub kind: &'a str,
     pub target: Option<&'a str>,
     pub providers: bool,
     pub content: &'a str,
     pub mentions: &'a [String],
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_109_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_109_1!(pub);
 
-pub(super) fn validate_context(context: Context<'_>) -> Result<(), AppError> {
+macro_rules! __adk_probe_item_117_1 {
+    ($__vis0:vis) => {
+$__vis0 fn validate_context(context: Context<'_>) -> Result<(), AppError> {
     if context.kind != crate::db::scheduled_messages::KIND_PUSH {
         return Err(invalid("imageAttachment is only valid for push delivery"));
     }
@@ -139,6 +165,12 @@ pub(super) fn validate_context(context: Context<'_>) -> Result<(), AppError> {
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_117_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_117_1!(pub);
 
 pub(super) fn extract<T: 'static>(
     body: Result<axum::Json<T>, axum::extract::rejection::JsonRejection>,
@@ -169,7 +201,9 @@ fn data_error_detail(error: &axum::extract::rejection::JsonRejection) -> Option<
 
 /// Field-level serde detail, withheld whenever it touches imageAttachment so base64 never echoes.
 /// Client literals ("…" strings, `…` values) become `<redacted>`; `field` names, paths and types stay.
-fn redacted_detail(detail: &str) -> Option<String> {
+macro_rules! __adk_probe_item_172_1 {
+    ($__vis0:vis) => {
+$__vis0 fn redacted_detail(detail: &str) -> Option<String> {
     if detail.contains("imageAttachment") || detail.contains("dataBase64") {
         return None;
     }
@@ -205,6 +239,12 @@ fn redacted_detail(detail: &str) -> Option<String> {
     }
     Some(out.chars().take(200).collect())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_172_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_172_1!(pub);
 
 #[cfg(test)]
 #[path = "image_activation_tests.rs"]

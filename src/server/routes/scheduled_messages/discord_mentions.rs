@@ -32,7 +32,9 @@ pub(super) fn parse_patch_value(
         })
 }
 
-pub(super) fn validate_user_ids(
+macro_rules! __adk_probe_item_35_1 {
+    ($__vis0:vis) => {
+$__vis0 fn validate_user_ids(
     user_ids: &[String],
     delivery_kind: &str,
 ) -> Result<Vec<String>, AppError> {
@@ -58,8 +60,16 @@ pub(super) fn validate_user_ids(
         app_error(StatusCode::BAD_REQUEST, message)
     })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_35_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_35_1!(pub);
 
-pub(super) fn effective_user_ids(
+macro_rules! __adk_probe_item_62_1 {
+    ($__vis0:vis) => {
+$__vis0 fn effective_user_ids(
     requested: &[String],
     delivery_kind: &str,
     required: &[String],
@@ -77,6 +87,12 @@ pub(super) fn effective_user_ids(
     }
     validate_user_ids(&combined, delivery_kind)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_62_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_62_1!(pub);
 
 pub(super) fn validate_rendered_content_length(
     content: &str,

@@ -101,8 +101,10 @@ async fn refuse_unrunnable_choice(
 }
 
 /// A listed routine with its newest run (`null` before the first run).
+macro_rules! __adk_probe_item_105_1 {
+    ($__vis0:vis) => {
 #[derive(serde::Serialize)]
-struct RoutineListItem {
+$__vis0 struct RoutineListItem {
     #[serde(flatten)]
     routine: RoutineRecord,
     #[serde(flatten)]
@@ -111,6 +113,12 @@ struct RoutineListItem {
     provider: Value,
     last_run: Option<RoutineRunRecord>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_105_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_105_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

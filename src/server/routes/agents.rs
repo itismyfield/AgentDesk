@@ -465,8 +465,10 @@ fn tmux_relay_adoption_json(
     }))
 }
 
+macro_rules! __adk_probe_item_469_1 {
+    ($__vis0:vis) => {
 #[cfg(unix)]
-fn classify_tmux_relay_adoption_state(
+$__vis0 fn classify_tmux_relay_adoption_state(
     pane_liveness: crate::services::platform::tmux::PaneLiveness,
     tmux_session_exists: bool,
     watcher_attached: bool,
@@ -487,6 +489,12 @@ fn classify_tmux_relay_adoption_state(
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_469_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_469_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

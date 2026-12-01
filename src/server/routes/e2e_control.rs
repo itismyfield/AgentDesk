@@ -42,13 +42,23 @@ fn require_allowed_channel(channel_id: u64) -> AppResult<()> {
     }
 }
 
-fn parse_provider(raw: &str) -> AppResult<ProviderKind> {
+macro_rules! __adk_probe_item_45_1 {
+    ($__vis0:vis) => {
+$__vis0 fn parse_provider(raw: &str) -> AppResult<ProviderKind> {
     ProviderKind::from_str(raw)
         .filter(ProviderKind::is_supported)
         .ok_or_else(|| AppError::bad_request("invalid provider"))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_45_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_45_1!(pub);
 
-fn parse_snowflake<T>(raw: &str, label: &str, constructor: impl FnOnce(u64) -> T) -> AppResult<T> {
+macro_rules! __adk_probe_item_51_1 {
+    ($__vis0:vis) => {
+$__vis0 fn parse_snowflake<T>(raw: &str, label: &str, constructor: impl FnOnce(u64) -> T) -> AppResult<T> {
     let id = raw
         .parse::<u64>()
         .ok()
@@ -56,6 +66,12 @@ fn parse_snowflake<T>(raw: &str, label: &str, constructor: impl FnOnce(u64) -> T
         .ok_or_else(|| AppError::bad_request(format!("invalid {label}")))?;
     Ok(constructor(id))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_51_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_51_1!(pub);
 
 pub(crate) async fn delete_discord_message(
     State(state): State<AppState>,

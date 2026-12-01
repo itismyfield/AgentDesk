@@ -34,7 +34,15 @@ const MEMORY_MEMENTO_CONSOLIDATION_STARTUP_STAGGER: Duration = Duration::from_se
 /// the 30d cadence has elapsed). Pool-less. Implemented since #1092 but never
 /// wired into the live scheduler — registered here so the disk-full prevention
 /// from #3231 actually runs.
-pub(super) struct StorageTargetSweepJob;
+macro_rules! __adk_probe_item_37_1 {
+    ($__vis0:vis) => {
+$__vis0 struct StorageTargetSweepJob;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_37_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_37_1!(pub);
 
 impl MaintenanceJob for StorageTargetSweepJob {
     fn name(&self) -> &'static str {
@@ -68,7 +76,15 @@ impl MaintenanceJob for StorageTargetSweepJob {
 /// keep-set, and the 30-min freshness gate (#3231). This wrapper only
 /// schedules it; it does not weaken any guard. Needs the PG pool for the
 /// active-dispatch / resumable-session keep-set.
-pub(super) struct StorageWorktreeOrphanSweepJob;
+macro_rules! __adk_probe_item_71_1 {
+    ($__vis0:vis) => {
+$__vis0 struct StorageWorktreeOrphanSweepJob;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_71_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_71_1!(pub);
 
 impl MaintenanceJob for StorageWorktreeOrphanSweepJob {
     fn name(&self) -> &'static str {
@@ -98,7 +114,15 @@ impl MaintenanceJob for StorageWorktreeOrphanSweepJob {
 /// canonical root against `/private/tmp`, applies the basename whitelist and
 /// activity-age gate, and fails closed when a live tmux owner cannot be ruled
 /// out. This wrapper only schedules that guarded implementation.
-pub(super) struct StorageTmpPipelineSweepJob;
+macro_rules! __adk_probe_item_101_1 {
+    ($__vis0:vis) => {
+$__vis0 struct StorageTmpPipelineSweepJob;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_101_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_101_1!(pub);
 
 impl MaintenanceJob for StorageTmpPipelineSweepJob {
     fn name(&self) -> &'static str {
@@ -126,7 +150,15 @@ impl MaintenanceJob for StorageTmpPipelineSweepJob {
 /// #3231 — weekly hang-dump cleanup. Reuses the verbatim logic in
 /// `services::maintenance::jobs::hang_dump_cleanup` (deletes `adk-hang-*.txt`
 /// older than 14 days from `logs/`). Pool-less.
-pub(super) struct StorageHangDumpCleanupJob;
+macro_rules! __adk_probe_item_129_1 {
+    ($__vis0:vis) => {
+$__vis0 struct StorageHangDumpCleanupJob;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_129_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_129_1!(pub);
 
 impl MaintenanceJob for StorageHangDumpCleanupJob {
     fn name(&self) -> &'static str {
@@ -156,7 +188,15 @@ impl MaintenanceJob for StorageHangDumpCleanupJob {
 /// PG-only; the live scheduler always has a pool — the
 /// `ServerWorkerId::MaintenanceScheduler` arm in `worker_registry.rs` skips the
 /// whole worker when none is available — so no skip branch is needed here.
-pub(super) struct StorageDbRetentionJob;
+macro_rules! __adk_probe_item_159_1 {
+    ($__vis0:vis) => {
+$__vis0 struct StorageDbRetentionJob;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_159_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_159_1!(pub);
 
 impl MaintenanceJob for StorageDbRetentionJob {
     fn name(&self) -> &'static str {
@@ -189,7 +229,15 @@ impl MaintenanceJob for StorageDbRetentionJob {
 /// `services::maintenance::jobs::memento_consolidation::run` verbatim;
 /// self-skips when memento is not configured, so registration is
 /// unconditional. Pool-less.
-pub(super) struct MemoryMementoConsolidationJob;
+macro_rules! __adk_probe_item_192_1 {
+    ($__vis0:vis) => {
+$__vis0 struct MemoryMementoConsolidationJob;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_192_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_192_1!(pub);
 
 impl MaintenanceJob for MemoryMementoConsolidationJob {
     fn name(&self) -> &'static str {

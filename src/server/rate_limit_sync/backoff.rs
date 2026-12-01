@@ -10,18 +10,42 @@
 //! keeps the base cadence and that pressure stays observable.
 use std::time::{Duration, Instant};
 
-pub(crate) const RATE_LIMIT_SYNC_BASE_INTERVAL: Duration = Duration::from_secs(120);
-pub(crate) const RATE_LIMIT_SYNC_MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
+macro_rules! __adk_probe_item_13_1 {
+    ($__vis0:vis) => {
+$__vis0 const RATE_LIMIT_SYNC_BASE_INTERVAL: Duration = Duration::from_secs(120);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_13_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_13_1!(pub);
+macro_rules! __adk_probe_item_14_1 {
+    ($__vis0:vis) => {
+$__vis0 const RATE_LIMIT_SYNC_MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_14_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_14_1!(pub);
 
 /// Typed error returned by the Claude usage fetchers on HTTP 429 so the loop can tell it from
 /// other failures (via `anyhow::Error::downcast_ref`). `buckets` carries whatever
 /// `anthropic-ratelimit-*` telemetry the 429 itself advertised, so scheduling a retry never costs
 /// that observation.
+macro_rules! __adk_probe_item_21_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ClaudeUsageRateLimited {
+$__vis0 struct ClaudeUsageRateLimited {
     pub(crate) retry_after: Option<Duration>,
     pub(crate) buckets: Vec<serde_json::Value>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_21_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_21_1!(pub);
 
 impl std::fmt::Display for ClaudeUsageRateLimited {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -38,7 +62,9 @@ impl std::error::Error for ClaudeUsageRateLimited {}
 /// Parses an HTTP `Retry-After`: delta-seconds or an HTTP-date (RFC 7231 IMF-fixdate, which
 /// `chrono`'s RFC 2822 parser accepts). `now` is injected so date forms are testable; unparseable
 /// or past values return `None`.
-pub(crate) fn parse_retry_after(
+macro_rules! __adk_probe_item_41_1 {
+    ($__vis0:vis) => {
+$__vis0 fn parse_retry_after(
     value: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Option<Duration> {
@@ -53,17 +79,33 @@ pub(crate) fn parse_retry_after(
     let delta = at.with_timezone(&chrono::Utc) - now;
     delta.to_std().ok()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_41_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_41_1!(pub);
 
 /// Outcome of one Claude rate-limit fetch, as classified by the loop.
+macro_rules! __adk_probe_item_59_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ClaudeSyncOutcome {
+$__vis0 enum ClaudeSyncOutcome {
     Success,
     RateLimited { retry_after: Option<Duration> },
     OtherError,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_59_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_59_1!(pub);
 
+macro_rules! __adk_probe_item_66_1 {
+    ($__vis0:vis) => {
 #[derive(Debug)]
-pub(crate) struct ClaudeSyncBackoff {
+$__vis0 struct ClaudeSyncBackoff {
     base: Duration,
     max: Duration,
     /// Exponential delay for the *next* 429 without an above-base `Retry-After`.
@@ -71,6 +113,12 @@ pub(crate) struct ClaudeSyncBackoff {
     consecutive_rate_limits: u32,
     not_before: Option<Instant>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_66_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_66_1!(pub);
 
 impl ClaudeSyncBackoff {
     pub(crate) fn new(base: Duration, max: Duration) -> Self {

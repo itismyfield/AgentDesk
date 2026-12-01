@@ -14,7 +14,10 @@ use std::sync::{
 };
 use std::time::{Duration as StdDuration, Instant};
 
+#[cfg(not(feature = "test-support"))]
 mod single_flight;
+#[cfg(feature = "test-support")]
+pub mod single_flight;
 
 use super::AppState;
 use crate::error::{AppError, AppResult};
@@ -41,20 +44,44 @@ pub struct TokenAnalyticsQuery {
 /// A token-analytics scan of `~/.claude/projects` + `~/.codex/sessions` takes
 /// 17-84 s, so entries are kept per period (7d / 30d / 90d) and served stale
 /// past this TTL while one background scan refreshes them.
-const TOKEN_ANALYTICS_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
+macro_rules! __adk_probe_item_44_1 {
+    ($__vis0:vis) => {
+$__vis0 const TOKEN_ANALYTICS_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_44_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_44_1!(pub);
 
-struct CachedAnalytics {
+macro_rules! __adk_probe_item_46_1 {
+    ($__vis0:vis) => {
+$__vis0 struct CachedAnalytics {
     cached_at: Instant,
     refresh_generation: u64,
     data: Arc<receipt::TokenAnalyticsData>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_46_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_46_1!(pub);
 
 static TOKEN_ANALYTICS_CACHE: OnceLock<Mutex<HashMap<String, CachedAnalytics>>> = OnceLock::new();
 static TOKEN_ANALYTICS_REFRESH_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-fn token_analytics_cache() -> &'static Mutex<HashMap<String, CachedAnalytics>> {
+macro_rules! __adk_probe_item_55_1 {
+    ($__vis0:vis) => {
+$__vis0 fn token_analytics_cache() -> &'static Mutex<HashMap<String, CachedAnalytics>> {
     TOKEN_ANALYTICS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_55_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_55_1!(pub);
 
 static TOKEN_ANALYTICS_COLLECT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
 
@@ -78,13 +105,23 @@ impl CacheState {
     }
 }
 
-pub(crate) struct TokenAnalyticsCacheResult {
+macro_rules! __adk_probe_item_81_1 {
+    ($__vis0:vis) => {
+$__vis0 struct TokenAnalyticsCacheResult {
     pub(crate) data: Arc<receipt::TokenAnalyticsData>,
     pub(crate) cache_state: CacheState,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_81_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_81_1!(pub);
 
 /// The cached entry and whether it is still within the TTL.
-fn read_cached_token_analytics(period: &str) -> Option<(Arc<receipt::TokenAnalyticsData>, bool)> {
+macro_rules! __adk_probe_item_87_1 {
+    ($__vis0:vis) => {
+$__vis0 fn read_cached_token_analytics(period: &str) -> Option<(Arc<receipt::TokenAnalyticsData>, bool)> {
     let cache = token_analytics_cache().lock().ok()?;
     let entry = cache.get(period)?;
     Some((
@@ -92,6 +129,12 @@ fn read_cached_token_analytics(period: &str) -> Option<(Arc<receipt::TokenAnalyt
         entry.cached_at.elapsed() <= TOKEN_ANALYTICS_CACHE_TTL,
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_87_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_87_1!(pub);
 
 fn cached_token_analytics_refresh_generation(period: &str) -> u64 {
     token_analytics_cache()
@@ -160,7 +203,9 @@ fn scan_token_analytics(
     receipt::collect_token_analytics(start, now, &label, &period)
 }
 
-async fn cached_or_collect_token_analytics_using<Collect>(
+macro_rules! __adk_probe_item_163_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn cached_or_collect_token_analytics_using<Collect>(
     period_id: &str,
     days: i64,
     label: &str,
@@ -206,6 +251,12 @@ where
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_163_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_163_1!(pub);
 
 async fn collect_token_analytics_with_lock(
     period_id: &str,
@@ -225,7 +276,9 @@ async fn collect_token_analytics_with_lock(
     .await
 }
 
-async fn collect_token_analytics_with_lock_using<Collect>(
+macro_rules! __adk_probe_item_228_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn collect_token_analytics_with_lock_using<Collect>(
     period_id: &str,
     days: i64,
     label: &str,
@@ -268,6 +321,12 @@ where
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_228_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_228_1!(pub);
 
 async fn collect_token_analytics_under_lock<Collect>(
     period_id: String,
@@ -385,25 +444,59 @@ pub async fn prewarm_token_analytics_cache() {
 /// `/api/receipt` keeps one entry per period, valid only for the window start it
 /// was collected for (a new day or rate-limit window misses); past this TTL the
 /// entry is served stale while one background collect refreshes it.
-const RECEIPT_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
+macro_rules! __adk_probe_item_388_1 {
+    ($__vis0:vis) => {
+$__vis0 const RECEIPT_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_388_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_388_1!(pub);
 
-struct CachedReceipt {
+macro_rules! __adk_probe_item_390_1 {
+    ($__vis0:vis) => {
+$__vis0 struct CachedReceipt {
     window: i64,
     cached_at: Instant,
     data: Arc<receipt::ReceiptData>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_390_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_390_1!(pub);
 
-static RECEIPT_CACHE: LazyLock<Mutex<HashMap<&'static str, CachedReceipt>>> =
+macro_rules! __adk_probe_item_396_1 {
+    ($__vis0:vis) => {
+$__vis0 static RECEIPT_CACHE: LazyLock<Mutex<HashMap<&'static str, CachedReceipt>>> =
     LazyLock::new(Default::default);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_396_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_396_1!(pub);
 static RECEIPT_COLLECT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
 
 /// Minute precision keeps the rolling fallback windows (`now - N days`) shareable.
-fn receipt_window(start: chrono::DateTime<chrono::Utc>) -> i64 {
+macro_rules! __adk_probe_item_401_1 {
+    ($__vis0:vis) => {
+$__vis0 fn receipt_window(start: chrono::DateTime<chrono::Utc>) -> i64 {
     start.timestamp().div_euclid(60)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_401_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_401_1!(pub);
 
 /// The period's entry if it covers `window`, and whether it is within the TTL.
-fn read_cached_receipt(period_id: &str, window: i64) -> Option<(Arc<receipt::ReceiptData>, bool)> {
+macro_rules! __adk_probe_item_406_1 {
+    ($__vis0:vis) => {
+$__vis0 fn read_cached_receipt(period_id: &str, window: i64) -> Option<(Arc<receipt::ReceiptData>, bool)> {
     let cache = RECEIPT_CACHE.lock().ok()?;
     let entry = cache
         .get(period_id)
@@ -413,6 +506,12 @@ fn read_cached_receipt(period_id: &str, window: i64) -> Option<(Arc<receipt::Rec
         entry.cached_at.elapsed() <= RECEIPT_CACHE_TTL,
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_406_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_406_1!(pub);
 
 fn write_cached_receipt(period_id: &'static str, window: i64, data: Arc<receipt::ReceiptData>) {
     if let Ok(mut cache) = RECEIPT_CACHE.lock() {
@@ -429,7 +528,9 @@ fn write_cached_receipt(period_id: &'static str, window: i64, data: Arc<receipt:
 
 /// Cache-or-collect for one receipt window. Misses and stale refreshes run
 /// single-flight in a detached task, so an aborted request still fills it.
-async fn cached_or_collect_receipt_using<Collect>(
+macro_rules! __adk_probe_item_432_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn cached_or_collect_receipt_using<Collect>(
     period_id: &'static str,
     start: chrono::DateTime<chrono::Utc>,
     now: chrono::DateTime<chrono::Utc>,
@@ -481,6 +582,12 @@ where
             .map_err(|error| format!("collection failed: {error}"))?,
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_432_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_432_1!(pub);
 
 /// GET /api/receipt?period=month
 pub async fn get_receipt(
@@ -611,7 +718,9 @@ pub async fn get_token_analytics(
     )
 }
 
-fn build_token_analytics_response(
+macro_rules! __adk_probe_item_614_1 {
+    ($__vis0:vis) => {
+$__vis0 fn build_token_analytics_response(
     data: &receipt::TokenAnalyticsData,
     period_id: &str,
     elapsed_ms: u128,
@@ -642,8 +751,16 @@ fn build_token_analytics_response(
     );
     response
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_614_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_614_1!(pub);
 
-fn parse_token_analytics_fresh_param(value: Option<&str>) -> bool {
+macro_rules! __adk_probe_item_646_1 {
+    ($__vis0:vis) => {
+$__vis0 fn parse_token_analytics_fresh_param(value: Option<&str>) -> bool {
     matches!(
         value
             .map(str::trim)
@@ -652,6 +769,12 @@ fn parse_token_analytics_fresh_param(value: Option<&str>) -> bool {
         Some("1" | "true" | "yes" | "y" | "on")
     )
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_646_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_646_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

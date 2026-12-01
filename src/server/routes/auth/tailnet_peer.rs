@@ -19,7 +19,9 @@ pub(in crate::server::routes) fn is_tailnet_peer(peer: Option<SocketAddr>) -> bo
     }
 }
 
-pub(super) fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {
+macro_rules! __adk_probe_item_22_1 {
+    ($__vis0:vis) => {
+$__vis0 fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {
     if !is_tailnet_peer(peer) {
         return false;
     }
@@ -32,6 +34,12 @@ pub(super) fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {
         _ => false,
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_22_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_22_1!(pub);
 
 #[cfg(test)]
 #[path = "tailnet_peer_tests.rs"]

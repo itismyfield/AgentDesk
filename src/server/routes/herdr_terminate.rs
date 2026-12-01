@@ -36,7 +36,9 @@ fn refused(status: StatusCode, result: &str, detail: &str) -> Reply {
 
 /// Peer, browser origin, principal, switch, body, dependencies, then the adapter: nothing before
 /// the switch reads PG, the runtime registry or Herdr.
-pub(super) async fn terminate(
+macro_rules! __adk_probe_item_39_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn terminate(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     principal: Option<Extension<RequestPrincipal>>,
@@ -104,15 +106,29 @@ pub(super) async fn terminate(
     });
     (status, Json(reply))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_39_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_39_1!(pub);
 
 /// Only a retire is success; a run that cannot say what it left is a server error.
-fn status_of(result: &str) -> StatusCode {
+macro_rules! __adk_probe_item_109_1 {
+    ($__vis0:vis) => {
+$__vis0 fn status_of(result: &str) -> StatusCode {
     match result {
         "retired" => StatusCode::OK,
         "indeterminate" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::CONFLICT,
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_109_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_109_1!(pub);
 
 #[cfg(test)]
 #[path = "herdr_terminate_tests.rs"]

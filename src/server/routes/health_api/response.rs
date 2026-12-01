@@ -24,7 +24,9 @@ pub(super) async fn health_response(state: &AppState, detailed: bool) -> Respons
 
 /// The registry arm; `snapshot` runs alongside the initial reads, then the late reads use
 /// whatever time it left before `deadline`.
-pub(super) async fn registry_response(
+macro_rules! __adk_probe_item_27_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn registry_response(
     state: &AppState,
     registry: &health::HealthRegistry,
     detailed: bool,
@@ -40,6 +42,12 @@ pub(super) async fn registry_response(
         db_collection::read_initial_alongside(state, deadline, alongside).await;
     assemble(state, detailed, initial, Some((registry, snapshot))).await
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_27_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_27_1!(pub);
 
 type Snapshot<'a> = (
     &'a health::HealthRegistry,
@@ -415,7 +423,9 @@ async fn assemble(
     }
 }
 
-fn attach_test_instance(
+macro_rules! __adk_probe_item_418_1 {
+    ($__vis0:vis) => {
+$__vis0 fn attach_test_instance(
     json: &mut serde_json::Value,
     witness: Result<Option<serde_json::Value>, String>,
 ) -> bool {
@@ -439,12 +449,26 @@ fn attach_test_instance(
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_418_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_418_1!(pub);
 
 /// Random once per process, so a changed value proves the server restarted.
 /// Detail-only: `public_health_json` does not allowlist it.
-fn boot_incarnation() -> &'static str {
+macro_rules! __adk_probe_item_445_1 {
+    ($__vis0:vis) => {
+$__vis0 fn boot_incarnation() -> &'static str {
     &crate::services::process_boot::initialize().id
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_445_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_445_1!(pub);
 
 #[cfg(test)]
 #[path = "kv_gate_tests.rs"]

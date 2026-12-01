@@ -8,7 +8,10 @@ use serde_json::json;
 use sqlx::Row;
 use std::collections::BTreeSet;
 
+#[cfg(not(feature = "test-support"))]
 mod issue_duplicate;
+#[cfg(feature = "test-support")]
+pub mod issue_duplicate;
 
 use super::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -71,7 +74,9 @@ fn normalize_string_list(values: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn normalize_block_on_issue_numbers(body: &CreateIssueBody) -> Result<Vec<i64>, String> {
+macro_rules! __adk_probe_item_74_1 {
+    ($__vis0:vis) => {
+$__vis0 fn normalize_block_on_issue_numbers(body: &CreateIssueBody) -> Result<Vec<i64>, String> {
     let Some(items) = body.block_on.as_ref() else {
         return Ok(Vec::new());
     };
@@ -85,13 +90,21 @@ fn normalize_block_on_issue_numbers(body: &CreateIssueBody) -> Result<Vec<i64>, 
     }
     Ok(numbers.into_iter().collect())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_74_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_74_1!(pub);
 
 fn issue_metadata_json(block_on_issue_numbers: &[i64]) -> Option<String> {
     (!block_on_issue_numbers.is_empty())
         .then(|| json!({ "depends_on": block_on_issue_numbers }).to_string())
 }
 
-fn issue_kanban_sync_options(
+macro_rules! __adk_probe_item_94_1 {
+    ($__vis0:vis) => {
+$__vis0 fn issue_kanban_sync_options(
     agent_id: Option<String>,
     applied_labels: &[String],
     block_on_issue_numbers: &[i64],
@@ -103,6 +116,12 @@ fn issue_kanban_sync_options(
         status_on_create: Some("backlog".to_string()),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_94_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_94_1!(pub);
 
 fn resolve_issue_repo(input: &str) -> Result<String, String> {
     let repo = input.trim();
@@ -143,7 +162,9 @@ fn render_dependency_line(value: &IssueDependencyInput) -> Option<String> {
     }
 }
 
-fn build_pmd_issue_body(body: &CreateIssueBody) -> Result<String, String> {
+macro_rules! __adk_probe_item_146_1 {
+    ($__vis0:vis) => {
+$__vis0 fn build_pmd_issue_body(body: &CreateIssueBody) -> Result<String, String> {
     let background =
         trim_non_empty(&body.background).ok_or_else(|| "background is required".to_string())?;
     let content = normalize_string_list(&body.content);
@@ -222,6 +243,12 @@ fn build_pmd_issue_body(body: &CreateIssueBody) -> Result<String, String> {
 
     Ok(lines.join("\n"))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_146_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_146_1!(pub);
 
 fn collect_issue_body_validation_errors(body: &CreateIssueBody) -> Vec<String> {
     let mut errors = Vec::new();

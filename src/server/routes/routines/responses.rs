@@ -9,7 +9,9 @@ use crate::services::routines::{
     DeleteRoutineResult, RoutineStore, is_resume_routine_requires_next_due_at,
 };
 
-pub(super) fn delete_routine_response(
+macro_rules! __adk_probe_item_12_1 {
+    ($__vis0:vis) => {
+$__vis0 fn delete_routine_response(
     routine_id: &str,
     result: DeleteRoutineResult,
 ) -> AppResult<(StatusCode, Json<Value>)> {
@@ -56,6 +58,12 @@ pub(super) fn delete_routine_response(
         )),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_12_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_12_1!(pub);
 
 pub(super) fn unprocessable(message: String) -> AppError {
     AppError::new(

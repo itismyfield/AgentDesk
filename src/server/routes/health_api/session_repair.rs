@@ -15,7 +15,9 @@ use axum::{
 use poise::serenity_prelude::ChannelId;
 use std::future::Future;
 
-pub(super) async fn with_session<E, F: Future<Output = Response>>(
+macro_rules! __adk_probe_item_18_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn with_session<E, F: Future<Output = Response>>(
     lookup: impl Future<Output = Result<Option<ChannelSessionState>, String>>,
     before: &impl serde::Serialize,
     before_watcher_inflight: &impl serde::Serialize,
@@ -73,6 +75,12 @@ pub(super) async fn with_session<E, F: Future<Output = Response>>(
     };
     repair(before_session_state, evidence).await
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_18_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_18_1!(pub);
 
 pub(super) fn idle_tmux_admits(
     registry_present: bool,
@@ -179,7 +187,9 @@ fn host_conflict(
         .into_response()
 }
 
-pub(super) fn tmux_refusal(
+macro_rules! __adk_probe_item_182_1 {
+    ($__vis0:vis) => {
+$__vis0 fn tmux_refusal(
     before: &impl serde::Serialize,
     before_watcher_inflight: &Option<health::WatcherStateSnapshot>,
 ) -> Response {
@@ -199,8 +209,16 @@ pub(super) fn tmux_refusal(
     )
         .into_response()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_182_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_182_1!(pub);
 
-pub(super) fn post_session(
+macro_rules! __adk_probe_item_203_1 {
+    ($__vis0:vis) => {
+$__vis0 fn post_session(
     result: Result<Option<ChannelSessionState>, String>,
 ) -> (Option<ChannelSessionState>, Option<String>) {
     match result {
@@ -208,8 +226,16 @@ pub(super) fn post_session(
         Err(error) => (None, Some(error)),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_203_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_203_1!(pub);
 
-pub(super) fn post_status(
+macro_rules! __adk_probe_item_212_1 {
+    ($__vis0:vis) => {
+$__vis0 fn post_status(
     residual_inflight: bool,
     residual_working_session: bool,
     disconnect_error: Option<&str>,
@@ -225,6 +251,12 @@ pub(super) fn post_status(
         "applied"
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_212_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_212_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

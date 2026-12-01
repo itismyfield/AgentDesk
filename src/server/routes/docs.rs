@@ -7,10 +7,19 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[cfg(not(feature = "test-support"))]
 mod group_response;
+#[cfg(feature = "test-support")]
+pub mod group_response;
 mod guides;
+#[cfg(not(feature = "test-support"))]
 mod inventory;
+#[cfg(feature = "test-support")]
+pub mod inventory;
+#[cfg(not(feature = "test-support"))]
 mod taxonomy;
+#[cfg(feature = "test-support")]
+pub mod taxonomy;
 
 #[cfg(test)]
 mod snapshot_tests;
@@ -128,7 +137,9 @@ pub async fn api_docs(Query(query): Query<ApiDocsQuery>) -> (StatusCode, Json<Va
 
 /// Core logic for the single-segment docs route, shared between the HTTP
 /// handler and the in-process CLI helper. Returns `(status, headers, body)`.
-fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Value) {
+macro_rules! __adk_probe_item_131_1 {
+    ($__vis0:vis) => {
+$__vis0 fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Value) {
     // #1443: long-form guide pages take precedence over group/category
     // resolution so callers can reach `/api/docs/card-lifecycle-ops` (etc.)
     // through the same single-segment route used by the rest of the docs
@@ -244,6 +255,12 @@ fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Va
         }),
     )
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_131_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_131_1!(pub);
 
 /// GET /api/docs/{group_or_category}
 ///

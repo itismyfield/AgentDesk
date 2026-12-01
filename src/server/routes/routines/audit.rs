@@ -1,10 +1,18 @@
 use crate::services::routines::DeleteRoutineResult;
 
+macro_rules! __adk_probe_item_4_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RoutineDeleteAuditLevel {
+$__vis0 enum RoutineDeleteAuditLevel {
     Info,
     Warn,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_4_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_4_1!(pub);
 
 #[derive(Debug, PartialEq, Eq)]
 struct RoutineDeleteAuditRecord {

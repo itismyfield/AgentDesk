@@ -1,6 +1,9 @@
 mod decision_route;
 mod tuning_aggregate;
+#[cfg(not(feature = "test-support"))]
 mod verdict_route;
+#[cfg(feature = "test-support")]
+pub mod verdict_route;
 
 pub use decision_route::submit_review_decision;
 pub use tuning_aggregate::aggregate_review_tuning;

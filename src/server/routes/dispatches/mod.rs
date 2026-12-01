@@ -1,4 +1,7 @@
+#[cfg(not(feature = "test-support"))]
 mod crud;
+#[cfg(feature = "test-support")]
+pub mod crud;
 pub(crate) mod discord_delivery;
 mod outbox;
 pub(crate) mod thread_reuse;

@@ -55,7 +55,9 @@ fn envelope(text: &str) -> Option<(String, String)> {
     Some((label, lines.get(1..)?.join("\n")))
 }
 
-pub(super) fn notice_line(source: Option<&str>, text: &str) -> Option<String> {
+macro_rules! __adk_probe_item_58_1 {
+    ($__vis0:vis) => {
+$__vis0 fn notice_line(source: Option<&str>, text: &str) -> Option<String> {
     if source.map(str::trim) != Some("imessage") {
         return None;
     }
@@ -66,6 +68,12 @@ pub(super) fn notice_line(source: Option<&str>, text: &str) -> Option<String> {
         .join(" ");
     Some(crate::services::discord::session_notice::input_notice::input_notice_line(&text))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_58_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_58_1!(pub);
 
 pub(super) fn not_echoed(line: Option<&str>, channel: u64, identity: &str, status: &str) {
     if line.is_some() {

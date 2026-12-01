@@ -27,7 +27,15 @@ use crate::services::turn_lifecycle::{
 
 // ── Query / Body types ─────────────────────────────────────────
 
-const MIXED_STATUS_FIELD_UPDATE_ERROR: &str = "PATCH /api/kanban-cards/{id} cannot combine status changes with metadata or other field updates. Send metadata/field updates in one request, then send a status-only PATCH request, or use POST /api/kanban-cards/{id}/transition for administrative force transitions.";
+macro_rules! __adk_probe_item_30_1 {
+    ($__vis0:vis) => {
+$__vis0 const MIXED_STATUS_FIELD_UPDATE_ERROR: &str = "PATCH /api/kanban-cards/{id} cannot combine status changes with metadata or other field updates. Send metadata/field updates in one request, then send a status-only PATCH request, or use POST /api/kanban-cards/{id}/transition for administrative force transitions.";
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_30_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_30_1!(pub);
 
 fn validate_update_card_fields(body: &UpdateCardBody) -> Result<bool, String> {
     let has_non_status_updates = body.title.is_some()
@@ -171,7 +179,9 @@ async fn cancel_turn_targets(
     }
 }
 
-pub(crate) async fn transition_card_to_backlog_with_cleanup(
+macro_rules! __adk_probe_item_174_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn transition_card_to_backlog_with_cleanup(
     state: &AppState,
     card_id: &str,
     source: &str,
@@ -224,6 +234,12 @@ pub(crate) async fn transition_card_to_backlog_with_cleanup(
     cancel_turn_targets(state, verdicts, "kanban backlog revert").await;
     Ok(result)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_174_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_174_1!(pub);
 
 fn pg_pool_required_error() -> AppError {
     AppError::new(
@@ -1551,7 +1567,9 @@ fn request_principal_ref(
     principal.as_ref().map(|Extension(principal)| principal)
 }
 
-fn log_kanban_identity_consumption(
+macro_rules! __adk_probe_item_1554_1 {
+    ($__vis0:vis) => {
+$__vis0 fn log_kanban_identity_consumption(
     endpoint: &'static str,
     headers: &HeaderMap,
     principal: &Option<Extension<RequestPrincipal>>,
@@ -1568,6 +1586,12 @@ fn log_kanban_identity_consumption(
         ),
     );
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_1554_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_1554_1!(pub);
 
 /// POST /api/kanban-cards/:id/rereview
 ///

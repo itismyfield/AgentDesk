@@ -166,7 +166,9 @@ pub struct CancelTurnBody {
 /// param remains an honored fallback for existing `?force=true` clients. An
 /// empty or non-JSON body falls through to the query value, so callers that
 /// never sent a body keep working unchanged.
-fn resolve_cancel_force(query_force: bool, body: &Bytes) -> bool {
+macro_rules! __adk_probe_item_169_1 {
+    ($__vis0:vis) => {
+$__vis0 fn resolve_cancel_force(query_force: bool, body: &Bytes) -> bool {
     if body.is_empty() {
         return query_force;
     }
@@ -177,6 +179,12 @@ fn resolve_cancel_force(query_force: bool, body: &Bytes) -> bool {
         Err(_) => query_force,
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_169_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_169_1!(pub);
 
 #[cfg(test)]
 thread_local! { pub(crate) static CANCEL_SERVICE_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }

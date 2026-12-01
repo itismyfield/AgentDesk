@@ -39,7 +39,7 @@ pub fn default_resource_lock_ttl_secs() -> i64 {
     DEFAULT_RESOURCE_LOCK_TTL_SECS
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn unreal_project_lock_key(repo: &str) -> String {
     format!("unreal:project:{}", repo.trim())
 }

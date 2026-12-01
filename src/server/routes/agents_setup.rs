@@ -16,8 +16,10 @@ use crate::utils::input_validation::{
     canonicalize_under_root, normalize_lexical_path, validate_agent_id,
 };
 
+macro_rules! __adk_probe_item_20_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Deserialize)]
-pub(super) struct AgentSetupBody {
+$__vis0 struct AgentSetupBody {
     pub(super) agent_id: String,
     pub(super) channel_id: String,
     pub(super) provider: String,
@@ -27,6 +29,12 @@ pub(super) struct AgentSetupBody {
     #[serde(default)]
     pub(super) dry_run: bool,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_20_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_20_1!(pub);
 
 #[derive(Clone, Debug, Serialize)]
 struct MutationRecord {
@@ -46,8 +54,10 @@ struct SetupError {
     kind: String,
 }
 
+macro_rules! __adk_probe_item_50_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Debug)]
-struct SetupContext {
+$__vis0 struct SetupContext {
     agent_id: String,
     channel_id: String,
     provider: String,
@@ -62,6 +72,12 @@ struct SetupContext {
     skills: Vec<String>,
     dry_run: bool,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_50_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_50_1!(pub);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PlannedStatus {
@@ -98,8 +114,10 @@ enum RollbackAction {
     },
 }
 
+macro_rules! __adk_probe_item_102_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Debug)]
-struct ExecutionReport {
+$__vis0 struct ExecutionReport {
     created: Vec<MutationRecord>,
     skipped: Vec<MutationRecord>,
     rolled_back: Vec<MutationRecord>,
@@ -107,6 +125,12 @@ struct ExecutionReport {
     planned: Vec<MutationRecord>,
     audit_log: Option<String>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_102_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_102_1!(pub);
 
 /// POST /api/agents/setup
 pub(super) async fn setup_agent(
@@ -486,7 +510,9 @@ async fn execute_setup(
     }
 }
 
-fn apply_config_step(
+macro_rules! __adk_probe_item_489_1 {
+    ($__vis0:vis) => {
+$__vis0 fn apply_config_step(
     ctx: &SetupContext,
     report: &mut ExecutionReport,
     rollback: &mut Vec<RollbackAction>,
@@ -568,6 +594,12 @@ fn apply_config_step(
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_489_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_489_1!(pub);
 
 fn apply_prompt_step(
     ctx: &SetupContext,

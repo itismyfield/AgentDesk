@@ -7,11 +7,19 @@ use axum::{Router, http::header, response::Html, routing::get};
 
 use super::{dashboard_auth::DashboardAccess, dashboard_provision, routes, ws};
 
+#[cfg(not(feature = "test-support"))]
 pub(super) mod browser_guard;
+#[cfg(feature = "test-support")]
+pub mod browser_guard;
+#[cfg(not(feature = "test-support"))]
 mod host_allowlist;
+#[cfg(feature = "test-support")]
+pub mod host_allowlist;
 mod peer_filter;
 
-pub(super) fn router(
+macro_rules! __adk_probe_item_14_1 {
+    ($__vis0:vis) => {
+$__vis0 fn router(
     state: routes::AppState,
     dashboard_dir: &Path,
     include_hook_receiver: bool,
@@ -54,6 +62,12 @@ pub(super) fn router(
     // Outermost, so static files, fallbacks, /ws and hook routes are filtered too.
     peer_filter.wrap(browser_guard.wrap(app))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_14_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_14_1!(pub);
 
 async fn runner_entry() -> impl axum::response::IntoResponse {
     (

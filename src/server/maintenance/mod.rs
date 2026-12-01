@@ -7,7 +7,10 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
+#[cfg(not(feature = "test-support"))]
 mod storage_jobs;
+#[cfg(feature = "test-support")]
+pub mod storage_jobs;
 
 use self::storage_jobs::{
     MemoryMementoConsolidationJob, StorageDbRetentionJob, StorageHangDumpCleanupJob,
@@ -147,7 +150,15 @@ impl MaintenanceJob for NoopHeartbeatJob {
 /// every signal whose count crosses the (conservative, config-overridable)
 /// threshold as a WARN line plus a `relay_signal_threshold_crossed` event
 /// (#5993: no Discord channel, so no configuration can silence it).
-struct RelaySignalAlerterJob;
+macro_rules! __adk_probe_item_150_1 {
+    ($__vis0:vis) => {
+$__vis0 struct RelaySignalAlerterJob;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_150_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_150_1!(pub);
 
 impl MaintenanceJob for RelaySignalAlerterJob {
     fn name(&self) -> &'static str {

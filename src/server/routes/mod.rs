@@ -1,13 +1,28 @@
 #[cfg(test)]
 mod agent_input_tests;
 pub mod agents;
+#[cfg(not(feature = "test-support"))]
 mod agents_crud;
+#[cfg(feature = "test-support")]
+pub mod agents_crud;
+#[cfg(not(feature = "test-support"))]
 mod agents_input_result;
+#[cfg(feature = "test-support")]
+pub mod agents_input_result;
+#[cfg(not(feature = "test-support"))]
 mod agents_setup;
+#[cfg(feature = "test-support")]
+pub mod agents_setup;
+#[cfg(not(feature = "test-support"))]
 mod agents_turn_deliver;
+#[cfg(feature = "test-support")]
+pub mod agents_turn_deliver;
 #[cfg(all(test, unix))]
 pub(crate) use agents_turn_deliver::{DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
+#[cfg(not(feature = "test-support"))]
 mod agents_turn_target;
+#[cfg(feature = "test-support")]
+pub mod agents_turn_target;
 pub mod analytics;
 #[cfg(test)]
 mod api_transport_tests;
@@ -27,20 +42,35 @@ pub mod dispatched_sessions;
 pub mod dispatches;
 pub mod dm_reply;
 pub mod docs;
+#[cfg(not(feature = "test-support"))]
 mod domains;
+#[cfg(feature = "test-support")]
+pub mod domains;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod e2e_control;
+#[cfg(feature = "test-support")]
+pub mod e2e_control;
 pub mod escalation;
+#[cfg(not(feature = "test-support"))]
 mod etag;
+#[cfg(feature = "test-support")]
+pub mod etag;
 mod execution_requirements;
 pub mod github;
 pub mod github_dashboard;
 pub mod health_api;
 pub mod home_metrics;
 pub mod hooks;
+#[cfg(not(feature = "test-support"))]
 mod imessage_input_notice;
+#[cfg(feature = "test-support")]
+pub mod imessage_input_notice;
 #[cfg(all(test, unix))]
 mod imessage_input_notice_tests;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod kakao_calendar;
+#[cfg(feature = "test-support")]
+pub mod kakao_calendar;
 pub mod kanban;
 pub mod kanban_repos;
 mod maintenance;
@@ -51,11 +81,17 @@ pub mod monitoring;
 pub mod onboarding;
 pub mod pipeline;
 pub mod pr_summary;
+#[cfg(not(feature = "test-support"))]
 mod prompt_audit;
+#[cfg(feature = "test-support")]
+pub mod prompt_audit;
 pub mod prompt_manifest_retention;
 pub mod provider_auth_profiles;
 pub mod provider_cli_api;
+#[cfg(not(feature = "test-support"))]
 mod queue_api;
+#[cfg(feature = "test-support")]
+pub mod queue_api;
 pub mod receipt;
 pub mod resume;
 pub mod review_verdict;
@@ -68,20 +104,36 @@ mod runtime_profile_tests;
 #[cfg(unix)]
 mod herdr_legacy_tests;
 pub mod scheduled_messages;
+#[cfg(not(feature = "test-support"))]
 mod server_campaigns;
+#[cfg(feature = "test-support")]
+pub mod server_campaigns;
 pub(crate) mod session_activity;
+#[cfg(not(feature = "test-support"))]
 mod session_evidence;
+#[cfg(feature = "test-support")]
+pub mod session_evidence;
 pub mod settings;
 mod skill_usage_analytics;
 pub mod skills_api;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod skills_manifest_audit;
+#[cfg(feature = "test-support")]
+pub mod skills_manifest_audit;
 pub mod stats;
 pub mod termination_events;
+#[cfg(not(feature = "test-support"))]
 mod transcript_rotation;
+#[cfg(feature = "test-support")]
+pub mod transcript_rotation;
 mod turn_lease;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
+#[cfg(not(feature = "test-support"))]
 #[cfg(unix)]
 mod herdr_terminate;
+#[cfg(feature = "test-support")]
+#[cfg(unix)]
+pub mod herdr_terminate;
 
 #[cfg(test)]
 #[path = "tests/auto_queue_preflight_harness_tests.rs"]
@@ -703,7 +755,7 @@ mod bind_security_tests {
 #[cfg(test)]
 __adk_upper_server_routes_bind_security_tests!();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn api_router_with_pg(
     engine: PolicyEngine,
     config: crate::config::Config,
@@ -747,7 +799,9 @@ pub fn api_router_with_pg_and_cluster(
     api_router_with_dashboard_access(state, access)
 }
 
-pub(super) fn api_router_with_dashboard_access(
+macro_rules! __adk_probe_item_750_1 {
+    ($__vis0:vis) => {
+$__vis0 fn api_router_with_dashboard_access(
     state: AppState,
     access: super::dashboard_auth::DashboardAccess,
 ) -> Router {
@@ -764,8 +818,16 @@ pub(super) fn api_router_with_dashboard_access(
             crate::logging::intake_timing::api_trace_middleware,
         ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_750_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_750_1!(pub);
 
-fn compose_api_router(state: AppState) -> ApiRouter {
+macro_rules! __adk_probe_item_768_1 {
+    ($__vis0:vis) => {
+$__vis0 fn compose_api_router(state: AppState) -> ApiRouter {
     let runtime = Router::new()
         .merge(domains::access::router(state.clone()))
         .merge(domains::runtime::router(state.clone()));
@@ -782,6 +844,12 @@ fn compose_api_router(state: AppState) -> ApiRouter {
         .merge(domains::integrations::router(state.clone()))
         .merge(domains::admin::router(state))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_768_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_768_1!(pub);
 
 pub(super) fn public_api_domain(router: ApiRouter) -> ApiRouter {
     router.layer(axum::middleware::map_response(error_envelope_middleware))

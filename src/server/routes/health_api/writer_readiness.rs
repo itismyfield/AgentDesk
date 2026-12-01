@@ -6,7 +6,9 @@ use crate::services::tui_o::cutover::{
     intake_route::{self, IntakeRoute},
 };
 
-pub(super) fn attach(body: &mut Value, detailed: bool) {
+macro_rules! __adk_probe_item_9_1 {
+    ($__vis0:vis) => {
+$__vis0 fn attach(body: &mut Value, detailed: bool) {
     if !detailed {
         return;
     }
@@ -33,6 +35,12 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
         .collect::<Vec<_>>()
         .into();
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_9_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_9_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

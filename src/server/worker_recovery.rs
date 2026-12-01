@@ -12,7 +12,15 @@ use tokio::time::Instant;
 
 use super::worker_registry::{WorkerRestartBudget, WorkerRestartPolicy, WorkerSpec};
 
-pub(super) const WORKER_LOCAL_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+macro_rules! __adk_probe_item_15_1 {
+    ($__vis0:vis) => {
+$__vis0 const WORKER_LOCAL_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_15_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_15_1!(pub);
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// #4515 PR2: how long an informational recovery observation (flapping or an
@@ -28,17 +36,57 @@ pub(super) const FATAL_EXIT_GRACE: Duration = Duration::from_secs(2);
 /// #4515 PR3 (§9.2): cross-process crash-loop guard window. If the same worker
 /// already drove this many fatal process exits inside the window, exiting again
 /// is proven not to help — hold Unhealthy(503) for human intervention instead.
-const FATAL_CROSS_PROCESS_WINDOW: Duration = Duration::from_secs(1800);
+macro_rules! __adk_probe_item_31_1 {
+    ($__vis0:vis) => {
+$__vis0 const FATAL_CROSS_PROCESS_WINDOW: Duration = Duration::from_secs(1800);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_31_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_31_1!(pub);
 const FATAL_CROSS_PROCESS_MAX: usize = 2;
-const FATAL_EXIT_LEDGER_FILE: &str = "worker_fatal_exits.json";
+macro_rules! __adk_probe_item_33_1 {
+    ($__vis0:vis) => {
+$__vis0 const FATAL_EXIT_LEDGER_FILE: &str = "worker_fatal_exits.json";
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_33_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_33_1!(pub);
 
-static WORKER_RESTART_BUDGET_EXHAUSTED_COUNT: AtomicUsize = AtomicUsize::new(0);
-static WORKER_RECOVERY_STATES: LazyLock<Mutex<HashMap<&'static str, WorkerRecoveryState>>> =
+macro_rules! __adk_probe_item_35_1 {
+    ($__vis0:vis) => {
+$__vis0 static WORKER_RESTART_BUDGET_EXHAUSTED_COUNT: AtomicUsize = AtomicUsize::new(0);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_35_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_35_1!(pub);
+macro_rules! __adk_probe_item_36_1 {
+    ($__vis0:vis) => {
+$__vis0 static WORKER_RECOVERY_STATES: LazyLock<Mutex<HashMap<&'static str, WorkerRecoveryState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_36_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_36_1!(pub);
 static FATAL_LEDGER_LOCK: Mutex<()> = Mutex::new(());
-#[cfg(test)]
-static WORKER_RESTART_BUDGET_TEST_MUTEX: LazyLock<tokio::sync::Mutex<()>> =
+macro_rules! __adk_probe_item_40_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 static WORKER_RESTART_BUDGET_TEST_MUTEX: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_40_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_40_1!(pub);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WorkerLocalTerminalReason {
@@ -117,18 +165,34 @@ pub(crate) struct RecoveryHealthReason {
 
 /// #4515 PR3: context handed to the fatal hook when a restart budget is
 /// exhausted.
+macro_rules! __adk_probe_item_121_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone)]
-pub(crate) struct FatalExhaustionRecord {
+$__vis0 struct FatalExhaustionRecord {
     pub(crate) worker: &'static str,
     pub(crate) window_restart_count: usize,
     pub(crate) max_restarts: u32,
     pub(crate) window: Duration,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_121_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_121_1!(pub);
 
 /// #4515 PR3: injected budget-exhaustion action. Production wires the process
 /// exit circuit ([`production_fatal_hook`]); tests inject a flag closure so the
 /// supervisor loop is exercised without killing the test process.
-pub(crate) type FatalHook = Arc<dyn Fn(&FatalExhaustionRecord) + Send + Sync>;
+macro_rules! __adk_probe_item_131_1 {
+    ($__vis0:vis) => {
+$__vis0 type FatalHook = Arc<dyn Fn(&FatalExhaustionRecord) + Send + Sync>;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_131_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_131_1!(pub);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkerRunOutcome {
@@ -136,7 +200,9 @@ enum WorkerRunOutcome {
     Shutdown(WorkerLocalTerminalReason),
 }
 
-pub(super) async fn supervise_worker_local<MakeFuture, Fut, RecordTerminal>(
+macro_rules! __adk_probe_item_139_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn supervise_worker_local<MakeFuture, Fut, RecordTerminal>(
     spec: WorkerSpec,
     shutdown: Arc<AtomicBool>,
     make_future: MakeFuture,
@@ -178,6 +244,12 @@ pub(super) async fn supervise_worker_local<MakeFuture, Fut, RecordTerminal>(
         },
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_139_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_139_1!(pub);
 
 async fn supervise_restartable<MakeFuture, Fut, RecordTerminal>(
     spec: WorkerSpec,
@@ -354,11 +426,19 @@ fn classify_join_result(result: Result<(), tokio::task::JoinError>) -> WorkerRun
     }
 }
 
-async fn wait_until_shutdown(shutdown: Arc<AtomicBool>) {
+macro_rules! __adk_probe_item_357_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn wait_until_shutdown(shutdown: Arc<AtomicBool>) {
     while !shutdown.load(Ordering::Acquire) {
         tokio::time::sleep(SHUTDOWN_POLL_INTERVAL).await;
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_357_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_357_1!(pub);
 
 fn record_recovery_state(
     worker: &'static str,
@@ -402,7 +482,9 @@ fn recovery_snapshot() -> Vec<(&'static str, WorkerRecoveryState)> {
 ///   LoopOwned worker died unexpectedly.
 ///
 /// Flapping is intentionally NOT returned here — see [`recovery_flapping_info`].
-pub(crate) fn recovery_health_reasons() -> Vec<RecoveryHealthReason> {
+macro_rules! __adk_probe_item_405_1 {
+    ($__vis0:vis) => {
+$__vis0 fn recovery_health_reasons() -> Vec<RecoveryHealthReason> {
     recovery_snapshot()
         .into_iter()
         .filter_map(|(worker, state)| match state.classification {
@@ -418,11 +500,19 @@ pub(crate) fn recovery_health_reasons() -> Vec<RecoveryHealthReason> {
         })
         .collect()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_405_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_405_1!(pub);
 
 /// #4515 PR2 (§9.3): flapping observations as an informational health-body
 /// field. These must never enter `degraded_reasons` (deploy gates would trip on
 /// intermittent, self-healing restarts before the budget is even exhausted).
-pub(crate) fn recovery_flapping_info() -> Vec<serde_json::Value> {
+macro_rules! __adk_probe_item_425_1 {
+    ($__vis0:vis) => {
+$__vis0 fn recovery_flapping_info() -> Vec<serde_json::Value> {
     recovery_snapshot()
         .into_iter()
         .filter_map(|(worker, state)| match state.classification {
@@ -434,6 +524,12 @@ pub(crate) fn recovery_flapping_info() -> Vec<serde_json::Value> {
         })
         .collect()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_425_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_425_1!(pub);
 
 /// #4515 PR2: worker-local recovery counters for `/api/cluster`
 /// `local_worker_runtime`.
@@ -503,11 +599,19 @@ fn commit_fatal_exit(record: &FatalExhaustionRecord, shutdown: &Arc<AtomicBool>)
     std::process::exit(1);
 }
 
+macro_rules! __adk_probe_item_507_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct FatalExitLedgerEntry {
+$__vis0 struct FatalExitLedgerEntry {
     worker: String,
     observed_unix_ms: i64,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_507_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_507_1!(pub);
 
 fn fatal_exit_ledger_path() -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join(FATAL_EXIT_LEDGER_FILE))
@@ -517,7 +621,9 @@ fn now_unix_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn cross_process_fatal_decision_at(
+macro_rules! __adk_probe_item_520_1 {
+    ($__vis0:vis) => {
+$__vis0 fn cross_process_fatal_decision_at(
     path: Option<&Path>,
     worker: &str,
     now_ms: i64,
@@ -531,12 +637,20 @@ fn cross_process_fatal_decision_at(
         },
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_520_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_520_1!(pub);
 
 /// #4515 PR3 (§9.2): node-local (no PG / leader coordination) crash-loop guard.
 /// Records this fatal exit and decides whether exiting is still worthwhile.
 /// Returns [`CrossProcessDecision::HoldWithoutExit`] when the same worker has
 /// already caused `FATAL_CROSS_PROCESS_MAX` fatal exits inside the window.
-fn record_and_check_cross_process_fatal_at(
+macro_rules! __adk_probe_item_539_1 {
+    ($__vis0:vis) => {
+$__vis0 fn record_and_check_cross_process_fatal_at(
     path: &Path,
     worker: &str,
     now_ms: i64,
@@ -582,8 +696,16 @@ fn record_and_check_cross_process_fatal_at(
     // the newest entries, which resets the guard's count but cannot loop it.
     CrossProcessDecision::Exit
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_539_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_539_1!(pub);
 
-fn load_fatal_ledger(path: &Path) -> Vec<FatalExitLedgerEntry> {
+macro_rules! __adk_probe_item_586_1 {
+    ($__vis0:vis) => {
+$__vis0 fn load_fatal_ledger(path: &Path) -> Vec<FatalExitLedgerEntry> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -597,8 +719,16 @@ fn load_fatal_ledger(path: &Path) -> Vec<FatalExitLedgerEntry> {
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_586_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_586_1!(pub);
 
-fn fatal_ledger_temp_path(path: &Path) -> io::Result<PathBuf> {
+macro_rules! __adk_probe_item_601_1 {
+    ($__vis0:vis) => {
+$__vis0 fn fatal_ledger_temp_path(path: &Path) -> io::Result<PathBuf> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -607,8 +737,16 @@ fn fatal_ledger_temp_path(path: &Path) -> io::Result<PathBuf> {
         })?;
     Ok(path.with_file_name(format!(".{file_name}.tmp")))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_601_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_601_1!(pub);
 
-fn save_fatal_ledger(path: &Path, entries: &[FatalExitLedgerEntry]) -> io::Result<()> {
+macro_rules! __adk_probe_item_611_1 {
+    ($__vis0:vis) => {
+$__vis0 fn save_fatal_ledger(path: &Path, entries: &[FatalExitLedgerEntry]) -> io::Result<()> {
     let serialized = serde_json::to_vec_pretty(entries).map_err(io::Error::other)?;
     let parent = path
         .parent()
@@ -633,6 +771,12 @@ fn save_fatal_ledger(path: &Path, entries: &[FatalExitLedgerEntry]) -> io::Resul
     }
     write_result
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_611_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_611_1!(pub);
 
 fn log_fatal_ledger_save_error(path: &Path, error: &io::Error) {
     tracing::warn!(

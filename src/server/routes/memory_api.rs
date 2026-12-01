@@ -49,7 +49,9 @@ impl MemoryBackend {
 /// 1. `ADK_FORCE_LOCAL_MEMORY=1` → always Local (testing / escape hatch).
 /// 2. Memento runtime config is active → Memento.
 /// 3. Otherwise → Local.
-pub(crate) fn detect_memory_backend() -> MemoryBackend {
+macro_rules! __adk_probe_item_52_1 {
+    ($__vis0:vis) => {
+$__vis0 fn detect_memory_backend() -> MemoryBackend {
     if crate::utils::env_flag("ADK_FORCE_LOCAL_MEMORY", false) {
         return MemoryBackend::Local;
     }
@@ -61,6 +63,12 @@ pub(crate) fn detect_memory_backend() -> MemoryBackend {
         MemoryBackend::Local
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_52_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_52_1!(pub);
 
 // ── Request / response bodies ────────────────────────────────────
 
@@ -176,7 +184,9 @@ pub async fn memory_remember(
     ))
 }
 
-fn validate_memento_remember_scope(body: &RememberBody) -> Option<String> {
+macro_rules! __adk_probe_item_179_1 {
+    ($__vis0:vis) => {
+$__vis0 fn validate_memento_remember_scope(body: &RememberBody) -> Option<String> {
     let global = body.global.unwrap_or(false);
     let workspace = body
         .workspace
@@ -201,6 +211,12 @@ fn validate_memento_remember_scope(body: &RememberBody) -> Option<String> {
     }
     None
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_179_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_179_1!(pub);
 
 /// POST /api/memory/forget
 pub async fn memory_forget(
@@ -240,7 +256,9 @@ pub async fn memory_forget(
     }
 }
 
-fn memento_memory_operation_unsupported(operation: &'static str) -> (StatusCode, Json<Value>) {
+macro_rules! __adk_probe_item_243_1 {
+    ($__vis0:vis) => {
+$__vis0 fn memento_memory_operation_unsupported(operation: &'static str) -> (StatusCode, Json<Value>) {
     (
         StatusCode::NOT_IMPLEMENTED,
         Json(json!({
@@ -255,10 +273,18 @@ fn memento_memory_operation_unsupported(operation: &'static str) -> (StatusCode,
         })),
     )
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_243_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_243_1!(pub);
 
 // ── Local backend (PostgreSQL) ───────────────────────────────────
 
-async fn local_recall_pg(state: &AppState, body: &RecallBody) -> Result<Vec<Value>, String> {
+macro_rules! __adk_probe_item_261_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn local_recall_pg(state: &AppState, body: &RecallBody) -> Result<Vec<Value>, String> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err("postgres pool unavailable".to_string());
     };
@@ -339,8 +365,16 @@ async fn local_recall_pg(state: &AppState, body: &RecallBody) -> Result<Vec<Valu
         })
         .collect())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_261_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_261_1!(pub);
 
-async fn local_remember_pg(state: &AppState, body: &RememberBody) -> Result<String, String> {
+macro_rules! __adk_probe_item_343_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn local_remember_pg(state: &AppState, body: &RememberBody) -> Result<String, String> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err("postgres pool unavailable".to_string());
     };
@@ -376,8 +410,16 @@ async fn local_remember_pg(state: &AppState, body: &RememberBody) -> Result<Stri
 
     Ok(id)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_343_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_343_1!(pub);
 
-async fn local_forget_pg(state: &AppState, id: &str) -> Result<bool, String> {
+macro_rules! __adk_probe_item_380_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn local_forget_pg(state: &AppState, id: &str) -> Result<bool, String> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err("postgres pool unavailable".to_string());
     };
@@ -388,6 +430,12 @@ async fn local_forget_pg(state: &AppState, id: &str) -> Result<bool, String> {
         .map(|result| result.rows_affected() > 0)
         .map_err(|error| format!("delete local_memory: {error}"))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_380_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_380_1!(pub);
 
 fn uuid_like() -> String {
     uuid::Uuid::new_v4().to_string()

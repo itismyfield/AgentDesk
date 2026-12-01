@@ -5,7 +5,10 @@ use std::net::SocketAddr;
 use super::AppState;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 
+#[cfg(not(feature = "test-support"))]
 mod tailnet_peer;
+#[cfg(feature = "test-support")]
+pub mod tailnet_peer;
 pub(super) use tailnet_peer::is_tailnet_peer;
 
 /// GET /api/auth/session
@@ -68,30 +71,62 @@ pub(crate) async fn issue_ws_ticket(
 ///
 /// Same-origin (Origin/Referer) bypass is intentionally NOT honoured for these
 /// paths because headers are trivially forgeable by a LAN attacker.
-fn is_internal_loopback_path(path: &str) -> bool {
+macro_rules! __adk_probe_item_71_1 {
+    ($__vis0:vis) => {
+$__vis0 fn is_internal_loopback_path(path: &str) -> bool {
     path.starts_with("/hook/")
         || path.starts_with("/hooks/")
         || path.starts_with("/tui/")
         || path == "/dispatched-sessions/webhook"
         || path.starts_with("/internal/")
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_71_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_71_1!(pub);
 
-pub(in crate::server) fn extract_bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+macro_rules! __adk_probe_item_79_1 {
+    ($__vis0:vis) => {
+$__vis0 fn extract_bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
     headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_79_1!(pub(in crate::server));
+#[cfg(feature = "test-support")]
+__adk_probe_item_79_1!(pub);
 
-fn peer_addr_from_request(req: &axum::extract::Request) -> Option<SocketAddr> {
+macro_rules! __adk_probe_item_86_1 {
+    ($__vis0:vis) => {
+$__vis0 fn peer_addr_from_request(req: &axum::extract::Request) -> Option<SocketAddr> {
     req.extensions()
         .get::<axum::extract::ConnectInfo<SocketAddr>>()
         .map(|info| info.0)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_86_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_86_1!(pub);
 
-fn is_loopback_peer(peer: Option<SocketAddr>) -> bool {
+macro_rules! __adk_probe_item_92_1 {
+    ($__vis0:vis) => {
+$__vis0 fn is_loopback_peer(peer: Option<SocketAddr>) -> bool {
     peer.is_some_and(|addr| addr.ip().is_loopback())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_92_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_92_1!(pub);
 
 fn dashboard_auth_strength(
     config: &crate::config::Config,
@@ -212,13 +247,23 @@ pub async fn auth_middleware(
 
 /// Who may speak for a human on the human-input route: a non-browser process on this host,
 /// or a holder of the server token. A body author is honored only behind one of these.
+macro_rules! __adk_probe_item_216_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HumanInputCaller {
+$__vis0 enum HumanInputCaller {
     LocalProcess,
     ServerToken,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_216_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_216_1!(pub);
 
-fn human_input_caller(
+macro_rules! __adk_probe_item_221_1 {
+    ($__vis0:vis) => {
+$__vis0 fn human_input_caller(
     config: &crate::config::Config,
     headers: &axum::http::HeaderMap,
     peer: Option<SocketAddr>,
@@ -256,6 +301,12 @@ fn human_input_caller(
     }
     Some(HumanInputCaller::LocalProcess)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_221_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_221_1!(pub);
 
 impl axum::extract::FromRequestParts<AppState> for HumanInputCaller {
     type Rejection = axum::response::Response;
@@ -294,10 +345,18 @@ fn refuse_human_input_caller(
 }
 
 /// Loopback socket peer for tests that drive the HTTP routes in-process.
-#[cfg(test)]
-pub(crate) fn loopback_peer() -> axum::extract::ConnectInfo<SocketAddr> {
+macro_rules! __adk_probe_item_298_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 fn loopback_peer() -> axum::extract::ConnectInfo<SocketAddr> {
     axum::extract::ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0)))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_298_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_298_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

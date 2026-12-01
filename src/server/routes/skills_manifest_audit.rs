@@ -12,17 +12,65 @@ use std::path::PathBuf;
 use super::skills_api::{SkillRootKind, skill_roots};
 
 /// Both existence sources are empty, so every id would look dead.
-const EMPTY_ROSTER: &str = "empty_roster";
+macro_rules! __adk_probe_item_15_1 {
+    ($__vis0:vis) => {
+$__vis0 const EMPTY_ROSTER: &str = "empty_roster";
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_15_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_15_1!(pub);
 /// An existence source failed. Grading on the surviving half yields false
 /// positives, so a partial roster grades nothing.
-const ROSTER_SOURCE_UNAVAILABLE: &str = "roster_source_unavailable";
-const NO_MANIFEST: &str = "no_manifest";
-const UNREADABLE_MANIFEST: &str = "unreadable_manifest";
-const UNPARSABLE_MANIFEST: &str = "unparsable_manifest";
+macro_rules! __adk_probe_item_18_1 {
+    ($__vis0:vis) => {
+$__vis0 const ROSTER_SOURCE_UNAVAILABLE: &str = "roster_source_unavailable";
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_18_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_18_1!(pub);
+macro_rules! __adk_probe_item_19_1 {
+    ($__vis0:vis) => {
+$__vis0 const NO_MANIFEST: &str = "no_manifest";
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_19_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_19_1!(pub);
+macro_rules! __adk_probe_item_20_1 {
+    ($__vis0:vis) => {
+$__vis0 const UNREADABLE_MANIFEST: &str = "unreadable_manifest";
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_20_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_20_1!(pub);
+macro_rules! __adk_probe_item_21_1 {
+    ($__vis0:vis) => {
+$__vis0 const UNPARSABLE_MANIFEST: &str = "unparsable_manifest";
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_21_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_21_1!(pub);
 const UNREADABLE_SKILL_DIRECTORY: &str = "unreadable_skill_directory";
 /// The distributor does not walk this workspace. A manually created, renamed
 /// or deleted directory is indistinguishable from a dead id, so this is a skip.
-const NESTED_ID_MISMATCH: &str = "nested_workspace_id_mismatch";
+macro_rules! __adk_probe_item_25_1 {
+    ($__vis0:vis) => {
+$__vis0 const NESTED_ID_MISMATCH: &str = "nested_workspace_id_mismatch";
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_25_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_25_1!(pub);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DirectoryScope {
     OwnManifest,
@@ -37,12 +85,20 @@ pub(crate) struct ManifestAuditRequest {
     manifests: Vec<(PathBuf, DirectoryScope)>,
 }
 
+macro_rules! __adk_probe_item_41_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Default)]
-pub(crate) struct ManifestAuditReport {
+$__vis0 struct ManifestAuditReport {
     findings: Vec<Value>,
     skipped: BTreeSet<&'static str>,
     inspection_errors: Vec<Value>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_41_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_41_1!(pub);
 
 impl ManifestAuditReport {
     pub(crate) fn to_json(&self) -> Value {
@@ -111,7 +167,9 @@ struct AuditEntry {
 
 /// Trim, drop blanks and the bare `*` wildcard. `*` is matched before trimming, as the
 /// Python distributor does: there ` * ` matches no agent and must not become the wildcard.
-fn pinned_agent_ids(raw: &[String]) -> BTreeSet<String> {
+macro_rules! __adk_probe_item_114_1 {
+    ($__vis0:vis) => {
+$__vis0 fn pinned_agent_ids(raw: &[String]) -> BTreeSet<String> {
     raw.iter()
         .filter(|value| value.as_str() != "*")
         .map(|value| value.trim())
@@ -119,10 +177,18 @@ fn pinned_agent_ids(raw: &[String]) -> BTreeSet<String> {
         .map(ToString::to_string)
         .collect()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_114_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_114_1!(pub);
 
 /// Only directory roots carry a `manifest.json`; the markdown-file root must not.
 /// The runtime manifest is required; an installed vault source also needs its manifest.
-pub(crate) fn skill_manifest_paths(
+macro_rules! __adk_probe_item_125_1 {
+    ($__vis0:vis) => {
+$__vis0 fn skill_manifest_paths(
     runtime_root: Option<PathBuf>,
     home: Option<PathBuf>,
 ) -> Vec<(PathBuf, DirectoryScope)> {
@@ -148,21 +214,45 @@ pub(crate) fn skill_manifest_paths(
         })
         .collect()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_125_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_125_1!(pub);
 
 /// Both manifest path sources, read together: the home half carries three of the four
 /// directory roots, so a dropped home would silently shrink the audit to the runtime root.
-fn manifest_path_sources() -> (Option<PathBuf>, Option<PathBuf>) {
+macro_rules! __adk_probe_item_154_1 {
+    ($__vis0:vis) => {
+$__vis0 fn manifest_path_sources() -> (Option<PathBuf>, Option<PathBuf>) {
     (crate::config::runtime_root(), dirs::home_dir())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_154_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_154_1!(pub);
 
-fn default_manifest_paths() -> Vec<(PathBuf, DirectoryScope)> {
+macro_rules! __adk_probe_item_158_1 {
+    ($__vis0:vis) => {
+$__vis0 fn default_manifest_paths() -> Vec<(PathBuf, DirectoryScope)> {
     let (runtime_root, home) = manifest_path_sources();
     skill_manifest_paths(runtime_root, home)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_158_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_158_1!(pub);
 
 /// Union of both "an agent by this id exists" authorities, split from the async
 /// caller so it is testable without a database.
-pub(crate) fn build_manifest_audit_request(
+macro_rules! __adk_probe_item_165_1 {
+    ($__vis0:vis) => {
+$__vis0 fn build_manifest_audit_request(
     config_agent_ids: BTreeSet<String>,
     db_agent_ids: Option<BTreeSet<String>>,
     distributed_workspaces: Option<BTreeSet<String>>,
@@ -174,6 +264,12 @@ pub(crate) fn build_manifest_audit_request(
         manifests,
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_165_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_165_1!(pub);
 
 /// The distributor's own enumeration - the walk `skill_deployment_plan` resolves
 /// manifest workspace names against - rather than a directory guess made here.
@@ -225,7 +321,9 @@ pub(crate) fn unavailable_manifest_audit_request(
     )
 }
 
-pub(crate) fn audit_skill_manifest_agents(request: ManifestAuditRequest) -> ManifestAuditReport {
+macro_rules! __adk_probe_item_228_1 {
+    ($__vis0:vis) => {
+$__vis0 fn audit_skill_manifest_agents(request: ManifestAuditRequest) -> ManifestAuditReport {
     let mut report = ManifestAuditReport::default();
     match request.roster.as_ref() {
         None => report.skipped.insert(ROSTER_SOURCE_UNAVAILABLE),
@@ -295,6 +393,12 @@ pub(crate) fn audit_skill_manifest_agents(request: ManifestAuditRequest) -> Mani
     }
     report
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_228_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_228_1!(pub);
 
 fn audit_skill_directories(
     path: &std::path::Path,

@@ -131,7 +131,10 @@ pub(crate) use adk_runtime::receipt;
 pub(crate) use adk_engine::reconcile;
 // Runtime layout exposes migration helpers used by setup and repair commands.
 pub(crate) use adk_runtime::runtime_layout;
+#[cfg(not(feature = "test-support"))]
 mod server;
+#[cfg(feature = "test-support")]
+pub mod server;
 // Service modules contain provider, Discord, maintenance, and observability
 // feature surfaces that are enabled by runtime config rather than all targets.
 // #3034: the crate-wide dead_code blanket has been lowered into `services::mod`
@@ -382,4 +385,24 @@ pub mod imsg_reply {
         AckOutcome, Action, ActionAck, ClaimAction, Obligation, Purpose, ack_action, bind_consumed,
         claim_action, read_action, read_obligation,
     };
+}
+
+#[cfg(feature = "test-support")]
+#[path = "ke_engine_test_support.rs"]
+mod __adk_upper_server_policy_engine;
+
+#[cfg(feature = "test-support")]
+pub mod __adk_upper_server_support {
+    pub mod ke_engine_test_host {
+        pub use crate::__adk_upper_server_policy_engine::policy_engine;
+    }
+    pub mod services {
+        pub mod discord {
+            pub use crate::services::discord::health;
+            pub use crate::services::discord::session_notice_delivery;
+        }
+        pub mod tui_o {
+            pub use crate::services::tui_o::cutover;
+        }
+    }
 }

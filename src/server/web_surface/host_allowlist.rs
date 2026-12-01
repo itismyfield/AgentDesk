@@ -9,8 +9,24 @@ use std::time::{Duration, Instant};
 
 use crate::config::Config;
 
-const IP_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
-const TAILSCALE_REQUERY_INTERVAL: Duration = Duration::from_secs(60);
+macro_rules! __adk_probe_item_12_1 {
+    ($__vis0:vis) => {
+$__vis0 const IP_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_12_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_12_1!(pub);
+macro_rules! __adk_probe_item_13_1 {
+    ($__vis0:vis) => {
+$__vis0 const TAILSCALE_REQUERY_INTERVAL: Duration = Duration::from_secs(60);
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_13_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_13_1!(pub);
 const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(3);
 // launchd and systemd PATHs often miss the CLI, so the usual install paths follow.
 const TAILSCALE_CLI: &[&str] = &[
@@ -21,7 +37,9 @@ const TAILSCALE_CLI: &[&str] = &[
     "/usr/bin/tailscale",
 ];
 
-pub(crate) struct HostAllowlist {
+macro_rules! __adk_probe_item_24_1 {
+    ($__vis0:vis) => {
+$__vis0 struct HostAllowlist {
     names: RwLock<HashSet<String>>,
     // First label of `<label>.<tailnet>.ts.net` when the CLI cannot be queried.
     ts_net_label: Option<String>,
@@ -33,6 +51,12 @@ pub(crate) struct HostAllowlist {
     #[cfg(test)]
     tailscale_responses: Mutex<Option<std::collections::VecDeque<Option<serde_json::Value>>>>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_24_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_24_1!(pub);
 
 impl HostAllowlist {
     pub(crate) fn from_config(config: &Config) -> Arc<Self> {

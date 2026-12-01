@@ -18,7 +18,10 @@ use crate::{
     services::campaign_execution::{commands, view},
 };
 
+#[cfg(not(feature = "test-support"))]
 mod dto;
+#[cfg(feature = "test-support")]
+pub mod dto;
 pub(super) mod pipeline;
 mod protocol;
 use dto::*;
@@ -218,7 +221,9 @@ pub(super) async fn events(
     ))
 }
 
-async fn fill_approval_opening_times(
+macro_rules! __adk_probe_item_221_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn fill_approval_opening_times(
     pool: &sqlx::PgPool,
     views: &mut [view::ServerCampaignView<'_>],
 ) -> AppResult<()> {
@@ -246,6 +251,12 @@ async fn fill_approval_opening_times(
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_221_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_221_1!(pub);
 
 #[cfg(test)]
 mod http_tests;

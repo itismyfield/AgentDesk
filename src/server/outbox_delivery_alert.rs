@@ -11,7 +11,9 @@ use super::PendingMessageOutboxRow;
 
 /// Truncate outbox content to a compact snippet for the quality event payload —
 /// never echo a full (possibly large) failed message.
-pub(super) fn outbox_alert_snippet(content: &str) -> String {
+macro_rules! __adk_probe_item_14_1 {
+    ($__vis0:vis) => {
+$__vis0 fn outbox_alert_snippet(content: &str) -> String {
     const MAX: usize = 120;
     let trimmed = content.trim();
     let mut snippet: String = trimmed.chars().take(MAX).collect();
@@ -23,13 +25,21 @@ pub(super) fn outbox_alert_snippet(content: &str) -> String {
     }
     snippet
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_14_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_14_1!(pub);
 
 /// A message hit its terminal (non-retryable) outbox failure. Emits a structured
 /// warn (relay-standard `channel_id` / `session_key` keys) and an
 /// `outbox_delivery_failed` quality event (0012 enum). Both are non-DB, so the
 /// outbox drain loop never awaits anything on this path (#4260 dual r1,
 /// codex#1). Never propagates.
-pub(super) fn note_terminal_outbox_delivery_failure(
+macro_rules! __adk_probe_item_32_1 {
+    ($__vis0:vis) => {
+$__vis0 fn note_terminal_outbox_delivery_failure(
     row: &PendingMessageOutboxRow,
     error_text: &str,
 ) {
@@ -66,6 +76,12 @@ pub(super) fn note_terminal_outbox_delivery_failure(
         },
     );
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_32_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_32_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

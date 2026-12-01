@@ -1,9 +1,17 @@
 use super::{PolicyTickHookExecution, PolicyTickHookOutcome};
 
+macro_rules! __adk_probe_item_4_1 {
+    ($__vis0:vis) => {
 #[derive(Default)]
-pub(super) struct TickLogging {
+$__vis0 struct TickLogging {
     slow: [bool; 4],
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_4_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_4_1!(pub);
 
 impl TickLogging {
     pub(super) fn record(&mut self, label: &str, execution: &PolicyTickHookExecution) {

@@ -17,7 +17,9 @@ use crate::utils::api::clamp_api_limit;
 use super::super::AppState;
 use super::PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF;
 
-pub(super) fn ensure_routine_runtime_runnable(
+macro_rules! __adk_probe_item_20_1 {
+    ($__vis0:vis) => {
+$__vis0 fn ensure_routine_runtime_runnable(
     config: &crate::config::RoutinesConfig,
 ) -> AppResult<()> {
     if !config.enabled {
@@ -36,6 +38,12 @@ pub(super) fn ensure_routine_runtime_runnable(
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_20_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_20_1!(pub);
 
 pub(super) async fn migrated_launchd_metadata_for_state(
     state: &AppState,

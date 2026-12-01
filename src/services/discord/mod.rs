@@ -35,7 +35,10 @@ use adk_discord::services::discord::footer_view_reconciler;
 pub(crate) use adk_discord::services::discord::formatting;
 use adk_discord::services::discord::gateway;
 pub use adk_discord::services::discord::gateway_tenure;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod health;
+#[cfg(feature = "test-support")]
+pub mod health;
 pub(crate) use adk_discord::services::discord::host_defer_gate;
 pub(crate) use adk_discord::services::discord::host_key_derivation;
 pub(crate) use adk_discord::services::discord::host_liveness;
@@ -141,7 +144,10 @@ use adk_discord::services::discord::status_panel_orphan_store;
 use adk_discord::services::discord::status_panel_singleton_store;
 // #4891 Task #26 Slice 1: dormant pure proofs; no production caller or authority.
 pub(crate) use adk_runtime::services::discord::session_notice;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod session_notice_delivery;
+#[cfg(feature = "test-support")]
+pub mod session_notice_delivery;
 mod status_panel_transition_v2;
 use adk_discord::services::discord::task_notification_delivery;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;

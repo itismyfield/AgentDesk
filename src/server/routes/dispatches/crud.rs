@@ -475,7 +475,9 @@ fn dispatch_status_conflict(
     )
 }
 
-fn dispatch_completion_status_conflict_message(
+macro_rules! __adk_probe_item_478_1 {
+    ($__vis0:vis) => {
+$__vis0 fn dispatch_completion_status_conflict_message(
     dispatch_id: &str,
     current_status: &str,
 ) -> Option<String> {
@@ -485,6 +487,12 @@ fn dispatch_completion_status_conflict_message(
         )
     })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_478_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_478_1!(pub);
 
 async fn list_dispatches_pg(
     pool: &sqlx::PgPool,

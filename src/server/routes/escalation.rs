@@ -469,7 +469,9 @@ async fn open_dm_channel(
         .ok_or_else(|| "discord dm open missing id".to_string())
 }
 
-async fn send_channel_message(
+macro_rules! __adk_probe_item_472_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn send_channel_message(
     client: &reqwest::Client,
     base_url: &str,
     token: &str,
@@ -492,8 +494,16 @@ async fn send_channel_message(
         Err(format!("discord message failed: {status} {body}"))
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_472_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_472_1!(pub);
 
-async fn emit_escalation_with_base_url(
+macro_rules! __adk_probe_item_496_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn emit_escalation_with_base_url(
     state: &AppState,
     body: EmitEscalationBody,
     base_url: &str,
@@ -593,6 +603,12 @@ async fn emit_escalation_with_base_url(
         )),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_496_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_496_1!(pub);
 
 /// POST /api/internal/escalation/emit
 pub async fn emit_escalation(

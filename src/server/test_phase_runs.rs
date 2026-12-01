@@ -352,21 +352,45 @@ fn normalize_required(field: &str, value: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn normalize_status(value: &str) -> Result<String, String> {
+macro_rules! __adk_probe_item_355_1 {
+    ($__vis0:vis) => {
+$__vis0 fn normalize_status(value: &str) -> Result<String, String> {
     let status = value.trim().to_ascii_lowercase();
     match status.as_str() {
         "queued" | "running" | "passed" | "failed" | "canceled" => Ok(status),
         _ => Err(format!("unsupported test phase status: {value}")),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_355_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_355_1!(pub);
 
-fn is_terminal_status(status: &str) -> bool {
+macro_rules! __adk_probe_item_363_1 {
+    ($__vis0:vis) => {
+$__vis0 fn is_terminal_status(status: &str) -> bool {
     matches!(status, "passed" | "failed" | "canceled")
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_363_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_363_1!(pub);
 
-fn deterministic_idempotency_key(phase_key: &str, head_sha: &str) -> String {
+macro_rules! __adk_probe_item_367_1 {
+    ($__vis0:vis) => {
+$__vis0 fn deterministic_idempotency_key(phase_key: &str, head_sha: &str) -> String {
     format!("{phase_key}:{head_sha}")
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_367_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_367_1!(pub);
 
 fn clean_optional(value: Option<&str>) -> Option<String> {
     value

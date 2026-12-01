@@ -144,7 +144,9 @@ async fn load_departments_pg(
         .collect())
 }
 
-async fn load_kanban_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
+macro_rules! __adk_probe_item_147_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn load_kanban_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
     let open_total: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT
            FROM kanban_cards
@@ -286,6 +288,12 @@ async fn load_kanban_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String
         "top_repos": top_repos,
     }))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_147_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_147_1!(pub);
 
 async fn load_github_closed_today_pg(pool: &PgPool) -> Result<i64, String> {
     sqlx::query_scalar(

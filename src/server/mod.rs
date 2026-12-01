@@ -1,31 +1,82 @@
 mod bind_security_diagnostics;
 pub(crate) mod cron_catalog;
+#[cfg(not(feature = "test-support"))]
 mod dashboard_auth;
+#[cfg(feature = "test-support")]
+pub mod dashboard_auth;
+#[cfg(not(feature = "test-support"))]
 mod dashboard_provision;
+#[cfg(feature = "test-support")]
+pub mod dashboard_provision;
 #[cfg(test)]
 mod database_fixture_invariant_tests;
 pub mod dto;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod issue_specs;
+#[cfg(feature = "test-support")]
+pub mod issue_specs;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod maintenance;
+#[cfg(feature = "test-support")]
+pub mod maintenance;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod multinode_regression;
+#[cfg(feature = "test-support")]
+pub mod multinode_regression;
+#[cfg(not(feature = "test-support"))]
 mod outbox_actionable_delivery;
+#[cfg(feature = "test-support")]
+pub mod outbox_actionable_delivery;
+#[cfg(not(feature = "test-support"))]
 mod outbox_delivery_alert;
+#[cfg(feature = "test-support")]
+pub mod outbox_delivery_alert;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod outbox_worker;
+#[cfg(feature = "test-support")]
+pub mod outbox_worker;
+#[cfg(not(feature = "test-support"))]
 mod policy_tick_logging;
+#[cfg(feature = "test-support")]
+pub mod policy_tick_logging;
 use outbox_worker::message_outbox_loop;
 mod rate_limit_profiles;
+#[cfg(not(feature = "test-support"))]
 mod rate_limit_sync;
+#[cfg(feature = "test-support")]
+pub mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod resource_locks;
+#[cfg(feature = "test-support")]
+pub mod resource_locks;
 pub mod routes;
 mod routine_script_audit;
 pub(crate) mod routine_services;
+#[cfg(not(feature = "test-support"))]
 mod startup_preflight;
+#[cfg(feature = "test-support")]
+pub mod startup_preflight;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod task_dispatch_claims;
+#[cfg(feature = "test-support")]
+pub mod task_dispatch_claims;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod test_phase_runs;
+#[cfg(feature = "test-support")]
+pub mod test_phase_runs;
+#[cfg(not(feature = "test-support"))]
 mod web_surface;
+#[cfg(feature = "test-support")]
+pub mod web_surface;
+#[cfg(not(feature = "test-support"))]
 mod worker_recovery;
+#[cfg(feature = "test-support")]
+pub mod worker_recovery;
+#[cfg(not(feature = "test-support"))]
 mod worker_registry;
+#[cfg(feature = "test-support")]
+pub mod worker_registry;
 pub mod ws;
 
 use std::sync::{Arc, OnceLock};
@@ -101,11 +152,19 @@ impl PolicyTickHookOutcome {
     }
 }
 
-struct PolicyTickHookExecution {
+macro_rules! __adk_probe_item_104_1 {
+    ($__vis0:vis) => {
+$__vis0 struct PolicyTickHookExecution {
     outcome: PolicyTickHookOutcome,
     elapsed: Duration,
     error: Option<String>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_104_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_104_1!(pub);
 
 async fn try_acquire_pg_singleton_lock(
     pool: &PgPool,
@@ -170,9 +229,17 @@ async fn cleanup_stale_pending_queue_tmp_files_for_five_min_tick() {
     }
 }
 
-fn is_five_min_policy_tick(count: u64) -> bool {
+macro_rules! __adk_probe_item_173_1 {
+    ($__vis0:vis) => {
+$__vis0 fn is_five_min_policy_tick(count: u64) -> bool {
     count != 0 && count % FIVE_MIN_POLICY_TICK_INTERVAL == 0
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_173_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_173_1!(pub);
 
 fn should_run_slo_api_friction_aggregation(count: u64, leader_epoch_pending: bool) -> bool {
     leader_epoch_pending || is_five_min_policy_tick(count)
@@ -1128,7 +1195,9 @@ fn parse_rate_limit_reset_value(value: &str, now: i64) -> Option<i64> {
         .or_else(|| parse_rate_limit_duration_seconds(value).map(|seconds| now + seconds))
 }
 
-fn parse_rate_limit_duration_seconds(value: &str) -> Option<i64> {
+macro_rules! __adk_probe_item_1131_1 {
+    ($__vis0:vis) => {
+$__vis0 fn parse_rate_limit_duration_seconds(value: &str) -> Option<i64> {
     let input = value.trim();
     if input.is_empty() {
         return None;
@@ -1178,6 +1247,12 @@ fn parse_rate_limit_duration_seconds(value: &str) -> Option<i64> {
     }
     Some(total.ceil().max(0.0) as i64)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_1131_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_1131_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
@@ -1241,7 +1316,9 @@ fn push_claude_oauth_usage_bucket(
     }));
 }
 
-fn parse_claude_oauth_usage_buckets(data: &serde_json::Value) -> Vec<serde_json::Value> {
+macro_rules! __adk_probe_item_1244_1 {
+    ($__vis0:vis) => {
+$__vis0 fn parse_claude_oauth_usage_buckets(data: &serde_json::Value) -> Vec<serde_json::Value> {
     let mut buckets = Vec::new();
     for (key, label) in [("five_hour", "5h"), ("seven_day", "7d")] {
         if let Some(bucket) = data.get(key) {
@@ -1269,6 +1346,12 @@ fn parse_claude_oauth_usage_buckets(data: &serde_json::Value) -> Vec<serde_json:
     }
     buckets
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_1244_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_1244_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]
@@ -1549,8 +1632,10 @@ async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64) {
 }
 
 /// A `message_outbox` row claimed (up to 10 per batch) for in-process Discord delivery.
+macro_rules! __adk_probe_item_1553_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Debug)]
-struct PendingMessageOutboxRow {
+$__vis0 struct PendingMessageOutboxRow {
     id: i64,
     target: String,
     content: String,
@@ -1564,12 +1649,26 @@ struct PendingMessageOutboxRow {
     claim_owner: String,
     claimed_at: chrono::DateTime<chrono::Utc>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_1553_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_1553_1!(pub);
 
+macro_rules! __adk_probe_item_1569_1 {
+    ($__vis0:vis) => {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MessageOutboxFailureAction {
+$__vis0 enum MessageOutboxFailureAction {
     Retry { retry_count: i64, backoff_secs: i64 },
     Fail { retry_count: i64 },
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_1569_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_1569_1!(pub);
 
 // reason: callers branch on the variant only; the fields are kept for `Debug` diagnostics.
 #[allow(dead_code)]
@@ -2070,7 +2169,9 @@ mod message_outbox_retry_tests {
 #[cfg(test)]
 __adk_upper_server_message_outbox_retry_tests!();
 
-async fn mark_message_outbox_sent_pg(
+macro_rules! __adk_probe_item_2073_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn mark_message_outbox_sent_pg(
     pool: &PgPool,
     outbox_id: i64,
     claim_owner: &str,
@@ -2119,8 +2220,16 @@ async fn mark_message_outbox_sent_pg(
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_2073_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_2073_1!(pub);
 
-async fn mark_message_outbox_failed_pg(
+macro_rules! __adk_probe_item_2123_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn mark_message_outbox_failed_pg(
     pool: &PgPool,
     outbox_id: i64,
     error_text: &str,
@@ -2172,8 +2281,16 @@ async fn mark_message_outbox_failed_pg(
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_2123_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_2123_1!(pub);
 
-async fn schedule_message_outbox_retry_pg(
+macro_rules! __adk_probe_item_2176_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn schedule_message_outbox_retry_pg(
     pool: &PgPool,
     outbox_id: i64,
     error_text: &str,
@@ -2227,10 +2344,18 @@ async fn schedule_message_outbox_retry_pg(
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_2176_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_2176_1!(pub);
 
 use outbox_worker::claim::claim_pending_message_outbox_batch_pg;
 
-async fn drain_message_outbox_batch_once<F, Fut>(
+macro_rules! __adk_probe_item_2233_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn drain_message_outbox_batch_once<F, Fut>(
     pg_pool: &PgPool,
     claim_owner: Option<&str>,
     mut deliver: F,
@@ -2384,6 +2509,12 @@ where
 
     pending.len()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_2233_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_2233_1!(pub);
 
 async fn dm_reply_retry_loop(pg_pool: Arc<PgPool>) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));

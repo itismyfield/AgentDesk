@@ -8,7 +8,15 @@ use crate::services::routines::execution_mode::{
 };
 use crate::services::routines::provider_choice::{ProviderChoice, choice_for_patch};
 
-const PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF: &str = "migrated-launchd/queue-stability-batch.js";
+macro_rules! __adk_probe_item_11_1 {
+    ($__vis0:vis) => {
+$__vis0 const PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF: &str = "migrated-launchd/queue-stability-batch.js";
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_11_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_11_1!(pub);
 
 #[derive(Debug, Deserialize)]
 pub struct ListRoutinesQuery {
@@ -197,17 +205,33 @@ impl PatchRoutineBody {
     }
 }
 
+#[cfg(not(feature = "test-support"))]
 #[path = "routines/audit.rs"]
 mod audit;
+#[cfg(feature = "test-support")]
+#[path = "routines/audit.rs"]
+pub mod audit;
 #[cfg(test)]
 #[path = "routines/execution_mode_http_tests.rs"]
 mod execution_mode_http_tests;
+#[cfg(not(feature = "test-support"))]
 #[path = "routines/handlers.rs"]
 mod handlers;
+#[cfg(feature = "test-support")]
+#[path = "routines/handlers.rs"]
+pub mod handlers;
+#[cfg(not(feature = "test-support"))]
 #[path = "routines/helpers.rs"]
 mod helpers;
+#[cfg(feature = "test-support")]
+#[path = "routines/helpers.rs"]
+pub mod helpers;
+#[cfg(not(feature = "test-support"))]
 #[path = "routines/responses.rs"]
 mod responses;
+#[cfg(feature = "test-support")]
+#[path = "routines/responses.rs"]
+pub mod responses;
 
 pub use self::handlers::{
     attach_routine, delete_routine, detach_routine, get_routine, kill_routine_session,

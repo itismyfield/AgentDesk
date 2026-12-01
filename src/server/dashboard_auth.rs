@@ -9,21 +9,37 @@ use axum::http::{HeaderMap, StatusCode, header};
 use sha2::{Digest, Sha256};
 
 const TICKET_TTL: Duration = Duration::from_secs(15);
-const MAX_PENDING_TICKETS: usize = 1024;
+macro_rules! __adk_probe_item_12_1 {
+    ($__vis0:vis) => {
+$__vis0 const MAX_PENDING_TICKETS: usize = 1024;
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_12_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_12_1!(pub);
 
 struct Ticket {
     origin: String,
     expires: Instant,
 }
 
+macro_rules! __adk_probe_item_20_1 {
+    ($__vis0:vis) => {
 #[derive(Clone)]
-pub(crate) struct DashboardAccess {
+$__vis0 struct DashboardAccess {
     // Same boot snapshot as REST auth. A token change requires the existing
     // server restart, which also invalidates tickets and existing sockets.
     token: Option<Arc<str>>,
     tickets: Arc<Mutex<HashMap<[u8; 32], Ticket>>>,
     browser_guard: Option<super::web_surface::browser_guard::BrowserGuard>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_20_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_20_1!(pub);
 
 impl DashboardAccess {
     pub(crate) fn new(config: &crate::config::Config) -> Self {

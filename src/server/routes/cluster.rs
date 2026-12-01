@@ -141,7 +141,9 @@ pub async fn node_probe(State(state): State<AppState>) -> Json<serde_json::Value
     Json(json!({"protocol":1,"instance_id":state.cluster_instance_id}))
 }
 
-fn configured_forward_owner_ids(cluster: &crate::config::ClusterConfig) -> Vec<&str> {
+macro_rules! __adk_probe_item_144_1 {
+    ($__vis0:vis) => {
+$__vis0 fn configured_forward_owner_ids(cluster: &crate::config::ClusterConfig) -> Vec<&str> {
     cluster
         .nodes
         .iter()
@@ -153,6 +155,12 @@ fn configured_forward_owner_ids(cluster: &crate::config::ClusterConfig) -> Vec<&
         })
         .collect()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_144_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_144_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

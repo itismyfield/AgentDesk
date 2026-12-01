@@ -1,19 +1,32 @@
 //! Runtime-profile health projection and gateway standby semantics.
 use super::*;
 
+#[cfg(not(feature = "test-support"))]
 mod managed_herdr;
+#[cfg(feature = "test-support")]
+pub mod managed_herdr;
 
-pub(super) fn attach_runtime_profile(json: &mut serde_json::Value, config: &crate::config::Config) {
+macro_rules! __adk_probe_item_6_1 {
+    ($__vis0:vis) => {
+$__vis0 fn attach_runtime_profile(json: &mut serde_json::Value, config: &crate::config::Config) {
     json["runtime_profile"] = serde_json::json!(config.cluster.runtime_profile);
     json["modules"] = serde_json::json!(config.cluster.runtime_profile.modules());
     json["dashboard_required"] =
         serde_json::json!(config.cluster.runtime_profile.modules().dashboard);
     json["herdr"] = herdr_health(config);
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_6_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_6_1!(pub);
 
 /// The boot `session_hosts` view and the admission switch. No E7 runs here; `last_e7` is `never`
 /// until the managed config upkeep reads one. Admission is read only once a channel is configured.
-pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value {
+macro_rules! __adk_probe_item_16_1 {
+    ($__vis0:vis) => {
+$__vis0 fn herdr_health(config: &crate::config::Config) -> serde_json::Value {
     use crate::config::session_hosts::{BootSessionHosts, with_boot, with_boot_migration};
     with_boot_migration(|metadata| {
         let view = |boot: &BootSessionHosts| {
@@ -64,6 +77,12 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
         })
     })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_16_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_16_1!(pub);
 
 /// The restart reconnect's latest counts and the held inputs it counted, only on a node with a
 /// local endpoint; nothing is read here.

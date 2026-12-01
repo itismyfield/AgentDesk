@@ -80,7 +80,9 @@ pub(super) async fn message_outbox_loop(
 }
 
 /// One claim/deliver/settle cycle with the production delivery; returns the rows claimed.
-pub(crate) async fn drain_message_outbox_once(
+macro_rules! __adk_probe_item_83_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn drain_message_outbox_once(
     pg_pool: &Arc<PgPool>,
     health_registry: &Arc<HealthRegistry>,
     claim_owner: &str,
@@ -99,6 +101,12 @@ pub(crate) async fn drain_message_outbox_once(
     })
     .await
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_83_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_83_1!(pub);
 
 pub(super) async fn fence_delivery(
     pool: &PgPool,

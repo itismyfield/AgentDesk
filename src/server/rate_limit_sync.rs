@@ -9,7 +9,10 @@ use sqlx::PgPool;
 
 use crate::services::dispatch_gate;
 
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod backoff;
+#[cfg(feature = "test-support")]
+pub mod backoff;
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
     fetch_codex_oauth_usage, fetch_openai_rate_limits, parse_claude_oauth_usage_buckets,
@@ -219,7 +222,9 @@ fn claude_usage_rate_limited_error(
 /// Maps one `count_tokens` response onto buckets. A 429 keeps its telemetry in the typed error;
 /// every other non-2xx is an error too, so the loop reads it as `OtherError` (preserving a 429
 /// streak), not an empty success.
-fn anthropic_rate_limit_response(
+macro_rules! __adk_probe_item_222_1 {
+    ($__vis0:vis) => {
+$__vis0 fn anthropic_rate_limit_response(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
 ) -> Result<Buckets, anyhow::Error> {
@@ -249,6 +254,12 @@ fn anthropic_rate_limit_response(
     }
     Ok(buckets)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_222_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_222_1!(pub);
 
 /// Fetch rate limits via the Anthropic count_tokens endpoint (free, no tokens).
 async fn fetch_anthropic_rate_limits(api_key: &str) -> Result<Buckets, anyhow::Error> {

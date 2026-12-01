@@ -151,7 +151,9 @@ pub(super) fn sanitize_public_degraded_reasons(reasons: serde_json::Value) -> se
     serde_json::Value::Array(sanitized)
 }
 
-pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
+macro_rules! __adk_probe_item_154_1 {
+    ($__vis0:vis) => {
+$__vis0 fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     let status = json
         .get("status")
         .cloned()
@@ -267,9 +269,17 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     }
     public
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_154_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_154_1!(pub);
 
 /// `expected` is the admitted profile's identity count; without an admitted run nothing is projected.
-fn project_test_instance(
+macro_rules! __adk_probe_item_272_1 {
+    ($__vis0:vis) => {
+$__vis0 fn project_test_instance(
     json: &serde_json::Value,
     expected: Option<usize>,
 ) -> Option<serde_json::Value> {
@@ -296,6 +306,12 @@ fn project_test_instance(
         "identities":identities?,"live_ready":false
     }))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_272_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_272_1!(pub);
 
 #[cfg(all(test, unix))]
 #[path = "tui_output_readiness_tests.rs"]

@@ -76,8 +76,16 @@ pub enum ListView {
 }
 
 /// Most of a ledger's bytes; a summary campaign carries `nodes_partial: true` instead.
-const SUMMARY_OMITTED_NODE_FIELDS: [&str; 4] =
+macro_rules! __adk_probe_item_79_1 {
+    ($__vis0:vis) => {
+$__vis0 const SUMMARY_OMITTED_NODE_FIELDS: [&str; 4] =
     ["details", "evidence", "evidence_records", "findings"];
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_79_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_79_1!(pub);
 
 fn campaign_list_json(campaigns: &[Campaign], view: ListView) -> Value {
     let mut listed = json!(campaigns);

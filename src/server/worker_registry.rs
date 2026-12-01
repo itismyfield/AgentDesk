@@ -16,7 +16,10 @@ use super::worker_recovery::WorkerLocalTerminalReason;
 use crate::eventbus::{BatchBuffer, BroadcastTx};
 use crate::services::cluster::node_registry::ClusterRuntime;
 
+#[cfg(not(feature = "test-support"))]
 mod registry;
+#[cfg(feature = "test-support")]
+pub mod registry;
 mod status;
 
 #[cfg(test)]
@@ -59,8 +62,10 @@ const BOOT_ONLY_STEPS: [BootStepSpec; 2] = [
     },
 ];
 
+macro_rules! __adk_probe_item_63_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ServerWorkerId {
+$__vis0 enum ServerWorkerId {
     GithubSync,
     PolicyTick,
     RateLimitSync,
@@ -76,6 +81,12 @@ enum ServerWorkerId {
     SessionDiscovery,
     WatcherSupervisor,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_63_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_63_1!(pub);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkerKind {
@@ -117,12 +128,20 @@ pub(crate) struct WorkerRestartBudget {
     pub(crate) max_backoff: Duration,
 }
 
-pub(crate) const DEFAULT_WORKER_LOCAL_RESTART_BUDGET: WorkerRestartBudget = WorkerRestartBudget {
+macro_rules! __adk_probe_item_120_1 {
+    ($__vis0:vis) => {
+$__vis0 const DEFAULT_WORKER_LOCAL_RESTART_BUDGET: WorkerRestartBudget = WorkerRestartBudget {
     max_restarts: 5,
     window: Duration::from_secs(600),
     initial_backoff: Duration::from_secs(1),
     max_backoff: Duration::from_secs(60),
 };
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_120_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_120_1!(pub);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkerRestartPolicy {
@@ -177,8 +196,10 @@ impl WorkerExecutionScope {
     }
 }
 
+macro_rules! __adk_probe_item_181_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WorkerSpec {
+$__vis0 struct WorkerSpec {
     id: ServerWorkerId,
     pub(crate) name: &'static str,
     pub(crate) kind: WorkerKind,
@@ -193,6 +214,12 @@ pub(crate) struct WorkerSpec {
     pub(crate) health_owner: &'static str,
     pub(crate) notes: &'static str,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_181_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_181_1!(pub);
 
 pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
     WorkerSpec {
@@ -463,12 +490,20 @@ fn policy_tick_captured_slot() -> &'static Mutex<Option<Option<usize>>> {
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
-#[cfg(test)]
-fn reset_policy_tick_captured_registry() {
+macro_rules! __adk_probe_item_467_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 fn reset_policy_tick_captured_registry() {
     *policy_tick_captured_slot()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner()) = None;
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_467_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_467_1!(pub);
 
 #[cfg(test)]
 fn record_policy_tick_captured_registry(registry: Option<usize>) {
@@ -480,12 +515,20 @@ fn record_policy_tick_captured_registry(registry: Option<usize>) {
 /// `None` until the spawned tick thread reaches its first statement; then
 /// `Some(None)` for a tick started without a registry, or `Some(Some(addr))` for
 /// the registry it captured.
-#[cfg(test)]
-fn policy_tick_captured_registry() -> Option<Option<usize>> {
+macro_rules! __adk_probe_item_484_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 fn policy_tick_captured_registry() -> Option<Option<usize>> {
     *policy_tick_captured_slot()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_484_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_484_1!(pub);
 
 struct RunningWorker {
     spec: WorkerSpec,

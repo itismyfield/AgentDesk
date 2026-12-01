@@ -341,7 +341,9 @@ async fn deliver_without_origin(
     }
 }
 
-fn delivery_response(
+macro_rules! __adk_probe_item_344_1 {
+    ($__vis0:vis) => {
+$__vis0 fn delivery_response(
     channel_id: u64,
     result: Result<HumanInputDelivery, HumanInputError>,
 ) -> RouteResponse {
@@ -396,6 +398,12 @@ fn delivery_response(
         ),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_344_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_344_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

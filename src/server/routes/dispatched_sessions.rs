@@ -130,7 +130,9 @@ pub async fn force_kill_session(
 }
 
 /// Read-only capability check for a bounded idle-cleanup page.
-pub(crate) async fn idle_cleanup_candidates(
+macro_rules! __adk_probe_item_133_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn idle_cleanup_candidates(
     state: State<AppState>,
     headers: HeaderMap,
     page: Json<crate::services::dispatched_sessions::CandidatePage>,
@@ -140,6 +142,12 @@ pub(crate) async fn idle_cleanup_candidates(
 > {
     crate::services::dispatched_sessions::idle_cleanup_candidates(state, headers, page).await
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_133_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_133_1!(pub);
 
 /// POST /api/sessions/{session_key}/kill-tmux
 pub async fn kill_tmux_session(

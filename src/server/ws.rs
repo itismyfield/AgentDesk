@@ -20,7 +20,9 @@ use tokio::sync::broadcast;
 
 use crate::eventbus::BroadcastTx;
 
-pub(crate) async fn ws_handler(
+macro_rules! __adk_probe_item_23_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn ws_handler(
     ws: WebSocketUpgrade,
     State((tx, access)): State<(BroadcastTx, DashboardAccess)>,
     query: axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -52,6 +54,12 @@ pub(crate) async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, tx, last_event_id))
         .into_response()
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_23_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_23_1!(pub);
 
 async fn handle_socket(socket: WebSocket, tx: BroadcastTx, last_event_id: Option<String>) {
     let (mut sender, mut receiver) = socket.split();

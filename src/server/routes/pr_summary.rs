@@ -37,7 +37,9 @@ pub struct PrInvalidateBody {
     pub pr: i64,
 }
 
-fn validate_repo(repo: &str) -> Result<(), &'static str> {
+macro_rules! __adk_probe_item_40_1 {
+    ($__vis0:vis) => {
+$__vis0 fn validate_repo(repo: &str) -> Result<(), &'static str> {
     let trimmed = repo.trim();
     if trimmed.is_empty() {
         return Err("repo must not be empty");
@@ -66,12 +68,20 @@ fn validate_repo(repo: &str) -> Result<(), &'static str> {
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_40_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_40_1!(pub);
 
 /// Validate the shared `repo` / `pr` inputs, surfacing failures as the
 /// standard [`AppError`] (#4228). The HTTP status (400) and the human-readable
 /// `error` message are preserved from the previous ad-hoc `json!` bodies; the
 /// former top-level `field` hint is carried on the standard `context` object.
-fn ensure_valid_query(repo: &str, pr: i64) -> AppResult<()> {
+macro_rules! __adk_probe_item_74_1 {
+    ($__vis0:vis) => {
+$__vis0 fn ensure_valid_query(repo: &str, pr: i64) -> AppResult<()> {
     if let Err(msg) = validate_repo(repo) {
         return Err(AppError::bad_request(msg).with_context("field", "repo"));
     }
@@ -82,6 +92,12 @@ fn ensure_valid_query(repo: &str, pr: i64) -> AppResult<()> {
     }
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_74_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_74_1!(pub);
 
 /// `GET /api/github/pr-summary` — fetch a PR summary from cache (or
 /// fallback to `gh pr view`).

@@ -396,7 +396,9 @@ pub async fn patch_channel_auth_profile(
     ))
 }
 
-fn parse_auth_profile_patch(value: &Value) -> Result<Option<&str>, AppError> {
+macro_rules! __adk_probe_item_399_1 {
+    ($__vis0:vis) => {
+$__vis0 fn parse_auth_profile_patch(value: &Value) -> Result<Option<&str>, AppError> {
     match value {
         Value::Null => Ok(None),
         Value::String(raw) => {
@@ -415,8 +417,16 @@ fn parse_auth_profile_patch(value: &Value) -> Result<Option<&str>, AppError> {
         )),
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_399_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_399_1!(pub);
 
-fn account_payload(
+macro_rules! __adk_probe_item_419_1 {
+    ($__vis0:vis) => {
+$__vis0 fn account_payload(
     profile_id: &str,
     home: &str,
     provider: &ProviderKind,
@@ -461,6 +471,12 @@ fn account_payload(
         "usage": usage,
     })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_419_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_419_1!(pub);
 
 /// Keep a missing telemetry source distinguishable from an empty rate-limit
 /// response.  This is per account too: a profile must not look healthy merely
@@ -479,7 +495,9 @@ fn unsupported_usage(provider: &ProviderKind) -> Option<Value> {
     }))
 }
 
-fn spawn_login_tmux(
+macro_rules! __adk_probe_item_482_1 {
+    ($__vis0:vis) => {
+$__vis0 fn spawn_login_tmux(
     session: &str,
     home: &std::path::Path,
     script: &std::path::Path,
@@ -511,6 +529,12 @@ fn spawn_login_tmux(
     crate::services::platform::tmux::set_option(session, "remain-on-exit", "on");
     Ok(())
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_482_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_482_1!(pub);
 
 /// Only an auth-only tmux login session is killed or created here; a session another
 /// host's marker claims is refused before any profile or tmux change.
