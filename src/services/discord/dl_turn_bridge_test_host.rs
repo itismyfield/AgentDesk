@@ -43,6 +43,7 @@ mod o_stream_regression_tests;
 #[path = "turn_bridge/tmux_runtime/herdr_stop_pane_tests.rs"]
 mod herdr_stop_pane_tests;
 
+#[cfg(test)]
 #[cfg(unix)]
 mod followup_draft_kickoff_tests {
     use std::sync::Arc;

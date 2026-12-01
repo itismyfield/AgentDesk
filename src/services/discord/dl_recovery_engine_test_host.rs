@@ -36,6 +36,7 @@ mod scheduled_body_restore_tests;
 #[path = "recovery_engine/herdr_reader_tests.rs"]
 mod herdr_reader_tests;
 
+#[cfg(test)]
 mod rebind_reap_host_guard_tests {
     use crate::services::discord::inflight::rebind_reap::sweep_reap_dead_watcher_rebind_origin;
     use crate::services::discord::inflight::{
@@ -104,6 +105,7 @@ mod rebind_reap_host_guard_tests {
     }
 }
 
+#[cfg(test)]
 mod abandon_guard_mailbox_tests {
     use poise::serenity_prelude as serenity;
 
@@ -336,6 +338,7 @@ mod abandon_guard_mailbox_tests {
     }
 }
 
+#[cfg(test)]
 mod kickoff_host_guard_tests {
     #![cfg(unix)]
 
@@ -407,6 +410,7 @@ use crate::services::provider::ProviderKind;
     }
 }
 
+#[cfg(test)]
 mod captured_answer_boot_tests {
     use crate::services::discord::recovery_engine::restore_inflight::ready_without_output_fixture_tests::Fixture;
 use crate::services::discord::recovery_paths::shared::RecoveryRelayOutcome;
@@ -471,6 +475,7 @@ use crate::services::discord::recovery_paths::shared::RecoveryRelayOutcome;
     }
 }
 
+#[cfg(test)]
 #[cfg(unix)]
 mod custody_notice_drain_tests {
     // Custody notices drained by the real outbox worker.
@@ -868,6 +873,7 @@ mod custody_notice_drain_tests {
     }
 }
 
+#[cfg(test)]
 #[cfg(unix)]
 mod herdr_server_replaced_dequeue_tests {
     use std::os::unix::net::UnixListener;

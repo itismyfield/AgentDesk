@@ -40,6 +40,7 @@ mod abort_marker_retirement_census_tests;
 #[path = "../../engine/ops/timeouts_ops/key_promotion_tests.rs"]
 mod timeouts_key_promotion_tests;
 
+#[cfg(test)]
 #[cfg(unix)]
 mod idle_relay_drift_host_guard_tests {
     use std::time::Instant;
@@ -114,6 +115,7 @@ mod idle_relay_drift_host_guard_tests {
     }
 }
 
+#[cfg(test)]
 mod receipt_settle_boot_tests {
     // Boot settles the rows an earlier boot left marked or removed without an ending.
     use crate::db::turns::TerminalOutcome;
@@ -258,6 +260,7 @@ mod receipt_settle_boot_tests {
     }
 }
 
+#[cfg(test)]
 mod scheduled_turn_restart_tests {
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::discord::scheduled_turn::ScheduledTurnMark;

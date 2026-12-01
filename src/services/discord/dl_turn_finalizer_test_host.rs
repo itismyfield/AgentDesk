@@ -13,6 +13,7 @@ mod claude_handoff_tests;
 #[path = "queue_io/input_owner/closed_tests.rs"]
 mod input_owner_closed_tests;
 
+#[cfg(test)]
 mod row_retirement_admission_tests {
     // Turns admitted around a drifted-row retirement.
 
@@ -234,6 +235,7 @@ mod row_retirement_admission_tests {
     }
 }
 
+#[cfg(test)]
 mod idle_queue_backlog_tests {
     // Idle queue kicks and backstops that read the queued head.
 

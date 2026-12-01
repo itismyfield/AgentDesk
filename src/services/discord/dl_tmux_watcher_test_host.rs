@@ -37,6 +37,7 @@ mod native_collector_tests;
 #[path = "watchers/lifecycle/watcher_install_fixture_tests.rs"]
 pub(in crate::services::discord) mod watcher_install_fixture;
 
+#[cfg(test)]
 #[cfg(unix)]
 mod finalize_queue_tests {
     // Restored-turn finalize entries that release the mailbox and keep the queued follow-up.

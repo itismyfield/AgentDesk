@@ -3,6 +3,7 @@
 #[path = "turn_presence/activity_tests.rs"]
 mod activity_tests;
 
+#[cfg(test)]
 mod tail_switch_unbound_tests {
     // The tail switch off keeps the Unbound admission contract of the routed entry tests.
 
