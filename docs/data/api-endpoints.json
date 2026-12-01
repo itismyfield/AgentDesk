@@ -12495,6 +12495,32 @@
   },
   {
     "category": "queue",
+    "description": "List human waits for all open server campaigns without query parameters or detail reads. Rows are ordered by campaign_id, then node_id. human_status is decision_required, awaiting_approval, awaiting_deploy or awaiting_start. wait_started_at is the RFC 3339 opening time of the current bound gate through the campaign snapshot's event sequence, or null when unavailable. A successful empty result is {waits:[]}. Requires dashboard authentication and uses Cache-Control: no-store. PostgreSQL unavailable is 503 and other read errors are 500.",
+    "example": {
+      "request": {},
+      "response": {
+        "waits": [
+          {
+            "campaign_id": "release",
+            "campaign_title": "Release",
+            "human_status": "awaiting_approval",
+            "issue_url": "https://github.com/itismyfield/AgentDesk/issues/7438",
+            "node_id": "a",
+            "source": "server",
+            "title": "Verify release",
+            "wait_started_at": "2026-11-19T00:00:00Z"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/human-waits",
+    "subcategory": "campaigns"
+  },
+  {
+    "category": "queue",
     "description": "List server campaigns as {campaigns:[{definition,view}]}. Definition is the input document; view includes campaign_id, revision, server as_of, execution_readiness=unavailable and the same nodes[].runtime schema as the detail endpoint. Uses existing authentication; PostgreSQL absence is 503, never an empty fallback.",
     "example": {
       "request": {},
