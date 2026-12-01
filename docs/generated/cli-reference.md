@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 51
-- Commands including nested subcommands: 98
+- Top-level commands: 50
+- Commands including nested subcommands: 97
 
 ## Global options
 
@@ -97,7 +97,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk config audit`](#agentdesk-config-audit) | Audit config source-of-truth drift across yaml/DB/legacy files |  |
 | [`agentdesk config sync-mcp`](#agentdesk-config-sync-mcp) | Sync runtime MCP servers into provider config files |  |
 | [`agentdesk api`](#agentdesk-api) | Call any API endpoint (curl replacement) |  |
-| [`agentdesk terminations`](#agentdesk-terminations) | List session termination events |  |
 | [`agentdesk doctor`](#agentdesk-doctor) | Environment diagnostics |  |
 | [`agentdesk release-migrate-postgres`](#agentdesk-release-migrate-postgres) | Apply pending PostgreSQL migrations before release activation | hidden from `--help` |
 | [`agentdesk provider-cli`](#agentdesk-provider-cli) | Provider CLI safe migration management |  |
@@ -928,19 +927,6 @@ Usage: `agentdesk api <METHOD> <PATH> [BODY]`
 | `<METHOD>` | `String` |  | HTTP method (GET, POST, PATCH, PUT, DELETE) |
 | `<PATH>` | `String` |  | API path (e.g. /api/health) |
 | `[BODY]` | `String` |  | Optional JSON body |
-
-## `agentdesk terminations`
-
-List session termination events
-
-Usage: `agentdesk terminations [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--card-id <CARD_ID>` | `String` |  | Filter by kanban card ID |
-| `--dispatch-id <DISPATCH_ID>` | `String` |  | Filter by dispatch ID |
-| `--session <SESSION>` | `String` |  | Filter by session key |
-| `--limit <LIMIT>` | `u32` | `50` | Max number of events to show |
 
 ## `agentdesk doctor`
 

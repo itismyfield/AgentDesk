@@ -133,8 +133,6 @@ pub(crate) enum Commands {
     },
     /// Call any API endpoint (curl replacement)
     Api(ApiArgs),
-    /// List session termination events
-    Terminations(TerminationsArgs),
     /// Environment diagnostics
     Doctor(DoctorArgs),
     /// Apply pending PostgreSQL migrations before release activation
@@ -684,7 +682,14 @@ mod tests {
     #[test]
     fn removed_top_level_commands_are_rejected_by_clap() {
         let mut recognized = Vec::new();
-        for name in ["review-recover-target", "cards", "resume", "queue", "phase"] {
+        for name in [
+            "review-recover-target",
+            "cards",
+            "resume",
+            "queue",
+            "phase",
+            "terminations",
+        ] {
             match Cli::try_parse_from(["agentdesk", name]) {
                 Err(error) if error.kind() == ErrorKind::InvalidSubcommand => {}
                 _ => recognized.push(name),
@@ -743,7 +748,6 @@ mod tests {
             "diag",
             "config",
             "api",
-            "terminations",
             "doctor",
             "release-migrate-postgres",
             "provider-cli",
@@ -1146,12 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn global_json_reaches_text_only_commands() {
-        for verb in ["terminations"] {
-            let cli = Cli::try_parse_from(["agentdesk", verb, "--json"])
-                .unwrap_or_else(|err| panic!("{verb} --json should parse: {err}"));
-            assert!(cli.json, "{verb} --json did not set the global flag");
-        }
+    fn global_json_is_accepted_for_advance() {
         let advance = Cli::try_parse_from(["agentdesk", "advance", "42", "--json"])
             .expect("advance <n> --json parses");
         assert!(advance.json);

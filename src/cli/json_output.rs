@@ -1,5 +1,5 @@
 //! Stable, machine-readable JSON projections for the CLI commands that
-//! historically emitted human-only text (issue #4224: `status`, `advance`, `terminations`).
+//! historically emitted human-only text (issue #4224: `status`, `advance`).
 //!
 //! These are **pure** `Value -> Value` transformers. The caller
 //! (`super::client`) owns HTTP fetching and stdout emission, which keeps this
@@ -8,15 +8,6 @@
 //! values — a script can consume them without re-parsing sentences.
 
 use serde_json::{Value, json};
-
-/// Read a string field, returning `Value::Null` when absent so the emitted
-/// shape stays stable (the key is always present).
-fn str_field(source: &Value, key: &str) -> Value {
-    match source.get(key).and_then(Value::as_str) {
-        Some(value) => Value::String(value.to_string()),
-        None => Value::Null,
-    }
-}
 
 /// `agentdesk status --json`
 ///
@@ -171,27 +162,6 @@ pub(crate) fn advance(
     })
 }
 
-/// `agentdesk terminations --json`
-///
-/// Projects one object per session-termination event carrying the columns the
-/// text table renders. `tmux_alive` stays a genuine boolean (or null).
-pub(crate) fn terminations(events: &[Value]) -> Value {
-    let rows: Vec<Value> = events
-        .iter()
-        .map(|event| {
-            json!({
-                "created_at": str_field(event, "created_at"),
-                "killer_component": str_field(event, "killer_component"),
-                "reason_code": str_field(event, "reason_code"),
-                "session_key": str_field(event, "session_key"),
-                "tmux_alive": event.get("tmux_alive").and_then(Value::as_bool),
-                "reason_text": str_field(event, "reason_text"),
-            })
-        })
-        .collect();
-    json!({ "events": rows })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,28 +249,5 @@ mod tests {
     fn advance_issue_number_falls_back_to_string_when_non_numeric() {
         let out = advance("not-a-number", "c", "advanced_to_review", "r", None);
         assert_eq!(out["issue_number"], "not-a-number");
-    }
-
-    #[test]
-    fn terminations_projects_events_with_bool_alive() {
-        let events = vec![json!({
-            "created_at": "2026-07-09T00:00:00Z",
-            "killer_component": "watchdog",
-            "reason_code": "stall_timeout",
-            "session_key": "AgentDesk-x",
-            "tmux_alive": false,
-            "reason_text": "no output",
-        })];
-        let out = terminations(&events);
-        let rows = out["events"].as_array().unwrap();
-        assert_eq!(rows[0]["killer_component"], "watchdog");
-        assert_eq!(rows[0]["reason_code"], "stall_timeout");
-        assert_eq!(rows[0]["tmux_alive"], false);
-        assert_eq!(rows[0]["reason_text"], "no output");
-    }
-
-    #[test]
-    fn terminations_empty_is_empty_array() {
-        assert_eq!(terminations(&[]), json!({ "events": [] }));
     }
 }

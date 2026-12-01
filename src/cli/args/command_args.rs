@@ -371,22 +371,6 @@ pub(crate) struct ApiArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct TerminationsArgs {
-    /// Filter by kanban card ID
-    #[arg(long)]
-    pub(crate) card_id: Option<String>,
-    /// Filter by dispatch ID
-    #[arg(long)]
-    pub(crate) dispatch_id: Option<String>,
-    /// Filter by session key
-    #[arg(long)]
-    pub(crate) session: Option<String>,
-    /// Max number of events to show
-    #[arg(long, default_value = "50")]
-    pub(crate) limit: u32,
-}
-
-#[derive(Args)]
 pub(crate) struct DoctorArgs {
     /// Apply safe local repairs before running diagnostics
     #[arg(long)]

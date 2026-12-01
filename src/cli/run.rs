@@ -8,7 +8,7 @@ use super::args::{
     DoctorProfileArg, ForceKillArgs, GithubSyncArgs, IntakeOutboxAction, IsmcptoolArgs,
     MonitoringAction, QueryAction, QueryArgs, QwenTmuxWrapperArgs, ReportProvider,
     RestartDcserverArgs, ReviewDecisionArgs, ReviewVerdictArgs, SendArgs, SendToAgentArgs,
-    ShowAction, TerminationsArgs, TmuxWrapperArgs,
+    ShowAction, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -86,7 +86,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Diag(_)
         | Commands::Config { .. }
         | Commands::Api(_)
-        | Commands::Terminations(_)
         | Commands::Doctor(_)
         | Commands::ProviderCli(..)
         | Commands::Health
@@ -592,25 +591,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         }),
         Commands::Api(ApiArgs { method, path, body }) => {
             exit_for_cli(super::client::cmd_api(&method, &path, body.as_deref()))
-        }
-        Commands::Terminations(TerminationsArgs {
-            card_id,
-            dispatch_id,
-            session,
-            limit,
-        }) => {
-            let invoke = super::client::cmd_terminations(
-                card_id.as_deref(),
-                dispatch_id.as_deref(),
-                session.as_deref(),
-                limit,
-                json,
-            );
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
         }
         Commands::Doctor(DoctorArgs {
             fix,
