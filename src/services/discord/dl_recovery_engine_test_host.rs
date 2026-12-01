@@ -339,9 +339,8 @@ mod abandon_guard_mailbox_tests {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod kickoff_host_guard_tests {
-    #![cfg(unix)]
-
     use std::sync::Arc;
 
     use poise::serenity_prelude as serenity;
