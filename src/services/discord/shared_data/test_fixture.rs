@@ -4,7 +4,11 @@ use super::super::shared_state::{RouterPorts, RuntimePorts};
 use super::{SharedData, make_shared_data_for_tests_with_ports};
 
 fn unexpected_port(port: &str) -> ! {
-    panic!("unexpected DL fixture port {port}");
+    use std::io::Write as _;
+
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "DL_PORT_CALL {port}");
+    std::process::abort()
 }
 
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {

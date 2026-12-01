@@ -337,8 +337,10 @@ pub(crate) fn shared_data_without_policy_for_tests(
 #[cfg(test)]
 pub(in crate::services::discord) mod test_fixture {
     use crate::services::discord::SharedData;
-    use crate::services::discord::router::ROUTER_PORTS;
-    use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
+    use crate::services::discord::shared_data::{
+        make_shared_data_for_tests_with_ports,
+        test_fixture::{ROUTER_PORTS, RUNTIME_PORTS},
+    };
     use std::sync::{Arc, atomic::AtomicUsize};
 
     pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
@@ -360,7 +362,7 @@ pub(in crate::services::discord) mod test_fixture {
             pg_pool,
             shutdown_remaining,
             ROUTER_PORTS,
-            super::RUNTIME_PORTS,
+            RUNTIME_PORTS,
         )
     }
 }
