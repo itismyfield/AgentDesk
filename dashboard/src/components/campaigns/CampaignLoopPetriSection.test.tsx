@@ -159,7 +159,7 @@ describe("CampaignLoopPetriSection", () => {
       (btn) => btn.textContent?.includes("Join gates"),
     );
     expect(petriTab).toBeTruthy();
-    expect(petriTab?.className ?? petriTab?.parentElement?.parentElement?.className).toBeDefined();
+    expect(petriTab!.closest('[class*="min-h-11"]')).not.toBeNull();
 
     await act(async () => {
       petriTab!.click();
@@ -170,5 +170,15 @@ describe("CampaignLoopPetriSection", () => {
     await act(async () => { vi.advanceTimersByTime(300); });
     expect(container.textContent).toContain("Awaiting gate");
     expect(vi.getTimerCount()).toBe(0);
+
+    // Opening a gated step must not offer anything that reads as a real approval.
+    const gateStep = Array.from(container.querySelectorAll<HTMLButtonElement>(".aui-petri-net-step")).find(
+      (btn) => btn.textContent?.includes("Merge gate"),
+    )!;
+    await act(async () => { gateStep.click(); });
+    const fire = container.querySelector(".aui-petri-net-fire-btn");
+    expect(fire).not.toBeNull();
+    expect(container.textContent).not.toMatch(/Approve/);
+    expect(fire!.closest('[class*="aui-petri-net-detail-actions]:hidden!"]')).not.toBeNull();
   });
 });

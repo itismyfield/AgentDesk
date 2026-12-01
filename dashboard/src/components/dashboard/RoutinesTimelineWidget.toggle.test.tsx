@@ -185,4 +185,24 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(runWindow.textContent).toContain("09:00");
     expect(runWindow.textContent).not.toMatch(/[가-힣]/);
   });
+
+  it("does not count down to a run that is due on a later day", async () => {
+    const enT: TFunction = (translations) => translations.en;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T01:00:00Z")); // 10:00 KST
+    api.getRoutines.mockResolvedValue([{ ...routine("rt-later", "enabled"), next_due_at: "2026-12-02T06:00:00Z" }]);
+    await act(async () => {
+      root.render(
+        <ToastProvider>
+          <RoutinesTimelineWidget t={enT} localeTag="en-US" language="en" />
+        </ToastProvider>,
+      );
+    });
+    await flush();
+
+    const note = container.querySelector("[data-testid='routines-run-window']")!.textContent;
+    expect(note).toContain("Due a later day · 15:00 KST");
+    expect(note).not.toContain("Starts in");
+    vi.useRealTimers();
+  });
 });

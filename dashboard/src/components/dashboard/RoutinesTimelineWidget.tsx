@@ -479,6 +479,9 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
   ) : null;
 
   const refreshLabel = m("루틴 새로고침", "Refresh routines", "ルーチンを再読み込み", "刷新例程");
+  const dueClock = runWindowModel ? `${String(Math.floor(runWindowModel.startMin / 60)).padStart(2, "0")}:${String(runWindowModel.startMin % 60).padStart(2, "0")}` : "";
+  // The ruler shows only the clock position, so a run due on a later day must say so instead of counting hours from today.
+  const dueLaterNote = m(`내일 이후 예정 · ${dueClock} KST`, `Due a later day · ${dueClock} KST`, `明日以降の予定 · ${dueClock} KST`, `明天或之后 · ${dueClock} KST`);
   const runWindowTitle = runWindowModel?.isSelected
     ? m("선택한 루틴 일간 실행 창 (KST · 읽기 전용)", "Selected routine daily window (KST · read-only)", "選択ルーチンの日次実行枠（KST · 読み取り専用）", "所选例程日间运行窗口（KST · 只读）")
     : m("다음 활성 루틴 일간 실행 창 (KST · 읽기 전용)", "Next active routine daily window (KST · read-only)", "次回有効ルーチンの日次実行枠（KST · 読み取り専用）", "下次活跃例程日间运行窗口（KST · 只读）");
@@ -537,9 +540,13 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
                   endSlider: m("종료", "End", "終了", "结束"),
                   runningNow: runWindowModel.isLiveRunning
                     ? m("현재 실행 중", "Running now", "現在実行中", "正在运行")
-                    : m("예정 실행 시간대 (KST)", "In scheduled window (KST)", "予定実行時間帯 (KST)", "处于预定时间窗 (KST)"),
+                    : runWindowModel.dueTomorrowOrLater
+                      ? dueLaterNote
+                      : m("예정 실행 시간대 (KST)", "In scheduled window (KST)", "予定実行時間帯 (KST)", "处于预定时间窗 (KST)"),
                   startsIn: (dur) =>
-                    m(`KST 기준 ${dur} 후 시작`, `Starts in ${dur} (KST)`, `KST基準 ${dur}後に開始`, `KST 基准 ${dur}后开始`),
+                    runWindowModel.dueTomorrowOrLater
+                      ? dueLaterNote
+                      : m(`KST 기준 ${dur} 후 시작`, `Starts in ${dur} (KST)`, `KST基準 ${dur}後に開始`, `KST 基准 ${dur}后开始`),
                   endedAgo: (dur) =>
                     runWindowModel.dueTomorrowOrLater
                       ? m(

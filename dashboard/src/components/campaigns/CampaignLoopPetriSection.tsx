@@ -567,7 +567,7 @@ function buildPetriLabels(tr: Tr): Partial<PetriNetLabels> {
     resume: tr("재생", "Resume"),
     reset: tr("초기화", "Reset"),
     fire: tr("전이 시뮬레이션", "Simulate fire"),
-    approve: tr("승인 및 발화", "Approve & fire"),
+    approve: tr("전이 시뮬레이션", "Simulate fire"),
     close: tr("상세 닫기", "Close detail"),
     inputsHeading: tr("선행 입력 장소", "Required predecessor places"),
     outputsHeading: tr("생성 완료 장소", "Produced completion places"),
@@ -670,7 +670,11 @@ export default function CampaignLoopPetriSection({
             />
           </div>
         ) : (
-          <div data-testid="campaign-petri-net-view" className="min-w-0">
+          // PetriNet only simulates tokens on screen, so its fire and reset controls stay hidden: they would read as a real approval.
+          <div
+            data-testid="campaign-petri-net-view"
+            className="min-w-0 [&_.aui-petri-net-detail-actions]:hidden! [&_.aui-petri-net-ctrl-btn]:hidden!"
+          >
             <PetriNet
               name={
                 campaign?.title
