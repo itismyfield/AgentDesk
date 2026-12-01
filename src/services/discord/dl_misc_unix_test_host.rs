@@ -9,7 +9,6 @@ mod host_defer_readiness_tests;
 #[path = "session_locator_pg_tests.rs"]
 mod session_locator_pg_tests;
 
-#[cfg(test)]
 mod restore_cwd_locator_tests {
     use crate::services::discord::session_runtime::restore_cwd::restore_session_cwd_from_db;
 
