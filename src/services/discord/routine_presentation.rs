@@ -1,6 +1,7 @@
 //! Policy pinned at a routine start: the wire-only presentation, whose terminal evidence never
 //! replaces the raw body, and whether the run is isolated from its channel's shared session.
 use crate::services::provider::ProviderKind;
+use crate::utils::format::is_no_reply_only;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +95,7 @@ impl RoutinePresentation {
         }
         self.terminal = match self.terminal {
             TerminalEvidence::Missing if result.trim().is_empty() => TerminalEvidence::Ambiguous,
-            TerminalEvidence::Missing if result.trim().eq_ignore_ascii_case("NO_REPLY") => {
+            TerminalEvidence::Missing if is_no_reply_only(result) => {
                 TerminalEvidence::NoReply
             }
             TerminalEvidence::Missing => TerminalEvidence::Full,
