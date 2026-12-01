@@ -278,6 +278,7 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
             .chain(entry.recovery.map(|(floor, _)| floor))
             .chain(blocked.map(|(floor, _)| floor))
             .chain(entry.resumed.map(|(floor, _)| floor))
+            .chain(entry.cleared)
             .max();
         if let Some(floor) = floor
             && tail.activity <= floor
@@ -425,7 +426,7 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
         clear::release(&proof.source, proof.clear.as_ref());
         return None;
     }
-    if entry.clear_start && proof.stamp.is_none() && entry.cleared.is_none() {
+    if entry.clear_start && current.stamp.is_none_or(|s| s.len == 0) && entry.cleared.is_none() {
         entry.cleared = Some(0);
     }
     entry.revision += 1;

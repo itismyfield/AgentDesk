@@ -237,7 +237,9 @@ fn clear_large_turn_can_be_observed_twice_before_reserve() {
     let r = completed_clear_with_large_assistant();
     assert!(r.ready(), "first observation settles the sent input");
     let again = observe(&r.session, None).expect("second observation on unchanged bytes");
-    reserve(again).expect("reserve after two observations").not_sent();
+    reserve(again)
+        .expect("reserve after two observations")
+        .not_sent();
 }
 
 #[test]
@@ -270,7 +272,9 @@ fn clear_nonempty_start_cannot_admit_an_old_terminal() {
     let init_end = history.iter().position(|&byte| byte == b'\n').unwrap() + 1;
     fs::write(&r.path, &history[..init_end]).unwrap();
     assert!(reserve(absent).is_none());
-    reserve(observe(&r.session, None).unwrap()).unwrap().not_sent();
+    reserve(observe(&r.session, None).unwrap())
+        .unwrap()
+        .not_sent();
     OpenOptions::new()
         .append(true)
         .open(&r.path)
