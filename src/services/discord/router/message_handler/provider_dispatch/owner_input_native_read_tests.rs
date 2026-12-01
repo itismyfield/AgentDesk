@@ -426,7 +426,7 @@ use crate::services::discord::{inflight, turn_finalizer::native_prepare};
 use crate::services::tui_input::human_frame::history::v2::native_support::Fixture as NativeFixture;
 
 enum RecoveryHold {
-    Boot(NativeFixture),
+    Boot(Box<NativeFixture>),
     Row,
 }
 
@@ -447,7 +447,7 @@ impl RecoveryHold {
                 .await
                 .unwrap();
             assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
-            return Self::Boot(input);
+            return Self::Boot(Box::new(input));
         }
         let mut row = inflight::InflightTurnState::new(
             ProviderKind::Claude,
