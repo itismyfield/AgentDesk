@@ -194,7 +194,7 @@ pub fn channel_lock(provider: &str, channel_id: u64) -> Arc<tokio::sync::Mutex<(
         .clone()
 }
 
-mod foreign_recovery;
+pub mod foreign_recovery;
 #[cfg(any(test, feature = "test-support"))]
 pub async fn pause_retirement_recheck_for_tests(site: &'static str, channel: u64) {
     foreign_recovery::barriers::pause(site, channel).await;
@@ -204,10 +204,6 @@ use foreign_recovery::{ForeignRecoverySource, submit_stale_foreign_inflight_canc
 pub use foreign_recovery::{
     demote_leaked_foreign_inflight_if_current, demote_stale_foreign_inflight_if_current,
 };
-
-#[cfg(test)]
-#[path = "tui_direct_pending_start/retirement_recheck_tests.rs"]
-pub(in crate::services::discord) mod retirement_recheck_tests;
 
 /// #3296 codex r3: choose the foreign identity an aborted-anchor marker pins.
 /// The worker's LAST-VIEW identity is PRIMARY — that row was observed LIVE

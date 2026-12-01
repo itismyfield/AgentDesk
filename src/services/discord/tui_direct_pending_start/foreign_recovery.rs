@@ -517,18 +517,18 @@ async fn demote_stale_foreign_inflight(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) mod barriers {
+pub mod barriers {
     use super::*;
     use tokio::sync::Notify;
 
     #[derive(Default)]
-    pub(in super::super) struct Barrier {
-        pub(in super::super) entered: Notify,
-        pub(in super::super) resume: Notify,
+    pub struct Barrier {
+        pub entered: Notify,
+        pub resume: Notify,
     }
 
-    pub(in super::super) type BarrierKey = (&'static str, u64);
-    pub(in super::super) static BARRIERS: LazyLock<Mutex<HashMap<BarrierKey, Arc<Barrier>>>> =
+    pub type BarrierKey = (&'static str, u64);
+    pub static BARRIERS: LazyLock<Mutex<HashMap<BarrierKey, Arc<Barrier>>>> =
         LazyLock::new(Mutex::default);
 
     pub(in crate::services::discord) async fn pause(site: &'static str, channel: u64) {

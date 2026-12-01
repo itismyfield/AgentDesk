@@ -50,9 +50,6 @@ mod native_stop_pin_retry_tests;
 #[cfg(test)]
 #[path = "inflight/native_stop_pin/serde_tests.rs"]
 mod native_stop_pin_serde_tests;
-#[cfg(all(test, unix))]
-#[path = "inflight/native_stop_pin/tests.rs"]
-mod native_stop_pin_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use native_stop_pin::{native_pin_observation_count, wait_native_pin_observations};
 pub mod read_only_owner_snapshot;
@@ -125,7 +122,7 @@ pub use store::try_lock_inflight_state_path;
 // and stale data-row cleanup live in this capped sibling. Canonical lock sidecars
 // are never reaped; keeping their path-to-inode identity stable is part of the
 // advisory-lock contract.
-mod rebind_reap;
+pub mod rebind_reap;
 // Facade re-exports: keep every reap/staleness symbol still referenced by
 // discord-module / inflight-core lib code at its original `pub(super)` visibility
 // so `inflight::*` paths stay byte-identical after the #3835 move.
@@ -148,7 +145,7 @@ use self::rebind_reap::{
     ownerless_external_input_inflight_is_stale_at, proven_dead_from_signals,
     reap_dead_watcher_rebind_origin_locked_in_root, should_reap_dead_watcher_rebind_origin,
 };
-mod removal;
+pub mod removal;
 pub use removal::fence_custody_notice;
 #[cfg(all(test, unix))]
 use removal::persist_native_boot_record;

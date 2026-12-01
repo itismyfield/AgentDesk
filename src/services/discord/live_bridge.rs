@@ -15,12 +15,12 @@ use poise::serenity_prelude::ChannelId;
 
 type Key = (PathBuf, String, u64);
 static SLOTS: LazyLock<Mutex<HashMap<Key, Weak<Slot>>>> = LazyLock::new(Mutex::default);
-const START_WAIT: Duration = Duration::from_secs(5);
+pub const START_WAIT: Duration = Duration::from_secs(5);
 
-struct Slot {
+pub struct Slot {
     identity: (String, u64),
     deferred: Mutex<Option<DriftState>>,
-    gate: Arc<RwLock<()>>,
+    pub gate: Arc<RwLock<()>>,
     originals: Mutex<Vec<Weak<OriginalRegistration>>>,
 }
 
@@ -121,7 +121,7 @@ fn key(provider: &ProviderKind, channel_id: u64) -> Key {
     (root, provider.as_str().to_owned(), channel_id)
 }
 
-fn slot(provider: &ProviderKind, channel_id: u64) -> Arc<Slot> {
+pub fn slot(provider: &ProviderKind, channel_id: u64) -> Arc<Slot> {
     let key = key(provider, channel_id);
     let mut slots = SLOTS.lock().unwrap_or_else(|error| error.into_inner());
     slots.retain(|_, slot| slot.strong_count() > 0);
@@ -173,7 +173,7 @@ pub fn retain_original(
     })
 }
 
-async fn register_original(
+pub async fn register_original(
     provider: &ProviderKind,
     channel_id: u64,
     cancel: &Arc<CancelToken>,
@@ -495,10 +495,6 @@ pub mod handback_gap {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "live_bridge/guard_tests.rs"]
-mod tests;
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub async fn registered_original_for_test(

@@ -5,7 +5,7 @@ pub(crate) use self::live_state::load_session_runtime_state;
 #[path = "session_runtime/channel_routing.rs"]
 mod channel_routing;
 #[path = "session_runtime/restore_cwd.rs"]
-mod restore_cwd;
+pub mod restore_cwd;
 #[path = "session_runtime/worktree.rs"]
 mod worktree;
 

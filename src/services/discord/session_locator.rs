@@ -69,7 +69,7 @@ pub(super) async fn owns_completion_key(
 }
 
 /// Both wire formats refer to the one stored actual name; all read evidence must converge.
-pub(super) fn candidates(
+pub fn candidates(
     pool: Option<&PgPool>,
     hash: &str,
     provider: &ProviderKind,
@@ -217,8 +217,8 @@ pub fn observe_old_for_tests(id: i64, key: &str, channel: u64) -> bool {
     unix::observe_old(id, key, channel)
 }
 
-#[cfg(all(unix, test))]
-use unix::created;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub use unix::created;
 
 #[cfg(unix)]
 mod unix {
@@ -405,7 +405,7 @@ mod unix {
     }
 
     /// The creator calls this only after publishing this incarnation's spawn marker.
-    pub(crate) fn created(context: &BindingContext) -> Result<(), String> {
+    pub fn created(context: &BindingContext) -> Result<(), String> {
         let Some(pending) = REGISTRATION.with(|slot| slot.borrow().last().cloned().flatten())
         else {
             return Ok(());
@@ -490,7 +490,3 @@ mod unix {
         Ok(())
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "session_locator_pg_tests.rs"]
-pub(crate) mod tests;

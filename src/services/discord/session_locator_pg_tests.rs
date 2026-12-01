@@ -1,8 +1,12 @@
-use super::*;
+use crate::services::discord::adk_session;
+use crate::services::discord::session_locator::{
+    RegistrationScope, candidates, channel_key, created, observe_old_for_tests,
+};
 use crate::services::discord::session_locator_fixture_test_support::{
     PromotionRig, SessionCleanup,
 };
 use crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace;
+use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use std::sync::Arc;
 
@@ -162,11 +166,7 @@ async fn key_promotion_live_and_foreign_namespace_keep_primary_and_execution_pg(
             .await
             .unwrap();
     let pid = rig.pane_pid();
-    assert!(!super::unix::observe_old(
-        rig.id,
-        &rig.key,
-        rig.channel.get()
-    ));
+    assert!(!observe_old_for_tests(rig.id, &rig.key, rig.channel.get()));
     let preferred = adk_session::build_namespaced_session_key(
         &rig.shared.token_hash,
         &ProviderKind::Claude,
@@ -306,21 +306,13 @@ async fn key_promotion_registration_conflict_keeps_replaced_incarnation_pg() {
         .execute(&rig.pool)
         .await
         .unwrap();
-    assert!(!super::unix::observe_old(
-        rig.id,
-        &rig.key,
-        rig.channel.get()
-    ));
+    assert!(!observe_old_for_tests(rig.id, &rig.key, rig.channel.get()));
     assert!(
         rig.raw(&["kill-session", "-t", &format!("={}", rig.name)])
             .status
             .success()
     );
-    assert!(super::unix::observe_old(
-        rig.id,
-        &rig.key,
-        rig.channel.get()
-    ));
+    assert!(observe_old_for_tests(rig.id, &rig.key, rig.channel.get()));
     let name = format!("s2-successor-{}", rig.channel.get());
     let _cleanup = SessionCleanup {
         program: rig.program.clone(),

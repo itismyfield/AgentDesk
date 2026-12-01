@@ -1,8 +1,7 @@
 use super::{
     FreshIdleFinalizeDecision, RelaySlotGuard, RestoredWatcherTurn, SessionBoundRelayAckOutcome,
-    TuiCompletionGateOutcome, WATCHER_RELAY_EMISSION_TIMEOUT, WatcherTerminalKind,
-    WatcherTerminalRewindSeedInput, build_watcher_streaming_edit_text,
-    committed_anchor_cleanup_is_stale_for_newer_turn,
+    WATCHER_RELAY_EMISSION_TIMEOUT, WatcherTerminalKind, WatcherTerminalRewindSeedInput,
+    build_watcher_streaming_edit_text, committed_anchor_cleanup_is_stale_for_newer_turn,
     discard_restored_response_seed_before_no_inflight_terminal_relay,
     legacy_wrapper_prompt_candidates_from_pane, local_cmd_no_output,
     mark_watcher_terminal_delivery_committed, merge_persisted_rollover_frozen_msg_ids,
@@ -17,9 +16,9 @@ use super::{
     watcher_should_delete_suppressed_placeholder,
     watcher_should_direct_send_after_session_bound_ack,
     watcher_should_reclaim_orphan_turn_placeholder,
-    watcher_stream_seed_after_restored_seed_discard, watcher_terminal_commit_side_effects_for_test,
-    watcher_terminal_edit_consumes_placeholder, watcher_terminal_response_for_direct_send,
-    watcher_terminal_rewind_seed, watcher_wait_inflight_retry_plan,
+    watcher_stream_seed_after_restored_seed_discard, watcher_terminal_edit_consumes_placeholder,
+    watcher_terminal_response_for_direct_send, watcher_terminal_rewind_seed,
+    watcher_wait_inflight_retry_plan,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::InflightTurnState;
@@ -30,12 +29,8 @@ use crate::services::discord::replace_outcome_policy::{
     classify_watcher_send_failure_message, watcher_full_send_failure_retry_plan,
     watcher_rewind_attempt_disposition, watcher_send_failure_retry_plan,
 };
-use crate::services::discord::{
-    mailbox_enqueue_intervention, mailbox_snapshot, mailbox_take_next_soft_intervention,
-    mailbox_try_start_turn,
-};
+use crate::services::discord::{mailbox_snapshot, mailbox_try_start_turn};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use serenity::all::{ChannelId, Http, MessageId, UserId};
 
 struct AgentdeskRootGuard(Option<std::ffi::OsString>);
@@ -492,278 +487,6 @@ fn reacquire_watcher_inflight_does_not_clobber_concurrent_intake_inflight() {
         "the legitimate intake turn must NOT be overwritten by the synthetic re-acquire"
     );
     assert_eq!(persisted.current_msg_id, 54_321);
-}
-
-// SAFETY (await_holding_lock): see the inline comment — the process-wide
-// env-dir Mutex is held across awaits to serialize env-mutating tests, which
-// is sound on the current-thread test runtime. Test-only.
-#[allow(clippy::await_holding_lock)]
-#[tokio::test]
-async fn terminal_delivery_timeout_cleanup_releases_mailbox_and_preserves_followup_queue() {
-    // Serialize on the PROCESS-WIDE `AGENTDESK_ROOT_DIR` lock (shared with
-    // standby_relay / turn_finalizer / config tests). The guard is held
-    // across awaits, which is sound because `#[tokio::test]` runs on a
-    // current-thread runtime (the future is never moved across threads).
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let _root_guard = AgentdeskRootGuard::set(tmp.path());
-
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(987_3000);
-    let tmux_session_name = "AgentDesk-claude-adk-cc";
-    assert!(
-        mailbox_try_start_turn(
-            &shared,
-            channel_id,
-            std::sync::Arc::new(CancelToken::new()),
-            UserId::new(42),
-            MessageId::new(1001),
-        )
-        .await
-    );
-
-    let enqueue = mailbox_enqueue_intervention(
-        &shared,
-        &provider,
-        channel_id,
-        Intervention {
-            author_id: UserId::new(99),
-            author_is_bot: false,
-            message_id: MessageId::new(2001),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(2001)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: "queued follow-up".to_string(),
-            mode: InterventionMode::Soft,
-            created_at: std::time::Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        },
-    )
-    .await;
-    assert!(enqueue.enqueued);
-
-    let mut state = InflightTurnState::new(
-        provider.clone(),
-        channel_id.get(),
-        Some("adk-cc".to_string()),
-        42,
-        1001,
-        1002,
-        "prompt".to_string(),
-        Some("session-2999".to_string()),
-        Some(tmux_session_name.to_string()),
-        Some("/tmp/agentdesk-2999-output.jsonl".to_string()),
-        None,
-        64,
-    );
-    state.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-    state.turn_start_offset = Some(64);
-    crate::services::discord::inflight::save_inflight_state(&state).expect("save inflight");
-    let identity = crate::services::discord::inflight::InflightTurnIdentity::from_state(&state);
-    assert!(mark_watcher_terminal_delivery_committed(
-        &provider,
-        channel_id,
-        tmux_session_name,
-        (Some(&identity), false, false),
-        "delivered response",
-        64,
-        Some(7),
-        128,
-        None,
-    ));
-
-    let side_effects = watcher_terminal_commit_side_effects_for_test(
-        true,
-        TuiCompletionGateOutcome::BusyObserved,
-        true,
-    );
-    assert!(side_effects.clear_inflight);
-    assert!(side_effects.finish_restored_turn);
-    crate::services::discord::inflight::clear_inflight_state(&provider, channel_id.get());
-    super::finish_restored_watcher_active_turn(
-        &shared,
-        &provider,
-        channel_id,
-        state.user_msg_id,
-        true,  // finish_mailbox_on_completion (restore semantics)
-        false, // normal_completion (#3016: this path is restore-gated, not the decoupled normal-completion arm)
-        false, // kickoff_queue
-        None,  // claim_snapshot (#3350 r1-1: not a synthetic-claim path)
-        "terminal_delivery_timeout_cleanup_test",
-    )
-    .await;
-
-    assert!(
-        crate::services::discord::inflight::load_inflight_state(&provider, channel_id.get())
-            .is_none()
-    );
-    let snapshot = mailbox_snapshot(&shared, channel_id).await;
-    assert!(snapshot.cancel_token.is_none());
-    assert_eq!(snapshot.intervention_queue.len(), 1);
-    let next = mailbox_take_next_soft_intervention(&shared, &provider, channel_id)
-        .await
-        .into_intervention()
-        .map(|(intervention, _, _)| intervention.text);
-    assert_eq!(next.as_deref(), Some("queued follow-up"));
-}
-
-// #3419 C1: the turn-watchdog TIMEOUT path now routes through the SAME
-// single-authority entry (`finish_restored_watcher_active_turn` →
-// `submit_terminal` → `do_finalize`) with the EXACT argument shape the
-// tmux_watcher.rs timeout guard uses: `finish_mailbox_on_completion = true`,
-// `normal_completion = false`, `kickoff_queue = true`. This proves the wedge
-// fix: the mailbox cancel_token IS released (so the soft-queue advance gate
-// opens) and a queued follow-up survives for the kicked-off drain. Pre-#3419
-// the timeout fell through WITHOUT any finalize, so the token leaked and the
-// queue wedged forever. The double-submit asserts the once-gate
-// (Pending→Finalizing→Finalized) makes a later normal-completion finalize an
-// idempotent no-op — the timeout path cannot collide with the normal path.
-#[test]
-fn watchdog_timeout_path_releases_mailbox_via_finalizer_and_does_not_double_finalize() {
-    // The serialization guard protects the PROCESS-WIDE `AGENTDESK_ROOT_DIR`
-    // env (set via `AgentdeskRootGuard`) that the async inflight/mailbox
-    // helpers read while they run, so it must be held for the whole test —
-    // including the async work. Driving the async body on a current-thread
-    // runtime via `block_on` keeps the std guard inside a synchronous frame so
-    // it never crosses an `.await` suspension point (no `await_holding_lock`),
-    // while the serialization + env stability are fully preserved.
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let _root_guard = AgentdeskRootGuard::set(tmp.path());
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("current-thread runtime");
-    runtime.block_on(async {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(987_3419);
-        let tmux_session_name = "AgentDesk-claude-adk-cc-9873419";
-        shared
-            .tmux_watchers
-            .insert(channel_id, test_watcher_handle(tmux_session_name));
-
-        // Live active turn whose long run will "time out" (cancel token held).
-        assert!(
-            mailbox_try_start_turn(
-                &shared,
-                channel_id,
-                std::sync::Arc::new(CancelToken::new()),
-                UserId::new(42),
-                MessageId::new(5001),
-            )
-            .await
-        );
-        // A queued follow-up that the wedge would have stranded forever.
-        let enqueue = mailbox_enqueue_intervention(
-            &shared,
-            &provider,
-            channel_id,
-            Intervention {
-                author_id: UserId::new(99),
-                author_is_bot: false,
-                message_id: MessageId::new(6001),
-                queued_generation: crate::services::discord::runtime_store::process_generation(),
-                source_message_ids: vec![MessageId::new(6001)],
-                source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-                text: "post-timeout follow-up".to_string(),
-                mode: InterventionMode::Soft,
-                created_at: std::time::Instant::now(),
-                reply_context: None,
-                has_reply_boundary: false,
-                merge_consecutive: false,
-                pending_uploads: Vec::new(),
-            },
-        )
-        .await;
-        assert!(enqueue.enqueued);
-
-        // The guard clears inflight inline before calling the helper; mirror that.
-        crate::services::discord::inflight::clear_inflight_state(&provider, channel_id.get());
-        let drove = super::finish_restored_watcher_active_turn(
-            &shared,
-            &provider,
-            channel_id,
-            5001,  // real user_msg_id captured pre-clear
-            true,  // finish_mailbox_on_completion — release the watcher-owned token
-            false, // normal_completion — a watchdog timeout is NOT a confirmed completion
-            true,  // kickoff_queue — admit the next queued turn
-            None,
-            "watcher turn watchdog timeout (#3419)",
-        )
-        .await;
-        assert!(
-            drove,
-            "timeout path must drive the finalizer (finish_mailbox_on_completion gate)"
-        );
-
-        // The wedge fix: the mailbox token is released so the advance gate opens.
-        let snapshot = mailbox_snapshot(&shared, channel_id).await;
-        assert!(
-            snapshot.cancel_token.is_none(),
-            "#3419: timeout finalize must release the mailbox cancel_token"
-        );
-        // The queued follow-up survived the finalize and is now drainable (the
-        // kickoff would dispatch it; here we assert it is admittable, the property
-        // the pre-#3419 wedge denied).
-        assert_eq!(snapshot.intervention_queue.len(), 1);
-        let next = mailbox_take_next_soft_intervention(&shared, &provider, channel_id)
-            .await
-            .into_intervention()
-            .map(|(intervention, _, _)| intervention.text);
-        assert_eq!(next.as_deref(), Some("post-timeout follow-up"));
-
-        // Once-gate: a subsequent NORMAL-completion submit for the SAME turn must
-        // be an idempotent no-op — the timeout finalize already won, so the normal
-        // path cannot collide with it (single-authority preserved). The helper
-        // always returns `true` past its early-return gate (it does not surface
-        // `AlreadyFinalized`), so we assert the OBSERVABLE once-gate property: the
-        // mailbox stays released and the second finalize neither re-arms a token nor
-        // underflows the active counter / panics. A start of a BRAND-NEW turn must
-        // still succeed afterwards (the channel is not wedged), confirming the
-        // second submit was a clean no-op rather than a corrupting double-finalize.
-        super::finish_restored_watcher_active_turn(
-            &shared,
-            &provider,
-            channel_id,
-            5001,
-            false,
-            true,
-            false,
-            None,
-            "watcher fresh ready-for-input idle (structural/pane-idle completion)",
-        )
-        .await;
-        let snapshot_after = mailbox_snapshot(&shared, channel_id).await;
-        assert!(
-            snapshot_after.cancel_token.is_none(),
-            "#3419: a second finalize must not re-arm the mailbox token (idempotent once-gate)"
-        );
-        // The channel is healthy: a brand-new turn can start (no wedge, no
-        // counter corruption from the double submit).
-        assert!(
-            mailbox_try_start_turn(
-                &shared,
-                channel_id,
-                std::sync::Arc::new(CancelToken::new()),
-                UserId::new(43),
-                MessageId::new(7001),
-            )
-            .await,
-            "#3419: channel must accept a new turn after the timeout finalize + idempotent re-submit"
-        );
-        });
 }
 
 // #3419 R3 (codex HIGH): the turn-stealing regression. A STALE turn A times

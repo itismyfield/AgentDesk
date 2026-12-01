@@ -36,3 +36,7 @@ mod native_collector_tests;
 #[cfg(unix)]
 #[path = "watchers/lifecycle/watcher_install_fixture_tests.rs"]
 pub(in crate::services::discord) mod watcher_install_fixture;
+
+#[cfg(unix)]
+#[path = "tmux_watcher/finalize_queue_tests.rs"]
+mod finalize_queue_tests;

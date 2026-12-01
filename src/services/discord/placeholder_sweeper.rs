@@ -36,7 +36,7 @@ use super::inflight::{
 };
 use crate::services::provider::ProviderKind;
 
-mod abandon_guard;
+pub mod abandon_guard;
 mod panel_shape;
 pub mod tick;
 use abandon_guard::{
