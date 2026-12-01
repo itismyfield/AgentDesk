@@ -168,7 +168,7 @@ jobs:
               - 'src/services/session_activity.rs'
             rust_or_policy:
               - 'src/**'
-              - 'crates/*/Cargo.toml'
+              - 'crates/**'
               - 'tests/**'
               - 'migrations/**'
               - 'justfile'
@@ -226,7 +226,7 @@ jobs:
             # tracked paths.
             rust_compile:
               - 'src/**'
-              - 'crates/*/Cargo.toml'
+              - 'crates/**'
               - 'tests/**'
               - 'migrations/**'
               - 'Cargo.toml'
@@ -254,7 +254,7 @@ jobs:
             # PR-time Windows lane fail closed. Keep the broad positive list in
             # sync with `rust_compile` and document every relay exception.
             cross_os_rust:
-              - 'crates/*/Cargo.toml'
+              - 'crates/**'
               - 'src/services/engine_runtime/mod.rs'
               - 'src/services/engine_runtime/health_port/stale_sweep.rs'
               - 'src/services/engine_runtime/relay_state.rs'
