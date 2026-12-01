@@ -125,7 +125,9 @@ fn locate(input: &str, content: &str) -> Option<Range<usize>> {
         .then_some(start..start + content.len())
 }
 
-pub(super) fn anchor_context(input: &str) -> Option<Range<usize>> {
+macro_rules! __adk_probe_item_128_1 {
+    ($__vis0:vis) => {
+$__vis0 fn anchor_context(input: &str) -> Option<Range<usize>> {
     let end = input.rfind(ANCHOR_CONTEXT_END)? + ANCHOR_CONTEXT_END.len();
     let (_, start) = input[..end]
         .match_indices(ANCHOR_CONTEXT_START)
@@ -141,6 +143,12 @@ pub(super) fn anchor_context(input: &str) -> Option<Range<usize>> {
         .max()?;
     Some(start..end)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_128_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_128_1!(pub);
 
 fn saved_sections(
     input: &str,

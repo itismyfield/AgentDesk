@@ -20,8 +20,10 @@ __adk_probe_item_11_1!(pub(super));
 #[cfg(feature = "test-support")]
 __adk_probe_item_11_1!(pub);
 
+macro_rules! __adk_probe_item_15_1 {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis) => {
 impl KeyedLocks {
-    fn lock_for(&self, key: &str) -> Arc<AsyncMutex<()>> {
+    $__vis0 fn lock_for(&self, key: &str) -> Arc<AsyncMutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         // Clones only happen under this map lock, so a count of 1 means no task
         // holds or waits on that lock and a later caller can start a fresh one.
@@ -31,7 +33,7 @@ impl KeyedLocks {
 
     /// Runs `work` under the key's lock in a detached task that outlives a dropped
     /// caller (client abort); the lock is released when the task ends or panics.
-    pub(super) async fn run_detached<T, Work>(
+    $__vis1 async fn run_detached<T, Work>(
         &self,
         key: &str,
         work: Work,
@@ -50,7 +52,7 @@ impl KeyedLocks {
 
     /// Starts `work` in the background under the key's lock, or does nothing
     /// when a collect for the key already holds it.
-    pub(super) fn spawn_if_idle<Work>(&self, key: &str, work: Work)
+    $__vis2 fn spawn_if_idle<Work>(&self, key: &str, work: Work)
     where
         Work: Future<Output = ()> + Send + 'static,
     {
@@ -63,14 +65,20 @@ impl KeyedLocks {
         });
     }
 
-    #[cfg(test)]
-    fn len(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    $__vis3 fn len(&self) -> usize {
         self.locks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .len()
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_15_1!(, pub(super), pub(super), );
+#[cfg(feature = "test-support")]
+__adk_probe_item_15_1!(pub, pub, pub, pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

@@ -27,20 +27,22 @@ mod tests;
 
 /// A saved session copy whose structured anchors were decoded once.
 macro_rules! __adk_probe_item_26_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis) => {
 $__vis0 struct Snapshot {
     saved: SessionPrompt,
-    anchors: Option<Vec<AnchorRecord>>,
+    $__vis1 anchors: Option<Vec<AnchorRecord>>,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_26_1!(pub(super));
+__adk_probe_item_26_1!(pub(super), );
 #[cfg(feature = "test-support")]
-__adk_probe_item_26_1!(pub);
+__adk_probe_item_26_1!(pub, pub);
 
+macro_rules! __adk_probe_item_31_1 {
+    ($__vis0:vis) => {
 impl Snapshot {
-    fn decode(saved: SessionPrompt) -> Result<Self, serde_json::Error> {
+    $__vis0 fn decode(saved: SessionPrompt) -> Result<Self, serde_json::Error> {
         let anchors = saved
             .anchors
             .as_ref()
@@ -49,6 +51,12 @@ impl Snapshot {
         Ok(Self { saved, anchors })
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_31_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_31_1!(pub);
 
 #[derive(Deserialize)]
 pub(super) struct AuditQuery {

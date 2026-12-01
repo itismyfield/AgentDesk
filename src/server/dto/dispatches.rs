@@ -78,6 +78,8 @@ __adk_probe_item_65_1!(pub(crate));
 #[cfg(feature = "test-support")]
 __adk_probe_item_65_1!(pub);
 
+macro_rules! __adk_probe_item_73_1 {
+    ($__vis0:vis) => {
 impl DispatchRouteResponse {
     pub(crate) fn list(dispatches: Vec<DispatchListItem>) -> Self {
         Self::List(DispatchListResponse { dispatches })
@@ -97,7 +99,7 @@ impl DispatchRouteResponse {
         })
     }
 
-    pub(crate) fn created_dispatch(dispatch: serde_json::Value) -> Self {
+    $__vis0 fn created_dispatch(dispatch: serde_json::Value) -> Self {
         let counter_model_resolution_reason = dispatch
             .get("context")
             .and_then(|context| context.get("counter_model_resolution_reason"))
@@ -122,6 +124,12 @@ impl DispatchRouteResponse {
         })
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_73_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_73_1!(pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

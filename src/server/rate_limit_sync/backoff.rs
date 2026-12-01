@@ -34,18 +34,18 @@ __adk_probe_item_14_1!(pub);
 /// `anthropic-ratelimit-*` telemetry the 429 itself advertised, so scheduling a retry never costs
 /// that observation.
 macro_rules! __adk_probe_item_21_1 {
-    ($__vis0:vis, $__vis1:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis) => {
 #[derive(Debug, Clone, PartialEq)]
 $__vis0 struct ClaudeUsageRateLimited {
     $__vis1 retry_after: Option<Duration>,
-    pub(crate) buckets: Vec<serde_json::Value>,
+    $__vis2 buckets: Vec<serde_json::Value>,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_21_1!(pub(crate), pub(crate));
+__adk_probe_item_21_1!(pub(crate), pub(crate), pub(crate));
 #[cfg(feature = "test-support")]
-__adk_probe_item_21_1!(pub, pub);
+__adk_probe_item_21_1!(pub, pub, pub);
 
 impl std::fmt::Display for ClaudeUsageRateLimited {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

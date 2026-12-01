@@ -7,7 +7,9 @@ fn routing_reclaim_seconds() -> i64 {
     routing::RECLAIM_SECONDS
 }
 
-pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
+macro_rules! __adk_probe_item_10_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn claim_pending_message_outbox_batch_pg(
     pool: &PgPool,
     claim_owner: &str,
 ) -> Vec<PendingMessageOutboxRow> {
@@ -90,3 +92,9 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
     claimed.sort_by_key(|row| row.id);
     claimed
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_10_1!(pub(in crate::server));
+#[cfg(feature = "test-support")]
+__adk_probe_item_10_1!(pub);

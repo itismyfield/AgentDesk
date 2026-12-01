@@ -81,7 +81,9 @@ fn server_campaign_router() -> ApiRouter {
         .layer(DefaultBodyLimit::max(server_campaigns::BODY_LIMIT_BYTES))
 }
 
-pub(crate) fn router(state: AppState) -> ApiRouter {
+macro_rules! __adk_probe_item_84_1 {
+    ($__vis0:vis) => {
+$__vis0 fn router(state: AppState) -> ApiRouter {
     protected_api_domain(
         Router::new()
             .merge(campaign_router())
@@ -124,3 +126,9 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         state,
     )
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_84_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_84_1!(pub);

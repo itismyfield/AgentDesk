@@ -22,7 +22,9 @@ pub(crate) const API_FRICTION_MARKERS_LAST_REFRESHED: &str =
     "Last refreshed: 2026-05-03 against main @ 91bc116a (#1549)";
 
 /// #1443 list of long-form guide pages exposed under `/api/docs/...`.
-pub(super) fn guide_index() -> Vec<Value> {
+macro_rules! __adk_probe_item_25_1 {
+    ($__vis0:vis) => {
+$__vis0 fn guide_index() -> Vec<Value> {
     vec![
         json!({
             "name": "card-lifecycle-ops",
@@ -38,6 +40,12 @@ pub(super) fn guide_index() -> Vec<Value> {
         }),
     ]
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_25_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_25_1!(pub);
 
 pub(super) fn card_lifecycle_ops_body() -> Value {
     json!({
@@ -198,7 +206,9 @@ pub(super) fn card_lifecycle_ops_body() -> Value {
     })
 }
 
-pub(super) fn api_friction_markers_body() -> Value {
+macro_rules! __adk_probe_item_201_1 {
+    ($__vis0:vis) => {
+$__vis0 fn api_friction_markers_body() -> Value {
     json!({
         "title": "API Friction Marker Guide",
         "path": "/api/docs/api-friction-markers",
@@ -245,3 +255,9 @@ pub(super) fn api_friction_markers_body() -> Value {
         "source_of_truth": "docs/source-of-truth.md#api_friction-markers"
     })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_201_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_201_1!(pub);

@@ -108,9 +108,17 @@ impl RoutineTurnStop for RoutineStop {
     }
 }
 
-pub(crate) fn build_routine_session_controller(
+macro_rules! __adk_probe_item_111_1 {
+    ($__vis0:vis) => {
+$__vis0 fn build_routine_session_controller(
     pool: Arc<PgPool>,
     registry: Option<Arc<HealthRegistry>>,
 ) -> RoutineSessionController {
     RoutineSessionController::new(pool, Arc::new(RoutineStop(registry)))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_111_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_111_1!(pub);

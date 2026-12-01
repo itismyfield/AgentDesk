@@ -102,8 +102,10 @@ __adk_probe_item_62_1!(pub(crate));
 #[cfg(feature = "test-support")]
 __adk_probe_item_62_1!(pub);
 
+macro_rules! __adk_probe_item_70_1 {
+    ($__vis0:vis) => {
 impl CacheState {
-    fn as_header_value(self) -> &'static str {
+    $__vis0 fn as_header_value(self) -> &'static str {
         match self {
             Self::Hit => "hit",
             Self::Stale => "stale",
@@ -112,6 +114,12 @@ impl CacheState {
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_70_1!();
+#[cfg(feature = "test-support")]
+__adk_probe_item_70_1!(pub);
 
 macro_rules! __adk_probe_item_81_1 {
     ($__vis0:vis, $__vis1:vis, $__vis2:vis) => {

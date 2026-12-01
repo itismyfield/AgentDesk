@@ -9,7 +9,9 @@ use super::super::{
 
 // Category: ops and integrations
 
-pub(crate) fn router(state: AppState) -> ApiRouter {
+macro_rules! __adk_probe_item_12_1 {
+    ($__vis0:vis) => {
+$__vis0 fn router(state: AppState) -> ApiRouter {
     public_api_domain(
         Router::new()
             .route("/health", get(health_api::health_handler))
@@ -20,3 +22,9 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         state,
     ))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_12_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_12_1!(pub);

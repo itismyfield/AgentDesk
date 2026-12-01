@@ -49,18 +49,18 @@ pub(super) struct DuplicateCandidate {
 }
 
 macro_rules! __adk_probe_item_36_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis) => {
 #[derive(Debug, Serialize, PartialEq)]
 $__vis0 struct DuplicateCheckMeta {
-    pub(super) outcome: &'static str,
-    pub(super) reason: &'static str,
+    $__vis1 outcome: &'static str,
+    $__vis2 reason: &'static str,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_36_1!(pub(super));
+__adk_probe_item_36_1!(pub(super), pub(super), pub(super));
 #[cfg(feature = "test-support")]
-__adk_probe_item_36_1!(pub);
+__adk_probe_item_36_1!(pub, pub, pub);
 
 macro_rules! __adk_probe_item_42_1 {
     ($__vis0:vis) => {

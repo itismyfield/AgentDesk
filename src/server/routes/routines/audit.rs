@@ -14,15 +14,23 @@ __adk_probe_item_4_1!();
 #[cfg(feature = "test-support")]
 __adk_probe_item_4_1!(pub);
 
+macro_rules! __adk_probe_item_10_1 {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis, $__vis4:vis, $__vis5:vis) => {
 #[derive(Debug, PartialEq, Eq)]
 struct RoutineDeleteAuditRecord {
-    outcome: &'static str,
-    routine_id: String,
-    owner: String,
-    caller: String,
-    deleted_runs: Option<u64>,
-    level: RoutineDeleteAuditLevel,
+    $__vis0 outcome: &'static str,
+    $__vis1 routine_id: String,
+    $__vis2 owner: String,
+    $__vis3 caller: String,
+    $__vis4 deleted_runs: Option<u64>,
+    $__vis5 level: RoutineDeleteAuditLevel,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_10_1!(, , , , , );
+#[cfg(feature = "test-support")]
+__adk_probe_item_10_1!(pub, pub, pub, pub, pub, pub);
 
 fn audit_agent_label(agent_id: Option<&str>, empty_label: &'static str) -> String {
     agent_id

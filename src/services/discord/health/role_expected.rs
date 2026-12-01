@@ -9,7 +9,9 @@ pub(crate) fn standby_is_role_expected(cluster: &ClusterConfig) -> bool {
 }
 
 /// The live configured role; an unreadable config keeps standby degraded.
-pub(crate) fn configured_runner() -> bool {
+macro_rules! __adk_probe_item_12_1 {
+    ($__vis0:vis) => {
+$__vis0 fn configured_runner() -> bool {
     #[cfg(test)]
     if let Some(runner) = TEST_OVERRIDE.with(std::cell::Cell::get) {
         return runner;
@@ -17,6 +19,12 @@ pub(crate) fn configured_runner() -> bool {
     crate::config_live_reload::current()
         .is_some_and(|config| standby_is_role_expected(&config.cluster))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_12_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_12_1!(pub);
 
 /// Body field that marks a `cluster_standby` node whose standby is its configured role; the
 /// deploy readiness predicate accepts a healthy standby only with it.
@@ -26,7 +34,9 @@ pub(crate) const ROLE_EXPECTED_REASONS_FIELD: &str = "role_expected_reasons";
 
 /// Publish the role-expected reasons of every provider plus `node_reasons`, and the marker
 /// when the node is a configured-role standby. Nothing is added when there is nothing to say.
-pub(crate) fn attach(
+macro_rules! __adk_probe_item_29_1 {
+    ($__vis0:vis) => {
+$__vis0 fn attach(
     json: &mut serde_json::Value,
     cluster_standby: bool,
     runner: bool,
@@ -48,6 +58,12 @@ pub(crate) fn attach(
         json[STANDBY_EXPECTED_FIELD] = serde_json::json!(true);
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_29_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_29_1!(pub);
 
 #[cfg(test)]
 thread_local! {
@@ -58,10 +74,18 @@ thread_local! {
 #[cfg(test)]
 pub(crate) struct ConfiguredRunnerOverride(Option<bool>);
 
-#[cfg(test)]
-pub(crate) fn set_configured_runner_for_tests(runner: bool) -> ConfiguredRunnerOverride {
+macro_rules! __adk_probe_item_62_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 fn set_configured_runner_for_tests(runner: bool) -> ConfiguredRunnerOverride {
     ConfiguredRunnerOverride(TEST_OVERRIDE.with(|cell| cell.replace(Some(runner))))
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_62_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_62_1!(pub);
 
 #[cfg(test)]
 impl Drop for ConfiguredRunnerOverride {

@@ -94,6 +94,8 @@ __adk_probe_item_82_1!(pub(crate));
 #[cfg(feature = "test-support")]
 __adk_probe_item_82_1!(pub);
 
+macro_rules! __adk_probe_item_86_1 {
+    ($__vis0:vis, $__vis1:vis) => {
 impl MaintenanceJobRegistry {
     pub(crate) fn new(jobs: Vec<Arc<dyn MaintenanceJob>>) -> Self {
         Self {
@@ -101,7 +103,7 @@ impl MaintenanceJobRegistry {
         }
     }
 
-    fn static_registry() -> Self {
+    $__vis0 fn static_registry() -> Self {
         // Status/registry-only path (never executes the sweep) → default dirs.
         Self::static_registry_with_config(crate::config::PromptManifestRetentionConfig::default())
     }
@@ -126,10 +128,16 @@ impl MaintenanceJobRegistry {
         ])
     }
 
-    fn jobs(&self) -> &[Arc<dyn MaintenanceJob>] {
+    $__vis1 fn jobs(&self) -> &[Arc<dyn MaintenanceJob>] {
         self.jobs.as_ref().as_slice()
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_86_1!(, );
+#[cfg(feature = "test-support")]
+__adk_probe_item_86_1!(pub, pub);
 
 struct NoopHeartbeatJob;
 

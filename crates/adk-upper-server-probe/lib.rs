@@ -52,11 +52,11 @@ use agentdesk::ke_assembly_test_host;
 use agentdesk::krx_session_host_tests;
 
 #[cfg(test)]
-mod ke_engine_test_host {
+pub(crate) mod ke_engine_test_host {
     pub use agentdesk::__adk_upper_server_support::ke_engine_test_host::policy_engine;
 }
 #[cfg(test)]
-mod services {
+pub(crate) mod services {
     pub mod discord {
         pub use adk_discord::services::discord::shared_data::SharedData;
         pub use adk_discord::services::discord::agentdesk_config;
@@ -65,6 +65,7 @@ mod services {
         pub use agentdesk::__adk_upper_server_support::services::discord::health;
         pub use adk_discord::services::discord::herdr_terminate;
         pub use adk_discord::services::discord::host_defer_gate;
+        pub use agentdesk::__adk_upper_server_support::services::discord::host_teardown_fixture_test_host;
         pub use adk_discord::services::discord::host_teardown_gate;
         pub use adk_discord::services::discord::krx_session_host_test_host;
         pub use agentdesk::__adk_upper_server_support::services::discord::make_shared_data_for_tests;
@@ -139,15 +140,16 @@ mod services {
 
 #[cfg(test)]
 #[path = ""]
-mod server {
+pub(crate) mod server {
     pub(crate) use agentdesk::server::*;
     pub(crate) use std::sync::Arc;
     pub(crate) use crate::config::Config;
     pub(crate) use std::sync::OnceLock;
+    pub(crate) use sqlx::PgPool;
     pub(crate) use sqlx::Row;
     pub(crate) use crate::server::outbox_worker::claim::claim_pending_message_outbox_batch_pg;
     #[path = ""]
-    mod dashboard_auth {
+    pub(crate) mod dashboard_auth {
         pub(crate) use agentdesk::server::dashboard_auth::*;
         pub(crate) use std::sync::Arc;
         pub(crate) use axum::http::HeaderMap;
@@ -159,7 +161,7 @@ mod server {
         mod tests;
     }
     #[path = ""]
-    mod dashboard_provision {
+    pub(crate) mod dashboard_provision {
         pub(crate) use agentdesk::server::dashboard_provision::*;
         agentdesk::__adk_upper_server_dashboard_provision_tests!();
     }
@@ -167,48 +169,48 @@ mod server {
     #[path = "../../src/server/database_fixture_invariant_tests.rs"]
     mod database_fixture_invariant_tests;
     #[path = ""]
-    mod dto {
+    pub(crate) mod dto {
         pub(crate) use agentdesk::server::dto::*;
         #[path = ""]
-        mod agents {
+        pub(crate) mod agents {
             pub(crate) use agentdesk::server::dto::agents::*;
             agentdesk::__adk_upper_server_dto_agents_tests!();
         }
         #[path = ""]
-        mod dispatches {
+        pub(crate) mod dispatches {
             pub(crate) use agentdesk::server::dto::dispatches::*;
             agentdesk::__adk_upper_server_dto_dispatches_tests!();
         }
     }
     #[path = ""]
-    mod issue_specs {
+    pub(crate) mod issue_specs {
         pub(crate) use agentdesk::server::issue_specs::*;
         pub(crate) use serde_json::json;
         agentdesk::__adk_upper_server_issue_specs_tests!();
         agentdesk::__adk_upper_server_issue_specs_issue_specs_pg_tests!();
     }
     #[path = ""]
-    mod maintenance {
+    pub(crate) mod maintenance {
         pub(crate) use agentdesk::server::maintenance::*;
         #[path = ""]
-        mod storage_jobs {
+        pub(crate) mod storage_jobs {
             pub(crate) use agentdesk::server::maintenance::storage_jobs::*;
             agentdesk::__adk_upper_server_maintenance_storage_jobs_tests!();
         }
         agentdesk::__adk_upper_server_maintenance_registry_membership_tests!();
     }
     #[path = ""]
-    mod multinode_regression {
+    pub(crate) mod multinode_regression {
         pub(crate) use agentdesk::server::multinode_regression::*;
         agentdesk::__adk_upper_server_multinode_regression_multinode_regression_pg_tests!();
     }
     #[path = ""]
-    mod outbox_actionable_delivery {
+    pub(crate) mod outbox_actionable_delivery {
         pub(crate) use agentdesk::server::outbox_actionable_delivery::*;
         pub(crate) use crate::server::PendingMessageOutboxRow;
         pub(crate) use sqlx::PgPool;
         #[path = ""]
-        mod routine_incident {
+        pub(crate) mod routine_incident {
             pub(crate) use agentdesk::server::outbox_actionable_delivery::routine_incident::*;
             agentdesk::__adk_upper_server_outbox_actionable_delivery_routine_incident_tests!();
         }
@@ -218,13 +220,13 @@ mod server {
         agentdesk::__adk_upper_server_outbox_actionable_delivery_tests!();
     }
     #[path = ""]
-    mod outbox_delivery_alert {
+    pub(crate) mod outbox_delivery_alert {
         pub(crate) use agentdesk::server::outbox_delivery_alert::*;
         pub(crate) use crate::server::PendingMessageOutboxRow;
         agentdesk::__adk_upper_server_outbox_delivery_alert_tests!();
     }
     #[path = ""]
-    mod outbox_worker {
+    pub(crate) mod outbox_worker {
         pub(crate) use agentdesk::server::outbox_worker::*;
         pub(crate) use std::sync::Arc;
         pub(crate) use crate::services::discord::health::HealthRegistry;
@@ -242,16 +244,16 @@ mod server {
         mod guard_retry_pg_tests;
     }
     #[path = ""]
-    mod policy_tick_logging {
+    pub(crate) mod policy_tick_logging {
         pub(crate) use agentdesk::server::policy_tick_logging::*;
         agentdesk::__adk_upper_server_policy_tick_logging_tests!();
     }
     #[path = ""]
-    mod rate_limit_sync {
+    pub(crate) mod rate_limit_sync {
         pub(crate) use agentdesk::server::rate_limit_sync::*;
         pub(crate) use crate::services::dispatch_gate;
         #[path = ""]
-        mod backoff {
+        pub(crate) mod backoff {
             pub(crate) use agentdesk::server::rate_limit_sync::backoff::*;
             pub(crate) use std::time::Duration;
             pub(crate) use std::time::Instant;
@@ -260,14 +262,14 @@ mod server {
         agentdesk::__adk_upper_server_rate_limit_sync_tests!();
     }
     #[path = ""]
-    mod resource_locks {
+    pub(crate) mod resource_locks {
         pub(crate) use agentdesk::server::resource_locks::*;
         pub(crate) use sqlx::PgPool;
         pub(crate) use serde_json::json;
         agentdesk::__adk_upper_server_resource_locks_resource_locks_pg_tests!();
     }
     #[path = ""]
-    mod routes {
+    pub(crate) mod routes {
         pub(crate) use agentdesk::server::routes::*;
         #[cfg(test)]
         pub(crate) use std::sync::Arc;
@@ -286,7 +288,7 @@ mod server {
         #[path = "../../src/server/routes/agent_input_tests.rs"]
         mod agent_input_tests;
         #[path = ""]
-        mod agents {
+        pub(crate) mod agents {
             pub(crate) use agentdesk::server::routes::agents::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use axum::Json;
@@ -302,7 +304,7 @@ mod server {
             mod host_guard_tests;
         }
         #[path = ""]
-        mod agents_crud {
+        pub(crate) mod agents_crud {
             pub(crate) use agentdesk::server::routes::agents_crud::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use crate::services::git::GitCommand;
@@ -315,7 +317,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_agents_crud_prompt_auto_commit_tests!();
         }
         #[path = ""]
-        mod agents_input_result {
+        pub(crate) mod agents_input_result {
             pub(crate) use agentdesk::server::routes::agents_input_result::*;
             pub(crate) use crate::services::provider::ProviderKind;
             pub(crate) use axum::http::StatusCode;
@@ -326,7 +328,7 @@ mod server {
             mod tests;
         }
         #[path = ""]
-        mod agents_setup {
+        pub(crate) mod agents_setup {
             pub(crate) use agentdesk::server::routes::agents_setup::*;
             pub(crate) use std::path::Path;
             pub(crate) use std::path::PathBuf;
@@ -337,7 +339,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_agents_setup_config_secret_tests!();
         }
         #[path = ""]
-        mod agents_turn_deliver {
+        pub(crate) mod agents_turn_deliver {
             pub(crate) use agentdesk::server::routes::agents_turn_deliver::*;
             pub(crate) use axum::body::Bytes;
             pub(crate) use crate::services::discord::health::HealthRegistry;
@@ -360,7 +362,7 @@ mod server {
             mod legacy_origin_tests;
         }
         #[path = ""]
-        mod agents_turn_target {
+        pub(crate) mod agents_turn_target {
             pub(crate) use agentdesk::server::routes::agents_turn_target::*;
             pub(crate) use crate::services::provider::ProviderKind;
             pub(crate) use axum::http::StatusCode;
@@ -370,11 +372,11 @@ mod server {
         #[path = "../../src/server/routes/api_transport_tests.rs"]
         mod api_transport_tests;
         #[path = ""]
-        mod auth {
+        pub(crate) mod auth {
             pub(crate) use agentdesk::server::routes::auth::*;
             pub(crate) use std::net::SocketAddr;
             #[path = ""]
-            mod tailnet_peer {
+            pub(crate) mod tailnet_peer {
                 pub(crate) use agentdesk::server::routes::auth::tailnet_peer::*;
                 pub(crate) use axum::http::Method;
                 pub(crate) use axum::extract::OriginalUri;
@@ -387,7 +389,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_auth_tests!();
         }
         #[path = ""]
-        mod campaigns {
+        pub(crate) mod campaigns {
             pub(crate) use agentdesk::server::routes::campaigns::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use axum::http::HeaderMap;
@@ -399,7 +401,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_campaigns_tests!("", "../../src/server/routes/campaigns/tests/patch_tests.rs");
         }
         #[path = ""]
-        mod cluster {
+        pub(crate) mod cluster {
             pub(crate) use agentdesk::server::routes::cluster::*;
             agentdesk::__adk_upper_server_routes_cluster_idle_kill_config_tests!();
         }
@@ -407,7 +409,7 @@ mod server {
         #[path = "../../src/server/routes/decisions_tests.rs"]
         mod decisions_tests;
         #[path = ""]
-        mod departments {
+        pub(crate) mod departments {
             pub(crate) use agentdesk::server::routes::departments::*;
             pub(crate) use crate::error::AppError;
             pub(crate) use crate::error::ErrorCode;
@@ -416,7 +418,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_departments_tests!();
         }
         #[path = ""]
-        mod discord {
+        pub(crate) mod discord {
             pub(crate) use agentdesk::server::routes::discord::*;
             pub(crate) use poise::serenity_prelude::ChannelId;
             pub(crate) use std::time::Duration;
@@ -427,7 +429,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_discord_tests!();
         }
         #[path = ""]
-        mod dispatched_sessions {
+        pub(crate) mod dispatched_sessions {
             pub(crate) use agentdesk::server::routes::dispatched_sessions::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use crate::services::dispatched_sessions::DeleteSessionQuery;
@@ -444,10 +446,10 @@ mod server {
             mod tests;
         }
         #[path = ""]
-        mod dispatches {
+        pub(crate) mod dispatches {
             pub(crate) use agentdesk::server::routes::dispatches::*;
             #[path = ""]
-            mod crud {
+            pub(crate) mod crud {
                 pub(crate) use agentdesk::server::routes::dispatches::crud::*;
                 pub(crate) use axum::Json;
                 pub(crate) use axum::extract::Path;
@@ -461,7 +463,7 @@ mod server {
             }
         }
         #[path = ""]
-        mod docs {
+        pub(crate) mod docs {
             pub(crate) use agentdesk::server::routes::docs::*;
             pub(crate) use crate::server::routes::docs::taxonomy::GROUP_NAMES;
             pub(crate) use axum::http::StatusCode;
@@ -474,13 +476,13 @@ mod server {
             pub(crate) use crate::server::routes::docs::guides::guide_index;
             pub(crate) use serde_json::json;
             #[path = ""]
-            mod group_response {
+            pub(crate) mod group_response {
                 pub(crate) use agentdesk::server::routes::docs::group_response::*;
                 pub(crate) use serde_json::Value;
                 agentdesk::__adk_upper_server_routes_docs_group_response_tests!();
             }
             #[path = ""]
-            mod inventory {
+            pub(crate) mod inventory {
                 pub(crate) use agentdesk::server::routes::docs::inventory::*;
                 pub(crate) use crate::queue_contract::THREAD_GROUP_SERIAL_LANE_CONTRACT;
                 #[cfg(test)]
@@ -493,7 +495,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_docs_tests!();
         }
         #[path = ""]
-        mod e2e_control {
+        pub(crate) mod e2e_control {
             pub(crate) use agentdesk::server::routes::e2e_control::*;
             pub(crate) use crate::services::discord::e2e_control::DiscordFailureOperation;
             pub(crate) use poise::serenity_prelude::MessageId;
@@ -502,7 +504,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_e2e_control_tests!();
         }
         #[path = ""]
-        mod escalation {
+        pub(crate) mod escalation {
             pub(crate) use agentdesk::server::routes::escalation::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use axum::Json;
@@ -513,8 +515,9 @@ mod server {
             agentdesk::__adk_upper_server_routes_escalation_retired_settings_route_tests!();
         }
         #[path = ""]
-        mod etag {
+        pub(crate) mod etag {
             pub(crate) use agentdesk::server::routes::etag::*;
+            pub(crate) use axum::response::IntoResponse;
             pub(crate) use axum::http::HeaderMap;
             pub(crate) use axum::http::HeaderValue;
             pub(crate) use axum::http::StatusCode;
@@ -522,7 +525,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_etag_tests!();
         }
         #[path = ""]
-        mod github {
+        pub(crate) mod github {
             pub(crate) use agentdesk::server::routes::github::*;
             pub(crate) use crate::error::AppError;
             pub(crate) use crate::server::routes::AppState;
@@ -533,7 +536,7 @@ mod server {
             pub(crate) use crate::github;
             pub(crate) use serde_json::json;
             #[path = ""]
-            mod issue_duplicate {
+            pub(crate) mod issue_duplicate {
                 pub(crate) use agentdesk::server::routes::github::issue_duplicate::*;
                 pub(crate) use crate::services::decision_gate::DecisionGate;
                 pub(crate) use std::time::Duration;
@@ -544,7 +547,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_github_tests!();
         }
         #[path = ""]
-        mod health_api {
+        pub(crate) mod health_api {
             pub(crate) use agentdesk::server::routes::health_api::*;
             pub(crate) use axum::http::header::AUTHORIZATION;
             pub(crate) use crate::server::routes::AppState;
@@ -570,7 +573,7 @@ mod server {
             #[path = "../../src/server/routes/health_api/presence_unknown_tests.rs"]
             mod presence_unknown_tests;
             #[path = ""]
-            mod public_projection {
+            pub(crate) mod public_projection {
                 pub(crate) use agentdesk::server::routes::health_api::public_projection::*;
                 #[cfg(all(test, unix))]
                 #[path = "../../src/server/routes/health_api/tui_output_readiness_tests.rs"]
@@ -580,7 +583,7 @@ mod server {
                 mod test_instance_projection_tests;
             }
             #[path = ""]
-            mod response {
+            pub(crate) mod response {
                 pub(crate) use agentdesk::server::routes::health_api::response::*;
                 #[cfg(test)]
                 #[path = "../../src/server/routes/health_api/kv_gate_tests.rs"]
@@ -593,10 +596,10 @@ mod server {
                 mod test_instance_response_tests;
             }
             #[path = ""]
-            mod runtime_profile {
+            pub(crate) mod runtime_profile {
                 pub(crate) use agentdesk::server::routes::health_api::runtime_profile::*;
                 #[path = ""]
-                mod managed_herdr {
+                pub(crate) mod managed_herdr {
                     pub(crate) use agentdesk::server::routes::health_api::runtime_profile::managed_herdr::*;
                     pub(crate) use serde_json::json;
                     #[cfg(all(test, unix))]
@@ -606,8 +609,9 @@ mod server {
                 agentdesk::__adk_upper_server_routes_health_api_runtime_profile_tests!();
             }
             #[path = ""]
-            mod session_repair {
+            pub(crate) mod session_repair {
                 pub(crate) use agentdesk::server::routes::health_api::session_repair::*;
+                pub(crate) use axum::response::IntoResponse;
                 pub(crate) use crate::services::health_diagnostics::ChannelSessionState;
                 pub(crate) use axum::Json;
                 pub(crate) use axum::http::StatusCode;
@@ -618,7 +622,7 @@ mod server {
             #[path = "../../src/server/routes/health_api/unread_tail_attribution_tests.rs"]
             mod unread_tail_attribution_tests;
             #[path = ""]
-            mod writer_readiness {
+            pub(crate) mod writer_readiness {
                 pub(crate) use agentdesk::server::routes::health_api::writer_readiness::*;
                 pub(crate) use crate::services::agent_protocol::RuntimeHandoffKind;
                 pub(crate) use crate::services::tui_o::cutover;
@@ -631,7 +635,7 @@ mod server {
             mod tests;
         }
         #[path = ""]
-        mod imessage_input_notice {
+        pub(crate) mod imessage_input_notice {
             pub(crate) use agentdesk::server::routes::imessage_input_notice::*;
             #[cfg(test)]
             #[path = "../../src/server/routes/imessage_input_notice_display_tests.rs"]
@@ -641,13 +645,13 @@ mod server {
         #[path = "../../src/server/routes/imessage_input_notice_tests.rs"]
         mod imessage_input_notice_tests;
         #[path = ""]
-        mod kakao_calendar {
+        pub(crate) mod kakao_calendar {
             pub(crate) use agentdesk::server::routes::kakao_calendar::*;
             pub(crate) use axum::http::HeaderMap;
             agentdesk::__adk_upper_server_routes_kakao_calendar_tests!();
         }
         #[path = ""]
-        mod kanban {
+        pub(crate) mod kanban {
             pub(crate) use agentdesk::server::routes::kanban::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use axum::http::HeaderMap;
@@ -662,7 +666,7 @@ mod server {
             mod list_view_tests;
         }
         #[path = ""]
-        mod memory_api {
+        pub(crate) mod memory_api {
             pub(crate) use agentdesk::server::routes::memory_api::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use axum::Json;
@@ -672,7 +676,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_memory_api_request_body_tests!();
         }
         #[path = ""]
-        mod message_outbox {
+        pub(crate) mod message_outbox {
             pub(crate) use agentdesk::server::routes::message_outbox::*;
             pub(crate) use axum::extract::ConnectInfo;
             pub(crate) use std::net::SocketAddr;
@@ -680,7 +684,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_message_outbox_tests!();
         }
         #[path = ""]
-        mod pipeline {
+        pub(crate) mod pipeline {
             pub(crate) use agentdesk::server::routes::pipeline::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use axum::Json;
@@ -693,7 +697,7 @@ mod server {
             mod stage_save_tests;
         }
         #[path = ""]
-        mod pr_summary {
+        pub(crate) mod pr_summary {
             pub(crate) use agentdesk::server::routes::pr_summary::*;
             pub(crate) use crate::error::AppError;
             pub(crate) use crate::error::ErrorCode;
@@ -703,7 +707,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_pr_summary_tests!();
         }
         #[path = ""]
-        mod prompt_audit {
+        pub(crate) mod prompt_audit {
             pub(crate) use agentdesk::server::routes::prompt_audit::*;
             pub(crate) use crate::domain::memory::AnchorRecord;
             pub(crate) use crate::server::routes::AppState;
@@ -721,7 +725,7 @@ mod server {
             mod tests;
         }
         #[path = ""]
-        mod provider_auth_profiles {
+        pub(crate) mod provider_auth_profiles {
             pub(crate) use agentdesk::server::routes::provider_auth_profiles::*;
             pub(crate) use std::collections::HashMap;
             pub(crate) use crate::domain::provider_auth_profile::ProfileBinding;
@@ -738,7 +742,7 @@ mod server {
             mod identity_tests;
         }
         #[path = ""]
-        mod queue_api {
+        pub(crate) mod queue_api {
             pub(crate) use agentdesk::server::routes::queue_api::*;
             pub(crate) use axum::body::Bytes;
             pub(crate) use axum::http::StatusCode;
@@ -750,7 +754,7 @@ mod server {
             pub(crate) mod forwarding_tests;
         }
         #[path = ""]
-        mod receipt {
+        pub(crate) mod receipt {
             pub(crate) use agentdesk::server::routes::receipt::*;
             pub(crate) use std::sync::Arc;
             pub(crate) use std::time::Instant;
@@ -760,7 +764,7 @@ mod server {
             pub(crate) use std::time::Duration as StdDuration;
             pub(crate) use crate::receipt;
             #[path = ""]
-            mod single_flight {
+            pub(crate) mod single_flight {
                 pub(crate) use agentdesk::server::routes::receipt::single_flight::*;
                 pub(crate) use std::sync::Arc;
                 agentdesk::__adk_upper_server_routes_receipt_single_flight_tests!();
@@ -768,18 +772,18 @@ mod server {
             agentdesk::__adk_upper_server_routes_receipt_tests!();
         }
         #[path = ""]
-        mod review_verdict {
+        pub(crate) mod review_verdict {
             pub(crate) use agentdesk::server::routes::review_verdict::*;
             pub(crate) use crate::server::routes::review_verdict::verdict_route::is_valid_commit_sha;
             #[path = ""]
-            mod verdict_route {
+            pub(crate) mod verdict_route {
                 pub(crate) use agentdesk::server::routes::review_verdict::verdict_route::*;
                 pub(crate) use crate::runtime_layout::is_valid_commit_sha;
                 agentdesk::__adk_upper_server_routes_review_verdict_verdict_route_commit_validation_tests!();
             }
         }
         #[path = ""]
-        mod reviews {
+        pub(crate) mod reviews {
             pub(crate) use agentdesk::server::routes::reviews::*;
             pub(crate) use axum::http::StatusCode;
             pub(crate) use crate::server::routes::review_verdict::is_valid_commit_sha;
@@ -787,7 +791,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_reviews_decision_retention_pg_tests!();
         }
         #[path = ""]
-        mod routines {
+        pub(crate) mod routines {
             pub(crate) use agentdesk::server::routes::routines::*;
             pub(crate) use crate::services::routines::execution_mode::StoredExecutionDefinition;
             pub(crate) use serde_json::Value;
@@ -796,7 +800,7 @@ mod server {
             pub(crate) use crate::server::routes::routines::handlers::patch_routine;
             pub(crate) use crate::server::routes::routines::handlers::reset_routine_session;
             #[path = ""]
-            mod audit {
+            pub(crate) mod audit {
                 pub(crate) use agentdesk::server::routes::routines::audit::*;
                 pub(crate) use crate::services::routines::DeleteRoutineResult;
                 agentdesk::__adk_upper_server_routes_routines_audit_tests!();
@@ -805,7 +809,7 @@ mod server {
             #[path = "../../src/server/routes/routines/execution_mode_http_tests.rs"]
             mod execution_mode_http_tests;
             #[path = ""]
-            mod handlers {
+            pub(crate) mod handlers {
                 pub(crate) use agentdesk::server::routes::routines::handlers::*;
                 pub(crate) use crate::services::routines::store::RoutineRecord;
                 pub(crate) use serde_json::Value;
@@ -813,14 +817,14 @@ mod server {
                 agentdesk::__adk_upper_server_routes_routines_handlers_list_item_tests!();
             }
             #[path = ""]
-            mod helpers {
+            pub(crate) mod helpers {
                 pub(crate) use agentdesk::server::routes::routines::helpers::*;
                 pub(crate) use crate::error::ErrorCode;
                 pub(crate) use axum::http::StatusCode;
                 agentdesk::__adk_upper_server_routes_routines_helpers_tests!();
             }
             #[path = ""]
-            mod responses {
+            pub(crate) mod responses {
                 pub(crate) use agentdesk::server::routes::routines::responses::*;
                 pub(crate) use crate::services::routines::DeleteRoutineResult;
                 pub(crate) use crate::error::ErrorCode;
@@ -837,7 +841,7 @@ mod server {
         #[path = "../../src/server/routes/herdr_legacy_tests.rs"]
         mod herdr_legacy_tests;
         #[path = ""]
-        mod scheduled_messages {
+        pub(crate) mod scheduled_messages {
             pub(crate) use agentdesk::server::routes::scheduled_messages::*;
             pub(crate) use crate::server::routes::scheduled_messages::image_input::CreateScheduledMessageBody;
             pub(crate) use chrono::Duration;
@@ -849,13 +853,13 @@ mod server {
             pub(crate) use serde_json::json;
             pub(crate) use crate::server::routes::scheduled_messages::create::validate_create;
             #[path = ""]
-            mod discord_mentions {
+            pub(crate) mod discord_mentions {
                 pub(crate) use agentdesk::server::routes::scheduled_messages::discord_mentions::*;
                 pub(crate) use crate::db::scheduled_messages as db;
                 agentdesk::__adk_upper_server_routes_scheduled_messages_discord_mentions_tests!();
             }
             #[path = ""]
-            mod image_input {
+            pub(crate) mod image_input {
                 pub(crate) use agentdesk::server::routes::scheduled_messages::image_input::*;
                 pub(crate) use serde_json::Value as JsonValue;
                 pub(crate) use base64::engine::general_purpose::STANDARD;
@@ -870,7 +874,7 @@ mod server {
                 mod json_error_tests;
             }
             #[path = ""]
-            mod provider_targets {
+            pub(crate) mod provider_targets {
                 pub(crate) use agentdesk::server::routes::scheduled_messages::provider_targets::*;
                 pub(crate) use crate::services::scheduled_messages::provider_targets::ScheduledProviderTargetsBody;
                 agentdesk::__adk_upper_server_routes_scheduled_messages_provider_targets_tests!();
@@ -881,7 +885,7 @@ mod server {
             agentdesk::__adk_upper_server_routes_scheduled_messages_tests!();
         }
         #[path = ""]
-        mod server_campaigns {
+        pub(crate) mod server_campaigns {
             pub(crate) use agentdesk::server::routes::server_campaigns::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use crate::domain::campaign::model::CampaignState;
@@ -905,7 +909,7 @@ mod server {
             mod decision_tests;
         }
         #[path = ""]
-        mod session_evidence {
+        pub(crate) mod session_evidence {
             pub(crate) use agentdesk::server::routes::session_evidence::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use axum::extract::Path;
@@ -915,7 +919,7 @@ mod server {
             mod tests;
         }
         #[path = ""]
-        mod skills_manifest_audit {
+        pub(crate) mod skills_manifest_audit {
             pub(crate) use agentdesk::server::routes::skills_manifest_audit::*;
             pub(crate) use std::collections::BTreeSet;
             pub(crate) use std::path::PathBuf;
@@ -926,14 +930,14 @@ mod server {
             mod tests;
         }
         #[path = ""]
-        mod stats {
+        pub(crate) mod stats {
             pub(crate) use agentdesk::server::routes::stats::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use sqlx::PgPool;
             agentdesk::__adk_upper_server_routes_stats_memento_feedback_stats_pg_tests!();
         }
         #[path = ""]
-        mod transcript_rotation {
+        pub(crate) mod transcript_rotation {
             pub(crate) use agentdesk::server::routes::transcript_rotation::*;
             pub(crate) use crate::server::routes::AppState;
             pub(crate) use poise::serenity_prelude::ChannelId;
@@ -949,7 +953,7 @@ mod server {
             mod rotation_tests;
         }
         #[path = ""]
-        mod herdr_terminate {
+        pub(crate) mod herdr_terminate {
             pub(crate) use agentdesk::server::routes::herdr_terminate::*;
             pub(crate) use crate::services::discord::herdr_terminate::OperatorTerminate;
             pub(crate) use std::net::SocketAddr;
@@ -974,12 +978,12 @@ mod server {
         agentdesk::__adk_upper_server_routes_bind_security_tests!();
     }
     #[path = ""]
-    mod startup_preflight {
+    pub(crate) mod startup_preflight {
         pub(crate) use agentdesk::server::startup_preflight::*;
         agentdesk::__adk_upper_server_startup_preflight_tests!();
     }
     #[path = ""]
-    mod task_dispatch_claims {
+    pub(crate) mod task_dispatch_claims {
         pub(crate) use agentdesk::server::task_dispatch_claims::*;
         pub(crate) use crate::config::ClusterConfig;
         pub(crate) use crate::config::ClusterSemaphoreConfig;
@@ -990,7 +994,7 @@ mod server {
         pub(crate) use crate::server::task_dispatch_claims::config_read::claim_task_dispatches;
         pub(crate) use serde_json::json;
         #[path = ""]
-        mod config_read {
+        pub(crate) mod config_read {
             pub(crate) use agentdesk::server::task_dispatch_claims::config_read::*;
             pub(crate) use sqlx::PgPool;
             #[cfg(all(test, unix))]
@@ -1003,18 +1007,18 @@ mod server {
         agentdesk::__adk_upper_server_task_dispatch_claims_task_dispatch_claims_pg_tests!();
     }
     #[path = ""]
-    mod test_phase_runs {
+    pub(crate) mod test_phase_runs {
         pub(crate) use agentdesk::server::test_phase_runs::*;
         agentdesk::__adk_upper_server_test_phase_runs_tests!();
     }
     #[path = ""]
-    mod web_surface {
+    pub(crate) mod web_surface {
         pub(crate) use agentdesk::server::web_surface::*;
         pub(crate) use std::path::Path;
         pub(crate) use axum::Router;
         pub(crate) use axum::http::header;
         #[path = ""]
-        mod host_allowlist {
+        pub(crate) mod host_allowlist {
             pub(crate) use agentdesk::server::web_surface::host_allowlist::*;
             pub(crate) use std::sync::Arc;
             pub(crate) use crate::config::Config;
@@ -1027,7 +1031,7 @@ mod server {
         mod tests;
     }
     #[path = ""]
-    mod worker_recovery {
+    pub(crate) mod worker_recovery {
         pub(crate) use agentdesk::server::worker_recovery::*;
         pub(crate) use std::sync::Arc;
         pub(crate) use std::sync::atomic::AtomicBool;
@@ -1042,7 +1046,7 @@ mod server {
         agentdesk::__adk_upper_server_worker_recovery_windows_contract!();
     }
     #[path = ""]
-    mod worker_registry {
+    pub(crate) mod worker_registry {
         pub(crate) use agentdesk::server::worker_registry::*;
         pub(crate) use std::sync::Arc;
         pub(crate) use std::sync::atomic::AtomicBool;
@@ -1054,7 +1058,7 @@ mod server {
         pub(crate) use sqlx::PgPool;
         pub(crate) use crate::engine::PolicyEngine;
         #[path = ""]
-        mod registry {
+        pub(crate) mod registry {
             pub(crate) use agentdesk::server::worker_registry::registry::*;
             #[cfg(all(test, unix))]
             #[path = "../../src/server/worker_registry/outbox_slot_reset_pg_tests.rs"]
@@ -1063,7 +1067,7 @@ mod server {
         agentdesk::__adk_upper_server_worker_registry_leader_takeover_tests!();
     }
     #[path = ""]
-    mod ws {
+    pub(crate) mod ws {
         pub(crate) use agentdesk::server::ws::*;
         agentdesk::__adk_upper_server_ws_ws_auth_gate_tests!();
     }

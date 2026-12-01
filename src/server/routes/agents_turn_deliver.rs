@@ -58,14 +58,22 @@ __adk_probe_item_47_1!(pub(crate));
 #[cfg(feature = "test-support")]
 __adk_probe_item_47_1!(pub);
 
-#[cfg(test)]
+macro_rules! __adk_probe_item_54_1 {
+    ($__vis0:vis, $__vis1:vis) => {
+#[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    pub(super) static ADMISSION_ENABLED_FOR_TEST: bool;
-    pub(crate) static DELIVERY_PROBE_FOR_TEST: DeliveryProbe;
+    $__vis0 static ADMISSION_ENABLED_FOR_TEST: bool;
+    $__vis1 static DELIVERY_PROBE_FOR_TEST: DeliveryProbe;
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_54_1!(pub(super), pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_54_1!(pub, pub);
 
 fn admission_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Ok(enabled) = ADMISSION_ENABLED_FOR_TEST.try_with(|enabled| *enabled) {
         return enabled;
     }
@@ -89,7 +97,7 @@ async fn observed_delivery(
 async fn observed_execution(
     delivery: impl std::future::Future<Output = Result<HumanInputDelivery, HumanInputError>>,
 ) -> Result<HumanInputDelivery, HumanInputError> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Ok(probe) = DELIVERY_PROBE_FOR_TEST.try_with(Clone::clone) {
         probe
             .calls

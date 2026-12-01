@@ -121,10 +121,10 @@ impl WorkerStartStage {
 }
 
 macro_rules! __adk_probe_item_113_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 $__vis0 struct WorkerRestartBudget {
-    pub(crate) max_restarts: u32,
+    $__vis1 max_restarts: u32,
     pub(crate) window: Duration,
     pub(crate) initial_backoff: Duration,
     pub(crate) max_backoff: Duration,
@@ -132,9 +132,9 @@ $__vis0 struct WorkerRestartBudget {
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_113_1!(pub(crate));
+__adk_probe_item_113_1!(pub(crate), pub(crate));
 #[cfg(feature = "test-support")]
-__adk_probe_item_113_1!(pub);
+__adk_probe_item_113_1!(pub, pub);
 
 macro_rules! __adk_probe_item_120_1 {
     ($__vis0:vis) => {
@@ -151,8 +151,10 @@ __adk_probe_item_120_1!(pub(crate));
 #[cfg(feature = "test-support")]
 __adk_probe_item_120_1!(pub);
 
+macro_rules! __adk_probe_item_128_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WorkerRestartPolicy {
+$__vis0 enum WorkerRestartPolicy {
     SkipWhenDisabled,
     /// The worker future owns its retry/backoff loop and should only end during
     /// runtime shutdown. Leader-only Tokio workers re-enter on future exit after
@@ -162,6 +164,12 @@ pub(crate) enum WorkerRestartPolicy {
     RestartableWithBudget(WorkerRestartBudget),
     ManualProcessRestart,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_128_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_128_1!(pub);
 
 impl WorkerRestartPolicy {
     pub(crate) const fn as_doc_str(self) -> &'static str {
@@ -213,29 +221,29 @@ impl WorkerExecutionScope {
 }
 
 macro_rules! __adk_probe_item_181_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis, $__vis4:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 $__vis0 struct WorkerSpec {
-    id: ServerWorkerId,
-    pub(crate) name: &'static str,
+    $__vis1 id: ServerWorkerId,
+    $__vis2 name: &'static str,
     pub(crate) kind: WorkerKind,
     pub(crate) target: &'static str,
     pub(crate) responsibility: &'static str,
     pub(crate) owner: &'static str,
     pub(crate) start_stage: WorkerStartStage,
     pub(crate) start_order: u8,
-    pub(crate) restart_policy: WorkerRestartPolicy,
+    $__vis3 restart_policy: WorkerRestartPolicy,
     pub(crate) shutdown_policy: WorkerShutdownPolicy,
-    pub(crate) execution_scope: WorkerExecutionScope,
+    $__vis4 execution_scope: WorkerExecutionScope,
     pub(crate) health_owner: &'static str,
     pub(crate) notes: &'static str,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_181_1!(pub(crate));
+__adk_probe_item_181_1!(pub(crate), , pub(crate), pub(crate), pub(crate));
 #[cfg(feature = "test-support")]
-__adk_probe_item_181_1!(pub);
+__adk_probe_item_181_1!(pub, pub, pub, pub, pub);
 
 macro_rules! __adk_probe_item_197_1 {
     ($__vis0:vis) => {
@@ -560,22 +568,22 @@ struct RunningWorker {
 }
 
 macro_rules! __adk_probe_item_495_1 {
-    ($__vis0:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis) => {
 $__vis0 struct SupervisedWorkerRegistry {
     config: Config,
     engine: PolicyEngine,
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<Arc<PgPool>>,
     cluster_runtime: ClusterRuntime,
-    shutdown: Arc<AtomicBool>,
-    running: Vec<RunningWorker>,
+    $__vis1 shutdown: Arc<AtomicBool>,
+    $__vis2 running: Vec<RunningWorker>,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_495_1!(pub(crate));
+__adk_probe_item_495_1!(pub(crate), , );
 #[cfg(feature = "test-support")]
-__adk_probe_item_495_1!(pub);
+__adk_probe_item_495_1!(pub, pub, pub);
 
 impl Drop for SupervisedWorkerRegistry {
     fn drop(&mut self) {

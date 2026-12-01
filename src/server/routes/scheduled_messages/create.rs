@@ -2,7 +2,9 @@
 
 use super::*;
 
-pub(super) async fn validate_create(
+macro_rules! __adk_probe_item_5_1 {
+    ($__vis0:vis) => {
+$__vis0 async fn validate_create(
     pool: &PgPool,
     body: &CreateScheduledMessageBody,
     required_discord_mention_user_ids: &[String],
@@ -225,3 +227,9 @@ pub(super) async fn validate_create(
         on_context_failure,
     })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_5_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_5_1!(pub);

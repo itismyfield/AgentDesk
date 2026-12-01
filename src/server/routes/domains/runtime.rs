@@ -11,7 +11,9 @@ use axum::{
     routing::{delete, get, patch, post},
 };
 
-pub(crate) fn router(state: AppState) -> ApiRouter {
+macro_rules! __adk_probe_item_14_1 {
+    ($__vis0:vis) => {
+$__vis0 fn router(state: AppState) -> ApiRouter {
     protected_api_domain(
         Router::new()
             .route(
@@ -168,6 +170,12 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         state,
     )
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_14_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_14_1!(pub);
 
 /// Herdr hosting exists only on unix; elsewhere `/herdr/terminate` answers 404.
 fn herdr_routes() -> ApiRouter {

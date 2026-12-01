@@ -100,6 +100,8 @@ __adk_probe_item_72_1!(pub(crate));
 #[cfg(feature = "test-support")]
 __adk_probe_item_72_1!(pub);
 
+macro_rules! __adk_probe_item_79_1 {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis) => {
 impl BrowserGuard {
     pub(crate) fn new(config: &Config) -> Self {
         Self::with_hosts(
@@ -108,7 +110,7 @@ impl BrowserGuard {
         )
     }
 
-    pub(super) fn with_hosts(mode: BrowserGuardMode, hosts: Arc<HostAllowlist>) -> Self {
+    $__vis0 fn with_hosts(mode: BrowserGuardMode, hosts: Arc<HostAllowlist>) -> Self {
         Self {
             mode,
             hosts,
@@ -117,7 +119,7 @@ impl BrowserGuard {
         }
     }
 
-    pub(super) fn wrap(self, router: Router) -> Router {
+    $__vis1 fn wrap(self, router: Router) -> Router {
         router.layer(axum::middleware::from_fn_with_state(self, guard))
     }
 
@@ -127,7 +129,7 @@ impl BrowserGuard {
             && !request_host(headers, None).is_some_and(|host| self.hosts.host_allowed(host))
     }
 
-    pub(crate) fn check(
+    $__vis2 fn check(
         &self,
         method: &Method,
         path: &str,
@@ -205,6 +207,12 @@ impl BrowserGuard {
         );
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_79_1!(pub(super), pub(super), pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_79_1!(pub, pub, pub);
 
 async fn guard(State(guard): State<BrowserGuard>, req: Request, next: Next) -> Response {
     // In-process requests have no socket; the served listener always supplies one.

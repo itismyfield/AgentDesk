@@ -45,8 +45,11 @@ pub mod health;
 pub(crate) use adk_discord::services::discord::host_defer_gate;
 pub(crate) use adk_discord::services::discord::host_key_derivation;
 pub(crate) use adk_discord::services::discord::host_liveness;
+#[cfg(any(test, feature = "test-support"))]ature = "test-support"))]
 #[cfg(test)]
 pub(crate) mod host_teardown_fixture_test_host;
+#[cfg(feature = "test-support")]
+pub mod host_teardown_fixture_test_host;
 pub(crate) use adk_discord::services::discord::host_teardown_gate;
 pub(crate) use adk_discord::services::discord::http;
 mod idle_detector;

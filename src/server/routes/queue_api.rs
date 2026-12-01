@@ -186,8 +186,16 @@ __adk_probe_item_169_1!();
 #[cfg(feature = "test-support")]
 __adk_probe_item_169_1!(pub);
 
-#[cfg(test)]
-thread_local! { pub(crate) static CANCEL_SERVICE_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+macro_rules! __adk_probe_item_182_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+thread_local! { $__vis0 static CANCEL_SERVICE_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_182_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_182_1!(pub);
 
 fn names_home_stop_envelope(body: &[u8]) -> bool {
     const FIELDS: [&str; 6] = [
@@ -229,7 +237,7 @@ pub async fn cancel_turn(
                 .with_context("code", "home_stop_envelope_on_cancel"),
         );
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     CANCEL_SERVICE_ENTRIES.with(|count| count.set(count.get() + 1));
     let force = resolve_cancel_force(query.force, &body);
     let forward_context = crate::services::session_forwarding::ForwardCallerContext::from(&state);

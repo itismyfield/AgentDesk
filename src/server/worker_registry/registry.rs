@@ -6,8 +6,10 @@ use super::*;
 #[path = "outbox_slot_reset_pg_tests.rs"]
 mod outbox_slot_reset_pg_tests;
 
+macro_rules! __adk_probe_item_9_1 {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis) => {
 impl SupervisedWorkerRegistry {
-    pub(crate) fn new(
+    $__vis0 fn new(
         config: Config,
         engine: PolicyEngine,
         health_registry: Option<Arc<HealthRegistry>>,
@@ -93,7 +95,7 @@ impl SupervisedWorkerRegistry {
         Ok(batch_buffer)
     }
 
-    pub(super) fn start_worker(
+    $__vis1 fn start_worker(
         &mut self,
         spec: WorkerSpec,
         broadcast_tx: Option<BroadcastTx>,
@@ -514,7 +516,7 @@ impl SupervisedWorkerRegistry {
         });
     }
 
-    pub(super) async fn supervise_leader_tokio_worker<MakeFuture, Fut>(
+    $__vis2 async fn supervise_leader_tokio_worker<MakeFuture, Fut>(
         spec: WorkerSpec,
         cluster_runtime: ClusterRuntime,
         shutdown: Arc<AtomicBool>,
@@ -654,3 +656,9 @@ impl SupervisedWorkerRegistry {
         );
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_9_1!(pub(crate), pub(super), pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_9_1!(pub, pub, pub);

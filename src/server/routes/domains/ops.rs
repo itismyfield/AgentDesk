@@ -12,7 +12,9 @@ use super::super::{
 
 // Category: dispatches, queue, and ops
 
-pub(crate) fn router(state: AppState) -> ApiRouter {
+macro_rules! __adk_probe_item_15_1 {
+    ($__vis0:vis) => {
+$__vis0 fn router(state: AppState) -> ApiRouter {
     let router = protected_api_domain(
         Router::new()
             .route(
@@ -298,3 +300,9 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         router
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_15_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_15_1!(pub);

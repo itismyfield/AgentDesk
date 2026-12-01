@@ -38,7 +38,7 @@ const TAILSCALE_CLI: &[&str] = &[
 ];
 
 macro_rules! __adk_probe_item_24_1 {
-    ($__vis0:vis, $__vis1:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis) => {
 $__vis0 struct HostAllowlist {
     names: RwLock<HashSet<String>>,
     // First label of `<label>.<tailnet>.ts.net` when the CLI cannot be queried.
@@ -46,20 +46,20 @@ $__vis0 struct HostAllowlist {
     configured_ips: HashSet<IpAddr>,
     local_ips: RwLock<HashSet<IpAddr>>,
     $__vis1 ips_refreshed: Mutex<Instant>,
-    tailscale_queried: Mutex<Option<Instant>>,
-    discover: bool,
+    $__vis2 tailscale_queried: Mutex<Option<Instant>>,
+    $__vis3 discover: bool,
     #[cfg(any(test, feature = "test-support"))]
     tailscale_responses: Mutex<Option<std::collections::VecDeque<Option<serde_json::Value>>>>,
 }
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_24_1!(pub(crate), );
+__adk_probe_item_24_1!(pub(crate), , , );
 #[cfg(feature = "test-support")]
-__adk_probe_item_24_1!(pub, pub);
+__adk_probe_item_24_1!(pub, pub, pub, pub);
 
 macro_rules! __adk_probe_item_37_1 {
-    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis) => {
+    ($__vis0:vis, $__vis1:vis, $__vis2:vis, $__vis3:vis, $__vis4:vis) => {
 impl HostAllowlist {
     $__vis0 fn from_config(config: &Config) -> Arc<Self> {
         let mut names: HashSet<String> = ["localhost"].into_iter().map(String::from).collect();
@@ -202,7 +202,7 @@ impl HostAllowlist {
     }
 
     /// Best effort and rate limited; a later request sees the learned name.
-    fn query_tailscale(self: &Arc<Self>) {
+    $__vis4 fn query_tailscale(self: &Arc<Self>) {
         if !self.discover {
             return;
         }
@@ -243,9 +243,9 @@ impl HostAllowlist {
     };
 }
 #[cfg(not(feature = "test-support"))]
-__adk_probe_item_37_1!(pub(crate), pub(crate), pub(crate), pub(crate));
+__adk_probe_item_37_1!(pub(crate), pub(crate), pub(crate), pub(crate), );
 #[cfg(feature = "test-support")]
-__adk_probe_item_37_1!(pub, pub, pub, pub);
+__adk_probe_item_37_1!(pub, pub, pub, pub, pub);
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(feature = "test-support", macro_export)]

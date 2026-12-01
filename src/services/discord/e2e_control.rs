@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 use std::sync::OnceLock;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -22,12 +22,20 @@ const ENABLE_ENV: &str = "AGENTDESK_E2E_CONTROL";
 const CHANNELS_ENV: &str = "AGENTDESK_E2E_CHANNEL_IDS";
 const INJECTION_TTL: Duration = Duration::from_secs(300);
 
+macro_rules! __adk_probe_item_27_1 {
+    ($__vis0:vis) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum DiscordFailureOperation {
+$__vis0 enum DiscordFailureOperation {
     Send,
     Delete,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_27_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_27_1!(pub);
 
 impl DiscordFailureOperation {
     pub(crate) fn parse(raw: &str) -> Option<Self> {
@@ -46,13 +54,13 @@ struct InjectionState {
 }
 
 static INJECTION_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 static ENABLED_AT_BOOT: OnceLock<bool> = OnceLock::new();
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 static ALLOWED_CHANNELS_AT_BOOT: OnceLock<HashSet<u64>> = OnceLock::new();
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_ENABLED_OVERRIDE: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_ALLOWED_CHANNELS_OVERRIDE: LazyLock<Mutex<Option<HashSet<u64>>>> =
     LazyLock::new(|| Mutex::new(None));
 
@@ -70,11 +78,11 @@ fn allowed_channels_from_env() -> HashSet<u64> {
 }
 
 pub(crate) fn enabled() -> bool {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         *ENABLED_AT_BOOT.get_or_init(enabled_from_env)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         match TEST_ENABLED_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
             0 => false,
@@ -85,13 +93,13 @@ pub(crate) fn enabled() -> bool {
 }
 
 fn allowed_channels() -> HashSet<u64> {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         ALLOWED_CHANNELS_AT_BOOT
             .get_or_init(allowed_channels_from_env)
             .clone()
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         TEST_ALLOWED_CHANNELS_OVERRIDE
             .lock()
@@ -273,15 +281,25 @@ pub(crate) fn reset_for_tests() {
     }
 }
 
-#[cfg(test)]
-pub(crate) struct TestControlGuard {
+macro_rules! __adk_probe_item_277_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
+$__vis0 struct TestControlGuard {
     previous_enabled: i8,
     previous_channels: Option<HashSet<u64>>,
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_277_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_277_1!(pub);
 
-#[cfg(test)]
+macro_rules! __adk_probe_item_283_1 {
+    ($__vis0:vis) => {
+#[cfg(any(test, feature = "test-support"))]
 impl TestControlGuard {
-    pub(crate) fn set(enabled: bool, channel_ids: impl IntoIterator<Item = u64>) -> Self {
+    $__vis0 fn set(enabled: bool, channel_ids: impl IntoIterator<Item = u64>) -> Self {
         let previous_enabled = TEST_ENABLED_OVERRIDE.swap(
             if enabled { 1 } else { 0 },
             std::sync::atomic::Ordering::AcqRel,
@@ -296,8 +314,14 @@ impl TestControlGuard {
         }
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_283_1!(pub(crate));
+#[cfg(feature = "test-support")]
+__adk_probe_item_283_1!(pub);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestControlGuard {
     fn drop(&mut self) {
         TEST_ENABLED_OVERRIDE.store(self.previous_enabled, std::sync::atomic::Ordering::Release);

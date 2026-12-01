@@ -17,13 +17,21 @@ use crate::{
     error::{AppError, AppResult, ErrorCode},
 };
 
-pub(super) fn id(id: &str) -> AppResult<()> {
+macro_rules! __adk_probe_item_20_1 {
+    ($__vis0:vis) => {
+$__vis0 fn id(id: &str) -> AppResult<()> {
     if definition::valid_id(id) {
         Ok(())
     } else {
         Err(AppError::bad_request("invalid campaign ID"))
     }
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_20_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_20_1!(pub);
 
 pub(super) fn revision(value: u64) -> AppResult<()> {
     if value > 0 && value <= i64::MAX as u64 {
@@ -43,7 +51,9 @@ pub(super) fn key(value: &str) -> AppResult<()> {
     }
 }
 
-pub(super) fn body<T>(input: Result<Json<T>, JsonRejection>) -> AppResult<T> {
+macro_rules! __adk_probe_item_46_1 {
+    ($__vis0:vis) => {
+$__vis0 fn body<T>(input: Result<Json<T>, JsonRejection>) -> AppResult<T> {
     input.map(|Json(body)| body).map_err(|error| {
         let status = match error.status() {
             StatusCode::PAYLOAD_TOO_LARGE => StatusCode::PAYLOAD_TOO_LARGE,
@@ -53,6 +63,12 @@ pub(super) fn body<T>(input: Result<Json<T>, JsonRejection>) -> AppResult<T> {
         AppError::new(status, ErrorCode::Validation, error.body_text())
     })
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_46_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_46_1!(pub);
 
 pub(super) fn store_error(error: StoreError) -> AppError {
     match error {
@@ -138,9 +154,17 @@ pub(super) fn created(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> 
 pub(super) fn edited(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
     render(outcome, StatusCode::OK)
 }
-pub(super) fn commanded(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
+macro_rules! __adk_probe_item_141_1 {
+    ($__vis0:vis) => {
+$__vis0 fn commanded(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
     render(outcome, StatusCode::ACCEPTED)
 }
+    };
+}
+#[cfg(not(feature = "test-support"))]
+__adk_probe_item_141_1!(pub(super));
+#[cfg(feature = "test-support")]
+__adk_probe_item_141_1!(pub);
 
 pub(super) fn saved(reply: CommandReply) -> AppResult<Response> {
     let status = StatusCode::from_u16(reply.response.status)
