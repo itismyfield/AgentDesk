@@ -547,35 +547,6 @@ fn log_commit_outcome(outcome: &IntakeQueueCommitOutcome) {
 pub(super) mod tests {
     use super::*;
 
-    struct EnvRootGuard {
-        previous: Option<std::ffi::OsString>,
-        _lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
-    }
-
-    impl EnvRootGuard {
-        fn set(path: &std::path::Path) -> Self {
-            let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-            let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-            // SAFETY: the crate-wide env lock serializes test environment
-            // mutations, and Drop restores the previous value while locked.
-            unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", path) };
-            Self {
-                previous,
-                _lock: lock,
-            }
-        }
-    }
-
-    impl Drop for EnvRootGuard {
-        fn drop(&mut self) {
-            // SAFETY: this guard still owns the crate-wide env lock.
-            match self.previous.take() {
-                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-            }
-        }
-    }
-
     struct FakeEffects {
         enqueue_outcome: MailboxEnqueueOutcome,
         enqueued_specs: Vec<SoftInterventionSpec>,
@@ -737,7 +708,7 @@ pub(super) mod tests {
     #[test]
     fn only_human_intake_sets_cancel_preservation_marker() {
         let temp = tempfile::tempdir().expect("create temp runtime root");
-        let _guard = EnvRootGuard::set(temp.path());
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
 
         let human = request(Default::default()).intervention.into_intervention();
         assert!(human.preserve_on_cancel());
@@ -745,17 +716,10 @@ pub(super) mod tests {
         let mut bot = request(Default::default()).intervention;
         bot.author_is_bot = true;
         assert!(!bot.into_intervention().preserve_on_cancel());
-    }
-
-    #[test]
-    fn false_flag_allowed_automation_dispatch_is_not_cancel_preserved() {
-        let temp = tempfile::tempdir().expect("create temp runtime root");
-        let _guard = EnvRootGuard::set(temp.path());
 
         let mut automation = request(Default::default()).intervention;
         automation.author_is_allowed_automation = true;
         automation.text = "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000".to_string();
-
         assert!(!automation.into_intervention().preserve_on_cancel());
     }
 
@@ -845,84 +809,51 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn accepted_commit_can_apply_static_reaction() {
-        let mut effects = FakeEffects {
-            enqueue_outcome: MailboxEnqueueOutcome {
-                enqueued: true,
-                merged: false,
-                refusal_reason: None,
-                persistence_error: None,
-                owner_pending: false,
-            },
-            ..FakeEffects::default()
-        };
-        let mut options = IntakeQueueCommitOptions::default();
-        options.pending_reaction = IntakeQueuePendingReactionPolicy::Static(
-            super::super::super::queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
-        );
+        let channel = serenity::ChannelId::new(42);
+        let message = serenity::MessageId::new(100);
+        for (reaction_delivery, expected) in [
+            (true, PendingReactionDecision::Apply('🔄')),
+            (
+                false,
+                PendingReactionDecision::Skip(PendingReactionSkipReason::Failed),
+            ),
+        ] {
+            let mut effects = FakeEffects {
+                enqueue_outcome: MailboxEnqueueOutcome {
+                    enqueued: true,
+                    merged: false,
+                    refusal_reason: None,
+                    persistence_error: None,
+                    owner_pending: false,
+                },
+                reaction_delivery,
+                ..FakeEffects::default()
+            };
+            let mut options = IntakeQueueCommitOptions::default();
+            options.pending_reaction = IntakeQueuePendingReactionPolicy::Static(
+                super::super::super::queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
+            );
 
-        let outcome = commit_soft_intervention_transaction(&mut effects, request(options)).await;
+            let outcome =
+                commit_soft_intervention_transaction(&mut effects, request(options)).await;
 
-        assert!(outcome.accepted());
-        assert_eq!(
-            outcome.pending_reaction,
-            PendingReactionDecision::Apply('🔄')
-        );
-        assert_eq!(
-            effects.reactions,
-            vec![(
-                serenity::ChannelId::new(42),
-                serenity::MessageId::new(100),
-                '🔄'
-            )]
-        );
-        assert_eq!(
-            effects.checkpoints,
-            vec![(serenity::ChannelId::new(42), serenity::MessageId::new(100))]
-        );
-        assert!(
-            effects.fallback_notices.is_empty(),
-            "a delivered static reaction must not emit fallback UI"
-        );
-    }
-
-    #[tokio::test]
-    async fn accepted_static_reaction_failure_emits_exactly_one_fallback() {
-        let mut effects = FakeEffects {
-            enqueue_outcome: MailboxEnqueueOutcome {
-                enqueued: true,
-                merged: false,
-                refusal_reason: None,
-                persistence_error: None,
-                owner_pending: false,
-            },
-            reaction_delivery: false,
-            ..FakeEffects::default()
-        };
-        let mut options = IntakeQueueCommitOptions::default();
-        options.pending_reaction = IntakeQueuePendingReactionPolicy::Static(
-            super::super::super::queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
-        );
-
-        let outcome = commit_soft_intervention_transaction(&mut effects, request(options)).await;
-
-        assert!(outcome.accepted());
-        assert_eq!(
-            outcome.pending_reaction,
-            PendingReactionDecision::Skip(PendingReactionSkipReason::Failed)
-        );
-        assert_eq!(
-            effects.reactions,
-            vec![(
-                serenity::ChannelId::new(42),
-                serenity::MessageId::new(100),
-                '🔄'
-            )]
-        );
-        assert_eq!(
-            effects.fallback_notices,
-            vec![(serenity::ChannelId::new(42), serenity::MessageId::new(100))],
-            "a failed static accepted reaction must emit exactly one fallback"
-        );
+            assert!(outcome.accepted());
+            assert_eq!(outcome.pending_reaction, expected);
+            assert_eq!(effects.reactions, vec![(channel, message, '🔄')]);
+            if reaction_delivery {
+                assert_eq!(effects.checkpoints, vec![(channel, message)]);
+                assert!(
+                    effects.fallback_notices.is_empty(),
+                    "a delivered static reaction must not emit fallback UI"
+                );
+            } else {
+                assert_eq!(
+                    effects.fallback_notices,
+                    vec![(channel, message)],
+                    "a failed static accepted reaction must emit exactly one fallback"
+                );
+            }
+        }
     }
 
     #[tokio::test]
