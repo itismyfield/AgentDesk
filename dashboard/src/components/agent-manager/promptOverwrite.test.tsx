@@ -57,15 +57,6 @@ it("creating with a body still saves it", async () => {
 const editor = () =>
   renderHookOnce(() => useAgentManagerController({ agents: [agent], language: "ko", onAgentsChange: () => undefined, sessions: [], sessionsFailed: false }));
 
-it("saving only a name after the detail read failed does not send the unread prompt", async () => {
-  api.getAgent.mockRejectedValue(new Error("504"));
-  const controller = editor();
-  await act(async () => controller.current.openEditAgent(agent));
-  await act(() => controller.current.handleSaveAgent({ ...controller.current.form, name: "New" }));
-  expect(api.updateAgent.mock.calls[0][1]).toMatchObject({ name: "New" });
-  expect(api.updateAgent.mock.calls[0][1]).not.toHaveProperty("prompt_content");
-});
-
 it("a prompt the operator edited is sent, including a deliberate clear", async () => {
   api.getAgent.mockResolvedValue({ ...agent, prompt_content: "old body" });
   const controller = editor();

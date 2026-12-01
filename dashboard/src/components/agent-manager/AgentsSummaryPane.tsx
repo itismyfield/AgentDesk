@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useState } from "react";
 import { ChevronDown, RotateCcw, X } from "lucide-react";
 import { getProviderMeta } from "../../app/providerTheme";
 import { formatRelativeTime } from "../../app/shellFormatting";
@@ -15,6 +15,7 @@ import {
   canReconcileStaleSession,
   cleanupStaleIdleSession,
   compareSessions,
+  isSameSessionRow,
   isStaleIdleSession,
   reconcileStaleSessionTurn,
   sessionLastActivityTs,
@@ -57,23 +58,22 @@ function AgentsUnlinkedSessionList({
   const [subtoolsOpen, setSubtoolsOpen] = useState(false);
   const [reconcilingKey, setReconcilingKey] = useState<string | null>(null);
   const [verdicts, setVerdicts] = useState<Record<string, { text: string; row: DispatchedSession }>>({});
-  // A cleared row hides or rests only until the server reports that session again; failure notes stay.
-  const notes = useMemo(
-    () =>
-      new Map(sessions.flatMap((s) => {
-        const v = verdicts[s.session_key];
-        const cleared = v && (v.text === "ok" || v.text === "disconnected");
-        const changed = v && (v.row.id !== s.id || v.row.status !== s.status || v.row.last_seen_at !== s.last_seen_at);
-        return v && !(cleared && changed) ? [[s.id, v.text] as const] : [];
-      })),
-    [sessions, verdicts],
-  );
+  // A cleanup result holds only until the server reports that session again; failure notes stay.
+  useLayoutEffect(() => {
+    setVerdicts((prev) => {
+      const kept = Object.entries(prev).filter(([key, { text, row }]) => {
+        if (text !== "ok" && text !== "disconnected") return true;
+        return !sessions.some((s) => s.session_key === key && !isSameSessionRow(s, row));
+      });
+      return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
+    });
+  }, [sessions, verdicts]);
   const effective = useMemo(
     () =>
       sessions
-        .filter((s) => notes.get(s.id) !== "disconnected")
-        .map((s) => (notes.get(s.id) === "ok" ? { ...s, status: "idle" as const, last_seen_at: Date.now() } : s)),
-    [sessions, notes],
+        .filter((s) => verdicts[s.session_key]?.text !== "disconnected")
+        .map((s) => (verdicts[s.session_key]?.text === "ok" ? { ...s, status: "idle" as const, last_seen_at: Date.now() } : s)),
+    [sessions, verdicts],
   );
   const sorted = useMemo(() => [...effective].sort(compareSessions), [effective]);
   const primarySessions = useMemo(() => sorted.filter((s) => !isIdleSubagentToolSession(s)), [sorted]);
@@ -121,7 +121,7 @@ function AgentsUnlinkedSessionList({
         const expanded = open === session.id;
         const detailId = `${baseId}-${session.id}`;
         const stale = isStaleIdleSession(session);
-        const note = notes.get(session.id);
+        const note = verdicts[session.session_key]?.text;
         const reconcilable = canReconcileStaleSession(session) && note !== "ok";
         const cleanableIdle = canCleanupStaleIdleSession(session) && note !== "disconnected";
         return (

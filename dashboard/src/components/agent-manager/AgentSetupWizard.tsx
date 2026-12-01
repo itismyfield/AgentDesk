@@ -11,7 +11,7 @@ import { Select } from "../../kit/free/select-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
 import { TextField } from "../../kit/free/text-field-clean";
 import { SectionWell } from "./AgentInfoCardSections";
-import { AgentOverlay } from "./AgentOverlay";
+import { AgentDetailGate, AgentOverlay } from "./AgentOverlay";
 import AgentPromptEditor from "./AgentPromptEditor";
 import {
   parseSkills,
@@ -58,6 +58,8 @@ export default function AgentSetupWizard({
   open,
   mode,
   sourceAgent,
+  pending,
+  onRetry,
   tr,
   onClose,
   onDone,
@@ -82,7 +84,7 @@ export default function AgentSetupWizard({
     currentStep,
     runPreview,
     runConfirm,
-  } = useAgentSetupWizardState({ open, mode, sourceAgent, onDone });
+  } = useAgentSetupWizardState({ open: open && !pending, mode, sourceAgent, onDone });
   const providerCatalog = useProviderCatalog(draft.provider);
   const [roleTouched, setRoleTouched] = useState(false);
   const [channelTouched, setChannelTouched] = useState(false);
@@ -128,6 +130,8 @@ export default function AgentSetupWizard({
       widthClassName="sm:max-w-4xl"
       flushBody
       testId="agent-setup-wizard"
+      pending={pending}
+      gate={<AgentDetailGate pending={pending} tr={tr} onRetry={onRetry} />}
       header={
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">

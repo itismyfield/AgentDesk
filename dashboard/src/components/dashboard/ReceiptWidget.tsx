@@ -52,6 +52,7 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
   const [selectedProvider, setSelectedProvider] = useState("all");
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [loadingSeconds, setLoadingSeconds] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
 
@@ -75,11 +76,15 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
       if (fresh || (failedAt !== undefined && Date.now() - failedAt < RECEIPT_RETRY_AFTER_FAILURE_MS)) {
         if (mounted && requestId === generation) {
           if (!cached) setData(null);
+          setRefreshFailed(!fresh);
           setLoading(false);
         }
         return;
       }
-      if (mounted && requestId === generation) setLoading(true);
+      if (mounted && requestId === generation) {
+        setRefreshFailed(false);
+        setLoading(true);
+      }
       try {
         const json = await request<ReceiptData>(`/api/receipt?period=${period}`, { ...SLOW_AGGREGATE_GET, suppressErrorToast: true });
         if (!mounted || requestId !== generation) return;
@@ -90,6 +95,7 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
         if (!mounted || requestId !== generation) return;
         if (error instanceof Error && error.name === "AbortError") return;
         receiptFailedAt.set(period, Date.now());
+        setRefreshFailed(true);
         if (!cached) setData(null);
       } finally { if (mounted && requestId === generation) setLoading(false); }
     };
@@ -153,6 +159,11 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
     }>
       <InspSection className="gap-3">
         {periodPicker}
+        {refreshFailed ? (
+          <Cap className="block text-(--warn)" role="status">
+            {t({ ko: "새로고침에 실패해 마지막으로 받은 금액을 보여 줘요.", en: "Refresh failed; showing the last amounts received.", ja: "更新に失敗したため、最後に取得した金額を表示しています。", zh: "刷新失败，显示最后一次获取的金额。" })}
+          </Cap>
+        ) : null}
         {providerOptions.length > 1 ? (
           <div className="flex flex-wrap gap-1.5">
             <Button size="sm" variant={selectedProvider === "all" ? "primary" : "ghost"} onClick={() => setSelectedProvider("all")}>{t({ ko: "전체 프로바이더", en: "All providers", ja: "全プロ바이ダー", zh: "全部提供方" })}</Button>
