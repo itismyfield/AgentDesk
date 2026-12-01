@@ -675,12 +675,20 @@ mod bootstrap_tests {
         assert_eq!(intents, expected);
     }
 
-    struct RecordingStalePlaceholderDeleter {
+    #[derive(Default)]
+    pub(super) struct RecordingStalePlaceholderDeleter {
         calls: std::sync::Mutex<Vec<(u64, u64)>>,
         results: std::sync::Mutex<VecDeque<Result<(), String>>>,
     }
 
     impl RecordingStalePlaceholderDeleter {
+        pub(super) fn deleted(&self) -> Vec<MessageId> {
+            self.calls()
+                .into_iter()
+                .map(|(_, card)| MessageId::new(card))
+                .collect()
+        }
+
         fn new(results: impl IntoIterator<Item = Result<(), String>>) -> Self {
             Self {
                 calls: std::sync::Mutex::new(Vec::new()),
