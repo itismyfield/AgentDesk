@@ -596,9 +596,18 @@ fn derive_lines(
     (!manifest.body.trim().is_empty() && !manifest.pieces.is_empty()).then_some(manifest)
 }
 
+/// Split pieces drop the edge whitespace Discord trims, so a piece may begin past it.
+fn piece_end(text: &str, start: usize, payload: &str) -> Option<usize> {
+    let rest = text.get(start..)?;
+    let past_blank = start + rest.len() - rest.trim_start().len();
+    [start, past_blank]
+        .into_iter()
+        .find_map(|at| raw_piece_end(text, at, payload))
+}
+
 /// Recover raw coverage only when the canonical piece consists of that raw prefix and fence
 /// wrappers. The split plan still owns payload generation; ambiguous shapes stay unknown.
-fn piece_end(text: &str, start: usize, payload: &str) -> Option<usize> {
+fn raw_piece_end(text: &str, start: usize, payload: &str) -> Option<usize> {
     let remaining = text.get(start..)?;
     let mut prefixes = vec![0];
     if payload.starts_with("```")
