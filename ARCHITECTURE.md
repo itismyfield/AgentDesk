@@ -3564,6 +3564,7 @@ src/
 │   │   │   │   ├── herdr_owner_tests.rs
 │   │   │   │   ├── read_error_fallback_test_support.rs
 │   │   │   │   ├── tests.rs
+│   │   │   │   ├── thread_follow_up_claim_tests.rs
 │   │   │   │   └── watcher_handoff.rs
 │   │   │   ├── status_panel/
 │   │   │   │   ├── provider_failure.rs
@@ -4950,6 +4951,7 @@ src/
 │   │   │   │   └── input.rs
 │   │   │   ├── channel_gate.rs
 │   │   │   ├── channel_lookup_tests.rs
+│   │   │   ├── child_funnel_root_tests.rs
 │   │   │   ├── child_funnel_tests.rs
 │   │   │   ├── claude_thread.rs
 │   │   │   ├── intake_route.rs
