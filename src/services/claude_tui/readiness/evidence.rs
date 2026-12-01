@@ -17,7 +17,7 @@ impl Stamp {
     pub(super) fn read(path: &Path) -> Option<Self> {
         Self::of(&std::fs::metadata(path).ok()?)
     }
-    fn of(meta: &std::fs::Metadata) -> Option<Self> {
+    pub(super) fn of(meta: &std::fs::Metadata) -> Option<Self> {
         if !meta.is_file() {
             return None;
         }
