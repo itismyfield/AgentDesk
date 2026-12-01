@@ -65,6 +65,7 @@ pub mod registry {
     pub fn tmux_watcher_now_ms() -> i64 {
         chrono::Utc::now().timestamp_millis()
     }
+    #[derive(Default)]
     pub struct RegistryState {
         pub by_tmux_session: dashmap::DashMap<String, TmuxWatcherHandle>,
         tmux_session_by_channel: dashmap::DashMap<ChannelId, String>,
@@ -76,13 +77,7 @@ pub mod registry {
 
     impl RegistryState {
         pub fn new() -> Self {
-            Self {
-                by_tmux_session: dashmap::DashMap::new(),
-                tmux_session_by_channel: dashmap::DashMap::new(),
-                owner_channel_by_tmux_session: dashmap::DashMap::new(),
-                restored_owner_by_tmux_session: dashmap::DashMap::new(),
-                reservation_by_tmux_session: dashmap::DashMap::new(),
-            }
+            Self::default()
         }
         pub fn watcher_reservation_matches(
             &self,

@@ -74,7 +74,7 @@ impl RecoveryDoneSignal {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn is_latched_for_tests(&self) -> bool {
+    pub fn is_latched_for_tests(&self) -> bool {
         self.latched.load(Ordering::Acquire)
     }
 

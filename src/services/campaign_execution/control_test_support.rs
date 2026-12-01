@@ -153,13 +153,13 @@ pub fn with_action(phase: ActionState, started: bool) -> CampaignState {
     state
 }
 
-pub(crate) fn step(state: &CampaignState, command: Command) -> CampaignState {
+pub fn step(state: &CampaignState, command: Command) -> CampaignState {
     let mut command = envelope(command);
     command.idempotency_key = format!("key-{}", state.event_sequence);
     decide(state, &command).unwrap().state
 }
 
-pub(crate) fn stop(state: &CampaignState, mode: StopMode) -> CampaignState {
+pub fn stop(state: &CampaignState, mode: StopMode) -> CampaignState {
     step(
         state,
         Command::RequestStop {

@@ -109,18 +109,15 @@ pub use adk_runtime::services::provider_cli;
 pub use adk_runtime::services::provider_hosting;
 pub(crate) use adk_runtime::services::provider_output_guard;
 pub(crate) use adk_runtime::services::provider_teardown;
+// Flat paths kept for modules that no code in this crate names.
+pub use adk_engine::services::{
+    automation_candidate_contract, escalation_cooldown, kakao_message, manual_steer,
+    message_outbox_recovery_support, provider_error_transcript, provider_exec, provider_runtime,
+    retrospectives, session_selector_validity,
+};
 // The ROOT restart-report tests share this scheduler probe.
-pub use adk_engine::services::automation_candidate_contract;
-pub use adk_engine::services::escalation_cooldown;
-pub use adk_engine::services::kakao_message;
-pub use adk_engine::services::manual_steer;
-pub use adk_engine::services::message_outbox_recovery_support;
-pub use adk_engine::services::provider_error_transcript;
-pub use adk_engine::services::provider_exec;
-pub use adk_engine::services::provider_runtime;
 #[cfg(test)]
 pub(crate) use adk_engine::services::recovery_defer;
-pub use adk_engine::services::retrospectives;
 pub use adk_engine::services::review_decision;
 pub use adk_engine::services::routines;
 pub(crate) use adk_engine::services::running_binary;
@@ -128,7 +125,6 @@ pub use adk_engine::services::scheduled_messages;
 pub(crate) use adk_engine::services::scheduling;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
-pub use adk_engine::services::session_selector_validity;
 pub use adk_engine::services::slo;
 pub(crate) use adk_engine::services::stale_turn_reconciler;
 pub(crate) use adk_engine::services::tmux_turn_liveness;

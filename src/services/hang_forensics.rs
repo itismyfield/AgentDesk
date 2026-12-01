@@ -46,7 +46,7 @@ pub struct DbProbeGuard {
 }
 
 impl DbProbeGuard {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         DB_PROBES_STARTED.fetch_add(1, Ordering::Relaxed);
         DB_PROBES_IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
         Self { settled: false }
