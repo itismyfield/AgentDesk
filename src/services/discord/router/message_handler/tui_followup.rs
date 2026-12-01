@@ -714,19 +714,6 @@ pub(super) async fn enqueue_busy_tui_followup_for_retry(
 mod busy_retry_fifo_tests {
     use super::*;
 
-    struct RuntimeRootGuard(Option<std::ffi::OsString>);
-
-    impl Drop for RuntimeRootGuard {
-        fn drop(&mut self) {
-            unsafe {
-                match self.0.take() {
-                    Some(value) => std::env::set_var("AGENTDESK_ROOT_DIR", value),
-                    None => std::env::remove_var("AGENTDESK_ROOT_DIR"),
-                }
-            }
-        }
-    }
-
     fn intervention(author: u64, message: u64, text: &str, author_is_bot: bool) -> Intervention {
         let mut intervention = build_race_requeued_intervention(
             serenity::UserId::new(author),
@@ -742,20 +729,9 @@ mod busy_retry_fifo_tests {
         intervention
     }
 
-    // SAFETY: holds shared_test_env_lock across await to serialize the
-    // AGENTDESK_ROOT_DIR mutation (RuntimeRootGuard tempdir) against parallel
-    // tests. Test-only; the guard is a process-wide test serializer that cannot
-    // deadlock a live task. Releasing it before the mailbox awaits would let a
-    // concurrent test stomp the runtime root while this one is mid-flight.
-    #[allow(clippy::await_holding_lock)]
     #[tokio::test(flavor = "current_thread")]
     async fn busy_retry_restores_dequeued_head_without_reversing_fifo_4795() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::tempdir().expect("temporary runtime root");
-        let _root_guard = RuntimeRootGuard(std::env::var_os("AGENTDESK_ROOT_DIR"));
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
+        let _root = crate::config::TestRuntimeRootGuard::new();
 
         let shared = make_shared_data_for_tests();
         let provider = ProviderKind::Claude;
@@ -868,12 +844,7 @@ mod busy_retry_fifo_tests {
 
     #[test]
     fn busy_retry_treats_pending_or_active_source_as_already_processing_4797() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::tempdir().expect("temporary runtime root");
-        let _root_guard = RuntimeRootGuard(std::env::var_os("AGENTDESK_ROOT_DIR"));
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

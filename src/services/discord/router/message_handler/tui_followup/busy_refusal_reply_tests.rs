@@ -59,45 +59,6 @@ mod promote_dispatch_tests {
     use poise::serenity_prelude as serenity;
     use serenity::{ChannelId, MessageId, UserId};
 
-    /// #4270 — env-lock + temp runtime root held in a struct so no MutexGuard
-    /// binding lives across `.await` (keeps the `await_holding_lock` allow
-    /// ratchet flat; same pattern as `queue_marker.rs::ScopedRuntimeRoot`).
-    struct ScopedRuntimeRoot {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        _temp: tempfile::TempDir,
-        prev: Option<std::ffi::OsString>,
-    }
-
-    impl Drop for ScopedRuntimeRoot {
-        fn drop(&mut self) {
-            unsafe {
-                match self.prev.take() {
-                    Some(value) => std::env::set_var("AGENTDESK_ROOT_DIR", value),
-                    None => std::env::remove_var("AGENTDESK_ROOT_DIR"),
-                }
-            }
-        }
-    }
-
-    fn scoped_runtime_root() -> ScopedRuntimeRoot {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let prev = std::env::var_os("AGENTDESK_ROOT_DIR");
-        let temp = tempfile::tempdir().expect("temp runtime root");
-        unsafe {
-            std::env::set_var(
-                "AGENTDESK_ROOT_DIR",
-                temp.path().to_str().expect("temp path must be valid utf-8"),
-            );
-        }
-        ScopedRuntimeRoot {
-            _lock: lock,
-            _temp: temp,
-            prev,
-        }
-    }
-
     fn promoted_intervention(id: u64, text: &str) -> Intervention {
         Intervention {
             author_id: UserId::new(id),
@@ -140,7 +101,7 @@ mod promote_dispatch_tests {
     /// old spin posted a fresh `📬 재시도 큐 등록` card every cycle).
     #[tokio::test(flavor = "current_thread")]
     async fn dispatch_promote_gate_busy_defers_silently_across_retry_cycles_4270() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let _busy = crate::services::discord::router::set_hosted_tui_promote_busy_for_tests(true);
 
         let shared = crate::services::discord::make_shared_data_for_tests();
@@ -245,7 +206,7 @@ mod promote_dispatch_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn dispatch_promote_gate_capped_busy_retry_skips_backstop_4888() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let _busy = crate::services::discord::router::set_hosted_tui_promote_busy_for_tests(true);
 
         let shared = crate::services::discord::make_shared_data_for_tests();
@@ -335,7 +296,7 @@ mod promote_dispatch_tests {
     /// the turn view on the ready path.
     #[tokio::test(flavor = "current_thread")]
     async fn dispatch_promote_gate_ready_passes_through_to_dispatch_4270() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let _ready = crate::services::discord::router::set_hosted_tui_promote_busy_for_tests(false);
 
         let shared = crate::services::discord::make_shared_data_for_tests();

@@ -164,20 +164,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fresh_span_has_only_accept_anchor() {
-        // A just-claimed turn that never reaches a later milestone (e.g. an
-        // early return before the placeholder POST) must expose every derived
-        // segment as `None` — a partial span, not a bogus zero.
-        let spans = IntakeLatencySpans::turn_claimed();
-        assert_eq!(spans.accept_to_placeholder_ms(), None);
-        assert_eq!(spans.placeholder_to_prep_ms(), None);
-        assert_eq!(spans.prep_to_input_ms(), None);
-        assert_eq!(spans.accept_to_input_ms(), None);
-    }
-
-    #[test]
     fn marks_unlock_segments_in_order() {
         let mut spans = IntakeLatencySpans::turn_claimed();
+
+        assert_eq!(
+            (
+                spans.accept_to_placeholder_ms(),
+                spans.placeholder_to_prep_ms(),
+                spans.prep_to_input_ms(),
+                spans.accept_to_input_ms(),
+            ),
+            (None, None, None, None),
+        );
 
         spans.mark_placeholder_posted();
         assert!(spans.accept_to_placeholder_ms().is_some());
@@ -197,30 +195,31 @@ mod tests {
 
     #[test]
     fn full_span_renders_every_segment() {
-        let line = format_spans(Some(12), Some(34), Some(56), Some(102));
-        assert_eq!(
-            line,
-            "accept→placeholder=12ms →prep=34ms →input=56ms total=102ms"
-        );
-    }
-
-    #[test]
-    fn partial_span_renders_dashes_for_missing_marks() {
-        // prep + input never happened → only the first segment is known.
-        let line = format_spans(Some(7), None, None, None);
-        assert_eq!(
-            line,
-            "accept→placeholder=7ms →prep=-ms →input=-ms total=-ms"
-        );
-    }
-
-    #[test]
-    fn empty_span_renders_all_dashes() {
-        let line = format_spans(None, None, None, None);
-        assert_eq!(
-            line,
-            "accept→placeholder=-ms →prep=-ms →input=-ms total=-ms"
-        );
+        for (accept, prep, input, total, expected) in [
+            (
+                Some(12),
+                Some(34),
+                Some(56),
+                Some(102),
+                "accept→placeholder=12ms →prep=34ms →input=56ms total=102ms",
+            ),
+            (
+                Some(7),
+                None,
+                None,
+                None,
+                "accept→placeholder=7ms →prep=-ms →input=-ms total=-ms",
+            ),
+            (
+                None,
+                None,
+                None,
+                None,
+                "accept→placeholder=-ms →prep=-ms →input=-ms total=-ms",
+            ),
+        ] {
+            assert_eq!(format_spans(accept, prep, input, total), expected);
+        }
     }
 
     #[test]

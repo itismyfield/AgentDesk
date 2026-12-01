@@ -172,35 +172,6 @@ mod tests {
     use crate::services::turn_orchestrator::{Intervention, InterventionMode};
     use std::time::Instant;
 
-    struct ScopedRuntimeRoot {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        _temp: tempfile::TempDir,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl Drop for ScopedRuntimeRoot {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-            }
-        }
-    }
-
-    fn scoped_runtime_root() -> ScopedRuntimeRoot {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-        let temp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-        ScopedRuntimeRoot {
-            _lock: lock,
-            _temp: temp,
-            previous,
-        }
-    }
-
     fn queued_user_intervention(message_id: MessageId) -> Intervention {
         Intervention {
             author_id: UserId::new(5_937),
@@ -225,7 +196,7 @@ mod tests {
     /// function back to the unordered claim turns this test red.
     #[tokio::test(flavor = "current_thread")]
     async fn text_intake_turn_start_waits_behind_queued_inbound() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let provider = ProviderKind::Claude;
         let channel_id = ChannelId::new(5_937_301);

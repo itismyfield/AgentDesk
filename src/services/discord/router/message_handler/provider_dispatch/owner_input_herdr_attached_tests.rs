@@ -70,24 +70,22 @@ fn renonced(record: &HostedExecution, nonce: &str) -> HostedExecution {
 
 #[test]
 fn attached_pending_front_is_delivered_once_on_cold_route() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let owner = started(7_283_991);
-    let record = owner.record("claude", HostedState::Pending);
-    let route = ("claude", target::Route::Cold);
-    let _waiting = on_route(&owner, route, Some(claim(&owner)), &owner.logical);
-    assert_eq!(hand_over(&owner, (&record, &record, &record)), Ok(()));
-    owner.delivered_once(PROMPT);
-}
-
-#[test]
-fn attached_pending_on_herdr_idle_route_delivers_once() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let owner = started(7_283_992);
-    let record = owner.record("claude", HostedState::Pending);
-    let route = ("claude", target::Route::HerdrIdle);
-    let _waiting = on_route(&owner, route, Some(claim(&owner)), &owner.logical);
-    assert_eq!(hand_over(&owner, (&record, &record, &record)), Ok(()));
-    owner.delivered_once(PROMPT);
+    for (channel, route) in [
+        (7_283_991, target::Route::Cold),
+        (7_283_992, target::Route::HerdrIdle),
+    ] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let owner = started(channel);
+        let record = owner.record("claude", HostedState::Pending);
+        let _waiting = on_route(
+            &owner,
+            ("claude", route),
+            Some(claim(&owner)),
+            &owner.logical,
+        );
+        assert_eq!(hand_over(&owner, (&record, &record, &record)), Ok(()));
+        owner.delivered_once(PROMPT);
+    }
 }
 
 /// An unverified Pending, a lineage naming another execution than the target, another owner's

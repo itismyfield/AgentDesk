@@ -1,17 +1,6 @@
 use super::*;
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 
-struct EnvReset(Option<std::ffi::OsString>);
-
-impl Drop for EnvReset {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-            None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-        }
-    }
-}
-
 fn user_intervention(id: u64, text: &str) -> Intervention {
     Intervention {
         author_id: UserId::new(id),
@@ -218,12 +207,7 @@ async fn persistence_failure_rolls_back_owner_return_and_preserves_dispatch_rese
 #[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "current_thread")]
 async fn race_loss_requeue_suppresses_post_enqueue_idle_kick_while_holder_active() {
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let _env = EnvReset(std::env::var_os("AGENTDESK_ROOT_DIR"));
-    let tmp = tempfile::tempdir().expect("temp runtime root");
-    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", tmp.path()) };
+    let _root = crate::config::TestRuntimeRootGuard::new();
 
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;

@@ -339,31 +339,14 @@ mod attachment_tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn attachment_saved_status_p2_allowed_mentions_keep_filename() {
-        let body = attachment_status_on_wire(0).await;
-        assert_eq!(
-            body["allowed_mentions"]["parse"],
-            serde_json::json!(["users"])
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn attachment_directory_error_p2_allowed_mentions_are_users_only() {
-        let body = attachment_status_on_wire(1).await;
-        assert_eq!(
-            body["allowed_mentions"]["parse"],
-            serde_json::json!(["users"])
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn attachment_save_error_p2_allowed_mentions_are_users_only() {
-        let body = attachment_status_on_wire(2).await;
-        assert_eq!(
-            body["allowed_mentions"]["parse"],
-            serde_json::json!(["users"])
-        );
+        for case in [0, 1, 2] {
+            let body = attachment_status_on_wire(case).await;
+            assert_eq!(
+                body["allowed_mentions"]["parse"],
+                serde_json::json!(["users"]),
+                "attachment case {case}",
+            );
+        }
     }
     use super::{AttachmentDescriptor, is_allowed_discord_attachment_url, persist_attachment};
 

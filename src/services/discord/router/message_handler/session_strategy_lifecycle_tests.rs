@@ -1014,67 +1014,40 @@ fn codex_rollout_runtime_binding_cross_cwd_is_unknown() {
 #[cfg(unix)]
 #[test]
 fn codex_rollout_without_binding_or_session_is_unknown_when_same_cwd_rollout_exists() {
-    let _cache = lock_rollout_cache_test();
-    let cwd = tempfile::tempdir().expect("create temp cwd");
-    let sessions = tempfile::tempdir().expect("create temp sessions dir");
-    let rollout_path = sessions.path().join("rollout-ambiguous.jsonl");
-    std::fs::write(
-            &rollout_path,
+    use crate::services::tui_turn_state::TuiTurnState::{Streaming, Unknown};
+
+    for (filename, envelope, expected) in [
+        (
+            "rollout-ambiguous.jsonl",
+            r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}"#,
+            Unknown,
+        ),
+        (
+            "rollout-ambiguous-busy.jsonl",
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"run","call_id":"c1"}}"#,
+            Streaming,
+        ),
+    ] {
+        let _cache = lock_rollout_cache_test();
+        let cwd = tempfile::tempdir().expect("create temp cwd");
+        let sessions = tempfile::tempdir().expect("create temp sessions dir");
+        std::fs::write(
+            sessions.path().join(filename),
             format!(
-                concat!(
-                    "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"ambiguous\",\"cwd\":\"{}\"}}}}\n",
-                    "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\",\"turn_id\":\"t1\"}}}}\n"
-                ),
+                "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"ambiguous\",\"cwd\":\"{}\"}}}}\n{envelope}\n",
                 cwd.path().display()
             ),
         )
         .expect("write ambiguous rollout");
 
-    let state = observe_codex_tui_rollout_state_for_cwd_with_sessions(
-        cwd.path().to_str(),
-        None,
-        Some(sessions.path()),
-        None,
-    );
-
-    assert_eq!(
-        state,
-        crate::services::tui_turn_state::TuiTurnState::Unknown,
-        "without a tmux binding or provider session id, same-cwd rollout files are not pane-bound enough to decide readiness"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn codex_rollout_without_binding_or_session_conservatively_blocks_busy_same_cwd_rollout() {
-    let _cache = lock_rollout_cache_test();
-    let cwd = tempfile::tempdir().expect("create temp cwd");
-    let sessions = tempfile::tempdir().expect("create temp sessions dir");
-    let rollout_path = sessions.path().join("rollout-ambiguous-busy.jsonl");
-    std::fs::write(
-            &rollout_path,
-            format!(
-                concat!(
-                    "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"ambiguous\",\"cwd\":\"{}\"}}}}\n",
-                    "{{\"type\":\"response_item\",\"payload\":{{\"type\":\"function_call\",\"name\":\"run\",\"call_id\":\"c1\"}}}}\n"
-                ),
-                cwd.path().display()
-            ),
-        )
-        .expect("write ambiguous busy rollout");
-
-    let state = observe_codex_tui_rollout_state_for_cwd_with_sessions(
-        cwd.path().to_str(),
-        None,
-        Some(sessions.path()),
-        None,
-    );
-
-    assert_eq!(
-        state,
-        crate::services::tui_turn_state::TuiTurnState::Streaming,
-        "an unbound same-cwd rollout is ambiguous, but a busy envelope must still block unsafe prompt injection"
-    );
+        let state = observe_codex_tui_rollout_state_for_cwd_with_sessions(
+            cwd.path().to_str(),
+            None,
+            Some(sessions.path()),
+            None,
+        );
+        assert_eq!(state, expected, "{filename}");
+    }
 }
 
 #[cfg(unix)]
@@ -1126,30 +1099,19 @@ fn parse_dispatch_context_hints_extracts_auto_queue_retry_resume_session() {
 }
 
 #[test]
-fn provider_worktree_isolation_policy_keeps_main_provider_on_main_workspace() {
-    assert!(!should_force_provider_worktree_isolation(false, None, None,));
-}
-
-#[test]
-fn provider_worktree_isolation_policy_forces_non_main_provider_channel() {
-    assert!(should_force_provider_worktree_isolation(true, None, None));
-}
-
-#[test]
-fn provider_worktree_isolation_policy_honors_override_false() {
-    assert!(!should_force_provider_worktree_isolation(
-        true,
-        Some(false),
-        None,
-    ));
-}
-
-#[test]
 fn provider_worktree_isolation_policy_bypasses_review_e2e_and_consultation_dispatches() {
-    for dispatch_type in ["review", "e2e-test", "consultation"] {
-        assert!(
-            !should_force_provider_worktree_isolation(true, None, Some(dispatch_type)),
-            "{dispatch_type} dispatches should bypass provider-channel isolation"
+    for (non_main, override_isolation, dispatch_type, expected) in [
+        (false, None, None, false),
+        (true, None, None, true),
+        (true, Some(false), None, false),
+        (true, None, Some("review"), false),
+        (true, None, Some("e2e-test"), false),
+        (true, None, Some("consultation"), false),
+    ] {
+        assert_eq!(
+            should_force_provider_worktree_isolation(non_main, override_isolation, dispatch_type),
+            expected,
+            "non_main={non_main}, override={override_isolation:?}, dispatch={dispatch_type:?}",
         );
     }
 }

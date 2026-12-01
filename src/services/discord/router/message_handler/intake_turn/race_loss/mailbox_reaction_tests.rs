@@ -1,34 +1,5 @@
 use super::*;
 
-struct ScopedRuntimeRoot {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    _temp: tempfile::TempDir,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl Drop for ScopedRuntimeRoot {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-            None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-        }
-    }
-}
-
-fn scoped_runtime_root() -> ScopedRuntimeRoot {
-    let lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-    ScopedRuntimeRoot {
-        _lock: lock,
-        _temp: temp,
-        previous,
-    }
-}
-
 fn user_intervention(id: u64) -> Intervention {
     Intervention {
         author_id: UserId::new(id),
@@ -63,7 +34,7 @@ fn mailbox_add_count(shared: &SharedData, message_id: MessageId) -> usize {
 
 #[tokio::test(flavor = "current_thread")]
 async fn busy_tui_wrapper_failure_uses_standalone_policy_and_exactly_one_fallback() {
-    let _root = scoped_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared)
         .expect("fresh shared data")
@@ -94,7 +65,7 @@ async fn busy_tui_wrapper_failure_uses_standalone_policy_and_exactly_one_fallbac
 
 #[tokio::test(flavor = "current_thread")]
 async fn busy_tui_wrapper_merged_success_uses_plus_without_fallback() {
-    let _root = scoped_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     let channel_id = ChannelId::new(455_400_000_000_082);
@@ -120,7 +91,7 @@ async fn busy_tui_wrapper_merged_success_uses_plus_without_fallback() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn rejected_stale_attempt_cannot_clear_newer_pending() {
-    let _root = scoped_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     let channel_id = ChannelId::new(455_400_000_000_090);
@@ -166,7 +137,7 @@ async fn rejected_stale_attempt_cannot_clear_newer_pending() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn standalone_without_start_attempt_adds_mailbox_once() {
-    let _root = scoped_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     let channel_id = ChannelId::new(455_400_000_000_100);
@@ -197,7 +168,7 @@ async fn standalone_without_start_attempt_adds_mailbox_once() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn matching_start_rollback_and_imperative_add_coalesce_without_double_mailbox() {
-    let _root = scoped_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     let channel_id = ChannelId::new(455_400_000_000_110);
@@ -233,7 +204,7 @@ async fn matching_start_rollback_and_imperative_add_coalesce_without_double_mail
 
 #[tokio::test(flavor = "current_thread")]
 async fn stale_start_attempt_repairs_mailbox_from_live_queue_truth() {
-    let _root = scoped_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     let provider = ProviderKind::Claude;
@@ -327,7 +298,7 @@ async fn stale_start_attempt_repairs_mailbox_from_live_queue_truth() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn busy_tui_requeue_preserves_standalone_marker_after_matching_rollback() {
-    let _root = scoped_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     let provider = ProviderKind::Claude;
@@ -395,7 +366,7 @@ async fn busy_tui_requeue_preserves_standalone_marker_after_matching_rollback() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn recently_finalized_message_requeued_in_live_mailbox_repairs_mailbox_marker() {
-    let _root = scoped_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     let provider = ProviderKind::Claude;

@@ -311,17 +311,9 @@ fn rehydrate(rig: &Rig, session: &str) {
 /// Claude inflight row still has the prelaunch empty output path.
 #[test]
 fn a_busy_arrival_uses_the_idle_turns_live_binding_before_its_row_handoff() {
-    busy_arrival_before_row_handoff(false, false);
-}
-
-#[test]
-fn queued_and_new_busy_arrivals_merge_once_before_the_idle_turns_row_handoff() {
-    busy_arrival_before_row_handoff(true, false);
-}
-
-#[test]
-fn an_unobserved_busy_arrival_waits_and_starts_once_after_the_turn_boundary() {
-    busy_arrival_before_row_handoff(false, true);
+    for (queued, unobserved) in [(false, false), (true, false), (false, true)] {
+        busy_arrival_before_row_handoff(queued, unobserved);
+    }
 }
 
 fn busy_arrival_before_row_handoff(merge: bool, missing: bool) {
@@ -714,34 +706,17 @@ pub(crate) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option
 
 #[test]
 fn active_reconcile_completion_resumes_the_busy_owner_once() {
-    busy_hold_case(
-        Some(crate::services::discord::queue_io::input_ingress::Hold::RestartRecovery),
-        Some("recovery"),
-    );
-}
+    use crate::services::discord::queue_io::input_ingress::Hold::{RestartRecovery, SessionSwitch};
 
-#[test]
-fn standby_reconcile_completion_never_resumes_the_busy_owner() {
-    busy_hold_case(
-        Some(crate::services::discord::queue_io::input_ingress::Hold::RestartRecovery),
-        Some("standby"),
-    );
-}
-
-#[test]
-fn resume_completion_resumes_the_busy_owner_once() {
-    busy_hold_case(
-        Some(crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch),
-        Some("resume"),
-    );
-}
-
-#[test]
-fn clear_completion_resumes_the_busy_owner_once() {
-    busy_hold_case(
-        Some(crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch),
-        Some("clear"),
-    );
+    for (hold, transition) in [
+        (RestartRecovery, "recovery"),
+        (RestartRecovery, "standby"),
+        (SessionSwitch, "resume"),
+        (SessionSwitch, "clear"),
+        (SessionSwitch, "short_intake"),
+    ] {
+        busy_hold_case(Some(hold), Some(transition));
+    }
 }
 
 fn finish_command_transition(
@@ -754,14 +729,6 @@ fn finish_command_transition(
     } else {
         Ok(())
     }
-}
-
-#[test]
-fn short_intake_transition_waits_for_a_and_delivers_once() {
-    busy_hold_case(
-        Some(crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch),
-        Some("short_intake"),
-    );
 }
 
 /// Exercises a runtime refusal through the real owner drive and reads the mock Discord posts.
@@ -1168,56 +1135,20 @@ fn busy_hold_case(
 
 #[test]
 fn owner_session_switch_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch,
-    ));
-}
+    use crate::services::discord::queue_io::input_ingress::Hold::*;
 
-#[test]
-fn owner_restart_recovery_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::RestartRecovery,
-    ));
-}
-
-#[test]
-fn owner_upload_failure_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::Uploads,
-    ));
-}
-
-#[test]
-fn owner_missing_screen_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::ScreenMissing,
-    ));
-}
-
-#[test]
-fn owner_modal_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::Modal,
-    ));
-}
-
-#[test]
-fn owner_screen_contention_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::ScreenContention,
-    ));
-}
-
-#[test]
-fn owner_changed_claim_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::OwnerChange,
-    ));
-}
-
-#[test]
-fn owner_success_posts_no_runtime_hold_notice() {
-    busy_hold_notice(None);
+    for hold in [
+        Some(SessionSwitch),
+        Some(RestartRecovery),
+        Some(Uploads),
+        Some(ScreenMissing),
+        Some(Modal),
+        Some(ScreenContention),
+        Some(OwnerChange),
+        None,
+    ] {
+        busy_hold_notice(hold);
+    }
 }
 
 /// A Discord turn on the rig's pane for `front`, resuming `session` from a dir without its transcript;

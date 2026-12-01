@@ -245,19 +245,9 @@ async fn scenario(token_first: bool, handoff: bool) {
 }
 #[tokio::test]
 async fn token_release_with_row_remaining_keeps_closing_and_wake_zero() {
-    scenario(true, false).await;
-}
-#[tokio::test]
-async fn row_removal_with_exact_token_active_keeps_closing_and_wake_zero() {
-    scenario(false, false).await;
-}
-#[tokio::test]
-async fn handoff_elapsed_deadline_waits_for_row_removal_after_token_release() {
-    scenario(true, true).await;
-}
-#[tokio::test]
-async fn handoff_elapsed_deadline_waits_for_token_release_after_row_removal() {
-    scenario(false, true).await;
+    for (token_first, handoff) in [(true, false), (false, false), (true, true), (false, true)] {
+        scenario(token_first, handoff).await;
+    }
 }
 #[test]
 fn only_typed_confirmed_refusals_enter_first_failure_allowlist() {

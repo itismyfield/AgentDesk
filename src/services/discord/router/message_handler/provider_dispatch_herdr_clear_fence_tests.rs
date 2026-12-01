@@ -145,20 +145,16 @@ fn fresh_turn_before_start(
 
 #[test]
 fn verified_native_source_with_no_original_starts_fresh_after_clear_pg() {
-    let fx = Fixture::new("clear-verified-source", None);
-    let (old, row) = native_source(&fx, true);
-    set_clear(&fx, &row);
-    *fx.session.lock().unwrap() = None;
-    fresh_turn(&fx, &row, &old, 0);
-}
-
-#[test]
-fn retired_resume_source_is_not_repinned_when_clear_requires_fresh_pg() {
-    let fx = Fixture::new("clear-unverified-resume", None);
-    let (old, row) = native_source(&fx, false);
-    set_clear(&fx, &row);
-    *fx.session.lock().unwrap() = None;
-    fresh_turn(&fx, &row, &old, 0);
+    for (name, verified) in [
+        ("clear-verified-source", true),
+        ("clear-unverified-resume", false),
+    ] {
+        let fx = Fixture::new(name, None);
+        let (old, row) = native_source(&fx, verified);
+        set_clear(&fx, &row);
+        *fx.session.lock().unwrap() = None;
+        fresh_turn(&fx, &row, &old, 0);
+    }
 }
 
 #[test]
