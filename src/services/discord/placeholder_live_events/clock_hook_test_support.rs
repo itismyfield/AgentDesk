@@ -12,7 +12,7 @@ pub(super) fn offset() -> Duration {
 
 pub struct Guard(Duration);
 impl Guard {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let previous = OFFSET.replace(Duration::ZERO);
         Self(previous)
     }

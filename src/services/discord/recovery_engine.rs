@@ -353,7 +353,7 @@ impl RecoveryPhase {
         }
     }
 
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub(crate) fn from_str(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),
             "watcher_reattach" => Some(Self::WatcherReattach),
