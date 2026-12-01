@@ -363,7 +363,7 @@ async fn persist_at(root: &Path, key: &str, payload: &Value) -> Result<(), Strin
     runtime_store::fsync_parent_dir(&path).map_err(|error| error.to_string())
 }
 
-/// Called by message_outbox_loop, including after restart. A failed resume
+/// Called by terminal_custody_loop, including after restart. A failed resume
 /// keeps custody; only the terminal adapter can attest that it is settled.
 pub async fn drain(registry: &impl ChannelRuntimeLookup) {
     let result = match root() {

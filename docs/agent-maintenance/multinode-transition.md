@@ -283,6 +283,9 @@
   before every side effect is considered failover-safe. Scheduled messages are
   leader-started and additionally fence each delivery attempt with a Postgres
   lease, a per-attempt `claim_token`, and a durable fire-slot uniqueness key.
+  `terminal_custody_loop` is `worker_local`: custody records are files in the
+  recording node's runtime root, so each node settles its own under a per-record
+  file lock, whether or not it leads.
   #5142: the `policy-tick` worker now also receives the process `HealthRegistry`
   (`src/server/worker_registry.rs`, `policy_tick_loop` in `src/server/mod.rs`).
   This does not change the worker's classification — it stays `leader_only`

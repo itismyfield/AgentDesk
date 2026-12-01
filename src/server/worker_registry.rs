@@ -567,6 +567,16 @@ mod leader_takeover_tests {
             registry.running.is_empty(),
             "no leader tasks or threads, even if leadership flips"
         );
+        assert!(
+            registry
+                .start_worker(terminal_custody_spec(), None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            registry.running.is_empty(),
+            "custody has no runtime to resume through without a health registry"
+        );
         let spec = WORKER_SPECS
             .into_iter()
             .find(|s| s.id == super::ServerWorkerId::WsBatchFlusher)
@@ -578,6 +588,49 @@ mod leader_takeover_tests {
                 .is_some()
         );
         assert_eq!(registry.running.len(), 1);
+    }
+
+    /// A node that never leads keeps attempting the custody files it recorded: each
+    /// attempt first creates the record's lock file.
+    #[tokio::test(start_paused = true)]
+    async fn terminal_custody_drains_on_a_node_that_is_not_leader() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let mut config = crate::config::Config::default();
+        config.cluster.runtime_profile = crate::config::RuntimeProfile::Runner;
+        config.policies.hot_reload = false;
+        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
+        let mut registry = SupervisedWorkerRegistry::new(
+            config,
+            engine,
+            Some(Arc::new(
+                crate::services::discord::health::HealthRegistry::new(),
+            )),
+            None,
+            ClusterRuntime::for_test_with_leader(Arc::new(AtomicBool::new(false))),
+        );
+        registry
+            .start_worker(terminal_custody_spec(), None)
+            .unwrap();
+
+        let custody = root
+            .path()
+            .join("runtime/discord_terminal_delivery_custody");
+        std::fs::create_dir_all(&custody).unwrap();
+        for name in ["first", "second"] {
+            let record = custody.join(format!("{name}.json"));
+            std::fs::write(&record, "{}").unwrap();
+            crate::test_support::wait::poll_within(
+                async || match record.with_extension("json.lock").exists() {
+                    true => Ok(()),
+                    false => Err(format!("the {name} record was never attempted")),
+                },
+                Duration::from_secs(5),
+                "custody drain on a non-leader",
+            )
+            .await
+            .unwrap();
+            std::fs::remove_file(&record).unwrap();
+        }
     }
 
     /// A leftover retired `cluster.session_bound_relay_enabled` key loads, and the
@@ -726,6 +779,13 @@ mod leader_takeover_tests {
         )
         .await
         .ok()
+    }
+
+    fn terminal_custody_spec() -> super::WorkerSpec {
+        WORKER_SPECS
+            .into_iter()
+            .find(|spec| spec.id == super::ServerWorkerId::TerminalCustody)
+            .unwrap()
     }
 
     fn policy_tick_spec() -> super::WorkerSpec {
