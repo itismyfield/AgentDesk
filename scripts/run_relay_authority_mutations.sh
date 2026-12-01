@@ -195,10 +195,13 @@ no_verdict() {
 }
 
 run_target() {
-  local mutation=$1 target=$2 log=$3 rc compile_count test_result rest passed failed
+  local mutation=$1 target=$2 log=$3 package=$4 rc compile_count test_result rest passed failed
   local summaries running summary_pattern expected_result row_status parent_rows parent_line summary_line running_line
   # Keep child/panic diagnostics off the parent oracle; bind its result to the exact test.
   local stdout_log="$log.stdout" result_log="$log.results"
+  # A row whose judge left the root package names it; the filter stays cargo's fourth argument.
+  local -a package_args=()
+  [[ "$package" == "$CRATE_NAME" ]] || package_args=(-p "$package")
   : >"$stdout_log"
   : >"$result_log"
   if [[ "$MODE" == "fixture" ]]; then
@@ -217,7 +220,7 @@ run_target() {
       # test, which this script grades as SURVIVED.
       env -u RUSTC_WRAPPER -u AGENTDESK_ROOT_DIR \
         CARGO_TERM_COLOR=never CARGO_INCREMENTAL=1 CARGO_TARGET_DIR="$TARGET_DIR" \
-        cargo test --offline --lib "$target" -- --exact --test-threads=1 \
+        cargo test --offline --lib "$target" ${package_args[@]+"${package_args[@]}"} -- --exact --test-threads=1 \
           --no-capture --logfile "$result_log"
     ) >"$stdout_log" 2>"$log"
     rc=$?
@@ -225,9 +228,9 @@ run_target() {
   fi
   cat "$stdout_log" >>"$log"
   if [[ "$MODE" == "cargo" ]]; then
-    compile_count="$(grep -Fc "Compiling $CRATE_NAME v" "$log" || true)"
-    if [[ "$compile_count" != "1" ]] || grep -Fq "Fresh $CRATE_NAME v" "$log"; then
-      printf 'ERROR mutation=%s cache-proof=invalid compile_count=%s expected=1 and no Fresh %s\n' "$mutation" "$compile_count" "$CRATE_NAME" >&2
+    compile_count="$(grep -Fc "Compiling $package v" "$log" || true)"
+    if [[ "$compile_count" != "1" ]] || grep -Fq "Fresh $package v" "$log"; then
+      printf 'ERROR mutation=%s cache-proof=invalid compile_count=%s expected=1 and no Fresh %s\n' "$mutation" "$compile_count" "$package" >&2
       cat "$log" >&2
       return 96
     fi
@@ -242,7 +245,7 @@ run_target() {
   # above with the same compiling=1 fresh=0 values a real kill produces. Judge on
   # the log of this same single invocation. Do not add a second cargo call: a
   # preceding `cargo check` would make this run Fresh and trip the cache proof.
-  if grep -Fq "could not compile \`$CRATE_NAME\`" "$log"; then
+  if grep -Fq "could not compile \`$package\`" "$log"; then
     printf 'MUTATION_ORACLE mutation=%s compile_ok=no tests_passed=0 tests_failed=0\n' "$mutation"
     printf 'ERROR mutation=%s status=BUILD-BROKEN rc=%d target=%s (mutant did not compile)\n' "$mutation" "$rc" "$target" >&2
     cat "$log" >&2
@@ -321,14 +324,14 @@ remove_run_logs() {
 }
 
 run_mutation() {
-  local mutation=$1 relative=$2 expected=$3 replacement=$4 target=$5 log rc command
+  local mutation=$1 relative=$2 expected=$3 replacement=$4 target=$5 package=$6 log rc command
   CURRENT_MUTATION="$mutation"
   restore_after_row
   apply_exact_mutation "$relative" "$expected" "$replacement"
   log="$(mktemp "${TMPDIR:-$REPO_ROOT/target}/relay-authority-${mutation}.XXXXXX")"
-  command="cargo test --offline --lib $target -- --exact --test-threads=1 --no-capture --logfile $log.results"
+  command="cargo test --offline --lib $target -p $package -- --exact --test-threads=1 --no-capture --logfile $log.results"
 
-  if run_target "$mutation" "$target" "$log"; then
+  if run_target "$mutation" "$target" "$log" "$package"; then
     rc=0
   else
     rc=$?
@@ -353,7 +356,7 @@ run_mutation() {
 }
 
 declare -a MUTATION_IDS=() MUTATION_SOURCES=() MUTATION_EXPECTED=()
-declare -a MUTATION_REPLACEMENTS=() MUTATION_TARGETS=()
+declare -a MUTATION_REPLACEMENTS=() MUTATION_TARGETS=() MUTATION_PACKAGES=()
 declare -a SHARD_ROWS=() SHARD_IDS=() ASSIGNMENT_COUNTS=()
 
 register_mutation() {
@@ -362,6 +365,7 @@ register_mutation() {
   MUTATION_EXPECTED+=("$3")
   MUTATION_REPLACEMENTS+=("$4")
   MUTATION_TARGETS+=("$5")
+  MUTATION_PACKAGES+=("${6:-$CRATE_NAME}")
 }
 
 validate_shards() {
@@ -435,7 +439,8 @@ register_mutation \
   S4-m6 "$DESTRUCTIVE_CANCEL_GATE" \
   $'    let Some(expected_output_path) = snapshot.output_path.as_deref() else {' \
   $'    if terminal_envelope_present(provider, snapshot) {\n        return DestructiveCancelGate::Allowed("terminal_envelope_present");\n    }\n    let Some(expected_output_path) = snapshot.output_path.as_deref() else {' \
-  'services::discord::destructive_cancel_gate::tests::terminal_envelope_does_not_outrank_relay_frontier_progress_on_reprobe'
+  'services::discord::destructive_cancel_gate::tests::terminal_envelope_does_not_outrank_relay_frontier_progress_on_reprobe' \
+  adk-discord
 
 # Release the judgment lock before destruction to expose a racing acquire.
 register_mutation \
@@ -465,7 +470,7 @@ killed_count=0
 for index in "${SHARD_ROWS[@]}"; do
   run_mutation "${MUTATION_IDS[$index]}" "${MUTATION_SOURCES[$index]}" \
     "${MUTATION_EXPECTED[$index]}" "${MUTATION_REPLACEMENTS[$index]}" \
-    "${MUTATION_TARGETS[$index]}"
+    "${MUTATION_TARGETS[$index]}" "${MUTATION_PACKAGES[$index]}"
   killed_count=$((killed_count + 1))
 done
 printf 'MUTATION_SUMMARY killed=%d survived=0 minimum=4 status=PASS\n' "$killed_count"

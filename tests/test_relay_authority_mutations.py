@@ -135,6 +135,10 @@ def _result_log(outcome: str = "failed") -> str:
     return 'test ! -s "${!#}" || exit 42\n' + f"printf '%s %s\\n' {outcome} \"$4\" > \"${{!#}}\"\n"
 
 
+# A fake cargo answers for the package it was asked for: `test --offline --lib <target> [-p <package>] -- ...`.
+FAKE_PACKAGE = 'package=agentdesk\nif [[ "$5" == -p ]]; then package="$6"; fi\n'
+
+
 def _cargo_log(body: str) -> str:
     """A fixture-runner body that replays a realistic `cargo test --lib` log.
 
@@ -245,10 +249,10 @@ class RelayAuthorityMutationScriptTests(unittest.TestCase):
         cargo.write_text(
             f"""#!/usr/bin/env bash
 set -euo pipefail
-{_result_log()}if [[ "${{CARGO_TERM_COLOR-}}" == "never" ]]; then
-    printf '   {marker} agentdesk v0.1.0 (fake)\\n'
+{FAKE_PACKAGE}{_result_log()}if [[ "${{CARGO_TERM_COLOR-}}" == "never" ]]; then
+    printf '   {marker} %s v0.1.0 (fake)\\n' "$package"
 else
-    printf '\\033[1m\\033[92m   {marker}\\033[0m agentdesk v0.1.0 (fake)\\n'
+    printf '\\033[1m\\033[92m   {marker}\\033[0m %s v0.1.0 (fake)\\n' "$package"
 fi
 printf '     Running unittests src/lib.rs (target/debug/deps/agentdesk-0123456789ab)\\n'
 printf 'running 1 test\\n'
@@ -292,12 +296,12 @@ exit 101
         cargo.write_text(
             f"""#!/usr/bin/env bash
 set -euo pipefail
-{_result_log()}{{
+{FAKE_PACKAGE}{_result_log()}{{
   printf 'ARGV %s\\n' "$*"
   printf 'CARGO_INCREMENTAL=%s\\n' "${{CARGO_INCREMENTAL-<unset>}}"
   printf 'RUSTC_WRAPPER=%s\\n' "${{RUSTC_WRAPPER-<unset>}}"
 }} >>"{record}"
-printf '   Compiling agentdesk v0.1.0 (fake)\\n'
+printf '   Compiling %s v0.1.0 (fake)\\n' "$package"
 printf '     Running unittests src/lib.rs (target/debug/deps/agentdesk-0123456789ab)\\n'
 printf 'running 1 test\\n'
 printf 'test %s ... FAILED\\n' \"$4\"
@@ -318,8 +322,8 @@ exit 101
         root = self.copy_fixture()
         cargo = root / "fake-bin/cargo"
         cargo.parent.mkdir()
-        cargo.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + _result_log(outcome)
-                         + "(\n" + body + ") | sed \"s/the_named_target/$4/g\"\n")
+        cargo.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + FAKE_PACKAGE + _result_log(outcome)
+                         + "(\n" + body + ") | sed \"s/the_named_target/$4/g; s/Compiling agentdesk v/Compiling $package v/\"\n")
         cargo.chmod(0o755)
         result = self.run_script_with_fake_cargo(root, cargo)
         self.assert_sources_restored(self, root)
@@ -522,8 +526,9 @@ exit 101
         self.assertEqual(
             [line.rsplit(" --logfile ", 1)[0] for line in lines if line.startswith("ARGV ")],
             [
-                f"ARGV test --offline --lib {target} -- --exact --test-threads=1 --no-capture"
-                for target in targets
+                f"ARGV test --offline --lib {target}{' -p adk-discord' if name == 'S4-m6' else ''}"
+                " -- --exact --test-threads=1 --no-capture"
+                for name, target in zip(MUTATION_NAMES, targets, strict=True)
             ],
         )
 
@@ -533,6 +538,35 @@ exit 101
         self.assertTrue(all(not path.exists() for path in result_logs))
         self.assertTrue(all(not Path(str(path).removesuffix(".results") + ".stdout").exists()
                             for path in result_logs))
+
+    def test_a_row_in_another_package_is_judged_by_that_package(self) -> None:
+        root = self.copy_fixture()
+        cargo = root / "fake-bin/cargo"
+        cargo.parent.mkdir()
+        shard = {
+            "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": str(MUTATION_NAMES.index("S4-m6")),
+            "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": str(MUTATION_COUNT),
+        }
+        for log, code, rc in (
+            ("Compiling adk-discord v0.1.0 (fake)", "", 0),
+            ("Compiling agentdesk v0.1.0 (fake)", "", 96),
+            ("Compiling adk-discord v0.1.0 (fake)", "error: could not compile `adk-discord`", 95),
+        ):
+            with self.subTest(log=log, code=code):
+                cargo.write_text(
+                    "#!/usr/bin/env bash\nset -euo pipefail\n"
+                    + '[[ "$5 $6" == "-p adk-discord" ]] || exit 43\n'
+                    + _result_log()
+                    + f"printf '%s\\n' '{log}' '{code}'\n"
+                    + "printf 'running 1 test\\ntest %s ... FAILED\\n' \"$4\"\n"
+                    + "echo 'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out'\n"
+                    + "exit 101\n",
+                    encoding="utf-8",
+                )
+                cargo.chmod(0o755)
+                result = self.run_script_with_fake_cargo(root, cargo, extra_env=shard)
+                self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+                self.assertEqual("MUTATION_RESULT mutation=S4-m6 status=KILLED" in result.stdout, rc == 0)
 
     def test_cache_proof_still_trips_on_a_cached_tree(self) -> None:
         root = self.copy_fixture()
