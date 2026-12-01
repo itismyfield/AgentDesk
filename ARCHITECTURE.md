@@ -2059,7 +2059,6 @@ src/
 │   │   ├── host_teardown_gate/
 │   │   │   └── test_support.rs
 │   │   ├── idle_relay_drift/
-│   │   │   └── host_guard_tests.rs
 │   │   ├── inflight/
 │   │   │   ├── clear_store/
 │   │   │   │   ├── abandon.rs
@@ -2091,7 +2090,6 @@ src/
 │   │   │   ├── o_seed_observation/
 │   │   │   │   └── terminal_barrier_test.rs
 │   │   │   ├── rebind_reap/
-│   │   │   │   ├── host_guard_tests.rs
 │   │   │   │   └── tests.rs
 │   │   │   ├── removal/
 │   │   │   │   ├── custody_notice/
@@ -2101,7 +2099,6 @@ src/
 │   │   │   │   ├── boot_custody_tests.rs
 │   │   │   │   ├── boot_reaper.rs
 │   │   │   │   ├── custody_notice.rs
-│   │   │   │   ├── custody_notice_drain_tests.rs
 │   │   │   │   ├── custody_notice_test_support.rs
 │   │   │   │   ├── custody_notice_tests.rs
 │   │   │   │   ├── input_fence_reaper_tests.rs
@@ -2356,7 +2353,6 @@ src/
 │   │   │   └── workflow_panel.rs
 │   │   ├── placeholder_sweeper/
 │   │   │   ├── abandon_guard.rs
-│   │   │   ├── abandon_guard_mailbox_tests.rs
 │   │   │   ├── panel_shape.rs
 │   │   │   ├── rebind_resume_tests.rs
 │   │   │   ├── retirement_tests.rs
@@ -2458,7 +2454,6 @@ src/
 │   │   │   ├── decision_drain_tests.rs
 │   │   │   ├── held_sources.rs
 │   │   │   ├── human_input.rs
-│   │   │   ├── idle_queue_backlog_tests.rs
 │   │   │   ├── idle_queue_kick_hook_test_support.rs
 │   │   │   ├── idle_queue_tests.rs
 │   │   │   ├── ledger_settlement_tests.rs
@@ -2520,9 +2515,7 @@ src/
 │   │   │   ├── restore_inflight/
 │   │   │   │   ├── replay_hold_tests/
 │   │   │   │   │   └── routine_presentation_tests.rs
-│   │   │   │   ├── captured_answer_boot_tests.rs
 │   │   │   │   ├── host_probe_tests.rs
-│   │   │   │   ├── kickoff_host_guard_tests.rs
 │   │   │   │   ├── kickoff_identity.rs
 │   │   │   │   ├── kickoff_identity_tests.rs
 │   │   │   │   ├── output_paths.rs
@@ -2557,7 +2550,6 @@ src/
 │   │   │   ├── herdr_row_end_settle_tests.rs
 │   │   │   ├── herdr_row_end_tests.rs
 │   │   │   ├── herdr_server_replaced.rs
-│   │   │   ├── herdr_server_replaced_dequeue_tests.rs
 │   │   │   ├── herdr_server_replaced_real_tests.rs
 │   │   │   ├── herdr_server_replaced_tests.rs
 │   │   │   ├── host_reconcile.rs
@@ -3106,7 +3098,6 @@ src/
 │   │   │   ├── channel_routing.rs
 │   │   │   ├── live_state.rs
 │   │   │   ├── restore_cwd.rs
-│   │   │   ├── restore_cwd_locator_tests.rs
 │   │   │   └── worktree.rs
 │   │   ├── session_transition/
 │   │   │   ├── host_tests.rs
@@ -3264,7 +3255,6 @@ src/
 │   │   │   ├── controller_heartbeat.rs
 │   │   │   ├── discrete_trigger_marker.rs
 │   │   │   ├── entry.rs
-│   │   │   ├── finalize_queue_tests.rs
 │   │   │   ├── fixture_test_support.rs
 │   │   │   ├── footer_retirement_tests.rs
 │   │   │   ├── herdr_entry_host_tests.rs
@@ -3553,7 +3543,6 @@ src/
 │   │   │   │   └── r1_transition_busy_tests.rs
 │   │   │   ├── followup_requeue/
 │   │   │   │   ├── attempt.rs
-│   │   │   │   ├── draft_kickoff_tests.rs
 │   │   │   │   ├── draft_release.rs
 │   │   │   │   └── preparation_notice.rs
 │   │   │   ├── headless_delivery/
@@ -3778,7 +3767,6 @@ src/
 │   │   │   ├── episode/
 │   │   │   │   ├── claim_rejection.rs
 │   │   │   │   ├── row_retirement.rs
-│   │   │   │   ├── row_retirement_admission_tests.rs
 │   │   │   │   └── row_retirement_tests.rs
 │   │   │   ├── finalize/
 │   │   │   │   └── tests/
@@ -3890,7 +3878,6 @@ src/
 │   │   │   │   ├── notice_identity.rs
 │   │   │   │   ├── tail.rs
 │   │   │   │   ├── tail_switch_tests.rs
-│   │   │   │   ├── tail_switch_unbound_tests.rs
 │   │   │   │   ├── tail_tests.rs
 │   │   │   │   └── unbound.rs
 │   │   │   ├── activity_tests/
@@ -4082,7 +4069,6 @@ src/
 │   │   ├── reaction_lifecycle.rs
 │   │   ├── readopted_mailbox_ledger.rs
 │   │   ├── receipt_settle.rs
-│   │   ├── receipt_settle_boot_tests.rs
 │   │   ├── receipt_settle_tests.rs
 │   │   ├── recovery_engine.rs
 │   │   ├── recovery_known_ids.rs
@@ -4112,7 +4098,6 @@ src/
 │   │   ├── runtime_store_atomic_write_tests.rs
 │   │   ├── runtime_store_checkpoint_lock_tests.rs
 │   │   ├── scheduled_turn.rs
-│   │   ├── scheduled_turn_restart_tests.rs
 │   │   ├── scheduled_turn_tests.rs
 │   │   ├── semantic_boundaries.rs
 │   │   ├── session_banner.rs
