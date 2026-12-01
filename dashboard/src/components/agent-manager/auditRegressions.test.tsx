@@ -82,7 +82,7 @@ it("lists a create dry-run conflict instead of failing to render", async () => {
     });
   for (const input of wizard().querySelectorAll<HTMLInputElement>("input")) await type(input, "demo");
   await click("다음");
-  await type(wizard().querySelector<HTMLInputElement>("input")!, "1490141479707086938");
+  await type(wizard().querySelector<HTMLInputElement>("input")!, "123456789012345678");
   for (let step = 1; step < 5; step += 1) await click("다음");
   await click("미리 보기");
   expect([...wizard().querySelectorAll("li")].map((li) => li.textContent)).toContain("template not found");
