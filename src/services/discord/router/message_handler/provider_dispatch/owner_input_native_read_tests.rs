@@ -118,6 +118,8 @@ enum Read {
     Registered,
     /// As `Nameless` on an idle pane, while Discord's lookup of the channel fails.
     Unlooked,
+    UnsettledBootInput,
+    RestartedRow,
 }
 
 async fn start_meets(id: u64, case: Read) {
@@ -193,6 +195,40 @@ async fn start_meets(id: u64, case: Read) {
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{id}"));
     let headless = format!("[session-strategy] channel={id}");
     let (drive, mut settled) = rig.drive();
+    if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
+        let blocker = RecoveryHold::install(&rig, case).await;
+        let (completed, bridge) = tokio::sync::oneshot::channel();
+        *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
+            .lock()
+            .unwrap() = Some((rig.channel, completed));
+        use discord::queue_io::input_owner::drive::wake;
+        // Observe the real handoff on subsequent production wakes as well as on the initial drive.
+        let observed = drive.clone();
+        discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+            rig.channel,
+            Some(Arc::new(move || wake(observed.clone()))),
+        );
+        wake(drive);
+        assert_eq!(
+            next_settle(&mut settled, &rig.trace).await,
+            Err(START_WAITS.into())
+        );
+        assert!(events(&rig.renderer).is_empty());
+        let state = rig.state().await;
+        assert_eq!(state["items"].as_array().unwrap().len(), 1);
+        assert!(state["head_injection"].is_null());
+
+        blocker.settle(&rig).await;
+        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+            rig.channel,
+            None,
+        );
+        drop(rig);
+        pool.close().await;
+        db.drop().await;
+        return;
+    }
     if matches!(case, Read::ReadyTail | Read::CachedSource) {
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
@@ -384,6 +420,141 @@ async fn runs_once(
     );
     assert!(!matches!(again, Ok(Some(_))), "a second handoff: {again:?}");
     assert!(rig.state().await["items"].as_array().unwrap().is_empty());
+}
+
+use crate::services::discord::{inflight, turn_finalizer::native_prepare};
+use crate::services::tui_input::human_frame::history::v2::native_support::Fixture as NativeFixture;
+
+enum RecoveryHold {
+    Boot(NativeFixture),
+    Row,
+}
+
+impl RecoveryHold {
+    async fn install(rig: &IntakeRig, case: Read) -> Self {
+        let channel = rig.channel.get();
+        if case == Read::UnsettledBootInput {
+            let root = discord::runtime_store::runtime_root().unwrap();
+            let input = NativeFixture::at(root.join("injected_frames.json"), channel, false);
+            input
+                .history
+                .note_native_any_key("native-fixture", &input.ticket)
+                .unwrap();
+            native_prepare::BootInputs::prepare_off_worker(root, 2)
+                .await
+                .unwrap()
+                .restore(&rig.shared)
+                .await
+                .unwrap();
+            assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
+            return Self::Boot(input);
+        }
+        let mut row = inflight::InflightTurnState::new(
+            ProviderKind::Claude,
+            channel,
+            None,
+            7,
+            channel + 1,
+            0,
+            "earlier turn".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        row.turn_nonce = Some("earlier-turn".into());
+        row.hosted_execution_nonce = Some("earlier-execution".into());
+        row.born_generation = 1;
+        row.terminal_receipt = Some(inflight::TerminalReceiptStamp {
+            outcome: crate::db::turns::TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        });
+        inflight::save_inflight_state_create_new(&row).unwrap();
+        assert!(discord::recovery_engine::herdr_row_end::owner::holds_rest(
+            &ProviderKind::Claude,
+            channel
+        ));
+        Self::Row
+    }
+
+    async fn settle(self, rig: &IntakeRig) {
+        let id = rig.channel.get();
+        match self {
+            Self::Boot(input) => {
+                use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+                use crate::services::tui_o::writer::{
+                    binding::BindingLog, input_facts::native::Evidence,
+                };
+                let ns = "native-fixture";
+                let mut outcome = NativeFixture::outcome(Disposition::Cancelled);
+                let evidence = Evidence::completed_for_test(
+                    ns.into(),
+                    input.ticket.clone(),
+                    1,
+                    (1, 2, 3),
+                    "earlier-member".into(),
+                    outcome.disposition.clone(),
+                );
+                outcome.range = Some([1, 3]);
+                outcome.extra.insert("native_proof".into(), json!(evidence));
+                input
+                    .history
+                    .record_native_outcome(ns, &input.ticket, &outcome)
+                    .unwrap();
+                let writer =
+                    native_prepare::supply_port(id, rig.shared.clone(), Arc::new(BindingLog));
+                writer.inner.retry().await;
+                assert!(
+                    input
+                        .history
+                        .native_settlement(ns, &input.ticket)
+                        .unwrap()
+                        .cleanup_complete
+                );
+                assert!(
+                    rig.shared
+                        .turn_finalizer
+                        .native_boot_ready(rig.channel)
+                        .await
+                );
+            }
+            Self::Row => {
+                assert!(
+                    discord::receipt_settle::settle_marked_row(
+                        &rig.shared,
+                        &ProviderKind::Claude,
+                        id
+                    )
+                    .await
+                );
+                assert!(!discord::recovery_engine::herdr_row_end::owner::holds_rest(
+                    &ProviderKind::Claude,
+                    id
+                ));
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_behind_an_unsettled_boot_input_is_delivered_once_it_settles_pg() {
+    native_read_pg(
+        "a_start_behind_an_unsettled_boot_input_is_delivered_once_it_settles_pg",
+        8_457_101,
+        Read::UnsettledBootInput,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_behind_a_restarted_herdr_row_is_delivered_once_it_settles_pg() {
+    native_read_pg(
+        "a_start_behind_a_restarted_herdr_row_is_delivered_once_it_settles_pg",
+        8_457_102,
+        Read::RestartedRow,
+    )
+    .await;
 }
 
 /// Runs `start_meets` in its own child process, as its tmux and Postgres fixtures need.
