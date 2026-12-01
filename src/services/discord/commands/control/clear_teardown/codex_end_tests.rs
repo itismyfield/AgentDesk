@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::commands::config::test_rt as runtime;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -296,13 +297,6 @@ impl Pane {
             "{case} cannot install a ticket"
         );
     }
-}
-
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
 }
 
 #[derive(Clone, Default)]

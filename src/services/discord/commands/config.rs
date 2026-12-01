@@ -685,7 +685,7 @@ mod session_override_cluster_characterization_tests {
     // synchronous `#[test]`: the `test_support` env-lock guard is then never
     // held across an `.await`, keeping the await_holding_lock ratchet flat
     // (same pattern as the S1/S0 queued-placeholder characterization tests).
-    pub(super) fn test_rt() -> tokio::runtime::Runtime {
+    pub(in crate::services::discord::commands) fn test_rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1029,6 +1029,9 @@ mod session_override_cluster_characterization_tests {
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }
+
+#[cfg(test)]
+pub(in crate::services::discord::commands) use session_override_cluster_characterization_tests::test_rt;
 
 #[cfg(test)]
 mod effort_settings_tests;

@@ -32,7 +32,7 @@ impl Drop for HoldHookReset {
     }
 }
 
-fn isolated(test: &str) -> bool {
+pub(in crate::services::discord::commands::control) fn isolated(test: &str) -> bool {
     crate::services::tui_o::cutover::test_override::in_empty_list_process(test)
         && crate::services::discord::admin_host_guard::tests::api_child(
             test.split_once("::").unwrap().1,
