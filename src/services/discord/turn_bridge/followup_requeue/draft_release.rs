@@ -1,7 +1,7 @@
 use super::*;
 
 /// How often an input held by a person's draft looks for that protection to lift.
-pub(super) const DRAFT_RELEASE_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+pub const DRAFT_RELEASE_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 /// A stalled pane is watched for at most one day; unobserved holds stay persisted.
 const DRAFT_RELEASE_WATCH: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 

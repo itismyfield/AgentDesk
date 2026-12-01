@@ -8,7 +8,8 @@ use serenity::model::id::{ChannelId, MessageId, UserId};
 use crate::config::TestEnvVarGuard;
 use crate::services::discord::queue_io::backstop::DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY;
 use crate::services::discord::queue_io::{
-    arm_event_backstop_after_no_start_if_queue_nonempty, cancel_backstop_test_support,
+    arm_event_backstop_after_no_start_if_queue_nonempty,
+    arm_slow_idle_queue_backstop_if_queue_nonempty, cancel_backstop_test_support,
     idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests,
     schedule_deferred_idle_queue_kickoff_immediate,
     schedule_race_loss_requeue_post_enqueue_idle_recheck, set_idle_queue_kick_hook_for_tests,
@@ -18,9 +19,11 @@ use crate::services::discord::turn_completion_events::{
     TURN_COMPLETION_EVENT_BUS_CAPACITY, TurnCompletionEvent, publish_turn_completion_event,
 };
 use crate::services::discord::{
-    IdleQueueKickoffChannelOutcome, SharedData, idle_queue_snapshot_has_kickable_backlog, inflight,
-    mailbox_abandon_pending_dispatch, mailbox_enqueue_intervention, mailbox_finish_turn,
-    mailbox_snapshot, mailbox_try_start_turn, mailbox_try_start_turn_kinded,
+    IdleQueueKickoffChannelOutcome, SharedData, busy_followup_retry_store,
+    idle_queue_snapshot_has_kickable_backlog, inflight, mailbox_abandon_pending_dispatch,
+    mailbox_abandon_unclaimed_dispatch_after_success, mailbox_enqueue_intervention,
+    mailbox_finish_turn, mailbox_snapshot, mailbox_take_next_automatic_intervention,
+    mailbox_take_next_soft_intervention, mailbox_try_start_turn, mailbox_try_start_turn_kinded,
     make_shared_data_for_tests, placeholder_cleanup, queue_persistence_context,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -729,5 +732,150 @@ async fn normal_event_path_drains_before_backstop_records_zero_fires() {
             .load(std::sync::atomic::Ordering::Relaxed),
         0,
         "normal completion-event drain should leave no live backstop task"
+    );
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn capped_retry_is_parked_while_unrelated_backlog_progresses_and_backstop_disarms_4893() {
+    // The retry store re-reads AGENTDESK_ROOT_DIR on every call, so the env lock spans the body.
+    let temp = tempfile::tempdir().expect("temp runtime root");
+    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
+    let shared = make_shared_data_for_tests();
+
+    let provider = ProviderKind::Claude;
+    let channel_id = ChannelId::new(4_893_310);
+    let capped_id = MessageId::new(4_893_311);
+    let eligible_id = MessageId::new(4_893_312);
+    let notice_id = MessageId::new(4_893_313);
+    busy_followup_retry_store::bind_notice_if_absent(
+        &provider,
+        channel_id.get(),
+        capped_id.get(),
+        notice_id.get(),
+    )
+    .expect("bind capped retry");
+    for _ in 0..busy_followup_retry_store::MAX_BUSY_RETRY_COUNT {
+        busy_followup_retry_store::record_busy_retry(
+            &provider,
+            channel_id.get(),
+            capped_id.get(),
+            notice_id.get(),
+        )
+        .expect("record capped retry");
+    }
+    shared
+        .mailbox(channel_id)
+        .replace_queue(
+            vec![
+                user_intervention(capped_id.get(), "capped A"),
+                user_intervention(eligible_id.get(), "unrelated B"),
+            ],
+            queue_persistence_context(&shared, &provider, channel_id),
+        )
+        .await;
+
+    let kick_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dispatched = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hook_calls = kick_calls.clone();
+    let hook_dispatched = dispatched.clone();
+    let _hook =
+        set_idle_queue_kick_hook_for_tests(Arc::new(move |shared, provider, channel, _reason| {
+            let hook_calls = hook_calls.clone();
+            let hook_dispatched = hook_dispatched.clone();
+            Box::pin(async move {
+                if channel != channel_id {
+                    return None;
+                }
+                hook_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let taken =
+                    mailbox_take_next_automatic_intervention(&shared, &provider, channel).await;
+                if let Some(intervention) = taken.intervention.as_ref() {
+                    hook_dispatched
+                        .lock()
+                        .expect("dispatch observations")
+                        .push(intervention.message_id);
+                    mailbox_abandon_unclaimed_dispatch_after_success(
+                        &shared,
+                        &provider,
+                        channel,
+                        intervention.message_id,
+                        taken
+                            .dispatch_lease
+                            .as_ref()
+                            .expect("automatic dequeue lease")
+                            .clone(),
+                    )
+                    .await;
+                }
+                Some(IdleQueueKickoffChannelOutcome {
+                    started: taken.intervention.is_some(),
+                })
+            })
+        }));
+
+    assert!(
+        arm_slow_idle_queue_backstop_if_queue_nonempty(
+            &shared,
+            &provider,
+            channel_id,
+            "prearmed-before-terminal-disposition",
+        )
+        .await,
+        "mailbox release can pre-arm the slow backstop before cap settlement"
+    );
+    let direct = mailbox_take_next_automatic_intervention(&shared, &provider, channel_id).await;
+    assert_eq!(
+        direct.intervention.as_ref().map(|item| item.message_id),
+        Some(eligible_id),
+        "stale epilogue progression must skip capped A and select unrelated B"
+    );
+    mailbox_abandon_unclaimed_dispatch_after_success(
+        &shared,
+        &provider,
+        channel_id,
+        eligible_id,
+        direct
+            .dispatch_lease
+            .as_ref()
+            .expect("direct automatic dequeue lease")
+            .clone(),
+    )
+    .await;
+
+    tokio::time::advance(idle_queue_backstop_delay_for_tests()).await;
+    yield_backstop_tasks().await;
+    let snapshot = mailbox_snapshot(&shared, channel_id).await;
+    assert_eq!(
+        snapshot
+            .intervention_queue
+            .iter()
+            .map(|item| item.message_id)
+            .collect::<Vec<_>>(),
+        vec![capped_id],
+        "capped A remains available for explicit operator recovery"
+    );
+    assert_eq!(
+        kick_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the prearmed backstop must become a cap-aware no-op"
+    );
+    assert!(
+        dispatched.lock().expect("dispatch observations").is_empty(),
+        "the prearmed backstop must never redispatch capped A"
+    );
+    assert_eq!(
+        shared
+            .restart
+            .deferred_hook_backlog
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "the capped-only queue must not rearm the backstop"
+    );
+
+    let manual = mailbox_take_next_soft_intervention(&shared, &provider, channel_id).await;
+    assert_eq!(
+        manual.intervention.as_ref().map(|item| item.message_id),
+        Some(capped_id),
+        "explicit/manual dequeue retains recovery authority"
     );
 }

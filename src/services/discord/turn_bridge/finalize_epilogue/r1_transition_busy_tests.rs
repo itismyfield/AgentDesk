@@ -1,10 +1,13 @@
 #[cfg(unix)]
 #[tokio::test]
 async fn t5_real_gateway_busy_never_arms_finalize_error_kick() {
-    use super::*;
     use crate::services::discord::gateway::{DiscordGateway, LiveDiscordTurnContext};
+    use crate::services::discord::turn_bridge::finalize_epilogue::finalize_and_drain_queued_turns;
     use crate::services::discord::{self as discord, DiscordSession};
+    use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+    use poise::serenity_prelude as serenity;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},

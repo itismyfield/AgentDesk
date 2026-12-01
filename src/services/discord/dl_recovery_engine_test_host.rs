@@ -51,3 +51,7 @@ mod captured_answer_boot_tests;
 #[cfg(unix)]
 #[path = "inflight/removal/custody_notice_drain_tests.rs"]
 mod custody_notice_drain_tests;
+
+#[cfg(unix)]
+#[path = "recovery_engine/herdr_server_replaced_dequeue_tests.rs"]
+mod herdr_server_replaced_dequeue_tests;

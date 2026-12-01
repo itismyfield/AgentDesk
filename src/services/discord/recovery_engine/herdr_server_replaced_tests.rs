@@ -8,7 +8,7 @@ use super::test_support::{CHANNEL, Fx, LOGICAL, NONCE};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 use crate::services::discord::make_shared_data_for_tests_with_storage;
-use crate::services::discord::recovery_engine::herdr_row_end::owner::{self, RowHold};
+use crate::services::discord::recovery_engine::herdr_row_end::owner::RowHold;
 use crate::services::session_host::ServerWitness;
 use crate::services::session_host::autostart::spawn::{Context, ensured_on_this_thread};
 
@@ -71,25 +71,6 @@ async fn a_row_is_held_only_while_its_granted_server_is_replaced_or_absent_pg() 
     assert_eq!(fx.hold().await, None, "a socket that cannot be judged");
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(ensured_on_this_thread(), before);
-    fx.close().await;
-}
-
-/// The automatic dequeue keeps the input queued behind a replaced server and dequeues as before
-/// behind the granted one.
-#[tokio::test(flavor = "current_thread")]
-async fn the_dequeue_holds_only_behind_a_replaced_server_pg() {
-    let fx = Fx::new(make_shared_data_for_tests_with_storage).await;
-    fx.bound().await;
-    let _listener = UnixListener::bind(fx.socket()).unwrap();
-    let current = fx.current();
-    let channel = ChannelId::new(CHANNEL);
-    fx.grant(current.clone());
-    assert!(!owner::hold_queue(&fx.shared, &ProviderKind::Claude, channel).await);
-    fx.grant(ServerWitness {
-        pid: current.pid + 1,
-        ..current
-    });
-    assert!(owner::hold_queue(&fx.shared, &ProviderKind::Claude, channel).await);
     fx.close().await;
 }
 
