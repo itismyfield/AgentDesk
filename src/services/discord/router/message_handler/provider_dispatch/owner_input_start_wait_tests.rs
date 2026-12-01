@@ -471,7 +471,7 @@ impl Orphan {
         next
     }
 
-    /// Whether a machine start may take its turn (`Wait::Go`); a held one waits for an event. Every
+    /// Whether a machine start may take its turn (`Wait::Go`); a boot hold watches the gate. Every
     /// record stays unproven either way.
     async fn starts(&self, shared: &Shared) -> bool {
         use super::super::{Wait, start_waits};
@@ -485,8 +485,9 @@ impl Orphan {
         }
         match wait {
             Wait::Go => true,
-            Wait::Event(_) => false,
-            Wait::Watch(cause, _) => panic!("watched its pane: {cause:?}"),
+            Wait::Watch(Screen::Unknown, _) => false,
+            Wait::Watch(cause, _) => panic!("unexpected boot hold: {cause:?}"),
+            Wait::Event(cause) => panic!("boot hold has no probe: {cause:?}"),
             Wait::Reject(reason) => panic!("rejected: {reason}"),
         }
     }
