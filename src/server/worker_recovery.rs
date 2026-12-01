@@ -1165,6 +1165,23 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn cross_process_guard_holds_when_ledger_cannot_be_read() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(FATAL_EXIT_LEDGER_FILE);
+        // Reading a self-referencing link fails, while replacing the link would succeed.
+        std::os::unix::fs::symlink(FATAL_EXIT_LEDGER_FILE, &path).expect("looping ledger link");
+
+        assert_eq!(
+            record_and_check_cross_process_fatal_at(&path, "dispatch_outbox", 1_000),
+            CrossProcessDecision::HoldWithoutExit {
+                recent_fatal_exits: 0
+            }
+        );
+        assert!(path.is_symlink());
+    }
+
     #[test]
     fn fatal_ledger_atomic_write_preserves_target_when_temp_write_fails() {
         let dir = tempfile::tempdir().expect("temp dir");
