@@ -395,7 +395,7 @@ fn planned_restart_retention_secs(restart_mode: InflightRestartMode) -> u64 {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) use super::stale_read_test_support::set_test_tmux_alive_override;
+pub use super::stale_read_test_support::set_test_tmux_alive_override;
 
 /// A stale row is kept unless tmux confirms its pane dead; another host keeps it too.
 fn tmux_pane_alive_for_stale_check(name: &str, state: &InflightTurnState) -> bool {
@@ -850,16 +850,16 @@ pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
 use boot_reaper::*;
 pub use custody_notice::fence_custody_notice;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(super) fn receipt_boundary_reap(root: &Path, provider: &ProviderKind) -> usize {
+pub fn receipt_boundary_reap(root: &Path, provider: &ProviderKind) -> usize {
     reap_inflight_rows_at_boot_in_root(root, provider).reaped_stale
 }
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(super) fn receipt_boundary_reap_total(root: &Path, provider: &ProviderKind) -> usize {
+pub fn receipt_boundary_reap_total(root: &Path, provider: &ProviderKind) -> usize {
     let report = reap_inflight_rows_at_boot_in_root(root, provider);
     report.reaped_stale + report.reaped_provider_mismatch + report.reaped_malformed
 }
 #[cfg(any(test, feature = "test-support"))]
-pub(super) mod receipt_test_events {
+pub mod receipt_test_events {
     use std::cell::RefCell;
     thread_local! { static EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; }
     pub(super) fn record(provider: &super::ProviderKind, channel: u64, user: u64, reason: &str) {
@@ -869,11 +869,11 @@ pub(super) mod receipt_test_events {
                 .push(format!("{}:{channel}:{user}:{reason}", provider.as_str()))
         });
     }
-    pub(in crate::services::discord::inflight) fn take() -> Vec<String> {
+    pub fn take() -> Vec<String> {
         EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
     }
     #[cfg(unix)]
-    pub(in crate::services::discord::inflight) fn reap_after_snapshot(
+    pub fn reap_after_snapshot(
         root: &std::path::Path,
         entered: std::sync::mpsc::SyncSender<()>,
         released: std::sync::mpsc::Receiver<()>,
@@ -892,7 +892,7 @@ pub(super) mod receipt_test_events {
     }
 }
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use custody_notice::custody_notice_text;
+pub use custody_notice::custody_notice_text;
 #[cfg(test)]
 mod boot_custody_tests;
 #[cfg(any(test, feature = "test-support"))]

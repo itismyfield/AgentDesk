@@ -686,7 +686,7 @@ mod tests {
                 &serde_json::to_string(&record).unwrap(),
             )
             .unwrap();
-            crate::services::discord::health::test_support::age_file(&path, age);
+            crate::services::discord::test_fixtures::age_file(&path, age);
             paths.push(path);
             if live {
                 let state = crate::services::discord::inflight::InflightTurnState::new(
@@ -783,7 +783,7 @@ mod tests {
                     MessageId::new(channel + 100),
                 );
                 let path = write_pending_target(&shared, target);
-                crate::services::discord::health::test_support::age_file(&path, 8 * 24 * 60 * 60);
+                crate::services::discord::test_fixtures::age_file(&path, 8 * 24 * 60 * 60);
                 path
             })
             .collect();

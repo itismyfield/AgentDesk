@@ -5,7 +5,7 @@ use crate::services::turn_orchestrator::policy_close::{PolicyClear, PolicyReceip
 mod operator_disposition;
 pub(in crate::services::discord) use operator_disposition::operator_disposition_remove_pinned;
 
-pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_in_root(
+pub fn clear_inflight_state_if_matches_identity_in_root(
     root: &std::path::Path,
     provider: &ProviderKind,
     channel_id: u64,

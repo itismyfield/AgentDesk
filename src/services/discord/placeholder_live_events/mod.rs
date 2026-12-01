@@ -9,7 +9,7 @@ use crate::services::agent_protocol::StatusEvent;
 use crate::services::provider::ProviderKind;
 
 mod background_task_events;
-mod channel_visibility;
+pub mod channel_visibility;
 mod common;
 mod completion_footer;
 mod context_panel;
@@ -21,8 +21,8 @@ mod session_banner_claim;
 mod session_panel;
 mod slot_rehydration;
 mod status_events;
-mod status_panel;
-mod subagent_panel;
+pub mod status_panel;
+pub mod subagent_panel;
 mod subagent_rollout;
 mod subagent_summary;
 mod task_panel;
@@ -289,7 +289,7 @@ impl PlaceholderLiveEvents {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn render_raw_block_for_tests(&self, channel_id: ChannelId) -> Option<String> {
+    pub fn render_raw_block_for_tests(&self, channel_id: ChannelId) -> Option<String> {
         let entry = self.by_channel.get(&channel_id)?;
         let guard = entry
             .lock()
@@ -393,7 +393,7 @@ impl PlaceholderLiveEvents {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn task_notification_completion_visible_in_footer_for_mode(
+    pub fn task_notification_completion_visible_in_footer_for_mode(
         &self,
         channel_id: ChannelId,
         raw: &str,
@@ -405,7 +405,7 @@ impl PlaceholderLiveEvents {
         )
     }
 
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, test, feature = "test-support"))]
     pub fn set_session_panel_lifecycle_event(
         &self,
         channel_id: ChannelId,
@@ -770,4 +770,4 @@ fn task_notification_success_completion_visible_in_snapshot(
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "clock_hook_test_support.rs"]
-mod test_clock;
+pub mod test_clock;

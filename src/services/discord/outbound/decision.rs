@@ -29,7 +29,7 @@ pub(crate) const TEXT_ATTACHMENT_CONTENT_TYPE: &str = "text/plain; charset=utf-8
 /// Tunable limits used by the pure planner. Tests use smaller limits to keep
 /// scenarios readable; production callers can use [`Default`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct OutboundPolicyLimits {
+pub struct OutboundPolicyLimits {
     pub(crate) inline_char_limit: usize,
     pub(crate) split_chunk_char_limit: usize,
     pub(crate) compact_char_limit: usize,
@@ -48,7 +48,7 @@ impl Default for OutboundPolicyLimits {
 impl OutboundPolicyLimits {
     // #3034: #1006 v3 outbound test-limit helper — used by planner tests.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn for_tests(limit: usize) -> Self {
+    pub fn for_tests(limit: usize) -> Self {
         assert!(limit > 0, "test outbound limit must be non-zero");
         Self {
             inline_char_limit: limit,

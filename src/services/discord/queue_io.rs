@@ -15,7 +15,7 @@ pub use backstop::{
     schedule_deferred_idle_queue_kickoff_immediate,
 };
 #[cfg(any(test, feature = "test-support"))]
-use backstop::{
+pub use backstop::{
     DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
     emit_idle_queue_backstop_warn, idle_queue_backstop_backlog_units,
 };
@@ -32,7 +32,7 @@ pub mod queued_head_inject;
 pub mod transport;
 mod turn_admission;
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub(crate) mod v2_cold_fixture_test_support;
+pub mod v2_cold_fixture_test_support;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
 pub use turn_admission::{

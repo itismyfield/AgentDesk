@@ -794,3 +794,7 @@ changing runtime behavior.
 > receipt persistence never read it. `delivery_record_rollout` is now a fixed block:
 > `shadow_enabled: false`, `mode: authority_only`, both `flag_source` axes `compiled_default`,
 > `warning_count: 0`. A leftover env value changes nothing.)
+
+> Last refreshed: 2026-12-01 (#7353 M-DL-2 — most of `src/services/discord/outbound/**` now compiles
+> in the `adk-discord` crate. Files, module paths and callsites did not move; only item visibility
+> and test gates changed, so the delivery callsite counts and categories above are unchanged.)

@@ -101,7 +101,7 @@ pub struct RuntimeHandoffLoopState<'a> {
     pub last_activity_heartbeat_at: &'a mut Option<std::time::Instant>,
 }
 
-mod guarded_save;
+pub mod guarded_save;
 #[cfg(any(test, feature = "test-support"))]
 pub mod handoff_fixture_test_support;
 #[cfg(test)]

@@ -922,7 +922,7 @@ impl TurnViewReconciler {
         reconciler
     }
 
-    pub(in crate::services::discord) fn target_lock_count(&self, target: TurnViewTarget) -> usize {
+    pub fn target_lock_count(&self, target: TurnViewTarget) -> usize {
         usize::from(
             self.target_locks
                 .lock()

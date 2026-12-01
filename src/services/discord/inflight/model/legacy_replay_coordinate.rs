@@ -6,7 +6,7 @@ use super::{Deserialize, InflightTurnState, Serialize};
 /// Hold-reason namespace owned by the coordinate replay RMW; general writers never add or drop it.
 pub(in crate::services::discord) const COORDINATE_HOLD_PREFIX: &str = "p5925_coordinate:";
 
-pub(in crate::services::discord) fn is_coordinate_hold_reason(reason: &str) -> bool {
+pub fn is_coordinate_hold_reason(reason: &str) -> bool {
     reason.starts_with(COORDINATE_HOLD_PREFIX)
 }
 
@@ -61,7 +61,7 @@ pub struct LegacyReplayCoordinate {
 
 #[cfg(any(test, feature = "test-support"))]
 impl LegacyReplayCoordinate {
-    pub(in crate::services::discord) fn is_installed(&self) -> bool {
+    pub fn is_installed(&self) -> bool {
         self.phase == CoordinateInstallPhase::Installed && self.installed.is_some()
     }
 }

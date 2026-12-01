@@ -136,7 +136,7 @@ pub mod rollback_transport_test_hook {
 /// changes which requests the other intercepts. Yields `(returned channel,
 /// message id)` so a channel mismatch is expressible.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod chunk_transport_test_hook {
+pub mod chunk_transport_test_hook {
     use super::*;
 
     type ChunkEditHook = Box<
@@ -147,7 +147,7 @@ pub(in crate::services::discord) mod chunk_transport_test_hook {
 
     static EDIT_HOOK: LazyLock<Mutex<Option<ChunkEditHook>>> = LazyLock::new(|| Mutex::new(None));
 
-    pub(in crate::services::discord) struct Guard;
+    pub struct Guard;
 
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -155,7 +155,7 @@ pub(in crate::services::discord) mod chunk_transport_test_hook {
         }
     }
 
-    pub(in crate::services::discord) fn install(edit: ChunkEditHook) -> Guard {
+    pub fn install(edit: ChunkEditHook) -> Guard {
         *EDIT_HOOK.lock().unwrap_or_else(|error| error.into_inner()) = Some(edit);
         Guard
     }

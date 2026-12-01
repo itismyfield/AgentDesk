@@ -52,7 +52,7 @@ pub struct OriginalRegistration {
 
 #[derive(Clone)]
 pub struct RecoveryRegistration {
-    pub slot: Option<Arc<Slot>>,
+    slot: Option<Arc<Slot>>,
     _permit: Option<Arc<OwnedRwLockWriteGuard<()>>>,
 }
 

@@ -12,7 +12,7 @@ macro_rules! define_derived_status {
         )+
     ) => {
         #[derive(Debug, Clone, Default, PartialEq, Eq)]
-        pub(in crate::services::discord::placeholder_live_events) enum DerivedStatus {
+        pub enum DerivedStatus {
             $(
                 $(#[$variant_attribute])*
                 $variant
@@ -33,7 +33,7 @@ macro_rules! define_derived_status {
             /// Every variant supplies samples; tests assert an independent,
             /// exhaustive expectation rather than trusting terminal metadata.
             #[cfg(any(test, feature = "test-support"))]
-            pub(in crate::services::discord::placeholder_live_events) fn panel_shape_test_variants() -> Vec<Self> {
+            pub fn panel_shape_test_variants() -> Vec<Self> {
                 let mut variants = Vec::new();
                 $(
                     variants.extend([

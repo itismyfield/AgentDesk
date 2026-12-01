@@ -37,7 +37,7 @@ def write_contracts(tmp_path):
     core = {("agentdesk", f"mod::{name}") for name in (
         "prefix_hit", "exact", "pg15", "relay_a", "relay_b", "mutation", "entry", "recording",
         "verified", "transport", "claim",
-    )} | {("adk-core", "mod::prefix_hit"), ("adk-engine", "mod::pg15_engine"), ("adk-runtime", "mod::pg15_runtime")}
+    )} | {("adk-core", "mod::prefix_hit"), ("adk-discord", "mod::mutation"), ("adk-engine", "mod::pg15_engine"), ("adk-runtime", "mod::pg15_runtime")}
     return core
 
 

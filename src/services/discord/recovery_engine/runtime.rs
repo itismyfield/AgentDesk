@@ -957,7 +957,7 @@ mod readopted_ledger_record_gate_tests {
 /// Parks one reregister of a channel after its mailbox snapshot and before its
 /// mint, so a test can land a concurrent mint and release inside that window.
 #[cfg(any(test, feature = "test-support"))]
-mod mint_window {
+pub mod mint_window {
     use std::sync::Mutex;
     use tokio::sync::oneshot;
 
@@ -965,7 +965,7 @@ mod mint_window {
     static ARMED: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
 
     /// Returns (reached, resume) for the next reregister of `channel_id`.
-    pub(super) fn arm(channel_id: u64) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    pub fn arm(channel_id: u64) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (reached_tx, reached_rx) = oneshot::channel();
         let (resume_tx, resume_rx) = oneshot::channel();
         ARMED

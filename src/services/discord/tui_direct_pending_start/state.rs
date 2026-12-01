@@ -143,11 +143,11 @@ fn retired() -> std::sync::MutexGuard<'static, HashSet<AnchorKey>> {
     RETIRED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(super) fn mark_present(key: AnchorKey) {
+pub fn mark_present(key: AnchorKey) {
     present().insert(key);
 }
 
-pub(super) fn mark_absent(key: &AnchorKey) {
+pub fn mark_absent(key: &AnchorKey) {
     present().remove(key);
 }
 
@@ -158,7 +158,7 @@ fn clear_present(provider: &str, channel_id: u64) {
         .retain(|(p, c, _)| p != provider || *c != channel_id);
 }
 
-pub(super) struct ActiveWorkerGuard {
+pub struct ActiveWorkerGuard {
     provider: String,
     channel_id: u64,
 }
@@ -301,7 +301,7 @@ pub fn reset_present_for_tests() {
 // Durable store
 // ---------------------------------------------------------------------------
 
-pub(super) fn root() -> Option<std::path::PathBuf> {
+pub fn root() -> Option<std::path::PathBuf> {
     runtime_store::tui_direct_pending_start_root()
 }
 
@@ -447,7 +447,7 @@ pub fn load_all() -> Vec<TuiDirectPendingStart> {
     out
 }
 
-pub(super) fn records_for_channel(provider: &str, channel_id: u64) -> Vec<TuiDirectPendingStart> {
+pub fn records_for_channel(provider: &str, channel_id: u64) -> Vec<TuiDirectPendingStart> {
     load_all()
         .into_iter()
         .filter(|record| record.provider == provider && record.channel_id == channel_id)
@@ -816,14 +816,14 @@ pub(super) fn restart_orphan_evidence_at(
     }
 }
 
-pub(super) fn claude_tui_output_path_missing(state: &inflight::InflightTurnState) -> bool {
+pub fn claude_tui_output_path_missing(state: &inflight::InflightTurnState) -> bool {
     crate::services::tui_turn_state::claude_tui_output_path_missing(
         state.runtime_kind,
         state.output_path.as_deref(),
     )
 }
 
-pub(super) fn restart_orphan_independent_pane_ready(
+pub fn restart_orphan_independent_pane_ready(
     state: &inflight::InflightTurnState,
     readiness: crate::services::tmux_turn_liveness::IndependentTmuxReadiness,
 ) -> bool {

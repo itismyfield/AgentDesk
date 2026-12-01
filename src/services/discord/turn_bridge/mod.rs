@@ -3,7 +3,7 @@ pub mod before_start_stop;
 pub mod bridge_entry_persist;
 pub mod bridge_latency_spans;
 mod cancel_finalize_policy;
-pub(in crate::services::discord) mod chunk_compose;
+pub mod chunk_compose;
 mod completion_guard;
 mod completion_postlude;
 mod context_window;
@@ -29,7 +29,7 @@ mod stream_trace_test_support;
 #[cfg(any(test, feature = "test-support"))]
 pub use stream_trace_test_support::{STREAM_TEST_EVENTS, record_stream_test_event};
 pub mod retry_prompt_store;
-mod retry_state;
+pub mod retry_state;
 pub mod runtime_handoff_loop;
 pub mod single_message_footer;
 mod skill_usage;
@@ -169,7 +169,7 @@ use current_message_anchor::{
 };
 use guards::{make_bridge_guards, resolve_guard_owner_channel};
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use headless_delivery::enqueue_headless_turn_row_for_test;
+pub use headless_delivery::enqueue_headless_turn_row_for_test;
 use headless_delivery::{
     cleanup_headless_streaming_placeholder_after_delivery, enqueue_claimed_headless_delivery,
     is_synthetic_headless_message_id,

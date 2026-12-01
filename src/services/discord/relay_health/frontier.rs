@@ -4,8 +4,6 @@ pub(crate) use crate::services::engine_runtime::relay_state::FrontierPublication
 pub use crate::services::engine_runtime::relay_state::RelayFrontierToken;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::Ordering;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 thread_local! {
     static BEFORE_GENERATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -174,7 +172,7 @@ impl TmuxRelayCoord {
         )
     }
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub(crate) fn certificate_prefix_is_current_for_tests(&self) -> bool {
+    pub fn certificate_prefix_is_current_for_tests(&self) -> bool {
         let certificate = self
             .reset_state
             .lock()
@@ -183,13 +181,14 @@ impl TmuxRelayCoord {
         certificate.is_some_and(|certificate| certificate.prefix_is_current())
     }
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub(crate) fn before_generation_for_tests(&self, hook: impl FnOnce() + 'static) {
+    pub fn before_generation_for_tests(&self, hook: impl FnOnce() + 'static) {
         BEFORE_GENERATION.with_borrow_mut(|slot| *slot = Some(Box::new(hook)));
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[tokio::test(flavor = "current_thread")]
     async fn reset_yields_to_pending_mutation_on_same_thread_without_deadlock() {

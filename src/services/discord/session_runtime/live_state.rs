@@ -2,7 +2,7 @@ use poise::serenity_prelude::ChannelId;
 
 use super::{DiscordSession, validated_path};
 
-pub(crate) fn load_session_runtime_state(
+pub fn load_session_runtime_state(
     sessions: &mut std::collections::HashMap<ChannelId, DiscordSession>,
     channel_id: ChannelId,
 ) -> Option<(Option<String>, bool, String)> {

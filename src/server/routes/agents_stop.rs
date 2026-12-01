@@ -42,7 +42,7 @@ pub async fn stop_agent_turn(
         && let Some(expected) = &session.herdr_stop
         && let Some(registry) = state.health_registry.as_deref()
     {
-        let stop = crate::services::discord::zombie_foreground_release::run_herdr_agent_stop;
+        let stop = crate::services::discord::run_herdr_agent_stop;
         if let Some(mut body) = stop(registry, expected).await {
             let accepted = matches!(
                 body["intent"].as_str(),

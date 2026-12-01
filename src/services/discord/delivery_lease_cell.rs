@@ -112,11 +112,11 @@ impl PositiveByteRange {
 /// Opaque identity for one permission to publish without a byte frontier.
 #[allow(dead_code)] // #5191 S2c PR-A: dormant until the producer/consumer cutover.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(in crate::services::discord) struct PermitId(u64);
+pub struct PermitId(u64);
 
 impl PermitId {
     #[cfg(any(test, feature = "test-support"))]
-    fn for_test(value: u64) -> Self {
+    pub fn for_test(value: u64) -> Self {
         Self(value)
     }
 }
@@ -124,18 +124,18 @@ impl PermitId {
 /// Publication permission that deliberately exposes no offset or end accessor.
 #[allow(dead_code)] // #5191 S2c PR-A: dormant until the producer/consumer cutover.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(in crate::services::discord) struct ZeroWidthPermit {
+pub struct ZeroWidthPermit {
     permit_id: PermitId,
 }
 
 impl ZeroWidthPermit {
     #[cfg(any(test, feature = "test-support"))]
-    fn for_test(permit_id: PermitId) -> Self {
+    pub fn for_test(permit_id: PermitId) -> Self {
         Self { permit_id }
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn permit_id(self) -> PermitId {
+    pub fn permit_id(self) -> PermitId {
         self.permit_id
     }
 }

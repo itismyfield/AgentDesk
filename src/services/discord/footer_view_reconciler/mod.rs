@@ -33,7 +33,7 @@ pub use registry::{
 };
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) enum FooterViewWriter<'a> {
+pub enum FooterViewWriter<'a> {
     Bridge {
         shared: &'a SharedData,
     },
@@ -104,10 +104,7 @@ impl<'a> FooterViewWriter<'a> {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn test(
-        shared: &'a SharedData,
-        sink: &'a FooterViewTestSink,
-    ) -> Self {
+    pub fn test(shared: &'a SharedData, sink: &'a FooterViewTestSink) -> Self {
         Self::Test { shared, sink }
     }
 
@@ -165,7 +162,7 @@ impl<'a> FooterViewWriter<'a> {
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::services::discord) struct FooterViewRecordedEdit {
+pub struct FooterViewRecordedEdit {
     pub(in crate::services::discord) channel_id: ChannelId,
     pub(in crate::services::discord) message_id: MessageId,
     pub(in crate::services::discord) text: String,
@@ -173,7 +170,7 @@ pub(in crate::services::discord) struct FooterViewRecordedEdit {
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
-pub(in crate::services::discord) struct FooterViewTestSink {
+pub struct FooterViewTestSink {
     edits: std::sync::Mutex<Vec<FooterViewRecordedEdit>>,
 }
 
@@ -190,7 +187,7 @@ impl FooterViewTestSink {
             });
     }
 
-    pub(in crate::services::discord) fn edits(&self) -> Vec<FooterViewRecordedEdit> {
+    pub fn edits(&self) -> Vec<FooterViewRecordedEdit> {
         self.edits
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

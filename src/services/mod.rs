@@ -6,7 +6,6 @@ pub use adk_engine::services::automation_candidate_materializer;
 pub use adk_engine::services::campaign_execution;
 pub use adk_engine::services::codex_tmux_wrapper;
 pub use adk_engine::services::decision_gate;
-pub use adk_runtime::services::agent_identity;
 pub use adk_runtime::services::agent_protocol;
 pub use adk_runtime::services::agent_recovery;
 pub(crate) use adk_runtime::services::agy_acp;
@@ -14,7 +13,7 @@ pub use adk_runtime::services::analytics;
 pub(crate) use adk_runtime::services::channel_roles;
 pub use adk_runtime::services::claude;
 pub(crate) use adk_runtime::services::claude_command;
-pub use adk_runtime::services::claude_compact_context;
+#[cfg(test)]
 pub use adk_runtime::services::claude_compact_trigger;
 pub use adk_runtime::services::claude_tui;
 pub use adk_runtime::services::cluster;
@@ -90,13 +89,13 @@ pub mod observability {
 pub use adk_engine::services::onboarding;
 pub use adk_engine::services::operator_connectors;
 pub use adk_engine::services::pr_summary;
+#[cfg(test)]
 pub use adk_engine::services::queue;
 pub use adk_engine::services::qwen;
 pub use adk_engine::services::qwen_tmux_wrapper;
 pub(crate) use adk_runtime::services::legacy_body_census;
 pub use adk_runtime::services::opencode;
 pub(crate) use adk_runtime::services::org_catalog;
-pub(crate) use adk_runtime::services::pane_readiness;
 pub use adk_runtime::services::pipeline_override;
 pub use adk_runtime::services::pipeline_routes;
 pub use adk_runtime::services::platform;
@@ -107,20 +106,12 @@ pub use adk_runtime::services::provider_auth;
 pub use adk_runtime::services::provider_auth_profile;
 pub use adk_runtime::services::provider_cli;
 pub use adk_runtime::services::provider_hosting;
+#[cfg(test)]
 pub(crate) use adk_runtime::services::provider_output_guard;
 pub(crate) use adk_runtime::services::provider_teardown;
 // The ROOT restart-report tests share this scheduler probe.
-pub use adk_engine::services::automation_candidate_contract;
-pub use adk_engine::services::escalation_cooldown;
-pub use adk_engine::services::kakao_message;
-pub use adk_engine::services::manual_steer;
-pub use adk_engine::services::message_outbox_recovery_support;
-pub use adk_engine::services::provider_error_transcript;
-pub use adk_engine::services::provider_exec;
-pub use adk_engine::services::provider_runtime;
 #[cfg(test)]
 pub(crate) use adk_engine::services::recovery_defer;
-pub use adk_engine::services::retrospectives;
 pub use adk_engine::services::review_decision;
 pub use adk_engine::services::routines;
 pub(crate) use adk_engine::services::running_binary;
@@ -128,12 +119,11 @@ pub use adk_engine::services::scheduled_messages;
 pub(crate) use adk_engine::services::scheduling;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
-pub use adk_engine::services::session_selector_validity;
 pub use adk_engine::services::slo;
 pub(crate) use adk_engine::services::stale_turn_reconciler;
+#[cfg(test)]
 pub(crate) use adk_engine::services::tmux_turn_liveness;
 pub use adk_engine::services::tmux_wrapper;
-pub use adk_engine::services::tool_output_guard;
 pub(crate) use adk_runtime::services::release_source;
 pub use adk_runtime::services::remote_stub;
 pub(crate) use adk_runtime::services::resident_loops;
@@ -142,8 +132,6 @@ pub use adk_runtime::services::session_forwarding;
 pub use adk_runtime::services::session_host;
 pub use adk_runtime::services::settings;
 pub use adk_runtime::services::stream_json_cli;
-pub use adk_runtime::services::task_completion_v1;
-pub(crate) use adk_runtime::services::terminal_status_formatting;
 pub use adk_runtime::services::termination_audit;
 pub use adk_runtime::services::tmux_common;
 pub use adk_runtime::services::tmux_diagnostics;
@@ -154,7 +142,38 @@ pub mod tui_o {
     pub mod cutover {
         pub use adk_runtime::services::tui_o::cutover::*;
         #[cfg(all(test, unix))]
-        mod child_funnel_tests;
+        mod child_funnel_tests {
+            // The child re-runs whose O funnel tests compile in this crate; the rest are in `child_funnel_tests.rs`.
+            use super::test_override::funnel_as_child;
+
+            fn run(prefix: &str, rest: &str) {
+                funnel_as_child(&format!("{prefix}{rest}"));
+            }
+
+            #[test]
+            fn child_w20_idle_range_is_consumed_without_transport() {
+                run(
+                    "services::discord::session_relay_sink::",
+                    "delivery_orchestration_tests::o_delegated_idle_range_is_consumed_once_without_transport_or_evidence",
+                );
+            }
+
+            #[test]
+            fn child_w21_task_response_leaves_no_legacy_claim() {
+                run(
+                    "services::discord::session_relay_sink::",
+                    "task_notification_context::tests::o_delegated_task_response_leaves_no_legacy_claim",
+                );
+            }
+
+            #[test]
+            fn child_w33_stale_leak_recovery_resends_nothing() {
+                run(
+                    "services::discord::health::recovery::",
+                    "o_stale_leak_cut_tests::o_delegated_stale_leak_recovery_resends_nothing",
+                );
+            }
+        }
     }
     pub use adk_runtime::services::tui_o::{
         alarm, channel_policy, exact_episode, exact_pg, exact_submission, ownership, repost,

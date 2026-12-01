@@ -32,8 +32,8 @@ pub use stale_read_test_support::{
     seed_session_row, seed_session_row_hashed, seed_session_row_keyed,
 };
 #[cfg(any(test, feature = "test-support"))]
-mod invariant_test_capture;
-mod model;
+pub mod invariant_test_capture;
+pub mod model;
 mod native_stop_pin;
 #[cfg(unix)]
 pub use native_stop_pin::BusyNativeInput;
@@ -140,7 +140,7 @@ use self::rebind_reap::{reap_abandoned_rebind_origin_locked_in_root, rebind_orig
 // moved into `rebind_reap`): re-imported test-only so the test modules resolve
 // `super::*` unchanged without emitting unused-import warnings in the lib build.
 #[cfg(any(test, feature = "test-support"))]
-use self::rebind_reap::{
+pub use self::rebind_reap::{
     REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, WatcherLiveness,
     ownerless_external_input_inflight_is_stale_at, proven_dead_from_signals,
     reap_dead_watcher_rebind_origin_locked_in_root, should_reap_dead_watcher_rebind_origin,
@@ -158,7 +158,7 @@ pub use removal::{invalidate_stale_generation_scoped, load_inflight_probe_scoped
 pub(in crate::services::discord) use removal::{
     native_boot_records, persist_native_boot_record_off_worker, preserve_native_before_discard,
 };
-mod restart_mark;
+pub mod restart_mark;
 #[cfg(test)]
 pub(in crate::services::discord) use self::removal::custody_notice_text;
 pub use self::removal::invalidate_stale_generation;
@@ -179,7 +179,7 @@ pub(super) use self::removal::{log_inflight_remove, log_inflight_remove_for_path
 pub use self::restart_mark::short_pass_event_for_test;
 pub use self::restart_mark::{ShortPass, mark_restart_mode_blocking, short_passes};
 
-mod watcher_state;
+pub mod watcher_state;
 pub(in crate::services::discord) use self::watcher_state::{
     WatcherProgressOutcome, WatcherRelayWatermarkPatch, WatcherStreamProgressPatch,
     WatcherTerminalCommitOutcome, WatcherTerminalCommitPatch,
@@ -220,7 +220,7 @@ pub use self::orphan_relay_reclaim::{
 // pub(in ...discord) / pub(super)), so external flat `inflight::SYMBOL` paths
 // (incl. the #3016 core hot files) stay byte-identical. Public API is not
 // widened. The shared persist/validate primitives moved to `store.rs`.
-mod clear_store;
+pub mod clear_store;
 #[cfg(any(test, feature = "test-support"))]
 pub use clear_store::inject_archive_read_error;
 #[allow(unused_imports)]
@@ -571,7 +571,7 @@ pub fn remove_inflight_row_for_policy_op(path: &Path) -> PolicyOpRemoveOutcome {
     }
 }
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod policy_op_unlink_hook {
+pub mod policy_op_unlink_hook {
     use std::cell::RefCell;
     use std::path::Path;
 
@@ -581,11 +581,11 @@ pub(crate) mod policy_op_unlink_hook {
         static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
     /// Runs `hook` on this thread right before the unlink, and counts the attempts.
-    pub(crate) fn install(hook: impl Fn(&Path) + 'static) {
+    pub fn install(hook: impl Fn(&Path) + 'static) {
         HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
         ATTEMPTS.with(|count| count.set(0));
     }
-    pub(crate) fn attempts() -> usize {
+    pub fn attempts() -> usize {
         ATTEMPTS.with(|count| count.get())
     }
     pub(super) fn before(path: &Path) {

@@ -10,9 +10,9 @@ pub(super) fn offset() -> Duration {
     OFFSET.get()
 }
 
-pub(super) struct Guard(Duration);
+pub struct Guard(Duration);
 impl Guard {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let previous = OFFSET.replace(Duration::ZERO);
         Self(previous)
     }
@@ -23,7 +23,7 @@ impl Drop for Guard {
     }
 }
 
-pub(super) fn aged_stamp(state: &mut StatusPanelState, age: Duration) -> Instant {
+pub fn aged_stamp(state: &mut StatusPanelState, age: Duration) -> Instant {
     let recorded = panel_now();
     for slot in &mut state.tasks {
         slot.created_at += age;

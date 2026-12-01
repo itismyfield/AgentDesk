@@ -5,7 +5,7 @@ use crate::services::discord::turn_presence::activity::tests::BindingRoot;
 /// Builds a fixture runtime over an optional pool.
 pub type MakeShared = fn(Option<sqlx::PgPool>) -> Arc<SharedData>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const SHARED: MakeShared = crate::services::discord::make_shared_data_for_tests_with_storage;
 
 /// The collector's verdict for `channel` before its public reason is aggregated.
@@ -125,11 +125,11 @@ impl Rig {
 
 impl Rig {
     /// [`Rig::new_on`] on the ports this build's `SharedData` fixtures use.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn new(id: u64, hosted: bool, retired: bool) -> Self {
         Self::new_on(SHARED, id, hosted, retired).await
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn with_live_guard(
         id: u64,
         hosted: bool,

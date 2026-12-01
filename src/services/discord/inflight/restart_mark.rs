@@ -147,11 +147,11 @@ static WRITE_FAULTS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Fails one row's marker write after its lock is held, until dropped.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) struct WriteFaultForTest(std::path::PathBuf);
+pub struct WriteFaultForTest(std::path::PathBuf);
 
 #[cfg(any(test, feature = "test-support"))]
 impl WriteFaultForTest {
-    pub(in crate::services::discord) fn new(path: std::path::PathBuf) -> Self {
+    pub fn new(path: std::path::PathBuf) -> Self {
         WRITE_FAULTS
             .lock()
             .unwrap_or_else(|e| e.into_inner())

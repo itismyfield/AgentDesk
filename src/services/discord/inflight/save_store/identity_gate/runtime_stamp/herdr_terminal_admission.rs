@@ -282,13 +282,13 @@ fn replay(
 mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod test_hooks {
+pub mod test_hooks {
     type Hook = Box<dyn FnMut() + Send>;
     static AFTER_SOURCE_CHECK: std::sync::Mutex<Vec<(u64, Hook)>> =
         std::sync::Mutex::new(Vec::new());
 
     /// Runs `hook` once between the Source judgement and the commit of `channel`'s admission.
-    pub(in crate::services::discord) fn after_source_check_once(channel: u64, hook: Hook) {
+    pub fn after_source_check_once(channel: u64, hook: Hook) {
         let mut hooks = AFTER_SOURCE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
         hooks.push((channel, hook));
     }

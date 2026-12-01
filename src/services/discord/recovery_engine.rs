@@ -96,7 +96,7 @@ mod terminal_text_idempotency;
 // (`watchers::lifecycle`, `manual_rebind`, the restart-path reattach calls) stay
 // byte-identical.
 #[path = "recovery_engine/runtime.rs"]
-mod runtime;
+pub mod runtime;
 // #3834 r2: behavior-preserving extraction of the terminal recovery delivery /
 // visible completion helpers and their tests into a leaf module. Entry points
 // are re-imported below so sibling modules and restart recovery call sites keep
@@ -123,7 +123,7 @@ pub mod consent_endpoint;
 pub mod herdr_admitted_restart;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_before_start_restart.rs"]
-mod herdr_before_start_restart;
+pub mod herdr_before_start_restart;
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_row_end.rs"]
 pub mod herdr_row_end;
@@ -242,7 +242,7 @@ use self::tmux_probe::observe_liveness_with_retry;
 // byte-identical. `recovered_transcript_turn_id` is gated on test builds — the root
 // reaches it only from its unit test (prod calls it inside analytics_transcript).
 #[cfg(any(test, feature = "test-support"))]
-use self::analytics_transcript::recovered_transcript_turn_id;
+pub use self::analytics_transcript::recovered_transcript_turn_id;
 use self::analytics_transcript::{
     extract_turn_analytics_from_output, lookup_turn_finished_dispatch_kind,
     persist_recovered_transcript, recovered_turn_duration_ms,
@@ -353,7 +353,7 @@ impl RecoveryPhase {
         }
     }
 
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub(crate) fn from_str(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),
             "watcher_reattach" => Some(Self::WatcherReattach),

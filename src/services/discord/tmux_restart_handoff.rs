@@ -911,14 +911,14 @@ mod o_cut_tests {
 
 /// Parks a restart handoff at a named await for the retirement-await tests.
 #[cfg(any(test, feature = "test-support"))]
-mod retirement_await {
+pub mod retirement_await {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use tokio::sync::Notify;
 
     #[derive(Clone)]
-    pub(super) struct HeldAwait {
+    pub struct HeldAwait {
         pub(super) site: &'static str,
         pub(super) entered: Arc<Notify>,
         pub(super) release: Arc<Notify>,
@@ -926,7 +926,7 @@ mod retirement_await {
     }
 
     impl HeldAwait {
-        pub(super) fn new(site: &'static str) -> Self {
+        pub fn new(site: &'static str) -> Self {
             Self {
                 site,
                 entered: Arc::default(),

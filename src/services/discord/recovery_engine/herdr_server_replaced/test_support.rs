@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::{ChannelId, HostedObservation, ProviderKind, canonical_row};
 use super::{
     GrantedServer, HerdrLaunchEndpoint, HostedExecution, HostedLocation, HostedState, SharedData,
@@ -10,7 +10,7 @@ use super::{
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedOwner, ProcessStamp, SourceRef,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::discord::recovery_engine::herdr_row_end::owner::{
     RowHold, server_replaced_hold,
 };
@@ -27,8 +27,8 @@ pub struct Fx {
     db: crate::db::auto_queue::test_support::TestPostgresDb,
     pool: sqlx::PgPool,
     pub shared: Arc<SharedData>,
-    #[cfg(test)]
-    pub(super) home: PathBuf,
+    #[cfg(any(test, feature = "test-support"))]
+    pub home: PathBuf,
     pub(super) runtime_root: String,
     launch: HerdrLaunchEndpoint,
     _dir: Option<tempfile::TempDir>,
@@ -116,7 +116,7 @@ impl Fx {
             db,
             pool,
             shared,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             home,
             runtime_root,
             launch,
@@ -222,14 +222,14 @@ impl Fx {
         host.remember_grant(grant_for_test(&self.launch, NONCE, witness));
     }
 
-    #[cfg(test)]
-    pub(super) async fn hold(&self) -> Option<RowHold> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn hold(&self) -> Option<RowHold> {
         let channel = ChannelId::new(CHANNEL);
         server_replaced_hold(&self.shared, &ProviderKind::Claude, channel).await
     }
 
-    #[cfg(test)]
-    pub(super) async fn row(&self) -> Option<HostedObservation> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn row(&self) -> Option<HostedObservation> {
         let channel = ChannelId::new(CHANNEL);
         canonical_row(
             &self.pool,

@@ -442,7 +442,7 @@ pub fn companion_attach_log_watcher(shared: &SharedData, channel: u64, tmux: &st
 }
 
 /// Lets non-Discord host tests inspect their exact settled log through the live activity reader.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn companion_activity_for_log_for_tests(
     channel: u64,
     tmux: &str,
@@ -489,7 +489,7 @@ pub async fn installed(watch: &Mutex<Watch>) {
     .unwrap();
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -628,10 +628,8 @@ impl NoticeReaderProbe {
     }
 }
 
-#[cfg(test)]
-pub(super) fn resumed_notice_observations(
-    root: &Path,
-) -> (NoticeObservation, usize, NoticeObservation) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn resumed_notice_observations(root: &Path) -> (NoticeObservation, usize, NoticeObservation) {
     let (probe, path) = codex_probe(root, &[codex("task_started", "A")]);
     assert_eq!(probe.settle(), (Activity::Busy, "open"));
     let blocked = json!({"type":"response_item","payload":{"type":"unknown_item","id":"x"}});
@@ -646,6 +644,6 @@ pub(super) fn resumed_notice_observations(
 #[path = "activity_tests/native_input_tests.rs"]
 mod native_input_tests;
 
-#[cfg(test)]
-use super::observation_hook_test_support::ReadTrace;
+#[cfg(any(test, feature = "test-support"))]
+pub use super::observation_hook_test_support::ReadTrace;
 pub use super::observation_hook_test_support::ReadyPane;

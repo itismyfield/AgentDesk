@@ -15,9 +15,7 @@ use std::fs;
 /// Mirrors the placeholder sweeper's abandon-eligibility gate so partial-output
 /// failure rows keep their delivered text (no "중단됨" clobber) exactly as the
 /// pre-#3859 path did.
-pub(in crate::services::discord::inflight) fn row_has_finalizable_placeholder(
-    state: &InflightTurnState,
-) -> bool {
+pub fn row_has_finalizable_placeholder(state: &InflightTurnState) -> bool {
     if state.current_msg_id == 0
         || (state.user_msg_id != 0 && state.current_msg_id == state.user_msg_id)
     {
@@ -112,7 +110,7 @@ pub fn request_inflight_abandon_if_matches(
 /// Root-explicit variant for unit tests (the inflight ops use `root`; the
 /// abandon-request store is env-rooted via `discord_abandon_requests_root`, so a
 /// test must also set `AGENTDESK_ROOT_DIR`).
-pub(in crate::services::discord::inflight) fn request_inflight_abandon_if_matches_in_root(
+pub fn request_inflight_abandon_if_matches_in_root(
     root: &std::path::Path,
     provider: &ProviderKind,
     channel_id: u64,
@@ -259,7 +257,7 @@ fn request_inflight_abandon_matching_in_root(
 /// guards, then enqueues an abandon-request (if the row anchors a finalizable
 /// placeholder) and deletes the row.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn request_inflight_abandon_if_matches_zero_owned(
+pub fn request_inflight_abandon_if_matches_zero_owned(
     provider: &ProviderKind,
     channel_id: u64,
     token_hash: &str,
@@ -271,7 +269,7 @@ pub(crate) fn request_inflight_abandon_if_matches_zero_owned(
 }
 
 /// Root-explicit variant of [`request_inflight_abandon_if_matches_zero_owned`].
-pub(in crate::services::discord::inflight) fn request_inflight_abandon_if_matches_zero_owned_in_root(
+pub fn request_inflight_abandon_if_matches_zero_owned_in_root(
     root: &std::path::Path,
     provider: &ProviderKind,
     channel_id: u64,

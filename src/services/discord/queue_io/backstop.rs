@@ -120,7 +120,7 @@ impl DeferredIdleQueueKickoffProfile {
 /// Completion events bypass this helper and kick their channel immediately.
 /// Every other caller keeps the 2s delay to avoid restart-window spin.
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std::time::Duration {
+pub fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std::time::Duration {
     if immediate_once {
         DeferredIdleQueueKickoffProfile::ImmediateOnce.initial_presleep()
     } else {
@@ -128,7 +128,7 @@ pub(super) fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std:
     }
 }
 
-pub(super) fn idle_queue_backstop_backlog_units(
+pub fn idle_queue_backstop_backlog_units(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -388,7 +388,7 @@ pub async fn arm_slow_idle_queue_backstop_if_queue_nonempty(
     .await
 }
 
-pub(super) fn emit_idle_queue_backstop_warn(
+pub fn emit_idle_queue_backstop_warn(
     provider: &ProviderKind,
     channel_id: Option<ChannelId>,
     reason: &'static str,

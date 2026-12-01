@@ -51,7 +51,7 @@ pub async fn record_turn_stop_tombstone(
 }
 
 #[cfg(not(unix))]
-pub(crate) async fn record_turn_stop_tombstone(
+pub async fn record_turn_stop_tombstone(
     _channel_id: ChannelId,
     _tmux_session_name: Option<&str>,
     _reason: &str,

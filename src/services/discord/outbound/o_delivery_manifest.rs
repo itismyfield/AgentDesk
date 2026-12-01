@@ -30,7 +30,7 @@ pub(super) static SOURCE_BYTES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Piece {
+pub struct Piece {
     pub key: UnitKey,
     pub index: u32,
     pub payload: String,
@@ -40,7 +40,7 @@ pub(super) struct Piece {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Manifest {
+pub struct Manifest {
     pub version: u32,
     pub source: SourceId,
     pub range: (u64, u64),

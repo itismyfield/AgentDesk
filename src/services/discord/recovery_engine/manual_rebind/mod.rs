@@ -21,7 +21,7 @@ use super::*;
 
 pub mod adoption;
 mod codex_tui_replay;
-mod coordinate_adoption;
+pub mod coordinate_adoption;
 #[cfg(test)]
 mod coordinate_adoption_tests;
 mod episode_handoff;
@@ -52,7 +52,7 @@ pub(crate) use self::codex_tui_replay::{
     codex_tui_rebind_start_after_crossed_provider_turn,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use self::test_barriers::{
+pub use self::test_barriers::{
     EpisodeAuthorityHeldBarrier, PostAdoptionClaimBarrier, install_episode_authority_held_barrier,
     install_post_adoption_claim_barrier,
 };

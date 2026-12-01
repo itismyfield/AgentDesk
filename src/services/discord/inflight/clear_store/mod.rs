@@ -10,10 +10,10 @@
 //! because the `watcher_state` sibling consumes it in production. The `_in_root`
 //! explicit-root seams keep `pub(super)` for the parent's test re-imports.
 
-mod abandon;
+pub mod abandon;
 #[cfg(unix)]
 mod herdr_row_end;
-mod identity;
+pub mod identity;
 pub(in crate::services::discord) use identity::operator_disposition_remove_pinned;
 mod reconcile_gate;
 mod snapshot;
@@ -24,14 +24,14 @@ pub use identity::clear_inflight_state_for_captured_episode;
 pub use self::abandon::request_inflight_abandon_for_captured_episode;
 pub use self::abandon::request_inflight_abandon_if_matches;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use self::abandon::request_inflight_abandon_if_matches_zero_owned;
+pub use self::abandon::request_inflight_abandon_if_matches_zero_owned;
 #[cfg(any(test, feature = "test-support"))]
-pub(super) use self::abandon::{
+pub use self::abandon::{
     request_inflight_abandon_if_matches_in_root,
     request_inflight_abandon_if_matches_zero_owned_in_root, row_has_finalizable_placeholder,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(super) use self::identity::clear_inflight_state_if_matches_identity_in_root;
+pub use self::identity::clear_inflight_state_if_matches_identity_in_root;
 pub(super) use self::identity::{
     clear_inflight_state_if_matches_identity_returning_row_in_root,
     clear_inflight_state_if_matches_identity_turn_nonce_in_root,

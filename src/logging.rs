@@ -25,7 +25,8 @@ const DEFAULT_DCSERVER_LOG_MAX_FILES: usize = 10;
 /// with this exact constant in their tests
 /// (`turn_bridge::…::body_mutation_telemetry_tests`), so a change here fails
 /// those tests instead of silently muting a production record.
-pub const DEFAULT_TRACING_DIRECTIVE: &str = "agentdesk=info,adk_engine=info,adk_runtime=info";
+pub const DEFAULT_TRACING_DIRECTIVE: &str =
+    "agentdesk=info,adk_discord=info,adk_engine=info,adk_runtime=info";
 
 pub(crate) fn tracing_env_filter() -> Result<EnvFilter> {
     let mut filter = EnvFilter::from_default_env();

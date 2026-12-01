@@ -40,7 +40,7 @@ pub(in crate::services::discord) struct WatcherStreamProgressPatch {
 /// split removes. Behaviour is unchanged: every value below that replaces
 /// `Skipped` answers [`WatcherProgressOutcome::is_skipped_legacy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum WatcherProgressOutcome {
+pub enum WatcherProgressOutcome {
     /// The watcher-owned fields were patched and persisted.
     Saved,
     /// No durable row exists at all. The write was skipped; nothing is
@@ -75,7 +75,7 @@ impl WatcherProgressOutcome {
     /// of the production surface is the truthful state; the slice that first
     /// needs the legacy class in prod un-gates it.
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) const fn is_skipped_legacy(self) -> bool {
+    pub const fn is_skipped_legacy(self) -> bool {
         matches!(
             self,
             Self::RowAbsent

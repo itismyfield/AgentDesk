@@ -7,14 +7,13 @@ use poise::serenity_prelude::{Http, HttpBuilder};
 
 /// Status and JSON body for one request; `None` falls back to 204 for DELETE and an
 /// empty-content message otherwise.
-pub(in crate::services::discord) type Answer =
-    Arc<dyn Fn(&Method, &str) -> Option<(u16, serde_json::Value)> + Send + Sync>;
+pub type Answer = Arc<dyn Fn(&Method, &str) -> Option<(u16, serde_json::Value)> + Send + Sync>;
 
 /// Local Discord stand-in that logs each request as `METHOD path`.
-pub(in crate::services::discord) struct MockDiscord {
-    pub(in crate::services::discord) http: Arc<Http>,
+pub struct MockDiscord {
+    pub http: Arc<Http>,
     /// Also serves the runtime API, for fixtures that point it here.
-    pub(in crate::services::discord) port: u16,
+    pub port: u16,
     calls: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<String>>>,
     successful_requests: Arc<Mutex<Vec<String>>>,
@@ -22,16 +21,16 @@ pub(in crate::services::discord) struct MockDiscord {
 }
 
 impl MockDiscord {
-    pub(in crate::services::discord) async fn start() -> Self {
+    pub async fn start() -> Self {
         Self::start_with(Arc::new(|_: &Method, _: &str| None)).await
     }
 
-    pub(in crate::services::discord) async fn start_with(answer: Answer) -> Self {
+    pub async fn start_with(answer: Answer) -> Self {
         Self::start_answering(answer, false).await
     }
 
     /// [`Self::start_with`], but `answer` sees the query string after the path.
-    pub(in crate::services::discord) async fn start_with_query(answer: Answer) -> Self {
+    pub async fn start_with_query(answer: Answer) -> Self {
         Self::start_answering(answer, true).await
     }
 
@@ -104,7 +103,7 @@ impl MockDiscord {
     }
 
     /// Requests whose path names `channel_id`.
-    pub(in crate::services::discord) fn calls_for(&self, channel_id: u64) -> Vec<String> {
+    pub fn calls_for(&self, channel_id: u64) -> Vec<String> {
         let needle = format!("/channels/{channel_id}/");
         self.calls
             .lock()
@@ -118,7 +117,7 @@ impl MockDiscord {
 
 impl MockDiscord {
     /// Requests whose path names `channel_id`, in arrival order, each with its body.
-    pub(in crate::services::discord) fn requests_for(&self, channel_id: u64) -> Vec<String> {
+    pub fn requests_for(&self, channel_id: u64) -> Vec<String> {
         let needle = format!("/channels/{channel_id}/");
         let requests = self.requests.lock().unwrap();
         requests
@@ -131,10 +130,7 @@ impl MockDiscord {
 
 impl MockDiscord {
     /// Requests answered with a successful HTTP status, each with its inbound body.
-    pub(in crate::services::discord) fn successful_requests_for(
-        &self,
-        channel_id: u64,
-    ) -> Vec<String> {
+    pub fn successful_requests_for(&self, channel_id: u64) -> Vec<String> {
         let needle = format!("/channels/{channel_id}/");
         self.successful_requests
             .lock()
@@ -152,7 +148,7 @@ impl Drop for MockDiscord {
     }
 }
 
-pub(in crate::services::discord) fn message_json(
+pub fn message_json(
     id: u64,
     channel_id: u64,
     author_id: u64,

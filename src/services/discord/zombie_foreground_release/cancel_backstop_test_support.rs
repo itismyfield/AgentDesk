@@ -24,12 +24,12 @@ fn state() -> &'static Mutex<SupportState> {
     STATE.get_or_init(|| Mutex::new(SupportState::default()))
 }
 
-pub(in crate::services::discord) struct PauseGuard {
+pub struct PauseGuard {
     channel: ChannelId,
     pause: Arc<ReleasePause>,
 }
 
-pub(in crate::services::discord) fn install_release_pause(channel: ChannelId) -> PauseGuard {
+pub fn install_release_pause(channel: ChannelId) -> PauseGuard {
     let pause = Arc::new(ReleasePause::default());
     let mut state = state()
         .lock()
@@ -44,13 +44,13 @@ pub(in crate::services::discord) fn install_release_pause(channel: ChannelId) ->
 }
 
 impl PauseGuard {
-    pub(in crate::services::discord) async fn wait(&self, timeout: Duration) {
+    pub async fn wait(&self, timeout: Duration) {
         tokio::time::timeout(timeout, self.pause.entered.notified())
             .await
             .expect("release must reach its evidence barrier");
     }
 
-    pub(in crate::services::discord) fn release(&self) {
+    pub fn release(&self) {
         self.pause.resume.notify_one();
     }
 }
@@ -72,7 +72,7 @@ impl Drop for PauseGuard {
     }
 }
 
-pub(in crate::services::discord) async fn pause_after_evidence(channel: ChannelId) {
+pub async fn pause_after_evidence(channel: ChannelId) {
     let pause = state()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -85,7 +85,7 @@ pub(in crate::services::discord) async fn pause_after_evidence(channel: ChannelI
     }
 }
 
-pub(in crate::services::discord) fn record_finish(channel: ChannelId, finish: &TokenFinish) {
+pub fn record_finish(channel: ChannelId, finish: &TokenFinish) {
     let status = match finish {
         TokenFinish::Finished(_) => "finished",
         TokenFinish::NoActiveTurn(_) => "no_active_turn",
@@ -100,7 +100,7 @@ pub(in crate::services::discord) fn record_finish(channel: ChannelId, finish: &T
         .insert(channel.get(), status);
 }
 
-pub(in crate::services::discord) fn finish_status(channel: ChannelId) -> Option<&'static str> {
+pub fn finish_status(channel: ChannelId) -> Option<&'static str> {
     state()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

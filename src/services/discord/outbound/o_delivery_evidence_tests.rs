@@ -119,10 +119,7 @@ thread_local! {
 }
 
 /// Makes `seam` never finish on this thread under `limit`, to drive the real timeout unwind.
-pub(in crate::services::discord) fn force_seam_stall(
-    seam: &'static str,
-    limit: std::time::Duration,
-) {
+pub fn force_seam_stall(seam: &'static str, limit: std::time::Duration) {
     FORCED_STALL.set(Some((seam, limit)));
 }
 
@@ -478,7 +475,7 @@ impl Fixture {
         gate.acquired();
         self.writer = ChannelWriter::new(channel, gate, self.port.clone(), Lease, Alarms);
     }
-    fn plan(&self) -> Manifest {
+    pub fn plan(&self) -> Manifest {
         manifest::build(
             &self.root,
             manifest::Query {

@@ -52,22 +52,6 @@ fn child_w13_foreign_custody_follows_destination_membership() {
 }
 
 #[test]
-fn child_w20_idle_range_is_consumed_without_transport() {
-    run(
-        "services::discord::session_relay_sink::",
-        "delivery_orchestration_tests::o_delegated_idle_range_is_consumed_once_without_transport_or_evidence",
-    );
-}
-
-#[test]
-fn child_w21_task_response_leaves_no_legacy_claim() {
-    run(
-        "services::discord::session_relay_sink::",
-        "task_notification_context::tests::o_delegated_task_response_leaves_no_legacy_claim",
-    );
-}
-
-#[test]
 fn child_w30_recovery_body_posts_only_the_marker() {
     run(
         "services::discord::recovery_engine::",
@@ -80,14 +64,6 @@ fn child_w31_captured_recovery_range_is_consumed_without_send() {
     run(
         "services::discord::recovery_engine::",
         "o_recovery_cut_tests::o_delegated_captured_recovery_range_is_consumed_without_send",
-    );
-}
-
-#[test]
-fn child_w33_stale_leak_recovery_resends_nothing() {
-    run(
-        "services::discord::health::recovery::",
-        "o_stale_leak_cut_tests::o_delegated_stale_leak_recovery_resends_nothing",
     );
 }
 

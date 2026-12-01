@@ -6,7 +6,7 @@
 // ratchet, and this PR must not raise a cap. The `#[path]` spelling mirrors the
 // `chunk_compose_tests.rs` declaration at the bottom of this file.
 #[path = "body_mutation_telemetry.rs"]
-pub(in crate::services::discord::turn_bridge) mod body_mutation_telemetry;
+pub mod body_mutation_telemetry;
 
 /// #3608: true when the accumulated `full_response` currently ends *inside* an
 /// open ``` code fence. Mirrors the fence toggle used by `format_for_discord`

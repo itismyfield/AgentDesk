@@ -1,7 +1,7 @@
 use super::*;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use super::cancel_handoff::completion::capture_actors;
+pub use super::cancel_handoff::completion::capture_actors;
 
 // Watcher callers keep this path; the release bundle itself lives in the finalizer cleanup.
 pub(in crate::services::discord) use crate::services::discord::turn_finalizer::cleanup::terminal_release::release_restored_watcher_active_turn_before_panel_edit;

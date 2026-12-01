@@ -124,7 +124,13 @@ fn unname(rig: &Rig, id: u64) {
 /// A restarted Herdr channel with no watcher yet, a queued head and the transcript `case` leaves;
 /// returns the reason presence settles on and whether the queue gate took the head.
 async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
-    let rig = Rig::new(id, true, false).await;
+    let rig = Rig::new_on(
+        crate::services::discord::make_shared_data_for_tests_with_storage,
+        id,
+        true,
+        false,
+    )
+    .await;
     let channel = rig.channel;
     // A restart restores no core session for a Herdr channel.
     rig.shared.core.lock().await.sessions.remove(&channel);

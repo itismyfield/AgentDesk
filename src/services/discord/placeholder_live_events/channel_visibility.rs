@@ -8,7 +8,7 @@ use poise::serenity_prelude::{Channel, ChannelId};
 
 /// Ordered so that merging keeps any known kind and lets Dm win over Guild.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::services::discord) enum PanelChannelKind {
+pub enum PanelChannelKind {
     #[default]
     Unknown,
     Guild,
@@ -34,7 +34,7 @@ impl PanelChannelKind {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn suppression(self) -> Option<PanelSuppression> {
+    pub fn suppression(self) -> Option<PanelSuppression> {
         match self {
             Self::Guild => None,
             Self::Dm => Some(PanelSuppression::Dm),
@@ -45,7 +45,7 @@ impl PanelChannelKind {
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum PanelSuppression {
+pub enum PanelSuppression {
     Dm,
     UnknownChannelKind,
 }
@@ -53,7 +53,7 @@ pub(in crate::services::discord) enum PanelSuppression {
 /// Panel content, or why it is withheld; a withheld panel is never an empty string.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum PanelRender<T> {
+pub enum PanelRender<T> {
     Visible(T),
     Suppressed(PanelSuppression),
 }
@@ -72,7 +72,7 @@ impl PanelChannelKinds {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn get(&self, channel_id: ChannelId) -> PanelChannelKind {
+    pub fn get(&self, channel_id: ChannelId) -> PanelChannelKind {
         self.0
             .get(&channel_id)
             .map_or(PanelChannelKind::Unknown, |kind| *kind)
@@ -93,16 +93,13 @@ impl super::PlaceholderLiveEvents {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn panel_channel_kind(
-        &self,
-        channel_id: ChannelId,
-    ) -> PanelChannelKind {
+    pub fn panel_channel_kind(&self, channel_id: ChannelId) -> PanelChannelKind {
         self.panel_channel_kinds.get(channel_id)
     }
 
     /// Renders optional panel content only for a known guild channel.
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn gate_panel_render<T>(
+    pub fn gate_panel_render<T>(
         &self,
         channel_id: ChannelId,
         render: impl FnOnce() -> T,
@@ -115,7 +112,7 @@ impl super::PlaceholderLiveEvents {
 
     /// Fills an unknown kind with one lookup under the request-anchor time cap.
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) async fn resolve_panel_channel_kind(
+    pub async fn resolve_panel_channel_kind(
         &self,
         http: &Http,
         channel_id: ChannelId,
@@ -130,7 +127,7 @@ impl super::PlaceholderLiveEvents {
 
     /// No map guard is held across the await, and the kind is re-read after it.
     #[cfg(any(test, feature = "test-support"))]
-    async fn resolve_panel_channel_kind_within(
+    pub async fn resolve_panel_channel_kind_within(
         &self,
         http: &Http,
         channel_id: ChannelId,

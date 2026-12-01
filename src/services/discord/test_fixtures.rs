@@ -218,10 +218,6 @@ pub async fn revoke_notice_author_for_test(shared: &SharedData) {
     shared.settings.write().await.allowed_user_ids.clear();
 }
 
-// Keep the parent fixture path available to tests on every platform.
-#[cfg(not(unix))]
-const _: fn(&SharedData, &str) -> Option<ChannelId> = super::resume_owner_channel_for_tests;
-
 /// Moves a file's mtime into the past so any rewrite is visible as an mtime change.
 pub fn age_file(path: &std::path::Path, secs: i64) {
     let at = chrono::Utc::now().timestamp() - secs;
@@ -234,10 +230,49 @@ pub fn fingerprint(path: &std::path::Path) -> Option<(Vec<u8>, std::time::System
     Some((bytes, std::fs::metadata(path).ok()?.modified().ok()?))
 }
 
+/// Hands `channel`'s input to its V2 owner: one front an attempt carries and, when `waiting`, one
+/// input behind it. The V1 queue stays empty.
+pub async fn v2_attempted_front(
+    shared: &SharedData,
+    provider: &crate::services::provider::ProviderKind,
+    channel: ChannelId,
+    waiting: bool,
+) {
+    use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext, v2_queue};
+    let (mailboxes, hash) = shared.queue_fixture_parts();
+    let handle = mailboxes.handle(channel);
+    let context = QueuePersistenceContext::new(provider, hash, None);
+    let (path, namespace) = v2_queue(&context, channel).unwrap();
+    handle.v2_adopt(path, namespace).await.unwrap();
+    let item = |id: u64| -> PendingQueueItem {
+        serde_json::from_value(serde_json::json!({"author_id": 7, "message_id": id,
+            "channel_id": channel.get(), "source_message_ids": [id],
+            "queued_generation": 1, "text": format!("queued {id}")}))
+        .unwrap()
+    };
+    // Clear of `channel + 1`, which fixtures use as the active turn's message.
+    let (front, behind) = (item(channel.get() + 101), item(channel.get() + 102));
+    let attempt = serde_json::json!({"nonce": "front", "provider": provider.as_str(),
+        "target": {"host": "tmux", "owner": "front", "root": "/test", "execution_nonce": "e"},
+        "source": {"kind": "pre_source", "expected_session_id": null,
+            "expected_transcript": null, "binding_watermark": null}});
+    let attempted = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        owner
+            .enqueue_fixture(&front)
+            .map_err(|e| format!("{e:?}"))?;
+        let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
+        owner.reserve_unit(attempt, |item| Some((String::new(), item.text.clone())))?;
+        if !waiting {
+            return Ok(true);
+        }
+        owner.enqueue_fixture(&behind).map_err(|e| format!("{e:?}"))
+    });
+    assert_eq!(attempted.await, Ok(true));
+}
+
 /// Writes `state` as a row file without its finalizer id, so the writing loader rewrites it.
-pub(in crate::services::discord) fn seed_backfill_row(
-    state: &super::inflight::InflightTurnState,
-) -> std::path::PathBuf {
+pub fn seed_backfill_row(state: &super::inflight::InflightTurnState) -> std::path::PathBuf {
     let root = crate::services::discord::runtime_store::discord_inflight_root().unwrap();
     let provider =
         crate::services::provider::ProviderKind::from_str_or_unsupported(&state.provider);
@@ -251,4 +286,4 @@ pub(in crate::services::discord) fn seed_backfill_row(
     path
 }
 
-pub(in crate::services::discord) mod discord_http;
+pub mod discord_http;
