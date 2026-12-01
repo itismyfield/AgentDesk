@@ -623,7 +623,7 @@ impl ChannelMailboxHandle {
     /// does not match `expected_user_message_id` (or no active turn
     /// exists at all).
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn cancel_active_turn_if_user_message_with_reason(
+    pub async fn cancel_active_turn_if_user_message_with_reason(
         &self,
         expected_user_message_id: MessageId,
         reason: String,
@@ -862,7 +862,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn clear_recovery_marker(&self) {
+    pub async fn clear_recovery_marker(&self) {
         let _ = self.clear_recovery_marker_or_refused().await;
     }
 
@@ -1076,7 +1076,7 @@ impl ChannelMailboxHandle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn age_valve_cleared_dispatch_for_test(&self, age: Duration) {
+    pub async fn age_valve_cleared_dispatch_for_test(&self, age: Duration) {
         let _ = self
             .request(|reply| ChannelMailboxMsg::AgeValveClearedDispatchForTest { age, reply })
             .await;

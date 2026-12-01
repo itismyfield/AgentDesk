@@ -17,7 +17,7 @@ use poise::serenity_prelude::ChannelId;
 /// Boot recovery runs every channel's queue before any inflight, marker or placeholder step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) enum Phase {
+pub enum Phase {
     Queue,
     Inflight,
     Marker,
@@ -26,7 +26,7 @@ pub(crate) enum Phase {
 
 #[derive(Debug, PartialEq)]
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) enum Step {
+pub enum Step {
     /// Adopt the channel's file, metadata-only included.
     Adopt(ChannelId),
     /// Unreadable or not migratable: nothing adopts it and its raw bytes stay as they are.
@@ -41,7 +41,7 @@ pub(crate) enum Step {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Step {
-    pub(crate) fn phase(&self) -> Phase {
+    pub fn phase(&self) -> Phase {
         match self {
             Self::Adopt(_) | Self::Hold(..) => Phase::Queue,
             Self::Inflight(..) => Phase::Inflight,
@@ -60,11 +60,8 @@ impl Step {
 
 /// Every catalog channel as the adoption under `namespace` would see it, phase by phase; a scan
 /// error is an error, never a shorter plan. A missing namespace is an empty plan.
-#[cfg(test)]
-pub(crate) fn plan(
-    persistence: &QueuePersistenceContext,
-    namespace: &str,
-) -> Result<Vec<Step>, String> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn plan(persistence: &QueuePersistenceContext, namespace: &str) -> Result<Vec<Step>, String> {
     let (provider, token_hash) = (&persistence.provider, persistence.token_hash.as_str());
     let catalog = read_catalog(provider, token_hash);
     if !catalog.scan_errors.is_empty() {
@@ -111,8 +108,8 @@ pub(crate) fn plan(
 
 /// Adopts every planned channel whose actor holds no owner, so a mailbox the registry dropped
 /// keeps its retained inputs and notices; returns the channels adopted, or the plan's scan error.
-#[cfg(test)]
-pub(crate) async fn readopt(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn readopt(
     registry: &ChannelMailboxRegistry,
     persistence: &QueuePersistenceContext,
     namespace: &str,

@@ -76,12 +76,6 @@ impl FinalizeTurnCancelRequest {
             completed_at: Utc::now(),
         }
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn with_completed_at(mut self, completed_at: DateTime<Utc>) -> Self {
-        self.completed_at = completed_at;
-        self
-    }
 }
 
 fn text_stop_surface(command: &str) -> &'static str {
@@ -153,6 +147,13 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+
+    impl FinalizeTurnCancelRequest {
+        fn with_completed_at(mut self, completed_at: DateTime<Utc>) -> Self {
+            self.completed_at = completed_at;
+            self
+        }
+    }
 
     #[tokio::test]
     async fn finalizer_builds_canonical_cancel_record_and_event() {

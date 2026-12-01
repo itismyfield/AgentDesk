@@ -398,12 +398,7 @@ mod startup_order {
         );
     }
 
-    async fn catch_up_missed_messages(
-        _: &Arc<serenity::Http>,
-        _: &Arc<SharedData>,
-        _: &ProviderKind,
-    ) {
-    }
+    async fn boot_catch_up(_: &Arc<serenity::Http>, _: &Arc<SharedData>, _: &ProviderKind) {}
     async fn gc_stale_fixed_working_sessions(_: &Arc<SharedData>) {}
     async fn cleanup_orphan_tmux_sessions(_: &Arc<SharedData>) {}
     fn purge_legacy_durable_handoffs() {}

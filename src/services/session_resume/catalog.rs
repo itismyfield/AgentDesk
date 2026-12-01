@@ -826,6 +826,11 @@ pub mod test_support {
         pub current: PathBuf,
         pub sibling: PathBuf,
     }
+    impl Default for Fixture {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
     impl Fixture {
         pub fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
