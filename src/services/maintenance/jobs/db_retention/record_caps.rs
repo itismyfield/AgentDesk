@@ -288,6 +288,56 @@ mod tests {
             .unwrap_or_else(|err| panic!("read survivors `{sql}`: {err}"))
     }
 
+    #[tokio::test]
+    async fn transcript_crossing_cutoff_is_kept_until_it_is_archived() {
+        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+            "agentdesk_transcript_cutoff",
+            "transcript retention cutoff",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            r#"
+            INSERT INTO session_transcripts (turn_id, created_at) VALUES
+                ('aged', NOW() - INTERVAL '91 days'), ('boundary', NOW() - INTERVAL '89 days');
+            CREATE FUNCTION cross_transcript_cutoff() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                UPDATE session_transcripts SET created_at = NOW() - INTERVAL '91 days'
+                WHERE turn_id = 'boundary';
+                RETURN NULL;
+            END;
+            $$;
+            CREATE TRIGGER cross_transcript_cutoff AFTER INSERT ON session_transcripts_archive
+                FOR EACH STATEMENT EXECUTE FUNCTION cross_transcript_cutoff();
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("seed transcripts and move the boundary row after archive selection");
+
+        let mut report = RetentionReport {
+            dry_run: false,
+            tables: Vec::new(),
+        };
+        retain_session_transcripts(&pool, false, &mut report)
+            .await
+            .unwrap();
+        assert_eq!(
+            ids(&pool, "SELECT turn_id FROM session_transcripts".into()).await,
+            ["boundary"],
+        );
+        assert_eq!(
+            ids(
+                &pool,
+                "SELECT turn_id FROM session_transcripts_archive".into()
+            )
+            .await,
+            ["aged"],
+        );
+        pool.close().await;
+        db.drop().await;
+    }
+
     // `(table, key column, insert binding key as $1 and age in days as $2, window days)`.
     // The windows are the agreed policy, written out rather than read from the constants.
     const AGE: &str = "NOW() - ($2::INT || ' days')::INTERVAL";

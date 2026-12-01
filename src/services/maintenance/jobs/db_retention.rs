@@ -186,9 +186,8 @@ async fn retain_session_transcripts(
 
     let del = sqlx::query(
         "DELETE FROM session_transcripts \
-         WHERE created_at < NOW() - ($1::INT || ' days')::INTERVAL",
+         WHERE id IN (SELECT id FROM session_transcripts_archive)",
     )
-    .bind(TRANSCRIPT_RETENTION_DAYS)
     .execute(pool)
     .await?;
     report.push(TableReport {
