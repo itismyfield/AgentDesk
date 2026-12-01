@@ -1,18 +1,30 @@
 use super::*;
 use std::cell::RefCell;
 
+type FaultAction = Box<dyn Fn(&Path) -> io::Result<()>>;
+
 thread_local! {
-    static FAILURE: RefCell<Option<(PathBuf, Stage, i32)>> = const { RefCell::new(None) };
+    static FAILURE: RefCell<Option<(PathBuf, Stage, FaultAction)>> = const { RefCell::new(None) };
 }
 
 pub struct FaultGuard;
 
 impl FaultGuard {
     pub fn new(path: &Path, stage: Stage, errno: i32) -> Self {
+        Self::with_action(path, stage, move |_| {
+            Err(io::Error::from_raw_os_error(errno))
+        })
+    }
+
+    fn with_action(
+        path: &Path,
+        stage: Stage,
+        action: impl Fn(&Path) -> io::Result<()> + 'static,
+    ) -> Self {
         FAILURE.with(|failure| {
             assert!(
                 failure
-                    .replace(Some((path.to_path_buf(), stage, errno)))
+                    .replace(Some((path.to_path_buf(), stage, Box::new(action))))
                     .is_none()
             );
         });
@@ -27,10 +39,12 @@ impl Drop for FaultGuard {
 }
 
 pub(super) fn inject(path: &Path, stage: Stage) -> io::Result<()> {
+    inject_at(path, stage, path)
+}
+
+pub(super) fn inject_at(path: &Path, stage: Stage, file: &Path) -> io::Result<()> {
     FAILURE.with(|failure| match &*failure.borrow() {
-        Some((target, failed, errno)) if path == target && stage == *failed => {
-            Err(io::Error::from_raw_os_error(*errno))
-        }
+        Some((target, failed, action)) if path == target && stage == *failed => action(file),
         _ => Ok(()),
     })
 }
@@ -62,6 +76,26 @@ fn preparation_and_failed_stages_keep_original_bytes_and_raw_errno() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "old");
     prepared.publish().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+}
+
+#[test]
+fn preparation_preserves_an_existing_temp_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    let original = b"existing temporary file";
+    let _collision = FaultGuard::with_action(&path, Stage::CreateTemp, move |temp| {
+        fs::write(temp, original).expect("seed the colliding temporary file");
+        Ok(())
+    });
+
+    let error = prepare(&path, "new").map(drop).unwrap_err();
+
+    assert_eq!(error.stage, Stage::CreateTemp);
+    assert_eq!(error.error.kind(), io::ErrorKind::AlreadyExists);
+    let mut entries = fs::read_dir(dir.path()).unwrap();
+    let temp = entries.next().expect("existing temp file").unwrap().path();
+    assert_eq!(fs::read(temp).unwrap().as_slice(), original);
+    assert!(entries.next().is_none());
 }
 
 #[test]

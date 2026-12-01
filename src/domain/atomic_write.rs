@@ -89,7 +89,8 @@ fn prepare_file<'a>(
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let temp_path = path.with_file_name(format!(".{file_name}.{unique}.tmp"));
     #[cfg(test)]
-    tests::inject(path, Stage::CreateTemp).map_err(|error| Stage::CreateTemp.failed(error))?;
+    tests::inject_at(path, Stage::CreateTemp, &temp_path)
+        .map_err(|error| Stage::CreateTemp.failed(error))?;
     let file = fs::File::create(&temp_path).map_err(|error| Stage::CreateTemp.failed(error))?;
     let mut prepared = PreparedWrite {
         target: path,
