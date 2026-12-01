@@ -79,18 +79,15 @@ mod tests {
         assert!(response.ends_with("```||"));
         assert!(!response.contains("``` fence"));
         assert!(!response.contains("|| spoiler"));
-    }
 
-    #[test]
-    fn provider_error_without_stderr_keeps_message_in_folded_detail() {
-        let ProviderErrorPresentation::Failure(response) =
+        let ProviderErrorPresentation::Failure(bare_response) =
             provider_error_presentation("bare provider failure", "")
         else {
             panic!("ordinary provider errors must not use prompt-too-long guidance");
         };
 
-        assert!(response.contains("같은 요청을 다시 시도"));
-        assert!(response.contains("||**상세**\n```text\nError: bare provider failure\n```||"));
-        assert!(!response.contains("stderr:"));
+        assert!(bare_response.contains("같은 요청을 다시 시도"));
+        assert!(bare_response.contains("||**상세**\n```text\nError: bare provider failure\n```||"));
+        assert!(!bare_response.contains("stderr:"));
     }
 }
