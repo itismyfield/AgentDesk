@@ -267,6 +267,32 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
 
 
 class FastCheckCiWiringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.hardening_template = Path(temp.name) / "template"
+        cls.hardening_fixture = Path(temp.name) / "fixture"
+        for source in (
+            PR_WORKFLOW, MAIN_WORKFLOW, WARM_WORKFLOW, NIGHTLY_WORKFLOW,
+            REPO_ROOT / SCCACHE_ACTION, REPO_ROOT / PR_NEXTEST_SETUP,
+            REPO_ROOT / "scripts/check-ci-runner-hardening.sh",
+            REPO_ROOT / "scripts/required-check-mirror.sh",
+            REPO_ROOT / "scripts/ci/nextest_required.py",
+            REPO_ROOT / "scripts/ci/cargo_test_filters.py",
+            REPO_ROOT / "scripts/ci/generated_artifact_steps.rb",
+            REPO_ROOT / "scripts/ci/main_script_check_shards.rb",
+            REPO_ROOT / PR_NEXTEST_WIRING, REPO_ROOT / PR_NEXTEST_WORKER,
+            REPO_ROOT / "scripts/ci/preinstalled_tools_wiring.rb",
+        ):
+            target = cls.hardening_template / source.relative_to(REPO_ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read_bytes())
+        # Workflow fixtures isolate wiring. The real checker has its own declaration tests.
+        (cls.hardening_template / "scripts/ci/nested_libtest.py").write_text(
+            NESTED_CHECKER_STUB, encoding="utf-8"
+        )
+
     def test_draft_pr_defers_every_runner_except_the_required_judge(self) -> None:
         document = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))
         self.assertEqual(document[True]["pull_request"], {
@@ -2146,8 +2172,8 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def _run_hardening_with_repinned_pr_nextest_job(self, hardening, workflow, job_id):
         original = (REPO_ROOT / PR_NEXTEST_WIRING).read_text(encoding="utf-8")
         wiring = self._repin_job_hash(original, workflow, job_id)
-        old_pin = f"verify_helper_hash {PR_NEXTEST_WIRING} {hashlib.sha256(original.encode()).hexdigest()}"
-        new_pin = f"verify_helper_hash {PR_NEXTEST_WIRING} {hashlib.sha256(wiring.encode()).hexdigest()}"
+        old_pin = f'verify_helper_hash "{PR_NEXTEST_WIRING}", "{hashlib.sha256(original.encode()).hexdigest()}"'
+        new_pin = f'verify_helper_hash "{PR_NEXTEST_WIRING}", "{hashlib.sha256(wiring.encode()).hexdigest()}"'
         self.assertIn(old_pin, hardening)
         gate = hardening.replace(old_pin, new_pin, 1)
         return self.run_hardening_fixture(
@@ -2176,43 +2202,24 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         nested_checker: str | None = NESTED_CHECKER_STUB,
         extra_files: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+        root = self.hardening_fixture
+        try:
+            shutil.copytree(self.hardening_template, root)
             workflows = root / ".github/workflows"
-            workflows.mkdir(parents=True)
-            (root / "scripts").mkdir()
             (workflows / "ci-pr.yml").write_text(pr_workflow, encoding="utf-8")
-            (workflows / "ci-main.yml").write_text(MAIN_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
-            (workflows / WARM_WORKFLOW.name).write_text(WARM_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
-            (workflows / "ci-nightly.yml").write_text(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
-            (root / SCCACHE_ACTION).parent.mkdir(parents=True)
-            (root / SCCACHE_ACTION).write_bytes((REPO_ROOT / SCCACHE_ACTION).read_bytes())
-            (root / PR_NEXTEST_SETUP).parent.mkdir(parents=True)
-            (root / PR_NEXTEST_SETUP).write_bytes((REPO_ROOT / PR_NEXTEST_SETUP).read_bytes())
             for name, content in (extra_workflows or {}).items():
                 (workflows / name).write_text(content, encoding="utf-8")
             for name, target in (workflow_symlinks or {}).items():
                 (workflows / name).symlink_to(target)
-            script = hardening_script or (
-                REPO_ROOT / "scripts/check-ci-runner-hardening.sh"
-            ).read_text(encoding="utf-8")
-            (root / "scripts/check-ci-runner-hardening.sh").write_text(
-                script, encoding="utf-8"
-            )
-            helper = mirror_helper or (
-                REPO_ROOT / "scripts/required-check-mirror.sh"
-            ).read_text(encoding="utf-8")
-            (root / "scripts/required-check-mirror.sh").write_text(
-                helper, encoding="utf-8"
-            )
-            (root / "scripts/ci").mkdir()
-            for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
-                           "main_script_check_shards.rb", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
-                           "preinstalled_tools_wiring.rb"):
-                (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
-            # Workflow fixtures isolate wiring; the real checker has its own declaration tests.
-            if nested_checker is not None:
-                (root / "scripts/ci/nested_libtest.py").write_text(nested_checker, encoding="utf-8")
+            if hardening_script:
+                (root / "scripts/check-ci-runner-hardening.sh").write_text(hardening_script, encoding="utf-8")
+            if mirror_helper:
+                (root / "scripts/required-check-mirror.sh").write_text(mirror_helper, encoding="utf-8")
+            checker = root / "scripts/ci/nested_libtest.py"
+            if nested_checker is None:
+                checker.unlink()
+            elif nested_checker != NESTED_CHECKER_STUB:
+                checker.write_text(nested_checker, encoding="utf-8")
             for name, content in (extra_files or {}).items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(content, encoding="utf-8")
@@ -2223,6 +2230,9 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
                 capture_output=True,
                 check=False,
             )
+        finally:
+            if root.exists():
+                shutil.rmtree(root)
 
     def test_hardening_rejects_routing_outside_repository_hosted_runner_policy(self) -> None:
         pr_workflow = PR_WORKFLOW.read_text(encoding="utf-8")
