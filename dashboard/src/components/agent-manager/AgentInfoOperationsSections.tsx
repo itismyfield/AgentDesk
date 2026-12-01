@@ -1,10 +1,12 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
 import type * as api from "../../api";
 import type { AgentSkill, CronJob } from "../../api/client";
 import { Badge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
+import { AgentTimeSplit, formatAgentDuration, type TimeSlice } from "../../kit/pro/agent-time-split";
 import { CompactBreakdown } from "../../kit/pro/compact-breakdown";
+import { LatencyRange, type LatencyPoint } from "../../kit/pro/latency-range";
 import type { AuditLogEntry } from "../../types";
 import { Cap, Chip } from "../common/KitPrimitives";
 import type { Translator } from "./types";
@@ -18,8 +20,145 @@ const TIMELINE_SOURCE: Record<string, { letter: string; color: string }> = {
   kanban: { letter: "K", color: "var(--accent)" },
 };
 
+const KST_OFFSET_MS = 9 * 3_600_000;
+const TIMELINE_LATENCY_TARGET_MS = 60_000;
+const MAX_LATENCY_BUCKETS = 16;
+
 const cronDot = (job: CronJob) => (!job.enabled ? "var(--fg-faint)" : job.state?.lastStatus === "ok" ? "var(--ok)" : "var(--warn)");
 const loadingText = (tr: Translator) => tr("불러오는 중...", "Loading...");
+const pad2 = (value: number) => String(value).padStart(2, "0");
+
+function sourceLabel(source: string, tr: Translator): string {
+  if (source === "dispatch") return tr("디스패치 (dispatch)", "Dispatch");
+  if (source === "session") return tr("세션 (session)", "Session");
+  if (source === "kanban") return tr("칸반 (kanban)", "Kanban");
+  return source;
+}
+
+function formatTimelineSplitDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0ms";
+  if (ms < 1_000) return `${Math.round(ms)}ms`;
+  return formatAgentDuration(ms);
+}
+
+function percentile(sortedAsc: number[], q: number): number {
+  if (sortedAsc.length === 0) return 0;
+  if (sortedAsc.length === 1) return Math.round(sortedAsc[0]);
+  const pos = (sortedAsc.length - 1) * q;
+  const low = Math.floor(pos);
+  const high = Math.ceil(pos);
+  const weight = pos - low;
+  return Math.round(sortedAsc[low] * (1 - weight) + sortedAsc[high] * weight);
+}
+
+/** Aggregates positive `duration_ms` timeline events by source (`dispatch`, `session`, `kanban`, etc.). */
+export function buildTimelineTimeSlices(events: api.TimelineEvent[], tr: Translator): TimeSlice[] {
+  const sums = new Map<string, number>();
+  for (const ev of events) {
+    if (typeof ev.duration_ms !== "number" || !Number.isFinite(ev.duration_ms) || ev.duration_ms <= 0) continue;
+    const key = ev.source || "other";
+    sums.set(key, (sums.get(key) ?? 0) + ev.duration_ms);
+  }
+  return Array.from(sums.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([source, ms]) => ({
+      id: source,
+      label: sourceLabel(source, tr),
+      ms: Math.round(ms),
+    }));
+}
+
+/** Buckets timed timeline events chronologically (KST day/hour/15m) and computes p50/p95 when >= 2 buckets exist. */
+export function buildTimelineLatencyPoints(events: api.TimelineEvent[]): LatencyPoint[] {
+  const timed = events
+    .filter(
+      (ev): ev is api.TimelineEvent & { duration_ms: number } =>
+        typeof ev.duration_ms === "number" &&
+        Number.isFinite(ev.duration_ms) &&
+        ev.duration_ms > 0 &&
+        typeof ev.timestamp === "number" &&
+        Number.isFinite(ev.timestamp) &&
+        ev.timestamp > 0,
+    )
+    .map((ev) => ({
+      ms: ev.timestamp < 1e11 ? ev.timestamp * 1000 : ev.timestamp,
+      duration: ev.duration_ms,
+    }))
+    .sort((a, b) => a.ms - b.ms);
+
+  if (timed.length < 2) return [];
+
+  const toKstParts = (epochMs: number) => {
+    const d = new Date(epochMs + KST_OFFSET_MS);
+    const year = d.getUTCFullYear();
+    const month = d.getUTCMonth() + 1;
+    const date = d.getUTCDate();
+    const hour = d.getUTCHours();
+    const min = d.getUTCMinutes();
+    return {
+      dateKey: `${year}-${pad2(month)}-${pad2(date)}`,
+      shortDate: `${month}/${date}`,
+      hour,
+      min,
+    };
+  };
+
+  const firstParts = toKstParts(timed[0].ms);
+  const lastParts = toKstParts(timed[timed.length - 1].ms);
+  const sameDay = firstParts.dateKey === lastParts.dateKey;
+  const spanMs = timed[timed.length - 1].ms - timed[0].ms;
+
+  const bucketBy = (mode: "day" | "hour" | "quarter") => {
+    const map = new Map<string, { label: string; values: number[] }>();
+    for (const item of timed) {
+      const p = toKstParts(item.ms);
+      let key: string;
+      let label: string;
+      if (mode === "day") {
+        key = p.dateKey;
+        label = p.shortDate;
+      } else if (mode === "hour") {
+        key = `${p.dateKey}T${pad2(p.hour)}`;
+        label = sameDay ? `${pad2(p.hour)}:00` : `${p.shortDate} ${pad2(p.hour)}:00`;
+      } else {
+        const q = Math.floor(p.min / 15) * 15;
+        key = `${p.dateKey}T${pad2(p.hour)}:${pad2(q)}`;
+        label = sameDay ? `${pad2(p.hour)}:${pad2(q)}` : `${p.shortDate} ${pad2(p.hour)}:${pad2(q)}`;
+      }
+      const existing = map.get(key);
+      if (existing) {
+        existing.values.push(item.duration);
+      } else {
+        map.set(key, { label, values: [item.duration] });
+      }
+    }
+    return Array.from(map.values());
+  };
+
+  const candidates: Array<"day" | "hour" | "quarter"> =
+    spanMs >= 36 * 3_600_000 ? ["day", "hour", "quarter"] : ["hour", "quarter"];
+
+  let chosen: Array<{ label: string; values: number[] }> = [];
+  for (const mode of candidates) {
+    const grouped = bucketBy(mode);
+    if (grouped.length >= 2) {
+      chosen = grouped;
+      break;
+    }
+  }
+
+  if (chosen.length < 2) return [];
+
+  return chosen.slice(-MAX_LATENCY_BUCKETS).map((bucket) => {
+    const sorted = [...bucket.values].sort((a, b) => a - b);
+    return {
+      label: bucket.label,
+      p50: percentile(sorted, 0.5),
+      p95: percentile(sorted, 0.95),
+      runs: sorted.length,
+    };
+  });
+}
 
 /** Skills: 30-day calls per skill with interactive drilldown (`onSelect`), plus agent-specific and shared skill lists. */
 export function AgentSkillsSection({ tr, fold, calls, skills, onRetryCalls, onRetrySkills }: {
@@ -132,6 +271,17 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
   timeline: Read<api.TimelineEvent[]>; audit: Read<AuditLogEntry[]>;
   onRetryTimeline?: () => void; onRetryAudit?: () => void;
 }) {
+  const timeSlices = useMemo(
+    () => (Array.isArray(timeline) ? buildTimelineTimeSlices(timeline, tr) : []),
+    [timeline, tr],
+  );
+  const latencyPoints = useMemo(
+    () => (Array.isArray(timeline) ? buildTimelineLatencyPoints(timeline) : []),
+    [timeline],
+  );
+  const splitTitle = tr("소스별 누적 소요시간", "Cumulative duration by source");
+  const latencyTitle = tr("최근 타임라인 소요시간 p50–p95", "Recent timeline duration p50–p95");
+
   return (
     <AgentDetailSection title={tr("활동", "Activity")} summary={fold.foldable && !fold.open ? tr("카드·세션 기록, 최근 변경", "Card and session log, changes") : undefined} fold={fold} testId="agent-detail-activity">
       <Cap>{tr("카드·세션 기록", "Card and session log")}</Cap>
@@ -142,26 +292,79 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
       ) : timeline.length === 0 ? (
         <SectionEmpty>{tr("활동 없음", "No activity")}</SectionEmpty>
       ) : (
-        <ul className="m-0 flex max-h-64 list-none flex-col gap-2 overflow-y-auto overscroll-contain p-0">
-          {timeline.map((event) => {
-            const source = TIMELINE_SOURCE[event.source] ?? TIMELINE_SOURCE.kanban;
-            const duration = event.duration_ms == null ? null : event.duration_ms < 60_000 ? `${Math.round(event.duration_ms / 1000)}s` : `${Math.round(event.duration_ms / 60_000)}m`;
-            return (
-              <li key={`${event.source}-${event.id}`} className="flex items-start gap-2 text-xs">
-                <span aria-hidden className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold" style={{ background: `color-mix(in oklch, ${source.color} 18%, transparent)`, color: source.color }}>{source.letter}</span>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
-                  <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
-                    <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>
-                    <span>{event.status}</span>
-                    {duration ? <span className="tabular-nums">{duration}</span> : null}
-                    {event.detail && "issue" in event.detail ? <span>#{String(event.detail.issue)}</span> : null}
-                  </div>
+        <>
+          {timeSlices.length > 0 || latencyPoints.length >= 2 ? (
+            <div
+              data-testid="agent-timeline-metrics"
+              className="flex min-w-0 flex-col gap-2.5 [&_.aui-agent-time-split]:h-auto! [&_.aui-agent-time-split]:max-w-none! [&_.aui-agent-time-split-frame]:gap-2.5! [&_.aui-agent-time-split-frame]:p-3! [&_.aui-agent-time-split-total]:text-xl! [&_.aui-latency-range]:h-auto! [&_.aui-latency-range]:max-w-none! [&_.aui-latency-range-frame]:gap-2.5! [&_.aui-latency-range-frame]:p-3! [&_.aui-latency-range-latest-val]:text-xl!"
+            >
+              {timeSlices.length > 0 ? (
+                <div data-testid="agent-timeline-time-split" className="min-w-0">
+                  <AgentTimeSplit
+                    slices={timeSlices}
+                    ticks={48}
+                    title={splitTitle}
+                    formatDuration={formatTimelineSplitDuration}
+                    labels={{
+                      title: splitTitle,
+                      actionLabel: tr("열기", "Open"),
+                      liveBadge: tr("실시간", "Live"),
+                      empty: tr("집계된 소요시간이 없어요.", "No recorded duration."),
+                      otherLabel: (count) => tr(`기타 (${count})`, `Other (${count})`),
+                    }}
+                  />
                 </div>
-              </li>
-            );
-          })}
-        </ul>
+              ) : null}
+              {latencyPoints.length >= 2 ? (
+                <div data-testid="agent-timeline-latency-range" className="min-w-0">
+                  <LatencyRange
+                    points={latencyPoints}
+                    target={TIMELINE_LATENCY_TARGET_MS}
+                    title={latencyTitle}
+                    labels={{
+                      title: latencyTitle,
+                      actionLabel: tr("열기", "Open"),
+                      latestPrefix: tr("최근 구간 p50–p95", "Latest p50–p95"),
+                      targetPrefix: tr("기준", "Target"),
+                      withinTarget: tr("p95 기준 이내", "Within p95 target"),
+                      empty: tr("집계된 소요시간 구간이 없어요.", "No duration buckets recorded."),
+                      chartAria: tr("구간별 p50–p95 소요시간 차트", "Bucketed p50–p95 duration chart"),
+                      overTargetCount: (count) => tr(`기준 초과 ${count}구간`, `${count} buckets above target`),
+                      pointDetail: (time, p50, p95, runs, overTarget) => {
+                        const runsPart =
+                          typeof runs === "number" && Number.isFinite(runs)
+                            ? tr(` · ${runs}건`, ` · ${runs} runs`)
+                            : "";
+                        const overPart = overTarget ? tr(" · 기준 초과", " · above target") : "";
+                        return `${time} · p50 ${p50} – p95 ${p95}${runsPart}${overPart}`;
+                      },
+                    }}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          <ul className="m-0 flex max-h-64 list-none flex-col gap-2 overflow-y-auto overscroll-contain p-0">
+            {timeline.map((event) => {
+              const source = TIMELINE_SOURCE[event.source] ?? TIMELINE_SOURCE.kanban;
+              const duration = event.duration_ms == null ? null : event.duration_ms < 60_000 ? `${Math.round(event.duration_ms / 1000)}s` : `${Math.round(event.duration_ms / 60_000)}m`;
+              return (
+                <li key={`${event.source}-${event.id}`} className="flex items-start gap-2 text-xs">
+                  <span aria-hidden className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold" style={{ background: `color-mix(in oklch, ${source.color} 18%, transparent)`, color: source.color }}>{source.letter}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
+                    <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
+                      <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>
+                      <span>{event.status}</span>
+                      {duration ? <span className="tabular-nums">{duration}</span> : null}
+                      {event.detail && "issue" in event.detail ? <span>#{String(event.detail.issue)}</span> : null}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
       <Cap className="mt-2">{tr("최근 변경", "Recent changes")}</Cap>
       {audit === undefined ? (
