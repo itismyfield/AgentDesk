@@ -220,7 +220,7 @@ describe("AgentsTab detail and filters", () => {
     expect(calls(shared)).toEqual([1, 1, 1]);
     expect(calls(lazy)).toEqual([0, 0, 0]);
     expect(pane.querySelector('[data-testid="turn-transcript-panel"]')).toBeNull();
-    act(() => fold("Cron").click());
+    act(() => fold("System-wide cron").click());
     act(() => fold("Activity").click());
     await flush();
     expect(calls(lazy)).toEqual([1, 1, 1]);

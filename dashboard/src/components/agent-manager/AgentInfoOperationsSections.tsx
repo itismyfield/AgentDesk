@@ -390,7 +390,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
 /** Cron jobs, read when opened; the count shows once read. */
 export function AgentCronSection({ tr, isKo, fold, jobs, onRetry }: { tr: Translator; isKo: boolean; fold: DetailFold; jobs: Read<CronJob[]>; onRetry?: () => void }) {
   return (
-    <AgentDetailSection title={tr("크론", "Cron")} summary={jobs ? jobs.length : undefined} fold={fold} testId="agent-detail-cron">
+    <AgentDetailSection title={tr("시스템 공용 크론", "System-wide cron")} summary={jobs ? jobs.length : undefined} fold={fold} testId="agent-detail-cron">
       {jobs === undefined ? (
         <SectionLoading label={loadingText(tr)} />
       ) : jobs === null ? (

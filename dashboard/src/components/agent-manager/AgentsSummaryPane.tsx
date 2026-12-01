@@ -56,13 +56,24 @@ function AgentsUnlinkedSessionList({
   const [open, setOpen] = useState<string | null>(null);
   const [subtoolsOpen, setSubtoolsOpen] = useState(false);
   const [reconcilingKey, setReconcilingKey] = useState<string | null>(null);
-  const [reconciledKeys, setReconciledKeys] = useState<Record<string, string>>({});
+  const [verdicts, setVerdicts] = useState<Record<string, { text: string; row: DispatchedSession }>>({});
+  // A cleared row hides or rests only until the server reports that session again; failure notes stay.
+  const notes = useMemo(
+    () =>
+      new Map(sessions.flatMap((s) => {
+        const v = verdicts[s.session_key];
+        const cleared = v && (v.text === "ok" || v.text === "disconnected");
+        const changed = v && (v.row.id !== s.id || v.row.status !== s.status || v.row.last_seen_at !== s.last_seen_at);
+        return v && !(cleared && changed) ? [[s.id, v.text] as const] : [];
+      })),
+    [sessions, verdicts],
+  );
   const effective = useMemo(
     () =>
       sessions
-        .filter((s) => reconciledKeys[s.session_key] !== "disconnected")
-        .map((s) => (reconciledKeys[s.session_key] === "ok" ? { ...s, status: "idle" as const, last_seen_at: Date.now() } : s)),
-    [sessions, reconciledKeys],
+        .filter((s) => notes.get(s.id) !== "disconnected")
+        .map((s) => (notes.get(s.id) === "ok" ? { ...s, status: "idle" as const, last_seen_at: Date.now() } : s)),
+    [sessions, notes],
   );
   const sorted = useMemo(() => [...effective].sort(compareSessions), [effective]);
   const primarySessions = useMemo(() => sorted.filter((s) => !isIdleSubagentToolSession(s)), [sorted]);
@@ -73,10 +84,10 @@ function AgentsUnlinkedSessionList({
     try {
       const res = await reconcileStaleSessionTurn(session.session_key);
       const verdict = res.reconciled ? "ok" : (res.reason || tr("살아 있는 턴이라 그대로 두었어요.", "Turn is still live; kept as-is."));
-      setReconciledKeys((prev) => ({ ...prev, [session.session_key]: verdict }));
+      setVerdicts((prev) => ({ ...prev, [session.session_key]: { text: verdict, row: session } }));
       if (res.reconciled) onSessionsChange?.();
     } catch {
-      setReconciledKeys((prev) => ({ ...prev, [session.session_key]: tr("정리 요청에 실패했어요. 다시 시도해 보세요.", "Reconcile failed. Try again.") }));
+      setVerdicts((prev) => ({ ...prev, [session.session_key]: { text: tr("정리 요청에 실패했어요. 다시 시도해 보세요.", "Reconcile failed. Try again."), row: session } }));
     } finally {
       setReconcilingKey(null);
     }
@@ -87,10 +98,10 @@ function AgentsUnlinkedSessionList({
     try {
       const res = await cleanupStaleIdleSession(session.session_key);
       const verdict = res.disconnected ? "disconnected" : (res.reason || tr("아직 활성 상태라 세션을 유지했어요.", "Session is still active; kept as-is."));
-      setReconciledKeys((prev) => ({ ...prev, [session.session_key]: verdict }));
+      setVerdicts((prev) => ({ ...prev, [session.session_key]: { text: verdict, row: session } }));
       if (res.disconnected) onSessionsChange?.();
     } catch {
-      setReconciledKeys((prev) => ({ ...prev, [session.session_key]: tr("정리 요청에 실패했어요. 다시 시도해 보세요.", "Cleanup failed. Try again.") }));
+      setVerdicts((prev) => ({ ...prev, [session.session_key]: { text: tr("정리 요청에 실패했어요. 다시 시도해 보세요.", "Cleanup failed. Try again."), row: session } }));
     } finally {
       setReconcilingKey(null);
     }
@@ -110,7 +121,7 @@ function AgentsUnlinkedSessionList({
         const expanded = open === session.id;
         const detailId = `${baseId}-${session.id}`;
         const stale = isStaleIdleSession(session);
-        const note = reconciledKeys[session.session_key];
+        const note = notes.get(session.id);
         const reconcilable = canReconcileStaleSession(session) && note !== "ok";
         const cleanableIdle = canCleanupStaleIdleSession(session) && note !== "disconnected";
         return (
