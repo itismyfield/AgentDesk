@@ -211,22 +211,19 @@ mod tests {
 
     #[test]
     fn done_uses_terminal_result_when_streamed_response_is_tail_only() {
-        let streamed_tail = "E15-LINE-150\nE15-LINE-151\n[E2E:E15:END]";
-        let terminal_body = "[E2E:E15:BEGIN]\nE15-LINE-001\nE15-LINE-002\nE15-LINE-150\nE15-LINE-151\n[E2E:E15:END]";
-
-        let resolved = resolve_done_response(streamed_tail, terminal_body, false, false);
-
-        assert_eq!(resolved, Some(terminal_body.to_string()));
-    }
-
-    #[test]
-    fn done_uses_terminal_result_when_streamed_response_is_prefix_missing_tail() {
-        let streamed_prefix = "probe 품질 검토 결과, 현재 관측된 기준으로는";
-        let terminal_body = "probe 품질 검토 결과, 현재 관측된 기준으로는 실패입니다";
-
-        let resolved = resolve_done_response(streamed_prefix, terminal_body, false, false);
-
-        assert_eq!(resolved, Some(terminal_body.to_string()));
+        for (streamed, terminal) in [
+            (
+                "E15-LINE-150\nE15-LINE-151\n[E2E:E15:END]",
+                "[E2E:E15:BEGIN]\nE15-LINE-001\nE15-LINE-002\nE15-LINE-150\nE15-LINE-151\n[E2E:E15:END]",
+            ),
+            (
+                "probe 품질 검토 결과, 현재 관측된 기준으로는",
+                "probe 품질 검토 결과, 현재 관측된 기준으로는 실패입니다",
+            ),
+        ] {
+            let resolved = resolve_done_response(streamed, terminal, false, false);
+            assert_eq!(resolved.as_deref(), Some(terminal), "streamed={streamed:?}");
+        }
     }
 
     #[test]
