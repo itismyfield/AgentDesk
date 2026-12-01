@@ -257,11 +257,20 @@ impl TurnEvent {
             Self::SessionFresh(_) => None,
             Self::SessionResumed(_) => None,
             Self::SessionResumeFailedWithRecovery(details) => {
-                let reason = non_empty_or(&details.reason, "provider 응답 요약 없음");
-                let recovery = non_empty_or(&details.recovery_action, "복구 없음");
-                Some(format!(
-                    "♻️ 이전 대화 이어가기 실패\n사유: {reason}\n복구: {recovery}"
-                ))
+                let reason = non_empty_or(&details.reason, "공급자 응답 요약이 없습니다.");
+                let recovery = match non_empty_or(&details.recovery_action, "복구 정보가 없습니다.") {
+                    "fresh_session_with_discord_history_context" => {
+                        "최근 Discord 대화를 새 세션에 이어 붙일 예정입니다."
+                    }
+                    "fresh_session_without_recovery_context" => {
+                        "최근 Discord 대화를 복구하지 못했습니다."
+                    }
+                    action => action,
+                };
+                let notice = format!(
+                    "♻️ 이전 대화를 이어가지 못했습니다. {recovery} 이전 맥락이 빠졌다면 보충해 주세요. 사유는 다음과 같습니다. {reason}"
+                );
+                Some(notice.split_whitespace().collect::<Vec<_>>().join(" "))
             }
             Self::ContextCompacted(details) => {
                 let after = details
@@ -804,9 +813,9 @@ mod tests {
                 Some("channel:42".to_string())
             );
             let content = outbox.try_get::<String, _>("content")?;
-            assert!(content.contains("♻️ 이전 대화 이어가기 실패"));
-            assert!(content.contains("사유: session transcript missing"));
-            assert!(content.contains("복구: start fresh session"));
+            assert!(content.contains("♻️ 이전 대화를 이어가지 못했습니다."));
+            assert!(content.contains("사유는 다음과 같습니다. session transcript missing"));
+            assert!(content.contains("start fresh session"));
 
             pool.close().await;
             pg_db.drop().await;
