@@ -397,92 +397,73 @@ fn reowned_flush_skips_without_clobbering_or_retrying_dirty() {
 
 #[test]
 fn same_owner_clear_after_bind_survives_dirty_flush() {
-    with_runtime_root(|| {
-        let channel = ChannelId::new(4_259_103);
-        let mut local = owner_state(channel.get(), 77_010);
-        local.current_msg_id = 900_001;
-        local.current_msg_len = 17;
-        save_inflight_state(&local).expect("seed bound owner row");
-        let expected = crate::services::discord::inflight::InflightTurnIdentity::from_state(&local);
-        let mut persisted_baseline = local.clone();
-        let mut expected_current_message = (900_001, 17);
-        let mut detached_current_msg_id = MessageId::new(900_001);
-
-        let mut cleared = local.clone();
-        cleared.current_msg_id = 0;
-        cleared.current_msg_len = 0;
-        save_inflight_state(&cleared).expect("same owner clears anchor");
-        local.full_response = "bridge tick survives".to_string();
-
-        let outcome = persist_stream_tick_state(
-            &mut persisted_baseline,
-            &mut local,
-            &expected,
-            &mut expected_current_message,
-            &mut detached_current_msg_id,
-            channel,
+    for (channel_id, initial_anchor, local_anchor, durable_anchor, source) in [
+        (
+            4_259_103,
+            (900_001, 17),
+            (900_001, 17),
+            (0, 0),
             "turn_bridge::stream_tick::same_owner_clear_test",
-        );
-
-        assert_eq!(outcome, GuardedSaveOutcome::Saved);
-        assert_eq!(expected_current_message, (0, 0));
-        assert_eq!(
-            durable_current_msg_id_from_detached(detached_current_msg_id),
-            0
-        );
-        assert_eq!((local.current_msg_id, local.current_msg_len), (0, 0));
-        let persisted =
-            load_inflight_state(&ProviderKind::Codex, channel.get()).expect("persisted row");
-        assert_eq!(
-            (persisted.current_msg_id, persisted.current_msg_len),
-            (0, 0)
-        );
-        assert_eq!(persisted.full_response, "bridge tick survives");
-    });
-}
-
-#[test]
-fn same_owner_competing_bind_wins_dirty_flush() {
-    with_runtime_root(|| {
-        let channel = ChannelId::new(4_259_104);
-        let mut local = owner_state(channel.get(), 77_010);
-        save_inflight_state(&local).expect("seed absent owner row");
-        let expected = crate::services::discord::inflight::InflightTurnIdentity::from_state(&local);
-        let mut persisted_baseline = local.clone();
-        let mut expected_current_message = (0, 0);
-        let mut detached_current_msg_id = detached_current_msg_id_from_durable(0);
-
-        local.current_msg_id = 900_002;
-        local.current_msg_len = 19;
-        local.full_response = "bridge tick survives".to_string();
-        let mut competing = local.clone();
-        competing.current_msg_id = 900_003;
-        competing.current_msg_len = 29;
-        competing.full_response.clear();
-        save_inflight_state(&competing).expect("same owner binds competing anchor");
-
-        let outcome = persist_stream_tick_state(
-            &mut persisted_baseline,
-            &mut local,
-            &expected,
-            &mut expected_current_message,
-            &mut detached_current_msg_id,
-            channel,
+        ),
+        (
+            4_259_104,
+            (0, 0),
+            (900_002, 19),
+            (900_003, 29),
             "turn_bridge::stream_tick::same_owner_bind_test",
-        );
+        ),
+    ] {
+        with_runtime_root(|| {
+            let channel = ChannelId::new(channel_id);
+            let mut local = owner_state(channel.get(), 77_010);
+            (local.current_msg_id, local.current_msg_len) = initial_anchor;
+            save_inflight_state(&local).expect("seed owner row");
+            let expected =
+                crate::services::discord::inflight::InflightTurnIdentity::from_state(&local);
+            let mut persisted_baseline = local.clone();
+            let mut expected_current_message = initial_anchor;
+            let mut detached_current_msg_id =
+                detached_current_msg_id_from_durable(initial_anchor.0);
 
-        assert_eq!(outcome, GuardedSaveOutcome::Saved);
-        assert_eq!(expected_current_message, (900_003, 29));
-        assert_eq!(detached_current_msg_id, MessageId::new(900_003));
-        assert_eq!((local.current_msg_id, local.current_msg_len), (900_003, 29));
-        let persisted =
-            load_inflight_state(&ProviderKind::Codex, channel.get()).expect("persisted row");
-        assert_eq!(
-            (persisted.current_msg_id, persisted.current_msg_len),
-            (900_003, 29)
-        );
-        assert_eq!(persisted.full_response, "bridge tick survives");
-    });
+            let mut durable = local.clone();
+            (durable.current_msg_id, durable.current_msg_len) = durable_anchor;
+            save_inflight_state(&durable).expect("same owner changes anchor");
+            (local.current_msg_id, local.current_msg_len) = local_anchor;
+            local.full_response = "bridge tick survives".to_string();
+
+            let outcome = persist_stream_tick_state(
+                &mut persisted_baseline,
+                &mut local,
+                &expected,
+                &mut expected_current_message,
+                &mut detached_current_msg_id,
+                channel,
+                source,
+            );
+
+            assert_eq!(outcome, GuardedSaveOutcome::Saved, "{source}");
+            assert_eq!(expected_current_message, durable_anchor);
+            if durable_anchor.0 == 0 {
+                assert_eq!(
+                    durable_current_msg_id_from_detached(detached_current_msg_id),
+                    0
+                );
+            } else {
+                assert_eq!(detached_current_msg_id, MessageId::new(durable_anchor.0));
+            }
+            assert_eq!(
+                (local.current_msg_id, local.current_msg_len),
+                durable_anchor
+            );
+            let persisted =
+                load_inflight_state(&ProviderKind::Codex, channel.get()).expect("persisted row");
+            assert_eq!(
+                (persisted.current_msg_id, persisted.current_msg_len),
+                durable_anchor
+            );
+            assert_eq!(persisted.full_response, "bridge tick survives");
+        });
+    }
 }
 
 #[test]
