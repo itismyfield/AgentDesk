@@ -259,6 +259,78 @@ fn clear_empty_file_created_before_first_reservation_allows_the_next_input() {
 }
 
 #[test]
+fn clear_before_file_admits_the_next_input_only_after_the_typed_turn_ends() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for init_before_submit in [false, true] {
+        let r = Rig::new();
+        assert!(!r.path.try_exists().unwrap());
+        r.hook("clear");
+        if init_before_submit {
+            r.append(json!({"type":"system","subtype":"init"}));
+        }
+        note_hook(
+            "claude",
+            &HookEventKind::UserPromptSubmit,
+            &r.session,
+            &json!({"session_id":r.ctx.expected_native_session_id,"transcript_path":r.path,"prompt":"typed in the pane"}),
+            Some(&r.ctx),
+            Some(Utc::now()),
+            false,
+        );
+        typed(&r);
+        r.assistant("working on the typed question");
+        assert!(observe_restored(&r.session, Some(&r.path)).is_none());
+        r.terminal();
+        let next = observe_restored(&r.session, Some(&r.path)).expect("typed turn finished");
+        reserve(next).unwrap().sent();
+    }
+}
+
+#[test]
+fn clear_with_an_existing_file_requires_activity_after_its_length() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.assistant("already answered");
+    r.terminal();
+    r.hook("clear");
+    assert!(!r.ready());
+    typed(&r);
+    r.assistant("new answer");
+    r.terminal();
+    assert!(r.ready());
+}
+
+#[test]
+fn clear_with_a_stat_error_cannot_admit_a_later_typed_turn() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    let project = r.path.parent().unwrap();
+    fs::remove_dir(project).unwrap();
+    fs::File::create(project).unwrap();
+    assert_eq!(
+        fs::metadata(&r.path).unwrap_err().kind(),
+        std::io::ErrorKind::NotADirectory
+    );
+    r.hook("clear");
+    fs::remove_file(project).unwrap();
+    fs::create_dir(project).unwrap();
+    typed(&r);
+    r.assistant("answer after the lookup error");
+    r.terminal();
+    assert!(observe_restored(&r.session, Some(&r.path)).is_none());
+}
+
+#[test]
+fn clear_before_file_requires_a_dated_turn_when_there_was_no_reservation() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.hook("clear");
+    r.append(json!({"type":"user","message":{"role":"user","content":"undated input"}}));
+    r.terminal();
+    assert!(!r.ready());
+}
+
+#[test]
 fn clear_nonempty_start_cannot_admit_an_old_terminal() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
