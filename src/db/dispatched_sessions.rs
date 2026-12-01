@@ -830,21 +830,47 @@ pub mod selector_cleanup_tests {
         async fn gc_stale_fixed_working_sessions_db_pg_preserves_provider_selectors() {
             let pg_db = TestPostgresDb::create().await;
             let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:selector-gc-stale";
+            let local_host = crate::services::platform::session_host_label();
+            let session_key = format!("claude/selector-gc/{local_host}:selector-gc-stale");
+            let remote_key = "claude/selector-gc/remote-selector-gc:selector-gc-remote";
+            let live_key = format!("claude/selector-gc/{local_host}:selector-gc-live");
 
-            seed_session_with_selectors(
-                &pool,
-                session_key,
-                "turn_active",
-                Some("dispatch-1841-gc"),
+            for (key, dispatch) in [
+                (session_key.as_str(), "dispatch-gc-orphan"),
+                (remote_key, "dispatch-gc-remote"),
+                (live_key.as_str(), "dispatch-gc-live"),
+            ] {
+                seed_session_with_selectors(&pool, key, "turn_active", Some(dispatch)).await;
+                sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
+                    .bind(dispatch)
+                    .execute(&pool)
+                    .await
+                    .expect("seed dispatch for fixed session GC");
+            }
+
+            let cleared = gc_stale_fixed_working_sessions_db_pg(&pool).await;
+            assert_cleanup_preserved_selectors(&pool, &session_key).await;
+            let remote = session_state(&pool, remote_key).await;
+            let live = session_state(&pool, &live_key).await;
+            let dispatches = sqlx::query_as::<_, (String, String)>(
+                "SELECT id, status FROM task_dispatches WHERE id LIKE 'dispatch-gc-%' ORDER BY id",
             )
-            .await;
-
-            assert_eq!(gc_stale_fixed_working_sessions_db_pg(&pool).await, 1);
-            assert_cleanup_preserved_selectors(&pool, session_key).await;
+            .fetch_all(&pool)
+            .await
+            .expect("load dispatch status after fixed session GC");
 
             pool.close().await;
             pg_db.drop().await;
+
+            assert_eq!(remote.0, "turn_active");
+            assert_eq!(remote.1.as_deref(), Some("dispatch-gc-remote"));
+            assert_eq!(live.0, "turn_active");
+            assert_eq!(live.1.as_deref(), Some("dispatch-gc-live"));
+            assert_eq!(
+                dispatches.iter().map(|(_, status)| status.as_str()).collect::<Vec<_>>(),
+                ["dispatched", "failed", "dispatched"],
+            );
+            assert_eq!(cleared, 1);
         }
 
         #[tokio::test]

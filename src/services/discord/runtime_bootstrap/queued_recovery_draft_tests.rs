@@ -61,8 +61,9 @@ async fn restored_draft_hold(held_record: HeldRecord) {
         MessageId::new(channel.get() + 1),
         MessageId::new(channel.get() + 2),
     );
-    let config = crate::runtime_layout::config_file_path(tmp.path());
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let config = tmp.path().join("draft-fixture.yaml");
+    let _config =
+        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config);
     let agent = format!(
         "  - id: draft-6897\n    name: \"draft\"\n    provider: claude\n    channels:\n      claude:\n        id: \"{channel}\"\n        name: \"draft-6897\"\n"
     );
@@ -183,7 +184,12 @@ async fn restored_draft_hold(held_record: HeldRecord) {
             })
         },
     ));
-    let http = Arc::new(serenity::Http::new("Bot test-token"));
+    let http = Arc::new(
+        serenity::HttpBuilder::new("test-token")
+            .proxy("http://127.0.0.1:0")
+            .ratelimiter_disabled(true)
+            .build(),
+    );
     let budget = |id: MessageId| retries::load(&provider, channel.get(), id.get()).unwrap();
     let mut held_before = budget(held_id);
     let busy_before = budget(busy_id);
@@ -399,7 +405,12 @@ mod startup_order {
     }
 
     async fn boot_catch_up(_: &Arc<serenity::Http>, _: &Arc<SharedData>, _: &ProviderKind) {}
-    async fn gc_stale_fixed_working_sessions(_: &Arc<SharedData>) {}
+    async fn gc_stale_fixed_working_sessions(shared: &Arc<SharedData>) {
+        assert!(
+            shared.restart.reconcile_done.load(Ordering::Acquire),
+            "fixed-session GC ran before startup recovery finished"
+        );
+    }
     async fn cleanup_orphan_tmux_sessions(_: &Arc<SharedData>) {}
     fn purge_legacy_durable_handoffs() {}
     async fn recover_orphan_pending_dispatches(_: &Arc<SharedData>) {}
