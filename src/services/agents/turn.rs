@@ -153,11 +153,6 @@ fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnS
         .cloned()
 }
 
-#[cfg(test)]
-fn resolve_agent_turn_session_rows(rows: Vec<AgentTurnSessionRow>) -> Option<AgentTurnSession> {
-    select_agent_turn_session(&resolve_agent_turn_sessions(rows))
-}
-
 /// Every row's effective session state, in the rows' recency order.
 fn resolve_agent_turn_sessions(rows: Vec<AgentTurnSessionRow>) -> Vec<AgentTurnSession> {
     let mut resolver = SessionActivityResolver::new();
@@ -852,6 +847,10 @@ pub fn parse_local_timestamp_to_unix(value: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve_agent_turn_session_rows(rows: Vec<AgentTurnSessionRow>) -> Option<AgentTurnSession> {
+        select_agent_turn_session(&resolve_agent_turn_sessions(rows))
+    }
 
     fn session_row(session_key: &str, raw_status: &str) -> AgentTurnSessionRow {
         AgentTurnSessionRow {
