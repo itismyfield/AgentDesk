@@ -131,6 +131,18 @@ impl IntakeRig {
         origin: Option<&str>,
         screen: Option<String>,
     ) -> Self {
+        Self::build_labeled(id, busy, bot, pool, start, (origin, None), screen).await
+    }
+
+    async fn build_labeled(
+        id: u64,
+        busy: bool,
+        bot: ProviderKind,
+        pool: Option<sqlx::PgPool>,
+        start: Option<bool>,
+        (origin, start_label): (Option<&str>, Option<&str>),
+        screen: Option<String>,
+    ) -> Self {
         // A `turn/start` front is admitted when `start` is set, as a fresh routine's when it is true;
         // a Codex start runs on its own Codex pane, and when true is the routine executor's.
         let (start, fresh) = (start.is_some(), start == Some(true));
@@ -316,7 +328,7 @@ impl IntakeRig {
                         false => json!({"human_input": {"origin_id": o}}),
                     }),
                     channel_hint: None,
-                    label: None,
+                    label: start_label,
                     dm: None,
                 };
                 let context = match codex && fresh {
