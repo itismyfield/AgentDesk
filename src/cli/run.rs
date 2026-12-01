@@ -5,10 +5,9 @@ use super::args::{
     AutoQueueAction, CardAction, CherryMergeArgs, ClaudeHookRelayArgs, CodexHookRelayArgs,
     CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs,
     DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs,
-    DoctorProfileArg, ForceKillArgs, GithubSyncArgs, IntakeOutboxAction, IsmcptoolArgs,
-    MonitoringAction, QueryAction, QueryArgs, QwenTmuxWrapperArgs, ReportProvider,
-    RestartDcserverArgs, ReviewDecisionArgs, ReviewVerdictArgs, SendArgs, SendToAgentArgs,
-    ShowAction, TmuxWrapperArgs,
+    DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs, MonitoringAction,
+    QueryAction, QueryArgs, QwenTmuxWrapperArgs, ReportProvider, RestartDcserverArgs,
+    ReviewDecisionArgs, ReviewVerdictArgs, SendArgs, SendToAgentArgs, ShowAction, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -73,7 +72,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Decision(_)
         | Commands::ForceKill(_)
         | Commands::TurnLease(..)
-        | Commands::GithubSync(_)
         | Commands::Monitoring { .. }
         | Commands::Discord { .. }
         | Commands::Card { .. }
@@ -285,9 +283,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Diag(DiagArgs { identifier }) => {
             exit_for_cli(super::client::cmd_diag(&identifier, json))
         }
-        Commands::GithubSync(GithubSyncArgs { repo }) => exit_for_cli(super::direct::run_async(
-            super::direct::cmd_github_sync(repo.as_deref()),
-        )),
         Commands::Monitoring { action } => exit_for_cli(match action {
             MonitoringAction::Start {
                 channel,

@@ -169,13 +169,6 @@ pub(crate) struct ForceKillArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct GithubSyncArgs {
-    /// Repository in owner/repo form. Omit to sync all registered sync-enabled repos.
-    #[arg(long)]
-    pub(crate) repo: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct CherryMergeArgs {
     /// Source branch to merge into main
     pub(crate) branch: String,

@@ -104,21 +104,6 @@ fn maybe_infer_repo_from_git() -> Option<String> {
     ))
 }
 
-fn split_repo(repo: &str) -> Result<(String, String), String> {
-    let trimmed = repo.trim();
-    let Some((owner, name)) = trimmed.split_once('/') else {
-        return Err(format!(
-            "repo must be in owner/repo format, got '{trimmed}'"
-        ));
-    };
-    if owner.is_empty() || name.is_empty() {
-        return Err(format!(
-            "repo must be in owner/repo format, got '{trimmed}'"
-        ));
-    }
-    Ok((owner.to_string(), name.to_string()))
-}
-
 async fn load_repo_candidates_pg(pool: &sqlx::PgPool) -> Vec<String> {
     crate::github::list_repos_pg(pool)
         .await
@@ -632,70 +617,6 @@ pub(crate) async fn cmd_intake_outbox_force_fail(id: i64, reason: &str) -> Resul
         .map_err(|e| format!("force_fail_and_retry_as_new(id={id}): {e}"))?;
     println!("force-failed intake_outbox row id={id}; new attempt inserted as id={new_id}");
     Ok(())
-}
-
-pub(crate) async fn cmd_github_sync(repo: Option<&str>) -> Result<(), String> {
-    let state = build_app_state(false).await?;
-    let repos = if let Some(repo) = repo.map(str::trim).filter(|repo| !repo.is_empty()) {
-        vec![repo.to_string()]
-    } else {
-        let pool = state
-            .pg_pool_ref()
-            .ok_or_else(|| "postgres pool unavailable for github sync".to_string())?;
-        crate::github::list_repos_pg(pool)
-            .await
-            .map_err(|e| format!("list registered repos: {e}"))?
-            .into_iter()
-            .filter(|repo| repo.sync_enabled)
-            .map(|repo| repo.id)
-            .collect::<Vec<_>>()
-    };
-
-    if repos.is_empty() {
-        return Err("no registered GitHub repos to sync".to_string());
-    }
-
-    let mut results = Vec::new();
-    let mut any_failed = false;
-    for repo_id in &repos {
-        let (owner, repo_name) = split_repo(repo_id)?;
-        let (status, Json(value)) = match crate::server::routes::github::sync_repo(
-            State(state.clone()),
-            Path((owner, repo_name)),
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(error) => error.into_json_response(),
-        };
-        if status.is_success() {
-            results.push(value);
-        } else {
-            any_failed = true;
-            results.push(json!({
-                "repo": repo_id,
-                "ok": false,
-                "status": status.as_u16(),
-                "error": extract_error_message(&value)
-                    .unwrap_or_else(|| format!("sync failed ({})", status.as_u16())),
-                "response": value,
-            }));
-        }
-    }
-
-    let value = json!({
-        "ok": !any_failed,
-        "repo_count": repos.len(),
-        "results": results,
-    });
-
-    print_json(&value);
-
-    if any_failed {
-        Err("one or more GitHub repos failed to sync".to_string())
-    } else {
-        Ok(())
-    }
 }
 
 async fn announce_http_for_cli(

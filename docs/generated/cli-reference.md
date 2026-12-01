@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 50
-- Commands including nested subcommands: 97
+- Top-level commands: 49
+- Commands including nested subcommands: 96
 
 ## Global options
 
@@ -49,7 +49,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
 | [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
 | [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session without HTTP server dependency |  |
-| [`agentdesk github-sync`](#agentdesk-github-sync) | Sync GitHub issues without HTTP server dependency |  |
 | [`agentdesk monitoring`](#agentdesk-monitoring) | Monitor status commands for Discord channels |  |
 | [`agentdesk monitoring start`](#agentdesk-monitoring-start) | Register or refresh a monitor status entry |  |
 | [`agentdesk monitoring stop`](#agentdesk-monitoring-stop) | Remove a monitor status entry |  |
@@ -406,16 +405,6 @@ Usage: `agentdesk force-kill [OPTIONS]`
 |---|---|---|---|
 | `--session-key <SESSION_KEY>` (required) | `String` |  | Session key |
 | `--retry` | flag |  | Requeue card after force-kill |
-
-## `agentdesk github-sync`
-
-Sync GitHub issues without HTTP server dependency
-
-Usage: `agentdesk github-sync [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--repo <REPO>` | `String` |  | Repository in owner/repo form. Omit to sync all registered sync-enabled repos. |
 
 ## `agentdesk monitoring`
 

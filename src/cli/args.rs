@@ -65,8 +65,6 @@ pub(crate) enum Commands {
     TurnLease(super::turn_lease::TurnLeaseArgs),
     /// Force-kill a session without HTTP server dependency
     ForceKill(ForceKillArgs),
-    /// Sync GitHub issues without HTTP server dependency
-    GithubSync(GithubSyncArgs),
     /// Monitor status commands for Discord channels
     Monitoring {
         #[command(subcommand)]
@@ -689,6 +687,7 @@ mod tests {
             "queue",
             "phase",
             "terminations",
+            "github-sync",
         ] {
             match Cli::try_parse_from(["agentdesk", name]) {
                 Err(error) if error.kind() == ErrorKind::InvalidSubcommand => {}
@@ -724,7 +723,6 @@ mod tests {
             "auto-queue",
             "turn-lease",
             "force-kill",
-            "github-sync",
             "monitoring",
             "intake-outbox",
             "discord",
