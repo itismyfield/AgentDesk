@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "47f04026cf6f961f467550c081af3ab6e597b03a",
+  "measured_at_sha": "c49a0f18d428694425844c75813ada28f2978535",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -216,6 +216,7 @@
         "src/cli/doctor/orchestrator.rs": 1,
         "src/cli/doctor/startup.rs": 2,
         "src/cli/utils.rs": 1,
+        "src/domain/atomic_write.rs": 1,
         "src/github/mod.rs": 1,
         "src/logging.rs": 1,
         "src/runtime_layout/legacy_migration.rs": 4,
