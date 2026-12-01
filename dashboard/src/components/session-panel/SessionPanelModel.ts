@@ -58,9 +58,9 @@ export function sessionStateText(s: DispatchedSession, tr: Translator): string {
 
 const PERSONA: Record<SessionDisplayState, PersonaState> = { working: "working", background: "waiting", resting: "idle", closed: "offline" };
 
-export function sessionPersona(s: DispatchedSession): { agent: Pick<Agent, "id" | "name" | "avatar_emoji" | "department_color">; state: PersonaState } {
+export function sessionPersona(s: DispatchedSession): { agent: Pick<Agent, "id" | "name" | "avatar_emoji">; state: PersonaState } {
   return {
-    agent: { id: s.id, name: s.name || s.session_key, avatar_emoji: s.avatar_emoji, department_color: s.department_color ?? null },
+    agent: { id: s.id, name: s.name || s.session_key, avatar_emoji: s.avatar_emoji },
     state: PERSONA[sessionState(s)],
   };
 }

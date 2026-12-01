@@ -15,7 +15,6 @@ function draftFixture(overrides: Partial<WizardDraft> = {}): WizardDraft {
     agentId: "adk-researcher",
     name: "Researcher",
     nameKo: "리서처",
-    departmentId: "",
     provider: "claude",
     channelId: "123456789012345678",
     promptTemplatePath: "~/.adk/release/config/agents/_shared.prompt.md",
@@ -204,11 +203,7 @@ describe("buildSetupBody / buildDuplicateBody", () => {
     expect(body.name_ko).toBe("Researcher");
   });
 
-  it("preserves department_id null when unset", () => {
-    const body = buildDuplicateBody(
-      draftFixture({ departmentId: "" }),
-      false,
-    );
-    expect(body.department_id).toBeNull();
+  it("omits retired department assignments when duplicating an agent", () => {
+    expect(buildDuplicateBody(draftFixture(), false)).not.toHaveProperty("department_id");
   });
 });

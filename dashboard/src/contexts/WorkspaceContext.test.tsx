@@ -16,7 +16,6 @@ const session = {
   id: "s1",
   session_key: "mac:session",
   name: "session",
-  department_id: null,
   linked_agent_id: null,
   provider: "codex",
   model: null,
@@ -50,7 +49,7 @@ describe("workspace session bootstrap", () => {
     root = createRoot(container);
     await act(async () => {
       root.render(
-        <WorkspaceProvider initialAgents={[]} initialDepartments={[]} initialSessions={null} pushNotification={() => {}}>
+        <WorkspaceProvider initialAgents={[]} initialSessions={null} pushNotification={() => {}}>
           <Probe />
         </WorkspaceProvider>,
       );

@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { Agent, Department, DispatchedSession, WSEvent } from "../types";
+import type { Agent, DispatchedSession, WSEvent } from "../types";
 import * as api from "../api/client";
 import { localeName, useI18n, type UiLanguage } from "../i18n";
 import { pollWhileVisible } from "../lib/pollWhileVisible";
@@ -31,7 +31,6 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 interface WorkspaceProviderProps {
   initialAgents: Agent[];
-  initialDepartments?: Department[];
   initialSessions?: DispatchedSession[] | null;
   pushNotification: (msg: string, level: "info" | "success" | "warning" | "error") => void;
   language?: string | null;

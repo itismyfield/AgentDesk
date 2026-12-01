@@ -2,22 +2,6 @@ import type { UiLanguage } from "../i18n";
 
 export type { UiLanguage };
 
-// Department
-export interface Department {
-  id: string;
-  name: string;
-  name_ko: string;
-  name_ja?: string | null;
-  name_zh?: string | null;
-  icon: string;
-  color: string;
-  description: string | null;
-  prompt: string | null;
-  sort_order: number;
-  created_at: number;
-  agent_count?: number;
-}
-
 export type AgentStatus = "idle" | "working" | "break" | "offline";
 export type CliProvider =
   | "claude"
@@ -38,8 +22,6 @@ export interface Agent {
   name_ko: string;
   name_ja?: string | null;
   name_zh?: string | null;
-  department_id: string | null;
-  department?: Department;
   acts_as_planning_leader?: number | null;
   cli_provider?: CliProvider;
   role_id?: string | null;
@@ -48,9 +30,6 @@ export interface Agent {
   agentdesk_working_count?: number;
   current_thread_channel_id?: string | null;
   workflow_pack_key?: string | null;
-  department_name?: string | null;
-  department_name_ko?: string | null;
-  department_color?: string | null;
   avatar_emoji: string;
   personality: string | null;
   system_prompt?: string | null;
@@ -104,7 +83,6 @@ export interface Task {
   id: string;
   title: string;
   description: string | null;
-  department_id: string | null;
   assigned_agent_id: string | null;
   assigned_agent?: Agent;
   agent_name?: string | null;
@@ -220,7 +198,6 @@ export interface SubTask {
   assigned_agent_id: string | null;
   blocked_reason: string | null;
   cli_tool_use_id: string | null;
-  target_department_id?: string | null;
   delegated_task_id?: string | null;
   created_at: number;
   completed_at: number | null;
@@ -239,13 +216,7 @@ export interface SkillCatalogEntry {
 
 // WebSocket Events
 //
-// #2050 P1/P2 finding 1 — keep this union aligned with events the server
-// actually broadcasts. The 11 events removed below (task_update,
-// subtask_update, departments_changed, offices_changed, new_message,
-// announcement, cli_output, cli_usage_update, cross_dept_delivery,
-// ceo_office_call, chat_stream, task_report) had no server emit path and
-// existed only as dead-code handlers in dashboard contexts. Polling
-// fallbacks in App.tsx / context providers cover the remaining state.
+// Keep this union aligned with the events the server broadcasts.
 export type WSEventType =
   | "agent_status"
   | "agent_created"
@@ -352,7 +323,6 @@ export interface DispatchedSession {
   session_key: string;
   instance_id?: string | null;
   name: string | null;
-  department_id: string | null;
   linked_agent_id: string | null;
   agent_id?: string | null;
   inferred_linked_agent?: boolean;
@@ -365,9 +335,6 @@ export interface DispatchedSession {
   tokens: number;
   connected_at: number;
   last_seen_at: number | null;
-  department_name?: string | null;
-  department_name_ko?: string | null;
-  department_color?: string | null;
   thread_channel_id?: string | null;
   resolved_thread_channel_id?: string | null;
   guild_id?: string | null;
