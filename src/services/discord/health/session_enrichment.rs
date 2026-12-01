@@ -1033,25 +1033,23 @@ mod tests {
     // must pick the watcher's side of that split.
     #[test]
     fn transcript_discovery_prefers_the_live_watcher_over_the_inflight_row() {
-        assert_eq!(
-            transcript_discovery_path(Some(NATIVE_TRANSCRIPT), Some(WRAPPER_TRANSCRIPT)),
-            Some(NATIVE_TRANSCRIPT)
-        );
+        for (watcher, row, expected) in [
+            (
+                Some(NATIVE_TRANSCRIPT),
+                Some(WRAPPER_TRANSCRIPT),
+                Some(NATIVE_TRANSCRIPT),
+            ),
+            (None, Some(WRAPPER_TRANSCRIPT), Some(WRAPPER_TRANSCRIPT)),
+            (Some(NATIVE_TRANSCRIPT), None, Some(NATIVE_TRANSCRIPT)),
+            (None, None, None),
+        ] {
+            assert_eq!(
+                transcript_discovery_path(watcher, row),
+                expected,
+                "{watcher:?}, {row:?}"
+            );
+        }
     }
-    #[test]
-    fn transcript_discovery_falls_back_to_the_inflight_row_and_then_to_nothing() {
-        assert_eq!(
-            transcript_discovery_path(None, Some(WRAPPER_TRANSCRIPT)),
-            Some(WRAPPER_TRANSCRIPT),
-            "a channel with no live watcher still discovers the row's transcript"
-        );
-        assert_eq!(
-            transcript_discovery_path(Some(NATIVE_TRANSCRIPT), None),
-            Some(NATIVE_TRANSCRIPT)
-        );
-        assert_eq!(transcript_discovery_path(None, None), None);
-    }
-
     #[derive(Clone)]
     struct CapturingWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
