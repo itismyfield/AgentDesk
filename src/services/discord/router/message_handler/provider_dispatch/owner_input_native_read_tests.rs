@@ -120,15 +120,24 @@ enum Read {
     Unlooked,
     UnsettledBootInput,
     RestartedRow,
+    MarkedRow,
+    EarlierBound,
 }
 
-async fn start_meets(id: u64, case: Read) {
+use crate::services::session_host::herdr_socket_rig_tests as herdr;
+async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
     const ORIGIN: &str = "G-native-read";
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let rig = IntakeRig::turn_start_stored(id, pool.clone(), ORIGIN).await;
+    let mut rig = IntakeRig::turn_start_stored(id, pool.clone(), ORIGIN).await;
+    if host.is_some() {
+        Arc::get_mut(&mut rig.shared)
+            .unwrap()
+            .restart
+            .current_generation = 5;
+    }
     let early = matches!(
         case,
         Read::Early | Read::Nameless | Read::Registered | Read::Unlooked
@@ -229,13 +238,54 @@ async fn start_meets(id: u64, case: Read) {
         db.drop().await;
         return;
     }
-    if matches!(case, Read::ReadyTail | Read::CachedSource) {
+    if matches!(
+        case,
+        Read::ReadyTail | Read::CachedSource | Read::MarkedRow | Read::EarlierBound
+    ) {
+        if case == Read::MarkedRow {
+            RecoveryHold::install(&rig, case).await;
+        }
+        let earlier = match host {
+            Some(host) => Some(
+                super::super::super::start_wait::tests::Orphan::install_bound(
+                    &rig.shared,
+                    rig.channel,
+                    host,
+                )
+                .await,
+            ),
+            None => None,
+        };
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
         crate::services::discord::queue_io::input_owner::drive::wake(drive);
+        if let Some((orphan, _)) = &earlier {
+            assert_eq!(
+                next_settle(&mut settled, &rig.trace).await,
+                Err(START_WAITS.into())
+            );
+            orphan.lose_pane();
+            // One full held-watch interval with the provider still alive must preserve the row.
+            assert!(
+                tokio::time::timeout(Duration::from_secs(3), settled.recv())
+                    .await
+                    .is_err()
+            );
+            assert!(events(&rig.renderer).is_empty());
+            assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
+            orphan.assert_bound().await;
+            orphan.exit_provider();
+            assert!(native_prepare::boot_ready(&rig.shared, rig.channel).await);
+        }
         runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        if let Some((orphan, _)) = earlier {
+            orphan.assert_bound().await;
+        }
+        if case == Read::MarkedRow {
+            assert_eq!(origin_receipts(&pool, MARKED_ORIGIN).await, ["completed"]);
+        }
         if case == Read::CachedSource {
             assert_eq!(
                 fs::read_to_string(shim.dir.join("cwds")).unwrap().trim(),
@@ -425,6 +475,8 @@ async fn runs_once(
 use crate::services::discord::{inflight, turn_finalizer::native_prepare};
 use crate::services::tui_input::human_frame::history::v2::native_support::Fixture as NativeFixture;
 
+const MARKED_ORIGIN: &str = "previous-marked-input";
+
 enum RecoveryHold {
     Boot(Box<NativeFixture>),
     Row,
@@ -466,10 +518,14 @@ impl RecoveryHold {
         row.turn_nonce = Some("earlier-turn".into());
         row.hosted_execution_nonce = Some("earlier-execution".into());
         row.born_generation = 1;
-        row.terminal_receipt = Some(inflight::TerminalReceiptStamp {
-            outcome: crate::db::turns::TerminalOutcome::Completed,
-            confirmed_at: chrono::Utc::now(),
-        });
+        if case == Read::MarkedRow {
+            row.input_origin_ids.push(MARKED_ORIGIN.to_string());
+        }
+        row.terminal_receipt =
+            (case == Read::MarkedRow).then_some(inflight::TerminalReceiptStamp {
+                outcome: crate::db::turns::TerminalOutcome::Completed,
+                confirmed_at: chrono::Utc::now(),
+            });
         inflight::save_inflight_state_create_new(&row).unwrap();
         assert!(discord::recovery_engine::herdr_row_end::owner::holds_rest(
             &ProviderKind::Claude,
@@ -520,6 +576,23 @@ impl RecoveryHold {
                 );
             }
             Self::Row => {
+                // Another owner finishes the previously unmarked row after the first hold.
+                let provider = &rig.shared.provider;
+                let row = inflight::load_inflight_state_read_only(provider, id).unwrap();
+                let stamp = inflight::TerminalReceiptStamp {
+                    outcome: crate::db::turns::TerminalOutcome::Completed,
+                    confirmed_at: chrono::Utc::now(),
+                };
+                assert_eq!(
+                    inflight::stamp_terminal_receipt_if_matches_identity(
+                        provider,
+                        id,
+                        &inflight::InflightTurnIdentity::from_state(&row),
+                        row.turn_nonce.as_deref(),
+                        stamp
+                    ),
+                    inflight::GuardedSaveOutcome::Saved
+                );
                 assert!(
                     discord::receipt_settle::settle_marked_row(
                         &rig.shared,
@@ -557,12 +630,42 @@ async fn a_start_behind_a_restarted_herdr_row_is_delivered_once_it_settles_pg() 
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i8457r_marked_row_is_settled_by_the_waiting_start_pg() {
+    native_read_pg(
+        "i8457r_marked_row_is_settled_by_the_waiting_start_pg",
+        8_457_103,
+        Read::MarkedRow,
+    )
+    .await;
+}
+
+#[test]
+fn i8457r_a_bound_provider_exits_without_retire_and_the_waiting_start_is_delivered_pg() {
+    if !creator_child(concat!(
+        module_path!(),
+        "::i8457r_a_bound_provider_exits_without_retire_and_the_waiting_start_is_delivered_pg"
+    )) {
+        return;
+    }
+    let host = herdr::HerdrRig::start();
+    let _registry = host.registry_on_this_thread();
+    let install = host.thread_installer(herdr::NODE, herdr::KEY, host.socket(), herdr::SESSION);
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(install)
+        .build()
+        .unwrap()
+        .block_on(start_meets(8_457_104, Read::EarlierBound, Some(host)));
+}
+
 /// Runs `start_meets` in its own child process, as its tmux and Postgres fixtures need.
 async fn native_read_pg(name: &str, id: u64, case: Read) {
     let test =
         "services::discord::router::message_handler::provider_dispatch::owner_input::tests::";
     if creator_child(&format!("{test}rollback::native_read::{name}")) {
-        start_meets(id, case).await;
+        start_meets(id, case, None).await;
     }
 }
 

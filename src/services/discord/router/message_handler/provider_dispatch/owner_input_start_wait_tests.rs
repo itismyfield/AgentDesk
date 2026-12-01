@@ -192,7 +192,7 @@ enum Row {
 }
 
 /// The unproven records an earlier process left on one channel.
-struct Orphan {
+pub(crate) struct Orphan {
     channel: u64,
     nonce: String,
     owner: String,
@@ -205,6 +205,15 @@ struct Orphan {
 
 impl Orphan {
     fn new(root: &std::path::Path, channel: u64, pool: &sqlx::PgPool) -> Self {
+        Self::with_host(root, channel, pool, herdr::HerdrRig::start())
+    }
+
+    fn with_host(
+        root: &std::path::Path,
+        channel: u64,
+        pool: &sqlx::PgPool,
+        rig: herdr::HerdrRig,
+    ) -> Self {
         let make = crate::services::discord::make_shared_data_for_tests_with_storage;
         Self {
             channel,
@@ -213,9 +222,56 @@ impl Orphan {
             token: make(None).token_hash.clone(),
             history: Registry::at(root.join("injected_frames.json")),
             records: Vec::new(),
-            rig: herdr::HerdrRig::start(),
+            rig,
             pool: pool.clone(),
         }
+    }
+
+    /// A live Bound execution holds an unsettled input in this already running owner.
+    pub(crate) async fn install_bound(
+        shared: &Shared,
+        channel: ChannelId,
+        host: herdr::HerdrRig,
+    ) -> (Self, InjectedPresenceGuard) {
+        let root = crate::config::runtime_root().unwrap();
+        let mut orphan =
+            Self::with_host(&root, channel.get(), shared.pg_pool.as_ref().unwrap(), host);
+        let (token, nonce) = (shared.token_hash.clone(), orphan.nonce.clone());
+        orphan.leave(&root, ("herdr", &token, &nonce));
+        orphan.seed(&MATCH).await;
+        orphan.mark("spawn_nonce", &nonce);
+        let session = InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Missing);
+        native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
+            .await
+            .unwrap()
+            .restore(shared)
+            .await
+            .unwrap();
+        assert!(!native_prepare::boot_ready(shared, channel).await);
+        (orphan, session)
+    }
+
+    pub(crate) fn lose_pane(&self) {
+        self.rig.show_panes(&[]);
+    }
+    pub(crate) fn exit_provider(&self) {
+        self.rig.exists(herdr::PROVIDER, false);
+    }
+
+    pub(crate) async fn assert_bound(&self) {
+        let rows::HostedLookup::Found(row) = self.lookup().await else {
+            panic!("lost earlier row")
+        };
+        assert!(matches!(row.record, rows::HostedRecord::Known(ref stored)
+            if stored.state == HostedState::Bound && stored.execution_nonce == self.nonce));
+        let (ns, ticket) = &self.records[0];
+        assert!(
+            !self
+                .history
+                .native_settlement(ns, ticket)
+                .unwrap()
+                .cleanup_complete
+        );
     }
 
     /// An attempt `nonce`'s execution on `host` took under `token` and left with no outcome.
@@ -747,4 +803,101 @@ async fn a_lost_answer_of_the_unsettled_inputs_holds_the_gate() {
         let ready = native_prepare::boot_ready(&shared, ChannelId::new(850_091)).await;
         assert_eq!(ready, answers);
     }
+}
+
+/// A preclaim hold must ask the input owner to start the absent server and examine the row.
+/// Its later end check sees the busy actor and keeps both the row and that turn.
+#[tokio::test(flavor = "current_thread")]
+async fn i8457r_an_unmarked_row_requests_its_absent_server_and_keeps_a_busy_turn() {
+    use crate::services::discord::{self, inflight};
+    use crate::services::session_host::autostart::spawn::ensured_on_this_thread;
+    use poise::serenity_prelude::{MessageId, UserId};
+    use std::sync::Arc;
+    use std::time::Duration;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = ChannelId::new(8_457_105);
+    let id = channel.get();
+    let _hosts = crate::config::session_hosts::force_for_test(Some("node"), &[(id, "node")])
+        .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+    let generation = discord::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    let mut shared = discord::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 5;
+    let endpoint =
+        discord::recovery_engine::herdr_server_replaced::local_endpoint(&shared, id).unwrap();
+    assert!(!std::path::Path::new(&endpoint.socket_addr).exists());
+    let provider = ProviderKind::Claude;
+    let name = provider.build_tmux_session_name("earlier-unmarked");
+    let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(marker, "herdr").unwrap();
+    let mut row = inflight::InflightTurnState::new(
+        provider.clone(),
+        id,
+        None,
+        1,
+        2,
+        3,
+        "earlier turn".into(),
+        None,
+        Some(name),
+        None,
+        None,
+        0,
+    );
+    row.born_generation = 1;
+    row.turn_nonce = Some("earlier-turn".into());
+    inflight::save_inflight_state_create_new(&row).unwrap();
+    let read = || inflight::load_inflight_state_read_only(&provider, id).unwrap();
+    let before = read();
+    assert!(before.terminal_receipt.is_none());
+    let mailbox = shared.mailbox(channel);
+    let busy = Arc::new(crate::services::provider::CancelToken::new());
+    let transition = shared
+        .session_transition_locks
+        .lock(channel)
+        .lock_owned()
+        .await;
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let sub = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let _capture = tracing::subscriber::set_default(sub);
+    let ensured = ensured_on_this_thread();
+    let context = json!({"origin":"headless"});
+    let wait = super::super::start_waits(&shared, channel, &context).await;
+    assert_eq!(wait.cause(), Some(Screen::Unknown));
+    // A new actor takes the channel between the input's request and the end task's guarded check.
+    mailbox
+        .restore_active_turn(busy.clone(), UserId::new(7), MessageId::new(9))
+        .await;
+    drop(transition);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if String::from_utf8_lossy(&logs.0.lock().unwrap()).contains("actor_mailbox") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("input did not request the row end");
+    assert_eq!(
+        ensured_on_this_thread() - ensured,
+        2,
+        "demand and the Input request each asked for the absent server"
+    );
+    assert_eq!(read().turn_nonce, before.turn_nonce);
+    assert_eq!(read().save_generation, before.save_generation);
+    assert!(Arc::ptr_eq(
+        &busy,
+        &mailbox.cancel_token().await.unwrap().unwrap()
+    ));
 }
