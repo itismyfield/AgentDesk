@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 54
-- Commands including nested subcommands: 102
+- Top-level commands: 53
+- Commands including nested subcommands: 101
 
 ## Global options
 
@@ -81,7 +81,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk dispatch list`](#agentdesk-dispatch-list) | List active dispatches |  |
 | [`agentdesk dispatch retry`](#agentdesk-dispatch-retry) | Retry a dispatch for a card |  |
 | [`agentdesk dispatch redispatch`](#agentdesk-dispatch-redispatch) | Redispatch a card |  |
-| [`agentdesk resume`](#agentdesk-resume) | Resume a stuck kanban card from its current state |  |
 | [`agentdesk advance`](#agentdesk-advance) | Complete pending dispatch and advance to review |  |
 | [`agentdesk queue`](#agentdesk-queue) | Show auto-queue status with thread links | deprecated |
 | [`agentdesk query`](#agentdesk-query) | Unified queue + dispatch + phase-gate inspection (issue #2651). |  |
@@ -792,18 +791,6 @@ Usage: `agentdesk dispatch redispatch <CARD_ID>`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `<CARD_ID>` | `String` |  | Kanban card ID |
-
-## `agentdesk resume`
-
-Resume a stuck kanban card from its current state
-
-Usage: `agentdesk resume [OPTIONS] <CARD_ID>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<CARD_ID>` | `String` |  | Card ID or GitHub issue number |
-| `--force` | flag |  | Force resume (bypass guards for manual-intervention states) |
-| `--reason <REASON>` | `String` |  | Reason for audit log |
 
 ## `agentdesk advance`
 

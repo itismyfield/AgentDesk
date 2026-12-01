@@ -7,8 +7,8 @@ use super::args::{
     DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs,
     DoctorProfileArg, ForceKillArgs, GithubSyncArgs, IntakeOutboxAction, IsmcptoolArgs,
     MonitoringAction, PhaseAction, PhaseArgs, QueryAction, QueryArgs, QwenTmuxWrapperArgs,
-    ReportProvider, RestartDcserverArgs, ResumeArgs, ReviewDecisionArgs, ReviewVerdictArgs,
-    SendArgs, SendToAgentArgs, ShowAction, TerminationsArgs, TmuxWrapperArgs,
+    ReportProvider, RestartDcserverArgs, ReviewDecisionArgs, ReviewVerdictArgs, SendArgs,
+    SendToAgentArgs, ShowAction, TerminationsArgs, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -80,7 +80,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::CherryMerge(_)
         | Commands::Status
         | Commands::Dispatch(..)
-        | Commands::Resume(_)
         | Commands::Advance(_)
         | Commands::Queue
         | Commands::Query(_)
@@ -550,15 +549,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 !args.no_activate,
             ),
         }),
-        Commands::Resume(ResumeArgs {
-            card_id,
-            force,
-            reason,
-        }) => exit_for_cli(super::client::cmd_resume(
-            &card_id,
-            force,
-            reason.as_deref(),
-        )),
         Commands::Agents => exit_for_cli(super::client::cmd_agents()),
         Commands::Advance(AdvanceArgs { issue_number }) => {
             let invoke = super::client::cmd_advance(&issue_number, json);

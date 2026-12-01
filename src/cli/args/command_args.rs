@@ -333,18 +333,6 @@ pub(crate) struct AddmcptoolArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct ResumeArgs {
-    /// Card ID or GitHub issue number
-    pub(crate) card_id: String,
-    /// Force resume (bypass guards for manual-intervention states)
-    #[arg(long)]
-    pub(crate) force: bool,
-    /// Reason for audit log
-    #[arg(long)]
-    pub(crate) reason: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct AdvanceArgs {
     /// GitHub issue number
     pub(crate) issue_number: String,

@@ -109,8 +109,6 @@ pub(crate) enum Commands {
     Status,
     /// Dispatch operations
     Dispatch(DispatchArgs),
-    /// Resume a stuck kanban card from its current state
-    Resume(ResumeArgs),
     /// Complete pending dispatch and advance to review
     Advance(AdvanceArgs),
     /// Show auto-queue status with thread links
@@ -704,7 +702,7 @@ mod tests {
     #[test]
     fn removed_top_level_commands_are_rejected_by_clap() {
         let mut recognized = Vec::new();
-        for name in ["review-recover-target", "cards"] {
+        for name in ["review-recover-target", "cards", "resume"] {
             match Cli::try_parse_from(["agentdesk", name]) {
                 Err(error) if error.kind() == ErrorKind::InvalidSubcommand => {}
                 _ => recognized.push(name),
@@ -755,7 +753,6 @@ mod tests {
             "addmcptool",
             "status",
             "dispatch",
-            "resume",
             "advance",
             "queue",
             "query",
