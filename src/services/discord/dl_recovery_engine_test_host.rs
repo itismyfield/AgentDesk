@@ -871,6 +871,78 @@ mod custody_notice_drain_tests {
         assert_input_notice_replaced_by_output(false).await;
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn delivered_input_does_not_withdraw_another_nodes_output_notice_pg() {
+        use crate::domain::bot_role::UtilityBotRole;
+        use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+        use crate::services::discord::session_notice_delivery::register_test_provider;
+        use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+        use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+        let (env, db, pool) = harness("remote output notice with delivered input")
+            .await
+            .expect("mandatory PostgreSQL fixture");
+        let channel = 72_280_700;
+        let mock = Discord::new().await;
+        let registry = mock.registry().await;
+        let http = registry
+            .utility_bot_http_clone(UtilityBotRole::Notify)
+            .await
+            .unwrap();
+        let _provider =
+            register_test_provider(&registry, CLAUDE.as_str(), channel, http, pool.clone()).await;
+        let turn = tui_direct(&env, channel, true);
+        preserve_before_boot_reap(&env.dir(), &CLAUDE);
+        let [output] = notices(&custody(&env), &CLAUDE).try_into().unwrap();
+        let output_warning = "출력 일부가 전달되지 않았을 수 있음";
+        assert!(output.text.contains(output_warning));
+        assert_eq!(
+            enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await,
+            1
+        );
+
+        let follower = tempfile::tempdir().unwrap();
+        let shared = Arc::new(pool.clone());
+        env.with_root(follower.path(), async {
+            let runtime = follower.path().join("runtime");
+            native_attempt(&runtime, channel, "refused", NativeOutcome::NotSent);
+            let [input] = notices(&runtime.join("discord_custody/claude"), &CLAUDE)
+                .try_into()
+                .unwrap();
+            assert_eq!(input.session, output.session);
+            assert!(input.text.contains("이 턴의 입력이 전달되지 않았습니다"));
+            let path = runtime.join("injected_frames.json");
+            let target = serde_json::json!({
+                "host": "herdr", "owner": "fixture-pane", "execution_nonce": path
+            });
+            let receipt = Fixture::at_message(path, channel, turn.user_msg_id, false, target);
+            assert!(
+                receipt
+                    .history
+                    .record_native_outcome(
+                        "native-fixture",
+                        &receipt.ticket,
+                        &Fixture::outcome(Disposition::Executed),
+                    )
+                    .unwrap()
+            );
+            assert_eq!(
+                drain_message_outbox_once(&shared, &registry, "remote-send-output").await,
+                1
+            );
+        })
+        .await;
+        let entries = rows(&pool).await;
+        let posts = mock.posts();
+        finish(db, pool).await;
+
+        let [entry] = entries.try_into().unwrap();
+        assert_eq!(entry.6, "sent");
+        assert_eq!(entry.5, output.text);
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1["content"].as_str().unwrap().contains(output_warning));
+    }
+
     // Contract: once a follower delivers a message, its kept refused copy raises no input notice and a
     // queued one is cancelled before send; undelivered input and lost output keep their notices.
     #[cfg(unix)]
