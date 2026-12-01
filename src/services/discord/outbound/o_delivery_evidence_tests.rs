@@ -2042,3 +2042,27 @@ async fn pieces_split_at_paragraph_and_list_edges_are_confirmed_and_prove_the_ep
     let proof = episode(&f.root, None, &*f.port, &plan, deadline).await;
     assert!(proof.is_some(), "every piece is proven");
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn an_empty_code_block_after_a_blank_line_is_covered_to_the_body_end() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let body = format!("{}\n\n```\n\n```\n{}", "A".repeat(1988), "B".repeat(2000));
+    let plan = Fixture::trimmed(744601, &[&body]).await.plan();
+    let last = plan.pieces.last().unwrap();
+    assert_eq!((last.index, last.body_end), (3, body.len()));
+}
+
+/// The split strips one LF, so the next code piece opens with the blank line inside its fence.
+#[cfg(test)]
+#[tokio::test]
+async fn a_code_piece_continued_at_a_blank_line_is_covered_to_the_body_end() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let body = format!("```text\n{}\n\n{}\n```", "x".repeat(1981), "y".repeat(100));
+    let plan = Fixture::trimmed(744602, &[&body]).await.plan();
+    let last = plan.pieces.last().unwrap();
+    assert!(last.payload.starts_with("```text\n\ny"), "{}", last.payload);
+    assert_eq!((last.index, last.body_end), (1, body.len()));
+}
