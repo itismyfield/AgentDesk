@@ -587,7 +587,7 @@ mod leader_takeover_tests {
         let url = format!("postgres://fixture@{}/unused", store.local_addr().unwrap());
         let mut config = crate::config::Config::default();
         config.policies.hot_reload = false;
-        let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+        let engine = crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap();
         let mut registry = SupervisedWorkerRegistry::new(
             config,
             engine,
