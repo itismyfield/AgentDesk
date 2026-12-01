@@ -1,65 +1,8 @@
+pub(crate) use super::test_support::Fixture;
 use super::*;
 use filetime::{FileTime, set_file_mtime};
 use std::io::{Cursor, Write};
 
-pub(crate) struct Fixture {
-    pub(in crate::services::session_resume) root: tempfile::TempDir,
-    pub(crate) home: PathBuf,
-    pub(crate) current: PathBuf,
-    pub(crate) sibling: PathBuf,
-}
-impl Fixture {
-    pub(crate) fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let current = root.path().join("claude-adk-cc-20260101-000001");
-        let sibling = root.path().join("claude-adk-cc-20260101-000002");
-        fs::create_dir_all(&current).unwrap();
-        fs::create_dir_all(&sibling).unwrap();
-        Self {
-            root,
-            home,
-            current,
-            sibling,
-        }
-    }
-    pub(crate) fn transcript(&self, cwd: &Path, id: &str, contents: &str, mtime: i64) -> PathBuf {
-        self.transcript_in(&self.home, cwd, id, contents, mtime)
-    }
-    fn transcript_in(
-        &self,
-        home: &Path,
-        cwd: &Path,
-        id: &str,
-        contents: &str,
-        mtime: i64,
-    ) -> PathBuf {
-        let dir = claude_project_dir_candidates_for_cwd(cwd, Some(home))
-            .unwrap()
-            .remove(0);
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{id}.jsonl"));
-        fs::write(&path, contents).unwrap();
-        set_file_mtime(&path, FileTime::from_unix_time(mtime, 0)).unwrap();
-        path
-    }
-    pub(crate) fn choices(
-        &self,
-        current: Option<&str>,
-        live: &HashSet<String>,
-        partial: &str,
-    ) -> Vec<ResumeChoice> {
-        choices(
-            self.current.to_str().unwrap(),
-            current,
-            live,
-            Some(&self.home),
-            &[],
-            partial,
-            Instant::now() + Duration::from_secs(2),
-        )
-    }
-}
 /// Run `body` with this thread's log events captured as plain text.
 fn logged<T>(body: impl FnOnce() -> T) -> (T, String) {
     #[derive(Clone, Default)]

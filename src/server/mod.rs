@@ -2616,7 +2616,7 @@ mod control_plane_auth_tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: None,
-            engine: crate::engine::PolicyEngine::new(&config).expect("test policy engine"),
+            engine: crate::ke_engine_test_host::policy_engine(&config).expect("test policy engine"),
             config: Arc::new(config),
             broadcast_tx: tx,
             batch_buffer: buf,

@@ -273,24 +273,9 @@ mod scan_fault {
         Entry,
     }
 
-    type Fault = (PathBuf, Point, io::ErrorKind);
+    pub(super) type Fault = (PathBuf, Point, io::ErrorKind);
     thread_local! {
-        static ARMED: RefCell<Option<Fault>> = const { RefCell::new(None) };
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) struct Guard(Option<Fault>);
-
-    #[cfg(test)]
-    pub(super) fn arm(dir: &Path, point: Point, kind: io::ErrorKind) -> Guard {
-        Guard(ARMED.with(|armed| armed.replace(Some((dir.to_owned(), point, kind)))))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            ARMED.with(|armed| armed.replace(self.0.take()));
-        }
+        pub(super) static ARMED: RefCell<Option<Fault>> = const { RefCell::new(None) };
     }
 
     pub(super) fn take(dir: &Path, point: Point) -> Option<io::Error> {

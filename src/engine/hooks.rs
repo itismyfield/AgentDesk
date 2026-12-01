@@ -69,7 +69,7 @@ impl Hook {
 
     /// Parse a hook name string back into a Hook variant.
     /// Accepts both PascalCase (YAML: "OnCardTransition") and camelCase (JS: "onCardTransition").
-    pub fn from_str(s: &str) -> Option<Hook> {
+    pub(crate) fn from_str(s: &str) -> Option<Hook> {
         Hook::all()
             .iter()
             .find(|h| h.js_name() == s || h.yaml_name() == s)

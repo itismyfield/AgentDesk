@@ -559,7 +559,7 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     engine_config.policies.hot_reload = false;
     let tx = crate::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
-        crate::engine::PolicyEngine::new(&engine_config).unwrap(),
+        crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         crate::config::Config::default(),
         tx.clone(),
         crate::eventbus::spawn_batch_flusher(tx),
@@ -846,7 +846,7 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
         engine_config.policies.hot_reload = false;
         let tx = crate::eventbus::new_broadcast();
         let app = crate::server::routes::api_router_with_pg(
-            crate::engine::PolicyEngine::new(&engine_config).unwrap(),
+            crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
             crate::config::Config::default(),
             tx.clone(),
             crate::eventbus::spawn_batch_flusher(tx),

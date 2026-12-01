@@ -9,7 +9,7 @@ use sqlx::migrate::Migrator;
 use std::borrow::Cow;
 
 async fn migrate_through(pool: &PgPool, last_version: i64) {
-    let all = sqlx::migrate!("./migrations/postgres");
+    let all = sqlx::migrate!("../../migrations/postgres");
     let migrations: Vec<_> = all
         .iter()
         .filter(|migration| migration.version <= last_version)

@@ -132,7 +132,7 @@ use crate::services::engine_runtime::health_port::{SlotRowGuard, SlotRuntimeHeal
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleasedSlot {
     pub agent_id: String,
-    pub(crate) slot_index: i64,
+    pub slot_index: i64,
 }
 
 /// One durable unit of post-commit cleanup.
@@ -179,7 +179,7 @@ pub struct RunCleanupDrainOutcome {
 /// went through the wrapper. Every route to an emit is now counted, so the test
 /// name is true of the code rather than of one call site.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use crate::dispatch::emit_probe;
+pub use crate::dispatch::emit_probe;
 
 /// What `record_task_failure_pg` managed to write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -186,7 +186,7 @@ def canonical_owners(sources: dict[Path, str]) -> set[str]:
         (function(env, "set_agentdesk_root_for_test"), f"TestEnvVarGuard::set_path({ROOT},path)"),
         (compact(config), "usetest_env::{TestEnvVarGuard,TestRuntimeRootGuard,set_agentdesk_root_for_test}"),
     ]
-    declaration = f"#[path={SUPPORT_PATH}]pub(crate)modtest_support;"
+    declaration = f"#[path={SUPPORT_PATH}]pubmodtest_support;"
     test_gates = ("#[cfg(test)]", f"#[cfg(any(test,feature={TEST_SUPPORT_FEATURE}))]")
     orchestrator = compact(sources[Path("src/services/turn_orchestrator.rs")])
     if not any(gate + declaration in orchestrator for gate in test_gates):

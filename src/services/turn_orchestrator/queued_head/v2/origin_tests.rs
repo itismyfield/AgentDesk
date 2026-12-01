@@ -392,7 +392,7 @@ async fn an_owed_terminal_outranks_a_running_row_naming_the_same_origin_pg() {
     let config = crate::config::Config::default();
     let broadcast = crate::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
-        crate::engine::PolicyEngine::new(&config).unwrap(),
+        crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config,
         broadcast.clone(),
         crate::eventbus::spawn_batch_flusher(broadcast),

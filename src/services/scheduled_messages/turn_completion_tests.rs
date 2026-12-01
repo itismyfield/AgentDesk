@@ -5,7 +5,7 @@ use crate::db::scheduled_messages as db;
 /// scheduler leaves it right before the agent turn runs.
 pub struct LaunchedDelivery {
     pub message_id: String,
-    pub(crate) delivery_id: String,
+    pub delivery_id: String,
 }
 
 /// Seed a due agent message (a snapshot one when `snapshot`), claim it and

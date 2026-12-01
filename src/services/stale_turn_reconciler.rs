@@ -20,7 +20,7 @@ pub(crate) use policy_maintenance::{PolicyMaintenanceIo, maintain_policy_session
 #[cfg(any(test, feature = "test-support"))]
 use test_barriers::await_stale_sweep_apply_barrier;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use test_barriers::{
+pub use test_barriers::{
     StaleSweepApplyBarrier, StaleSweepApplyBarrierPoint, install_stale_sweep_apply_barrier,
 };
 

@@ -18,7 +18,7 @@ mod effort_continue;
 pub mod hold_notice;
 mod migration;
 pub mod origin;
-pub(crate) mod projection;
+pub mod projection;
 mod readiness_hold;
 mod refused;
 mod retained;

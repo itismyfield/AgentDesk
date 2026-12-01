@@ -8,7 +8,7 @@ const PAGE_LIMIT: usize = 64;
 const EPOCH_DELAY: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Source {
+pub enum Source {
     Row,
     Report,
     Inventory,
@@ -24,7 +24,7 @@ impl Source {
     }
 }
 
-pub(crate) struct Visit<'a, T> {
+pub struct Visit<'a, T> {
     pub value: &'a T,
     source: Source,
     ordinal: u64,
@@ -45,16 +45,13 @@ impl<T> Visit<'_, T> {
     }
 }
 
-pub(crate) struct Page<'a, T> {
+pub struct Page<'a, T> {
     entries: Vec<Visit<'a, T>>,
     lease: Option<Arc<AtomicUsize>>,
 }
 
 impl<T> Page<'_, T> {
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &Visit<'_, T>> {
+    pub fn iter(&self) -> impl Iterator<Item = &Visit<'_, T>> {
         self.entries.iter()
     }
 }

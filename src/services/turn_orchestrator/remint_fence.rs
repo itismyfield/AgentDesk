@@ -161,11 +161,6 @@ impl FenceCell {
     pub(super) fn snapshot(&self) -> FenceSnapshot {
         self.with(|fence| (fence.raised, fence.latest_started.clone()))
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
 }
 
 impl ChannelMailboxRegistry {
@@ -179,19 +174,26 @@ impl ChannelMailboxRegistry {
     pub fn remint_fence_cells(&self) -> usize {
         self.remint_fences.len()
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn fence_cell_for_test(&self, channel_id: ChannelId) -> Option<FenceCell> {
-        self.remint_fences
-            .get(&channel_id)
-            .map(|cell| cell.value().clone())
-    }
 }
 
 #[cfg(test)]
 mod remint_fence_tests {
     use super::super::*;
     use super::*;
+
+    impl FenceCell {
+        fn ptr_eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    impl ChannelMailboxRegistry {
+        fn fence_cell_for_test(&self, channel_id: ChannelId) -> Option<FenceCell> {
+            self.remint_fences
+                .get(&channel_id)
+                .map(|cell| cell.value().clone())
+        }
+    }
 
     fn episode_token(nonce: &str) -> Arc<CancelToken> {
         Arc::new(CancelToken::from_persisted_turn_nonce(Some(

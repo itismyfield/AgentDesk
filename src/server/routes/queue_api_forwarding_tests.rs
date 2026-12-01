@@ -20,7 +20,7 @@ pub(crate) fn app_with(
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = AppState {
         pg_pool: pool,
-        engine: crate::engine::PolicyEngine::new(&config).expect("policy engine"),
+        engine: crate::ke_engine_test_host::policy_engine(&config).expect("policy engine"),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

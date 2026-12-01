@@ -1157,7 +1157,7 @@ fn s1_herdr_first_create_and_retired_use_herdr_pg() {
 
 async fn native_session_api(pool: &sqlx::PgPool) -> (u16, tokio::task::JoinHandle<()>) {
     let config = crate::config::Config::default();
-    let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::server::routes::AppState {
         pg_pool: Some(pool.clone()),

@@ -303,17 +303,6 @@ impl BlackoutWindowConstraint {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    fn with_now(
-        windows_by_node: BTreeMap<String, Vec<ClusterBlackoutWindowConfig>>,
-        now_utc: chrono::NaiveTime,
-    ) -> Self {
-        Self {
-            windows_by_node,
-            now_utc: Some(now_utc),
-        }
-    }
-
     fn windows_for_node(&self, node: &Value) -> Option<(String, &[ClusterBlackoutWindowConfig])> {
         let instance_id = node.get("instance_id").and_then(Value::as_str);
         if let Some(instance_id) = instance_id
@@ -497,6 +486,18 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    impl BlackoutWindowConstraint {
+        fn with_now(
+            windows_by_node: BTreeMap<String, Vec<ClusterBlackoutWindowConfig>>,
+            now_utc: chrono::NaiveTime,
+        ) -> Self {
+            Self {
+                windows_by_node,
+                now_utc: Some(now_utc),
+            }
+        }
+    }
 
     struct FixedConstraint {
         name: &'static str,

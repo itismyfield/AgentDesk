@@ -267,7 +267,7 @@ impl Fixture {
             .set(context.clone())
             .unwrap();
         let config = crate::config::Config::default();
-        let engine = crate::engine::PolicyEngine::new(&config).unwrap();
+        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let broadcast = crate::eventbus::new_broadcast();
         let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
         let app = crate::server::routes::api_router_with_pg(

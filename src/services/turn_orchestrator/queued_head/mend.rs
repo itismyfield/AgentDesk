@@ -71,7 +71,7 @@ pub struct UnknownHead {
     pub attempt: Option<HeadAttempt>,
 }
 
-pub(crate) type Gate = fn(ChannelId, Option<ChannelId>) -> bool;
+pub type Gate = fn(ChannelId, Option<ChannelId>) -> bool;
 /// The queued-head gate check the caller's runtime answers for a provider channel: its own
 /// readiness, then `Gate` on the channel and its parent.
 pub type GateCheck = fn(&ProviderKind, ChannelId, Option<ChannelId>, Gate) -> bool;
