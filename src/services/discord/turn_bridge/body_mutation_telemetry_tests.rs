@@ -92,15 +92,6 @@ fn correlation() -> BodyMutationCorrelation<'static> {
 const ORDINARY_EVEN_BODY: &str =
     "The quick brown fox jumps over the lazy dog while the cat naps nearby.";
 
-#[test]
-fn ordinary_even_body_fixture_is_even_and_long_enough_to_be_a_real_negative() {
-    // Guards the negative test below from decaying into a vacuous one: if the
-    // fixture stopped being even, or slipped under the length floor, it would
-    // pass for the wrong reason.
-    assert!(ORDINARY_EVEN_BODY.len().is_multiple_of(2));
-    assert!(ORDINARY_EVEN_BODY.len() >= SELF_DUPLICATION_MIN_LEN);
-}
-
 // ---------------------------------------------------------------------------
 // Target admission (MS3): a target without the `agentdesk` prefix is dropped by
 // the shipped filter, so the record would never exist in production while every
@@ -146,11 +137,12 @@ fn a_target_outside_the_agentdesk_tree_would_be_dropped_by_the_shipped_filter() 
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_self_duplicated_body_raises_the_invariant_violation() {
-    let half = "알겠습니다. 바로 진행할게요.";
-    let doubled = half.repeat(2);
+fn the_violation_carries_the_correlation_keys_it_was_given() {
+    // `record_invariant_check` only moves the `guard_fires` bucket when BOTH
+    // keys are present, so a site that passes them must be visibly different
+    // from one that cannot.
+    let doubled = "알겠습니다. 바로 진행할게요.".repeat(2);
     assert!(body_is_exact_self_duplicate(&doubled));
-
     let logs = captured_logs(|| {
         observe_body_mutation(
             BodyMutationSite::ReconcileFromInflightState,
@@ -159,7 +151,6 @@ fn a_self_duplicated_body_raises_the_invariant_violation() {
             &doubled,
         );
     });
-
     assert!(
         logs.contains(BODY_NOT_SELF_DUPLICATED_INVARIANT),
         "a doubled body must raise `{BODY_NOT_SELF_DUPLICATED_INVARIANT}`; got: {logs}"
@@ -168,39 +159,7 @@ fn a_self_duplicated_body_raises_the_invariant_violation() {
         logs.contains("self_duplicate=true"),
         "the tracing record must carry the verdict too; got: {logs}"
     );
-}
 
-#[test]
-fn an_ordinary_body_raises_no_invariant_violation() {
-    let logs = captured_logs(|| {
-        observe_body_mutation(
-            BodyMutationSite::ReconcileFromInflightState,
-            correlation(),
-            "",
-            ORDINARY_EVEN_BODY,
-        );
-    });
-    assert!(
-        !logs.contains(BODY_NOT_SELF_DUPLICATED_INVARIANT),
-        "a healthy body must not raise the invariant; got: {logs}"
-    );
-    assert!(logs.contains("self_duplicate=false"), "got: {logs}");
-}
-
-#[test]
-fn the_violation_carries_the_correlation_keys_it_was_given() {
-    // `record_invariant_check` only moves the `guard_fires` bucket when BOTH
-    // keys are present, so a site that passes them must be visibly different
-    // from one that cannot.
-    let doubled = "알겠습니다. 바로 진행할게요.".repeat(2);
-    let logs = captured_logs(|| {
-        observe_body_mutation(
-            BodyMutationSite::ReconcileFromInflightState,
-            correlation(),
-            "",
-            &doubled,
-        );
-    });
     // `emit_invariant_log!` renders an absent key as `provider=""` /
     // `channel_id=0`, so these two assertions genuinely separate Some from None.
     assert!(
@@ -248,29 +207,6 @@ fn append_site_emits_a_body_mutation_record() {
     assert!(logs.contains("body_sha8="), "got: {logs}");
 }
 
-#[test]
-fn assignment_site_emits_a_body_mutation_record() {
-    let logs = captured_logs(|| {
-        let mut local = String::from("COUNT-001\n");
-        adopt_full_response_from_inflight_row(
-            &mut local,
-            "COUNT-001\nCOUNT-002\n",
-            BodyMutationSite::ReconcileFromInflightState,
-            correlation(),
-        );
-        assert_eq!(local, "COUNT-001\nCOUNT-002\n");
-    });
-
-    assert!(
-        logs.contains(
-            "site=\"bridge_entry_persist::reconcile_runtime_locals_from_inflight_state\""
-        ),
-        "assignment site must publish a body-mutation record, got: {logs}"
-    );
-    assert!(logs.contains("before_len=10"), "got: {logs}");
-    assert!(logs.contains("after_len=20"), "got: {logs}");
-}
-
 /// #5938 P1-3: `stream_tick` stages the local body into the row and then reads
 /// it straight back, so an equal adoption is the common case and recording it
 /// would drown the stream in `prefix_len == after_len` no-ops.
@@ -296,11 +232,11 @@ fn an_equal_adoption_is_not_a_mutation_and_is_not_recorded() {
 #[test]
 fn a_changed_adoption_is_still_recorded_after_the_no_op_skip() {
     // The other side of the skip: suppressing no-ops must not suppress signal.
-    for (local, durable) in [
-        ("COUNT-001\n", "COUNT-001\nCOUNT-002\n"),
-        ("COUNT-001\nCOUNT-002\n", "COUNT-001\n"),
-        ("", "COUNT-001\n"),
-        ("COUNT-001\n", ""),
+    for (local, durable, before_len, after_len) in [
+        ("COUNT-001\n", "COUNT-001\nCOUNT-002\n", 10, 20),
+        ("COUNT-001\nCOUNT-002\n", "COUNT-001\n", 20, 10),
+        ("", "COUNT-001\n", 0, 10),
+        ("COUNT-001\n", "", 10, 0),
     ] {
         let logs = captured_logs(|| {
             let mut body = String::from(local);
@@ -312,6 +248,14 @@ fn a_changed_adoption_is_still_recorded_after_the_no_op_skip() {
             );
             assert_eq!(body, durable);
         });
+        assert!(
+            logs.contains(&format!("before_len={before_len} ")),
+            "got: {logs}"
+        );
+        assert!(
+            logs.contains(&format!("after_len={after_len} ")),
+            "got: {logs}"
+        );
         assert!(
             logs.contains(
                 "site=\"bridge_entry_persist::reconcile_runtime_locals_from_inflight_state\""
@@ -326,43 +270,30 @@ fn a_changed_adoption_is_still_recorded_after_the_no_op_skip() {
 /// durable row on the next statement. An unobserved shrink reads as loss.
 #[test]
 fn the_tool_boundary_site_emits_a_body_mutation_record() {
-    let logs = captured_logs(|| {
-        let mut body = String::from("first answer   ");
-        append_tool_boundary_separator(&mut body, correlation());
-        assert_eq!(body, "first answer\n\n");
-    });
+    for (initial, before_len, prefix_len) in
+        [("first answer   ", 15, 12), ("first answer\n\n", 14, 14)]
+    {
+        let logs = captured_logs(|| {
+            let mut body = initial.to_string();
+            append_tool_boundary_separator(&mut body, correlation());
+            assert_eq!(body, "first answer\n\n");
+        });
 
-    assert!(
-        logs.contains("site=\"chunk_compose::append_tool_boundary_separator\""),
-        "tool-boundary site must publish a record, got: {logs}"
-    );
-    assert!(logs.contains("before_len=15"), "got: {logs}");
-    assert!(logs.contains("after_len=14"), "got: {logs}");
-    assert!(
-        logs.contains("prefix_len=12"),
-        "the record must show the retained prefix, not a pretend append; got: {logs}"
-    );
-}
+        assert!(
+            logs.contains("site=\"chunk_compose::append_tool_boundary_separator\""),
+            "tool-boundary site must publish a record, got: {logs}"
+        );
+        assert!(
+            logs.contains(&format!("before_len={before_len} ")),
+            "got: {logs}"
+        );
+        assert!(logs.contains("after_len=14"), "got: {logs}");
+        assert!(
+            logs.contains(&format!("prefix_len={prefix_len} ")),
+            "got: {logs}"
+        );
+    }
 
-#[test]
-fn the_tool_boundary_site_reports_a_rewrite_to_itself_as_a_full_prefix() {
-    // The reason the pre-image is cloned rather than reconstructed from
-    // `trim_end().len()`: here the truncate+push is the identity, and the honest
-    // record is prefix_len == after_len, not a fabricated two-byte delta.
-    let logs = captured_logs(|| {
-        let mut body = String::from("first answer\n\n");
-        append_tool_boundary_separator(&mut body, correlation());
-        assert_eq!(body, "first answer\n\n");
-    });
-    assert!(logs.contains("before_len=14"), "got: {logs}");
-    assert!(logs.contains("after_len=14"), "got: {logs}");
-    assert!(logs.contains("prefix_len=14"), "got: {logs}");
-}
-
-#[test]
-fn the_tool_boundary_site_stays_silent_on_an_empty_body() {
-    // The helper is a documented no-op there; an emitted record would invent a
-    // mutation that never happened.
     let logs = captured_logs(|| {
         let mut body = String::new();
         append_tool_boundary_separator(&mut body, correlation());
@@ -491,6 +422,11 @@ fn short_korean_acknowledgements_are_the_modal_shape_and_must_be_caught() {
 
 #[test]
 fn self_duplication_predicate_ignores_an_ordinary_even_length_body() {
+    // Guards the negative test below from decaying into a vacuous one: if the
+    // fixture stopped being even, or slipped under the length floor, it would
+    // pass for the wrong reason.
+    assert!(ORDINARY_EVEN_BODY.len().is_multiple_of(2));
+    assert!(ORDINARY_EVEN_BODY.len() >= SELF_DUPLICATION_MIN_LEN);
     assert!(!body_is_exact_self_duplicate(ORDINARY_EVEN_BODY));
     assert!(
         !body_mutation_record(
@@ -500,6 +436,20 @@ fn self_duplication_predicate_ignores_an_ordinary_even_length_body() {
         )
         .self_duplicate
     );
+
+    let logs = captured_logs(|| {
+        observe_body_mutation(
+            BodyMutationSite::ReconcileFromInflightState,
+            correlation(),
+            "",
+            ORDINARY_EVEN_BODY,
+        );
+    });
+    assert!(
+        !logs.contains(BODY_NOT_SELF_DUPLICATED_INVARIANT),
+        "a healthy body must not raise the invariant; got: {logs}"
+    );
+    assert!(logs.contains("self_duplicate=false"), "got: {logs}");
 }
 
 #[test]
