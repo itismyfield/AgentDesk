@@ -25,6 +25,9 @@ pub mod script_refs;
 pub mod session_control;
 pub mod store;
 
+const ROUTINE_HISTORY_GUIDANCE: &str =
+    "대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 이력과 오류를 확인해 주세요.";
+
 pub use action::{RoutineAction, validate_routine_action};
 pub use agent_executor::RoutineAgentExecutor;
 pub use discord_log::{RoutineDiscordLogger, RoutineLifecycleEvent};
