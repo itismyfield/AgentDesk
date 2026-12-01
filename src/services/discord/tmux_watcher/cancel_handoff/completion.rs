@@ -6,7 +6,7 @@ use crate::services::discord::{
 use crate::services::provider::CancelToken;
 use std::sync::Weak;
 
-pub(in crate::services::discord) async fn capture_actors(
+pub async fn capture_actors(
     shared: &SharedData,
     channel: ChannelId,
     original: Option<&InflightTurnState>,

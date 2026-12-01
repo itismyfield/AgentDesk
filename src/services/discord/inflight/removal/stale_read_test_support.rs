@@ -19,7 +19,7 @@ use super::{INFLIGHT_MAX_AGE_SECS, InflightTurnState, inflight_state_path};
 
 static TEST_TMUX_ALIVE_OVERRIDE: OnceLock<Mutex<Option<HashSet<String>>>> = OnceLock::new();
 
-pub(super) fn set_test_tmux_alive_override(names: Option<&[&str]>) {
+pub fn set_test_tmux_alive_override(names: Option<&[&str]>) {
     let lock = TEST_TMUX_ALIVE_OVERRIDE.get_or_init(|| Mutex::new(None));
     let mut guard = lock.lock().expect("tmux alive override lock poisoned");
     *guard = names.map(|slice| slice.iter().map(|s| (*s).to_string()).collect());

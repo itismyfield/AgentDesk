@@ -208,7 +208,7 @@ mod tests {
     }
 }
 
-pub(super) async fn finish_recovered_turn_mailbox_for_captured_state(
+pub async fn finish_recovered_turn_mailbox_for_captured_state(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
@@ -273,7 +273,7 @@ where
     settle_ready_without_output_for_actor(shared, provider, state, None, relay).await
 }
 
-pub(super) async fn settle_ready_without_output_for_actor<F, Fut>(
+pub async fn settle_ready_without_output_for_actor<F, Fut>(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
@@ -386,7 +386,7 @@ async fn settle_captured_ready_delivery(
     .await;
 }
 
-pub(super) async fn retire_captured_ready_response<F, Fut>(
+pub async fn retire_captured_ready_response<F, Fut>(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     committed: &inflight::InflightTurnState,

@@ -32,7 +32,7 @@ pub fn save_inflight_state_if_matches_identity<T: GuardedStampTarget>(
 
 /// Root-explicit inner form of [`save_inflight_state_if_matches_identity`] for
 /// unit tests (avoids `AGENTDESK_ROOT_DIR` env-var races).
-pub(in crate::services::discord::inflight) fn save_inflight_state_if_matches_identity_in_root<
+pub fn save_inflight_state_if_matches_identity_in_root<
     T: GuardedStampTarget,
 >(
     root: &Path,

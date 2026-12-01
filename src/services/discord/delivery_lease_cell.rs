@@ -116,7 +116,7 @@ pub(in crate::services::discord) struct PermitId(u64);
 
 impl PermitId {
     #[cfg(any(test, feature = "test-support"))]
-    fn for_test(value: u64) -> Self {
+    pub fn for_test(value: u64) -> Self {
         Self(value)
     }
 }
@@ -130,12 +130,12 @@ pub(in crate::services::discord) struct ZeroWidthPermit {
 
 impl ZeroWidthPermit {
     #[cfg(any(test, feature = "test-support"))]
-    fn for_test(permit_id: PermitId) -> Self {
+    pub fn for_test(permit_id: PermitId) -> Self {
         Self { permit_id }
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn permit_id(self) -> PermitId {
+    pub fn permit_id(self) -> PermitId {
         self.permit_id
     }
 }

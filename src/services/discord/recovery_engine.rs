@@ -242,7 +242,7 @@ use self::tmux_probe::observe_liveness_with_retry;
 // byte-identical. `recovered_transcript_turn_id` is gated on test builds — the root
 // reaches it only from its unit test (prod calls it inside analytics_transcript).
 #[cfg(any(test, feature = "test-support"))]
-use self::analytics_transcript::recovered_transcript_turn_id;
+pub use self::analytics_transcript::recovered_transcript_turn_id;
 use self::analytics_transcript::{
     extract_turn_analytics_from_output, lookup_turn_finished_dispatch_kind,
     persist_recovered_transcript, recovered_turn_duration_ms,

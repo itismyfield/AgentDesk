@@ -49,7 +49,7 @@ pub fn patch_bridge_entry_state_tracking_placeholder_clear(
     )
 }
 
-pub(in crate::services::discord::inflight) fn patch_bridge_entry_state_if_identity_unchanged_in_root(
+pub fn patch_bridge_entry_state_if_identity_unchanged_in_root(
     root: &Path,
     before: &InflightTurnState,
     after: &mut InflightTurnState,

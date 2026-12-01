@@ -42,7 +42,7 @@ pub(super) async fn lookup_turn_finished_dispatch_kind(
 /// session (repeated message-less turns upsert-overwrite, Codex P2 r3): instead
 /// append a PER-TURN discriminator — the JSONL start offset, falling back to the
 /// `started_at` timestamp when no offset is recorded.
-pub(super) fn recovered_transcript_turn_id(
+pub fn recovered_transcript_turn_id(
     channel_id: u64,
     user_msg_id: u64,
     session_key: Option<&str>,

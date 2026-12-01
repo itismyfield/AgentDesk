@@ -21,7 +21,7 @@ pub(in crate::services::discord::turn_bridge) fn sync_response_delivery_state(
     inflight_state.response_sent_offset = *response_sent_offset;
 }
 
-pub(in crate::services::discord::turn_bridge) fn sync_terminal_error_delivery_state(
+pub fn sync_terminal_error_delivery_state(
     full_response: &str,
     response_sent_offset: &mut usize,
     inflight_state: &mut InflightTurnState,
@@ -52,7 +52,7 @@ pub(in crate::services::discord::turn_bridge) fn bridge_should_reclaim_relay_fro
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn refresh_delivery_rewind_state(inflight_state: &mut InflightTurnState) -> bool {
+pub fn refresh_delivery_rewind_state(inflight_state: &mut InflightTurnState) -> bool {
     let captured_nonce = inflight_state.turn_nonce.clone();
     refresh_owned_delivery_rewind_state(inflight_state, captured_nonce.as_deref())
 }
@@ -84,7 +84,7 @@ fn refresh_owned_delivery_rewind_state(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DeliveryRewindPersistOutcome {
+pub enum DeliveryRewindPersistOutcome {
     Saved,
     Rejected,
     PersistError,
@@ -130,7 +130,7 @@ fn persist_delivery_rewind(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn persist_terminal_error_delivery_rewind(
+pub fn persist_terminal_error_delivery_rewind(
     inflight_state: &mut InflightTurnState,
     expected_owner: StreamRelayAuthority,
     channel_id: ChannelId,
@@ -146,7 +146,7 @@ pub(super) fn persist_terminal_error_delivery_rewind(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn persist_reclaim_delivery_rewind(
+pub fn persist_reclaim_delivery_rewind(
     inflight_state: &mut InflightTurnState,
     expected_owner: StreamRelayAuthority,
     channel_id: ChannelId,
@@ -192,7 +192,7 @@ pub(in crate::services::discord::turn_bridge) fn sync_terminal_error_delivery_st
     persisted.saved()
 }
 
-pub(in crate::services::discord::turn_bridge) fn rewind_delivery_on_reclaim(
+pub fn rewind_delivery_on_reclaim(
     full_response: &str,
     bridge_confirmed_response_sent_offset: usize,
     response_sent_offset: &mut usize,

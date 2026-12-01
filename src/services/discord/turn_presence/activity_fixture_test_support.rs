@@ -647,5 +647,5 @@ pub fn resumed_notice_observations(
 mod native_input_tests;
 
 #[cfg(any(test, feature = "test-support"))]
-use super::observation_hook_test_support::ReadTrace;
+pub use super::observation_hook_test_support::ReadTrace;
 pub use super::observation_hook_test_support::ReadyPane;

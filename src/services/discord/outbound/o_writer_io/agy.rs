@@ -85,7 +85,7 @@ fn correlation(message: &serenity::Message) -> Option<&str> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use projection::AgyProjection;
+pub use projection::AgyProjection;
 
 // No production caller drives the dormant agy delivery yet; only its tests build the projection.
 #[cfg(any(test, feature = "test-support"))]
@@ -99,7 +99,7 @@ mod projection {
     use crate::services::tui_o::writer::agy_delivery::{Effect, Projection, TurnLease};
 
     /// SharedData as the dormant agy delivery projection; a local wrapper because the trait lives in the runtime crate.
-    pub(crate) struct AgyProjection(pub(crate) Arc<SharedData>);
+    pub struct AgyProjection(pub(crate) Arc<SharedData>);
 
     impl Projection for AgyProjection {
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {

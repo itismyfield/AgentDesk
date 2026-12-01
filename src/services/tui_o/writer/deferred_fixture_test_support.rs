@@ -30,7 +30,7 @@ impl Moving {
         self.frontier.store(end, Ordering::SeqCst);
     }
 
-    pub(super) fn reads(&self) -> usize {
+    pub fn reads(&self) -> usize {
         self.reads.load(Ordering::SeqCst)
     }
 }
@@ -98,7 +98,7 @@ impl Open {
     }
 
     /// Hosts the channel and lets its first attempt run.
-    pub(super) async fn start(&self) -> Vec<tokio::task::JoinHandle<()>> {
+    pub async fn start(&self) -> Vec<tokio::task::JoinHandle<()>> {
         let tasks = start_host(&self.harness, &self.io, &self.ready);
         polls(3).await;
         tasks
@@ -110,7 +110,7 @@ impl Open {
         self.legacy.caught_up(&self.path);
     }
 
-    pub(super) fn facts(&self) -> usize {
+    pub fn facts(&self) -> usize {
         let calls = self.io.calls();
         calls
             .iter()
@@ -118,7 +118,7 @@ impl Open {
             .count()
     }
 
-    pub(super) fn start_of_o(&self) -> Option<u64> {
+    pub fn start_of_o(&self) -> Option<u64> {
         let init = self.harness.store.read_init(CHANNEL).unwrap()?;
         init.sources.first().map(|source| source.delivery_start)
     }
@@ -131,7 +131,7 @@ impl Open {
         self.io.alarms.0.lock().unwrap().clone()
     }
 
-    pub(super) fn assert_waiting(&self, why: &str) {
+    pub fn assert_waiting(&self, why: &str) {
         assert_eq!(adoption(CHANNEL), Adoption::Deferred, "{why}");
         assert!(!self.harness.store.has_channel_dir(CHANNEL), "{why}");
         assert_eq!(self.alarms(), [], "{why}");
@@ -139,7 +139,7 @@ impl Open {
     }
 
     /// Committed at Legacy's cursor, with a ready actor that posts the next unit once.
-    pub(super) async fn assert_adopted(&self) {
+    pub async fn assert_adopted(&self) {
         assert_eq!(adoption(CHANNEL), Adoption::Committed);
         assert_eq!(
             self.start_of_o(),

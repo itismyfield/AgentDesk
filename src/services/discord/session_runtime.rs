@@ -18,7 +18,7 @@ pub use self::channel_routing::{
     validate_rest_channel_routing, validate_rest_channel_routing_with_parent,
 };
 #[cfg(any(test, feature = "test-support"))]
-use self::restore_cwd::restore_thread_worktree_path_from_db;
+pub use self::restore_cwd::restore_thread_worktree_path_from_db;
 use self::restore_cwd::{
     correct_session_cwd_to_tmux, reconcile_recovery_cwd, restore_session_cwd_from_db,
 };

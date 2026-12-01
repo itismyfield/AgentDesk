@@ -6,7 +6,7 @@ pub const DRAFT_RELEASE_POLL: std::time::Duration = std::time::Duration::from_se
 const DRAFT_RELEASE_WATCH: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 use crate::services::discord::busy_followup_retry_store::draft_release_watch::OBSERVED_HINTS;
-pub(super) use crate::services::discord::busy_followup_retry_store::draft_release_watch::draft_release_watches;
+pub use crate::services::discord::busy_followup_retry_store::draft_release_watch::draft_release_watches;
 
 /// One watch per channel and pane: once the pane protects no draft, the held inputs get a fresh
 /// budget and the queue one kickoff.

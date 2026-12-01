@@ -12,7 +12,7 @@ impl RuntimeDatabase {
     }
 
     /// Takes the shared test-env lock, so it must run before the test database is created.
-    pub(super) fn lock() -> Self {
+    pub fn lock() -> Self {
         Self {
             _live: crate::config_live_reload::test_live_guard(
                 crate::config::test_env_lock::acquire_shared_test_env_lock(),

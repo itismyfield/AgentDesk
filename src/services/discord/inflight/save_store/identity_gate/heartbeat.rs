@@ -18,7 +18,7 @@ pub fn touch_inflight_state_if_matches_identity(
     touch_inflight_state_if_matches_identity_in_root(&root, provider, channel_id, expected, caller)
 }
 
-pub(in crate::services::discord::inflight) fn touch_inflight_state_if_matches_identity_in_root(
+pub fn touch_inflight_state_if_matches_identity_in_root(
     root: &Path,
     provider: &ProviderKind,
     channel_id: u64,

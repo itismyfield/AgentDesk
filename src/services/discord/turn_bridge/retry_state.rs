@@ -115,9 +115,9 @@ pub(super) fn clear_local_session_state(
 #[path = "retry_state/delivery_rewind.rs"]
 mod delivery_rewind;
 #[cfg(any(test, feature = "test-support"))]
-pub(super) use delivery_rewind::sync_terminal_error_delivery_state;
+pub use delivery_rewind::sync_terminal_error_delivery_state;
 #[cfg(any(test, feature = "test-support"))]
-use delivery_rewind::{
+pub use delivery_rewind::{
     DeliveryRewindPersistOutcome, persist_reclaim_delivery_rewind,
     persist_terminal_error_delivery_rewind, refresh_delivery_rewind_state,
     rewind_delivery_on_reclaim,

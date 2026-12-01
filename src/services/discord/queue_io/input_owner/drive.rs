@@ -290,7 +290,7 @@ pub mod test_clock {
     static CLOCKS: LazyLock<Mutex<HashMap<u64, (u64, tokio::time::Instant)>>> =
         LazyLock::new(Mutex::default);
 
-    pub(crate) fn pin(channel: u64, start_ms: u64) {
+    pub fn pin(channel: u64, start_ms: u64) {
         let at = (start_ms, tokio::time::Instant::now());
         CLOCKS
             .lock()

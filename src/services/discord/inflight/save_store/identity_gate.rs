@@ -18,7 +18,7 @@ mod stamp_merge;
 #[path = "identity_gate/stream_loop_patch.rs"]
 mod stream_loop_patch;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord::inflight) use bridge_entry::patch_bridge_entry_state_if_identity_unchanged_in_root;
+pub use bridge_entry::patch_bridge_entry_state_if_identity_unchanged_in_root;
 pub use bridge_entry::{
     patch_bridge_entry_state_if_identity_unchanged,
     patch_bridge_entry_state_tracking_placeholder_clear,
@@ -26,11 +26,11 @@ pub use bridge_entry::{
 use captured_nonce::{identity_matches_with_offset_guard, read_owned_row_for_guarded_write};
 pub use completion_preserve::save_inflight_state_if_matches_identity;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord::inflight) use completion_preserve::save_inflight_state_if_matches_identity_in_root;
+pub use completion_preserve::save_inflight_state_if_matches_identity_in_root;
 use guarded_read::read_inflight_state_for_guarded_write;
 pub use heartbeat::touch_inflight_state_if_matches_identity;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord::inflight) use heartbeat::touch_inflight_state_if_matches_identity_in_root;
+pub use heartbeat::touch_inflight_state_if_matches_identity_in_root;
 use host_locator::{copy_hosted_binding, hosted_binding, hosted_binding_write_admitted};
 pub use runtime_stamp::stamp_runtime_handoff_if_matches_identity;
 pub(in crate::services::discord) use stamp_merge::GuardedStampTarget;
@@ -51,7 +51,7 @@ pub fn save_inflight_state_if_identity_unchanged<T: GuardedStampTarget>(
     save_inflight_state_if_identity_unchanged_in_root(&root, state, caller)
 }
 
-pub(in crate::services::discord::inflight) fn save_inflight_state_if_identity_unchanged_in_root<
+pub fn save_inflight_state_if_identity_unchanged_in_root<
     T: GuardedStampTarget,
 >(
     root: &Path,
@@ -93,7 +93,7 @@ pub fn save_inflight_state_if_identity_matches_allow_output_restamp<T: GuardedSt
     )
 }
 
-pub(in crate::services::discord::inflight) fn save_inflight_state_if_identity_matches_allow_output_restamp_in_root<
+pub fn save_inflight_state_if_identity_matches_allow_output_restamp_in_root<
     T: GuardedStampTarget,
 >(
     root: &Path,
@@ -795,7 +795,7 @@ pub(in crate::services::discord::inflight) fn mark_readopted_from_inflight_if_id
     }
 }
 
-pub(in crate::services::discord::inflight) fn save_existing_inflight_rebind_adoption_if_matches_identity_in_root(
+pub fn save_existing_inflight_rebind_adoption_if_matches_identity_in_root(
     root: &Path,
     state: &InflightTurnState,
     expected: &InflightTurnIdentity,
@@ -811,7 +811,7 @@ pub(in crate::services::discord::inflight) fn save_existing_inflight_rebind_adop
     )
 }
 
-pub(in crate::services::discord::inflight) fn save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root(
+pub fn save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root(
     root: &Path,
     state: &InflightTurnState,
     expected: &InflightTurnIdentity,

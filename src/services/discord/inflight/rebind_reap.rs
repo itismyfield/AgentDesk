@@ -10,7 +10,7 @@ use crate::services::provider::session_probe::SessionLiveness;
 /// rebinds to survive restarts). Only a *runtime* probe can tell them apart,
 /// tests inject the runtime verdict through this trait.
 #[cfg(any(test, feature = "test-support"))]
-pub(super) trait WatcherLiveness {
+pub trait WatcherLiveness {
     /// True only when the watcher owning `state` is *provably* dead **or
     /// idle-stuck**: no runtime activity has advanced within
     /// [`DEAD_WATCHER_PROVEN_DEAD_SECS`], regardless of tmux pane state
@@ -53,7 +53,7 @@ fn local_pane_liveness(session: &str, state: &InflightTurnState) -> PaneLiveness
 /// spawning tmux or touching jsonl/`.generation` files. Reapable only on
 /// activity quiescence, regardless of pane state (#3879); an unknown probe
 /// (`ProbeError`) always preserves.
-pub(super) fn proven_dead_from_signals(pane: PaneLiveness, activity_recent: bool) -> bool {
+pub fn proven_dead_from_signals(pane: PaneLiveness, activity_recent: bool) -> bool {
     match pane {
         PaneLiveness::ProbeError => false,
         PaneLiveness::Live | PaneLiveness::DeadOrAbsent => !activity_recent,
@@ -79,7 +79,7 @@ pub(super) fn watcher_runtime_activity_recent(session: &str) -> bool {
 /// `(structural, liveness)` combination. Same gate the production sweeper
 /// uses (see [`sweep_reap_dead_watcher_rebind_origin`]).
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn should_reap_dead_watcher_rebind_origin(
+pub fn should_reap_dead_watcher_rebind_origin(
     state: &InflightTurnState,
     age_secs: u64,
     current_generation: u64,
@@ -156,7 +156,7 @@ pub const INFLIGHT_STALENESS_THRESHOLD_SECS: u64 = 300;
 /// #3581: default reap deadline (seconds) for an unadopted, never-progressed
 /// `rebind_origin` row — shorter than the sweeper's 1800s safety net, longer
 /// than the ~8s TUI-adopt backstop. Overridable via `AGENTDESK_REBIND_ORIGIN_DEADLINE_SECS`.
-pub(in crate::services::discord) const REBIND_ORIGIN_DEADLINE_SECS_DEFAULT: u64 = 120;
+pub const REBIND_ORIGIN_DEADLINE_SECS_DEFAULT: u64 = 120;
 
 /// #3581: floor for the env-overridden deadline, guarding against a
 /// pathologically small override racing the adoption backstop.
@@ -386,7 +386,7 @@ fn resume_after_reap(
 /// close a pane that re-appears mid-window (benign — a re-adopting watcher
 /// just re-creates the orphan). A re-read of the activity mtime catches a
 /// watcher that resumed writing.
-pub(super) fn reap_dead_watcher_rebind_origin_locked_in_root(
+pub fn reap_dead_watcher_rebind_origin_locked_in_root(
     root: &Path,
     provider: &ProviderKind,
     snapshot: &InflightTurnState,
@@ -581,7 +581,7 @@ fn inflight_state_started_at_is_stale(
 /// claim before the bridge tail creates the real placeholder; if dcserver
 /// restarts in that window, the row is left with no live relay owner. Treat
 /// that shape as stale so scanners/health recovery don't block forever.
-pub(in crate::services::discord) fn ownerless_external_input_inflight_is_stale_at(
+pub fn ownerless_external_input_inflight_is_stale_at(
     state: &InflightTurnState,
     now_unix_secs: i64,
 ) -> bool {

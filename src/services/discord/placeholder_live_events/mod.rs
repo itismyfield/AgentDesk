@@ -289,7 +289,7 @@ impl PlaceholderLiveEvents {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn render_raw_block_for_tests(&self, channel_id: ChannelId) -> Option<String> {
+    pub fn render_raw_block_for_tests(&self, channel_id: ChannelId) -> Option<String> {
         let entry = self.by_channel.get(&channel_id)?;
         let guard = entry
             .lock()
@@ -393,7 +393,7 @@ impl PlaceholderLiveEvents {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) fn task_notification_completion_visible_in_footer_for_mode(
+    pub fn task_notification_completion_visible_in_footer_for_mode(
         &self,
         channel_id: ChannelId,
         raw: &str,

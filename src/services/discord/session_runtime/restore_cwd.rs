@@ -262,7 +262,7 @@ pub(super) fn correct_session_cwd_to_tmux(
 /// `channel_id` to prevent that. #3216 GAP 1: legacy NULL-`channel_id` rows
 /// use [`resolve_cwd_for_session_key`]'s unambiguous single-row fallback so
 /// they keep their transcript-bearing worktree instead of rotating fresh.
-pub(super) fn restore_thread_worktree_path_from_db(
+pub fn restore_thread_worktree_path_from_db(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,

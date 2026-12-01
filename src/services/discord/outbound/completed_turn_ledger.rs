@@ -36,7 +36,7 @@
 pub mod o_pending;
 
 #[cfg(any(test, feature = "test-support"))]
-use std::collections::{HashMap, HashSet};
+pub use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 #[cfg(unix)]

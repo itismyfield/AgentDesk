@@ -237,7 +237,7 @@ pub mod test_hooks {
     }
 
     /// Runs once, after any delivery ack and before the mailbox check and cleanup.
-    pub(in crate::services::discord) fn set_before_cleanup(hook: Hook) {
+    pub fn set_before_cleanup(hook: Hook) {
         BEFORE_CLEANUP.with(|slot| *slot.borrow_mut() = Some(hook));
     }
 
