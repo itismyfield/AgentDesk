@@ -30,7 +30,11 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
 });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
+afterEach(async () => {
+  vi.useRealTimers();
+  await act(async () => root.unmount());
+  container.remove();
+});
 
 const rows = () => [...container.querySelectorAll<HTMLButtonElement>("[data-activity-row]")];
 const tab = (name: string) => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((node) => node.textContent?.startsWith(name));
@@ -92,5 +96,43 @@ it("says when there is no activity yet", async () => {
     <CardTimeline ghComments={[]} timelineFilter={null} setTimelineFilter={vi.fn()} tr={tr} locale="en" onRefresh={vi.fn()} />,
   ));
   expect(container.textContent).toContain("No activity yet");
+  expect(container.querySelector('[data-testid="card-handoff-relay"]')).toBeNull();
   expect(rows()).toHaveLength(0);
+});
+
+it("renders collapsible HandoffRelay paused by default (zero idle timers) and omits it for single-author general comments", async () => {
+  vi.useFakeTimers();
+  await render();
+
+  const relaySection = container.querySelector('[data-testid="card-handoff-relay"]');
+  expect(relaySection).not.toBeNull();
+  await act(async () => { vi.advanceTimersByTime(300); });
+  expect(relaySection?.querySelector(".aui-handoff-relay")).not.toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+
+  const playBtn = relaySection?.querySelector<HTMLButtonElement>('button[aria-label="Play"]');
+  expect(playBtn).not.toBeNull();
+
+  const toggleBtn = container.querySelector<HTMLButtonElement>('[data-testid="card-handoff-relay-toggle"]')!;
+  expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+  await act(async () => toggleBtn.click());
+  expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+  expect(relaySection?.querySelector(".aui-handoff-relay")).toBeNull();
+
+  // Single-author general comments without transitions should not render HandoffRelay
+  await act(async () => root.render(
+    <CardTimeline
+      ghComments={[
+        { author: { login: "solo" }, createdAt: new Date(base - 120_000).toISOString(), body: "first note" },
+        { author: { login: "solo" }, createdAt: new Date(base - 60_000).toISOString(), body: "second note" },
+      ]}
+      timelineFilter={null}
+      setTimelineFilter={vi.fn()}
+      tr={tr}
+      locale="en"
+      onRefresh={vi.fn()}
+      now={base}
+    />,
+  ));
+  expect(container.querySelector('[data-testid="card-handoff-relay"]')).toBeNull();
 });
