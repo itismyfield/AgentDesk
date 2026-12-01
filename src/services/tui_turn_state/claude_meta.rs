@@ -64,10 +64,16 @@ fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTa
         {
             return None;
         }
-        let (closed, scan) = scan_compactions(complete);
+        let (closed, mut scan) = scan_compactions(complete);
         if scan.manual {
             if torn {
                 return Some(None);
+            }
+            // A compact cannot turn an earlier API request or Stop continuation into a terminal.
+            if let Some(work) = complete.iter().zip(&closed).rposition(|(row, skip)| {
+                !skip && opens_turn(row) && claude_envelope_turn_state(row).is_none()
+            }) {
+                scan.floor = scan.floor.max(work);
             }
             let mut ids = complete.iter().filter_map(|row| {
                 row["sessionId"]
@@ -151,6 +157,7 @@ fn scan_compactions(records: &[Value]) -> (Vec<bool>, CompactionScan) {
         match compaction.step(record) {
             CompactionStep::Broken if records[start]["compactMetadata"]["trigger"] == "manual" => {
                 scan.floor = index;
+                scan.manual = false;
             }
             CompactionStep::Open => start = index,
             CompactionStep::Closed => closed[start..index].fill(true),
@@ -191,7 +198,7 @@ pub(crate) enum IdleCompaction {
         manual: bool,
     },
     Command {
-        prompt: Option<String>,
+        prompt: Value,
     },
     Quiet {
         after_mode: bool,
@@ -261,13 +268,15 @@ impl IdleCompaction {
             }
             Self::Summary { manual: true } if text.starts_with(COMPACT) => {
                 *self = Self::Command {
-                    prompt: record["promptId"].as_str().map(str::to_owned),
+                    prompt: record["promptId"].clone(),
                 };
                 Step::Inside
             }
             Self::Command { prompt }
                 if compact_stdout(text)
-                    && !matches!((prompt.as_deref(), record["promptId"].as_str()), (Some(sent), Some(done)) if sent != done) =>
+                    && (prompt.is_null()
+                        || record["promptId"].is_null()
+                        || *prompt == record["promptId"]) =>
             {
                 *self = Self::Quiet { after_mode: false };
                 Step::ManualClosed
