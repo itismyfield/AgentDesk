@@ -143,3 +143,7 @@ fn at_rest(stamp: &Fingerprint, now: SystemTime) -> bool {
         .map(|(secs, nanos)| UNIX_EPOCH + Duration::new(secs, nanos));
     stamp.modified <= limit && changed.is_some_and(|changed| changed <= limit)
 }
+
+#[cfg(all(test, unix))]
+#[path = "disposition_cache_tests.rs"]
+mod tests;

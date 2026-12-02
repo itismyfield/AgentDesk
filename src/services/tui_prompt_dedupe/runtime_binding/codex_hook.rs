@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(all(test, unix))]
+#[path = "codex_hook/herdr_resume_tests.rs"]
+mod herdr_resume_tests;
+
 /// Launch paths let the execution's context name the cause of a new source.
 pub fn register_launched_tmux_runtime_binding(tmux_session_name: &str, binding: TuiRuntimeBinding) {
     crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
