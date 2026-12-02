@@ -328,9 +328,6 @@ pub(crate) async fn start_owner_front(
         owner.complete_locally().await;
         return Ok(super::super::IntakeExecution::Executed);
     }
-    if !intervention.author_is_bot {
-        log_foreign_owned_front(deps, &provider, channel_id).await;
-    }
     let at = (intervention.author_id, request_owner_name);
     let mut submission = queued_submission(provider, channel_id, intervention, at, (false, false));
     match admit_text_intake(deps, &submission).await {
@@ -341,41 +338,6 @@ pub(crate) async fn start_owner_front(
         IntakeAdmission::DeferredWriterBoot(_) => Err(super::WRITER_HELD.into()),
         IntakeAdmission::DeferredTurnMode(_) => Err(super::TURN_MODE_AWAITED.into()),
         _ => Err("NotSent(\"owner_front_not_admitted\")".into()),
-    }
-}
-
-/// Under `Enforce`, a person's front whose channel's latest owner generation names another node is
-/// only logged (channel tail, owner, generation; never text); the front still starts as before.
-async fn log_foreign_owned_front(
-    deps: &super::super::message_handler::IntakeDeps<'_>,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-) {
-    use crate::services::cluster::intake_router_hook::{
-        IntakeRoutingMode, effective_intake_routing_config,
-    };
-    let Some(pool) = deps.shared.pg_pool.as_ref() else {
-        return;
-    };
-    if effective_intake_routing_config().mode != IntakeRoutingMode::Enforce {
-        return;
-    }
-    let channel = channel_id.get().to_string();
-    let id = crate::domain::intake_identity::OwnerIdentity::new(provider.as_str(), &channel);
-    let row: Option<(String, i64)> = sqlx::query_as(
-        "SELECT owner_instance_id, generation FROM intake_session_owners
-          WHERE provider = $1 AND raw_channel_id = $2 AND status = 'active' ORDER BY generation DESC LIMIT 1",
-    )
-    .bind(id.provider())
-    .bind(id.raw_channel_id())
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    if let Some((owner, generation)) = row.filter(|(owner, _)| *owner != local) {
-        let tail = &channel[channel.len().saturating_sub(4)..];
-        tracing::info!(channel_tail = tail, owner_node = %owner, generation, "owner front on a foreign-owned channel");
     }
 }
 
