@@ -502,6 +502,17 @@ fn a_restored_clear_admits_the_input_after_its_sent_turn_ends() {
         .unwrap()
         .sent();
     turn();
+    // The relay binds the new transcript once its first input is written.
+    let binding = TuiRuntimeBinding {
+        runtime_kind: RuntimeHandoffKind::ClaudeTui,
+        output_path: path.display().to_string(),
+        relay_output_path: None,
+        input_fifo_path: None,
+        session_id: path.file_stem().and_then(|s| s.to_str()).map(Into::into),
+        last_offset: 0,
+        relay_last_offset: None,
+    };
+    tui_prompt_dedupe::register_tmux_runtime_binding(&r.rig.session, binding);
     assert!(
         observe(&r.rig.session, Some(&path)).is_some(),
         "the sent turn ended"
