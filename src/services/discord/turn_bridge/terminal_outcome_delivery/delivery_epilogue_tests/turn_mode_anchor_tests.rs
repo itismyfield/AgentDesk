@@ -356,12 +356,12 @@ async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_chann
 }
 
 /// #8118 (① RED→GREEN, ② custody): the body of a thread whose writer reserved its source but has
-/// not adopted it is held from Legacy (`ChildDeliveryHeld`). Nothing has taken that body yet, so
-/// the bridge must not settle it as delivered: no Legacy body, no committed delivery, the row kept
-/// for its retry until the writer posts it from the source.
+/// not adopted it is held from Legacy (`ChildDeliveryHeld`); the writer's plan posts it from that
+/// source. The bridge must not settle it as delivered, nor keep a row for a retry that only holds
+/// again: kept, the thread's next input was refused `AlreadyExists` and requeued for good.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_body_held_for_an_unadopted_thread_writer_keeps_its_row_undelivered() {
+async fn a_body_held_for_an_unadopted_thread_writer_is_undelivered_and_frees_the_next_input() {
     use crate::services::session_host::surface_policy::VerifiedSurface;
     use crate::services::tui_o::cutover::{BodyClaim, IdentityError, claude_thread, test_override};
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
@@ -436,13 +436,32 @@ async fn a_body_held_for_an_unadopted_thread_writer_keeps_its_row_undelivered() 
             )
         })
         .count();
+    // The postlude's row fork, then the thread's second input creating its row.
+    use crate::services::discord::inflight;
+    let first = &driver.inflight;
+    if super::super::super::terminal_delivery::bridge_epilogue_clears_inflight(
+        output.preserve_inflight_for_cleanup_retry,
+        false,
+        false,
+    ) {
+        let identity = inflight::InflightTurnIdentity::from_state(first);
+        let nonce = first.turn_nonce.as_deref();
+        inflight::clear_inflight_state_for_captured_episode(
+            &first.provider_kind().unwrap(),
+            first.channel_id,
+            &identity,
+            nonce,
+        );
+    }
+    let mut second = first.clone();
+    (second.user_msg_id, second.turn_nonce) = (first.user_msg_id + 1, Some("second".into()));
     assert_eq!(
         (
             body_writes,
             output.terminal_delivery_committed,
-            output.preserve_inflight_for_cleanup_retry,
+            inflight::save_inflight_state_create_new(&second).is_ok(),
         ),
         (0, false, true),
-        "no Legacy body and no writer custody: the turn is not delivered and keeps its row: {calls:?}"
+        "no Legacy body, no committed delivery, and the next input starts: {calls:?}"
     );
 }
