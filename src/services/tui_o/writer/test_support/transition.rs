@@ -396,19 +396,3 @@ pub fn outcomes(reply: &Reply) -> BTreeMap<String, Outcome> {
     let outcome = |hop: &transition_port::Hop| (hop.judged.key.clone(), hop.outcome.clone());
     reply.hops.iter().map(outcome).collect()
 }
-
-/// Writes the boundary record of each old source in `legacy` as a store from before hop fields
-/// were kept: only its successor's identity.
-pub fn strip_hop_fields(chain: &Chain, legacy: &[usize]) {
-    use crate::services::tui_o::store::rotation::BOUNDARY_FILE;
-    let file = chain.dir().join(BOUNDARY_FILE);
-    let mut written: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    for n in legacy {
-        let next = written["successors"][chain.key(*n)]
-            .as_object_mut()
-            .unwrap();
-        next.retain(|field, _| ["session_id", "path", "dev", "ino"].contains(&field.as_str()));
-    }
-    std::fs::write(&file, serde_json::to_vec(&written).unwrap()).unwrap();
-}

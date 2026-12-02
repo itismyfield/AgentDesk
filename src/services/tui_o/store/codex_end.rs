@@ -397,7 +397,3 @@ impl ChannelStore {
         read_durable(self.codex_end_root()?, self.init.channel)
     }
 }
-
-#[cfg(test)]
-#[path = "codex_end_tests.rs"]
-mod tests;

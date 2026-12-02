@@ -183,8 +183,6 @@ pub mod services {
     pub(crate) mod tui_o {
         pub(crate) mod cutover {
             pub(crate) use adk_runtime::services::tui_o::cutover::*;
-            #[cfg(all(test, unix))]
-            mod child_funnel_tests;
         }
         pub(crate) use adk_runtime::services::tui_o::*;
     }

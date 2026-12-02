@@ -154,27 +154,6 @@ impl Fixture {
         )
         .unwrap()
     }
-    pub(super) fn next_fresh(&mut self, created_at: DateTime<Utc>) -> BindingContext {
-        let previous = self.context.clone();
-        let log = self.log_bytes();
-        self.context.created_at = created_at;
-        self.context.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-        PreparedIncarnation::create(self.context.clone()).unwrap();
-        fs::write(
-            tc::session_temp_path(&self.context.tmux_session, "spawn_nonce"),
-            &self.context.execution_nonce,
-        )
-        .unwrap();
-        dedupe::reset_state_for_tests();
-        dedupe::register_tmux_channel(&self.context.tmux_session, self.context.channel_id.unwrap());
-        assert_eq!(
-            self.log_bytes(),
-            log,
-            "new execution must retain durable history"
-        );
-        assert!(self.fold().verified.is_none());
-        previous
-    }
     pub fn fold(&self) -> binding_events::codex::Fold {
         binding_events::codex::read_ownership(&self.context).unwrap()
     }

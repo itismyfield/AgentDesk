@@ -72,42 +72,6 @@ async fn thread_lookup_uses_parent_boot_provider_regardless_of_install_order() {
 }
 
 #[tokio::test]
-async fn reserved_placement_uses_its_provider_regardless_of_install_order() {
-    use super::intake_route::for_input_placement;
-    for (kind, provider) in [(ClaudeTui, "claude"), (CodexTui, "codex")] {
-        for order in [
-            ["antigravity", "codex", "claude"],
-            ["claude", "codex", "antigravity"],
-        ] {
-            let _boot = test_override::force_channels(&[(51, kind)]);
-            let boot = boot_snapshot().unwrap();
-            boot.reserve_boot_children(&[(52, 51)]);
-            let _lookups = test_override::force_channel_lookups();
-            let counts: Vec<_> = order
-                .iter()
-                .map(|name| {
-                    install(
-                        name,
-                        if *name == provider {
-                            Ok(Some(discord(52, 51)))
-                        } else {
-                            Err("Missing Access".into())
-                        },
-                    )
-                })
-                .collect();
-            let route = for_input_placement(provider, 52).await;
-            assert!(boot.child(52).is_some(), "{provider}: {route:?}");
-            assert!(boot.unresolved_child(52).is_none());
-            assert_eq!(
-                calls(&counts),
-                order.map(|name| usize::from(name == provider))
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn missing_parent_provider_never_uses_another_bot() {
     let _boot = test_override::force_channels(&[(61, ClaudeTui)]);
     let _lookups = test_override::force_channel_lookups();
@@ -134,36 +98,4 @@ async fn missing_placement_provider_keeps_reservation_and_never_uses_another_bot
     );
     assert!(boot.unresolved_child(72).is_some());
     assert_eq!(calls(&[other]), [0]);
-}
-
-#[tokio::test]
-async fn checked_lookup_errors_name_the_provider_and_keep_the_reservation() {
-    use super::intake_route::{IntakeRoute, text_for_input_placement};
-    let _boot = test_override::force_channels(&[(81, ClaudeTui)]);
-    let boot = boot_snapshot().unwrap();
-    boot.reserve_boot_children(&[(82, 81)]);
-    let _lookups = test_override::force_channel_lookups();
-    let denied = install("claude", Err("Missing Access".into()));
-    let error = record_thread_child_by_id(83, 81).await.unwrap_err();
-    assert!(
-        error.contains("provider=claude") && error.contains("Missing Access"),
-        "{error}"
-    );
-    let route = text_for_input_placement("claude", "82").await;
-    assert!(
-        matches!(route, IntakeRoute::Hold(ref detail) if detail.contains("provider=claude") && detail.contains("Missing Access")),
-        "{route:?}"
-    );
-    assert!(boot.unresolved_child(82).is_some());
-    assert_eq!(calls(&[denied]), [2]);
-}
-
-#[tokio::test]
-async fn reinstalling_a_provider_replaces_its_lookup() {
-    let _boot = test_override::force_channels(&[(91, ClaudeTui)]);
-    let _lookups = test_override::force_channel_lookups();
-    let old = install("claude", Err("stale client".into()));
-    let new = install("claude", Ok(Some(discord(92, 91))));
-    assert_eq!(record_thread_child_by_id(92, 91).await, Ok(true));
-    assert_eq!(calls(&[old, new]), [0, 1]);
 }

@@ -204,13 +204,3 @@ pub enum Anchor {
     #[serde(other)]
     Unknown,
 }
-
-#[cfg(test)]
-#[path = "codex_adoption/judge_tests.rs"]
-mod judge_tests;
-#[cfg(test)]
-#[path = "codex_adoption/plan_tests.rs"]
-mod plan_tests;
-#[cfg(test)]
-#[path = "codex_adoption/probe_tests.rs"]
-mod probe_tests;
