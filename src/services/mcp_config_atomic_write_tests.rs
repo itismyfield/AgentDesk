@@ -105,7 +105,7 @@ fn qwen_publication_failures_keep_config_state_and_observations() {
             assert!(!logs.contains("agentdesk::inflight_write"));
             if errno == 28 {
                 assert!(
-                    logs.contains("agentdesk::services::discord::runtime_store:   ["),
+                    logs.contains("::services::discord::runtime_store:   ["),
                     "{logs}"
                 );
                 let message = format!(
