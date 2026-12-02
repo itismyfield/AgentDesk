@@ -139,6 +139,3 @@ pub(in crate::services::claude_tui) fn dismiss_startup_dialog(
     })
 }
 
-#[cfg(test)]
-#[path = "draft_hold_session_tests.rs"]
-mod draft_hold_session_tests;

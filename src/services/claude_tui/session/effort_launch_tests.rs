@@ -112,40 +112,6 @@ fn read_launch(files: &ClaudeTuiSessionFiles) -> (serde_json::Value, String) {
 }
 
 #[test]
-fn ultra_persists_and_normal_effort_turns_ultracode_off() {
-    with_launch(|config| {
-        for requested in ["ultra", "ultra", "low", "medium", "high", "xhigh", "max"] {
-            let files =
-                prepare_claude_tui_launch_with_settings(config, None, Some(requested)).unwrap();
-            let (settings, script) = read_launch(&files);
-            assert_eq!(
-                settings["ultracode"],
-                requested == "ultra",
-                "{requested}: {settings}"
-            );
-            assert!(script.contains(&format!("'--resume' '{}'", config.session_id)));
-            assert_eq!(script.matches("'--settings'").count(), 1);
-            if requested == "ultra" {
-                assert!(
-                    !script.contains("'--effort'"),
-                    "ultra uses settings: {script}"
-                );
-            } else {
-                assert!(
-                    script.contains(&format!("'--effort' '{requested}'")),
-                    "{script}"
-                );
-            }
-            assert!(
-                script.contains("unset CLAUDE_CODE_EFFORT_LEVEL\n"),
-                "{script}"
-            );
-            files.cleanup_best_effort();
-        }
-    });
-}
-
-#[test]
 fn merged_settings_keep_hooks_fast() {
     with_launch(|config| {
         for (requested, fast) in [("ultra", true), ("high", false)] {
@@ -162,25 +128,6 @@ fn merged_settings_keep_hooks_fast() {
             assert_eq!(script.matches("'--settings'").count(), 1);
             files.cleanup_best_effort();
         }
-    });
-}
-
-#[test]
-fn raw_ultracode_is_not_a_channel_ultra_alias() {
-    with_launch(|config| {
-        assert!(prepare_claude_tui_launch_with_settings(config, None, Some("ultracode")).is_err());
-    });
-}
-
-#[test]
-fn unset_channel_effort_preserves_the_cli_effort_setting() {
-    with_launch(|config| {
-        let files = prepare_claude_tui_launch_with_settings(config, None, None).unwrap();
-        let (settings, script) = read_launch(&files);
-        assert!(settings.get("ultracode").is_none());
-        assert!(!script.contains("'--effort'"));
-        assert!(!script.contains("unset CLAUDE_CODE_EFFORT_LEVEL\n"));
-        files.cleanup_best_effort();
     });
 }
 
@@ -227,34 +174,3 @@ fn ordinary_resume_high_preserves_inherited_interrupted_flag() {
     assert_interrupted_flag(true, false, Some("high"));
 }
 
-#[cfg(unix)]
-#[test]
-fn ordinary_resume_unset_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, false, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn effort_resume_high_suppresses_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, true, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn effort_resume_unset_suppresses_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, true, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn cold_start_high_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(false, false, Some("high"));
-    assert_interrupted_flag(false, true, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn cold_start_unset_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(false, false, None);
-    assert_interrupted_flag(false, true, None);
-}

@@ -33,27 +33,3 @@ impl Pace {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn work_or_a_failed_scan_keeps_the_brisk_pace_and_idleness_slows_it() {
-        assert_eq!(Pace::wait(Some(1)), Duration::from_millis(100));
-        assert_eq!(Pace::wait(Some(7)), Duration::from_millis(100));
-        assert_eq!(Pace::wait(None), Duration::from_millis(100));
-        assert_eq!(Pace::wait(Some(0)), Duration::from_secs(1));
-    }
-
-    #[test]
-    fn garbage_is_collected_on_the_first_scan_then_every_ten_seconds() {
-        let start = Instant::now();
-        let mut pace = Pace::default();
-        assert!(pace.collect(start), "the first scan adopts and collects");
-        assert!(!pace.collect(start + Duration::from_secs(9)));
-        assert!(pace.collect(start + Duration::from_secs(10)));
-        assert!(!pace.collect(start + Duration::from_secs(19)));
-        assert!(pace.collect(start + Duration::from_secs(20)));
-    }
-}

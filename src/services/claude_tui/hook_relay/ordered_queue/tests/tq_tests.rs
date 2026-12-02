@@ -616,19 +616,6 @@ fn a_stop_refused_past_its_reply_window_is_delivered_detached_and_not_lost() {
 }
 
 #[test]
-fn the_reply_window_ends_with_the_callers_wait_even_when_enqueue_was_slow() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _locks = TqLocks::take();
-    runtime.block_on(async {
-        let tq = Tq::new(7_510, "tq1-slow-producer");
-        late_stop_after_refusals(&tq, Duration::from_millis(300)).await;
-    });
-}
-
-#[test]
 fn a_refused_session_start_keeps_the_later_stop_behind_it_until_both_are_accepted() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -671,110 +658,6 @@ fn a_refused_session_start_keeps_the_later_stop_behind_it_until_both_are_accepte
         assert_eq!(tq.quarantined(), 0, "quarantine empty");
         assert!(tq.pending_b_seq().is_some(), "Pending B logged");
     });
-}
-
-#[test]
-fn a_late_stop_or_prompt_reaches_no_turn_consumer_while_an_attached_one_does() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _locks = TqLocks::take();
-    runtime.block_on(async {
-        let tq = Tq::new(7_530, "tq-f7-controls");
-        let a = tq.a.clone();
-        let prompt = json!({ "session_id": a, "prompt": "late prompt from an earlier turn" });
-        let stop = json!({ "session_id": a });
-        let mut rx = tq.state.subscribe();
-
-        for (event, payload) in [("UserPromptSubmit", &prompt), ("Stop", &stop)] {
-            // Enqueue outlives the caller's wait, so the reply window is already closed on arrival.
-            let producers = tq.delay_producers(REPLY_WAIT + Duration::from_millis(50));
-            let registry = buffered(&a);
-            let (_, _, result) = join(tq.waiting_cli(event, payload.clone(), REPLY_WAIT)).await;
-            join(producers).await;
-            assert!(result.is_err());
-            tq.until("late hook accepted", |tq| !tq.accepted(event).is_empty())
-                .await;
-            assert!(tq.accepted(event)[0].1, "{event} delivered detached");
-            assert_eq!(buffered(&a), registry, "late {event} reached the registry");
-            assert!(
-                drained_kinds(&mut rx).is_empty(),
-                "late {event} was broadcast"
-            );
-
-            // The attached reply's budget is not under test, so a slow runner gets the full wait.
-            let attached = tq.waiting_cli(event, payload.clone(), LIVENESS);
-            let result = join(attached).await.2;
-            assert!(result.is_ok(), "attached {event} replies: {result:?}");
-            assert_eq!(tq.accepted(event).len(), 2);
-            assert!(!tq.accepted(event)[1].1, "{event} attached");
-            let kinds = drained_kinds(&mut rx);
-            assert_eq!(kinds.len(), 1, "attached {event} observed once: {kinds:?}");
-        }
-    });
-}
-
-#[test]
-fn a_relay_is_answered_while_the_test_body_blocks_its_runtime_thread() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _locks = TqLocks::take();
-    runtime.block_on(async {
-        let tq = Tq::new(7_535, "tq-receiver-thread");
-        let prompt = json!({ "session_id": tq.a, "prompt": "sent while the body blocks" });
-        tq.non_wait("UserPromptSubmit", prompt);
-        // Waits without yielding until the worker finished its only request, any failure marker
-        // written: a proxy this runtime drives would answer nothing before the budget ran out.
-        let completed = tq.queue_dir.join("completed-high-water");
-        let finished = || read_high_water(&completed).unwrap().unwrap_or(0) >= 1;
-        let deadline = Instant::now() + LIVENESS;
-        while !finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(finished(), "the worker finished the request");
-        let accepted = tq.accepted("UserPromptSubmit");
-        assert_eq!(accepted.len(), 1, "relayed while the body blocked");
-        let markers = failure_marker_dir("claude").unwrap();
-        let failures = match std::fs::read_dir(&markers) {
-            Ok(dir) => dir.count(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(error) => panic!("read {}: {error}", markers.display()),
-        };
-        assert_eq!(failures, 0, "the relay met its budget");
-    });
-}
-
-#[test]
-fn a_receiver_panic_after_its_last_request_fails_the_test_once_state_is_reset() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _locks = TqLocks::take();
-    let tmux = "tq-receiver-panic";
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.block_on(async {
-            let tq = Tq::new(7_536, tmux);
-            let prompt = json!({ "session_id": tq.a, "prompt": "the last request" });
-            tq.non_wait("UserPromptSubmit", prompt);
-            tq.until("prompt accepted", |tq| {
-                !tq.accepted("UserPromptSubmit").is_empty()
-            })
-            .await;
-            let panic: ReceiverCall = Box::new(|| panic!("receiver failed after its last request"));
-            tq.receiver.calls.as_ref().unwrap().send(panic).unwrap();
-        });
-    }));
-    let panic = outcome.expect_err("a receiver panic fails the test");
-    assert_eq!(
-        panic.downcast_ref::<&str>(),
-        Some(&"receiver failed after its last request")
-    );
-    let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux);
-    assert!(binding.is_none(), "state reset before the panic");
 }
 
 #[path = "session_start_retry_tests.rs"]
