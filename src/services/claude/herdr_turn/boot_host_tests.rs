@@ -43,7 +43,7 @@ fn the_boot_host_forwards_the_channel_name() {
         name: "x".into(),
     };
     assert_eq!(
-        Boot(&host).show_name(&launch, &request, &mut |_| Ok(())),
+        Boot(&host).show_name(&launch, &request, &mut |_| panic!("unregistered endpoint")),
         Err("endpoint is not configured".into()),
         "only the socket host looks the endpoint up"
     );

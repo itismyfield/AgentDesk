@@ -1,4 +1,9 @@
 use super::*;
+use crate::services::herdr_launch::unplaced::display::DisplaySend;
+
+pub fn admitted_display(launching: &Launching) -> DisplaySend {
+    DisplaySend::new(launching.scope())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Point {

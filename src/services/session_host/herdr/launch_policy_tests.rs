@@ -617,6 +617,9 @@ async fn prepare_existing_policy_preserves_restore_and_poisoned_cache_errors() {
 
 #[test]
 fn a_user_default_workspace_shows_the_channel_name_under_its_own_grant_only() {
+    use crate::db::dispatched_sessions::hosted_execution::test_support::owner;
+    use crate::services::herdr_launch::clear_epoch::{Launching, test_support};
+
     let marker = "AgentDesk-claude-x#old-nonce";
     let label = Arc::new(Mutex::new(marker.to_string()));
     let shown = label.clone();
@@ -640,6 +643,7 @@ fn a_user_default_workspace_shows_the_channel_name_under_its_own_grant_only() {
         case.source.peer.witness.clone(),
     );
     case.host = case.host.with_prepared_for_test(Ok(vec![grant]));
+    let launching = Launching::for_launch(&owner("9816")).unwrap();
     let show = |nonce: &str, admitted: Result<(), String>| {
         let request = crate::services::herdr_launch::unplaced::display::DisplayRequest {
             nonce: nonce.into(),
@@ -647,8 +651,11 @@ fn a_user_default_workspace_shows_the_channel_name_under_its_own_grant_only() {
             pane_id: "w1:p1".into(),
             name: "x".into(),
         };
-        case.host
-            .show_name(&endpoint, &request, &mut |_| admitted.clone())
+        case.host.show_name(&endpoint, &request, &mut |_| {
+            admitted
+                .clone()
+                .map(|()| test_support::admitted_display(&launching))
+        })
     };
     assert!(
         show("other-nonce", Ok(())).is_err(),

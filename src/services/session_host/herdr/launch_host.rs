@@ -22,7 +22,9 @@ use super::pane_probe::{
 use super::transport::{HerdrSocketConfig, HerdrSocketTransport};
 use super::wire::LineJsonFraming;
 use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
-use crate::services::herdr_launch::unplaced::display::{DisplayRequest, DisplayTarget};
+use crate::services::herdr_launch::unplaced::display::{
+    DisplayRequest, DisplaySend, DisplayTarget,
+};
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue, candidate_label};
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
@@ -878,7 +880,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         &self,
         launch: &HerdrLaunchEndpoint,
         request: &DisplayRequest,
-        admit: &mut dyn FnMut(&DisplayTarget) -> Result<(), String>,
+        admit: &mut dyn FnMut(&DisplayTarget) -> Result<DisplaySend, String>,
     ) -> Result<String, String> {
         let witness = self.unplaced_witness(launch, &request.nonce)?;
         let (_, transport) = self.endpoint(launch).ok_or("endpoint is not configured")?;
@@ -901,12 +903,17 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             workspace_id: workspace_id.clone(),
             witness: witness.clone(),
         };
-        admit(&target)?;
+        let send = admit(&target)?;
         let call = self.call(HerdrRequest::WorkspaceRename {
             workspace_id: workspace_id.clone(),
             label: request.name.clone(),
         });
-        let reply = contract::renamed_result(&call, transport.call_with_witness(&call, &witness));
+        let outcome =
+            transport.call_with_witness_guarded(&call, &witness, || send.authorize_send());
+        if let Err(contract::HerdrTransportError::NotSent(detail)) = outcome {
+            return Err(detail);
+        }
+        let reply = contract::renamed_result(&call, outcome);
         match label_now()? {
             (id, label) if id == workspace_id && label != request.marker => Ok(label),
             _ => Err(format!("rename not applied: {reply:?}")),

@@ -84,6 +84,7 @@ async fn codex_restart_pending_keeps_resume_boundary_before_create_pg() {
         endpoint: Some(endpoint()),
         owner: owner.clone(),
         channel_id: Some(CHANNEL.parse().unwrap()),
+        channel_name: None,
         expected_native_session_id: Some(native.clone()),
         resume: true,
         resume_start: start,

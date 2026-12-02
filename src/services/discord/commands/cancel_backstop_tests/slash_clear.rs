@@ -222,6 +222,7 @@ fn actual_slash_resume_refuses_herdr_and_keeps_clear_fence_pg() {
                 channel_id: &channel_key,
             },
             &key,
+            None,
         )
         .await
         .unwrap();

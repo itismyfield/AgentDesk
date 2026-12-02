@@ -8,6 +8,8 @@ use uuid::Uuid;
 #[cfg(unix)]
 use super::HookSessionUpsert;
 #[cfg(unix)]
+use super::hosted_execution::workspace_record::{DisplayClearScope, cancel_display_pg};
+#[cfg(unix)]
 use super::hosted_execution::{HostedExecution, HostedOwner};
 #[cfg(unix)]
 use crate::db::dispatched_session_canonical_identity::{
@@ -77,6 +79,7 @@ pub async fn set_for_channel_pg(
     provider: &str,
     identity: CanonicalSessionIdentity<'_>,
     session_key: &str,
+    display_scope: Option<&DisplayClearScope>,
 ) -> Result<ResumeFence, String> {
     if provider != "claude" {
         return Err("provider resume fence requires Claude".into());
@@ -119,10 +122,11 @@ pub async fn set_for_channel_pg(
                 .ok_or("provider resume fence owner missing after create")?
         }
     };
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let raw: Option<Value> =
         sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE id = $1")
             .bind(session_row_id)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|error| format!("observe provider resume fence execution: {error}"))?;
     let payload = new_payload();
@@ -145,14 +149,18 @@ pub async fn set_for_channel_pg(
     .bind(identity.discord_token_hash)
     .bind(identity.channel_id)
     .bind(&payload)
-    .bind(raw)
+    .bind(&raw)
     .bind(session_key)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|error| format!("set provider resume fence: {error}"))?;
     if updated.rows_affected() != 1 {
         return Err("provider resume fence execution changed".into());
     }
+    cancel_display_pg(&mut *tx, raw.as_ref(), display_scope)
+        .await
+        .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
     decode(session_row_id, Some(payload))?.ok_or("provider resume fence was absent".into())
 }
 
@@ -162,9 +170,11 @@ pub async fn set_for_execution_pg(
     pool: &PgPool,
     session_row_id: i64,
     record: &HostedExecution,
+    display_scope: Option<&DisplayClearScope>,
 ) -> Result<bool, String> {
     let raw = serde_json::to_value(record).map_err(|error| error.to_string())?;
     let owner = &record.owner;
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let updated = sqlx::query(
         "UPDATE sessions
          SET provider_resume_fence = CASE WHEN $2 = 'claude' THEN $6 ELSE provider_resume_fence END,
@@ -180,12 +190,19 @@ pub async fn set_for_execution_pg(
     .bind(&owner.provider)
     .bind(&owner.discord_token_hash)
     .bind(&owner.channel_id)
-    .bind(raw)
+    .bind(&raw)
     .bind(new_payload())
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|error| format!("set exact execution provider resume fence: {error}"))?;
-    Ok(updated.rows_affected() == 1)
+    let changed = updated.rows_affected() == 1;
+    if changed {
+        cancel_display_pg(&mut *tx, Some(&raw), display_scope)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(changed)
 }
 
 /// A launch reads once before selecting either a cached selector or the native binding journal.

@@ -648,7 +648,7 @@ pub(super) async fn handle_text_message(
         };
         let channel_id = route.target;
         let dispatch_runtime::DispatchRuntime {
-            final_thread_parent, authoritative, active_dispatch_info, active_dispatch_id_for_prompt, pinned,
+            discord_channel_name, final_thread_parent, authoritative, active_dispatch_info, active_dispatch_id_for_prompt, pinned,
         } =
             dispatch_runtime::prepare_post_redirect_dispatch_runtime(
                 http,
@@ -2081,7 +2081,15 @@ pub(super) async fn handle_text_message(
             super::super::super::settings::resolve_cache_ttl_minutes(channel_id, None);
         let registration_origin = Some(dispatch_id.is_some());
         let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message, turn_kind, inflight_saved, &inflight_state, &cancel_token, preserve_on_cancel));
-        let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
+        let provider_channel_name = if matches!(turn_host, crate::services::turn_host::TurnHost::Herdr(_)) {
+            discord_channel_name.or_else(|| match channel_lookup {
+                Some(serenity::Channel::Guild(channel)) if channel_id == original_channel_id => Some(channel.name),
+                _ => None,
+            })
+        } else {
+            channel_name.clone()
+        };
+        let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), provider_channel_name);
         let dispatch_type_for_mcp = dispatch_type_str.clone();
         // Run the provider in a blocking thread
         let provider_for_blocking = provider.clone();

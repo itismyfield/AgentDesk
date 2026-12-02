@@ -614,7 +614,7 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
         &mut report,
     )
     .await;
-    clear_teardown::write_boundary(shared, channel_id, &mut report).await;
+    clear_teardown::write_boundary(shared, provider, channel_id, &mut report).await;
     native::clear_session_memory(shared, channel_id).await;
     native::clear_process_reset_pending(shared, channel_id).await;
     if !stop_released_turn(provider, cleared.removed_token, clear_source).await {

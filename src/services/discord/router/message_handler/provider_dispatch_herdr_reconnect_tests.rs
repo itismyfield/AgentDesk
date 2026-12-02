@@ -58,17 +58,87 @@ pub(super) fn launch_with(
 
 /// What a dcserver restart forgets, then its rehydrate pass on this node's endpoint.
 fn restart_and_reconnect(fx: &Fixture) -> ReconnectCounts {
-    crate::services::tui_prompt_dedupe::reset_state_for_tests();
-    crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(CHANNEL);
+    forget_restarted_source();
     let _runtime = fx.rt.enter();
     let _registry = fx.rig.registry_on_this_thread();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
     fx.rig.show_panes(&[PANE]);
-    reconnect_restarted_herdr_with_shared(
-        &crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone())),
-        &crate::services::provider::ProviderKind::Claude,
-    );
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+    reconnect_display_pass(fx, &shared)
+}
+
+fn forget_restarted_source() {
+    crate::services::tui_prompt_dedupe::reset_state_for_tests();
+    crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(CHANNEL);
+}
+
+fn display_registry(fx: &Fixture, nonce: &str) -> impl Drop + use<> {
+    let marker = crate::services::herdr_launch::workspace_marker(fx.logical(), nonce);
+    fx.rig.show_labeled_pane(&marker);
+    fx.rig.launch_registry_on_this_thread()
+}
+
+fn display_shared(fx: &Fixture) -> Arc<crate::services::discord::SharedData> {
+    let _runtime = fx.rt.enter();
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().token_hash = TOKEN.into();
+    shared
+}
+
+fn reconnect_display_pass(
+    fx: &Fixture,
+    shared: &Arc<crate::services::discord::SharedData>,
+) -> ReconnectCounts {
+    let _runtime = fx.rt.enter();
+    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
+    reconnect_restarted_herdr_with_shared(shared, &crate::services::provider::ProviderKind::Claude);
     reconnect_counts()
+}
+
+#[test]
+fn reconnect_does_not_wait_for_display_rename_pg() {
+    let fx = Fixture::new("reconnect-display", None);
+    let launcher = Arc::new(Launcher::default());
+    let (nonce, started) = launch(&fx, &launcher);
+    fx.rt.block_on(async {
+        let updated = sqlx::query(
+            "UPDATE herdr_execution_workspaces
+             SET display_state = 'requested', display_name = 'reconnect-display'
+             WHERE execution_nonce = $1",
+        )
+        .bind(&nonce)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+    });
+    forget_restarted_source();
+    let _registry = display_registry(&fx, &nonce);
+    let shared = display_shared(&fx);
+    let (rename_started, release_rename) = fx.rig.hold_next_rename();
+
+    assert_eq!(reconnect_display_pass(&fx, &shared).published, 1);
+    let binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical());
+    assert_eq!(
+        binding.and_then(|binding| binding.session_id),
+        Some(started.session)
+    );
+    rename_started
+        .recv_timeout(Duration::from_secs(3))
+        .expect("the reader schedules the recorded display");
+    assert_eq!(reconnect_display_pass(&fx, &shared).published, 1);
+    release_rename
+        .send(())
+        .expect("the Bound source reattaches while the rename reply is held");
+    let renames = fx
+        .rig
+        .requests()
+        .into_iter()
+        .filter(|request| request["method"] == "workspace.rename")
+        .count();
+    assert_eq!(renames, 1);
 }
 
 /// The second turn's provider answers its prompt once paste and Enter arrived.
@@ -118,6 +188,69 @@ fn t_r1_a_restart_reconnects_a_matched_bound_pane_and_its_next_turn_prompts_once
         1,
         "nothing relaunched"
     );
+}
+
+#[test]
+fn reconnect_recovers_the_display_of_a_backfilled_bound_execution_pg() {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    const NAME: &str = "이전-실행-claude";
+    let fx = Fixture::new("backfilled-display", None);
+    let launcher = Arc::new(Launcher::default());
+    let (nonce, _) = launch(&fx, &launcher);
+    let sends = fx.rig.sends();
+    let discord = fx.rt.block_on(async {
+        // A Bound execution backfilled by 0205 has pane/evidence but no display request.
+        sqlx::query(
+            "UPDATE herdr_execution_workspaces SET display_state = 'none', display_name = NULL
+             WHERE execution_nonce = $1",
+        )
+        .bind(&nonce)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        MockDiscord::start_with(Arc::new(|method, path| {
+            (method == axum::http::Method::GET && path.ends_with(&format!("/channels/{CHANNEL}")))
+                .then(|| {
+                    (
+                        200,
+                        json!({"id": CHANNEL.to_string(), "type": 0, "guild_id": "2",
+                        "name": NAME, "position": 0, "permission_overwrites": [], "nsfw": false}),
+                    )
+                })
+        }))
+        .await
+    });
+    let _http = crate::services::discord::test_fixtures::rest_for_test(discord.http.clone());
+    forget_restarted_source();
+    let _registry = display_registry(&fx, &nonce);
+    assert_eq!(
+        reconnect_display_pass(&fx, &display_shared(&fx)).published,
+        1
+    );
+    fx.rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let display: (String, Option<String>) = sqlx::query_as(
+                    "SELECT display_state, display_name FROM herdr_execution_workspaces
+                     WHERE execution_nonce = $1",
+                )
+                .bind(&nonce)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+                if display.0 == "shown" {
+                    assert_eq!(display.1.as_deref(), Some(NAME));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a backfilled Bound execution should show its actual channel name");
+    });
+    assert!(matches!(fx.record(), HostedRecord::Known(record) if record.execution_nonce == nonce));
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(fx.rig.sends(), sends);
 }
 
 // T-R2: the pane's root shell was started again after the launch recorded it: the pass restores

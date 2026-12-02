@@ -618,6 +618,7 @@ pub(crate) async fn launch(
         endpoint: Some(real.launch_endpoint()),
         owner: owner.clone(),
         channel_id: Some(channel),
+        channel_name: None,
         expected_native_session_id: None,
         resume: false,
         provider_root: None,

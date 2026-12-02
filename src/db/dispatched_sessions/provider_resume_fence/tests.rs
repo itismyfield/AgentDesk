@@ -68,7 +68,7 @@ async fn channel_clear_fences_missing_legacy_and_unknown_rows_pg() {
     let missing = fixture("resume-fence-missing");
     let key = "claude/discord_0123456789abcdef/fixture:AgentDesk-claude-resume-fence-missing";
     assert!(load_for_owner_pg(&pool, &missing).await.is_err());
-    let fence = set_for_channel_pg(&pool, &missing.provider, identity(&missing), key)
+    let fence = set_for_channel_pg(&pool, &missing.provider, identity(&missing), key, None)
         .await
         .unwrap();
     assert_eq!(
@@ -94,7 +94,7 @@ async fn channel_clear_fences_missing_legacy_and_unknown_rows_pg() {
     ] {
         let owner = fixture(channel);
         let (id, key) = seed(&pool, &owner, raw.clone()).await;
-        let fence = set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key)
+        let fence = set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key, None)
             .await
             .unwrap();
         assert_eq!(fence.session_row_id, id);
@@ -142,7 +142,7 @@ async fn legacy_locator_clear_fences_without_rewriting_ownership_or_selectors_pg
             .await
             .unwrap();
         for locator in [&key, &alias] {
-            let fence = set_for_channel_pg(&pool, &owner.provider, identity(&owner), locator)
+            let fence = set_for_channel_pg(&pool, &owner.provider, identity(&owner), locator, None)
                 .await
                 .unwrap();
             assert_eq!(fence.session_row_id, id);
@@ -198,7 +198,7 @@ async fn legacy_locator_clear_rejects_other_channel_and_namespace_pg() {
         .await
         .unwrap();
         assert!(
-            set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key)
+            set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key, None)
                 .await
                 .is_err()
         );
@@ -217,7 +217,7 @@ async fn held_clear_requires_exact_execution_and_preserves_successor_pg() {
     let (id, key) = seed(&pool, &owner, Some(wire(&old))).await;
     let mut wrong = old.clone();
     wrong.owner.owner_node = "other-owner".into();
-    assert!(!set_for_execution_pg(&pool, id, &wrong).await.unwrap());
+    assert!(!set_for_execution_pg(&pool, id, &wrong, None).await.unwrap());
     let successor = record(&owner, "new-execution", HostedState::Bound);
     sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
         .bind(id)
@@ -225,13 +225,17 @@ async fn held_clear_requires_exact_execution_and_preserves_successor_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    assert!(!set_for_execution_pg(&pool, id, &old).await.unwrap());
+    assert!(!set_for_execution_pg(&pool, id, &old, None).await.unwrap());
     assert_eq!(
         selectors(&pool, id).await,
         (Some("old-selector".into()), Some("old-selector".into()))
     );
     assert_eq!(load_by_resolved_key_pg(&pool, &key).await.unwrap(), None);
-    assert!(set_for_execution_pg(&pool, id, &successor).await.unwrap());
+    assert!(
+        set_for_execution_pg(&pool, id, &successor, None)
+            .await
+            .unwrap()
+    );
     assert_eq!(selectors(&pool, id).await, (None, None));
     assert!(
         load_by_resolved_key_pg(&pool, &key)
@@ -239,6 +243,56 @@ async fn held_clear_requires_exact_execution_and_preserves_successor_pg() {
             .unwrap()
             .is_some()
     );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn clear_intent_and_local_display_cancellation_commit_together_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::workspace_record::displays_due_pg;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let owner = fixture("resume-fence-display");
+    let nonce = "display-execution";
+    let execution = record(&owner, nonce, HostedState::Bound);
+    let node = execution.location.as_ref().unwrap().execution_node.clone();
+    let (_, key) = seed(&pool, &owner, Some(wire(&execution))).await;
+    let local = DisplayClearScope {
+        node: node.clone(),
+        runtime_root: owner.runtime_root.clone(),
+    };
+    let remote = DisplayClearScope {
+        node: "other-node".into(),
+        runtime_root: owner.runtime_root.clone(),
+    };
+    let write = |scope| set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key, scope);
+    let previous = write(Some(&remote)).await.unwrap();
+    assert_eq!(displays_due_pg(&pool, &node).await.unwrap()[0].nonce, nonce);
+
+    sqlx::query(
+        "ALTER TABLE herdr_execution_workspaces ADD CONSTRAINT refuse_display_cancel
+         CHECK (display_state <> 'cancelled')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(write(Some(&local)).await.is_err());
+    assert_eq!(
+        load_by_resolved_key_pg(&pool, &key).await.unwrap(),
+        Some(previous)
+    );
+
+    sqlx::query("ALTER TABLE herdr_execution_workspaces DROP CONSTRAINT refuse_display_cancel")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let committed = write(Some(&local)).await.unwrap();
+    assert_eq!(
+        load_by_resolved_key_pg(&pool, &key).await.unwrap(),
+        Some(committed)
+    );
+    assert!(displays_due_pg(&pool, &node).await.unwrap().is_empty());
     pool.close().await;
     db.drop().await;
 }
@@ -284,10 +338,10 @@ async fn only_the_captured_token_releases_the_current_clear_pg() {
     let pool = db.connect_and_migrate().await;
     let owner = fixture("resume-fence-rollover");
     let (_, key) = seed(&pool, &owner, None).await;
-    let first = set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key)
+    let first = set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key, None)
         .await
         .unwrap();
-    let second = set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key)
+    let second = set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key, None)
         .await
         .unwrap();
     assert_ne!(first.token, second.token);
@@ -338,7 +392,7 @@ async fn codex_selector_clear_does_not_install_an_unreleasable_claude_fence_pg()
     owner.provider = "codex".into();
     let bound = record(&owner, "codex-execution", HostedState::Bound);
     let (id, key) = seed(&pool, &owner, Some(wire(&bound))).await;
-    assert!(set_for_execution_pg(&pool, id, &bound).await.unwrap());
+    assert!(set_for_execution_pg(&pool, id, &bound, None).await.unwrap());
     assert_eq!(selectors(&pool, id).await, (None, None));
     assert_eq!(load_by_resolved_key_pg(&pool, &key).await.unwrap(), None);
     let mut retired = bound.clone();
@@ -356,7 +410,7 @@ async fn codex_selector_clear_does_not_install_an_unreleasable_claude_fence_pg()
     );
     assert_eq!(load_by_resolved_key_pg(&pool, &key).await.unwrap(), None);
     assert!(
-        set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key)
+        set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key, None)
             .await
             .is_err()
     );

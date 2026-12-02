@@ -2,7 +2,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 
@@ -158,6 +158,12 @@ impl Scope {
         Ok(Checked(Arc::clone(self)))
     }
 
+    pub(super) fn authorize_send(&self) -> Result<SendGuard<'_>, String> {
+        let state = self.cell.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.allowed(&state)?;
+        Ok(SendGuard { _state: state })
+    }
+
     fn allowed(&self, state: &State) -> Result<(), String> {
         if state.epoch != self.epoch || state.clearing != 0 {
             return Err("herdr clear changed the launch epoch".into());
@@ -180,6 +186,10 @@ impl Scope {
             self.cell.changed.notify_waiters();
         }
     }
+}
+
+pub(crate) struct SendGuard<'a> {
+    _state: MutexGuard<'a, State>,
 }
 
 impl Drop for Scope {

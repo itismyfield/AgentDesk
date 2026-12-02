@@ -43,7 +43,7 @@ use crate::services::codex_tui::warm_followup::codex_tui_launch_options_fingerpr
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort, clear_epoch,
-    launch_herdr_session,
+    launch_channel_name, launch_herdr_session,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::cancel_token_claude_interrupt::{
@@ -226,6 +226,7 @@ fn launch_of(
         endpoint: Some(turn.endpoint.clone()),
         owner: turn.owner.clone(),
         channel_id: Some(turn.channel_id),
+        channel_name: launch_channel_name(&turn.owner),
         expected_native_session_id: native,
         resume: resume_start.is_some(),
         provider_root: provider_root.map(|home| home.join("sessions")),

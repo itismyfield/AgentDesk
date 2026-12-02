@@ -128,11 +128,12 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
     }
 
     /// Writes one request on `stream` and reads one reply; the stream is not reused.
-    fn exchange(
+    fn exchange<G>(
         &self,
         stream: UnixStream,
         call: &HerdrCall,
         witness: Option<&ServerWitness>,
+        authorize_send: impl FnOnce() -> Result<G, String>,
     ) -> HerdrOutcome {
         let frame = self
             .framing
@@ -169,7 +170,11 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
             }
         }
         let mut writer = &stream;
-        if let Err(failure) = wire::write_frame(&mut writer, &frame) {
+        let written = {
+            let _send = authorize_send().map_err(HerdrTransportError::NotSent)?;
+            wire::write_frame(&mut writer, &frame)
+        };
+        if let Err(failure) = written {
             let detail = format!(
                 "{} of {} bytes: {}",
                 failure.written,
@@ -201,11 +206,43 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
             Ok(dialled) => {
                 let witness = dialled.server.map(|(witness, _)| witness);
                 (
-                    self.exchange(dialled.stream, call, witness.as_ref().ok()),
+                    self.exchange(dialled.stream, call, witness.as_ref().ok(), || Ok(())),
                     witness,
                 )
             }
             Err(error) => (Err(error), Err(RestoreUnverified::NoPeer)),
+        }
+    }
+
+    /// Acquires the send guard on the verified connection and drops it before reading the reply.
+    pub(crate) fn call_with_witness_guarded<G>(
+        &self,
+        call: &HerdrCall,
+        expected: &ServerWitness,
+        authorize_send: impl FnOnce() -> Result<G, String>,
+    ) -> HerdrOutcome {
+        if expected.socket != self.socket_path {
+            return Err(HerdrTransportError::NotSent(format!(
+                "witness for {} on {}",
+                expected.socket.display(),
+                self.socket_path.display()
+            )));
+        }
+        let _one_at_a_time = self
+            .mutations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let dialled = self.dial()?;
+        match &dialled.server {
+            Ok((witness, _)) if witness == expected => {
+                self.exchange(dialled.stream, call, Some(witness), authorize_send)
+            }
+            Ok((witness, _)) => Err(HerdrTransportError::NotSent(format!(
+                "server changed: {witness:?} is not the verified {expected:?}"
+            ))),
+            Err(why) => Err(HerdrTransportError::NotSent(format!(
+                "server unreadable: {why:?}"
+            ))),
         }
     }
 }
@@ -224,29 +261,7 @@ impl<F: HerdrFraming> HerdrTransport for HerdrSocketTransport<F> {
     }
 
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome {
-        if expected.socket != self.socket_path {
-            return Err(HerdrTransportError::NotSent(format!(
-                "witness for {} on {}",
-                expected.socket.display(),
-                self.socket_path.display()
-            )));
-        }
-        let _one_at_a_time = self
-            .mutations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let dialled = self.dial()?;
-        match &dialled.server {
-            Ok((witness, _)) if witness == expected => {
-                self.exchange(dialled.stream, call, Some(witness))
-            }
-            Ok((witness, _)) => Err(HerdrTransportError::NotSent(format!(
-                "server changed: {witness:?} is not the verified {expected:?}"
-            ))),
-            Err(why) => Err(HerdrTransportError::NotSent(format!(
-                "server unreadable: {why:?}"
-            ))),
-        }
+        self.call_with_witness_guarded(call, expected, || Ok(()))
     }
 
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
@@ -263,7 +278,7 @@ impl<F: HerdrFraming> HerdrTransport for HerdrSocketTransport<F> {
             ),
             request: HerdrRequest::Ping {},
         };
-        let outcome = self.exchange(dialled.stream, &ping, Some(&witness));
+        let outcome = self.exchange(dialled.stream, &ping, Some(&witness), || Ok(()));
         let hello = observe::hello_result(&ping, outcome).map_err(|error| {
             tracing::debug!(?error, "herdr hello refused");
             RestoreUnverified::NoPeer

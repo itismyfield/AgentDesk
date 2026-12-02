@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgExecutor, PgPool, Postgres, Row, Transaction};
 
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
@@ -418,6 +418,33 @@ pub async fn install_pending_pg(
     compare_and_set_pg(pool, observed, &next).await
 }
 
+/// The sessions trigger creates the execution ledger row in the same transaction as Pending.
+pub async fn install_pending_with_display_pg(
+    pool: &PgPool,
+    observed: &HostedObservation,
+    next: HostedExecution,
+    name: Option<&str>,
+) -> Result<HostedCasOutcome, HostedTransitionError> {
+    let Some(name) = name.filter(|name| !name.is_empty()) else {
+        return install_pending_pg(pool, observed, next).await;
+    };
+    let next = plan_install(&observed.record, next)?;
+    let database = |error: sqlx::Error| HostedTransitionError::Database(error.to_string());
+    let mut tx = pool.begin().await.map_err(database)?;
+    let outcome = compare_and_set_pg(&mut *tx, observed, &next).await?;
+    if outcome == HostedCasOutcome::Written
+        && !workspace_record::request_display_pg(&mut *tx, &next.owner, &next.execution_nonce, name)
+            .await
+            .map_err(HostedTransitionError::Database)?
+    {
+        return Err(HostedTransitionError::Database(
+            "new execution did not accept its display request".into(),
+        ));
+    }
+    tx.commit().await.map_err(database)?;
+    Ok(outcome)
+}
+
 /// Fill the pane location the create call answered with, only for the same Pending nonce.
 pub(crate) async fn record_pane_location_pg(
     pool: &PgPool,
@@ -574,8 +601,8 @@ fn plan_state_change(
 
 /// Single-statement CAS on row id, canonical identity and the observed value's jsonb text,
 /// so a numerically equal respelling the decoder reads differently counts as a change.
-async fn compare_and_set_pg(
-    pool: &PgPool,
+async fn compare_and_set_pg<'e>(
+    executor: impl PgExecutor<'e>,
     observed: &HostedObservation,
     next: &HostedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
@@ -601,7 +628,7 @@ async fn compare_and_set_pg(
     .bind(&next.owner.provider)
     .bind(&next.owner.discord_token_hash)
     .bind(&next.owner.channel_id)
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;
     Ok(if updated.rows_affected() == 1 {
@@ -831,124 +858,8 @@ pub(crate) async fn delete_locked_session_pg(
 
 /// Per-execution Herdr workspace records (`herdr_execution_workspaces`). A `sessions` trigger keeps
 /// each execution's owner, pane and evidence; this module adds the display name and its workspace.
-pub mod workspace_record {
-    use serde_json::Value;
-    use sqlx::{PgPool, Row};
-
-    use super::{HostedLocation, HostedOwner};
-
-    /// An execution whose display name is asked for and whose row still holds it with evidence.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct DisplayDue {
-        pub owner: HostedOwner,
-        pub nonce: String,
-        pub location: HostedLocation,
-        pub name: String,
-    }
-
-    fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
-        serde_json::from_value(value).map_err(|error| error.to_string())
-    }
-
-    fn owner_value(owner: &HostedOwner) -> Result<Value, String> {
-        serde_json::to_value(owner).map_err(|error| format!("encode owner: {error}"))
-    }
-
-    /// Asks to show `name` for execution `nonce` of `owner`; only a record never asked takes it.
-    pub async fn request_display_pg(
-        pool: &PgPool,
-        owner: &HostedOwner,
-        nonce: &str,
-        name: &str,
-    ) -> Result<bool, String> {
-        let updated = sqlx::query(
-            "UPDATE herdr_execution_workspaces
-             SET display_name = $3, display_state = 'requested', updated_at = NOW()
-             WHERE execution_nonce = $1 AND owner = $2 AND display_state = 'none'",
-        )
-        .bind(nonce)
-        .bind(owner_value(owner)?)
-        .bind(name)
-        .execute(pool)
-        .await
-        .map_err(|error| format!("request herdr display: {error}"))?;
-        Ok(updated.rows_affected() == 1)
-    }
-
-    /// Records the workspace that shows execution `nonce`'s marker, only while `name` is still
-    /// asked for and the execution's sessions row holds it, live, with launch evidence.
-    pub async fn admit_display_pg(
-        pool: &PgPool,
-        nonce: &str,
-        name: &str,
-        workspace_id: &str,
-        witness: Value,
-    ) -> Result<bool, String> {
-        let updated = sqlx::query(
-            "UPDATE herdr_execution_workspaces kept
-             SET workspace_id = $3, witness = $4, updated_at = NOW()
-             WHERE kept.execution_nonce = $1 AND kept.display_name = $2
-               AND kept.display_state = 'requested'
-               AND (kept.workspace_id IS NULL OR kept.workspace_id = $3)
-               AND EXISTS (
-                   SELECT 1 FROM sessions s
-                   WHERE s.hosted_execution ->> 'execution_nonce' = $1
-                     AND s.hosted_execution ->> 'state' IN ('pending', 'bound')
-                     AND jsonb_typeof(s.hosted_execution -> 'expected') = 'object'
-                     AND s.hosted_execution -> 'owner' = kept.owner)",
-        )
-        .bind(nonce)
-        .bind(name)
-        .bind(workspace_id)
-        .bind(witness)
-        .execute(pool)
-        .await
-        .map_err(|error| format!("admit herdr display: {error}"))?;
-        Ok(updated.rows_affected() == 1)
-    }
-
-    /// Ends an asked-for display as `state` (`shown` or `kept`).
-    pub async fn finish_display_pg(pool: &PgPool, nonce: &str, state: &str) -> Result<(), String> {
-        sqlx::query(
-            "UPDATE herdr_execution_workspaces SET display_state = $2, updated_at = NOW()
-             WHERE execution_nonce = $1 AND display_state = 'requested'",
-        )
-        .bind(nonce)
-        .bind(state)
-        .execute(pool)
-        .await
-        .map(drop)
-        .map_err(|error| format!("finish herdr display: {error}"))
-    }
-
-    /// Asked-for displays of executions placed on `node` whose rows hold them live with evidence.
-    pub async fn displays_due_pg(pool: &PgPool, node: &str) -> Result<Vec<DisplayDue>, String> {
-        let rows = sqlx::query(
-            "SELECT kept.execution_nonce, kept.owner, kept.location, kept.display_name
-             FROM herdr_execution_workspaces kept
-             JOIN sessions s ON s.hosted_execution ->> 'execution_nonce' = kept.execution_nonce
-             WHERE kept.display_state = 'requested'
-               AND kept.location ->> 'execution_node' = $1
-               AND s.hosted_execution ->> 'state' IN ('pending', 'bound')
-               AND jsonb_typeof(s.hosted_execution -> 'expected') = 'object'
-               AND s.hosted_execution -> 'owner' = kept.owner
-             ORDER BY kept.execution_nonce",
-        )
-        .bind(node)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| format!("list herdr displays: {error}"))?;
-        let due = |row: &sqlx::postgres::PgRow| -> Result<DisplayDue, String> {
-            Ok(DisplayDue {
-                nonce: row.try_get("execution_nonce").map_err(|e| e.to_string())?,
-                owner: decode(row.try_get("owner").map_err(|e| e.to_string())?)?,
-                location: decode(row.try_get("location").map_err(|e| e.to_string())?)?,
-                name: row.try_get("display_name").map_err(|e| e.to_string())?,
-            })
-        };
-        rows.iter().map(due).collect()
-    }
-}
+#[path = "hosted_execution/workspace_record.rs"]
+pub mod workspace_record;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "hosted_execution/test_support.rs"]

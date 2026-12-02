@@ -271,18 +271,27 @@ pub async fn resolve_thread_parent(
     http: &Arc<serenity::Http>,
     channel_id: serenity::model::id::ChannelId,
 ) -> Option<(serenity::model::id::ChannelId, Option<String>)> {
-    let channel = channel_id.to_channel(http).await.ok()?;
-    let serenity::model::channel::Channel::Guild(gc) = channel else {
-        return None;
+    resolve_channel_name_and_thread_parent(http, channel_id)
+        .await
+        .1
+}
+
+pub async fn resolve_channel_name_and_thread_parent(
+    http: &Arc<serenity::Http>,
+    channel_id: ChannelId,
+) -> (Option<String>, Option<(ChannelId, Option<String>)>) {
+    let Ok(serenity::Channel::Guild(channel)) = channel_id.to_channel(http).await else {
+        return (None, None);
     };
-    match gc.kind {
-        kind if is_actual_thread_kind(kind) => {
-            let parent_id = gc.parent_id?;
-            let parent_name = resolve_channel_name(http, parent_id).await.ok().flatten();
-            Some((parent_id, parent_name))
-        }
-        _ => None,
-    }
+    let parent = if is_actual_thread_kind(channel.kind)
+        && let Some(parent_id) = channel.parent_id
+    {
+        let parent_name = resolve_channel_name(http, parent_id).await.ok().flatten();
+        Some((parent_id, parent_name))
+    } else {
+        None
+    };
+    (Some(channel.name), parent)
 }
 
 /// The thread's parent as an automatic check needs it: a channel that is no thread reads `None`,

@@ -81,7 +81,7 @@ fn set_clear(fx: &Fixture, row: &HostedRecord) -> fence::ResumeFence {
             .await
             .unwrap();
         assert!(
-            fence::set_for_execution_pg(&fx.pool, id, record)
+            fence::set_for_execution_pg(&fx.pool, id, record, None)
                 .await
                 .unwrap()
         );

@@ -173,6 +173,7 @@ async fn launch(
         }),
         owner: owner.clone(),
         channel_id: Some(CHANNEL_ID),
+        channel_name: None,
         expected_native_session_id: Some(session.to_owned()),
         resume: false,
         provider_root: None,

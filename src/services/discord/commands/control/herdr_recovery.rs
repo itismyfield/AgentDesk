@@ -122,7 +122,7 @@ pub(super) async fn clear(
             )
             .await;
             if super::clear_teardown::note_retired_selector(cleared, report) {
-                commit_conversation_reset(shared, channel, report).await;
+                commit_conversation_reset(shared, provider, channel, report).await;
             }
         } else {
             report.execution = Some(ExecutionCleanup::Pending(
@@ -165,6 +165,7 @@ pub(super) async fn clear(
                     pool,
                     row.session_id(),
                     &current,
+                    super::clear_teardown::local_display_scope().as_ref(),
                 )
                 .await
             }
@@ -173,7 +174,7 @@ pub(super) async fn clear(
         match fenced {
             Ok(true) => {
                 report.conversation_reset = true;
-                commit_conversation_reset(shared, channel, report).await;
+                commit_conversation_reset(shared, provider, channel, report).await;
             }
             Ok(false) => report.fail("provider_resume_fence", "clear execution row moved on"),
             Err(error) => report.fail("provider_resume_fence", &error),
@@ -189,12 +190,13 @@ pub(super) async fn clear(
 
 async fn commit_conversation_reset(
     shared: &Arc<SharedData>,
+    provider: &ProviderKind,
     channel: ChannelId,
     report: &mut ClearReport,
 ) {
     native::clear_session_memory(shared, channel).await;
     native::clear_process_reset_pending(shared, channel).await;
-    super::clear_teardown::write_boundary(shared, channel, report).await;
+    super::clear_teardown::write_boundary(shared, provider, channel, report).await;
 }
 
 async fn original_execution(

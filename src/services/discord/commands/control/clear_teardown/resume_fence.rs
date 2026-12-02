@@ -57,6 +57,7 @@ pub(in crate::services::discord) async fn set_channel(
                 channel_id: &channel_key,
             },
             &key,
+            super::local_display_scope().as_ref(),
         )
         .await
         .map_err(anyhow::Error::msg)

@@ -392,6 +392,7 @@ async fn launch_fresh(
         endpoint: Some(endpoint),
         owner,
         channel_id: Some(CHANNEL),
+        channel_name: None,
         expected_native_session_id: Some(session.clone()),
         resume: false,
         provider_root: None,

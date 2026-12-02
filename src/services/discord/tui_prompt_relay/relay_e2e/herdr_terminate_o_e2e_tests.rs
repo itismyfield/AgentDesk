@@ -330,6 +330,7 @@ impl Terminating {
             }),
             owner: self.owner.clone(),
             channel_id: Some(CHANNEL_ID),
+            channel_name: None,
             expected_native_session_id: native,
             resume: false,
             provider_root,

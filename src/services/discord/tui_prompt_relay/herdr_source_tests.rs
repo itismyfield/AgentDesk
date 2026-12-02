@@ -493,6 +493,7 @@ impl Herdr {
             endpoint: Some(endpoint),
             owner: self.owner.clone(),
             channel_id: Some(self.channel),
+            channel_name: None,
             expected_native_session_id: Some(session.to_owned()),
             resume: false,
             provider_root,

@@ -161,6 +161,7 @@ struct Fixture {
     attempts: Mutex<Vec<i64>>,
     /// The next turns are the retired canary's bootstrap launch.
     bootstrap: AtomicBool,
+    channel_name: Option<String>,
     _dirs: (tempfile::TempDir, tempfile::TempDir),
     _endpoint: crate::services::claude_tui::hook_server::HookEndpointGuard,
     _guards: Vec<Guard>,
@@ -170,6 +171,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(tag: &str, help: &str) -> Self {
+        Self::with_logical_key(format!("AgentDesk-codex-p10-{tag}"), help)
+    }
+
+    fn with_logical_key(logical_key: String, help: &str) -> Self {
         let root = TestRuntimeRootGuard::new();
         let endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
             .lock()
@@ -207,7 +212,7 @@ impl Fixture {
             provider: "codex".into(),
             discord_token_hash: TOKEN.into(),
             channel_id: CHANNEL.to_string(),
-            logical_key: format!("AgentDesk-codex-p10-{tag}"),
+            logical_key,
             owner_node: NODE.into(),
             runtime_root: "/adk/runtime".into(),
         };
@@ -243,6 +248,7 @@ impl Fixture {
             strict: AtomicBool::new(false),
             attempts: Mutex::default(),
             bootstrap: AtomicBool::new(false),
+            channel_name: None,
             _dirs: (dir, cwd),
             _endpoint: endpoint,
             _guards: guards,
@@ -377,6 +383,15 @@ impl Fixture {
         let token = cancel.clone();
         let (strict, attempts) = (self.strict.load(Ordering::SeqCst), &self.attempts);
         let bootstrap = self.bootstrap.load(Ordering::SeqCst);
+        let context = self.channel_name.as_ref().map(|name| {
+            crate::services::provider_cli::ProviderExecutionContext {
+                provider: "codex".into(),
+                channel_id: Some(CHANNEL.to_string()),
+                session_key: Some(format!("codex/{TOKEN}/{NODE}:{}", owner.logical_key)),
+                channel_name: Some(name.clone()),
+                ..Default::default()
+            }
+        });
         std::thread::scope(|scope| {
             let executor = scope.spawn(move || {
                 let _runtime = rt.enter();
@@ -415,7 +430,11 @@ impl Fixture {
                     Some(pin)
                 } else { None };
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
-                let result = crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
+                let run = || crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
+                let result = match context {
+                    Some(context) => crate::services::platform::with_provider_execution_context(context, run),
+                    None => run(),
+                };
                 if let Some(pin) = strict_pin {
                     rt.block_on(async {
                         let mut connection = pool.acquire().await.unwrap();
@@ -573,6 +592,36 @@ fn pane_events(fx: &Fixture) -> usize {
     let events = binding_events_since(CHANNEL, 0).unwrap();
     let logical = fx.logical();
     events.iter().filter(|e| e.tmux_session == logical).count()
+}
+
+#[test]
+fn codex_original_channel_display_name_pg() {
+    let name = "p10-display.name-longer-than-the-logical-key-allows";
+    let logical = ProviderKind::Codex.build_tmux_session_name(name);
+    assert!(name.len() > 44 && !logical.contains('.'));
+    let mut fx = Fixture::with_logical_key(logical, "--dangerously-bypass-hook-trust --no-daemon");
+    fx.channel_name = Some(name.into());
+    let launcher = Arc::new(Launcher::default());
+    let ports = fx.ports(&launcher);
+    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
+        if let Some(nonce) = fx.start_provider(&launcher, true) {
+            fx.answer(&nonce);
+        }
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    let nonce = launcher.nonces.lock().unwrap()[0].clone();
+    let recorded: Option<String> = fx
+        .rt
+        .block_on(
+            sqlx::query_scalar(
+                "SELECT display_name FROM herdr_execution_workspaces WHERE execution_nonce = $1",
+            )
+            .bind(nonce)
+            .fetch_one(&fx.pool),
+        )
+        .unwrap();
+    assert_eq!(recorded.as_deref(), Some(name));
 }
 
 // T1-4/T1-6/T1-9/T1-14/T2-1: a prompt-less launch takes one prompt and logs nothing until its own

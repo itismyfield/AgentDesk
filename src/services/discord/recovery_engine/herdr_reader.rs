@@ -201,7 +201,6 @@ fn reconnect_pass(
         }
     };
     resolve_unplaced_rows(&runtime, shared, pool, &node, codex);
-    retry_displays(&runtime, shared, pool, &node, codex);
     // Pruning drops old Bound observations once their rows are Retired.
     let incomplete: BTreeSet<_> = rows
         .iter()
@@ -316,6 +315,7 @@ fn reconnect_pass(
             "herdr_root_replaced",
         );
     }
+    schedule_display_retries(&runtime, shared, pool, &node, codex);
 }
 
 /// Resolves this bot's Pending rows of the pass's provider whose launch recorded no pane, each
@@ -380,9 +380,8 @@ fn resolve_unplaced_rows(
     }
 }
 
-/// Retries this process's asked-for display names of the pass's provider, whether or not this
-/// process lists or reattaches their executions; each at most once per retry interval.
-fn retry_displays(
+/// Looks for display work after reattach, including for executions already listed here.
+fn schedule_display_retries(
     runtime: &Handle,
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
     pool: &PgPool,
@@ -390,31 +389,47 @@ fn retry_displays(
     codex: bool,
 ) {
     use crate::db::dispatched_sessions::hosted_execution::workspace_record::displays_due_pg;
-    let due = match runtime.block_on(displays_due_pg(pool, node)) {
-        Ok(due) => due,
-        Err(error) => {
-            tracing::warn!(%error, "herdr display: records unreadable");
-            return;
-        }
+    use crate::services::discord::{ChannelId, session_runtime::resolve_channel_name};
+    use crate::services::herdr_launch::unplaced::display;
+
+    let (Some(host), Some(root)) = (
+        crate::services::claude::herdr_turn::boot_launch_host(),
+        crate::config::runtime_root(),
+    ) else {
+        return;
     };
-    let root = crate::config::runtime_root().map(|root| root.display().to_string());
-    for due in due
-        .iter()
-        .filter(|due| (due.owner.provider == "codex") == codex)
-    {
-        let owner = &due.owner;
-        if owner.discord_token_hash != shared.token_hash
-            || root.as_deref() != Some(owner.runtime_root.as_str())
-            || !unplaced_due(&format!("display:{}", due.nonce))
-        {
-            continue;
-        }
-        let Some(host) = crate::services::claude::herdr_turn::boot_launch_host() else {
-            return;
+    let node = node.to_owned();
+    let pool = pool.clone();
+    let token_hash = shared.token_hash.clone();
+    let http = shared.serenity_http_or_token_fallback();
+    runtime.spawn(async move {
+        let due = match displays_due_pg(&pool, &node).await {
+            Ok(due) => due,
+            Err(error) => {
+                tracing::warn!(%error, "herdr display: records unreadable");
+                return;
+            }
         };
-        let shown = crate::services::herdr_launch::unplaced::display::retry(pool, &host, due);
-        let _ = runtime.block_on(shown);
-    }
+        let root = root.display().to_string();
+        for due in due {
+            let owner = &due.owner;
+            if (owner.provider == "codex") != codex
+                || owner.discord_token_hash != token_hash
+                || owner.runtime_root != root
+                || !unplaced_due(&format!("display:{}", due.nonce))
+            {
+                continue;
+            }
+            let channel = owner.channel_id.parse::<u64>().ok().filter(|id| *id != 0);
+            let http = http.clone();
+            display::schedule_due(&pool, &host, due, async move {
+                resolve_channel_name(&http?, ChannelId::new(channel?))
+                    .await
+                    .ok()
+                    .flatten()
+            });
+        }
+    });
 }
 
 /// Whether `nonce` was not tried in the last half minute; trying it now records the time.

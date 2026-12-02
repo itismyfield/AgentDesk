@@ -83,8 +83,11 @@ async fn start_reserved_headless_turn_admitted(
             .map(|session| (session.session_id.clone(), session.channel_name.clone()))
             .unwrap_or_default()
     };
-    let early_thread_parent =
-        super::super::super::resolve_thread_parent(&ctx.http, channel_id).await;
+    let (discord_channel_name, early_thread_parent) =
+        crate::services::discord::session_runtime::resolve_channel_name_and_thread_parent(
+            &ctx.http, channel_id,
+        )
+        .await;
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
         let (channel_name, _) = resolve_channel_category(&ctx.http, None, channel_id).await;
@@ -1095,13 +1098,19 @@ async fn start_reserved_headless_turn_admitted(
     // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
     let cache_ttl_minutes =
         super::super::super::settings::resolve_cache_ttl_minutes(channel_id, None);
+    let provider_channel_name =
+        if matches!(turn_host, crate::services::turn_host::TurnHost::Herdr(_)) {
+            discord_channel_name.or(early_resolved_channel_name)
+        } else {
+            channel_name.clone()
+        };
     let provider_execution_context = super::provider_isolation::execution_context(
         &provider,
         role_binding.as_ref(),
         channel_id.get(),
         adk_session_key.clone(),
         tmux_session_name.clone(),
-        channel_name.clone(),
+        provider_channel_name,
     );
     #[cfg(test)]
     let seen = (&provider_execution_context, &current_path, source);

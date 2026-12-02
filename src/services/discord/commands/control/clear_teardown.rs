@@ -10,6 +10,7 @@ use tokio::sync::OwnedMutexGuard;
 use super::super::super::SharedData;
 use super::super::super::turn_bridge::stop_active_turn_with_outcome;
 use super::{ClearReport, ManagedSessionClearBehavior, managed_session_clear_behavior};
+use crate::db::dispatched_sessions::hosted_execution::workspace_record::DisplayClearScope;
 use crate::db::session_transcripts;
 use crate::services::provider::{CancelToken, ProviderKind};
 
@@ -24,9 +25,19 @@ mod codex_end_tests;
 #[cfg(unix)]
 pub(super) mod resume_fence;
 
+pub(super) fn local_display_scope() -> Option<DisplayClearScope> {
+    Some(DisplayClearScope {
+        node: crate::config::session_hosts::local_node()?,
+        runtime_root: crate::config::runtime_root()?
+            .to_string_lossy()
+            .into_owned(),
+    })
+}
+
 /// Advances the channel's transcript clear boundary, retried once.
 pub(super) async fn write_boundary(
     shared: &SharedData,
+    provider: &ProviderKind,
     channel_id: serenity::ChannelId,
     report: &mut ClearReport,
 ) {
@@ -37,7 +48,25 @@ pub(super) async fn write_boundary(
     let key = channel_id.get().to_string();
     let key = key.as_str();
     let write = move || async move {
-        let tx = session_transcripts::begin_channel_clear_boundary_tx(pool).await?;
+        use crate::db::dispatched_session_canonical_identity::{
+            CanonicalSessionIdentity, SessionIdentityKind,
+        };
+        use crate::db::dispatched_sessions::hosted_execution::workspace_record::cancel_channel_display_pg;
+
+        let mut tx = session_transcripts::begin_channel_clear_boundary_tx(pool).await?;
+        if let Some(scope) = local_display_scope() {
+            cancel_channel_display_pg(
+                &mut tx,
+                provider.as_str(),
+                CanonicalSessionIdentity {
+                    kind: SessionIdentityKind::DiscordChannel,
+                    discord_token_hash: &shared.token_hash,
+                    channel_id: key,
+                },
+                &scope,
+            )
+            .await?;
+        }
         session_transcripts::finish_channel_clear_boundary_tx(tx, key).await
     };
     report.attempt("pg_boundary", write).await;

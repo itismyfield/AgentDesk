@@ -445,7 +445,7 @@ async fn adopt(
     };
     match recorded {
         Ok(HostedCasOutcome::Written) => {
-            display::schedule(pool, &target.host, (owner, nonce, &location), None);
+            display::schedule(pool, &target.host, nonce, None, None);
             Resolution::Adopted
         }
         other => Resolution::Held(format!("adoption not recorded: {other:?}")),
@@ -470,16 +470,17 @@ pub mod display {
 
     use sqlx::PgPool;
 
-    use super::super::clear_epoch::{Launching, Scope};
+    use super::super::clear_epoch::{Launching, Scope, SendGuard};
     use super::super::{
         HerdrLaunchEndpoint, HerdrLaunchHost, on_blocking_thread, workspace_marker,
     };
     use crate::db::dispatched_sessions::hosted_execution::workspace_record::{
-        DisplayDue, admit_display_pg, finish_display_pg, request_display_pg,
+        DisplayDue, admit_display_pg, display_due_for_nonce_pg, finish_display_pg,
+        initialize_display_pg,
     };
-    use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, HostedOwner};
-    use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
     use crate::services::session_host::ServerWitness;
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
 
     /// The workspace holding `pane_id` trades `marker` for `name`.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -497,43 +498,99 @@ pub mod display {
         pub witness: ServerWitness,
     }
 
-    /// The channel name `owner`'s logical key was built from; a key its own provider would not
-    /// build from that name gives none.
-    fn channel_name(owner: &HostedOwner) -> Option<String> {
-        let (provider, name) = parse_provider_and_channel_from_tmux_name(&owner.logical_key)?;
-        let own = provider.as_str() == owner.provider
-            && provider.build_tmux_session_name(&name) == owner.logical_key;
-        (own && !name.is_empty()).then_some(name)
+    /// The admitted display may write its request only under its original clear epoch.
+    pub struct DisplaySend(Arc<Scope>);
+
+    impl DisplaySend {
+        pub(crate) fn new(scope: Arc<Scope>) -> Self {
+            Self(scope)
+        }
+
+        pub(crate) fn authorize_send(&self) -> Result<SendGuard<'_>, String> {
+            self.0.authorize_send()
+        }
     }
 
-    /// Asks for the channel name once the execution's Pending commits; a failure keeps the marker.
-    pub(crate) async fn request(pool: &PgPool, owner: &HostedOwner, nonce: &str) {
-        let Some(name) = channel_name(owner) else {
-            return;
-        };
-        if let Err(error) = request_display_pg(pool, owner, nonce, &name).await {
-            tracing::warn!(nonce, %error, "herdr display name not requested");
+    static RUNNING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+    struct DisplayInFlight(String);
+
+    impl Drop for DisplayInFlight {
+        fn drop(&mut self) {
+            RUNNING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.0);
         }
+    }
+
+    fn spawn(nonce: String, work: impl Future<Output = Result<(), String>> + Send + 'static) {
+        if !RUNNING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(nonce.clone())
+        {
+            return;
+        }
+        let in_flight = DisplayInFlight(nonce);
+        tokio::spawn(async move {
+            if let Err(error) = work.await {
+                tracing::info!(nonce = %in_flight.0, %error, "herdr display deferred");
+            }
+        });
     }
 
     /// Shows the name on a task of its own, so no launch, attach or input waits for it.
     pub(crate) fn schedule(
         pool: &PgPool,
         host: &Arc<dyn HerdrLaunchHost>,
-        (owner, nonce, location): (&HostedOwner, &str, &HostedLocation),
+        nonce: &str,
+        name: Option<String>,
         scope: Option<Arc<Scope>>,
     ) {
-        let Some(name) = channel_name(owner) else {
-            return;
-        };
-        let due = DisplayDue {
-            owner: owner.clone(),
-            nonce: nonce.to_owned(),
-            location: location.clone(),
-            name,
-        };
+        let (pool, host, nonce) = (pool.clone(), Arc::clone(host), nonce.to_owned());
+        spawn(nonce.clone(), async move {
+            if let Some(mut due) = display_due_for_nonce_pg(&pool, &nonce).await?
+                && prepare_name(&pool, &mut due, std::future::ready(name)).await?
+            {
+                show(&pool, &host, &due, scope).await?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Recovery uses a fresh scope and shares the launch worker's in-flight reservation.
+    pub fn schedule_due(
+        pool: &PgPool,
+        host: &Arc<dyn HerdrLaunchHost>,
+        mut due: DisplayDue,
+        resolve_name: impl Future<Output = Option<String>> + Send + 'static,
+    ) {
         let (pool, host) = (pool.clone(), Arc::clone(host));
-        tokio::spawn(async move { show(&pool, &host, &due, scope).await });
+        spawn(due.nonce.clone(), async move {
+            if prepare_name(&pool, &mut due, resolve_name).await? {
+                retry(&pool, &host, &due).await?;
+            }
+            Ok(())
+        });
+    }
+
+    async fn prepare_name(
+        pool: &PgPool,
+        due: &mut DisplayDue,
+        resolve_name: impl Future<Output = Option<String>>,
+    ) -> Result<bool, String> {
+        if due.name.is_some() {
+            return Ok(true);
+        }
+        let Some(name) = resolve_name.await.filter(|name| !name.is_empty()) else {
+            return Ok(false);
+        };
+        if !initialize_display_pg(pool, due, &name).await? {
+            return Ok(false);
+        }
+        due.name = Some(name);
+        Ok(true)
     }
 
     /// Records `target` for the display of `nonce`, only while `name` is still asked for.
@@ -572,6 +629,7 @@ pub mod display {
         due: &DisplayDue,
         scope: Option<Arc<Scope>>,
     ) -> Result<String, String> {
+        let name = due.name.as_ref().ok_or("display name is unknown")?;
         let scope = match scope {
             Some(scope) => scope,
             None => Launching::for_launch(&due.owner)?.scope(),
@@ -588,13 +646,12 @@ pub mod display {
             nonce: due.nonce.clone(),
             marker: workspace_marker(&due.owner.logical_key, &due.nonce),
             pane_id: location.pane_id.clone(),
-            name: due.name.clone(),
+            name: name.clone(),
         };
         // The worker hands its target over and waits for this task's admission; a dropped task
         // drops the sender, so the worker never blocks on a runtime that is gone.
         let (target_tx, target_rx) = tokio::sync::oneshot::channel::<DisplayTarget>();
         let (admit_tx, admit_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
-        let (nonce, name) = (request.nonce.clone(), request.name.clone());
         let worker = on_blocking_thread(host, move |host| {
             let _permit = permit;
             let mut handoff = Some((target_tx, admit_rx));
@@ -605,7 +662,8 @@ pub mod display {
                 target_tx.send(target.clone()).map_err(gone)?;
                 admit_rx
                     .blocking_recv()
-                    .map_err(|_| "the display task is gone")?
+                    .map_err(|_| "the display task is gone")??;
+                Ok(DisplaySend::new(Arc::clone(&scope)))
             };
             host.show_name(&endpoint, &request, &mut admit)
         });
@@ -614,26 +672,17 @@ pub mod display {
             shown = &mut worker => shown,
             target = target_rx => {
                 if let Ok(target) = target {
-                    let _ = admit_tx.send(admit(pool, &nonce, &name, &target).await);
+                    let _ = admit_tx.send(admit(pool, &due.nonce, name, &target).await);
                 }
                 worker.await
             }
         };
         let shown = shown.unwrap_or_else(|| Err("display worker panicked".into()));
-        match &shown {
-            Ok(label) => {
-                let state = if *label == due.name { "shown" } else { "kept" };
-                if let Err(error) = finish_display_pg(pool, &due.nonce, state).await {
-                    tracing::warn!(nonce = %due.nonce, %error, "herdr display not finished");
-                }
+        if let Ok(label) = &shown {
+            let state = if label == name { "shown" } else { "kept" };
+            if let Err(error) = finish_display_pg(pool, &due.nonce, state).await {
+                tracing::warn!(nonce = %due.nonce, %error, "herdr display not finished");
             }
-            Err(error) => tracing::info!(
-                event = "herdr_channel_name_not_shown",
-                channel = %due.owner.channel_id,
-                nonce = %due.nonce,
-                pane = %location.pane_id,
-                %error,
-            ),
         }
         shown
     }

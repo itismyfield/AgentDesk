@@ -4,6 +4,7 @@ use crate::services::discord::{adk_session, prompt_builder::CurrentTaskContext};
 type DispatchInfo = super::super::super::thread_binding::DispatchInfo;
 
 pub(super) struct DispatchRuntime {
+    pub(super) discord_channel_name: Option<String>,
     pub(super) final_thread_parent: Option<(ChannelId, Option<String>)>,
     pub(super) authoritative: bool,
     pub(super) active_dispatch_info: Option<DispatchInfo>,
@@ -22,8 +23,11 @@ pub(super) async fn prepare_post_redirect_dispatch_runtime(
 ) -> DispatchRuntime {
     let (dispatch_worktree_path, dispatch_target_repo_path) = dispatch_paths;
     let (dispatch_type_str, dispatch_effective_path) = dispatch_runtime;
-    let final_thread_parent =
-        crate::services::discord::resolve_thread_parent(http, channel_id).await;
+    let (discord_channel_name, final_thread_parent) =
+        crate::services::discord::session_runtime::resolve_channel_name_and_thread_parent(
+            http, channel_id,
+        )
+        .await;
     let mut authoritative = dispatch_worktree_path.is_some() || dispatch_target_repo_path.is_some();
     if dispatch_should_recover_session_worktree(
         dispatch_id_for_thread.is_some(),
@@ -70,6 +74,7 @@ pub(super) async fn prepare_post_redirect_dispatch_runtime(
         *dispatch_type_str = Some(active_dispatch_type);
     }
     DispatchRuntime {
+        discord_channel_name,
         final_thread_parent,
         authoritative,
         active_dispatch_info,

@@ -8,7 +8,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -92,6 +92,11 @@ const AFTER_KEY: &str = "after-key:";
 type ReplyHook = Arc<dyn Fn(&HerdrCall) + Send + Sync>;
 type OnReply = Arc<Mutex<Option<ReplyHook>>>;
 
+struct HeldRename {
+    received: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+}
+
 struct RecordingTransport(HerdrSocketTransport, OnReply);
 impl RecordingTransport {
     fn after_reply(&self, call: &HerdrCall) {
@@ -153,6 +158,7 @@ pub struct HerdrRig {
     answered_sends: Arc<AtomicUsize>,
     on_send: OnSend,
     on_reply: OnReply,
+    held_rename: Arc<Mutex<Option<HeldRename>>>,
     os: Arc<LateOs>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -167,12 +173,26 @@ fn start(seconds: u64) -> ProcessStart {
 
 fn reply(request: &Value, answers: &Answers) -> Value {
     let method = request["method"].as_str().unwrap_or("");
-    if let Some(results) = answers.lock().unwrap().get_mut(method) {
+    let mut answers = answers.lock().unwrap();
+    if let Some(results) = answers.get_mut(method) {
         let result = if results.len() > 1 {
             results.pop_front().unwrap()
         } else {
             results.front().unwrap().clone()
         };
+        return json!({"id": request["id"], "result": result});
+    }
+    if method == "workspace.rename"
+        && let Some(snapshot) = answers
+            .get_mut("session.snapshot")
+            .and_then(VecDeque::front_mut)
+        && let Some(workspaces) = snapshot["snapshot"]["workspaces"].as_array_mut()
+        && let Some(workspace) = workspaces
+            .iter_mut()
+            .find(|workspace| workspace["workspace_id"] == request["params"]["workspace_id"])
+    {
+        workspace["label"] = request["params"]["label"].clone();
+        let result = json!({"type": "workspace_info", "workspace": workspace});
         return json!({"id": request["id"], "result": result});
     }
     let result = match method {
@@ -213,6 +233,8 @@ impl HerdrRig {
         let scripted = answers.clone();
         let on_send = OnSend::default();
         let pane = on_send.clone();
+        let held_rename = Arc::new(Mutex::new(None::<HeldRename>));
+        let rename = held_rename.clone();
         let thread = thread::spawn(move || {
             while !stopped.load(Ordering::SeqCst) {
                 let Ok((stream, _)) = listener.accept() else {
@@ -229,6 +251,17 @@ impl HerdrRig {
                     continue;
                 };
                 log.lock().unwrap().push(request.clone());
+                if request["method"] == "workspace.rename"
+                    && let Some(hold) = rename.lock().unwrap().take()
+                {
+                    let scripted = scripted.clone();
+                    thread::spawn(move || {
+                        let _ = hold.received.send(());
+                        let _ = hold.release.recv_timeout(Duration::from_millis(1_500));
+                        let _ = writeln!(writer, "{}", reply(&request, &scripted));
+                    });
+                    continue;
+                }
                 let send = request["method"]
                     .as_str()
                     .is_some_and(|m| m.starts_with("pane.send"));
@@ -272,6 +305,7 @@ impl HerdrRig {
             answered_sends,
             on_send,
             on_reply: OnReply::default(),
+            held_rename,
             os: Arc::default(),
             stop,
             thread: Some(thread),
@@ -439,8 +473,31 @@ impl HerdrRig {
         *self.on_reply.lock().unwrap() = Some(Arc::new(hook));
     }
 
+    /// The next rename waits for release while other connections may still read the pane.
+    pub fn hold_next_rename(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (received, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        *self.held_rename.lock().unwrap() = Some(HeldRename {
+            received,
+            release: held,
+        });
+        (started, release)
+    }
+
     /// Every later snapshot is complete and lists exactly `panes`.
     pub fn show_panes(&self, panes: &[&str]) {
+        self.show_panes_in(panes, &[]);
+    }
+
+    /// Every later snapshot lists this workspace and the pane it holds.
+    pub fn show_labeled_pane(&self, label: &str) {
+        self.show_panes_in(
+            &[PANE],
+            &[json!({"workspace_id": "w1", "label": label, "pane_count": 1, "tab_count": 1})],
+        );
+    }
+
+    fn show_panes_in(&self, panes: &[&str], workspaces: &[Value]) {
         let panes: Vec<Value> = panes
             .iter()
             .map(|pane| {
@@ -448,7 +505,7 @@ impl HerdrRig {
                 "tab_id": "w1:1", "focused": false, "agent_status": "idle", "revision": 7})
             })
             .collect();
-        let snapshot = json!({"version": "0.9.3", "protocol": 22, "workspaces": [], "tabs": [],
+        let snapshot = json!({"version": "0.9.3", "protocol": 22, "workspaces": workspaces, "tabs": [],
             "layouts": [], "agents": [], "panes": panes});
         self.answer(
             "session.snapshot",
@@ -766,6 +823,21 @@ impl HerdrRig {
         key: &str,
         session: &str,
     ) -> impl Fn() + Send + Sync + 'static {
+        let build = self.launch_registry_builder(node, key, session);
+        move || std::mem::forget(herdr_registry::force_for_test(build()))
+    }
+
+    /// The pane reader and production launch adapter on the calling thread.
+    pub fn launch_registry_on_this_thread(&self) -> ForcedRegistry {
+        herdr_registry::force_for_test(self.launch_registry_builder(NODE, KEY, SESSION)())
+    }
+
+    fn launch_registry_builder(
+        &self,
+        node: &str,
+        key: &str,
+        session: &str,
+    ) -> impl Fn() -> HerdrRegistry + Send + Sync + 'static {
         let build = self.registry_builder(node, key, &self.path, session);
         let (node, key, session, socket, os) = (
             node.to_owned(),
@@ -783,9 +855,7 @@ impl HerdrRig {
                 endpoint,
                 Box::new(SharedRigOs(os.clone())),
             );
-            std::mem::forget(herdr_registry::force_for_test(
-                build().with_launch_host(host),
-            ));
+            build().with_launch_host(host)
         }
     }
 }

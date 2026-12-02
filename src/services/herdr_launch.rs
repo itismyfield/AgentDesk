@@ -30,7 +30,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLocation, HostedLookup,
     HostedLookupKey, HostedObservation, HostedOwner, HostedRecord, HostedState, SourceRef,
-    install_pending_pg, load_hosted_execution_pg, record_launch_evidence_pg,
+    install_pending_with_display_pg, load_hosted_execution_pg, record_launch_evidence_pg,
     record_pane_location_pg, retire_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -222,13 +222,13 @@ pub trait HerdrLaunchHost: Send + Sync {
     ) -> Result<(), String> {
         Err("residue disposal unsupported".into())
     }
-    /// Gives the label of the workspace holding the request's pane; a workspace still showing the
-    /// marker is renamed only after `admit` accepts it, and its new label is read back.
+    /// Gives the pane's workspace label. Renaming its marker requires `admit` and the returned
+    /// send guard, then a readback of the label.
     fn show_name(
         &self,
         _: &HerdrLaunchEndpoint,
         _: &display::DisplayRequest,
-        _admit: &mut dyn FnMut(&display::DisplayTarget) -> Result<(), String>,
+        _admit: &mut dyn FnMut(&display::DisplayTarget) -> Result<display::DisplaySend, String>,
     ) -> Result<String, String> {
         Err("display name unsupported".into())
     }
@@ -238,6 +238,7 @@ pub struct HerdrLaunch {
     pub endpoint: Option<HerdrLaunchEndpoint>,
     pub owner: HostedOwner,
     pub channel_id: Option<u64>,
+    pub channel_name: Option<String>,
     pub expected_native_session_id: Option<String>,
     pub resume: bool,
     pub resume_start: Option<crate::services::tui_prompt_dedupe::binding_context::ResumeStart>,
@@ -245,6 +246,12 @@ pub struct HerdrLaunch {
     pub provider_root: Option<PathBuf>,
     /// Keeps the end of execution `nonce` when it is the one a Claude takeover of `channel` took.
     pub takeover_ended: fn(u64, &str, &str),
+}
+
+pub(crate) fn launch_channel_name(owner: &HostedOwner) -> Option<String> {
+    crate::services::platform::active_provider_context(&owner.provider)
+        .filter(|context| context.channel_id.as_deref() == Some(owner.channel_id.as_str()))
+        .and_then(|context| context.channel_name)
 }
 
 pub struct HerdrLaunchCommand {
@@ -502,8 +509,13 @@ pub async fn launch_herdr_session(
         drop(fence);
         let probed = probe_again(pool, &owner, record, location, witness, &host).await;
         if probed.is_ok() {
-            let launched = (&owner, record.execution_nonce.as_str(), location);
-            display::schedule(pool, &host, launched, Some(launching.scope()));
+            display::schedule(
+                pool,
+                &host,
+                &record.execution_nonce,
+                launch.channel_name,
+                Some(launching.scope()),
+            );
         }
         return probed;
     }
@@ -565,8 +577,10 @@ pub async fn launch_herdr_session(
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
     let pending =
         HostedExecution::pending(owner.clone(), nonce.clone(), source_ref(&owner, &nonce));
-    match install_pending_pg(pool, &observed, pending).await {
-        Ok(HostedCasOutcome::Written) => display::request(pool, &owner, &nonce).await,
+    match install_pending_with_display_pg(pool, &observed, pending, launch.channel_name.as_deref())
+        .await
+    {
+        Ok(HostedCasOutcome::Written) => {}
         Ok(HostedCasOutcome::Stale) => {
             return Err(HerdrLaunchError::Pending(
                 "row changed since it was read".into(),
@@ -677,8 +691,7 @@ pub async fn launch_herdr_session(
     let evidence = record_evidence(pool, &owner, probe, &host).await;
     // Only stored evidence lets the marker go; the name never delays the launch.
     if evidence.is_ok() {
-        let launched = (&owner, nonce.as_str(), &location);
-        display::schedule(pool, &host, launched, Some(launching.scope()));
+        display::schedule(pool, &host, &nonce, None, Some(launching.scope()));
     }
     Ok(HerdrLaunchOutcome::Launched {
         execution_nonce: nonce,

@@ -47,7 +47,8 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
+    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_channel_name,
+    launch_herdr_session,
     unplaced::{self, Resolution, Unplaced, display},
 };
 use crate::services::provider::cancel_token_claude_interrupt::{
@@ -143,7 +144,7 @@ impl HerdrLaunchHost for Boot<'_> {
         &self,
         endpoint: &HerdrLaunchEndpoint,
         request: &display::DisplayRequest,
-        admit: &mut dyn FnMut(&display::DisplayTarget) -> Result<(), String>,
+        admit: &mut dyn FnMut(&display::DisplayTarget) -> Result<display::DisplaySend, String>,
     ) -> Result<String, String> {
         self.0.show_name(endpoint, request, admit)
     }
@@ -637,6 +638,7 @@ fn launch(
         endpoint: Some(turn.endpoint.clone()),
         owner: turn.owner.clone(),
         channel_id: Some(turn.channel_id),
+        channel_name: launch_channel_name(&turn.owner),
         expected_native_session_id: session_id,
         resume,
         provider_root: None,

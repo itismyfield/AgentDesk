@@ -243,6 +243,7 @@ struct Fixture {
     attempts: Mutex<Vec<i64>>,
     /// Each turn runs under the provider context dispatch installs, naming the row's session key.
     dispatched: AtomicBool,
+    channel_name: Option<String>,
     /// The provider session the channel's turns carry, as dispatch passes it.
     session: Mutex<Option<String>>,
     /// The account the channel's launches run under; the configured one when `None`.
@@ -259,6 +260,14 @@ impl Fixture {
     }
 
     fn with_root(tag: &str, hosted: Option<Value>, root: TestRuntimeRootGuard) -> Self {
+        Self::with_logical_key(format!("AgentDesk-claude-p9b3b-{tag}"), hosted, root)
+    }
+
+    fn with_logical_key(
+        logical_key: String,
+        hosted: Option<Value>,
+        root: TestRuntimeRootGuard,
+    ) -> Self {
         let home = tempfile::tempdir().unwrap();
         let env = Guard::set_path_after_shared_test_env_lock("CLAUDE_CONFIG_DIR", home.path());
         let claude_bin = home.path().join("claude");
@@ -276,7 +285,7 @@ impl Fixture {
             provider: "claude".into(),
             discord_token_hash: TOKEN.into(),
             channel_id: CHANNEL.to_string(),
-            logical_key: format!("AgentDesk-claude-p9b3b-{tag}"),
+            logical_key,
             owner_node: NODE.into(),
             runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
         };
@@ -328,6 +337,7 @@ impl Fixture {
             strict: AtomicBool::new(false),
             attempts: Mutex::default(),
             dispatched: AtomicBool::new(false),
+            channel_name: None,
             session: Mutex::default(),
             overlay: Mutex::default(),
             successor: Mutex::default(),
@@ -596,7 +606,9 @@ impl Fixture {
         let dispatched = self.dispatched.load(Ordering::SeqCst).then(|| {
             crate::services::provider_cli::ProviderExecutionContext {
                 provider: "claude".into(),
+                channel_id: Some(CHANNEL.to_string()),
                 session_key: Some(session_key(&owner)),
+                channel_name: self.channel_name.clone(),
                 ..Default::default()
             }
         });
@@ -874,6 +886,37 @@ fn t_e1_a_legacy_row_launches_once_attaches_after_session_start_prompts_once_the
             } } if *transcript_path == transcript && tmux_session_name == fx.logical())),
         "{messages:?}"
     );
+}
+
+#[test]
+fn claude_original_channel_display_name_pg() {
+    let name = "p9b3b-display.name-longer-than-the-logical-key-allows";
+    let logical = ProviderKind::Claude.build_tmux_session_name(name);
+    assert!(name.len() > 44 && !logical.contains('.'));
+    let mut fx = Fixture::with_logical_key(logical, None, TestRuntimeRootGuard::new());
+    fx.dispatched.store(true, Ordering::SeqCst);
+    fx.channel_name = Some(name.into());
+    let launcher = Arc::new(Launcher::default());
+    let ports = fx.ports(&launcher);
+    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
+        if let Some(started) = fx.start_provider(&launcher, true) {
+            fx.answer(&started);
+        }
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    let nonce = launcher.nonces.lock().unwrap()[0].clone();
+    let recorded: Option<String> = fx
+        .rt
+        .block_on(
+            sqlx::query_scalar(
+                "SELECT display_name FROM herdr_execution_workspaces WHERE execution_nonce = $1",
+            )
+            .bind(nonce)
+            .fetch_one(&fx.pool),
+        )
+        .unwrap();
+    assert_eq!(recorded.as_deref(), Some(name));
 }
 
 // A Bound execution whose provider was replaced: the reconcile refuses it before any pane write,

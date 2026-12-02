@@ -11,6 +11,17 @@ pub(super) fn label(provider: &str) -> String {
     workspace_marker(&format!("adk-t19-{provider}"), &nonce(provider))
 }
 
+fn owner(server: &T19Server, endpoint: &HerdrLaunchEndpoint, provider: &str) -> HostedOwner {
+    HostedOwner {
+        provider: provider.into(),
+        discord_token_hash: "w1-fixture".into(),
+        channel_id: "1479671301387059404".into(),
+        logical_key: format!("adk-t19-{provider}"),
+        owner_node: endpoint.execution_node.clone(),
+        runtime_root: server.dir.display().to_string(),
+    }
+}
+
 pub(super) fn create(
     server: &T19Server,
     host: &SocketHerdrLaunchHost,
@@ -19,14 +30,7 @@ pub(super) fn create(
     provider: &str,
     script: &Path,
 ) -> String {
-    let owner = HostedOwner {
-        provider: provider.into(),
-        discord_token_hash: "w1-fixture".into(),
-        channel_id: "1479671301387059404".into(),
-        logical_key: format!("adk-t19-{provider}"),
-        owner_node: endpoint.execution_node.clone(),
-        runtime_root: server.dir.display().to_string(),
-    };
+    let owner = owner(server, &endpoint, provider);
     let launching = clear_epoch::Launching::for_launch(&owner).unwrap();
     let permit = launching.scope_for_test().effect_permit_for_test().unwrap();
     let request = HerdrCreateRequest {
@@ -69,10 +73,12 @@ pub(super) fn shows_a_name_and_keeps_the_shell(
         pane_id: pane_id.into(),
         name: "t19-name".into(),
     };
+    let launching =
+        clear_epoch::Launching::for_launch(&owner(server, &endpoint, provider)).unwrap();
     let mut admitted = None;
     let shown = host.show_name(&endpoint, &request, &mut |target| {
         admitted = Some(target.workspace_id.clone());
-        Ok(())
+        Ok(clear_epoch::test_support::admitted_display(&launching))
     });
     assert_eq!(shown, Ok("t19-name".into()));
     let named = snapshot(server, "named");

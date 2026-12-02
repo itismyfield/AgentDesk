@@ -399,6 +399,7 @@ impl Rig {
             endpoint: Some(launch_endpoint(&self.server)),
             owner: self.owner.clone(),
             channel_id: Some(CHANNEL),
+            channel_name: Some(NAME.to_owned()),
             expected_native_session_id: None,
             resume: false,
             provider_root: None,
@@ -607,6 +608,7 @@ async fn a_pre_marker_launch_whose_provider_started_is_adopted_after_a_restart_p
                 endpoint: Some(endpoint),
                 owner,
                 channel_id: Some(CHANNEL),
+                channel_name: Some(NAME.to_owned()),
                 expected_native_session_id: None,
                 resume: false,
                 provider_root: None,
@@ -672,6 +674,58 @@ async fn a_proven_launch_eventually_shows_only_the_channel_name_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn display_request_write_failure_does_not_orphan_a_launch_pg() {
+    let rig = Rig::new().await;
+    sqlx::raw_sql(
+        "CREATE SEQUENCE display_request_attempt;
+         CREATE FUNCTION fail_first_display_request() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF OLD.display_state = 'none' AND NEW.display_state = 'requested'
+                AND nextval('display_request_attempt') = 1 THEN
+                 RAISE EXCEPTION 'injected display request write failure';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER fail_first_display_request BEFORE UPDATE ON herdr_execution_workspaces
+         FOR EACH ROW EXECUTE FUNCTION fail_first_display_request();",
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+
+    let host = rig.host();
+    let nonce = match rig.launch(&host).await {
+        Err(crate::services::herdr_launch::HerdrLaunchError::Pending(error)) => {
+            assert!(error.contains("injected display request write failure"));
+            let pending: bool = sqlx::query_scalar(
+                "SELECT hosted_execution IS NOT NULL FROM sessions WHERE channel_id = $1",
+            )
+            .bind(CHANNEL.to_string())
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+            assert!(
+                !pending,
+                "the failed write must roll back pending installation"
+            );
+            assert_eq!(rig.calls(), (0, 0));
+            rig.launched().await.0
+        }
+        Ok(HerdrLaunchOutcome::Launched {
+            execution_nonce,
+            evidence: Ok(()),
+            ..
+        }) => execution_nonce,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(rig.calls(), (1, 1));
+    assert_eq!(rig.shown_labels().await, [NAME]);
+    assert_eq!(rig.record().await.execution_nonce, nonce);
+    assert_eq!(rig.kept(&nonce).await.2, "shown");
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn display_change_does_not_delay_launch_evidence_pg() {
     let rig = Rig::new().await;
     let (release, held) = mpsc::channel();
@@ -694,9 +748,13 @@ async fn clear_drains_or_invalidates_display_effect_pg() {
     let (nonce, location) = rig.launched().await;
     // The turn's first input is done, so only the display's own permit can hold the clear.
     launching.scope_for_test().finish_start_for_test();
-    while rig.state().hold_rename.is_some() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rig.state().hold_rename.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the server received the rename");
     let owner = &rig.owner;
     let clear = clear_epoch::begin_clear(&owner.provider, &owner.discord_token_hash, CHANNEL);
     let idle = clear.wait_idle();
@@ -704,7 +762,9 @@ async fn clear_drains_or_invalidates_display_effect_pg() {
     let waited = tokio::time::timeout(Duration::from_millis(200), &mut idle).await;
     assert!(waited.is_err(), "a rename already sent is drained");
     release.send(()).unwrap();
-    idle.await;
+    tokio::time::timeout(Duration::from_secs(5), idle)
+        .await
+        .expect("the sent rename drained");
     // A display the clear came before is not sent.
     let marker = workspace_marker(KEY, &nonce);
     rig.state().workspaces[0].label = marker.clone();
@@ -713,11 +773,73 @@ async fn clear_drains_or_invalidates_display_effect_pg() {
         owner: owner.clone(),
         nonce,
         location,
-        name,
+        name: Some(name),
     };
     assert!(display::retry(&rig.pool, &rig.host(), &due).await.is_err());
     assert_eq!(rig.state().labels(), [marker]);
     rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_during_pg_display_admission_sends_no_rename() {
+    let rig = Rig::new().await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION hold_display_admission() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             PERFORM pg_advisory_xact_lock(853701);
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER hold_display_admission BEFORE UPDATE OF workspace_id
+             ON herdr_execution_workspaces FOR EACH ROW
+             WHEN (OLD.workspace_id IS NULL AND NEW.workspace_id IS NOT NULL)
+             EXECUTE FUNCTION hold_display_admission()",
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let mut gate = rig.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(853701)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let (nonce, _) = rig.launched().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let admission_waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event = 'advisory'
+                   AND query LIKE 'UPDATE herdr_execution_workspaces%')",
+            )
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+            if admission_waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("display worker reached its DB admission");
+
+    let owner = &rig.owner;
+    let clear = clear_epoch::begin_clear(&owner.provider, &owner.discord_token_hash, CHANNEL);
+    assert!(clear.overlapped_startup());
+    gate.commit().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), clear.wait_idle())
+        .await
+        .expect("display worker drained");
+
+    let renames = rig
+        .server
+        .methods()
+        .iter()
+        .filter(|method| *method == "workspace.rename")
+        .count();
+    let labels = rig.state().labels();
+    rig.end().await;
+    assert_eq!(renames, 0, "clear won while DB admission was blocked");
+    assert_eq!(labels, [workspace_marker(KEY, &nonce)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
