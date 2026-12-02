@@ -119,7 +119,7 @@ pub async fn run_with_registry_adapter_sink(shutdown: Arc<AtomicBool>) {
 mod tests {
     use super::*;
     use crate::services::cluster::session_matcher::{MatchedChannel, expected_rollout_path_for};
-    use crate::services::cluster::stream_relay::{StreamFrame, spawn_stream_relay};
+    use crate::services::cluster::stream_relay::spawn_stream_relay;
     use crate::services::provider::ProviderKind;
 
     fn matched(channel: &str) -> MatchedChannel {

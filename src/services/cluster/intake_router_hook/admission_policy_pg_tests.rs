@@ -2,21 +2,7 @@
 use super::pg_tests::{ctx_for_channel, seed_agent_with_preference};
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::db::pg_wire_proxy::PgWireProxy;
 use serde_json::json;
-
-fn policy_reads(proxy: &PgWireProxy) -> Vec<String> {
-    proxy
-        .executions()
-        .into_iter()
-        .filter(|sql| {
-            let sql = sql.to_ascii_lowercase();
-            sql.contains("from agents")
-                && (sql.contains("execution_requirements")
-                    || sql.contains("default_execution_node_id"))
-        })
-        .collect()
-}
 
 fn dependency_failure(decision: IntakeRouterDecision) -> String {
     match decision {

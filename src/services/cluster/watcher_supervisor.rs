@@ -397,7 +397,6 @@ pub async fn run_watcher_supervisor_loop_with_registry_and_producers(
 mod tests {
     use super::*;
     use crate::services::cluster::session_matcher::expected_rollout_path_for;
-    use crate::services::cluster::session_registry::SessionRegistry;
     use crate::services::cluster::stream_relay::{
         RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame,
     };

@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::db::intake_outbox::{FailedPreAcceptSweepOutcome, IntakeOutboxRow};
+use crate::db::intake_outbox::FailedPreAcceptSweepOutcome;
 use crate::services::cluster::execution_requirements::tests::ready_node;
 use crate::services::session_forwarding::probe::fixture_tests::ScopedReadinessProbe;
 use chrono::{DateTime, Utc};
@@ -89,13 +89,6 @@ async fn failed_source(pool: &PgPool, id: &str, owned: bool) -> TestResult<i64> 
         .await?;
     }
     Ok(source)
-}
-
-async fn source_row(pool: &PgPool, source: i64) -> TestResult<IntakeOutboxRow> {
-    Ok(sqlx::query_as("SELECT * FROM intake_outbox WHERE id=$1")
-        .bind(source)
-        .fetch_one(pool)
-        .await?)
 }
 
 async fn children(pool: &PgPool, source: i64) -> TestResult<i64> {

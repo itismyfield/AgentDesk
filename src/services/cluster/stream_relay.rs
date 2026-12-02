@@ -1288,7 +1288,7 @@ mod tests {
     // is non-terminal; `RelaySinkError::Transient` is retryable. Pinned inline
     // in this `#[cfg(test)] mod tests` block => ZERO production LoC.
     mod a0_characterization_tests {
-        use super::super::{RelaySinkError, RelaySinkOutcome};
+        use super::super::RelaySinkOutcome;
 
         #[test]
         fn a0_only_terminal_delivered_is_a_delegation_success() {
