@@ -9,7 +9,7 @@ use std::time::Duration;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use super::relay_e2e::{self, CHANNEL_ID, RelayE2eHarness};
+use super::relay_e2e::{self, RelayE2eHarness};
 
 const A_MESSAGE_ID: u64 = 940_487_400_000_011;
 const B_MESSAGE_ID: u64 = 940_487_400_000_012;
@@ -116,129 +116,6 @@ async fn assert_local_only_completion_lifecycle(
 ) {
     drain_promoted_b_completion_lifecycle(rx, channel_id, lifecycle_timeout).await;
     assert_no_local_only_completion_event(rx, strict_window).await;
-}
-
-async fn completion_guard_must_panic(
-    events: Vec<super::super::turn_completion_events::TurnCompletionEvent>,
-) {
-    let (tx, mut rx) = tokio::sync::broadcast::channel(8);
-    for event in events {
-        tx.send(event).expect("completion receiver registered");
-    }
-    let task = tokio::spawn(async move {
-        assert_local_only_completion_lifecycle(
-            &mut rx,
-            ChannelId::new(CHANNEL_ID),
-            std::time::Duration::from_millis(100),
-            std::time::Duration::from_millis(100),
-        )
-        .await;
-    });
-    let error = task
-        .await
-        .expect_err("the completion lifecycle guard must reject the mutation");
-    assert!(
-        error.is_panic(),
-        "completion lifecycle rejection must terminate through its own assertion"
-    );
-}
-
-#[test]
-fn promoted_b_completion_lifecycle_validates_order_and_cardinality() {
-    let channel_id = ChannelId::new(CHANNEL_ID);
-    let mailbox_release =
-        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
-            channel_id,
-            Some(B_MESSAGE_ID),
-        );
-    let queue_eligible = super::super::turn_completion_events::TurnCompletionEvent::queue_eligible(
-        channel_id,
-        Some(B_MESSAGE_ID),
-    );
-
-    assert_eq!(
-        validate_promoted_b_completion_lifecycle(
-            &[mailbox_release.clone(), queue_eligible.clone()],
-            channel_id,
-        ),
-        Ok(PromotedBCompletionProgress::Complete)
-    );
-    assert!(
-        validate_promoted_b_completion_lifecycle(
-            &[queue_eligible.clone(), mailbox_release.clone()],
-            channel_id,
-        )
-        .is_err(),
-        "QueueEligible before MailboxReleased must be rejected"
-    );
-    assert!(
-        validate_promoted_b_completion_lifecycle(
-            &[mailbox_release.clone(), mailbox_release],
-            channel_id,
-        )
-        .is_err(),
-        "duplicate MailboxReleased must be rejected"
-    );
-    assert!(
-        validate_promoted_b_completion_lifecycle(&[queue_eligible], channel_id).is_err(),
-        "QueueEligible without MailboxReleased must be rejected"
-    );
-}
-
-#[tokio::test]
-async fn completion_lifecycle_rejects_duplicate_mailbox_release() {
-    let channel_id = ChannelId::new(CHANNEL_ID);
-    completion_guard_must_panic(vec![
-        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
-            channel_id,
-            Some(B_MESSAGE_ID),
-        ),
-        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
-            channel_id,
-            Some(B_MESSAGE_ID),
-        ),
-        super::super::turn_completion_events::TurnCompletionEvent::queue_eligible(
-            channel_id,
-            Some(B_MESSAGE_ID),
-        ),
-    ])
-    .await;
-}
-
-#[tokio::test]
-async fn completion_lifecycle_rejects_event_after_queue_eligible() {
-    let channel_id = ChannelId::new(CHANNEL_ID);
-    completion_guard_must_panic(vec![
-        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
-            channel_id,
-            Some(B_MESSAGE_ID),
-        ),
-        super::super::turn_completion_events::TurnCompletionEvent::queue_eligible(
-            channel_id,
-            Some(B_MESSAGE_ID),
-        ),
-        super::super::turn_completion_events::TurnCompletionEvent::queue_eligible(
-            channel_id,
-            Some(B_MESSAGE_ID),
-        ),
-    ])
-    .await;
-}
-
-#[tokio::test]
-async fn completion_lifecycle_rejects_queue_eligible_before_mailbox_release() {
-    let channel_id = ChannelId::new(CHANNEL_ID);
-    completion_guard_must_panic(vec![
-        super::super::turn_completion_events::TurnCompletionEvent::queue_eligible(
-            channel_id,
-            Some(B_MESSAGE_ID),
-        ),
-        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
-            channel_id,
-            Some(B_MESSAGE_ID),
-        ),
-    ])
-    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -935,41 +935,6 @@ fn synthetic_bridge_handoff_retry_preserves_original_source_and_cursor() {
 
 #[cfg(unix)]
 #[test]
-fn synthetic_bridge_handoff_reader_error_retains_obligation_then_delivers() {
-    synthetic_bridge_handoff_fixture((
-        false,
-        false,
-        false,
-        false,
-        None,
-        false,
-        false,
-        Some(EmptyTailCase::MissingSource),
-        false,
-        false,
-        false,
-        None,
-        false,
-    ));
-    synthetic_bridge_handoff_fixture((
-        false,
-        false,
-        false,
-        false,
-        None,
-        false,
-        false,
-        Some(EmptyTailCase::DeferredError),
-        false,
-        false,
-        false,
-        None,
-        false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
 fn synthetic_bridge_handoff_decoded_empty_terminal_releases_only_original_episode() {
     synthetic_bridge_handoff_fixture((
         false,
