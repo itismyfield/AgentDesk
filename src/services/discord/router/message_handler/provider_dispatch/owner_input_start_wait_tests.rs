@@ -36,7 +36,7 @@ async fn a_read_start_goes_on_is_refused_or_is_watched_by_its_own_observation() 
     for (observed, cause) in [
         (unrecovered, Screen::Unknown),
         (Observed::Native(Screen::Unknown), Screen::Unknown),
-        (Observed::Native(Screen::Blocked), Screen::Blocked),
+        (Observed::Native(Screen::ActiveTurn), Screen::ActiveTurn),
     ] {
         let watched = wait(observed, &shared, channel, &context);
         assert!(matches!(watched, super::super::Wait::Watch(read, _) if read == cause));
@@ -60,7 +60,7 @@ fn an_unrecovered_read_watches_as_unknown_and_a_refusal_wakes_its_judgement() {
 // mutant that recovers on Unknown alone keeps a dead execution's Ready.
 #[test]
 fn a_rollout_read_of_a_bound_row_counts_only_while_its_execution_runs() {
-    for screen in [Screen::Ready, Screen::Blocked] {
+    for screen in [Screen::Ready, Screen::ActiveTurn] {
         assert_eq!(
             live_rollout(screen, true, false),
             Screen::Unknown,

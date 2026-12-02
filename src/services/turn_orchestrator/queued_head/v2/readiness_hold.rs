@@ -1,5 +1,5 @@
-//! A readiness hold gives the owner's unattempted front one fixed deadline; there the owner refuses
-//! it without an attempt unless a reserve won first. Both are actor turns, so exactly one wins.
+//! A readiness hold times the owner's unattempted front from a fixed start. At its due the owner
+//! refuses it without an attempt unless a reserve won first. Both are actor turns, so exactly one wins.
 //! Under the staged pre-key hold policy the hold times only its original's abnormal wait; at its
 //! 10-minute cap the owner retains the original unsent with one notice instead.
 use super::*;
@@ -8,8 +8,17 @@ use crate::db::turns::TerminalOutcome;
 /// How long a held front waits for a ready read before the owner refuses it unsent.
 const READINESS_HOLD_MS: u64 = 10_000;
 
-/// The cap a staged hold records; there its original leaves the front retained.
+/// How long a staged hold waits before its original leaves the front retained.
 const HOLD_DEADLINE_MS: u64 = 600_000;
+
+fn readiness_due(started_at_ms: u64, staged: bool) -> u64 {
+    let window = if staged {
+        HOLD_DEADLINE_MS
+    } else {
+        READINESS_HOLD_MS
+    };
+    started_at_ms.saturating_add(window)
+}
 
 /// The reason prefix of an original a staged hold retained at its cap; its notice names the wait.
 pub const HOLD_CAP: &str = "readiness_cap";
@@ -42,7 +51,7 @@ impl ReadinessHold {
 
 impl Owner {
     /// Records the first hold of the unattempted `front`; a later hold of the same original returns
-    /// the stored one, so its due never moves.
+    /// the stored one, so its start never moves.
     pub fn hold_readiness(
         &mut self,
         front: &Front,
@@ -194,6 +203,13 @@ impl Owner {
         self.snapshot.readiness_hold(self.snapshot.items.first()?)
     }
 
+    /// Interprets the stored start under the current policy, including after a reload.
+    pub(super) fn front_hold_timing(&self) -> Option<(&ReadinessHold, bool, u64)> {
+        let hold = self.front_hold()?;
+        let staged = self.snapshot.items.first().is_some_and(staged);
+        Some((hold, staged, readiness_due(hold.started_at_ms, staged)))
+    }
+
     /// Refuses the expired front `expected` holds in one commit: its unit leaves, origins fail,
     /// and only sources, fingerprints and one notice stay. `Ok(false)` when no longer that front.
     pub fn refuse_readiness_front(
@@ -201,9 +217,17 @@ impl Owner {
         expected: &ReadinessHold,
         now: u64,
     ) -> Result<bool, String> {
-        if self.front_hold() != Some(expected) || !expected.expired(now) {
+        let Some((hold, false, due)) = self.front_hold_timing() else {
+            return Ok(false);
+        };
+        if hold != expected || !hold.expired(now, due) {
             return Ok(false);
         }
+        self.refuse_held_front(expected, now)?;
+        Ok(true)
+    }
+
+    fn refuse_held_front(&mut self, expected: &ReadinessHold, now: u64) -> Result<(), String> {
         let unit: Vec<PendingQueueItem> = std::iter::once(&self.snapshot.items[0])
             .chain(expected.matching_followers(self.snapshot.items.iter().skip(1)))
             .cloned()
@@ -233,7 +257,7 @@ impl Owner {
         // The withdrawn grant or claim can no longer reserve, so a late writer sends no key.
         self.revoke_front();
         self.held = None;
-        Ok(true)
+        Ok(())
     }
 
     /// Retains the staged front `expected` holds at its cap in one commit: its unit leaves unsent
@@ -255,6 +279,7 @@ impl Owner {
         next.readiness_holds.retain(|hold| hold != expected);
         self.commit(next)?;
         self.revoke_front();
+        self.granted = None;
         self.held = None;
         Ok(())
     }
@@ -262,12 +287,16 @@ impl Owner {
     /// Ends the current front if its hold expired: refused, or retained under the staged policy.
     /// `tick` and the boot recovery call it before any drive looks at the front.
     pub(super) fn refuse_expired_front(&mut self, now: u64) -> Result<(), String> {
-        let Some(hold) = self.front_hold().filter(|hold| hold.expired(now)).cloned() else {
+        let Some((hold, staged, due)) = self.front_hold_timing() else {
             return Ok(());
         };
-        match self.snapshot.items.first().is_some_and(staged) {
+        if !hold.expired(now, due) {
+            return Ok(());
+        }
+        let hold = hold.clone();
+        match staged {
             true => self.retain_capped_front(&hold, now),
-            false => self.refuse_readiness_front(&hold, now).map(drop),
+            false => self.refuse_held_front(&hold, now),
         }
     }
 
@@ -379,10 +408,7 @@ impl SnapshotV2 {
         now: u64,
     ) -> ReadinessHold {
         let mut members = members.peekable();
-        let window = match members.peek().is_some_and(|front| staged(front)) {
-            true => HOLD_DEADLINE_MS,
-            false => READINESS_HOLD_MS,
-        };
+        let due_at_ms = readiness_due(now, members.peek().is_some_and(|front| staged(front)));
         let mut members = members.map(refused::refused_member);
         let original = members.next().expect("held unit has a front");
         if let Some(hold) = self.hold_for_member(&original) {
@@ -394,7 +420,7 @@ impl SnapshotV2 {
             members: Some(std::iter::once(original).chain(members).collect()),
             cause: cause.into(),
             started_at_ms: now,
-            due_at_ms: now.saturating_add(window),
+            due_at_ms,
             identity_held_at_ms: None,
         };
         self.readiness_holds.push(hold.clone());

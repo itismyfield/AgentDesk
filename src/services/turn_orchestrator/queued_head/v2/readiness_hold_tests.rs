@@ -325,6 +325,49 @@ fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
     }
 }
 
+#[test]
+fn enabling_the_policy_uses_the_cap_from_the_existing_hold_start() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_256;
+    let dir = queue_dir();
+    let (mut owner, front) = held_owner(&dir, channel, 58);
+    assert_eq!(owner.deadline_due(), Some(11_000));
+
+    let _switch = force_pre_key_hold_for_test(channel);
+    owner.tick(11_000).unwrap();
+    assert!(owner.front().is_some_and(|now| is_front(&now, &front)));
+    assert_eq!(owner.deadline_due(), Some(601_000));
+    owner.tick(600_999).unwrap();
+    assert!(owner.snapshot.retained_inputs.is_empty());
+    owner.tick(601_000).unwrap();
+    owner.tick(601_001).unwrap();
+    assert!(owner.front().is_none());
+    assert!(owner.snapshot.refused_fronts.is_empty());
+    assert_eq!(owner.snapshot.retained_inputs.len(), 1);
+}
+
+#[test]
+fn a_reinjected_original_does_not_inherit_its_capped_grant_start() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_257;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let (mut owner, front) = held_owner(&dir, channel, SYNTHETIC_KEY_BASE + 59);
+    assert!(owner.grant_front(&front).unwrap());
+    owner.open_episode(&front, 1_000);
+    owner.tick(601_000).unwrap();
+    assert_eq!(owner.snapshot.retained_inputs.len(), 1);
+
+    assert!(owner.enqueue_fixture(&front.1).unwrap());
+    let front = owner.front().unwrap();
+    owner.keep_episode(&front, 602_000).unwrap();
+    assert_eq!(owner.front_hold().unwrap().started_at_ms, 602_000);
+    assert_eq!(owner.deadline_due(), Some(1_202_000));
+}
+
 // A live turn read ends the episode: twenty minutes behind it the front is neither told nor
 // retained, and the next grant delivers it on a fresh clock.
 #[test]

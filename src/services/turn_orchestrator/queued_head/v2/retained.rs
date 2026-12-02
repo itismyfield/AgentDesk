@@ -50,7 +50,7 @@ impl Owner {
 
     /// `settle_due` without the delay notices, for a drive that has no notice sender.
     pub fn deadline_due(&self) -> Option<u64> {
-        let front = self.front_hold().map(|hold| hold.due_at_ms);
+        let front = self.front_hold_timing().map(|(_, _, due)| due);
         let front = [front, self.retry_due()].into_iter().flatten().min();
         self.head_due().or(front)
     }

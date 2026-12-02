@@ -167,8 +167,7 @@ pub(crate) fn arm_deadline(drive: Arc<Drive>) {
 /// polled; under the staged policy a tick, failed or not, arms the next one.
 fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
     tokio::spawn(async move {
-        let staged = staged(&drive);
-        let notices = staged && drive.notice.is_some();
+        let notices = staged(&drive) && drive.notice.is_some();
         let now = || wall_ms(drive.channel);
         let Ok(Some(mut due)) = super::recovery::settle_due(&drive.mailbox, notices).await else {
             return;
@@ -187,6 +186,8 @@ fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
             if armed(&lane) != Some(due) {
                 return;
             }
+            let staged = staged(&drive);
+            let notices = staged && drive.notice.is_some();
             let at = now();
             let ticked = drive.mailbox.v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;

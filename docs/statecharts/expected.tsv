@@ -1427,7 +1427,8 @@ input-single-path/PersonOriginQueueSplitBinds.cfg	PersonOriginQueue	AtomicBinds
 input-single-path/PreKeyHoldCapAfter.cfg	PreKeyHoldCap	-	-
 input-single-path/PreKeyHoldCapBefore.cfg	PreKeyHoldCap	-	HeldFrontLeaves
 input-single-path/PreKeyHoldCapNoRevoke.cfg	PreKeyHoldCap	NoSendAfterRetain	-
-input-single-path/PreKeyHoldCapRestartResets.cfg	PreKeyHoldCap	-	HeldFrontLeaves
+input-single-path/PreKeyHoldCapRestartResets.cfg	PreKeyHoldCap	-	DueNoticeSettles,HeldFrontLeaves
+input-single-path/PreKeyHoldCapSkipNotices.cfg	PreKeyHoldCap	NoticesBeforeNextDeadline	DueNoticeSettles
 input-single-path/PreKeyHoldCapTurnRuns.cfg	PreKeyHoldCap	ClockCountsOnlyAbnormal,RetainOnlyAtCap	-
 input-single-path/ReadinessRequietHerdrChurnFixed.cfg	ReadinessRequiet	-	-
 input-single-path/ReadinessRequietHerdrOnceBefore.cfg	ReadinessRequiet	-	InputEventuallyResolves

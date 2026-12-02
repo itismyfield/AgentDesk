@@ -304,7 +304,7 @@ pub(crate) struct StartFailureDetail {
     pub(crate) failures: u8,
 }
 
-/// The one deadline the owner fixed when readiness first held this unstarted original.
+/// The start and recorded deadline of this unstarted original's first readiness hold.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadinessHold {
     pub(crate) identity: QueueIdentity,
@@ -323,8 +323,8 @@ pub struct ReadinessHold {
 
 impl ReadinessHold {
     /// Whether the due passed, or the clock went back past the start and cannot be trusted.
-    pub(crate) fn expired(&self, now: u64) -> bool {
-        now >= self.due_at_ms || now < self.started_at_ms
+    pub(crate) fn expired(&self, now: u64, due: u64) -> bool {
+        now >= due || now < self.started_at_ms
     }
 }
 
