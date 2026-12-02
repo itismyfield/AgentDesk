@@ -1,7 +1,5 @@
 //! Delivery and terminal replay for a verified agy seal. The channel actor must opt in explicitly.
 
-#[cfg(all(test, unix))]
-mod agy_delivery_tests;
 pub(crate) mod plan;
 
 use std::future::{Future, poll_fn};
@@ -356,3 +354,6 @@ async fn guarded<T>(
         result = run => result,
     }
 }
+
+#[cfg(all(test, unix))]
+mod agy_delivery_tests;

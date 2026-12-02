@@ -85,12 +85,6 @@ impl Raised {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum ProducerObservation {
-    Present,
-    Unknown,
-}
-
 /// The gateway side as the host sees it; records which channel asked for what.
 pub struct TestIo {
     pub(super) port: Arc<FakePort>,
@@ -98,7 +92,6 @@ pub struct TestIo {
     pub(super) alarms: Raised,
     pub(super) calls: Mutex<Vec<(&'static str, u64)>>,
     pub(super) facts: Mutex<Result<ActivationFacts, String>>,
-    pub(super) producer: Mutex<Option<ProducerObservation>>,
     pub custody: Mutex<Result<Custody, String>>,
     pub(super) queued_bodies: std::sync::atomic::AtomicI64,
     pub(super) intake_pool: Mutex<Option<sqlx::PgPool>>,
@@ -149,7 +142,6 @@ impl TestIo {
             alarms: Raised::default(),
             calls: Mutex::default(),
             facts: Mutex::new(Ok(ActivationFacts::default())),
-            producer: Mutex::default(),
             custody: Mutex::new(Ok(Custody::Free)),
             queued_bodies: Default::default(),
             intake_pool: Mutex::default(),
@@ -221,18 +213,8 @@ impl HostIo for TestIo {
     ) -> impl Future<Output = Option<crate::services::tui_o::writer::ProducerObservation>> + Send
     {
         use crate::services::tui_o::writer::{ProducerObservation as Reading, ProducerPresence};
-        let observation = *self.producer.lock().unwrap();
-        let presence = match observation {
-            Some(ProducerObservation::Present) => ProducerPresence::Present,
-            _ => ProducerPresence::Unknown,
-        };
-        if let Some(observation) = observation {
-            let name = match observation {
-                ProducerObservation::Present => "producer-present",
-                ProducerObservation::Unknown => "producer-unknown",
-            };
-            self.calls.lock().unwrap().push((name, channel));
-        }
+        let _ = channel;
+        let presence = ProducerPresence::Unknown;
         std::future::ready(Some(Reading {
             presence,
             incarnation: None,

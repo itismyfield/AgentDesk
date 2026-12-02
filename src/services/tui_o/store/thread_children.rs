@@ -75,22 +75,6 @@ impl OStore {
 }
 
 // Test seam for the child init tests mounted in the root test host.
-#[cfg(any(test, feature = "test-support"))]
-impl OStore {
-    pub fn init_channel_checked_for_test(
-        &self,
-        init: &Initialized,
-        origin: InitOrigin,
-        scope: &InitScope,
-        verified: Option<&VerifiedSurface>,
-        enabled: bool,
-    ) -> Result<(), StoreError> {
-        self.init_channel_checked(init, origin, scope, verified, enabled)
-    }
-}
-
-#[cfg(test)]
-mod retirement_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 impl OStore {

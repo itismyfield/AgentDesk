@@ -300,13 +300,6 @@ fn home_now(gate: &OwnershipGate) -> Home {
 }
 
 // Test seam for the notice tests mounted in the discord-layer test host.
-#[cfg(any(test, feature = "test-support"))]
-impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
-    pub fn obligations_for_test(&mut self) -> Result<Obligations, String> {
-        self.obligations()
-    }
-}
-
 /// The pinned source and history of the pane's execution, read only while its spawn nonce is
 /// still the one the request was checked against.
 pub fn execution_read(channel: u64, context: &Context) -> Execution {

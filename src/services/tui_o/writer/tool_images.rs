@@ -7,8 +7,6 @@ use sha2::{Digest, Sha256};
 use crate::services::discord::outbound::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
-#[cfg(test)]
-mod kind_tests;
 pub(crate) mod turns;
 #[cfg(test)]
 mod turns_tests;

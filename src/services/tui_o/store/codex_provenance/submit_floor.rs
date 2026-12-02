@@ -78,18 +78,8 @@ impl NativeFloor {
         self.generation_mtime_ns
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn execution_for_test(&self) -> &ExecutionProofRef {
-        self.execution()
-    }
-
     pub(crate) fn execution(&self) -> &ExecutionProofRef {
         &self.execution
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn checkpoint_for_test(&self) -> (&SourceId, u64, &str) {
-        self.checkpoint()
     }
 
     pub(crate) fn checkpoint(&self) -> (&SourceId, u64, &str) {
