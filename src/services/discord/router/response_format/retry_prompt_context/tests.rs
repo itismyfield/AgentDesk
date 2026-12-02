@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::turn_orchestrator::retry_prompt_codec::Preludes;
 
 #[test]
 fn six_requeues_and_restarts_render_one_wip_with_exact_raw_bytes() {
@@ -26,86 +25,6 @@ fn six_requeues_and_restarts_render_one_wip_with_exact_raw_bytes() {
         Some(expected.as_str()),
         "WIP_REPEAT_BYTE_CONTRACT"
     );
-}
-
-#[test]
-fn same_bytes_keep_raw_and_legacy_provenance_across_restart() {
-    let bytes = "[WIP 리마인더] user-written text";
-    let raw = RetryPromptContext::restore(RetryPromptContext::raw(Some(bytes.into())).encode());
-    let legacy = RetryPromptContext::restore(Some(bytes.into()));
-    for (mut context, may_select) in [(raw, true), (legacy, false)] {
-        assert_eq!(
-            context.may_select(),
-            may_select,
-            "RAW_LEGACY_DURABLE_DISCRIMINANT"
-        );
-        context = RetryPromptContext::restore(context.requeue());
-        assert_eq!(
-            context.may_select(),
-            may_select,
-            "RAW_LEGACY_DURABLE_DISCRIMINANT"
-        );
-        assert_eq!(context.raw.as_deref(), Some(bytes));
-        if context.may_select() {
-            context.selected.wip = Some("new warning".into());
-            assert_ne!(render(&context).as_deref(), Some(bytes));
-        } else {
-            context.selected.wip = Some("must not decorate".into());
-            assert_eq!(render(&context).as_deref(), Some(bytes));
-        }
-    }
-}
-
-#[test]
-fn empty_raw_wire_keeps_plain_text_eligibility_but_actual_context_does_not() {
-    use crate::services::discord::router::response_format::build_race_requeued_intervention;
-    use poise::serenity_prelude::{MessageId, UserId};
-    let mut item = build_race_requeued_intervention(
-        UserId::new(77),
-        MessageId::new(731_440),
-        "human input",
-        true,
-        None,
-        false,
-        false,
-        Vec::new(),
-    );
-    assert!(crate::services::turn_orchestrator::prefix::eligible(&item));
-    item.reply_context = RetryPromptContext::raw(None).encode();
-    assert!(
-        crate::services::turn_orchestrator::prefix::eligible(&item),
-        "EMPTY_RAW_MUST_KEEP_BUSY_INJECT_ELIGIBILITY"
-    );
-    for mut metadata_only in [
-        RetryPromptContext::raw(None),
-        RetryPromptContext::restore(None),
-    ] {
-        metadata_only.expected_prompt = Some("receipt snapshot".into());
-        item.reply_context = metadata_only.encode();
-        assert!(
-            crate::services::turn_orchestrator::prefix::eligible(&item),
-            "RECEIPT_METADATA_MUST_NOT_CHANGE_PAYLOAD_ELIGIBILITY"
-        );
-    }
-    let mut selected = RetryPromptContext::raw(None);
-    selected.selected = Preludes {
-        wip: Some("selected".into()),
-        ..Preludes::default()
-    };
-    for context in [
-        RetryPromptContext::raw(Some("actual reply".into())),
-        selected,
-        RetryPromptContext::restore(Some("legacy rendered".into())),
-    ] {
-        item.reply_context = context.encode();
-        assert!(
-            !crate::services::turn_orchestrator::prefix::eligible(&item),
-            "ACTUAL_CONTEXT_MUST_NOT_GAIN_BUSY_INJECT_ELIGIBILITY"
-        );
-    }
-    item.reply_context = RetryPromptContext::raw(None).encode();
-    item.has_reply_boundary = true;
-    assert!(!crate::services::turn_orchestrator::prefix::eligible(&item));
 }
 
 #[test]

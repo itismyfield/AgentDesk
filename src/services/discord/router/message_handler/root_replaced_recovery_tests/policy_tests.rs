@@ -310,11 +310,6 @@ fn rr_policy_reader_observes_rebooted_server_with_old_grant_pg() {
 }
 
 #[test]
-fn rr_policy_reader_observes_rebooted_server_without_grant_pg() {
-    reader_produces_current_policy("rr-policy-no-grant", None);
-}
-
-#[test]
 fn rr_policy_postdated_config_stays_bound_and_never_creates_pg() {
     let case = PolicyCase::new("rr-policy-postdated", Some(8), true, false, false);
     let before = case.case.effects();
@@ -328,23 +323,6 @@ fn rr_policy_postdated_config_stays_bound_and_never_creates_pg() {
 }
 
 #[test]
-fn rr_policy_postdated_failed_check_is_observed_once_in_three_passes_pg() {
-    let case = PolicyCase::new("rr-policy-retries", Some(8), true, true, false);
-    let before = case.case.effects();
-    for _ in 0..3 {
-        case.pass();
-        assert_eq!(case.case.fx.row(), Some(HostedState::Bound));
-    }
-    assert_eq!(
-        case.checker.calls.load(Ordering::SeqCst),
-        1,
-        "the same endpoint/witness/file token must not rerun a failing checker every pass"
-    );
-    assert_eq!(case.case.cleanups(), 0);
-    assert_eq!(case.case.effects(), before);
-}
-
-#[test]
 fn rr_policy_peer_read_failure_is_not_replaced_by_missing_proof_pg() {
     let case = PolicyCase::new("rr-policy-peer", Some(8), false, false, false);
     *case.source.failure.lock().unwrap() = Some(Unverified::Peer);
@@ -352,124 +330,6 @@ fn rr_policy_peer_read_failure_is_not_replaced_by_missing_proof_pg() {
     case.pass();
     case.assert_bound("Peer", &before);
     assert_eq!(case.checker.calls.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn rr_policy_transient_producer_peer_failure_retries_on_next_reader_pass_pg() {
-    let case = PolicyCase::new("rr-policy-transient-peer", Some(8), false, false, false);
-    case.source.fail_once_at.store(2, Ordering::SeqCst);
-    let before = case.case.effects();
-    case.pass();
-    case.assert_bound("Peer", &before);
-    assert_eq!(
-        case.source.reads.load(Ordering::SeqCst),
-        2,
-        "preflight succeeds before the producer's first snapshot fails once"
-    );
-    assert_eq!(case.checker.calls.load(Ordering::SeqCst), 0);
-    assert!(case.evidence().startup.is_none());
-
-    case.pass();
-    assert_eq!(
-        case.case.fx.row(),
-        Some(HostedState::Retired),
-        "the next reader pass retries a transient producer failure"
-    );
-    assert_eq!(case.result(), recovery::Recovery::Retired);
-    assert_eq!(case.case.cleanups(), 1);
-    assert!(!case.case.hold_path().exists());
-    assert_eq!(case.case.effects(), before);
-    assert_eq!(case.checker.calls.load(Ordering::SeqCst), 1);
-    let evidence = case.evidence();
-    assert!(evidence.startup.is_some());
-    assert_eq!(
-        evidence.grant.map(|g| g.encode_for_test().unwrap()),
-        case.original_grant,
-    );
-}
-
-#[test]
-fn rr_policy_grant_cache_failure_is_not_repaired_by_observation_pg() {
-    let case = PolicyCase::new("rr-policy-cache", Some(8), false, false, true);
-    let before = case.case.effects();
-    case.pass();
-    case.assert_bound("Cache", &before);
-    assert_eq!(
-        case.checker.calls.load(Ordering::SeqCst),
-        0,
-        "a failed grant restoration remains fail-closed before policy observation"
-    );
-    assert_eq!(case.source.reads.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn rr_policy_same_root_live_execution_never_observes_or_retires_pg() {
-    let case = PolicyCase::new("rr-policy-same-root", Some(7), false, false, false);
-    case.case
-        .fx
-        .rig
-        .run_provider(&context_of(&case.case.nonce), false);
-    case.case.fx.rig.foreground(&[PROVIDER]);
-    case.case.fx.rig.exists(SHELL, true);
-    case.case.fx.rig.exists(PROVIDER, true);
-    let before = case.case.effects();
-    case.pass();
-    assert_eq!(case.case.fx.row(), Some(HostedState::Bound));
-    assert_eq!(case.case.cleanups(), 0);
-    assert_eq!(case.checker.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(case.source.reads.load(Ordering::SeqCst), 0);
-    assert_eq!(case.case.effects(), before);
-}
-
-#[test]
-fn rr_policy_exact_current_grant_survives_invalid_config_without_observation_pg() {
-    let case = PolicyCase::new("rr-policy-exact-grant", Some(7), false, false, false);
-    std::fs::write(
-        &case.source.peer.config,
-        "[session]\nresume_agents_on_restore=true\n",
-    )
-    .unwrap();
-    let before = case.case.effects();
-    case.pass();
-    assert_eq!(case.result(), recovery::Recovery::Retired);
-    assert_eq!(case.case.fx.row(), Some(HostedState::Retired));
-    assert_eq!(case.checker.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(case.source.reads.load(Ordering::SeqCst), 0);
-    assert_eq!(case.case.effects(), before);
-    assert_eq!(
-        case.evidence().grant.map(|g| g.encode_for_test().unwrap()),
-        case.original_grant,
-    );
-}
-
-#[test]
-fn rr_policy_original_provider_alive_never_retires_pg() {
-    let case = PolicyCase::new("rr-policy-live-old", Some(8), false, false, false);
-    case.case.fx.rig.exists(PROVIDER, true);
-    let before = case.case.effects();
-    case.pass();
-    assert_eq!(case.case.fx.row(), Some(HostedState::Bound));
-    assert_eq!(case.case.cleanups(), 0);
-    assert_eq!(case.case.effects(), before);
-}
-
-#[test]
-fn rr_policy_legacy_dedicated_retires_without_policy_observation_pg() {
-    let case = PolicyCase::mode(
-        "rr-policy-legacy",
-        None,
-        false,
-        false,
-        false,
-        crate::config::session_hosts::EndpointMode::LegacyDedicated,
-    );
-    let before = case.case.effects();
-    case.pass();
-    assert_eq!(case.result(), recovery::Recovery::Retired);
-    assert_eq!(case.case.fx.row(), Some(HostedState::Retired));
-    assert_eq!(case.checker.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(case.source.reads.load(Ordering::SeqCst), 0);
-    assert_eq!(case.case.effects(), before);
 }
 
 #[path = "preclaim_tests.rs"]

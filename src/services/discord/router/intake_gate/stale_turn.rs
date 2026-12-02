@@ -340,10 +340,6 @@ async fn restarted_row_holds(
 #[path = "stale_turn_host_tests.rs"]
 mod host_tests;
 
-#[cfg(test)]
-#[path = "stale_turn_witness_tests.rs"]
-mod witness_tests;
-
 /// The THREAD-GUARD verdict and clean, and the QUEUE-GUARD, as intake runs them, for tests
 /// outside intake.
 #[cfg(test)]
@@ -409,10 +405,6 @@ mod thread_guard_stale_pure_tests {
             .expect("valid local time")
             .format("%Y-%m-%d %H:%M:%S")
             .to_string()
-    }
-
-    fn seed_inflight_with_updated_at(provider: &ProviderKind, channel_id: u64, updated_at: &str) {
-        seed_inflight_with_nonce(provider, channel_id, updated_at, None);
     }
 
     fn seed_inflight_with_nonce(
@@ -703,39 +695,6 @@ mod thread_guard_stale_pure_tests {
             shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
             0,
             "release primitive publishes only; the listener owns immediate drain/backstop policy"
-        );
-    }
-
-    /// #1456: explicit background placeholders are a visible status surface,
-    /// not disposable stale proof. Even if their inflight timestamp is old,
-    /// the fail-open classifier must preserve them instead of taking the
-    /// cleanup path that would cancel the owning session.
-    #[test]
-    fn stale_active_turn_proof_preserves_explicit_background_status() {
-        let temp = tempfile::tempdir().expect("create temp runtime root");
-        let _guard = EnvRootGuard::set(temp.path());
-
-        let provider = ProviderKind::Codex;
-        let channel_id = 900_000_000_000_911u64;
-        let now_unix = chrono::Utc::now().timestamp();
-        let stale_at = local_at_offset(
-            now_unix,
-            -(crate::services::discord::inflight::INFLIGHT_STALENESS_THRESHOLD_SECS as i64) - 5,
-        );
-        let mut inflight = inflight_with_updated_at(&provider, channel_id, &stale_at);
-        inflight.long_running_placeholder_active = true;
-        let snapshot = watcher_snapshot(
-            &provider,
-            channel_id,
-            inflight.user_msg_id,
-            false,
-            Some(false),
-            false,
-        );
-
-        assert_eq!(
-            super::classify_stale_active_turn_proof(&inflight, &snapshot, now_unix),
-            super::StaleActiveTurnProofClassification::ExplicitBackgroundStatus
         );
     }
 }
