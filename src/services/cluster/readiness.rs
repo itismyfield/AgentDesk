@@ -107,6 +107,24 @@ fn provider_reasons(provider: Option<&ProviderEvidence>, profile: &str) -> Vec<S
     reasons
 }
 
+/// A provider whose registry auth spec names nothing to detect can never report
+/// credentials, so their absence does not block it from serving a gateway.
+fn gateway_provider_reasons(
+    evidence: Option<&ProviderEvidence>,
+    provider: &ProviderKind,
+    profile: &str,
+) -> Vec<String> {
+    let mut reasons = provider_reasons(evidence, profile);
+    if provider.registry_entry().is_some_and(|entry| {
+        entry.auth.credential_paths.is_empty()
+            && entry.auth.env_keys.is_empty()
+            && entry.auth.auth_check_argv.is_none()
+    }) {
+        reasons.retain(|reason| reason != "provider_credentials_missing");
+    }
+    reasons
+}
+
 /// A gateway must be able to accept local execution before its intake poller starts.
 pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
     let now = chrono::Utc::now().timestamp_millis();
@@ -115,7 +133,9 @@ pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
         snapshot
             .as_ref()
             .filter(|p| probe_is_fresh(p, now))
-            .map(|p| provider_reasons(p.providers.get(provider.as_str()), &profile))
+            .map(|p| {
+                gateway_provider_reasons(p.providers.get(provider.as_str()), provider, &profile)
+            })
     }) {
         return reasons;
     }
@@ -124,10 +144,35 @@ pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
     let provider = provider.clone();
     tokio::task::spawn_blocking(move || {
         let catalog = provider_auth_profile::queries::provider_auth_catalog();
-        provider_reasons(collect_provider(&provider, &catalog).as_ref(), &profile)
+        gateway_provider_reasons(
+            collect_provider(&provider, &catalog).as_ref(),
+            &provider,
+            &profile,
+        )
     })
     .await
     .unwrap_or_else(|_| vec!["execution_evidence_unavailable".into()])
+}
+
+/// The first online peer whose fresh published evidence can execute this
+/// provider's gateway. Intake-poller freshness is not required of a standby.
+pub fn gateway_capable_peer<'a>(
+    nodes: &'a [Value],
+    self_instance_id: &str,
+    provider: &ProviderKind,
+) -> Option<&'a str> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let profile = expected_auth_profile(provider.as_str(), "", "");
+    nodes.iter().find_map(|node| {
+        let id = node.get("instance_id").and_then(Value::as_str)?;
+        let capable = id != self_instance_id
+            && node.get("status").and_then(Value::as_str) == Some("online")
+            && evidence(node, now).is_ok_and(|probe| {
+                gateway_provider_reasons(probe.providers.get(provider.as_str()), provider, &profile)
+                    .is_empty()
+            });
+        capable.then_some(id)
+    })
 }
 
 pub(crate) fn local_node() -> Value {
@@ -419,7 +464,7 @@ fn collect_provider(
 mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
-pub mod fixture_tests;
+pub mod fixture;
 
 #[cfg(test)]
 mod profile_projection_tests {

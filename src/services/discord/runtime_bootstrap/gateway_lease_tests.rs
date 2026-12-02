@@ -6,7 +6,7 @@
 use super::super::gateway_lease_recovery::standby_retry_delay;
 use super::create_gateway_self_fence_restart_request;
 use super::*;
-use crate::services::cluster::readiness::fixture_tests::ScopedExecutionProbe;
+use crate::services::cluster::readiness::fixture::ScopedExecutionProbe;
 use crate::services::provider::ProviderKind;
 use serde_json::json;
 
@@ -567,29 +567,53 @@ mod gateway_admission {
         crate::config_live_reload::install(config);
     }
 
+    async fn insert_capable_peer(pool: &sqlx::PgPool) {
+        let capabilities = {
+            let _ready = ScopedExecutionProbe::install(&[("claude", true)]);
+            crate::services::cluster::readiness::fixture::published_capabilities()
+        };
+        sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('book','online',NOW(),$1)")
+            .bind(capabilities).execute(pool).await.unwrap();
+    }
+
+    async fn startup(pool: &sqlx::PgPool) -> (Arc<SharedData>, GatewayLeaseOutcome) {
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let outcome = run_bot_acquire_gateway_lease(
+            &shared,
+            TOKEN,
+            &ProviderKind::Claude,
+            &Arc::new(AtomicUsize::new(0)),
+            &Arc::new(AtomicBool::new(true)),
+            &Arc::new(health::HealthRegistry::new()),
+            0,
+            &mut observability_breaker(),
+        )
+        .await;
+        (shared, outcome)
+    }
+
+    #[tokio::test]
+    async fn provider_without_credential_spec_is_gateway_capable() {
+        let (_root, _live, _paths) = snapshot_root();
+        let _readiness = ScopedExecutionProbe::install(&[("antigravity", false)]);
+        let antigravity = ProviderKind::from_str("antigravity").unwrap();
+        assert_eq!(
+            gateway_execution_reasons(&antigravity).await,
+            Vec::<String>::new()
+        );
+    }
+
     #[tokio::test]
     async fn unavailable_execution_skips_startup_acquisition_before_advertising_pg() {
         let (root, _live, _paths) = snapshot_root();
-        let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
         let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
+        insert_capable_peer(&pool).await;
+        let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
         for preferred in [None, Some("mini"), Some("book")] {
             cluster_config(root.path(), preferred);
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            ));
-            let mut breaker = observability_breaker();
-            let outcome = run_bot_acquire_gateway_lease(
-                &shared,
-                TOKEN,
-                &ProviderKind::Claude,
-                &Arc::new(AtomicUsize::new(0)),
-                &Arc::new(AtomicBool::new(true)),
-                &Arc::new(health::HealthRegistry::new()),
-                0,
-                &mut breaker,
-            )
-            .await;
+            let (shared, outcome) = startup(&pool).await;
             assert!(matches!(outcome, GatewayLeaseOutcome::Standby));
             assert_eq!(
                 shared.restart.gateway_lease_diagnostics.projection().tries,
@@ -609,6 +633,16 @@ mod gateway_admission {
             .unwrap()
             .expect("an eligible peer can still take the lease");
         peer.unlock().await.unwrap();
+
+        sqlx::query("DELETE FROM worker_nodes WHERE instance_id='book'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        cluster_config(root.path(), Some("mini"));
+        let GatewayLeaseOutcome::Proceed(Some(acquired)) = startup(&pool).await.1 else {
+            panic!("with no capable node the preferred node still takes the gateway");
+        };
+        acquired.lease.unlock().await.unwrap();
         pool.close().await;
         fixture.drop().await;
     }
@@ -621,6 +655,7 @@ mod gateway_admission {
         let pool = fixture.connect_and_migrate().await;
         let diagnostics = Diagnostics::default();
         let mut breaker = observability_breaker();
+        insert_capable_peer(&pool).await;
         {
             let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
             assert!(

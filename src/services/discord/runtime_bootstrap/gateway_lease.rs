@@ -10,7 +10,7 @@ use super::gateway_lease_recovery::{
     gateway_lease_application_name, preferred_gateway_holds_lease,
     reap_orphaned_gateway_lease_once, restart_file_nonce, try_create_restart_marker,
 };
-use crate::services::cluster::readiness::gateway_execution_reasons;
+use crate::services::cluster::readiness::{gateway_capable_peer, gateway_execution_reasons};
 use crate::services::discord::catch_up::tenure_gate;
 use crate::services::tui_o::ownership::release_gateway;
 use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
@@ -269,7 +269,7 @@ pub(super) async fn acquire_as_preferred_gateway(
     let mut long_wait = PreferredWaitWarning::start();
     let mut attempts: u64 = 0;
     loop {
-        if attempts != 0 && !gateway_execution_available(provider).await {
+        if attempts != 0 && !gateway_execution_available(pool, provider).await {
             return Ok(None);
         }
         let acquired = if attempts == 0 {
@@ -451,7 +451,7 @@ pub(super) async fn try_acquire_standby_gateway(
     handback_breaker: &mut GatewayHandbackBreaker,
     diagnostics: &Diagnostics,
 ) -> Result<Option<crate::db::postgres::AdvisoryLockLease>, String> {
-    if !gateway_execution_available(provider).await {
+    if !gateway_execution_available(pool, provider).await {
         return Ok(None);
     }
     diagnostics.context(
@@ -463,20 +463,39 @@ pub(super) async fn try_acquire_standby_gateway(
     try_acquire_observing_handback(pool, token_hash, provider, handback_breaker, diagnostics).await
 }
 
-async fn gateway_execution_available(provider: &ProviderKind) -> bool {
-    if !crate::config::snapshot().is_some_and(|config| config.cluster.enabled) {
+/// Locally unable nodes yield only to a peer that can execute this provider; when
+/// none can, they acquire as before so the gateway is never left unowned.
+async fn gateway_execution_available(pool: &sqlx::PgPool, provider: &ProviderKind) -> bool {
+    let Some(config) = crate::config::snapshot().filter(|config| config.cluster.enabled) else {
         return true;
-    }
+    };
     let reasons = gateway_execution_reasons(provider).await;
     if reasons.is_empty() {
         return true;
     }
+    let self_id = resolve_self_instance_id_for_preference(&config.cluster).await;
+    let nodes = crate::services::cluster::node_registry::list_worker_nodes(
+        pool,
+        config.cluster.lease_ttl_secs.max(1),
+    )
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!("GATEWAY-LEASE: could not read worker_nodes for gateway peers: {error}");
+        Vec::new()
+    });
+    let peer = gateway_capable_peer(&nodes, &self_id, provider);
     tracing::info!(
         provider = provider.as_str(),
         ?reasons,
-        "GATEWAY-LEASE: local execution unavailable; skipping lease attempt"
+        ?peer,
+        "GATEWAY-LEASE: local execution unavailable; {}",
+        if peer.is_some() {
+            "standing by for a capable peer"
+        } else {
+            "no capable peer, acquiring anyway"
+        }
     );
-    false
+    peer.is_none()
 }
 
 /// Outcome of the gateway singleton-lease acquisition phase.
@@ -530,7 +549,7 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                 discord_gateway_lock_id(token_hash),
             );
             // #4351: honor the configured gateway owner before racing for the lock.
-            let available = gateway_execution_available(provider).await;
+            let available = gateway_execution_available(pool, provider).await;
             let preference = if available {
                 gateway_preference().await
             } else {
@@ -554,7 +573,7 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                     match yield_to_preferred_gateway(pool, token_hash, pref, provider, shared).await
                     {
                         YieldEnd::RestartPending => Ok(None),
-                        YieldEnd::Acquire if gateway_execution_available(provider).await => {
+                        YieldEnd::Acquire if gateway_execution_available(pool, provider).await => {
                             diagnostics.context(
                                 pool,
                                 "startup",

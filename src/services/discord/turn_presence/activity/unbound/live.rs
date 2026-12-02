@@ -1071,7 +1071,7 @@ pub mod live_snapshot_hook_test_support;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "live_fixture_test_support.rs"]
-pub mod fixture_tests;
+pub mod fixture;
 
 impl super::super::Reading {
     /// Only a revalidated local Legacy absence releases queue admission, never teardown.
