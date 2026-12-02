@@ -1,0 +1,261 @@
+module	file:line	original	replacement	seed
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	(id as u32) == (author_id as u32)	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id < author_id	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id <= author_id	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id == author_id && author_id != 0	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id == author_id || author_id == 0	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id == author_id || author_id == u64::MAX	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id == author_id || id == 0	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id == author_id || id == u64::MAX	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id == author_id.saturating_sub(1)	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id == author_id.wrapping_add(1)	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id == author_id.wrapping_sub(1)	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id > author_id	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id >= author_id	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id.abs_diff(author_id) <= 1	8463
+authorization	src/services/discord/router/authorization.rs:21	id == author_id	id.abs_diff(author_id) <= 2	8463
+authorization	src/services/discord/router/authorization.rs:21	notify_bot_user_id.is_some_and(|id| id == author_id)	false	8463
+authorization	src/services/discord/router/authorization.rs:21	notify_bot_user_id.is_some_and(|id| id == author_id)	notify_bot_user_id.is_none()	8463
+authorization	src/services/discord/router/authorization.rs:21	notify_bot_user_id.is_some_and(|id| id == author_id)	notify_bot_user_id.is_some()	8463
+authorization	src/services/discord/router/authorization.rs:21	notify_bot_user_id.is_some_and(|id| id == author_id)	notify_bot_user_id.is_some_and(|id| id != author_id)	8463
+authorization	src/services/discord/router/authorization.rs:21	notify_bot_user_id.is_some_and(|id| id == author_id)	true	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:23	"worktree_path"	"worktree_branch"	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:30	str::trim	|s| s	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:31	!value.is_empty()	true	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:35	"worktree_branch"	"worktree_path"	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:37	str::trim	|s| s	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:38	!value.is_empty()	true	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:42	"auto_queue_retry_resume_session_id"	"resume_session_id"	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:50	!value.is_empty()	true	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:57	std::path::Path::new(p).exists()	true	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:60	!std::path::Path::new(p).exists()	std::path::Path::new(p).exists()	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:62	strategy.reset_provider_state	true	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:78	str::trim	|s| s	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:79	!value.is_empty()	value.is_empty()	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:81	std::path::Path::new(&path).is_dir()	std::path::Path::new(&path).exists()	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:117	!has_dispatch	false	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:120	bootstrapped_fresh_thread_session && !has_worktree_path	bootstrapped_fresh_thread_session || !has_worktree_path	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:123	has_worktree_path	false	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:131	dispatch_effective_path != current_path	true	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:140	!has_worktree_path	true	8463
+dispatch_trigger	src/services/discord/router/dispatch_trigger.rs:141	crate::dispatch::dispatch_type_requires_fresh_worktree(dispatch_type)	false	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:25	outcome.owner_pending	!outcome.owner_pending	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:26	EnqueueVerdict::Pending	EnqueueVerdict::Lost	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:28	outcome.persistence_error.is_some()	false	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:29	EnqueueVerdict::Lost	EnqueueVerdict::Retained	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:35	| R::AbsorbedByActiveTurn	 	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:36	| R::ClaimedSinceObservation	 	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:37	| R::SourceIdAlreadyQueued	 	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:38	| R::SourceIdPendingOrActive	 	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:39	| R::LastItemDedup	 	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:42	outcome.enqueued || absorbed	absorbed	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:43	EnqueueVerdict::Retained	EnqueueVerdict::Lost	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:45	EnqueueVerdict::Lost	EnqueueVerdict::Retained	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:58	verdict != EnqueueVerdict::Lost	false	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:58	verdict != EnqueueVerdict::Lost	true	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:59	!outcome.enqueued	outcome.enqueued	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:69	return verdict	return EnqueueVerdict::Lost	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:85	message_id,	serenity::MessageId::new(1),	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:87	format!("enqueue-lost:{}", message_id.get())	String::from("enqueue-lost")	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:87	format!("enqueue-lost:{}", message_id.get())	format!("enqueue-lost:{}", channel_id.get())	8463
+enqueue_loss	src/services/discord/router/enqueue_loss.rs:94	verdict	EnqueueVerdict::Retained	8463
+herdr_consent	src/services/discord/router/herdr_consent.rs:206	!text.split_whitespace().eq(["!herdr", "consent", "retry"])	!(!text.split_whitespace().eq(["!herdr", "consent", "retry"]))	8463
+herdr_consent	src/services/discord/router/herdr_consent.rs:210	!crate::services::discord::check_owner(msg.author.id, &data.shared).await	!(!crate::services::discord::check_owner(msg.author.id, &data.shared).await)	8463
+herdr_consent	src/services/discord/router/herdr_consent.rs:239	matching.is_empty()	!(matching.is_empty())	8463
+herdr_consent	src/services/discord/router/herdr_consent.rs:305	consent.bot != bot || consent.provider != data.provider.as_str()	!(consent.bot != bot || consent.provider != data.provider.as_str())	8463
+herdr_consent	src/services/discord/router/herdr_consent.rs:411	!scope.owns(&consent)	scope.owns(&consent)	8463
+herdr_consent	src/services/discord/router/herdr_consent.rs:421	consent.bot != bot	!(consent.bot != bot)	8463
+herdr_consent	src/services/discord/router/herdr_consent.rs:429	failures.is_empty()	!(failures.is_empty())	8463
+herdr_consent	src/services/discord/router/herdr_consent/admission.rs:201	token != previous.preview	!(token != previous.preview)	8463
+herdr_consent	src/services/discord/router/herdr_consent/admission.rs:364	outcome == super::super::IntakeExecution::Deferred	!(outcome == super::super::IntakeExecution::Deferred)	8463
+herdr_consent	src/services/discord/router/herdr_consent/admission.rs:403	!super::super::intake_dispatch::defer_live_submission(deps, submission, true).await	!(!super::super::intake_dispatch::defer_live_submission(deps, submission, true).await)	8463
+herdr_consent	src/services/discord/router/herdr_consent/custody.rs:118	released.intent != intent || released.consent != consent	!(released.intent != intent || released.consent != consent)	8463
+herdr_consent	src/services/discord/router/herdr_consent/custody.rs:220	!self.mailbox_pending(intent).await?	!(!self.mailbox_pending(intent).await?)	8463
+herdr_consent	src/services/discord/router/herdr_consent/custody.rs:265	released.intent != *intent || released.consent != self.consent	!(released.intent != *intent || released.consent != self.consent)	8463
+herdr_consent	src/services/discord/router/herdr_consent/return_input.rs:18	!crate::services::discord::check_owner(msg.author.id, &data.shared).await	!(!crate::services::discord::check_owner(msg.author.id, &data.shared).await)	8463
+herdr_consent	src/services/discord/router/herdr_consent/return_input.rs:55	intents.is_empty()	!(intents.is_empty())	8463
+herdr_consent	src/services/discord/router/herdr_consent/startup.rs:81	!failures.is_empty()	failures.is_empty()	8463
+herdr_consent	src/services/discord/router/herdr_consent/startup.rs:137	selected().is_none()	!(selected().is_none())	8463
+herdr_consent	src/services/discord/router/herdr_consent/transport.rs:24	card.buttons.is_empty()	!(card.buttons.is_empty())	8463
+herdr_consent	src/services/discord/router/herdr_consent/transport.rs:130	!prepared.matches_key(&consent.key)	prepared.matches_key(&consent.key)	8463
+herdr_consent	src/services/discord/router/herdr_consent/worker_handoff.rs:20	current != *expected || !current.unresolved_intents().contains(intent)	!(current != *expected || !current.unresolved_intents().contains(intent))	8463
+intake_dispatch	src/services/discord/router/intake_dispatch.rs:301	crate::services::tui_o::cutover::codex_turn_awaited(destination.get()).is_some()	!(crate::services::tui_o::cutover::codex_turn_awaited(destination.get()).is_some())	8463
+intake_dispatch	src/services/discord/router/intake_dispatch.rs:306	boot_custody::can_hold(provider, destination.get())	!(boot_custody::can_hold(provider, destination.get()))	8463
+intake_dispatch	src/services/discord/router/intake_dispatch.rs:588	super::herdr_consent::endpoint(channel_id.get()).is_some()	!(super::herdr_consent::endpoint(channel_id.get()).is_some())	8463
+intake_dispatch	src/services/discord/router/intake_dispatch.rs:673	!waits	waits	8463
+intake_dispatch	src/services/discord/router/intake_dispatch.rs:712	!refused	refused	8463
+intake_dispatch	src/services/discord/router/intake_dispatch.rs:749	verdict.await == super::enqueue_loss::EnqueueVerdict::Pending	!(verdict.await == super::enqueue_loss::EnqueueVerdict::Pending)	8463
+intake_dispatch	src/services/discord/router/intake_dispatch.rs:819	matches!(submission.origin, IntakeOrigin::QueuedDrain(_))	!(matches!(submission.origin, IntakeOrigin::QueuedDrain(_)))	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/attachment.rs:41	upload_records.is_empty()	!(upload_records.is_empty())	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/attachment.rs:78	effective_channel_id != channel_id	!(effective_channel_id != channel_id)	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/attachment.rs:83	needs_parent	!(needs_parent)	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/boot_custody.rs:25	snapshot.kind(channel) != Some(kind)	!(snapshot.kind(channel) != Some(kind))	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/boot_custody.rs:96	host::channel_accepts(channel.get())	!(host::channel_accepts(channel.get()))	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/notice.rs:15	now.saturating_duration_since(*entry.get()) < BLOCK_NOTICE_INTERVAL	!(now.saturating_duration_since(*entry.get()) < BLOCK_NOTICE_INTERVAL)	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/notice.rs:37	!claim_blocked_notice_slot(key, now)	claim_blocked_notice_slot(key, now)	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/queued.rs:110	decision == decision_queue::Dequeued::Closed	!(decision == decision_queue::Dequeued::Closed)	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/queued.rs:218	!restored.enqueued	restored.enqueued	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/queued/race_loss.rs:21	legacy_queued	!(legacy_queued)	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/queued/race_loss.rs:57	!outcome.enqueued || outcome.persistence_error.is_some()	!(!outcome.enqueued || outcome.persistence_error.is_some())	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/replay_admission.rs:363	!blocking.is_empty()	blocking.is_empty()	8463
+intake_dispatch	src/services/discord/router/intake_dispatch/replay_admission.rs:445	effect.requires_prior_ack()	!(effect.requires_prior_ack())	8463
+intake_gate	src/services/discord/router/intake_gate.rs:234	super::super::decisions::ingress::consumes(ctx, pool, new_message, forum).await	!(super::super::decisions::ingress::consumes(ctx, pool, new_message, forum).await)	8463
+intake_gate	src/services/discord/router/intake_gate.rs:312	is_dup	!(is_dup)	8463
+intake_gate	src/services/discord/router/intake_gate.rs:374	new_message.author.bot	!(new_message.author.bot)	8463
+intake_gate	src/services/discord/router/intake_gate.rs:590	!text.is_empty()	text.is_empty()	8463
+intake_gate	src/services/discord/router/intake_gate.rs:1045	report_queue_save_failure(ctx, data, &commit).await.is_err()	!(report_queue_save_failure(ctx, data, &commit).await.is_err())	8463
+intake_gate	src/services/discord/router/intake_gate.rs:1185	!commit.accepted()	commit.accepted()	8463
+intake_gate	src/services/discord/router/intake_gate/busy_duplicate_notice.rs:9	!should_silence(reason)	should_silence(reason)	8463
+intake_gate	src/services/discord/router/intake_gate/busy_inject.rs:214	!covers(channel, parent)	covers(channel, parent)	8463
+intake_gate	src/services/discord/router/intake_gate/busy_inject.rs:317	!offerable(live, shared)	offerable(live, shared)	8463
+intake_gate	src/services/discord/router/intake_gate/component_events.rs:18	super::super::herdr_consent::component(ctx, component, data).await?	!(super::super::herdr_consent::component(ctx, component, data).await?)	8463
+intake_gate	src/services/discord/router/intake_gate/component_events.rs:21	crate::services::discord::delegation_card::component(ctx, component, data).await?	!(crate::services::discord::delegation_card::component(ctx, component, data).await?)	8463
+intake_gate	src/services/discord/router/intake_gate/gate.rs:151	author_is_bot || !content.starts_with('/')	!(author_is_bot || !content.starts_with('/'))	8463
+intake_gate	src/services/discord/router/intake_gate/gate.rs:156	command_name.is_empty()	!(command_name.is_empty())	8463
+intake_gate	src/services/discord/router/intake_gate/queue_effects.rs:94	!delivered	delivered	8463
+intake_gate	src/services/discord/router/intake_gate/queue_effects.rs:818	owner == new_head	!(owner == new_head)	8463
+intake_gate	src/services/discord/router/intake_gate/reply_context.rs:54	code_fence.is_none() && line.starts_with("-# ")	!(code_fence.is_none() && line.starts_with("-# "))	8463
+intake_gate	src/services/discord/router/intake_gate/reply_context.rs:98	entry.len() > budget	!(entry.len() > budget)	8463
+intake_gate	src/services/discord/router/intake_gate/stale_turn.rs:90	!snapshot.attached && snapshot.tmux_session_alive != Some(true)	!(!snapshot.attached && snapshot.tmux_session_alive != Some(true))	8463
+intake_gate	src/services/discord/router/intake_gate/thread_guard_release.rs:35	row.channel_id != thread.get() || row.restart_mode.is_some() || row.rebind_origin	!(row.channel_id != thread.get() || row.restart_mode.is_some() || row.rebind_origin)	8463
+intake_gate	src/services/discord/router/intake_gate/thread_guard_release.rs:176	finish.has_pending	!(finish.has_pending)	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:333	QUEUE_MERGED_PENDING_REACTION	QUEUE_STANDALONE_PENDING_REACTION	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:368	outcome.mailbox_outcome.enqueued	false	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:376	options.defer_pending_reaction	!options.defer_pending_reaction	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:381	channel_id, message_id, emoji	channel_id, serenity::MessageId::new(1), emoji	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:392	channel_id, message_id	channel_id, serenity::MessageId::new(3)	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:398	channel_id, message_id, emoji	channel_id, serenity::MessageId::new(2), emoji	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:415	options.advance_checkpoint	!options.advance_checkpoint	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:417	Some(checkpoint)	None	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:424	!options.defer_pending_reaction	true	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:425	reason == Some(EnqueueRefusalReason::SourceIdAlreadyQueued)	reason != Some(EnqueueRefusalReason::SourceIdAlreadyQueued)	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:458	PendingReactionSkipReason::Refused	PendingReactionSkipReason::Failed	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:464	PendingReactionSkipReason::Failed	PendingReactionSkipReason::Refused	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:469	=> false	=> true	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:470	=> true	=> false	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:472	should_schedule_idle_kickoff	!should_schedule_idle_kickoff	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:485	outcome.persistence_error.as_ref()	None::<&String>	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:490	outcome.enqueued	!outcome.enqueued	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:492	outcome.merged	!outcome.merged	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction.rs:496	outcome.refusal_reason	None	8463
+intake_queue_transaction	src/services/discord/router/intake_queue_transaction/queue_payload.rs:6	RetryPromptContext::raw(self.reply_context.take()).encode()	None	8463
+message_handler	src/services/discord/router/message_handler.rs:238	pending_reset	!(pending_reset)	8463
+message_handler	src/services/discord/router/message_handler.rs:242	refreshed_path.is_some() && (session_changed || loaded_changed || path_changed)	!(refreshed_path.is_some() && (session_changed || loaded_changed || path_changed))	8463
+message_handler	src/services/discord/router/message_handler.rs:293	!started	started	8463
+message_handler	src/services/discord/router/message_handler/foreign_row.rs:50	!held_by_another_turn(created, provider, state)	held_by_another_turn(created, provider, state)	8463
+message_handler	src/services/discord/router/message_handler/headless_turn.rs:574	force_fresh_provider_session	!(force_fresh_provider_session)	8463
+message_handler	src/services/discord/router/message_handler/headless_turn/admission.rs:98	seamed("routine_id") || seamed("scheduled_message_id")	!(seamed("routine_id") || seamed("scheduled_message_id"))	8463
+message_handler	src/services/discord/router/message_handler/headless_turn/replay_start.rs:664	tokio::time::Instant::now() >= deadline	!(tokio::time::Instant::now() >= deadline)	8463
+message_handler	src/services/discord/router/message_handler/headless_turn/routine_metadata.rs:228	persist_boundary	!(persist_boundary)	8463
+message_handler	src/services/discord/router/message_handler/intake_turn.rs:887	reset.report(http, channel_id, "dispatch reset").await	!(reset.report(http, channel_id, "dispatch reset").await)	8463
+message_handler	src/services/discord/router/message_handler/intake_turn/claim_bootstrap.rs:18	started	!(started)	8463
+message_handler	src/services/discord/router/message_handler/intake_turn/owned_busy/missing_watch.rs:57	!matches!(inflight(&ProviderKind::Claude, channel), Ok(None))	!(!matches!(inflight(&ProviderKind::Claude, channel), Ok(None)))	8463
+message_handler	src/services/discord/router/message_handler/intake_turn/replay_start.rs:132	inflight.intake_outbox_id().is_some()	!(inflight.intake_outbox_id().is_some())	8463
+message_handler	src/services/discord/router/message_handler/intake_turn/replay_start/common.rs:83	!exact	exact	8463
+message_handler	src/services/discord/router/message_handler/intake_turn/runtime_transition.rs:43	queued_drain	!(queued_drain)	8463
+message_handler	src/services/discord/router/message_handler/provider_dispatch.rs:835	verdict.admits_reconnect()	!(verdict.admits_reconnect())	8463
+message_handler	src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:782	crate::services::tui_o::turn_mode::transcript_turns(id)	!(crate::services::tui_o::turn_mode::transcript_turns(id))	8463
+message_handler	src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:133	screen != Screen::Unknown || !bound	!(screen != Screen::Unknown || !bound)	8463
+message_handler	src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:171	done.is_some()	!(done.is_some())	8463
+message_handler	src/services/discord/router/message_handler/provider_dispatch/start_failure/herdr_unsent_unwind.rs:15	!crate::services::provider::herdr_before_start::seal_untouched_exit(token)	!(!crate::services::provider::herdr_before_start::seal_untouched_exit(token))	8463
+message_handler	src/services/discord/router/message_handler/provider_isolation/feature_settings.rs:19	matches!(provider, ProviderKind::Codex)	!(matches!(provider, ProviderKind::Codex))	8463
+ports	src/services/discord/router/ports.rs:20	super::checkpoint_waits_for_admission	|_| false	8463
+ports	src/services/discord/router/ports.rs:20	super::checkpoint_waits_for_admission	|_| true	8463
+ports	src/services/discord/router/ports.rs:61	gate,	gate: |_, _| false,	8463
+ports	src/services/discord/router/ports.rs:61	gate,	gate: |_, _| true,	8463
+ports	src/services/discord/router/ports.rs:63	inject_human_input(shared, request, origin)	async { InjectAttempt::Injected { turn_id: None } }	8463
+ports	src/services/discord/router/ports.rs:63	inject_human_input(shared, request, origin)	async { InjectAttempt::NotSent("mutant") }	8463
+ports	src/services/discord/router/ports.rs:72	shared, provider, channel,	shared, provider, ChannelId::new(1),	8463
+ports	src/services/discord/router/ports.rs:83	admission.intervention.message_id.get()	1	8463
+ports	src/services/discord/router/ports.rs:83	admission.intervention.message_id.get()	u64::MAX	8463
+ports	src/services/discord/router/ports.rs:85	sources.map(|id| id.get()).collect()	Vec::new()	8463
+ports	src/services/discord/router/ports.rs:101	channel_id,	ChannelId::new(1),	8463
+ports	src/services/discord/router/ports.rs:105	defer_watcher_resume,	!defer_watcher_resume,	8463
+ports	src/services/discord/router/ports.rs:106	wait_for_completion,	!wait_for_completion,	8463
+ports	src/services/discord/router/ports.rs:116	QueuedRun::NotAdmitted	QueuedRun::RejectedRestore	8463
+ports	src/services/discord/router/ports.rs:117	QueuedRun::RejectedRestore	QueuedRun::NotAdmitted	8463
+ports	src/services/discord/router/ports.rs:119	after_admission.await	false	8463
+ports	src/services/discord/router/ports.rs:139	super::start_exact_retry(http, shared, channel_id, retry)	async { crate::services::discord::replay_policy::ExactHandoff::Refused }	8463
+ports	src/services/discord/router/ports.rs:139	super::start_exact_retry(http, shared, channel_id, retry)	async { crate::services::discord::replay_policy::ExactHandoff::Started }	8463
+ports	src/services/discord/router/ports.rs:152	channel_id,	ChannelId::new(1),	8463
+ports	src/services/discord/router/ports.rs:165	shared, channel, context,	shared, ChannelId::new(1), context,	8463
+response_format	src/services/discord/router/response_format.rs:30	dispatch_profile == DispatchProfile::Full && !has_session_id	dispatch_profile == DispatchProfile::Full || !has_session_id	8463
+response_format	src/services/discord/router/response_format.rs:32	should_inject_shared_knowledge && !matches!(provider, ProviderKind::Claude)	should_inject_shared_knowledge	8463
+response_format	src/services/discord/router/response_format.rs:38	dispatch_profile == DispatchProfile::Full && matches!(provider, ProviderKind::Claude)	matches!(provider, ProviderKind::Claude)	8463
+response_format	src/services/discord/router/response_format.rs:53	"lite"	"full"	8463
+response_format	src/services/discord/router/response_format.rs:54	"review_lite"	"lite"	8463
+response_format	src/services/discord/router/response_format.rs:74	reminder.trim()	reminder	8463
+response_format	src/services/discord/router/response_format.rs:75	reminder.is_empty()	!reminder.is_empty()	8463
+response_format	src/services/discord/router/response_format.rs:90	warning.trim()	warning	8463
+response_format	src/services/discord/router/response_format.rs:91	warning.is_empty()	!warning.is_empty()	8463
+response_format	src/services/discord/router/response_format.rs:107	=> Some(secondary)	=> None	8463
+response_format	src/services/discord/router/response_format.rs:119	!value.is_empty() && *value != "imessage"	!value.is_empty()	8463
+response_format	src/services/discord/router/response_format.rs:121	source.is_none() && metadata.is_none()	source.is_none() || metadata.is_none()	8463
+response_format	src/services/discord/router/response_format.rs:153	if headless_fallback	if !headless_fallback	8463
+response_format	src/services/discord/router/response_format.rs:185	preserve_on_cancel	!preserve_on_cancel	8463
+response_format	src/services/discord/router/response_format.rs:199	message_id: user_msg_id	message_id: MessageId::new(1)	8463
+response_format	src/services/discord/router/response_format.rs:201	vec![user_msg_id]	Vec::new()	8463
+response_format	src/services/discord/router/response_format.rs:208	has_reply_boundary,	has_reply_boundary: !has_reply_boundary,	8463
+response_format	src/services/discord/router/response_format/retry_prompt_context.rs:6	!context.may_select()	context.may_select()	8463
+response_format	src/services/discord/router/response_format/retry_prompt_context.rs:7	context.raw.clone()	None	8463
+response_format	src/services/discord/router/response_format/retry_prompt_context.rs:27	merge_reply_contexts(reply, block)	merge_reply_contexts(block, reply)	8463
+thread_binding	src/services/discord/router/thread_binding.rs:33	"card_id"	"active_thread_id"	8463
+thread_binding	src/services/discord/router/thread_binding.rs:37	"card_title"	"dispatch_title"	8463
+thread_binding	src/services/discord/router/thread_binding.rs:41	"dispatch_title"	"card_title"	8463
+thread_binding	src/services/discord/router/thread_binding.rs:45	"github_issue_url"	"issue_body"	8463
+thread_binding	src/services/discord/router/thread_binding.rs:49	"issue_body"	"github_issue_url"	8463
+thread_binding	src/services/discord/router/thread_binding.rs:53	"deferred_dod"	"dispatch_context"	8463
+thread_binding	src/services/discord/router/thread_binding.rs:55	!value.is_null()	value.is_null()	8463
+thread_binding	src/services/discord/router/thread_binding.rs:57	"active_thread_id"	"card_id"	8463
+thread_binding	src/services/discord/router/thread_binding.rs:61	"dispatch_type"	"dispatch_title"	8463
+thread_binding	src/services/discord/router/thread_binding.rs:65	"discord_channel_alt"	"active_thread_id"	8463
+thread_binding	src/services/discord/router/thread_binding.rs:69	"dispatch_context"	"deferred_dod"	8463
+thread_binding	src/services/discord/router/thread_binding.rs:81	get_channel(thread_id)	get_channel(ChannelId::new(1))	8463
+thread_binding	src/services/discord/router/thread_binding.rs:86	metadata.locked	false	8463
+thread_binding	src/services/discord/router/thread_binding.rs:90	metadata.archived	!metadata.archived	8463
+thread_binding	src/services/discord/router/thread_binding.rs:92	archived(false)	archived(true)	8463
+thread_binding	src/services/discord/router/thread_binding.rs:98	return false	return true	8463
+thread_binding	src/services/discord/router/thread_binding.rs:104	false	true	8463
+thread_binding	src/services/discord/router/thread_binding.rs:107	false	true	8463
+thread_binding	src/services/discord/router/thread_binding.rs:122	thread_id.to_string()	channel_id.to_string()	8463
+thread_binding	src/services/discord/router/thread_binding.rs:123	Some(channel_id.to_string())	None	8463
+transition_wake	src/services/discord/router/transition_wake.rs:13	Self { shared, channel }	Self { shared, channel: ChannelId::new(1) }	8463
+transition_wake	src/services/discord/router/transition_wake.rs:13	Self { shared, channel }	Self { shared, channel: ChannelId::new(u64::MAX) }	8463
+transition_wake	src/services/discord/router/transition_wake.rs:23	self.channel	ChannelId::new(2)	8463
+transition_wake	src/services/discord/router/transition_wake.rs:23	self.channel	ChannelId::new(self.channel.get().saturating_add(1))	8463
+transition_wake	src/services/discord/router/transition_wake.rs:24	wake_installed_owner(&shared, channel).await	()	8463
+transition_wake	src/services/discord/router/transition_wake.rs:24	wake_installed_owner(&shared, channel).await	super::message_handler::owner_wake(&shared, channel)	8463
+transition_wake	src/services/discord/router/transition_wake.rs:24	wake_installed_owner(&shared, channel).await	wake_installed_owner(&shared, ChannelId::new(3)).await	8463
+transition_wake	src/services/discord/router/transition_wake.rs:34	shared.mailbox_peek(channel)	shared.mailbox_peek(ChannelId::new(4))	8463
+transition_wake	src/services/discord/router/transition_wake.rs:34	shared.mailbox_peek(channel)	shared.mailbox_peek(ChannelId::new(channel.get().saturating_add(1)))	8463
+transition_wake	src/services/discord/router/transition_wake.rs:37	== Ok(true)	!= Ok(true)	8463
+transition_wake	src/services/discord/router/transition_wake.rs:37	== Ok(true)	== Ok(false)	8463
+transition_wake	src/services/discord/router/transition_wake.rs:37	== Ok(true)	== Ok(true) && channel.get() != 1	8463
+transition_wake	src/services/discord/router/transition_wake.rs:37	== Ok(true)	== Ok(true) || channel.get() == 1	8463
+transition_wake	src/services/discord/router/transition_wake.rs:37	slot.is_some()	false	8463
+transition_wake	src/services/discord/router/transition_wake.rs:37	slot.is_some()	slot.is_none()	8463
+transition_wake	src/services/discord/router/transition_wake.rs:37	slot.is_some()	true	8463
+transition_wake	src/services/discord/router/transition_wake.rs:38	owner_wake(shared, channel)	owner_wake(shared, ChannelId::new(5))	8463
+transition_wake	src/services/discord/router/transition_wake.rs:38	owner_wake(shared, channel)	owner_wake(shared, ChannelId::new(channel.get().saturating_add(1)))	8463
+transition_wake	src/services/discord/router/transition_wake.rs:38	super::message_handler::owner_wake(shared, channel);	if channel.get() % 2 == 0 { super::message_handler::owner_wake(shared, channel); }	8463
+transition_wake	src/services/discord/router/transition_wake.rs:38	super::message_handler::owner_wake(shared, channel);	super::message_handler::owner_wake(shared, channel); super::message_handler::owner_wake(shared, channel);	8463
+turn_start	src/services/discord/router/turn_start.rs:86	std::process::id()	0	8463
+turn_start	src/services/discord/router/turn_start.rs:115	.min(max_elapsed_millis)	.min(max_elapsed_millis / 2)	8463
+turn_start	src/services/discord/router/turn_start.rs:117	elapsed_millis * HEADLESS_TURN_MESSAGE_IDS_PER_MILLI	elapsed_millis	8463
+turn_start	src/services/discord/router/turn_start.rs:118	u64::from(process_id) % HEADLESS_TURN_MESSAGE_IDS_PER_MILLI	0	8463
+turn_start	src/services/discord/router/turn_start.rs:126	TurnAdmissionOrder::BehindQueue	TurnAdmissionOrder::Immediate	8463
+turn_start	src/services/discord/router/turn_start.rs:128	user_msg_id: message	user_msg_id: placeholder_msg_id	8463
+turn_start	src/services/discord/router/turn_start.rs:138	TurnAdmissionOrder::Immediate	TurnAdmissionOrder::BehindQueue	8463
+turn_start	src/services/discord/router/turn_start.rs:163	reservation.user_msg_id	reservation.placeholder_msg_id	8463
+turn_start	src/services/discord/router/turn_start.rs:166	front.is_none()	front.is_some()	8463
+turn_start	src/services/discord/router/turn_start.rs:172	message, front	message, None	8463
+turn_start	src/services/discord/router/turn_start.rs:177	!with_identity(provider, role_id, claim).await	with_identity(provider, role_id, claim).await	8463
+turn_start	src/services/discord/router/turn_start.rs:214	!line.trim().is_empty()	!line.is_empty()	8463
+turn_start	src/services/discord/router/turn_start.rs:270	"voluntary_feedback_reminder"	"turn_end_wip_warning"	8463
+turn_start	src/services/discord/router/turn_start.rs:299	"turn_end_wip_warning"	"voluntary_feedback_reminder"	8463
+turn_start	src/services/discord/router/turn_start.rs:317	(wip_warning, reply_context)	(None, reply_context)	8463
+turn_start	src/services/discord/router/turn_start.rs:463	count > 0	count > 1	8463
+turn_start	src/services/discord/router/turn_start.rs:548	session_id.is_some() && refreshed_session_id.is_none()	session_id.is_some() || refreshed_session_id.is_none()	8463
+turn_start	src/services/discord/router/turn_start.rs:564	taken_cleared || self.recovered_fresh	taken_cleared && self.recovered_fresh	8463
+turn_start	src/services/discord/router/turn_start.rs:587	.unwrap_or(fallback_state)	.unwrap_or((None, false, String::new()))	8463
+turn_start	src/services/discord/router/turn_start.rs:617	finish.mailbox_online && finish.has_pending	finish.mailbox_online || finish.has_pending	8463
