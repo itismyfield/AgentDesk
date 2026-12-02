@@ -54,6 +54,13 @@ and its `Check preinstalled` step together (`scripts/ci/preinstalled_tools_wirin
 rejects a mismatch). Then install the new prebuilt binary on the host. Until the
 host has it, jobs download it through install-action.
 
+Every runner host needs these tools at the same paths. That includes the GCP
+runners (`adk-gcp-rust-build-01`, `adk-gcp-lint-01`), which take CI jobs first,
+and the WSL runners, which take over when GCP is down. A different version earlier
+on PATH also falls back: on 2026-12-02 `adk-gcp-lint-01` found just 1.21.0 and
+downloaded 1.51.0. Read the `Check preinstalled` step line in a job log to see
+which runner skipped the download.
+
 The host cargo shim keeps the last N machine slots for CI jobs when
 `/etc/adk/cargo_ci_reserve` holds N; the WSL host sets 1. CI cargo (runner
 environment with `ADK_CARGO_PRIORITY`) may take any slot, and lane builds use the rest.
