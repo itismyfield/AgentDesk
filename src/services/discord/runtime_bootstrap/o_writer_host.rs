@@ -480,7 +480,7 @@ _ => { pane_confirmation::publish(self, channel, provider); }
 
 mod pane_confirmation {
     use super::host::PaneAdoptionProvider as ShadowProvider;
-    use super::{GatewayHost, ProviderKind};
+    use super::{GatewayHost, ProviderKind, rb_mutation_id};
 
     impl GatewayHost {
         fn adopted(&self, channel: u64, provider: ShadowProvider) { match rb_mutation_id(&[307]) {
@@ -529,10 +529,10 @@ _ => { vec![channel] }
 316 => { /* MUT_CASE 316 */ ProviderKind::Codex },
 317 => { /* MUT_CASE 317 */ ProviderKind::Antigravity },
 _ => { kind }
-}), &(match rb_mutation_id(&[314, 318]) {
-314 => { /* MUT_CASE 314 */ [channel] },
-318 => { /* MUT_CASE 318 */ [] },
-_ => { confirmed }
+}), (match rb_mutation_id(&[314, 318]) {
+314 => { /* MUT_CASE 314 */ &[channel] as &[u64] },
+318 => { /* MUT_CASE 318 */ &[] },
+_ => { &confirmed }
 }));
          }
 } }
