@@ -182,10 +182,10 @@ _ => { poise::FrameworkOptions {
         commands,
         command_check: (match rb_mutation_id(&[177]) {
 177 => { /* MUT_CASE 177 */ None },
-_ => { Some(|ctx| Box::pin((match rb_mutation_id(&[176]) {
-176 => { /* MUT_CASE 176 */ async { Ok(false) } },
-_ => { command_guard::check(ctx) }
-}))) }
+_ => { Some(|ctx| (match rb_mutation_id(&[176]) {
+176 => { /* MUT_CASE 176 */ Box::pin(async { Ok(false) }) },
+_ => { Box::pin(command_guard::check(ctx)) }
+})) }
 }),
         event_handler: |framework, event| {
             let ctx = framework.serenity_context;
@@ -218,9 +218,9 @@ _ => { match event {
             if new_message.author.id != ctx.cache.current_user().id =>
         {
             Some((match rb_mutation_id(&[180]) {
-180 => { /* MUT_CASE 180 */ new_message.author.id },
-_ => { new_message.id }
-}).get())
+180 => { /* MUT_CASE 180 */ new_message.author.id.get() },
+_ => { new_message.id.get() }
+}))
         }
         _ => None,
     } }

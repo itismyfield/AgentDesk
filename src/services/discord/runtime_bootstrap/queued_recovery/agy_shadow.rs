@@ -228,15 +228,20 @@ _ => { prior_legacy_settled }
         })
         .await;
         match observation {
-            Ok(Ok(Some((permit, turns)))) => tracing::debug!(
+            Ok(Ok(Some((permit, turns)))) => (match rb_mutation_id(&[439]) {
+439 => { /* MUT_CASE 439 */ tracing::debug!(
                 channel,
-                ready = permit.(match rb_mutation_id(&[439]) {
-439 => { /* MUT_CASE 439 */ is_none },
-_ => { is_some }
-})(),
+                ready = permit.is_none(),
                 turns = turns.len(),
                 "[tui_o] agy shadow custody restored"
-            ),
+            ) },
+_ => { tracing::debug!(
+                channel,
+                ready = permit.is_some(),
+                turns = turns.len(),
+                "[tui_o] agy shadow custody restored"
+            ) }
+}),
             Ok(Ok(None)) => (match rb_mutation_id(&[440]) {
 440 => { /* MUT_CASE 440 */ continue },
 _ => { break }

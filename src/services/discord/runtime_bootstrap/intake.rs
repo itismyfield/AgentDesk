@@ -61,14 +61,20 @@ _ => { &resolved_target_id }
                     tracing::warn!("[intake_worker] runtime capability refresh failed: {error}");
                 }
                 // Distinguish same-provider claimants without storing credentials.
-                let resolved_claim_owner = format!(
-                    (match rb_mutation_id(&[209, 210]) {
-209 => { /* MUT_CASE 209 */ "{1}:{0}:{2}" },
-210 => { /* MUT_CASE 210 */ "{0}:{1}:{2}:{2}" },
-_ => { "{}:{}:{}" }
-}),
+                let resolved_claim_owner = (match rb_mutation_id(&[209, 210]) {
+209 => { /* MUT_CASE 209 */ format!(
+                    "{1}:{0}:{2}",
                     resolved_target_id, intake_worker_provider, intake_worker_shared.token_hash
-                );
+                ) },
+210 => { /* MUT_CASE 210 */ format!(
+                    "{0}:{1}:{2}:{2}",
+                    resolved_target_id, intake_worker_provider, intake_worker_shared.token_hash
+                ) },
+_ => { format!(
+                    "{}:{}:{}",
+                    resolved_target_id, intake_worker_provider, intake_worker_shared.token_hash
+                ) }
+});
                 match rb_mutation_id(&[214]) {
 214 => { /* MUT_CASE 214 */ crate::services::cluster::intake_worker::run_intake_worker_loop(
                     pool_for_intake_worker,
@@ -141,13 +147,13 @@ fn resolve_intake_runtime<'a>(
     claimant: &'a SharedData,
     channel_id: serenity::ChannelId,
 ) -> crate::services::cluster::intake_worker::ResolveRuntimeFuture<'a, SharedData> {
-    Box::pin((match rb_mutation_id(&[218]) {
-218 => { /* MUT_CASE 218 */ async { Err("runtime unavailable".into()) } },
-_ => { crate::services::discord::health::resolve_intake_worker_runtime(claimant, (match rb_mutation_id(&[217]) {
+    (match rb_mutation_id(&[218]) {
+218 => { /* MUT_CASE 218 */ Box::pin(async { Err("runtime unavailable".into()) }) },
+_ => { Box::pin(crate::services::discord::health::resolve_intake_worker_runtime(claimant, (match rb_mutation_id(&[217]) {
 217 => { /* MUT_CASE 217 */ serenity::ChannelId::new(1) },
 _ => { channel_id }
-})) }
-}))
+}))) }
+})
 }
 
 fn execute_intake_turn<'a>(

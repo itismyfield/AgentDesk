@@ -73,8 +73,12 @@ fn b2b_real_sigterm_provider_persists_then_exits_its_original_process() {
         .unwrap_or(selector);
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .env_clear()
-        .envs(std::env::vars_os().filter(|(k, _)| k == "MUT_ID" || k == "ADK_MUTATION_TRACE"))
-        .env("PATH", "/usr/bin:/bin")
+        .envs(std::env::vars_os().filter(|(k, _)| {
+            ["MUT_ID", "ADK_MUTATION_TRACE", "ADK_MU_BOUNDARY_LOG", "LD_PRELOAD", "LD_LIBRARY_PATH"]
+                .iter()
+                .any(|key| k == *key)
+        }))
+        .env("PATH", std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()))
         .env("HOME", root.join("home"))
         .env("TMPDIR", &root)
         .env("AGENTDESK_ROOT_DIR", &root)

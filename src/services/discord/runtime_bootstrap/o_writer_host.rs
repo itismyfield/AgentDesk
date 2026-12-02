@@ -514,16 +514,14 @@ _ => { ProviderKind::Codex }
 _ => { confirm(&kind, (match rb_mutation_id(&[310]) {
 310 => { /* MUT_CASE 310 */ None },
 _ => { Some(&self.turn) }
-}), || (match rb_mutation_id(&[306, 308, 311, 312]) {
+}), || (match rb_mutation_id(&[306, 308, 309, 311, 312, 313]) {
 306 => { /* MUT_CASE 306 */ vec![channel, channel.wrapping_add(1)] },
 308 => { /* MUT_CASE 308 */ vec![channel, channel] },
+309 => { /* MUT_CASE 309 */ vec![1] },
 311 => { /* MUT_CASE 311 */ Vec::new() },
 312 => { /* MUT_CASE 312 */ vec![channel.wrapping_add(1)] },
-_ => { vec![(match rb_mutation_id(&[309, 313]) {
-309 => { /* MUT_CASE 309 */ 1 },
-313 => { /* MUT_CASE 313 */ 0 },
-_ => { channel }
-})] }
+313 => { /* MUT_CASE 313 */ vec![0] },
+_ => { vec![channel] }
 })) }
 });
             super::super::turn_presence::supervisor::register(&(match rb_mutation_id(&[315, 316, 317]) {
