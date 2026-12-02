@@ -1590,6 +1590,108 @@ async fn backstop_orphan_reclaim_downgrades_then_claims() {
     reset_present_for_tests();
 }
 
+/// #3982 — a FAILED downgrade (the reclaim returns `false`: not orphan-shaped,
+/// identity mismatch, or I/O) must fall back to the EXISTING bounded escalation
+/// + terminal abort, exactly as pre-#3982. Proven by: the reclaim is attempted
+/// every cycle, the claim NEVER runs (no overwrite of the live foreign turn),
+/// and the abort cleanup runs exactly once. Guards the "no new infinite spin"
+/// invariant — a reclaim that never succeeds cannot dodge the escalation cap.
+// SAFETY (await_holding_lock): see `backstop_orphan_reclaim_downgrades_then_claims`.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test(start_paused = true)]
+async fn backstop_failed_reclaim_falls_back_to_bounded_abort() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let _guard = worker_test_lock();
+    let _lock = crate::config::shared_test_env_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let _env = EnvReset(std::env::var_os("AGENTDESK_ROOT_DIR"));
+    let temp = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
+    reset_present_for_tests();
+    let shared = super::super::make_shared_data_for_tests();
+
+    // A genuinely live foreign inflight forever (never orphan-shaped).
+    let view: ViewFn = Box::new(move |_shared, _record| {
+        Box::pin(async move {
+            Some(PriorTurnObservation {
+                view: PriorTurnView {
+                    inflight_present: true,
+                    inflight_is_own_anchor: false,
+                    mailbox_blocking_turn_present: true,
+                    mailbox_turn_is_own_anchor: false,
+                    runtime_binding_present: true,
+                },
+                foreign_inflight_identity: Some((888, "2026-06-10 12:00:00".to_string())),
+            })
+        })
+    });
+
+    let claim_calls = Arc::new(AtomicU32::new(0));
+    let claim_calls_for_fn = claim_calls.clone();
+    let claim: ClaimFn = Box::new(move |_shared, _record| {
+        let calls = claim_calls_for_fn.clone();
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            true
+        })
+    });
+
+    // The reclaim is always attempted but never succeeds (live turn).
+    let reclaim_calls = Arc::new(AtomicU32::new(0));
+    let reclaim_calls_for_fn = reclaim_calls.clone();
+    let reclaim_orphan: ReclaimOrphanFn = Box::new(move |_shared, _record| {
+        let calls = reclaim_calls_for_fn.clone();
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            ReclaimStaleForeignOutcome::None // never orphan-shaped → no downgrade
+        })
+    });
+
+    let rec = record("claude", 16, 160);
+    persist(&rec).unwrap();
+    assert!(pending_synthetic_start_present("claude", 16));
+
+    let (abort_cleanup, abort_cleanup_calls, _) = recording_abort_cleanup();
+    let handle = tokio::spawn(run_worker(
+        shared.clone(),
+        rec,
+        view,
+        claim,
+        abort_cleanup,
+        reclaim_orphan,
+    ));
+
+    for _ in 0..(PENDING_START_MAX_BACKSTOP_CYCLES + 1) {
+        tokio::time::advance(PENDING_START_BACKSTOP + PENDING_START_POLL * 2).await;
+        tokio::task::yield_now().await;
+    }
+    handle.await.unwrap();
+
+    assert!(
+        reclaim_calls.load(Ordering::SeqCst) >= 1,
+        "the reclaim is attempted on the backstop before escalating (#3982)"
+    );
+    assert_eq!(
+        claim_calls.load(Ordering::SeqCst),
+        0,
+        "a failed reclaim must NOT claim over a genuinely live foreign inflight \
+         (the #3154 overwrite regression) — RED if a false reclaim still claims"
+    );
+    assert_eq!(
+        abort_cleanup_calls.load(Ordering::SeqCst),
+        1,
+        "a reclaim that never succeeds falls back to the bounded terminal abort \
+         exactly once (#3982 — no new infinite spin)"
+    );
+    assert!(
+        !pending_synthetic_start_present("claude", 16),
+        "the terminal abort still drops the ownership record (gate releases)"
+    );
+    reset_present_for_tests();
+}
+
 /// #3540 (B′ — NO-EVICT queue promote): after the terminal backstop ABORT
 /// the worker must kick the EXISTING mailbox dispatch ONCE so a follow-up
 /// parked behind a QUEUE-ACK promotes promptly — WITHOUT touching any
