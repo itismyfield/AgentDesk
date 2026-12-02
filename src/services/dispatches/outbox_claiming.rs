@@ -5,7 +5,8 @@
 //! claimed rows, and persists the diagnostics payload this module builds.
 
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{Connection as _, PgPool};
+use tracing::Instrument as _;
 
 use crate::db::dispatches::outbox::{
     DispatchOutboxRow, mark_dispatch_outbox_claimed_pg, record_routing_diagnostics_pg,
@@ -13,10 +14,13 @@ use crate::db::dispatches::outbox::{
     select_pending_dispatch_outbox_claim_candidates_pg,
     select_stale_dispatch_outbox_claim_owner_candidates_pg, update_dispatch_outbox_claim_owner_pg,
 };
+use crate::logging::pg_census;
 use crate::services::cluster::node_registry::CapabilityRouteDecision;
 use crate::services::dispatches::routing_constraint::{
     RoutingDispatch, RoutingEngine, RoutingEngineDecision,
 };
+
+const CLAIM_PATH: &str = "dispatch_outbox.claim";
 
 pub(crate) async fn claim_pending_dispatch_outbox_batch_pg(
     pool: &PgPool,
@@ -26,6 +30,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_pg(
         .map(|config| config.cluster.clone())
         .unwrap_or_default();
     claim_pending_dispatch_outbox_batch_with_cluster_config_pg(pool, claim_owner, &cluster_config)
+        .instrument(pg_census::path(CLAIM_PATH))
         .await
 }
 
@@ -34,6 +39,11 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
     claim_owner: &str,
     cluster_config: &crate::config::ClusterConfig,
 ) -> Vec<DispatchOutboxRow> {
+    let failure = || {
+        pg_census::record_outcome(CLAIM_PATH, "failed");
+        Vec::new()
+    };
+    let mut empty_outcome = "success_empty";
     let lease_ttl_secs = cluster_config.lease_ttl_secs.max(1);
     let mut worker_nodes = match crate::services::cluster::node_registry::list_worker_nodes(
         pool,
@@ -48,6 +58,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                 error,
                 "[dispatch-outbox] failed to list worker nodes for routing"
             );
+            empty_outcome = "failed";
             Vec::new()
         }
     };
@@ -59,12 +70,17 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
     let cluster_default = cluster_default_required_capabilities(routing_config);
     let routing_engine = RoutingEngine::from_cluster_config(cluster_config);
 
-    let mut tx = match pool.begin().await {
+    let begin_failure = |error| {
+        tracing::warn!("[dispatch-outbox] failed to begin postgres claim transaction: {error}");
+        failure()
+    };
+    let mut conn = match pg_census::acquire(pool, CLAIM_PATH).await {
+        Ok(conn) => conn,
+        Err(error) => return begin_failure(error),
+    };
+    let mut tx = match conn.begin().await {
         Ok(tx) => tx,
-        Err(error) => {
-            tracing::warn!("[dispatch-outbox] failed to begin postgres claim transaction: {error}");
-            return Vec::new();
-        }
+        Err(error) => return begin_failure(error),
     };
 
     let candidates =
@@ -73,7 +89,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
             Err(error) => {
                 tracing::warn!("[dispatch-outbox] failed to select postgres outbox rows: {error}");
                 let _ = tx.rollback().await;
-                return Vec::new();
+                return failure();
             }
         };
 
@@ -153,7 +169,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                 );
                 let Ok(()) = record_routing_diagnostics_pg(&mut tx, &candidate, &diagnostics).await
                 else {
-                    return Vec::new();
+                    return failure();
                 };
                 continue;
             }
@@ -200,7 +216,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                 );
                 let Ok(()) = record_routing_diagnostics_pg(&mut tx, &candidate, &diagnostics).await
                 else {
-                    return Vec::new();
+                    return failure();
                 };
                 continue;
             }
@@ -216,7 +232,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                         error = %error,
                         "[dispatch-outbox] failed to claim postgres outbox row; dropping the batch"
                     );
-                    return Vec::new();
+                    return failure();
                 }
             };
 
@@ -227,11 +243,19 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
         }
     }
 
-    if let Err(error) = tx.commit().await {
+    let committed = tx.commit().await;
+    drop(conn);
+    if let Err(error) = committed {
         tracing::warn!("[dispatch-outbox] failed to commit postgres outbox claims: {error}");
-        return Vec::new();
+        return failure();
     }
 
+    let outcome = if pending.is_empty() {
+        empty_outcome
+    } else {
+        "claimed"
+    };
+    pg_census::record_outcome(CLAIM_PATH, outcome);
     pending.sort_by_key(|row| row.0);
     pending
 }

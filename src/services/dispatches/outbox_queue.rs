@@ -16,6 +16,7 @@ use crate::db::dispatches::outbox::{
     DispatchOutboxRow, dispatch_notify_delivery_suppressed_pg, mark_dispatch_dispatched_pg,
     mark_outbox_done_pg, mark_outbox_failed_pg, schedule_outbox_retry_pg,
 };
+use crate::logging::pg_census;
 use crate::services::dispatches::discord_delivery::DispatchNotifyDeliveryResult;
 use crate::services::dispatches::outbox_claiming::claim_pending_dispatch_outbox_batch_pg;
 use crate::services::engine_runtime::health_port::SlotRowGuard;
@@ -439,7 +440,11 @@ pub async fn dispatch_outbox_loop(
         // ingestion never goes through this loop, so backing off never delays a
         // turn relay.
         let snapshot = crate::db::postgres::pressure_snapshot(notifier.pg_pool.as_ref());
-        if pressure.yield_tick(snapshot, &claim_owner, Instant::now()) {
+        let now = Instant::now();
+        if snapshot.should_yield() {
+            pg_census::record_yield(notifier.pg_pool.as_ref(), now, snapshot.in_flight());
+        }
+        if pressure.yield_tick(snapshot, &claim_owner, now) {
             continue;
         }
 
@@ -481,7 +486,7 @@ pub async fn dispatch_outbox_loop(
                 )
                 .await;
         }
-        .instrument(crate::logging::pg_census::path("dispatch_outbox"))
+        .instrument(pg_census::path("dispatch_outbox"))
         .await;
     }
 }

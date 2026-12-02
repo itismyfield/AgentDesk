@@ -2,15 +2,19 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::pool::PoolConnection;
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{PgConnection, PgPool, Postgres};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id};
-use tracing::{Event, Span, Subscriber};
+use tracing::{Event, Instrument as _, Span, Subscriber};
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::Context;
@@ -28,13 +32,117 @@ pub fn path(path: &'static str) -> Span {
     tracing::debug_span!(target: PATH_TARGET, "pg_path", path)
 }
 
+pub fn record_outcome(path: &'static str, outcome: &'static str) {
+    let mut counts = production().counts();
+    *counts
+        .paths
+        .entry(path.into())
+        .or_default()
+        .outcomes
+        .entry(outcome)
+        .or_default() += 1;
+}
+
+pub async fn acquire(pool: &PgPool, name: &'static str) -> Result<Checkout, sqlx::Error> {
+    let started = Instant::now();
+    let result = pool.acquire().instrument(path(name)).await;
+    let checked_out = Instant::now();
+    let mut counts = production().counts();
+    let pool = counts.pool_index(pool);
+    let row = counts.pools[pool].paths.entry(name).or_default();
+    row.acquire_wait_us += checked_out.duration_since(started).as_micros() as u64;
+    let conn = match result {
+        Ok(conn) => conn,
+        Err(error) => {
+            match error {
+                sqlx::Error::PoolTimedOut => row.timeouts += 1,
+                _ => row.acquire_errors += 1,
+            }
+            return Err(error);
+        }
+    };
+    row.acquired += 1;
+    let id = row.acquired;
+    row.active.insert(id, checked_out);
+    Ok(Checkout {
+        conn,
+        pool,
+        name,
+        id,
+    })
+}
+
+pub struct Checkout {
+    conn: PoolConnection<Postgres>,
+    pool: usize,
+    name: &'static str,
+    id: u64,
+}
+
+impl Deref for Checkout {
+    type Target = PgConnection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl DerefMut for Checkout {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        // Run the detached return that PoolConnection::drop normally schedules.
+        let returning = self.conn.return_to_pool();
+        let (pool, name, id) = (self.pool, self.name, self.id);
+        tokio::spawn(async move {
+            returning.await;
+            let completed = Instant::now();
+            let mut counts = production().counts();
+            let row = counts.pools[pool].paths.entry(name).or_default();
+            if let Some(started) = row.active.remove(&id) {
+                row.returned += 1;
+                row.hold_us += completed.duration_since(started).as_micros() as u64;
+            }
+        });
+    }
+}
+
+pub fn record_yield(pool: &PgPool, now: Instant, in_flight: u32) {
+    let sampled_at = Utc::now();
+    let mut counts = production().counts();
+    let index = counts.pool_index(pool);
+    let pool = &mut counts.pools[index];
+    let mut holders: Vec<_> = pool
+        .paths
+        .iter()
+        .flat_map(|(&name, row)| {
+            row.active.values().filter_map(move |&start| {
+                now.checked_duration_since(start)
+                    .map(|age| (name, age.as_micros() as u64))
+            })
+        })
+        .collect();
+    holders.sort_unstable_by_key(|holder| std::cmp::Reverse(holder.1));
+    pool.last_yield = Some(YieldSample {
+        sampled_at,
+        in_flight,
+        holders,
+    });
+}
+
+fn production() -> &'static Census {
+    PRODUCTION.get_or_init(|| Census::new(MAX_FINGERPRINTS))
+}
+
 pub(super) fn layer<S>() -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    PRODUCTION
-        .get_or_init(|| Census::new(MAX_FINGERPRINTS))
-        .layer()
+    production().layer()
 }
 
 pub fn health_json(pool: Option<&PgPool>) -> Value {
@@ -69,6 +177,7 @@ pub fn health_json(pool: Option<&PgPool>) -> Value {
         "boot_incarnation": &crate::services::process_boot::initialize().id,
         "sql": sql,
         "paths": paths,
+        "tracked_pools": counts.as_ref().map(|counts| &counts.pools),
         "overflow_events": counts.as_ref().map(|counts| counts.overflow_events),
         "pressure_snapshot": pressure,
     })
@@ -91,6 +200,51 @@ struct Counts {
     sql: HashMap<u64, SqlCounts>,
     paths: HashMap<Arc<str>, PathCounts>,
     overflow_events: u64,
+    pools: Vec<PoolCounts>,
+}
+
+impl Counts {
+    fn pool_index(&mut self, pool: &PgPool) -> usize {
+        let key = Arc::downgrade(&pool.connect_options());
+        self.pools
+            .iter()
+            .position(|row| row.key.ptr_eq(&key))
+            .unwrap_or_else(|| {
+                self.pools.push(PoolCounts {
+                    key,
+                    ..PoolCounts::default()
+                });
+                self.pools.len() - 1
+            })
+    }
+}
+
+#[derive(Clone, Default, Serialize)]
+struct PoolCounts {
+    #[serde(skip)]
+    key: Weak<PgConnectOptions>,
+    paths: BTreeMap<&'static str, PoolPathCounts>,
+    last_yield: Option<YieldSample>,
+}
+
+#[derive(Clone, Default, Serialize)]
+struct PoolPathCounts {
+    acquired: u64,
+    acquire_wait_us: u64,
+    timeouts: u64,
+    acquire_errors: u64,
+    returned: u64,
+    hold_us: u64,
+    #[serde(skip)]
+    active: BTreeMap<u64, Instant>,
+}
+
+#[derive(Clone, Serialize)]
+struct YieldSample {
+    sampled_at: DateTime<Utc>,
+    in_flight: u32,
+    // (call path, checkout age in microseconds), longest first.
+    holders: Vec<(&'static str, u64)>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -108,6 +262,8 @@ struct PathCounts {
     acquires: u64,
     // SQLx measures the complete successful acquire, including a ping or a new connection.
     acquire_wait_us: u64,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    outcomes: BTreeMap<&'static str, u64>,
 }
 
 impl Census {
@@ -296,7 +452,6 @@ pub(crate) mod tests {
     use std::io::{self, Write};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
-    use tracing::Instrument as _;
     use tracing::instrument::WithSubscriber as _;
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::fmt::writer::MakeWriter;
@@ -415,6 +570,69 @@ pub(crate) mod tests {
         assert_eq!(intake_timing::tests::field(timing, "acquires"), "3");
         assert!(!output.contains("sqlx::query"), "{output}");
         assert!(!output.contains("sqlx::pool::acquire"), "{output}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn census_tracks_timeout_and_checkout_through_return() {
+        let db = TestPostgresDb::create().await;
+        let started = Arc::new(tokio::sync::Notify::new());
+        let finish = Arc::new(tokio::sync::Notify::new());
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_millis(250))
+            .after_release({
+                let (started, finish) = (started.clone(), finish.clone());
+                move |_, _| {
+                    let (started, finish) = (started.clone(), finish.clone());
+                    Box::pin(async move {
+                        started.notify_one();
+                        finish.notified().await;
+                        Ok(true)
+                    })
+                }
+            })
+            .connect(&db.database_url)
+            .await
+            .unwrap();
+        let conn = acquire(&pool, "test.checkout").await.unwrap();
+        drop(conn);
+        started.notified().await;
+        assert!(matches!(
+            acquire(&pool, "test.waiter").await,
+            Err(sqlx::Error::PoolTimedOut)
+        ));
+        record_yield(&pool, Instant::now(), 1);
+        let index = production().counts().pool_index(&pool);
+        let sample = production().counts().pools[index]
+            .last_yield
+            .clone()
+            .unwrap();
+        assert_eq!(sample.holders.len(), 1);
+        assert_eq!(sample.holders[0].0, "test.checkout");
+
+        finish.notify_one();
+        pool.close().await;
+        let counts = production().snapshot();
+        let paths = &counts.pools[index].paths;
+        assert_eq!(
+            (
+                paths["test.checkout"].acquired,
+                paths["test.checkout"].returned
+            ),
+            (1, 1)
+        );
+        assert!(paths["test.checkout"].hold_us >= sample.holders[0].1);
+        assert_eq!(
+            (paths["test.waiter"].acquired, paths["test.waiter"].timeouts),
+            (0, 1)
+        );
+        assert!(paths["test.waiter"].acquire_wait_us >= 250_000);
+        record_outcome("test.checkout", "success");
+        record_outcome("test.waiter", "timeout");
+        let counts = production().snapshot();
+        assert_eq!(counts.paths["test.checkout"].outcomes["success"], 1);
+        assert_eq!(counts.paths["test.waiter"].outcomes["timeout"], 1);
+        db.drop().await;
     }
 
     #[test]

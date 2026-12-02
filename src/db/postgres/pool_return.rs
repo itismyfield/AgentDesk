@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, Row};
+use tracing::Instrument as _;
 
 // Include response drain and exceed relay_dead_letter's 3s statement timeout
 // and ownership execution's 2s lock timeout before discarding.
@@ -19,7 +20,10 @@ pub(crate) fn with_return_cleanup(options: PgPoolOptions, budget: Duration) -> P
             } else {
                 match tokio::time::timeout(budget, async {
                     // Consume the entire batch through ReadyForQuery before allowing reuse.
-                    let rows = sqlx::raw_sql(CLEANUP).fetch_all(&mut *conn).await?;
+                    let rows = sqlx::raw_sql(CLEANUP)
+                        .fetch_all(&mut *conn)
+                        .instrument(crate::logging::pg_census::path("pg_pool.return_cleanup"))
+                        .await?;
                     rows.first()
                         .ok_or_else(|| sqlx::Error::Protocol("cleanup returned no state".into()))?
                         .try_get::<bool, _>(0)
