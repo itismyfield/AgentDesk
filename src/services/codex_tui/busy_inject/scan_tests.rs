@@ -33,14 +33,6 @@ fn temporary(contents: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     fs::write(&path, contents).unwrap();
     (directory, path)
 }
-fn append(path: &Path, contents: &str) {
-    OpenOptions::new()
-        .append(true)
-        .open(path)
-        .unwrap()
-        .write_all(contents.as_bytes())
-        .unwrap();
-}
 fn pad_to(path: &Path, total: u64) {
     let mut file = OpenOptions::new().append(true).open(path).unwrap();
     let opening = b"{\"type\":\"padding\",\"payload\":{\"text\":\"";

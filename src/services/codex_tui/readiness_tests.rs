@@ -48,11 +48,6 @@ impl World {
         self.dir.path().join(name)
     }
 
-    fn hook(&self, kind: HookEventKind, turn: &str, path: &Path, at: DateTime<Utc>) {
-        let payload = json!({"turn_id": turn, "transcript_path": path});
-        note_hook(true, "codex", &kind, &payload, Some(&self.ctx), Some(at));
-    }
-
     fn judge(&self, path: &Path) -> Verdict {
         self.judge_with(path, PaneLiveness::Live, Descendants::NoneObserved)
     }
