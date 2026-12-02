@@ -110,6 +110,16 @@ pub(super) fn render_time_line(last_activity_unix: Option<i64>, started_at_unix:
     )
 }
 
+/// #3983/#4892: the panel's first (activity) line. Generic running/tool states
+/// render the latest observed tool instead of duplicating the answer message's
+/// spinner/progress state. Wait states retain their specific labels because the
+/// spinner does not communicate monitor, wakeup, subagent, or workflow details.
+/// Completed turns retain the pre-#4892 labels.
+#[cfg(test)]
+pub(super) fn render_activity_line(status: &DerivedStatus) -> String {
+    render_activity_line_with_last_tool(status, None)
+}
+
 pub(super) fn render_activity_line_with_last_tool(
     status: &DerivedStatus,
     last_tool: Option<&LastToolCall>,

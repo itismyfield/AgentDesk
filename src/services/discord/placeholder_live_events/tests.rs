@@ -876,6 +876,8 @@ fn status_panel_resets_on_same_name_respawn_with_missing_nonce_via_provider_delt
 #[cfg(unix)]
 #[test]
 fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
+    use crate::config::test_env::panic_probe::checkpoint;
+
     let _lock = match crate::config::shared_test_env_lock().lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
