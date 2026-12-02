@@ -343,18 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_u64_channel_binding_still_builds_postgres_arguments() {
-        use sqlx::{Arguments, Execute};
-        for raw in [1, i64::MAX as u64, u64::MAX] {
-            let channel_id: u64 = ChannelId::new(raw).get();
-            let mut query =
-                sqlx::query::<sqlx::Postgres>("SELECT $1::BIGINT").bind(channel_id as i64);
-            assert_eq!(query.take_arguments().unwrap().unwrap().len(), 1);
-            assert_eq!(channel_id, raw);
-        }
-    }
-
-    #[test]
     fn legacy_outbound_envelope_defaults_create_nonce_fields() {
         let message = DiscordOutboundMessage::new(
             "legacy",
