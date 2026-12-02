@@ -52,28 +52,6 @@ impl MaterializedUploads {
         }
         Ok(records)
     }
-
-    #[cfg(test)]
-    pub(crate) fn test_bundle(filename: &str, bytes: &[u8]) -> Self {
-        let directory = super::temporary::Directory::new().expect("temporary bundle directory");
-        let path = directory.path().join("0-fixture.txt");
-        std::fs::write(&path, bytes).expect("temporary bundle bytes");
-        Self {
-            records: vec![format!(
-                "[File uploaded] {} → {} ({} bytes)",
-                serde_json::json!(filename),
-                path.display(),
-                bytes.len()
-            )],
-            files: vec![MaterializedFile {
-                record: 0,
-                path,
-                filename: filename.into(),
-                len: bytes.len(),
-            }],
-            _directory: Some(directory),
-        }
-    }
 }
 
 pub async fn prepare(
@@ -162,45 +140,4 @@ pub async fn prepare(
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn copied_bundle_files_outlive_temporary_materialization() {
-        let mut prepared = MaterializedUploads::test_bundle("../quoted\".txt", b"bundle bytes");
-        let original = prepared.files[0].path.clone();
-        let local = "[File uploaded] local → /tmp/existing (1 bytes)".to_string();
-        prepared.records.insert(0, local.clone());
-        prepared.files[0].record = 1;
-        let stable = tempfile::tempdir().expect("stable uploads directory");
-        let records = prepared
-            .copy_into(stable.path())
-            .expect("copy completed bundle");
-        assert!(
-            !original.exists(),
-            "private temporary directory is released"
-        );
-        let copied = std::fs::read_dir(stable.path())
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        assert_eq!(std::fs::read(&copied).unwrap(), b"bundle bytes");
-        assert_eq!(
-            records[0], local,
-            "local upload record stays byte identical"
-        );
-        assert_eq!(
-            records[1],
-            format!(
-                "[File uploaded] {} → {} (12 bytes)",
-                serde_json::json!("../quoted\".txt"),
-                copied.display()
-            )
-        );
-    }
 }

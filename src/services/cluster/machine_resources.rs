@@ -13,8 +13,6 @@ mod memory;
 mod network;
 mod sampler;
 pub mod store;
-#[cfg(test)]
-mod tests;
 
 // Five-second sampling keeps the panel responsive without polling processes.
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);

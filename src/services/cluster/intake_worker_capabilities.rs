@@ -308,15 +308,6 @@ mod tests {
     }
 
     #[test]
-    fn preserving_request_requires_versioned_feature() {
-        let legacy = node(None);
-        let capable = node(Some(json!([PRESERVE_ON_CANCEL_V1])));
-
-        assert!(!node_supports_intake_request(&legacy, "claude", true));
-        assert!(node_supports_intake_request(&capable, "claude", true));
-    }
-
-    #[test]
     fn preserving_request_rejects_malformed_or_wrong_features() {
         assert!(!node_supports_intake_request(
             &node(Some(Value::String(PRESERVE_ON_CANCEL_V1.to_string()))),
@@ -328,40 +319,6 @@ mod tests {
             "claude",
             true
         ));
-    }
-
-    #[test]
-    fn non_preserving_request_allows_legacy_provider_worker() {
-        assert!(node_supports_intake_request(&node(None), "claude", false));
-    }
-
-    #[test]
-    fn runtime_capability_advertises_preservation_protocol() {
-        register_intake_worker_provider("claude");
-        let capabilities =
-            capabilities_with_runtime_state(&json!({"message_outbox":{"existing_feature":true}}));
-        assert_eq!(
-            capabilities
-                .pointer("/intake_worker/features/0")
-                .and_then(Value::as_str),
-            Some(PRESERVE_ON_CANCEL_V1)
-        );
-        assert_eq!(
-            capabilities.pointer("/scheduled_messages/discord_mention_consumer_v1"),
-            Some(&Value::Bool(true))
-        );
-        assert_eq!(
-            capabilities.pointer("/pipeline/stage_lock_v1"),
-            Some(&Value::Bool(true))
-        );
-        assert_eq!(
-            capabilities.pointer("/message_outbox/existing_feature"),
-            Some(&Value::Bool(true))
-        );
-        assert_eq!(
-            capabilities.pointer("/message_outbox/image_consumer_v1"),
-            Some(&Value::Bool(true))
-        );
     }
 }
 

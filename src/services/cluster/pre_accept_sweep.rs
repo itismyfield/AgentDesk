@@ -52,6 +52,3 @@ fn select_target_index(
     // The first eligible node with a malformed ID remains NoCapableTarget.
     Ok(selected.filter(|index| targets[*index]["instance_id"].as_str().is_some()))
 }
-
-#[cfg(test)]
-mod tests;

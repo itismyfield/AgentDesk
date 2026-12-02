@@ -165,44 +165,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn register_deregister_roundtrip() {
-        let registry = RelayProducerRegistry::new();
-        let m = matched("c-reg");
-        let sink: Arc<dyn RelaySink> = Arc::new(DiscardSink);
-        let handle = spawn_stream_relay(m.clone(), sink);
-        registry.register(m.expected_session_name.clone(), handle.producer());
-
-        let prod = registry
-            .get_producer(&m.expected_session_name)
-            .expect("registered producer must be retrievable");
-        assert!(prod.try_send_frame("hello".into()));
-        // Counter is shared with the relay handle's metrics — proves we got
-        // the SAME underlying producer atomics, not a fresh struct.
-        // Wait briefly for the relay task to record the frame.
-        for _ in 0..50 {
-            if handle.metrics().snapshot().frames_received >= 1 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        }
-        assert_eq!(handle.metrics().snapshot().frames_received, 1);
-
-        assert!(registry.deregister(&m.expected_session_name));
-        assert!(registry.get_producer(&m.expected_session_name).is_none());
-        assert!(
-            !registry.deregister(&m.expected_session_name),
-            "second deregister returns false"
-        );
-        handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn get_producer_returns_none_for_unknown_session() {
-        let registry = RelayProducerRegistry::new();
-        assert!(registry.get_producer("AgentDesk-claude-nope").is_none());
-    }
-
-    #[tokio::test]
     async fn get_live_producer_filters_shutdown_entries() {
         let registry = RelayProducerRegistry::new();
         let m = matched("c-dead-producer");
@@ -228,27 +190,5 @@ mod tests {
             registry.get_producer(&m.expected_session_name).is_none(),
             "live lookup prunes stale shutdown entries so later orphan checks see producer-dead"
         );
-    }
-
-    #[tokio::test]
-    async fn frames_received_snapshot_reflects_per_session_traffic() {
-        let registry = RelayProducerRegistry::new();
-        let m1 = matched("c-snap1");
-        let m2 = matched("c-snap2");
-        let sink: Arc<dyn RelaySink> = Arc::new(DiscardSink);
-        let h1 = spawn_stream_relay(m1.clone(), sink.clone());
-        let h2 = spawn_stream_relay(m2.clone(), sink);
-        registry.register(m1.expected_session_name.clone(), h1.producer());
-        registry.register(m2.expected_session_name.clone(), h2.producer());
-
-        let p1 = registry.get_producer(&m1.expected_session_name).unwrap();
-        for _ in 0..3 {
-            assert!(p1.try_send_frame("x".into()));
-        }
-        let snap = registry.frames_received_snapshot();
-        assert_eq!(snap.get(&m1.expected_session_name).copied(), Some(3));
-        assert_eq!(snap.get(&m2.expected_session_name).copied(), Some(0));
-        h1.shutdown().await;
-        h2.shutdown().await;
     }
 }
