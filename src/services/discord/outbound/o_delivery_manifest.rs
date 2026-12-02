@@ -493,6 +493,7 @@ fn derive_lines(
     let mut saw_body = false;
     let mut unit_spans = HashMap::new();
     let mut consumed = HashMap::new();
+    let mut unmapped = Vec::new();
     for line in lines {
         let line = line?;
         if Instant::now() >= deadline {
@@ -555,6 +556,7 @@ fn derive_lines(
         for work in deriver.derive(&record) {
             match work {
                 Derived::Blocked { .. } => return None,
+                Derived::Piece(piece) if unmapped.contains(&piece.unit_key) => {}
                 Derived::Piece(piece) if piece.unit_key.kind == UnitKind::Body => {
                     let (unit_start, text) = unit_spans.get(&piece.unit_key)?;
                     let through = consumed.entry(piece.unit_key.clone()).or_insert(0);
@@ -566,7 +568,17 @@ fn derive_lines(
                     }
                     let label = thinking_label.then_some(THINKING_LABEL).unwrap_or("");
                     let payload = piece.payload.strip_prefix(label).unwrap_or(&piece.payload);
-                    let end = piece_end(text.trim(), *through, payload)?;
+                    let Some(end) = piece_end(text.trim(), *through, payload) else {
+                        // The current layout can fail to map where the earlier one still does.
+                        let key = piece.unit_key;
+                        manifest
+                            .previous_thinking_pieces
+                            .iter()
+                            .any(|old| old.key == key)
+                            .then_some(())?;
+                        unmapped.push(key);
+                        continue;
+                    };
                     *through = end;
                     manifest.pieces.push(Piece {
                         key: piece.unit_key,
@@ -602,15 +614,7 @@ fn derive_lines(
                 return None;
             }
         }
-        if manifest.pieces.len() > 256 && !manifest.previous_thinking_pieces.is_empty() {
-            // Re-splitting can push the current layout past the cap; the earlier layout still proves
-            // what a pre-repair writer posted, so keep only that one for those units.
-            let previous = std::mem::take(&mut manifest.previous_thinking_pieces);
-            manifest
-                .pieces
-                .retain(|piece| !previous.iter().any(|old| old.key == piece.key));
-            manifest.pieces.extend(previous);
-        }
+        fall_back_to_previous_layouts(&mut manifest, &unmapped);
         if manifest.body.len() > BODY_CAP
             || manifest.pieces.len() > 256
             || manifest.previous_thinking_pieces.len() > 256
@@ -624,6 +628,32 @@ fn derive_lines(
         }
     }
     (!manifest.body.trim().is_empty() && !manifest.pieces.is_empty()).then_some(manifest)
+}
+
+/// Prove a unit by its earlier thinking layout alone when the current one does not map, or when the
+/// re-split pushes the turn past the piece cap and that unit's earlier layout is shorter. Other
+/// units keep both layouts, so their current-layout receipts stay provable.
+fn fall_back_to_previous_layouts(manifest: &mut Manifest, unmapped: &[UnitKey]) {
+    let mut keys: Vec<UnitKey> = Vec::new();
+    for old in &manifest.previous_thinking_pieces {
+        if !keys.contains(&old.key) {
+            keys.push(old.key.clone());
+        }
+    }
+    keys.sort_by_key(|key| !unmapped.contains(key));
+    for key in keys {
+        let count = |pieces: &[Piece]| pieces.iter().filter(|piece| piece.key == key).count();
+        let current = count(&manifest.pieces);
+        let previous = count(&manifest.previous_thinking_pieces);
+        if unmapped.contains(&key) || (manifest.pieces.len() > 256 && previous < current) {
+            manifest.pieces.retain(|piece| piece.key != key);
+            let (old, rest): (Vec<_>, _) = std::mem::take(&mut manifest.previous_thinking_pieces)
+                .into_iter()
+                .partition(|piece| piece.key == key);
+            manifest.previous_thinking_pieces = rest;
+            manifest.pieces.extend(old);
+        }
+    }
 }
 
 // Only the v9 overflow case had different boundaries. Its unlabelled pieces are also v8's.
