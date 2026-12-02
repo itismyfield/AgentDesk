@@ -12,7 +12,7 @@ const READINESS_HOLD_MS: u64 = 10_000;
 const HOLD_DEADLINE_MS: u64 = 600_000;
 
 /// The reason prefix of an original a staged hold retained at its cap; its notice names the wait.
-pub(crate) const HOLD_CAP: &str = "readiness_cap";
+pub const HOLD_CAP: &str = "readiness_cap";
 
 /// Why a first reserve records its original's hold: the wait is counted from that grant.
 pub(super) const FIRST_ATTEMPT: &str = "first_attempt";

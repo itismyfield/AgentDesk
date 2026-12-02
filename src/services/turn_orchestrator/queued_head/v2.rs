@@ -33,7 +33,7 @@ pub mod sources;
 pub(crate) mod start_failure;
 pub(crate) use super::v2_types::AttemptRef;
 pub use commit::Fault;
-pub(crate) use readiness_hold::HOLD_CAP;
+pub use readiness_hold::HOLD_CAP;
 #[cfg(any(test, feature = "test-support"))]
 use source_admission::AdmitError;
 pub(crate) use source_admission::Ticket;
