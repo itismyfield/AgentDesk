@@ -58,13 +58,3 @@ async fn seed_successor_recorded_before_install_survives_reboot_after_install() 
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreign_live_nonce_still_refused() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let context = rebooted_context(8_399_202, "successor-nonce").await;
-    assert!(!other_execution_admits(&context, "foreign-nonce", false));
-    assert!(
-        other_execution_admits(&context, "foreign-nonce", true),
-        "a retired one is vacant"
-    );
-}

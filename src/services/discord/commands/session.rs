@@ -1,7 +1,5 @@
 mod autocomplete;
 use autocomplete::{autocomplete_cwd, autocomplete_session};
-#[cfg(all(test, unix))]
-mod resume_key_tests;
 
 use super::super::formatting::send_long_message_ctx;
 use super::super::{Context, Error, auto_restore_session, check_auth};

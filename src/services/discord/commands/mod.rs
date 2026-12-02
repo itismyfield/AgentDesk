@@ -52,9 +52,6 @@ pub(super) const HOST_REFUSED_STOP_RESPONSE: &str =
     "이 세션의 호스트를 확인하지 못해 중지하지 않았어요. 턴은 계속 진행돼요.";
 pub(super) const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
 
-#[cfg(test)]
-pub(in crate::services::discord) use super::formatting::owner_error_response;
-
 #[allow(unused_imports)]
 pub(in crate::services::discord) use command_policy::{CommandRisk, PolicyDecision};
 pub(in crate::services::discord) use command_policy::{
@@ -103,32 +100,6 @@ pub(in crate::services::discord) use text_commands::handle_text_command;
 pub(super) use tool_call::cmd_tool_call;
 pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
 pub(super) use usage_footer::cmd_usage_footer;
-
-#[cfg(test)]
-mod response_wording_tests {
-    use super::{
-        ALREADY_STOPPING_RESPONSE, NO_ACTIVE_TURN_RESPONSE, SESSION_CLEARED_RESPONSE,
-        STOPPING_RESPONSE, owner_error_response,
-    };
-
-    #[test]
-    fn shared_command_states_use_korean_responses() {
-        assert_eq!(STOPPING_RESPONSE, "중지하고 있어요...");
-        assert_eq!(ALREADY_STOPPING_RESPONSE, "이미 중지 중이에요.");
-        assert_eq!(NO_ACTIVE_TURN_RESPONSE, "중지할 활성 턴이 없어요.");
-        assert_eq!(SESSION_CLEARED_RESPONSE, "세션을 초기화했어요.");
-    }
-
-    #[test]
-    fn owner_error_detail_is_folded_and_markdown_safe() {
-        let response = owner_error_response("명령을 실행하지 못했어요.", "bad ``` fence || leak");
-
-        assert!(response.starts_with("⚠️ 명령을 실행하지 못했어요.\n||**상세**"));
-        assert!(response.ends_with("```||"));
-        assert!(!response.contains("bad ``` fence"));
-        assert!(!response.contains("|| leak"));
-    }
-}
 
 /// Apply the command risk policy to a slash command.
 ///

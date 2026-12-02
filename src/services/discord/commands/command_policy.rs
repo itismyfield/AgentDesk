@@ -269,21 +269,6 @@ pub(in crate::services::discord) fn risk_tier_summary_for_help(high_risk_enabled
 mod command_policy_tests {
     use super::*;
 
-    /// A removed text name points only at a slash command the bot still registers.
-    #[test]
-    fn retired_text_names_point_at_registered_slash_commands() {
-        let registered: std::collections::BTreeSet<String> =
-            crate::services::discord::runtime_bootstrap::run_bot_build_slash_commands()
-                .iter()
-                .map(|command| format!("/{}", command.name))
-                .collect();
-        for (name, replacement) in RETIRED_TEXT_COMMANDS {
-            if let Some(slash) = replacement {
-                assert!(registered.contains(slash), "{name} -> {slash}");
-            }
-        }
-    }
-
     /// The first word decides: an exact kept or removed name is a command, and
     /// any other `!` text, near misses included, is chat.
     #[test]

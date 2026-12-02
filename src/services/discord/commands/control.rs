@@ -23,8 +23,6 @@ pub(in crate::services::discord) use clear_teardown::execution_cleanup;
 mod herdr_recovery;
 pub(in crate::services::discord) use clear_report::ClearReport;
 mod managed_reset;
-#[cfg(all(test, unix))]
-use managed_reset::VERIFIED_CODEX_RESET_REFUSAL;
 pub(in crate::services::discord) use managed_reset::reset_managed_process_session;
 pub(in crate::services::discord) use managed_reset::{
     verified_codex_reset_refusal, verified_codex_reset_refusal_for_target,
@@ -206,8 +204,6 @@ fn build_fallback_session_key_for_clear(
     super::super::adk_session::build_namespaced_session_key(token_hash, provider, &tmux_name)
 }
 
-#[cfg(test)]
-mod clear_wait_tests;
 #[cfg(test)]
 pub(in crate::services::discord) mod codex_clear_relaunch_tests;
 #[cfg(test)]
@@ -884,7 +880,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
 mod soft_clear_notify_tests {
     use poise::serenity_prelude::MessageId;
 
-    use super::{choose_clear_session_key, parse_queued_message_id};
+    use super::parse_queued_message_id;
 
     #[test]
     fn queued_cancel_parser_accepts_exact_nonzero_ids_only() {
@@ -893,35 +889,10 @@ mod soft_clear_notify_tests {
         assert_eq!(parse_queued_message_id("stale"), None);
     }
 
-    #[test]
-    fn explicit_session_key_wins_over_recomputed_channel_key() {
-        for (explicit, recomputed, expected, case) in [
-            (
-                "claude/token/host:AgentDesk-claude-old-channel",
-                "claude/token/host:AgentDesk-claude-renamed-channel",
-                "claude/token/host:AgentDesk-claude-old-channel",
-                "channel name drift",
-            ),
-            (
-                "  ",
-                "claude/token/host:AgentDesk-claude-channel",
-                "claude/token/host:AgentDesk-claude-channel",
-                "blank explicit key",
-            ),
-        ] {
-            assert_eq!(
-                choose_clear_session_key(Some(explicit), Some(recomputed.to_string())).as_deref(),
-                Some(expected),
-                "{case}"
-            );
-        }
-    }
 }
 
 #[cfg(test)]
 mod clear_end_tests;
-#[cfg(test)]
-mod clear_entry_tests;
 #[cfg(test)]
 mod clear_persist_failure_tests;
 

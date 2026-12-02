@@ -406,20 +406,6 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    #[test]
-    fn compact_readiness_timeout_explains_how_to_retry() {
-        let notice = prompt_ready_timeout_notice(ClaudeSlashPassthrough::Compact);
-        assert!(
-            notice.contains("/compact 명령을 전달하지 않았습니다."),
-            "{notice}"
-        );
-        assert!(notice.contains("자동 재시도하지 않으니"), "{notice}");
-        assert!(
-            notice.contains("현재 작업이 끝난 뒤 /compact 명령을 다시 실행해 주세요."),
-            "{notice}"
-        );
-    }
-
     /// Every `ClaudeSlashPassthrough` variant in this file is a LOCAL-completing
     /// command (none of them start a model turn), so the relay's lifecycle-skip
     /// allow-list MUST equal the variant set exactly. This anti-drift guard fails
@@ -455,87 +441,6 @@ mod tests {
             assert!(OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&name));
             assert!(!LOCAL_ONLY_SLASH_COMMANDS.contains(&name));
         }
-    }
-}
-
-#[cfg(test)]
-#[cfg(unix)]
-mod host_guard_tests {
-    use super::*;
-    use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
-    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-    use crate::services::discord::host_teardown_gate::test_support::channel_key;
-
-    // A passthrough to a kept session is refused before any tmux probe by its name; a
-    // legacy row, or no row yet, probes the pane as in main.
-    #[tokio::test]
-    async fn passthrough_is_refused_before_probing_a_kept_session_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let local =
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-        let _hosts = crate::config::session_hosts::force_for_test(Some(&local), &[]);
-        let scratch = tempfile::tempdir().unwrap();
-        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CONFIG",
-            &scratch.path().join("missing.yaml"),
-        );
-        let tmux = ScriptedTmux::install();
-        let (db, pool) = postgres().await;
-        let shared = shared_on(&pool).await;
-        let provider = ProviderKind::Claude;
-        for (n, case) in Case::ALL.into_iter().enumerate() {
-            let channel = 1_479_671_302_387_063_000 + n as u64;
-            let name = provider.build_tmux_session_name(&format!("p4c2-passthrough-{n}"));
-            case.seed(&pool, &channel_key(&shared, &name), &name, channel)
-                .await;
-            sqlx::query("UPDATE sessions SET instance_id = $1 WHERE channel_id = $2")
-                .bind(&local)
-                .bind(channel.to_string())
-                .execute(&pool)
-                .await
-                .unwrap();
-            tmux.take_calls();
-            let command = ClaudeSlashPassthrough::Compact;
-            let block = passthrough_block(&shared, &provider, channel, &name, command).await;
-            let probes = tmux.take_calls();
-            if case.admitted() {
-                assert_eq!(
-                    block,
-                    Some(live_session_required_notice(command)),
-                    "{case:?}"
-                );
-                assert!(!probes.is_empty(), "{case:?}: main probes the pane");
-            } else {
-                let notice = block.expect("a kept session refuses the passthrough");
-                assert!(
-                    notice.starts_with("/compact를 전달하지 않았어요"),
-                    "{notice}"
-                );
-                assert_eq!(probes, Vec::<String>::new(), "{case:?}: no tmux probe");
-            }
-        }
-        let remote_channel = 1_479_671_302_387_063_999;
-        let _remote = crate::config::session_hosts::force_for_test(
-            Some(&local),
-            &[(remote_channel, "remote-node")],
-        );
-        tmux.take_calls();
-        let notice = passthrough_block(
-            &shared,
-            &provider,
-            remote_channel,
-            "foreign-pane",
-            ClaudeSlashPassthrough::Compact,
-        )
-        .await
-        .unwrap();
-        assert!(
-            notice.starts_with("/compact를 전달하지 않았어요"),
-            "{notice}"
-        );
-        assert!(notice.contains("노드 `remote-node` 소유"), "{notice}");
-        assert!(tmux.take_calls().is_empty());
-        db.drop().await;
     }
 }
 

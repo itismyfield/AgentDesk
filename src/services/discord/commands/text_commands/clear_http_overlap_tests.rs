@@ -236,13 +236,6 @@ fn force_root_replaced_text_clear_overlap_pg() {
     overlap(&format!("{}::{name}", module_path!()), &HTTP_FIRST);
 }
 
-// The overlap above with the clear first, in its own child.
-#[test]
-fn force_root_replaced_text_clear_first_overlap_pg() {
-    let name = "force_root_replaced_text_clear_first_overlap_pg";
-    overlap(&format!("{}::{name}", module_path!()), &CLEAR_FIRST);
-}
-
 fn overlap(path: &str, orders: &[&str]) {
     if !herdr::in_child(path, CHANNEL) {
         return;

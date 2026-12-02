@@ -298,10 +298,6 @@ fn resolve_models(
 }
 
 pub(super) fn resolved_models() -> Vec<ModelCatalogEntry> {
-    #[cfg(test)]
-    if let Some(entries) = tests::resolve_test_sources() {
-        return entries;
-    }
     resolve_models(
         GATEWAY_ENTRIES.get_or_init(|| RwLock::new(Vec::new())),
         gateway_cache_path().as_deref(),
@@ -311,60 +307,9 @@ pub(super) fn resolved_models() -> Vec<ModelCatalogEntry> {
 }
 
 #[cfg(test)]
-pub(in crate::services::discord) use tests::with_test_claude_catalog_sources;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
-
-    struct TestSources {
-        gateway: PathBuf,
-        observations: PathBuf,
-        cache: RwLock<Vec<ModelCatalogEntry>>,
-    }
-
-    thread_local! {
-        static SOURCES: std::cell::RefCell<Option<TestSources>> = const { std::cell::RefCell::new(None) };
-    }
-
-    pub(super) fn resolve_test_sources() -> Option<Vec<ModelCatalogEntry>> {
-        SOURCES.with(|slot| {
-            slot.borrow().as_ref().map(|sources| {
-                resolve_models(
-                    &sources.cache,
-                    Some(&sources.gateway),
-                    Some(&sources.observations),
-                    now_ms(),
-                )
-            })
-        })
-    }
-
-    pub(in crate::services::discord) fn with_test_claude_catalog_sources<T>(
-        gateway: PathBuf,
-        observations: PathBuf,
-        operation: impl FnOnce() -> T,
-    ) -> T {
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                SOURCES.with(|slot| slot.take());
-            }
-        }
-        SOURCES.with(|slot| {
-            assert!(slot.borrow().is_none());
-            slot.replace(Some(TestSources {
-                gateway,
-                observations,
-                cache: RwLock::new(Vec::new()),
-            }));
-        });
-        let reset = Reset;
-        let result = operation();
-        drop(reset);
-        result
-    }
 
     #[test]
     fn invariant_claude_model_catalog_curated_aliases_remain_evergreen_runtime_selectors() {

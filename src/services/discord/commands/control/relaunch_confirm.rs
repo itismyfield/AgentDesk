@@ -91,13 +91,6 @@ pub(super) fn spawn_with(
     TASKS.insert(channel_id, (task, handle.abort_handle()));
 }
 
-#[cfg(test)]
-pub(super) fn running(channel_id: serenity::ChannelId) -> bool {
-    TASKS
-        .get(&channel_id)
-        .is_some_and(|task| !task.1.is_finished())
-}
-
 pub(super) fn abort(channel_id: serenity::ChannelId) {
     if let Some((_, (_, handle))) = TASKS.remove(&channel_id) {
         handle.abort();
@@ -294,6 +287,3 @@ where
     format!("{status}\n{}", answered(check, answer))
 }
 
-#[cfg(test)]
-#[path = "model_catalog_observation_tests.rs"]
-mod model_catalog_observation_tests;

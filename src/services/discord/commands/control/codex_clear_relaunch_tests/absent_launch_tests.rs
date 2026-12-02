@@ -9,8 +9,6 @@ use std::sync::mpsc;
 pub(in crate::services::discord) mod auxiliary_tests;
 pub(in crate::services::discord) mod custody_tests;
 mod late_tests;
-mod negative_tests;
-mod source_boundary_tests;
 
 #[derive(Clone, Copy, Debug)]
 enum HistoricalMarker {

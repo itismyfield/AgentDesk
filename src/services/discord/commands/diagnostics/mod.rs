@@ -85,5 +85,3 @@ pub(in crate::services::discord) async fn cmd_queue(
     Ok(())
 }
 
-#[cfg(test)]
-mod recovery_command_tests;

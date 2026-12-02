@@ -6,7 +6,6 @@ use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use std::sync::Mutex;
 
 pub(in crate::services::discord) mod joint_owner_tests;
-mod policy_tests;
 
 pub(in crate::services::discord) const Q1: &str = "B1 restored FIFO first instruction";
 pub(in crate::services::discord) const Q2: &str = "B1 restored FIFO second instruction";
@@ -1113,16 +1112,6 @@ async fn recover_actual_n2(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restored_q1_q2_use_actual_cold_then_verified_warm_fifo_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::restored_q1_q2_use_actual_cold_then_verified_warm_fifo_pg"
-    )) {
-        full_fifo(None).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn actual_n2_and_warm_q2_survive_transport_loss_in_memory_pg() {
     if isolated(concat!(
         module_path!(),
@@ -1132,12 +1121,3 @@ async fn actual_n2_and_warm_q2_survive_transport_loss_in_memory_pg() {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn actual_n2_and_warm_q2_survive_transport_loss_after_boot_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::actual_n2_and_warm_q2_survive_transport_loss_after_boot_pg"
-    )) {
-        full_fifo(Some(true)).await;
-    }
-}

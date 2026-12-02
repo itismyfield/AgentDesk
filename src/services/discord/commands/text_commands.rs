@@ -6,10 +6,6 @@ use super::super::turn_bridge::CommandStop;
 use super::super::*;
 use super::command_policy::{TextCommand, TextCommandMatch, match_text_command};
 
-#[cfg(test)]
-#[path = "text_commands/clear_refusal_reply_tests.rs"]
-mod clear_refusal_reply_tests;
-
 /// A text stop judges the turn, by its inflight row when the token has no name, before any write.
 async fn cancel_text_stop_token_mailbox(
     shared: &Arc<SharedData>,

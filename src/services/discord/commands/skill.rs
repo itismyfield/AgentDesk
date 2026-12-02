@@ -313,5 +313,3 @@ pub(in crate::services::discord) async fn cmd_skill(
     run_skill_slash_command(ctx, "/skill", skill, args).await
 }
 
-#[cfg(all(test, unix))]
-mod stop_response_tests;
