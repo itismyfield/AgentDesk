@@ -23,7 +23,7 @@ retries = 0
 # A retry pass outside the allowlist overrides fails the run; all-once plans set retries = 1 and pass.
 flaky-result = "fail"
 fail-fast = false
-test-threads = 1
+test-threads = 4
 # A test still running at 6 minutes is killed as TIMEOUT; with the all-once retry a stuck test
 # costs 12 minutes, not the worker's whole step limit. Tests that pass past 3 minutes get 12.
 slow-timeout = { period = "180s", terminate-after = 2 }
@@ -31,7 +31,22 @@ slow-timeout = { period = "180s", terminate-after = 2 }
 leak-timeout = { period = "2s", result = "fail" }
 
 [[profile.ci.overrides]]
-filter = "all()"
+# Keep PG and unclassified tests serial. Exempt audited pure modules and read-only source checks.
+filter = '''
+test(/_pg$/) | not (
+    (binary_id(=adk-base) & (
+        test(/^domain::(bot_role|conversation|dispatch_summary|fix_safety|intake_identity|lifecycle|memory|provider_auth_profile|session_identity|tool_text)::/) |
+        test(/^utils::(dag|github_links)::/)
+    )) |
+    (binary_id(=adk-runtime) & (
+        test(/^services::task_completion_v1::/) |
+        test(=config::config_path::tests::config_file_paths_are_built_only_by_the_resolver)
+    )) |
+    (binary_id(=adk-discord) &
+        test(=services::discord::tmux::watcher_lifecycle::n4d2_boundary_tests::n4d2_dormant_census_counts_actual_production_callers)
+    )
+)
+'''
 test-group = "shared-fixture"
 
 [[profile.ci.overrides]]
