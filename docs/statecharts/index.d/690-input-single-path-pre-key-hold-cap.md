@@ -1,0 +1,2 @@
+key: 690-input-single-path-pre-key-hold-cap
+| `input-single-path` pre-key hold cap (#8459 S3) | `0c0139b2e0` | 키 전 보류 선두가 상한 없이 남아 `HeldFrontLeaves` RED. 재시작이 시계를 0으로 되돌리는 뮤턴트도 같은 RED, 턴 시간을 세는 뮤턴트는 `ClockCountsOnlyAbnormal`·`RetainOnlyAtCap`, 회수 없는 뮤턴트는 `NoSendAfterRetain` RED | 비정상 보류 10분에 보관·안내 1회로 GREEN. 활성 턴 중 시계 정지, 재시작 뒤 시계 유지, 30초·2분 안내 각 1회. [진입점 및 결과](input-single-path/pre-key-hold-cap.report.md) |
