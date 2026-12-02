@@ -972,8 +972,32 @@ mod post_adoption_guard_tests;
 #[cfg(test)]
 mod post_work_evidence_tests {
     use super::*;
+    use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::inflight;
     use crate::services::provider::ProviderKind;
+
+    #[test]
+    fn recovery_input_fifo_requirement_is_runtime_specific() {
+        assert_eq!(
+            recovery_input_fifo_for_runtime(RuntimeHandoffKind::ClaudeTui, None).unwrap(),
+            None
+        );
+        assert_eq!(
+            recovery_input_fifo_for_runtime(RuntimeHandoffKind::CodexTui, None).unwrap(),
+            None
+        );
+        assert!(
+            recovery_input_fifo_for_runtime(RuntimeHandoffKind::LegacyTmuxWrapper, None).is_err()
+        );
+        assert_eq!(
+            recovery_input_fifo_for_runtime(
+                RuntimeHandoffKind::LegacyTmuxWrapper,
+                Some("/tmp/session.input".to_string())
+            )
+            .unwrap(),
+            Some("/tmp/session.input".to_string())
+        );
+    }
 
     #[test]
     fn tmux_ready_completion_requires_current_turn_work_evidence() {
