@@ -356,8 +356,9 @@ fn crossing_both_rungs_at_once_reports_only_the_error() {
 }
 
 /// #8472 (category ①): a Claude Code-owned transcript at 105 MB refused 63 times as
-/// `not_owned` raised the 5x-cap ERROR. AgentDesk is right not to rotate it, so with
-/// ample disk nothing fires; only a volume under 10% free is worth an alarm.
+/// `not_owned` raised the 5x-cap ERROR. AgentDesk is right not to rotate a
+/// provider-owned file, so with ample disk nothing fires; only a volume under 10%
+/// free is worth an alarm. A file of unproven owner keeps the cap ladder.
 #[test]
 fn not_owned_refusals_alarm_only_on_low_disk() {
     use adk_runtime::services::disk_monitor::DiskSpaceSnapshot;
@@ -366,35 +367,37 @@ fn not_owned_refusals_alarm_only_on_low_disk() {
     std::fs::File::create(path)
         .and_then(|file| file.set_len(CAP * 5 + 1))
         .expect("sparse 5x-cap transcript");
-    let ample = DiskSpaceSnapshot {
-        free_bytes: 50,
-        total_bytes: 100,
+    let provider = RotationBusyTerm::NotOwned {
+        provider_owned: true,
     };
-    let low = DiskSpaceSnapshot {
-        free_bytes: 9,
-        total_bytes: 100,
+    let errors_at = |free_bytes: u64, refusals: usize| {
+        (0..refusals)
+            .filter(|_| {
+                record_rotation_refusal_with_disk(path, provider, || {
+                    Some(DiskSpaceSnapshot {
+                        free_bytes,
+                        total_bytes: 100,
+                    })
+                }) == Some(RotationRefusalLevel::Error)
+            })
+            .count()
     };
-    let mut ladder = RotationRefusalLadder::default();
-    for _ in 0..63 {
-        assert_eq!(advance_not_owned_refusal(&mut ladder, Some(ample)), None);
-        record_rotation_refusal(path, RotationBusyTerm::NotOwned);
-    }
-    let recorded = ROTATION_REFUSAL_LADDERS
-        .lock()
-        .unwrap()
-        .remove(path)
-        .unwrap();
+    assert_eq!(errors_at(50, 63), 0, "ample disk: no alarm");
+    assert_eq!(errors_at(9, 2), 1, "under 10% free: once per low-disk run");
+    ROTATION_REFUSAL_LADDERS.lock().unwrap().remove(path);
+    let unknown = record_rotation_refusal_with_disk(
+        path,
+        RotationBusyTerm::NotOwned {
+            provider_owned: false,
+        },
+        || None,
+    );
+    ROTATION_REFUSAL_LADDERS.lock().unwrap().remove(path);
     let _ = std::fs::remove_file(path);
     assert_eq!(
-        (recorded.consecutive, recorded.errored),
-        (0, false),
-        "not_owned refusals climb no cap rung"
-    );
-    assert_eq!(advance_not_owned_refusal(&mut ladder, Some(low)), Some(low));
-    assert_eq!(
-        advance_not_owned_refusal(&mut ladder, Some(low)),
-        None,
-        "once per low-disk run"
+        unknown,
+        Some(RotationRefusalLevel::Error),
+        "unknown owner keeps the 5x rung"
     );
 }
 
