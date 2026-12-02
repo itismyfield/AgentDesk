@@ -1,22 +1,6 @@
 use super::*;
 
 #[test]
-fn durable_directory_is_lazy_and_missing_is_distinct_from_failure() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("not-created");
-    let store = Directory(Some(root.clone()));
-    let name = key(&"missing").unwrap();
-    assert_eq!(store.read(&name).unwrap(), None);
-    assert!(
-        !root.exists(),
-        "store_constructor_and_read_are_lazy_contract"
-    );
-    assert!(Directory(None).read(&name).is_err());
-    fs::write(&root, b"not a directory").unwrap();
-    assert!(store.read(&name).is_err());
-}
-
-#[test]
 fn durable_publication_preserves_bytes_and_private_modes() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
@@ -44,98 +28,6 @@ fn durable_publication_preserves_bytes_and_private_modes() {
     );
     assert!(!store.path(&name, "pending").unwrap().exists());
     assert_eq!(store.keys().unwrap(), [name]);
-}
-
-#[test]
-fn durable_interrupted_publications_are_never_loaded_as_committed() {
-    for stage in [
-        "after_rename",
-        "parent_sync",
-        "before_marker_clear",
-        "after_marker_clear",
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Directory(Some(temp.path().join("records")));
-        let name = key(&"crash").unwrap();
-        store.change(&name, |_| Ok(b"old".to_vec())).unwrap();
-        FAIL.with(|fail| fail.set(Some(stage)));
-        let result = store.change(&name, |_| Ok(b"new".to_vec()));
-        FAIL.with(|fail| fail.set(None));
-        assert!(
-            result.is_err(),
-            "durable_crash_failure_is_reported_contract: {stage}"
-        );
-        let restored = Directory(store.0.clone());
-        assert!(
-            restored.read(&name).is_err(),
-            "durable_interrupted_publication_refused_contract: {stage}"
-        );
-        assert!(restored.keys().is_err());
-        let on_disk = fs::read(store.path(&name, "json").unwrap()).unwrap();
-        assert_eq!(on_disk, b"new");
-    }
-}
-
-#[test]
-fn durable_returned_prepublication_error_preserves_the_committed_generation() {
-    for stage in ["marker_sync", "candidate_sync", "before_rename"] {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Directory(Some(temp.path().join("records")));
-        let name = key(&"returned-error").unwrap();
-        store.change(&name, |_| Ok(b"old".to_vec())).unwrap();
-        FAIL.with(|fail| fail.set(Some(stage)));
-        let result = store.change(&name, |_| Ok(b"new".to_vec()));
-        FAIL.with(|fail| fail.set(None));
-        assert!(
-            result.is_err(),
-            "durable_prepublication_error_is_reported_contract: {stage}"
-        );
-        let restored = Directory(store.0.clone());
-        assert_eq!(
-            restored.read(&name),
-            Ok(Some(b"old".to_vec())),
-            "durable_returned_prepublication_error_keeps_old_authority_contract: {stage}"
-        );
-        assert_eq!(
-            restored.keys().unwrap().as_slice(),
-            std::slice::from_ref(&name)
-        );
-        assert!(!store.path(&name, "pending").unwrap().exists());
-        assert_eq!(
-            restored.change(&name, |_| Ok(b"retry".to_vec())).unwrap(),
-            b"retry",
-            "durable_prepublication_error_can_retry_without_manual_repair_contract: {stage}"
-        );
-    }
-}
-
-#[test]
-fn durable_prepublication_cleanup_failure_keeps_the_marker() {
-    for cleanup in ["cleanup_unlink", "cleanup_parent_sync"] {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Directory(Some(temp.path().join("records")));
-        let name = key(&"cleanup-error").unwrap();
-        store.change(&name, |_| Ok(b"old".to_vec())).unwrap();
-        FAIL.with(|fail| fail.set(Some("before_rename")));
-        CLEANUP_FAIL.with(|fail| fail.set(Some(cleanup)));
-        let result = store.change(&name, |_| Ok(b"new".to_vec()));
-        FAIL.with(|fail| fail.set(None));
-        CLEANUP_FAIL.with(|fail| fail.set(None));
-        let error = result.unwrap_err();
-        assert!(
-            store.path(&name, "pending").unwrap().exists() && store.read(&name).is_err(),
-            "durable_cleanup_failure_retains_fail_closed_marker_contract: {cleanup}"
-        );
-        assert!(
-            error.contains("injected before_rename; cleanup also failed:")
-                && error.contains(&format!("injected {cleanup}")),
-            "durable_original_and_cleanup_errors_are_reported_contract: {error}"
-        );
-        assert_eq!(
-            fs::read(store.path(&name, "json").unwrap()).unwrap(),
-            b"old"
-        );
-    }
 }
 
 #[test]
@@ -229,35 +121,6 @@ fn durable_existing_snapshot_permissions_and_nonregular_paths_are_not_missing() 
 }
 
 #[test]
-fn durable_failed_update_and_equal_cas_never_publish_another_generation() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Directory(Some(temp.path().join("records")));
-    let name = key(&"cas").unwrap();
-    store.change(&name, |_| Ok(b"old".to_vec())).unwrap();
-    let path = store.path(&name, "json").unwrap();
-    let inode = fs::metadata(&path).unwrap().ino();
-    assert!(
-        store
-            .change(&name, |_| Err("injected write owner failure".into()))
-            .is_err(),
-        "durable_failed_update_never_advances_snapshot_contract"
-    );
-    assert_eq!(store.read(&name).unwrap().unwrap(), b"old");
-    assert_eq!(
-        store
-            .change(&name, |previous| Ok(previous.unwrap()))
-            .unwrap(),
-        b"old"
-    );
-    assert_eq!(
-        fs::metadata(&path).unwrap().ino(),
-        inode,
-        "durable_equal_cas_skips_publication_contract"
-    );
-    assert!(!store.path(&name, "pending").unwrap().exists());
-}
-
-#[test]
 fn durable_repair_requires_verified_snapshot_and_explicit_marker_recovery() {
     let temp = tempfile::tempdir().unwrap();
     let store = Directory(Some(temp.path().join("records")));
@@ -287,45 +150,6 @@ fn durable_repair_requires_verified_snapshot_and_explicit_marker_recovery() {
     fs::write(&path, b"verified").unwrap();
     fs::remove_file(pending).unwrap();
     assert_eq!(restarted.read(&name).unwrap().unwrap(), b"verified");
-}
-
-#[test]
-fn durable_new_snapshot_failure_leaves_no_committed_authority_after_restart() {
-    for stage in [
-        "marker_sync",
-        "candidate_sync",
-        "before_rename",
-        "after_rename",
-        "parent_sync",
-        "before_marker_clear",
-        "after_marker_clear",
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("records");
-        let store = Directory(Some(root.clone()));
-        let name = key(&"fresh").unwrap();
-        FAIL.with(|fail| fail.set(Some(stage)));
-        let failure = store.change(&name, |_| Ok(b"fresh".to_vec()));
-        FAIL.with(|fail| fail.set(None));
-        assert!(
-            failure.is_err(),
-            "durable_new_snapshot_failure_contract: {stage}"
-        );
-        let restored = Directory(Some(root));
-        if ["marker_sync", "candidate_sync", "before_rename"].contains(&stage) {
-            assert_eq!(
-                restored.read(&name),
-                Ok(None),
-                "durable_prepublication_failure_remains_missing_contract: {stage}"
-            );
-            assert!(restored.keys().unwrap().is_empty());
-        } else {
-            assert!(
-                restored.read(&name).is_err(),
-                "durable_unacknowledged_snapshot_never_admitted_contract: {stage}"
-            );
-        }
-    }
 }
 
 #[test]

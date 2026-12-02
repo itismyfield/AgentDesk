@@ -189,10 +189,6 @@ src/services/session_host/herdr_gate_tests.rs
 src/services/session_host/herdr_host_tests.rs
 src/services/session_host/herdr_socket_rig_tests.rs
 src/services/session_host/herdr/launch_host_tests.rs
-src/services/session_host/herdr/managed_config_tests.rs
-src/services/session_host/herdr/policy/apply_tests.rs
-src/services/session_host/herdr/policy/consent_tests.rs
-src/services/session_host/herdr/policy/consent/settlement_tests.rs
 src/services/session_host/herdr/policy/consent/workflow_tests.rs
 src/services/session_host/herdr/transport_tests.rs
 src/services/session_host/herdr/unplaced_rig_tests.rs
