@@ -438,14 +438,16 @@ async fn adopt(
         Err(why) => return Resolution::Held(why),
     };
     let (pool, owner, nonce) = (target.pool, target.owner, target.nonce);
+    let at = location.clone();
     let recorded = match load_row(pool, owner).await {
-        Ok(current) => {
-            record_launch_evidence_pg(pool, &current, owner, nonce, location, expected).await
-        }
+        Ok(current) => record_launch_evidence_pg(pool, &current, owner, nonce, at, expected).await,
         Err(error) => return Resolution::Held(format!("{error:?}")),
     };
     match recorded {
-        Ok(HostedCasOutcome::Written) => Resolution::Adopted,
+        Ok(HostedCasOutcome::Written) => {
+            display::schedule(pool, &target.host, (owner, nonce, &location), None);
+            Resolution::Adopted
+        }
         other => Resolution::Held(format!("adoption not recorded: {other:?}")),
     }
 }
@@ -458,6 +460,146 @@ async fn retire(target: &Unplaced<'_>) -> Resolution {
     match unplaced(target).await {
         Ok(false) => Resolution::Retired,
         _ => Resolution::Held(format!("retire not recorded: {retired:?}")),
+    }
+}
+
+/// Shows a channel's name on its execution's workspace once launch evidence is stored. Until then,
+/// and whenever the name cannot be shown, the workspace keeps the long marker that finds it.
+pub mod display {
+    use std::sync::Arc;
+
+    use sqlx::PgPool;
+
+    use super::super::clear_epoch::{Launching, Scope};
+    use super::super::{
+        HerdrLaunchEndpoint, HerdrLaunchHost, on_blocking_thread, workspace_marker,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::workspace_record::{
+        DisplayDue, admit_display_pg, finish_display_pg, request_display_pg,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, HostedOwner};
+    use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
+    use crate::services::session_host::ServerWitness;
+
+    /// The workspace holding `pane_id` trades `marker` for `name`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DisplayRequest {
+        pub nonce: String,
+        pub marker: String,
+        pub pane_id: String,
+        pub name: String,
+    }
+
+    /// The workspace a display would rename, and the server that showed it the marker.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DisplayTarget {
+        pub workspace_id: String,
+        pub witness: ServerWitness,
+    }
+
+    /// The channel name `owner`'s logical key was built from; a key its own provider would not build
+    /// from that name gives none.
+    fn channel_name(owner: &HostedOwner) -> Option<String> {
+        let (provider, name) = parse_provider_and_channel_from_tmux_name(&owner.logical_key)?;
+        let own = provider.as_str() == owner.provider
+            && provider.build_tmux_session_name(&name) == owner.logical_key;
+        (own && !name.is_empty()).then_some(name)
+    }
+
+    /// Asks for the channel name as soon as the execution's Pending commits; a failure keeps the marker.
+    pub(crate) async fn request(pool: &PgPool, owner: &HostedOwner, nonce: &str) {
+        let Some(name) = channel_name(owner) else {
+            return;
+        };
+        if let Err(error) = request_display_pg(pool, owner, nonce, &name).await {
+            tracing::warn!(nonce, %error, "herdr display name not requested");
+        }
+    }
+
+    /// Shows the name on a task of its own, so no launch, attach or input waits for it.
+    pub(crate) fn schedule(
+        pool: &PgPool,
+        host: &Arc<dyn HerdrLaunchHost>,
+        (owner, nonce, location): (&HostedOwner, &str, &HostedLocation),
+        scope: Option<Arc<Scope>>,
+    ) {
+        let Some(name) = channel_name(owner) else {
+            return;
+        };
+        let due = DisplayDue {
+            owner: owner.clone(),
+            nonce: nonce.to_owned(),
+            location: location.clone(),
+            name,
+        };
+        let (pool, host) = (pool.clone(), Arc::clone(host));
+        tokio::spawn(async move { show(&pool, &host, &due, scope).await });
+    }
+
+    /// Shows `due`'s name under `scope`'s clear epoch (a new scope when `None`). The effect permit is
+    /// held until the rename is read back; the epoch and the row are checked again before it is sent.
+    pub(crate) async fn show(
+        pool: &PgPool,
+        host: &Arc<dyn HerdrLaunchHost>,
+        due: &DisplayDue,
+        scope: Option<Arc<Scope>>,
+    ) -> Result<String, String> {
+        let scope = match scope {
+            Some(scope) => scope,
+            None => Launching::for_launch(&due.owner)?.scope(),
+        };
+        let permit = scope.check_epoch()?.begin_effect()?;
+        let location = &due.location;
+        let endpoint = HerdrLaunchEndpoint {
+            execution_node: location.execution_node.clone(),
+            config_key: location.endpoint_config_key.clone(),
+            socket_addr: location.socket_addr.clone(),
+            herdr_session: location.named_session.clone(),
+        };
+        let request = DisplayRequest {
+            nonce: due.nonce.clone(),
+            marker: workspace_marker(&due.owner.logical_key, &due.nonce),
+            pane_id: location.pane_id.clone(),
+            name: due.name.clone(),
+        };
+        let (runtime, db) = (tokio::runtime::Handle::current(), pool.clone());
+        let shown = on_blocking_thread(host, move |host| {
+            let _permit = permit;
+            let mut admit = |target: &DisplayTarget| {
+                scope.check_epoch()?;
+                let witness = &target.witness;
+                let witness = serde_json::json!({
+                    "socket": witness.socket,
+                    "pid": witness.pid,
+                    "start": format!("{:?}", witness.start),
+                });
+                let (nonce, name) = (&request.nonce, &request.name);
+                let admitted = admit_display_pg(&db, nonce, name, &target.workspace_id, witness);
+                match runtime.block_on(admitted)? {
+                    true => Ok(()),
+                    false => Err("the display is no longer asked for".to_string()),
+                }
+            };
+            host.show_name(&endpoint, &request, &mut admit)
+        })
+        .await
+        .unwrap_or_else(|| Err("display worker panicked".into()));
+        match &shown {
+            Ok(label) => {
+                let state = if *label == due.name { "shown" } else { "kept" };
+                if let Err(error) = finish_display_pg(pool, &due.nonce, state).await {
+                    tracing::warn!(nonce = %due.nonce, %error, "herdr display not finished");
+                }
+            }
+            Err(error) => tracing::info!(
+                event = "herdr_channel_name_not_shown",
+                channel = %due.owner.channel_id,
+                nonce = %due.nonce,
+                pane = %location.pane_id,
+                %error,
+            ),
+        }
+        shown
     }
 }
 

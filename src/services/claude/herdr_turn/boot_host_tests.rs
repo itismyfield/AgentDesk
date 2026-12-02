@@ -36,8 +36,14 @@ fn the_boot_host_forwards_the_channel_name() {
         socket_addr: "/unregistered.sock".into(),
         herdr_session: "default".into(),
     };
+    let request = display::DisplayRequest {
+        nonce: "n".into(),
+        marker: "AgentDesk-claude-x#n".into(),
+        pane_id: "w1:p1".into(),
+        name: "x".into(),
+    };
     assert_eq!(
-        Boot(&host).show_channel(&launch, "n", "AgentDesk-claude-x#n", "w1:p1", "x"),
+        Boot(&host).show_name(&launch, &request, &mut |_| Ok(())),
         Err("endpoint is not configured".into()),
         "only the socket host looks the endpoint up"
     );

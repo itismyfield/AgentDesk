@@ -769,7 +769,7 @@ fn herdr_t19_resume_true_restores_claude_and_codex_as_shells_only() {
         launched.push((provider, pane));
     }
     for (provider, pane) in &launched {
-        restore_evidence::reconnects_under_either_label(&server, &host, provider, pane);
+        restore_evidence::shows_a_name_and_keeps_the_shell(&server, &host, provider, pane);
     }
     // The supported report API persists a real resume plan without agent.start's bare provider command.
     let control_cwd = server.dir.join("work/control");

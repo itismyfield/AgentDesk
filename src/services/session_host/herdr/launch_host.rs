@@ -22,6 +22,7 @@ use super::pane_probe::{
 use super::transport::{HerdrSocketConfig, HerdrSocketTransport};
 use super::wire::LineJsonFraming;
 use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
+use crate::services::herdr_launch::unplaced::display::{DisplayRequest, DisplayTarget};
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue, candidate_label};
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
@@ -869,6 +870,47 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             &self.next_id,
             &shell,
         )
+    }
+
+    /// Under the write policy of any existing pane, and only to the server that showed the marker;
+    /// the reply may be lost after the rename applied, so that server is read again.
+    fn show_name(
+        &self,
+        launch: &HerdrLaunchEndpoint,
+        request: &DisplayRequest,
+        admit: &mut dyn FnMut(&DisplayTarget) -> Result<(), String>,
+    ) -> Result<String, String> {
+        let witness = self.unplaced_witness(launch, &request.nonce)?;
+        let (_, transport) = self.endpoint(launch).ok_or("endpoint is not configured")?;
+        let label_now = || -> Result<(String, String), String> {
+            let snapshot = residue::snapshot_on(transport.as_ref(), &witness, &self.next_id)?;
+            let pane = snapshot.panes.iter().find(|p| p.pane_id == request.pane_id);
+            let pane = pane.ok_or("the pane is gone")?;
+            let workspaces = snapshot.workspaces.unwrap_or_default();
+            let found = workspaces
+                .into_iter()
+                .find(|w| w.workspace_id == pane.workspace_id);
+            let workspace = found.ok_or("the pane's workspace is not listed")?;
+            Ok((workspace.workspace_id, workspace.label))
+        };
+        let (workspace_id, label) = label_now()?;
+        if label != request.marker {
+            return Ok(label);
+        }
+        let target = DisplayTarget {
+            workspace_id: workspace_id.clone(),
+            witness: witness.clone(),
+        };
+        admit(&target)?;
+        let call = self.call(HerdrRequest::WorkspaceRename {
+            workspace_id: workspace_id.clone(),
+            label: request.name.clone(),
+        });
+        let reply = contract::renamed_result(&call, transport.call_with_witness(&call, &witness));
+        match label_now()? {
+            (id, label) if id == workspace_id && label != request.marker => Ok(label),
+            _ => Err(format!("rename not applied: {reply:?}")),
+        }
     }
 }
 

@@ -387,6 +387,9 @@ pub enum HerdrResult {
     WorkspaceCreated {
         root_pane: HerdrPane,
     },
+    WorkspaceInfo {
+        workspace: HerdrWorkspace,
+    },
     Ok,
     #[serde(other)]
     Other,

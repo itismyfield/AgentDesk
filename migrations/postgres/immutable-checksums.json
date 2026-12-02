@@ -990,6 +990,11 @@
       "path": "migrations/postgres/0204_custody_notice_validation.sql",
       "sha256": "87bf0a49e014c9433be64becd79b452807f31abf63bd2a84507b93fbb8bdc190",
       "version": 204
+    },
+    {
+      "path": "migrations/postgres/0205_herdr_execution_workspaces.sql",
+      "sha256": "6f7f0f8131482eed285e4ec966e7f0a3b9180e286a2996bd0e03d74d26fe1538",
+      "version": 205
     }
   ],
   "version": 1

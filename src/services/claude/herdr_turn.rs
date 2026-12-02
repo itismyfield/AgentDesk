@@ -48,7 +48,7 @@ use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchEndpoint,
     HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
-    unplaced::{self, Resolution, Unplaced},
+    unplaced::{self, Resolution, Unplaced, display},
 };
 use crate::services::provider::cancel_token_claude_interrupt::{
     HerdrTurnStart, herdr_stop_settlement_available,
@@ -138,6 +138,14 @@ impl HerdrLaunchHost for Boot<'_> {
         residue: &unplaced::Residue,
     ) -> Result<(), String> {
         self.0.dispose_residue(endpoint, nonce, residue)
+    }
+    fn show_name(
+        &self,
+        endpoint: &HerdrLaunchEndpoint,
+        request: &display::DisplayRequest,
+        admit: &mut dyn FnMut(&display::DisplayTarget) -> Result<(), String>,
+    ) -> Result<String, String> {
+        self.0.show_name(endpoint, request, admit)
     }
 }
 

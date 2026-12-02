@@ -15,6 +15,7 @@ pub mod unplaced;
 
 use crate::config::session_hosts::EndpointMode;
 use policy::{LaunchGrantStore, PermitFuture, UserDefaultCreateRequest};
+use unplaced::display;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -221,17 +222,15 @@ pub trait HerdrLaunchHost: Send + Sync {
     ) -> Result<(), String> {
         Err("residue disposal unsupported".into())
     }
-    /// Shows `name` on the workspace of execution `nonce`'s pane while it still shows that
-    /// execution's `marker`; any other label is someone's own and is kept.
-    fn show_channel(
+    /// Gives the label of the workspace holding the request's pane; a workspace still showing the
+    /// marker is renamed only after `admit` accepts it, and its new label is read back.
+    fn show_name(
         &self,
         _: &HerdrLaunchEndpoint,
-        _nonce: &str,
-        _marker: &str,
-        _pane_id: &str,
-        _name: &str,
-    ) -> Result<(), String> {
-        Err("channel name unsupported".into())
+        _: &display::DisplayRequest,
+        _admit: &mut dyn FnMut(&display::DisplayTarget) -> Result<(), String>,
+    ) -> Result<String, String> {
+        Err("display name unsupported".into())
     }
 }
 
@@ -501,7 +500,12 @@ pub async fn launch_herdr_session(
             }
         };
         drop(fence);
-        return probe_again(pool, &owner, record, location, witness, &host).await;
+        let probed = probe_again(pool, &owner, record, location, witness, &host).await;
+        if probed.is_ok() {
+            let launched = (&owner, record.execution_nonce.as_str(), location);
+            display::schedule(pool, &host, launched, Some(launching.scope()));
+        }
+        return probed;
     }
     match &observed.record {
         HostedRecord::Legacy => {}
@@ -562,7 +566,7 @@ pub async fn launch_herdr_session(
     let pending =
         HostedExecution::pending(owner.clone(), nonce.clone(), source_ref(&owner, &nonce));
     match install_pending_pg(pool, &observed, pending).await {
-        Ok(HostedCasOutcome::Written) => {}
+        Ok(HostedCasOutcome::Written) => display::request(pool, &owner, &nonce).await,
         Ok(HostedCasOutcome::Stale) => {
             return Err(HerdrLaunchError::Pending(
                 "row changed since it was read".into(),
@@ -671,6 +675,11 @@ pub async fn launch_herdr_session(
         witness,
     };
     let evidence = record_evidence(pool, &owner, probe, &host).await;
+    // Only stored evidence lets the marker go; the name never delays the launch.
+    if evidence.is_ok() {
+        let launched = (&owner, nonce.as_str(), &location);
+        display::schedule(pool, &host, launched, Some(launching.scope()));
+    }
     Ok(HerdrLaunchOutcome::Launched {
         execution_nonce: nonce,
         location,

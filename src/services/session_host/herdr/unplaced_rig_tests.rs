@@ -13,16 +13,14 @@ use serde_json::{Value, json};
 
 use crate::config::session_hosts::EndpointMode;
 use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLocation, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner,
-    HostedRecord, HostedState, load_hosted_execution_pg,
+use crate::db::dispatched_sessions::hosted_execution::workspace_record::{
+    DisplayDue, displays_due_pg,
 };
-use crate::services::discord::SharedData;
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState,
+};
 use crate::services::discord::herdr_terminate::route_tests::{current_thread, in_child, switch};
 use crate::services::discord::make_shared_data_for_tests;
-use crate::services::discord::recovery_engine::herdr_reader::{
-    Reconnect, reconnect_unless_pending,
-};
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue};
 use crate::services::herdr_launch::unplaced::{Resolution, Unplaced, resolve_unplaced};
@@ -32,8 +30,8 @@ use crate::services::herdr_launch::{
 use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, launch_herdr_session, workspace_marker,
 };
+use crate::services::herdr_launch::{clear_epoch, unplaced::display};
 use crate::services::session_host::herdr_for_test::contract::{HerdrTransport, ServerWitness};
-use crate::services::session_host::herdr_for_test::launch_host::SocketHerdrLaunchHost;
 use crate::services::session_host::herdr_for_test::launch_host::tests::*;
 use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
 use crate::services::session_host::herdr_for_test::observe::{
@@ -44,7 +42,6 @@ use crate::services::session_host::herdr_for_test::provenance::{ProcessStart, St
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
-use crate::services::session_host::{HerdrExecutionReader, HerdrPaneReading, SocketHerdrReader};
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use poise::serenity_prelude::ChannelId;
 
@@ -88,6 +85,10 @@ struct Herdr {
     removed: Vec<String>,
     /// Signalled when an input arrives; its reply then waits a moment.
     on_input: Option<mpsc::Sender<()>>,
+    /// The next rename waits for a send here (three seconds at most) before it applies.
+    hold_rename: Option<mpsc::Receiver<()>>,
+    /// Renames are answered but change nothing.
+    ignore_renames: bool,
 }
 
 type Shared = Arc<Mutex<Herdr>>;
@@ -244,8 +245,11 @@ impl Herdr {
             "workspace.rename" => {
                 let named = |w: &&mut Workspace| params["workspace_id"] == w.id.as_str();
                 let workspace = self.workspaces.iter_mut().find(named).unwrap();
-                workspace.label = params["label"].as_str().unwrap().into();
-                json!({"type": "workspace_info"})
+                if !self.ignore_renames {
+                    workspace.label = params["label"].as_str().unwrap().into();
+                }
+                json!({"type": "workspace_info", "workspace": {"workspace_id": workspace.id,
+                    "label": workspace.label, "pane_count": 1, "tab_count": 1}})
             }
             method if !READS.contains(&method) && !pane.is_empty() => {
                 if !self.ignore_removals {
@@ -342,6 +346,13 @@ impl Rig {
             let lost =
                 request["method"] == "workspace.create" && state.lock().unwrap().lose_create_reply;
             let input = request["method"] == "pane.send_input";
+            let rename = request["method"] == "workspace.rename";
+            if let Some(held) = rename
+                .then(|| state.lock().unwrap().hold_rename.take())
+                .flatten()
+            {
+                let _ = held.recv_timeout(Duration::from_secs(3));
+            }
             let reply = state.lock().unwrap().reply(request);
             let signal = input
                 .then(|| state.lock().unwrap().on_input.take())
@@ -366,16 +377,12 @@ impl Rig {
     }
 
     fn host(&self) -> Arc<dyn HerdrLaunchHost> {
-        Arc::new(self.socket_host())
-    }
-
-    fn socket_host(&self) -> SocketHerdrLaunchHost {
         let mut host = launch_host(&self.server);
         host.set_process_os_for_test(
             Box::new(RigOs(self.herdr.clone())),
             Duration::from_millis(500),
         );
-        host
+        Arc::new(host)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Herdr> {
@@ -466,35 +473,39 @@ impl Rig {
         (execution_nonce, location)
     }
 
-    /// The recorded launch as a Bound row, and the row as a restart pass lists it.
-    async fn bound(&self) -> (HostedExecution, HostedObservation) {
-        let mut record = self.record().await;
-        record.state = HostedState::Bound;
-        sqlx::query("UPDATE sessions SET hosted_execution = $1 WHERE channel_id = $2")
-            .bind(serde_json::to_value(&record).unwrap())
-            .bind(CHANNEL.to_string())
-            .execute(&self.pool)
-            .await
-            .unwrap();
-        let hash = &self.owner.discord_token_hash;
-        let key = format!("claude/{hash}/mac-mini:{KEY}");
-        let found = load_hosted_execution_pg(&self.pool, HostedLookupKey::SessionKey(&key)).await;
-        let HostedLookup::Found(row) = found else {
-            panic!("{found:?}");
-        };
-        (record, row)
+    /// The labels once no workspace shows a marker, or as they stand after five seconds.
+    async fn shown_labels(&self) -> Vec<String> {
+        for _ in 0..100 {
+            if !self
+                .state()
+                .labels()
+                .iter()
+                .any(|label| label.contains('#'))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.state().labels()
     }
 
-    fn reconnect(
-        &self,
-        record: &HostedExecution,
-        shared: &Arc<SharedData>,
-        row: &HostedObservation,
-    ) -> Reconnect {
-        let runtime = tokio::runtime::Handle::current();
-        tokio::task::block_in_place(|| {
-            reconnect_unless_pending(&runtime, &self.pool, record, shared, row).0
-        })
+    /// `nonce`'s workspace record once its display is settled: workspace, successor and display.
+    async fn kept(&self, nonce: &str) -> (Option<String>, Option<String>, String) {
+        let read = "SELECT workspace_id, successor_nonce, display_state
+            FROM herdr_execution_workspaces WHERE execution_nonce = $1";
+        let mut kept: (Option<String>, Option<String>, String) = Default::default();
+        for _ in 0..100 {
+            kept = sqlx::query_as(read)
+                .bind(nonce)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+            if kept.2 != "requested" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        kept
     }
 
     async fn end(self) {
@@ -567,15 +578,8 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
     else {
         panic!("{fresh:?}");
     };
-    {
-        let herdr = rig.state();
-        assert_eq!(
-            herdr.labels(),
-            vec![NAME.to_string()],
-            "one pane for the channel"
-        );
-        assert_eq!((herdr.creates, herdr.inputs), (2, 1));
-    }
+    assert_eq!(rig.shown_labels().await, [NAME], "one pane for the channel");
+    assert_eq!((rig.state().creates, rig.state().inputs), (2, 1));
     rig.end().await;
 }
 
@@ -653,24 +657,95 @@ async fn a_pre_marker_launch_whose_provider_started_is_adopted_after_a_restart_p
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_recorded_launch_shows_only_the_channel_name_pg() {
+async fn a_proven_launch_eventually_shows_only_the_channel_name_pg() {
     let rig = Rig::new().await;
     let (nonce, location) = rig.launched().await;
-    let (labels, calls) = {
-        let herdr = rig.state();
-        (herdr.labels(), (herdr.creates, herdr.inputs))
-    };
-    assert_eq!((labels, calls), (vec![NAME.to_string()], (1, 1)));
-    let record = rig.record().await;
-    assert_eq!(
-        (record.execution_nonce, record.location),
-        (nonce, Some(location))
-    );
+    assert_eq!(rig.shown_labels().await, [NAME]);
+    assert_eq!((rig.state().creates, rig.state().inputs), (1, 1));
+    let workspace = location.pane_id.split(':').next().map(str::to_owned);
+    assert_eq!(rig.kept(&nonce).await, (workspace, None, "shown".into()));
     rig.end().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_adopted_launch_shows_only_the_channel_name_pg() {
+async fn display_change_does_not_delay_launch_evidence_pg() {
+    let rig = Rig::new().await;
+    let (release, held) = mpsc::channel();
+    rig.state().hold_rename = Some(held);
+    let launched = tokio::time::timeout(Duration::from_secs(3), rig.launched()).await;
+    let (nonce, _) = launched.expect("the launch does not wait for its name");
+    assert!(rig.record().await.expected.is_some());
+    assert_eq!(rig.state().labels(), [workspace_marker(KEY, &nonce)]);
+    release.send(()).unwrap();
+    assert_eq!(rig.shown_labels().await, [NAME]);
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_drains_or_invalidates_display_effect_pg() {
+    let rig = Rig::new().await;
+    let (release, held) = mpsc::channel();
+    rig.state().hold_rename = Some(held);
+    let (nonce, location) = rig.launched().await;
+    while rig.state().hold_rename.is_some() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let owner = &rig.owner;
+    let clear = clear_epoch::begin_clear(&owner.provider, &owner.discord_token_hash, CHANNEL);
+    let idle = clear.wait_idle();
+    tokio::pin!(idle);
+    let waited = tokio::time::timeout(Duration::from_millis(200), &mut idle).await;
+    assert!(waited.is_err(), "a rename already sent is drained");
+    release.send(()).unwrap();
+    idle.await;
+    // A display the clear came before is not sent.
+    let marker = workspace_marker(KEY, &nonce);
+    rig.state().workspaces[0].label = marker.clone();
+    let name = NAME.to_string();
+    let due = DisplayDue {
+        owner: owner.clone(),
+        nonce,
+        location,
+        name,
+    };
+    assert!(
+        display::show(&rig.pool, &rig.host(), &due, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(rig.state().labels(), [marker]);
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renamed_predecessor_survives_successor_commit_and_row_delete_pg() {
+    let rig = Rig::new().await;
+    let (m, location) = rig.launched().await;
+    assert_eq!(rig.shown_labels().await, [NAME]);
+    let retire = "UPDATE sessions SET hosted_execution =
+        jsonb_set(hosted_execution, '{state}', '\"retired\"')";
+    sqlx::query(retire).execute(&rig.pool).await.unwrap();
+    let (n, _) = rig.launched().await;
+    assert_eq!(rig.shown_labels().await, [NAME, NAME]);
+    let workspace = location.pane_id.split(':').next().map(str::to_owned);
+    let kept = (workspace, Some(n.clone()), "shown".to_string());
+    assert_eq!(rig.kept(&m).await, kept);
+    let delete = "DELETE FROM sessions";
+    sqlx::query(delete).execute(&rig.pool).await.unwrap();
+    assert_eq!(rig.kept(&m).await, kept);
+    let address = "SELECT location FROM herdr_execution_workspaces WHERE execution_nonce = $1";
+    let kept_at: Value = sqlx::query_scalar(address)
+        .bind(&m)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept_at, serde_json::to_value(&location).unwrap());
+    assert_eq!(rig.kept(&n).await.2, "shown");
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adopt_and_probe_again_retry_display_in_same_process_pg() {
     let rig = Rig::new().await;
     let host = rig.host();
     let refuse = "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -685,78 +760,33 @@ async fn an_adopted_launch_shows_only_the_channel_name_pg() {
     else {
         panic!("{outcome:?}");
     };
-    // Only the marker finds the pane while no row records it.
-    assert_eq!(rig.state().labels(), vec![workspace_marker(KEY, &n)]);
     let allow = "DROP TRIGGER refuse ON sessions";
     sqlx::raw_sql(allow).execute(&rig.pool).await.unwrap();
-
+    // The first rename after the adoption does not take; the record keeps asking for it.
+    rig.state().ignore_renames = true;
     assert_eq!(rig.resolve(&host, &n).await, Resolution::Adopted);
-    let (labels, calls, pane) = {
-        let herdr = rig.state();
-        let pane = herdr.workspaces[0].panes[0].clone();
-        (herdr.labels(), (herdr.creates, herdr.inputs), pane)
-    };
-    assert_eq!((labels, calls), (vec![NAME.to_string()], (1, 1)));
-    let record = rig.record().await;
-    let recorded = record.location.map(|location| location.pane_id);
-    assert_eq!((record.execution_nonce, recorded), (n, Some(pane)));
-    rig.end().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_restart_shows_the_name_of_a_marked_bound_workspace_and_keeps_a_user_name_pg() {
-    use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach::Published;
-    let rig = Rig::new().await;
-    let (nonce, _) = rig.launched().await;
-    let _registry =
-        herdr_registry::force_for_test(registry(&rig).with_launch_host(rig.socket_host()));
-    let (record, row) = rig.bound().await;
-    let mut shared = make_shared_data_for_tests();
-    Arc::get_mut(&mut shared)
-        .unwrap()
-        .router_ports
-        .attach_restarted_herdr_source = |_, _, _, _| {
-        Box::pin(async {
-            Published {
-                bound: true,
-                agent_agrees: None,
-            }
-        })
-    };
-    let marker = workspace_marker(KEY, &nonce);
-    for (shown, after) in [(marker.as_str(), NAME), ("mine", "mine")] {
-        rig.state().workspaces[0].label = shown.into();
-        let reconnected = rig.reconnect(&record, &shared, &row);
-        assert_eq!(reconnected, Reconnect::Published);
-        assert_eq!(rig.state().labels(), vec![after.to_string()]);
+    while !rig
+        .server
+        .methods()
+        .ends_with(&["workspace.rename".into(), "session.snapshot".into()])
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    // Two workspaces under one marker name no workspace of this execution.
-    rig.state().workspaces[0].label = marker.clone();
-    rig.state().workspace(&marker);
-    rig.reconnect(&record, &shared, &row);
-    assert_eq!(rig.state().labels(), vec![marker.clone(), marker]);
-    rig.end().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_same_execution_reconnects_under_its_name_or_its_marker_pg() {
-    let rig = Rig::new().await;
-    let (nonce, location) = rig.launched().await;
-    let _registry = herdr_registry::force_for_test(registry(&rig));
-    let (record, _) = rig.bound().await;
-    let read = || {
-        let reader = SocketHerdrReader::of(&record).unwrap();
-        reader.read_pane(&location.pane_id)
-    };
-    assert_eq!(rig.state().labels(), vec![NAME.to_string()]);
-    let named = read();
-    assert!(
-        matches!(&named, HerdrPaneReading::Present(pane)
-            if pane.binding_nonce.as_deref() == Some(nonce.as_str())),
-        "{named:?}"
+    rig.state().ignore_renames = false;
+    let due = displays_due_pg(&rig.pool, "mac-mini").await.unwrap();
+    assert_eq!(due.iter().map(|due| &due.nonce).collect::<Vec<_>>(), [&n]);
+    assert_eq!(
+        display::show(&rig.pool, &host, &due[0], None).await,
+        Ok(NAME.into())
     );
-    rig.state().workspaces[0].label = workspace_marker(KEY, &nonce);
-    assert_eq!(read(), named);
+    assert_eq!(rig.state().labels(), [NAME]);
+    assert_eq!((rig.state().creates, rig.state().inputs), (1, 1));
+    assert!(
+        displays_due_pg(&rig.pool, "mac-mini")
+            .await
+            .unwrap()
+            .is_empty()
+    );
     rig.end().await;
 }
 
@@ -1032,7 +1062,7 @@ async fn a_resolver_that_holds_the_lease_excludes_the_next_until_it_retires_pg()
         (current.state, current.execution_nonce.as_str()),
         (HostedState::Pending, m.as_str())
     );
-    assert_eq!(rig.state().labels(), vec![NAME.to_string()]);
+    assert_eq!(rig.shown_labels().await, [NAME]);
     assert_eq!(
         rig.state().removed.len(),
         1,

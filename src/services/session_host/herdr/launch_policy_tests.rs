@@ -627,6 +627,7 @@ fn a_user_default_workspace_shows_the_channel_name_under_its_own_grant_only() {
             "workspaces":[{"workspace_id":"w1","label":*shown.lock().unwrap(),
                 "pane_count":1,"tab_count":1}]}}),
         _ => {
+            // Applied, but the reply names no workspace: only the read-back confirms it.
             *shown.lock().unwrap() = call["params"]["label"].as_str().unwrap().into();
             json!({"type":"workspace_info"})
         }
@@ -639,16 +640,29 @@ fn a_user_default_workspace_shows_the_channel_name_under_its_own_grant_only() {
         case.source.peer.witness.clone(),
     );
     case.host = case.host.with_prepared_for_test(Ok(vec![grant]));
-    let show = |nonce| {
+    let show = |nonce: &str, admitted: Result<(), String>| {
+        let request = crate::services::herdr_launch::unplaced::display::DisplayRequest {
+            nonce: nonce.into(),
+            marker: marker.into(),
+            pane_id: "w1:p1".into(),
+            name: "x".into(),
+        };
         case.host
-            .show_channel(&endpoint, nonce, marker, "w1:p1", "x")
+            .show_name(&endpoint, &request, &mut |_| admitted.clone())
     };
-    assert!(show("other-nonce").is_err(), "no grant admits this write");
+    assert!(
+        show("other-nonce", Ok(())).is_err(),
+        "no grant admits this write"
+    );
     assert!(server.methods().is_empty());
-    assert_eq!(show("old-nonce"), Ok(()));
-    assert_eq!(*label.lock().unwrap(), "x");
+    assert!(show("old-nonce", Err("moved on".into())).is_err());
     assert_eq!(
         server.methods(),
-        ["session.snapshot", "workspace.rename", "session.snapshot"]
+        ["session.snapshot"],
+        "refused before the rename"
     );
+    assert_eq!(show("old-nonce", Ok(())), Ok("x".into()));
+    assert_eq!(*label.lock().unwrap(), "x");
+    let read = "session.snapshot";
+    assert_eq!(server.methods(), [read, read, "workspace.rename", read]);
 }

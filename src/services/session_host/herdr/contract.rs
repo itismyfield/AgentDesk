@@ -323,6 +323,18 @@ pub fn close_result(call: &HerdrCall, outcome: HerdrOutcome) -> CloseEffect {
     }
 }
 
+/// The workspace a `workspace.rename` reply names; any other answer leaves the rename unknown.
+pub(crate) fn renamed_result(
+    call: &HerdrCall,
+    outcome: HerdrOutcome,
+) -> Result<super::model::HerdrWorkspace, String> {
+    match reply_result(call, outcome) {
+        Ok(HerdrResult::WorkspaceInfo { workspace }) => Ok(workspace),
+        Ok(other) => Err(format!("unexpected result {other:?}")),
+        Err(fault) => Err(format!("{:?}", HostError::from(fault))),
+    }
+}
+
 /// What a `workspace.create` left behind. Once the request may have reached the server
 /// only a typed root pane counts; anything else may still have made a workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]

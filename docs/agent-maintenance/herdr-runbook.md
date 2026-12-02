@@ -318,6 +318,7 @@ operator terminate는 대기열을 건드리지 않으므로 Retired 뒤 남은 
 create 응답을 잃었거나 위치 기록 전에 실패해 pane이 있을 수도 있는 상태다. 그 채널의 다음 턴과 재시작 pass가 채널 전환 lease를 잡고 자동으로 해소한다. 손으로 row를 덮어쓰거나 pane을 닫지 않는다.
 
 - 판정은 launch가 끝나고 60초가 지난 뒤에만 한다. 그 채널의 label(`<logical_key>#<nonce>` 또는 표지 이전의 `<logical_key>`)을 단 workspace만 읽는다.
+- launch 증거가 저장된 실행만 workspace 이름을 표지에서 채널명으로 바꾼다(사람이 바꾼 이름은 그대로 둔다). 이름은 소유 판정에 쓰지 않는다. 바꾸기 전에 그 실행의 pane·workspace·서버를 `herdr_execution_workspaces`에 남기며, 이 기록은 후속 실행이 row를 덮거나 row가 지워져도 남는다. 바꾸지 못하면 표지가 남고 재시작 pass가 다시 시도한다(로그 이벤트 `herdr_channel_name_not_shown`). 실행 종료(Retired)는 창이 사라졌다는 뜻이 아니다.
 - 같은 채널 label 안에 다른 실행(row가 기록하지 않은 nonce)의 provider가 binding context로 확인되면, terminate 서비스로 그 pane을 먼저 닫고 종료를 확인한다. live terminate 스위치가 꺼져 있거나 종료를 확인하지 못하면 Held다. 이때 row 쓰기·턴 정리는 하지 않는다.
 - 그 launch의 provider가 binding context로 확인되면 입양한다. 위치와 증거를 한 번에 기록한다.
 - 그 launch가 만든 손대지 않은 셸만 있으면 같은 서버에서 닫고, 종료를 확인한 뒤 retire한다. 다음 턴이 새로 launch한다.

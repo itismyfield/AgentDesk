@@ -48,8 +48,9 @@ pub(super) fn create(
     pane
 }
 
-/// The launched pane stays the same shell while its workspace shows a name or its marker.
-pub(super) fn reconnects_under_either_label(
+/// The real server renames the launched pane's workspace and keeps its shell; the marker is then
+/// put back for the restart steps that read it.
+pub(super) fn shows_a_name_and_keeps_the_shell(
     server: &T19Server,
     host: &SocketHerdrLaunchHost,
     provider: &str,
@@ -62,13 +63,31 @@ pub(super) fn reconnects_under_either_label(
         herdr_session: "t19".into(),
     };
     let (marker, shell) = (label(provider), server.process(pane_id).shell_pid);
-    for (from, to) in [(marker.as_str(), "t19-name"), ("t19-name", marker.as_str())] {
-        host.show_channel(&endpoint, &nonce(provider), from, pane_id, to)
-            .unwrap();
-        let shown = snapshot(server, "named");
-        assert_eq!(workspace(&shown, pane(&shown, pane_id))["label"], to);
-        assert_eq!(server.process(pane_id).shell_pid, shell);
-    }
+    let request = crate::services::herdr_launch::unplaced::display::DisplayRequest {
+        nonce: nonce(provider),
+        marker: marker.clone(),
+        pane_id: pane_id.into(),
+        name: "t19-name".into(),
+    };
+    let mut admitted = None;
+    let shown = host.show_name(&endpoint, &request, &mut |target| {
+        admitted = Some(target.workspace_id.clone());
+        Ok(())
+    });
+    assert_eq!(shown, Ok("t19-name".into()));
+    let named = snapshot(server, "named");
+    let workspace_id = workspace(&named, pane(&named, pane_id))["workspace_id"].clone();
+    assert_eq!(admitted.map(Value::from), Some(workspace_id.clone()));
+    assert_eq!(server.process(pane_id).shell_pid, shell);
+    let workspace_id = workspace_id.as_str().unwrap().into();
+    let restore = HerdrRequest::WorkspaceRename {
+        workspace_id,
+        label: marker,
+    };
+    assert!(matches!(
+        server.rpc("t19-unname", restore),
+        HerdrResult::WorkspaceInfo { .. }
+    ));
 }
 
 fn read(server: &T19Server, id: &str, request: HerdrRequest) -> Value {
