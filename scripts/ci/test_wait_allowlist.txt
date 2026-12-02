@@ -10,7 +10,6 @@ src/db/auto_queue/test_support.rs
 src/db/postgres/pool_return_pg_tests.rs
 src/engine/loader.rs
 src/engine/ops/http_ops.rs
-src/engine/ops/read_bridge/contract_tests.rs
 src/github/warn_dedupe.rs
 src/logging.rs
 src/server/dashboard_provision.rs
