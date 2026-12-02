@@ -1,5 +1,6 @@
 //! A pane that outlived the daemon restart, a turn's trailing session metadata, and a resumed run
 //! proving its own turn.
+#[cfg(test)]
 use super::*;
 
 #[cfg(test)]

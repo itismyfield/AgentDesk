@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::claude::herdr_turn::composer;
-use crate::services::claude_tui::host_input::{InputRefusal, InputRun};
+#[cfg(test)]
+use crate::services::claude_tui::host_input::InputRefusal;
+use crate::services::claude_tui::host_input::InputRun;
 use crate::services::tui_prompt_dedupe::binding_events as events;
 use std::cell::Cell;
 use std::os::unix::fs::MetadataExt;
