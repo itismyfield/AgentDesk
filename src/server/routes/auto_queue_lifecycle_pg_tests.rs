@@ -274,6 +274,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn patch_retired_deploy_phases_returns_client_error_pg() {
+        let pg_db = TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
+        seed_agent(&pool).await;
+        seed_run(&pool, "run-retired-deploy-phases", "active").await;
+        let app = test_router(pool.clone());
+
+        let (status, response) = request_json_response(
+            &app,
+            Method::PATCH,
+            "/queue/runs/run-retired-deploy-phases",
+            Some(json!({"deploy_phases": [1, 3]})),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(response["error"], "no fields to update");
+        assert_eq!(
+            run_status(&pool, "run-retired-deploy-phases").await,
+            "active"
+        );
+        pool.close().await;
+        pg_db.drop().await;
+    }
+
+    #[tokio::test]
     async fn stale_manual_rebind_cannot_reclaim_slot_after_canonical_completion_pg() {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate_with_max_connections(6).await;
