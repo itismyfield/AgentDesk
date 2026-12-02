@@ -577,16 +577,15 @@ mod refusal_dispatch_tests;
 mod retired_redrive_tests;
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Write};
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     use crate::services::discord::health::liveness_authority;
+    use crate::services::discord::health::test_support::LogSink as CapturingWriter;
     use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
     use crate::services::discord::relay_health::redrive::test_support::{self, RedriveEpisode};
     use crate::services::discord::relay_health::retry_delay::REDRIVE_BACKOFF_SECS;
     use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
-    use tracing_subscriber::fmt::MakeWriter;
 
     use super::*;
 
@@ -821,44 +820,66 @@ mod tests {
 
     #[test]
     fn redrive_nudge_skips_healthy_advancing_backlog() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let provider = ProviderKind::Codex;
-        let channel_id = ChannelId::new(4_178_301);
-        let tmux_session = "AgentDesk-codex-4178-healthy-drain";
-        let output_path = "/tmp/agentdesk-4178-healthy-drain.jsonl";
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let resume_offset = Arc::new(Mutex::new(None));
-        let turn_delivered = Arc::new(AtomicBool::new(true));
-        let watcher = watcher_handle(
-            tmux_session,
-            output_path,
-            resume_offset.clone(),
-            turn_delivered.clone(),
-        );
-        shared.tmux_watchers.insert(channel_id, watcher);
-        stall_liveness::clear_stall_watchdog_liveness_state(
-            &provider,
-            channel_id,
-            Some(tmux_session),
-        );
-        let capture_offset = 301_613;
-        let now = 1_800_000_000;
-        let snapshot = backlog_snapshot(channel_id, tmux_session, output_path, 128, capture_offset);
-        assert!(!nudged(&shared, &snapshot, channel_id, now));
-        assert_eq!(*resume_offset.lock().unwrap(), None);
-        assert!(turn_delivered.load(Ordering::Acquire));
+        for (channel, tmux_session, output_path, live_frontier) in [
+            (
+                4_178_301,
+                "AgentDesk-codex-4178-healthy-drain",
+                "/tmp/agentdesk-4178-healthy-drain.jsonl",
+                false,
+            ),
+            (
+                4_178_303,
+                "AgentDesk-codex-4178-live-frontier",
+                "/tmp/agentdesk-4178-live-frontier.jsonl",
+                true,
+            ),
+        ] {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let provider = ProviderKind::Codex;
+            let channel_id = ChannelId::new(channel);
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let resume_offset = Arc::new(Mutex::new(None));
+            let turn_delivered = Arc::new(AtomicBool::new(true));
+            let watcher = watcher_handle(
+                tmux_session,
+                output_path,
+                resume_offset.clone(),
+                turn_delivered.clone(),
+            );
+            shared.tmux_watchers.insert(channel_id, watcher);
+            stall_liveness::clear_stall_watchdog_liveness_state(
+                &provider,
+                channel_id,
+                Some(tmux_session),
+            );
+            let capture_offset = 301_613;
+            let now = 1_800_000_000;
+            let snapshot =
+                backlog_snapshot(channel_id, tmux_session, output_path, 128, capture_offset);
+            assert!(!nudged(&shared, &snapshot, channel_id, now));
+            if live_frontier {
+                shared
+                    .tmux_relay_coord(channel_id)
+                    .confirmed_end_offset
+                    .store(256, Ordering::Release);
 
-        let advanced_snapshot =
-            backlog_snapshot(channel_id, tmux_session, output_path, 256, capture_offset);
-        assert!(!nudged(&shared, &advanced_snapshot, channel_id, now + 30));
-        assert_eq!(*resume_offset.lock().unwrap(), None);
-        assert!(turn_delivered.load(Ordering::Acquire));
+                assert!(!nudged(&shared, &snapshot, channel_id, now + GRACE_SECS));
+            } else {
+                assert_eq!(*resume_offset.lock().unwrap(), None);
+                assert!(turn_delivered.load(Ordering::Acquire));
+                let advanced_snapshot =
+                    backlog_snapshot(channel_id, tmux_session, output_path, 256, capture_offset);
+                assert!(!nudged(&shared, &advanced_snapshot, channel_id, now + 30));
+            }
+            assert_eq!(*resume_offset.lock().unwrap(), None);
+            assert!(turn_delivered.load(Ordering::Acquire));
 
-        stall_liveness::clear_stall_watchdog_liveness_state(
-            &provider,
-            channel_id,
-            Some(tmux_session),
-        );
+            stall_liveness::clear_stall_watchdog_liveness_state(
+                &provider,
+                channel_id,
+                Some(tmux_session),
+            );
+        }
     }
 
     #[test]
@@ -895,49 +916,6 @@ mod tests {
             capture_offset,
         );
         assert!(!nudged(&shared, &snapshot, channel_id, now));
-        assert!(!nudged(&shared, &snapshot, channel_id, now + GRACE_SECS));
-        assert_eq!(*resume_offset.lock().unwrap(), None);
-        assert!(turn_delivered.load(Ordering::Acquire));
-
-        stall_liveness::clear_stall_watchdog_liveness_state(
-            &provider,
-            channel_id,
-            Some(tmux_session),
-        );
-    }
-
-    #[test]
-    fn redrive_nudge_skips_if_live_frontier_advanced_after_snapshot() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let provider = ProviderKind::Codex;
-        let channel_id = ChannelId::new(4_178_303);
-        let tmux_session = "AgentDesk-codex-4178-live-frontier";
-        let output_path = "/tmp/agentdesk-4178-live-frontier.jsonl";
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let resume_offset = Arc::new(Mutex::new(None));
-        let turn_delivered = Arc::new(AtomicBool::new(true));
-        let watcher = watcher_handle(
-            tmux_session,
-            output_path,
-            resume_offset.clone(),
-            turn_delivered.clone(),
-        );
-        shared.tmux_watchers.insert(channel_id, watcher);
-        stall_liveness::clear_stall_watchdog_liveness_state(
-            &provider,
-            channel_id,
-            Some(tmux_session),
-        );
-
-        let capture_offset = 301_613;
-        let now = 1_800_000_000;
-        let snapshot = backlog_snapshot(channel_id, tmux_session, output_path, 128, capture_offset);
-        assert!(!nudged(&shared, &snapshot, channel_id, now));
-        shared
-            .tmux_relay_coord(channel_id)
-            .confirmed_end_offset
-            .store(256, Ordering::Release);
-
         assert!(!nudged(&shared, &snapshot, channel_id, now + GRACE_SECS));
         assert_eq!(*resume_offset.lock().unwrap(), None);
         assert!(turn_delivered.load(Ordering::Acquire));
@@ -1374,28 +1352,6 @@ mod tests {
             channel_id,
             Some(tmux_session),
         );
-    }
-
-    #[derive(Clone)]
-    struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for CapturingWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for CapturingWriter {
-        type Writer = CapturingWriter;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
     }
 
     fn capture_logs<R>(level: tracing::Level, run: impl FnOnce() -> R) -> (R, String) {

@@ -1,27 +1,13 @@
 use super::*;
-use std::{
-    io::Write,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use crate::services::discord::health::test_support::LogSink;
+use std::time::Duration;
 
 #[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
+struct Logs(LogSink);
 
 impl Logs {
     fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        String::from_utf8(self.0.0.lock().unwrap().clone()).unwrap()
     }
 
     fn count(&self, message: &str) -> usize {
@@ -33,7 +19,7 @@ impl Logs {
 
     fn capture(&self) -> tracing::subscriber::DefaultGuard {
         crate::logging::test_capture::pin_callsite_interest();
-        let writer = self.clone();
+        let writer = self.0.clone();
         tracing::subscriber::set_default(
             tracing_subscriber::fmt()
                 .without_time()
