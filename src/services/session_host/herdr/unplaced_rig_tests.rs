@@ -473,6 +473,12 @@ impl Rig {
         (execution_nonce, location)
     }
 
+    /// Creates and inputs the server has taken.
+    fn calls(&self) -> (usize, usize) {
+        let herdr = self.state();
+        (herdr.creates, herdr.inputs)
+    }
+
     /// The labels once no workspace shows a marker, or as they stand after five seconds.
     async fn shown_labels(&self) -> Vec<String> {
         for _ in 0..100 {
@@ -577,7 +583,7 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
         panic!("{fresh:?}");
     };
     assert_eq!(rig.shown_labels().await, [NAME], "one pane for the channel");
-    assert_eq!((rig.state().creates, rig.state().inputs), (2, 1));
+    assert_eq!(rig.calls(), (2, 1));
     rig.end().await;
 }
 
@@ -659,7 +665,7 @@ async fn a_proven_launch_eventually_shows_only_the_channel_name_pg() {
     let rig = Rig::new().await;
     let (nonce, location) = rig.launched().await;
     assert_eq!(rig.shown_labels().await, [NAME]);
-    assert_eq!((rig.state().creates, rig.state().inputs), (1, 1));
+    assert_eq!(rig.calls(), (1, 1));
     let workspace = location.pane_id.split(':').next().map(str::to_owned);
     assert_eq!(rig.kept(&nonce).await, (workspace, None, "shown".into()));
     rig.end().await;
@@ -774,7 +780,7 @@ async fn adopt_and_probe_again_retry_display_in_same_process_pg() {
         Ok(NAME.into())
     );
     assert_eq!(rig.state().labels(), [NAME]);
-    assert_eq!((rig.state().creates, rig.state().inputs), (1, 1));
+    assert_eq!(rig.calls(), (1, 1));
     assert!(
         displays_due_pg(&rig.pool, "mac-mini")
             .await
