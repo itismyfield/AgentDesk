@@ -1007,11 +1007,20 @@ async fn gateway_holder_is_own_lease_session_pg() {
         .unwrap()
     };
     let shown = || {
-        let holder = running.shared.restart.gateway_lease_diagnostics.projection().holder;
+        let holder = running
+            .shared
+            .restart
+            .gateway_lease_diagnostics
+            .projection()
+            .holder;
         holder.map(|holder| (holder.pid.unwrap_or_default(), holder.backend_start))
     };
     let first = actual().await.expect("backup holds the lease");
-    assert_eq!(shown(), Some(first), "boot adoption shows the lease session");
+    assert_eq!(
+        shown(),
+        Some(first),
+        "boot adoption shows the lease session"
+    );
     sqlx::query("SELECT pg_terminate_backend($1)")
         .bind(first.0)
         .execute(&fixture.pool)

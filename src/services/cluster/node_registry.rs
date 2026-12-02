@@ -237,6 +237,14 @@ pub async fn bootstrap(
         hooks.reassign_stale_claim_owners,
     );
 
+    crate::services::resident_loops::spawn_resident(
+        "cluster_db_probe",
+        run_db_probe(
+            (*pool.connect_options()).clone(),
+            instance_id.clone(),
+            Duration::from_secs(config.cluster.heartbeat_interval_secs.max(1)),
+        ),
+    );
     spawn_heartbeat_loop(
         pool,
         instance_id.clone(),
@@ -338,6 +346,13 @@ fn spawn_heartbeat_loop(
                 && let Err(error) = lease.keepalive().await
             {
                 tracing::warn!("[cluster] leader lease keepalive failed: {error}");
+                // The only production leader_active -> false flip: one record per self-fence.
+                crate::services::observability::record_cluster_event(
+                    "self_fence",
+                    "cluster_leader",
+                    Some("lease_keepalive_failed"),
+                    serde_json::json!({"instance_id": instance_id}),
+                );
                 leader_active.store(false, Ordering::Release);
                 leader_lease = None;
             }
@@ -440,12 +455,63 @@ fn spawn_heartbeat_loop(
     })
 }
 
+const DB_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// #8520: reports DB reachability changes from one dedicated session outside the pool and
+/// every lease, so pool reconnects cannot hide a cut. That is one more PG connection per node,
+/// separate from #8468 pool saturation because it is not a pool member.
 async fn run_db_probe(
-    _options: sqlx::postgres::PgConnectOptions,
-    _instance_id: String,
-    _every: Duration,
+    options: sqlx::postgres::PgConnectOptions,
+    instance_id: String,
+    every: Duration,
 ) {
-    std::future::pending::<()>().await
+    use sqlx::Connection;
+    let options = options.application_name("agentdesk-db-probe");
+    let (mut conn, mut up, mut down_at) = (None::<sqlx::PgConnection>, true, None::<Instant>);
+    let mut tick = tokio::time::interval(every);
+    loop {
+        tick.tick().await;
+        let ok = match conn.as_mut() {
+            Some(c) => matches!(
+                tokio::time::timeout(DB_PROBE_TIMEOUT, sqlx::query("SELECT 1").execute(c)).await,
+                Ok(Ok(_))
+            ),
+            None => match tokio::time::timeout(
+                DB_PROBE_TIMEOUT,
+                sqlx::PgConnection::connect_with(&options),
+            )
+            .await
+            {
+                Ok(Ok(c)) => {
+                    conn = Some(c);
+                    true
+                }
+                _ => false,
+            },
+        };
+        if !ok {
+            conn = None;
+        }
+        if std::mem::replace(&mut up, ok) != ok {
+            let down_ms = ok
+                .then(|| down_at.take())
+                .flatten()
+                .map(|since| since.elapsed().as_millis() as u64);
+            if !ok {
+                down_at = Some(Instant::now());
+            }
+            crate::services::observability::record_cluster_event(
+                if ok {
+                    "db_recovered"
+                } else {
+                    "db_disconnected"
+                },
+                "node_registry",
+                None,
+                serde_json::json!({"instance_id": instance_id, "scope": "db_probe", "down_ms": down_ms}),
+            );
+        }
+    }
 }
 
 fn spawn_stale_claim_owner_reassignment_loop(
@@ -1289,7 +1355,10 @@ mod tests {
         let fences = cluster_events("self_fence", &id);
         assert_eq!(fences.len(), 1, "{fences:?}");
         assert_eq!(fences[0]["component"], "cluster_leader");
-        assert!(leader_active.load(Ordering::Acquire), "failover re-acquires the free lock");
+        assert!(
+            leader_active.load(Ordering::Acquire),
+            "failover re-acquires the free lock"
+        );
         heartbeat.abort();
         pool.close().await;
         fixture.drop().await;

@@ -853,6 +853,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                             error
                         );
                         gate.uncertain();
+                        shared_for_lease
+                            .restart
+                            .gateway_lease_diagnostics
+                            .lease_lost();
                         current_lease = None;
                     }
                 }
@@ -909,6 +913,12 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     tracing::error!(
                         "  [{ts}] ⛔ GATEWAY-LEASE: {} singleton lease taken by another instance — self-fencing",
                         provider_for_lease.display_name()
+                    );
+                    crate::services::observability::record_cluster_event(
+                        "self_fence",
+                        "gateway_lease",
+                        Some("lease_held_by_peer"),
+                        serde_json::json!({"provider": provider_for_lease.as_str()}),
                     );
                     let (shared, provider) = (&shared_for_lease, &provider_for_lease);
                     gate.lost();

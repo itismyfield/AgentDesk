@@ -71,8 +71,7 @@ pub mod observability {
         emit_relay_delete_result, emit_relay_delivery, emit_turn_cancelled,
         emit_turn_finished_with_dispatch_kind, emit_turn_started, emit_watcher_replaced, events,
         init_observability, metrics, record_cluster_event, record_idle_cleanup_preserved,
-        record_invariant_check,
-        record_invariant_check_with_severity, recovery_audit,
+        record_invariant_check, record_invariant_check_with_severity, recovery_audit,
         report_relay_signal_threshold_crossings_pg, retention, session_inventory, turn_lifecycle,
         watcher_latency,
     };

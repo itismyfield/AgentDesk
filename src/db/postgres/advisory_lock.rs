@@ -137,7 +137,15 @@ impl AdvisoryLockLease {
         }
         // None marks the actual SQL attempt; setup failures never invoke the observer.
         observe(None);
-        let acquired = sqlx::query_as::<_, (bool, i32, Option<String>, Option<chrono::DateTime<chrono::Utc>>)>(
+        let acquired = sqlx::query_as::<
+            _,
+            (
+                bool,
+                i32,
+                Option<String>,
+                Option<chrono::DateTime<chrono::Utc>>,
+            ),
+        >(
             "SELECT pg_try_advisory_lock($1), pg_backend_pid(), inet_client_addr()::text,
                     (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())",
         )
