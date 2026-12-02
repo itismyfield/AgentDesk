@@ -196,6 +196,37 @@ fn thread_resume_for(channel: Option<u64>) -> Option<(u64, ReserveThreadResume)>
     launch(channel).map(|_| (channel, *reserve))
 }
 
+/// #8118: a thread whose writer reserves its body registers the created pane before its first
+/// input, as a rehydrate pass would later from the launch script; until then the launch's hooks
+/// were refused and the writer had no verified source. A pane bound already is left to that pass.
+#[cfg(unix)]
+pub fn register_reserved_thread_launch(
+    channel: Option<u64>,
+    tmux_session_name: &str,
+    prepared: &PreparedIncarnation,
+    (native_session_id, transcript): (&str, &std::path::Path),
+) -> bool {
+    let Some((channel, _)) = thread_resume_for(channel) else {
+        return false;
+    };
+    let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+        runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        output_path: transcript.display().to_string(),
+        relay_output_path: None,
+        input_fifo_path: None,
+        session_id: Some(native_session_id.to_owned()),
+        last_offset: std::fs::metadata(transcript).map_or(0, |meta| meta.len()),
+        relay_last_offset: None,
+    };
+    crate::services::tui_prompt_dedupe::pane_registration::register_judged_claude_pane(
+        tmux_session_name,
+        channel,
+        binding,
+        Some(&prepared.path),
+        None,
+    )
+}
+
 pub(super) fn record_locked_turn(tmux: &str) {
     debug_log(&format!("Claude TUI session turn lock acquired: {tmux}"));
 }

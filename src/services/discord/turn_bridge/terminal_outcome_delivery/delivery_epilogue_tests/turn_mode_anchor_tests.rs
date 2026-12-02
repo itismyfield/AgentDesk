@@ -354,3 +354,101 @@ async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_chann
     );
     assert_held("off, tui", &deliver(bound(true, off()), ClaudeTui).await);
 }
+
+/// #8118 (① RED→GREEN, ② custody): the body of a thread whose writer reserved its source is held
+/// from Legacy (`ChildDeliveryHeld`) and posted by that writer from the source. The bridge kept its
+/// row for a cleanup retry nothing ran, so the next turn was refused while no turn was active, and
+/// the placeholder stayed. It now settles the turn as an owned channel's: no Legacy body, the
+/// placeholder removed, no row kept.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_body_held_for_a_thread_writer_settles_the_turn_without_a_row_for_the_next_to_hit() {
+    use crate::services::session_host::surface_policy::VerifiedSurface;
+    use crate::services::tui_o::cutover::{BodyClaim, IdentityError, claude_thread, test_override};
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+    const PARENT: u64 = DRIVER_CHANNEL_ID + 9;
+    const NATIVE: &str = "c1a0de00-0000-4000-8000-000000008118";
+    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    driver.inflight.runtime_kind = Some(ClaudeTui);
+    crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
+    let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id": "p", "name": "P",
+            "channels": {"claude": {"id": PARENT.to_string(), "runtime": "tui"}}}],
+        "tui_o": {"writer": {"channels": [PARENT], "late_adopt": true},
+            "turn": {"channels": [PARENT]}}
+    }))
+    .unwrap();
+    let pending = |_: &_, _| {
+        Ok(std::collections::BTreeMap::from([(
+            PARENT,
+            crate::services::tui_o::channel_policy::Adoption::Pending,
+        )]))
+    };
+    let boot = crate::services::tui_o::channel_policy::BootChannels::validate(&config)
+        .unwrap()
+        .seeded_for_test(&config, pending)
+        .unwrap();
+    let thread: poise::serenity_prelude::GuildChannel = serde_json::from_value(serde_json::json!({
+        "id": DRIVER_CHANNEL_ID.to_string(), "parent_id": PARENT.to_string(),
+        "type": 11, "name": "i8118"
+    }))
+    .unwrap();
+    boot.reserve_boot_children(&[(DRIVER_CHANNEL_ID, PARENT)]);
+    let surface = VerifiedSurface::from_discord_for_test(&thread, ClaudeTui).unwrap();
+    assert!(boot.resolve_child_for_test(DRIVER_CHANNEL_ID, surface, false));
+    let candidate = boot.output_candidate_for_test(DRIVER_CHANNEL_ID).unwrap();
+    assert!(candidate.defer_for_test(DRIVER_CHANNEL_ID));
+    let _boot = test_override::force_boot(boot);
+    // The thread's launch, as a reserved Claude thread's tmux launch records it.
+    let policy = claude_thread::launch_policy(DRIVER_CHANNEL_ID);
+    assert!(policy.is_some());
+    let launch = PreparedIncarnation::prepare_pinned(
+        "claude",
+        DRIVER_TMUX_SESSION,
+        Some(DRIVER_CHANNEL_ID),
+        Some(NATIVE),
+        false,
+        Some(driver._temp.path().to_owned()),
+        (None, policy),
+    )
+    .unwrap();
+    let marker =
+        crate::services::tmux_common::session_temp_path(DRIVER_TMUX_SESSION, "spawn_nonce");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(&marker, &launch.context.execution_nonce).unwrap();
+    assert_eq!(
+        BodyClaim::tmux(DRIVER_CHANNEL_ID, Some(DRIVER_TMUX_SESSION)).peek(),
+        Err(IdentityError::ChildDeliveryHeld),
+        "the writer's reservation holds this body from Legacy"
+    );
+
+    let (ctx, state) = driver.parts();
+    let output = tokio::time::timeout(DRIVER_TIMEOUT, run_terminal_outcome_delivery(ctx, state))
+        .await
+        .expect("terminal outcome delivery must not hang");
+    let calls: Vec<_> = driver.observations().into_iter().map(|o| o.call).collect();
+    let body_writes = calls
+        .iter()
+        .filter(|call| {
+            matches!(
+                call,
+                DriverCall::Replace | DriverCall::Send | DriverCall::Edit
+            )
+        })
+        .count();
+    let deletes = calls
+        .iter()
+        .filter(|call| **call == DriverCall::Delete)
+        .count();
+    assert_eq!(
+        (
+            body_writes,
+            deletes > 0,
+            output.terminal_delivery_committed,
+            output.preserve_inflight_for_cleanup_retry,
+        ),
+        (0, true, true, false),
+        "no Legacy body, the placeholder goes, the turn settles and keeps no row: {calls:?}"
+    );
+}
