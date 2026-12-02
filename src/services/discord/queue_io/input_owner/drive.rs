@@ -122,10 +122,10 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
     loop {
         lane.again.store(false, Ordering::SeqCst);
         let mut stalled = false;
-        while let Some(front) = grant(&drive, stalled).await {
+        while let Some((front, new_episode)) = grant(&drive, stalled).await {
             let message = front.1.message_id;
-            // The grant started the front's wait clock: its first notice is due during the handoff.
-            if staged(&drive) {
+            // A new clock can post during handoff. A saved clock gets its first read before rearming.
+            if new_episode {
                 arm_deadline(drive.clone());
             }
             let timing = crate::logging::intake_timing::span_for(message);
@@ -233,7 +233,7 @@ async fn held(drive: &Drive, message: u64) -> bool {
 
 /// The owner's unattempted front, granted in the same actor turn that read it. After a failed
 /// handoff whose right the queue neither spent nor revoked the front has not moved: none is.
-async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
+async fn grant(drive: &Drive, stalled: bool) -> Option<(Front, bool)> {
     // The staged pre-key hold policy times a front's wait from its grant; off, no clock is read.
     let episode = staged(drive).then(|| wall_ms(drive.channel));
     let granted = drive
@@ -250,10 +250,14 @@ async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
             {
                 return Ok(None);
             }
-            if let (Some(front), Some(now)) = (&front, episode) {
-                owner.open_episode(front, now);
+            let Some(front) = front else {
+                return Ok(None);
+            };
+            let new_episode = episode.is_some() && owner.front_hold().is_none();
+            if let Some(now) = episode {
+                owner.open_episode(&front, now);
             }
-            Ok(front)
+            Ok(Some((front, new_episode)))
         })
         .await;
     granted.unwrap_or_else(|error| {
@@ -279,6 +283,7 @@ pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64
         true,
     )
     .await
+    .map(|(front, _)| front)
 }
 
 /// Pins a test channel's owner wall clock to the paused Tokio clock, from `start_ms`.

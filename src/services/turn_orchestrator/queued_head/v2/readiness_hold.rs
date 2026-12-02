@@ -251,15 +251,8 @@ impl Owner {
         };
         match self.snapshot.items.first().is_some_and(uncapped) {
             // A clock gone back is a wait, not a cap: only `now` past start + cap ends it.
-            true if now < hold.started_at_ms.saturating_add(HOLD_DEADLINE_MS) => Ok(()),
-            // No pane was read while down: boot ends the episode for the drive's first read.
-            true if boot => {
-                let mut next = self.snapshot.clone();
-                match next.end_episode(&refused::refused_member(&self.snapshot.items[0])) {
-                    true => self.commit(next),
-                    false => Ok(()),
-                }
-            }
+            // Boot preserves the clock for the drive to judge against the first pane read.
+            true if boot || now < hold.started_at_ms.saturating_add(HOLD_DEADLINE_MS) => Ok(()),
             true => self.retain_capped_front(&hold, now),
             false => self.refuse_readiness_front(&hold, now).map(drop),
         }

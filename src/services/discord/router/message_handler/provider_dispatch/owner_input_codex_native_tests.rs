@@ -1,6 +1,10 @@
 //! A Codex start waits, unclaimed or once claimed unsent, while its pane's rollout shows no end of
 //! the latest turn's own; that turn's own complete or abort runs it once.
 use super::*;
+use crate::services::claude_tui::busy_inject::Screen;
+use crate::services::discord::queue_io::input_owner;
+use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
+use std::sync::Arc;
 
 /// Stamps the markers and incarnation a spawned Codex pane `name` would carry; its session id.
 pub(in super::super) fn execution_proof(name: &str, channel: u64) -> String {
@@ -762,4 +766,167 @@ async fn a_start_for_a_label_pane_reads_no_channel_session_rollout() {
 async fn a_claimed_codex_start_waits_unsent_for_a_turn_opened_before_its_late_read_pg() {
     let name = "a_claimed_codex_start_waits_unsent_for_a_turn_opened_before_its_late_read_pg";
     codex_pg(name, 7_772_210, By::Http, Rollout::Late).await;
+}
+
+const SCHEDULED_START: u64 = 1_800_000_000_000;
+
+fn scheduled_queue(channel: u64) -> (std::path::PathBuf, String) {
+    use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Codex, "scheduled-codex", None);
+    v2_queue(&persistence, ChannelId::new(channel)).unwrap()
+}
+
+fn scheduled_message(channel: u64) -> u64 {
+    8_000_000_000_000_000_000 + channel
+}
+
+async fn scheduled_at(started: tokio::time::Instant, ms: u64) {
+    tokio::time::sleep_until(started + Duration::from_millis(ms)).await;
+}
+
+async fn scheduled_snapshot(mailbox: &ChannelMailboxHandle) -> Value {
+    mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap()
+}
+
+async fn admit_scheduled(mailbox: &ChannelMailboxHandle, channel: u64) {
+    let message = scheduled_message(channel);
+    let (mut item, ticket) =
+        input_owner::routine::synthetic_original(&message.to_string(), channel, "scheduled", 7)
+            .unwrap();
+    item.queued_generation = 1;
+    let context = json!({"origin":"routine","metadata":{
+        "scheduled_message_id":"schedule", "human_input":{"origin_id":"scheduled-origin"}
+    }});
+    mailbox
+        .v2_admit_ticket_with_context(item, ticket.as_str().to_owned(), context)
+        .await
+        .expect("admit scheduled original");
+}
+
+fn scheduled_hold_drive(
+    mailbox: ChannelMailboxHandle,
+    channel: u64,
+    reads: [Screen; 3],
+) -> Arc<input_owner::drive::Drive> {
+    use input_owner::held_watch::{arm, readiness::start_clock};
+    let actor = mailbox.clone();
+    Arc::new(input_owner::drive::Drive {
+        notice: None,
+        mailbox,
+        channel,
+        handoff: Arc::new(move |front| {
+            let mailbox = actor.clone();
+            Box::pin(async move {
+                // Model an outstanding first pane read while any boot deadline could fire.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                start_clock(&mailbox, channel, &front, Screen::Unknown).await;
+                let mut rest = reads.into_iter();
+                arm(channel, Box::new(move || rest.next().unwrap_or(reads[2])));
+                mailbox
+                    .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                    .await?;
+                Err("pane read held the start".into())
+            })
+        }),
+        settled: None,
+    })
+}
+
+async fn assert_scheduled_retained(mailbox: &ChannelMailboxHandle, channel: u64) {
+    let after = scheduled_snapshot(mailbox).await;
+    assert_eq!(after["items"], json!([]), "{after}");
+    let kept = after["retained_inputs"].as_array().unwrap();
+    assert_eq!(kept.len(), 1, "{after}");
+    assert_eq!(kept[0]["input"]["original"]["text"], "scheduled");
+    assert_eq!(kept[0]["disposition"], "known_not_sent");
+    let owed = mailbox
+        .v2_request(|slot| Ok(slot.as_ref().unwrap().owed_drops()))
+        .await
+        .unwrap();
+    assert_eq!(owed.len(), 1, "{after}");
+    assert_eq!(owed[0].message_id, scheduled_message(channel));
+    assert_eq!(owed[0].outcome, crate::db::turns::TerminalOutcome::Failed);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_scheduled_start_keeps_its_cap_through_boot_when_the_pane_stays_unreadable() {
+    use crate::services::tui_input::human_frame::history::v2::Registry;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 7_272_805;
+    let _on = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel);
+    let queue = scheduled_queue(channel);
+    input_owner::drive::test_clock::pin(channel, SCHEDULED_START);
+    let started = tokio::time::Instant::now();
+    {
+        let registry = ChannelMailboxRegistry::default();
+        let mailbox = registry.handle(ChannelId::new(channel));
+        mailbox
+            .v2_adopt(queue.0.clone(), queue.1.clone())
+            .await
+            .unwrap();
+        admit_scheduled(&mailbox, channel).await;
+        mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().unwrap();
+                owner.keep_episode(&owner.front().unwrap(), SCHEDULED_START)
+            })
+            .await
+            .unwrap();
+        scheduled_at(started, 540_000).await;
+    }
+
+    scheduled_at(started, 610_000).await;
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(ChannelId::new(channel));
+    input_owner::recovery::recover(
+        &mailbox,
+        queue,
+        Registry::runtime().unwrap(),
+        None,
+        ("codex", channel, SCHEDULED_START + 610_000),
+    )
+    .await
+    .unwrap();
+    input_owner::drive::wake(scheduled_hold_drive(
+        mailbox.clone(),
+        channel,
+        [Screen::Unknown; 3],
+    ));
+    scheduled_at(started, 610_250).await;
+    let before = scheduled_snapshot(&mailbox).await;
+    assert_eq!(
+        before["items"].as_array().map(Vec::len),
+        Some(1),
+        "{before}"
+    );
+    assert_eq!(before["retained_inputs"], json!([]), "{before}");
+    scheduled_at(started, 611_000).await;
+    assert_scheduled_retained(&mailbox, channel).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_scheduled_start_reaches_its_cap_when_one_unreadable_look_precedes_pane_loss() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 7_272_806;
+    let _on = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel);
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(ChannelId::new(channel));
+    let (path, namespace) = scheduled_queue(channel);
+    mailbox.v2_adopt(path, namespace).await.unwrap();
+    admit_scheduled(&mailbox, channel).await;
+    input_owner::drive::test_clock::pin(channel, SCHEDULED_START);
+    let started = tokio::time::Instant::now();
+    input_owner::drive::wake(scheduled_hold_drive(
+        mailbox.clone(),
+        channel,
+        [Screen::ActiveTurn, Screen::Unknown, Screen::Gone],
+    ));
+    scheduled_at(started, 5_000).await;
+    let waiting = scheduled_snapshot(&mailbox).await;
+    assert!(waiting["readiness_holds"].is_null(), "{waiting}");
+    scheduled_at(started, 610_000).await;
+    assert_scheduled_retained(&mailbox, channel).await;
 }
