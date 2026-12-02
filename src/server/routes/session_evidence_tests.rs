@@ -144,11 +144,84 @@ async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
 // Category ① (#8519 RED→GREEN): a disconnected legacy key on the bound channel made every
 // GET 409, and once every row ended the newest legacy key resurfaced; ended rows are
 // never evidence (all ended → null identity), while two live rows still conflict.
+// A successful manual rebind restores evidence for the stopped session before its next turn.
 #[tokio::test]
 async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
+    use crate::services::discord::{
+        host_teardown_fixture_test_host::runtime, rest_for_test, session_locator,
+        test_fixtures::discord_http::MockDiscord,
+    };
+    use crate::services::provider::ProviderKind;
+    use axum::{body::to_bytes, extract::ConnectInfo, http::HeaderMap};
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _claude_config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "CLAUDE_CONFIG_DIR",
+        root.path(),
+    );
+    let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     seed(&pool).await;
-    let state = state(pool.clone());
+    let mut state = state(pool.clone());
+    let (shared, registry) = runtime(&pool).await;
+    let pane = "AgentDesk-claude-evidence-cc";
+    let [key, _] =
+        session_locator::candidates(None, &shared.token_hash, &ProviderKind::Claude, pane, None)
+            .expect("local rebind key");
+    sqlx::query("UPDATE sessions SET session_key = $1, last_heartbeat = NOW()")
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tmux.live(pane);
+    let (status, stop) = super::super::agents::stop_agent_turn(
+        State(state.clone()),
+        Path("evidence-agent".into()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", stop.0);
+    let body = get(State(state.clone()), Path("evidence-agent".into()))
+        .await
+        .unwrap()
+        .0;
+    assert!(body.session_key.is_none() && body.raw_provider_session_id.is_none());
+
+    let native_id = "48fdb7f3-5340-4000-8000-000000008519";
+    let projects = root.path().join("projects");
+    std::fs::create_dir(&projects).unwrap();
+    let transcript = projects.join(format!("{native_id}.jsonl"));
+    std::fs::write(
+        &transcript,
+        format!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{native_id}\"}}\n"),
+    )
+    .unwrap();
+    let discord = MockDiscord::start().await;
+    let _rest = rest_for_test(discord.http.clone());
+    state.health_registry = Some(registry);
+    let rebind = super::super::health_api::rebind_inflight_handler(
+        State(state.clone()),
+        ConnectInfo("127.0.0.1:1234".parse().unwrap()),
+        HeaderMap::new(),
+        serde_json::json!({
+            "provider": "claude", "channel_id": "1509350490461180105",
+            "tmux_session": pane, "output_path": transcript, "session_id": native_id,
+        })
+        .to_string()
+        .into(),
+    )
+    .await;
+    let status = rebind.status();
+    let bytes = to_bytes(rebind.into_body(), 1 << 20).await.unwrap();
+    let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["watcher_spawned"], true);
+    let body = get(State(state.clone()), Path("evidence-agent".into()))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(body.session_key.as_deref(), Some(key.as_str()));
+    assert_eq!(body.raw_provider_session_id.as_deref(), Some(native_id));
+
     sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'host:AgentDesk-claude-evidence-legacy', '1509350490461180105', 'disconnected', 'legacy-native')")
         .execute(&pool).await.unwrap();
     for identifier in ["evidence-agent", "1509350490461180105"] {
@@ -156,14 +229,10 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
             .await
             .unwrap()
             .0;
-        assert_eq!(
-            body.raw_provider_session_id.as_deref(),
-            Some("native-selector")
-        );
+        assert_eq!(body.raw_provider_session_id.as_deref(), Some(native_id));
     }
     // Stopping the live turn must not resurrect the ended legacy key's native ID.
-    sqlx::query("UPDATE sessions SET status = 'disconnected', raw_provider_session_id = NULL WHERE session_key = 'claude/evidence/host:AgentDesk-claude-evidence'")
-        .execute(&pool).await.unwrap();
+    crate::services::agents::query::mark_session_disconnected_pg(&pool, &key).await;
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await
         .unwrap()
