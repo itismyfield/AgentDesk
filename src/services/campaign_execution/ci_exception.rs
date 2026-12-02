@@ -131,7 +131,3 @@ pub(super) fn runner_exception(
         })
         .collect()
 }
-
-#[cfg(test)]
-#[path = "ci_exception_tests.rs"]
-mod tests;

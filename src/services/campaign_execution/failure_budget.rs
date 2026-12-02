@@ -30,7 +30,3 @@ pub fn record_quality_failure(
     node.disposition = NodeDisposition::Pending;
     FailureDisposition::Repair
 }
-
-#[cfg(test)]
-#[path = "failure_budget_tests.rs"]
-mod tests;

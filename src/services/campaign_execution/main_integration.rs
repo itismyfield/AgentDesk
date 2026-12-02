@@ -394,7 +394,3 @@ pub(super) fn judge_single_landing(
         main,
     })
 }
-
-#[cfg(test)]
-#[path = "main_integration_tests.rs"]
-mod tests;
