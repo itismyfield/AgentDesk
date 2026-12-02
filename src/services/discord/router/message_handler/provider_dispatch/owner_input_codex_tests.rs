@@ -1099,8 +1099,8 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
             } else {
                 assert!(state["readiness_holds"].is_null());
             }
-            // The timed hold is told at 30 s and 2 min, once each, and stays at 11 min; the
-            // modal's wait is told nothing.
+            // The timed hold is told at 30 s and 2 min, once each, and retained by 11 min; the
+            // modal's wait is told nothing and stays.
             let told = rig.mailbox.v2_request(|slot| {
                 let owner = slot.as_mut().ok_or("no owner")?;
                 let mut told = Vec::new();
@@ -1115,7 +1115,7 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
             });
             let told = rig.runtime.block_on(told).unwrap();
             let stages: &[u8] = if timed { &[1, 2] } else { &[] };
-            assert_eq!((told.0.as_slice(), told.1), (stages, true), "{reason}");
+            assert_eq!((told.0.as_slice(), told.1), (stages, !timed), "{reason}");
         }
     }
 }

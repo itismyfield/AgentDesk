@@ -320,10 +320,10 @@ async fn readiness_at_resolved_host(bound: bool) {
                     .front_hold()
                     .expect("a readiness hold does not require a probe")
                     .clone();
-                // The hold times the wait and is no due: nothing takes its front out there.
+                // The hold's due is its 10-minute cap.
                 assert_eq!(hold.due_at_ms - hold.started_at_ms, 600_000);
-                assert!(owner.deadline_due().is_none());
-                // Its delay notices are: 30 s and 2 min, each once, and the front stays at 11 min.
+                assert_eq!(owner.deadline_due(), Some(hold.due_at_ms));
+                // Its delay notices are: 30 s and 2 min, each once; by 11 min the cap retained it.
                 let start = hold.started_at_ms;
                 assert_eq!(owner.settle_due(), Some(start + 30_000));
                 let mut told = Vec::new();
@@ -335,7 +335,7 @@ async fn readiness_at_resolved_host(bound: bool) {
                 }
                 assert_eq!(told, [1, 2]);
                 owner.tick(start + 660_000)?;
-                assert!(same_front(&front, owner.front().as_ref()));
+                assert!(owner.front().is_none() && owner.snapshot.retained_inputs.len() == 1);
             } else {
                 assert!(owner.front_hold().is_none());
                 assert!(owner.settle_due().is_none());
