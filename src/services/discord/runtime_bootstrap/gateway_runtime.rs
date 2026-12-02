@@ -53,7 +53,10 @@ pub(super) async fn run_bot_start_gateway_runtime(
     let token_owned = token.to_string();
     let shared_clone = shared.clone();
 
-    let slash_commands = run_bot_build_slash_commands();
+    let slash_commands = (match rb_mutation_id(&[161]) {
+161 => { /* MUT_CASE 161 */ Vec::new() },
+_ => { run_bot_build_slash_commands() }
+});
     let framework = poise::Framework::builder()
         .options(run_bot_framework_options(slash_commands))
         .setup(move |ctx, _ready, framework| {
@@ -69,16 +72,31 @@ pub(super) async fn run_bot_start_gateway_runtime(
                 shared_clone,
                 health_registry_for_setup,
                 provider_for_setup,
-                token_for_ready,
+                (match rb_mutation_id(&[162]) {
+162 => { /* MUT_CASE 162 */ String::new() },
+_ => { token_for_ready }
+}),
                 token_owned,
-                startup_reconcile_remaining,
-                startup_doctor_started,
-                api_port,
+                (match rb_mutation_id(&[163]) {
+163 => { /* MUT_CASE 163 */ Arc::new(std::sync::atomic::AtomicUsize::new(1)) },
+_ => { startup_reconcile_remaining }
+}),
+                (match rb_mutation_id(&[164]) {
+164 => { /* MUT_CASE 164 */ Arc::new(std::sync::atomic::AtomicBool::new(false)) },
+_ => { startup_doctor_started }
+}),
+                (match rb_mutation_id(&[165]) {
+165 => { /* MUT_CASE 165 */ 0 },
+_ => { api_port }
+}),
             ))
         })
         .build();
 
-    let intents = discord_gateway_intents();
+    let intents = (match rb_mutation_id(&[166]) {
+166 => { /* MUT_CASE 166 */ serenity::GatewayIntents::empty() },
+_ => { discord_gateway_intents() }
+});
 
     let client = serenity::ClientBuilder::new(token, intents)
         .framework(framework)
@@ -90,13 +108,17 @@ pub(super) async fn run_bot_start_gateway_runtime(
             lease,
             &shared,
             &provider,
-            crate::utils::discord::discord_token_hash(token),
+            (match rb_mutation_id(&[167]) {
+167 => { /* MUT_CASE 167 */ String::new() },
+_ => { crate::utils::discord::discord_token_hash(token) }
+}),
             client.shard_manager.clone(),
             handback_breaker,
         )
     });
 
-    run_bot_run_gateway_backend(
+    (match rb_mutation_id(&[174]) {
+174 => { /* MUT_CASE 174 */ run_bot_run_gateway_backend(
         client,
         &provider_for_error,
         gateway_waiter,
@@ -106,15 +128,46 @@ pub(super) async fn run_bot_start_gateway_runtime(
         health_registry_for_client_start,
         api_port,
     )
-    .await;
+     },
+_ => { run_bot_run_gateway_backend(
+        client,
+        &(match rb_mutation_id(&[168]) {
+168 => { /* MUT_CASE 168 */ ProviderKind::Antigravity },
+_ => { provider_for_error }
+}),
+        (match rb_mutation_id(&[169]) {
+169 => { /* MUT_CASE 169 */ None },
+_ => { gateway_waiter }
+}),
+        (match rb_mutation_id(&[170]) {
+170 => { /* MUT_CASE 170 */ None },
+_ => { gateway_lease_task }
+}),
+        (match rb_mutation_id(&[171]) {
+171 => { /* MUT_CASE 171 */ Arc::new(std::sync::atomic::AtomicUsize::new(1)) },
+_ => { startup_reconcile_remaining_for_client_start }
+}),
+        (match rb_mutation_id(&[172]) {
+172 => { /* MUT_CASE 172 */ Arc::new(std::sync::atomic::AtomicBool::new(false)) },
+_ => { startup_doctor_started_for_client_start }
+}),
+        health_registry_for_client_start,
+        (match rb_mutation_id(&[173]) {
+173 => { /* MUT_CASE 173 */ 0 },
+_ => { api_port }
+}),
+    )
+    .await }
+});
 }
 
 /// The production framework options: slash commands, their channel guard and the event handler.
 pub(in crate::services::discord) fn run_bot_framework_options(
     commands: Vec<poise::Command<Data, Error>>,
 ) -> poise::FrameworkOptions<Data, Error> {
-    poise::FrameworkOptions {
-        commands,
+    (match rb_mutation_id(&[175]) {
+175 => { /* MUT_CASE 175 */ poise::FrameworkOptions {
+        commands: Vec::new(),
         command_check: Some(|ctx| Box::pin(command_guard::check(ctx))),
         event_handler: |framework, event| {
             let ctx = framework.serenity_context;
@@ -124,17 +177,76 @@ pub(in crate::services::discord) fn run_bot_framework_options(
             ))
         },
         ..Default::default()
-    }
+    } },
+_ => { poise::FrameworkOptions {
+        commands,
+        command_check: (match rb_mutation_id(&[177]) {
+177 => { /* MUT_CASE 177 */ None },
+_ => { Some(|ctx| Box::pin((match rb_mutation_id(&[176]) {
+176 => { /* MUT_CASE 176 */ async { Ok(false) } },
+_ => { command_guard::check(ctx) }
+}))) }
+}),
+        event_handler: |framework, event| {
+            let ctx = framework.serenity_context;
+            Box::pin(crate::logging::intake_stage::gateway(
+                (match rb_mutation_id(&[178]) {
+178 => { /* MUT_CASE 178 */ None },
+_ => { inbound_message_id(ctx, event) }
+}),
+                handle_event(ctx, event, framework.user_data),
+            ))
+        },
+        ..Default::default()
+    } }
+})
 }
 
 /// The id of a message event not authored by this bot, which the intake stage lines follow.
 fn inbound_message_id(ctx: &serenity::Context, event: &serenity::FullEvent) -> Option<u64> {
-    match event {
+    (match rb_mutation_id(&[179]) {
+179 => { /* MUT_CASE 179 */ match event {
         serenity::FullEvent::Message { new_message }
-            if new_message.author.id != ctx.cache.current_user().id =>
+            if new_message.author.id == ctx.cache.current_user().id =>
         {
             Some(new_message.id.get())
         }
         _ => None,
+    } },
+_ => { match event {
+        serenity::FullEvent::Message { new_message }
+            if new_message.author.id != ctx.cache.current_user().id =>
+        {
+            Some((match rb_mutation_id(&[180]) {
+180 => { /* MUT_CASE 180 */ new_message.author.id },
+_ => { new_message.id }
+}).get())
+        }
+        _ => None,
+    } }
+})
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
     }
+    *id
 }

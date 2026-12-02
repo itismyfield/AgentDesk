@@ -22,10 +22,22 @@ pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &P
         return;
     };
     let stale_cards = restore_queued_and_inflight_work(&http, shared, provider).await;
-    delete_stale_queued_placeholder_cards(&http, shared, &stale_cards).await;
-    complete_active_reconcile(shared).await;
-    spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
-    spawns::run_bot_spawn_queue_exit_clear_retry(shared);
+    match rb_mutation_id(&[401]) {
+401 => { /* MUT_CASE 401 */ if false { delete_stale_queued_placeholder_cards(&http, shared, &stale_cards).await; } },
+_ => { delete_stale_queued_placeholder_cards(&http, shared, &stale_cards).await; }
+};
+    match rb_mutation_id(&[402]) {
+402 => { /* MUT_CASE 402 */ if false { complete_active_reconcile(shared).await; } },
+_ => { complete_active_reconcile(shared).await; }
+};
+    match rb_mutation_id(&[403]) {
+403 => { /* MUT_CASE 403 */ if false { spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone()); } },
+_ => { spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone()); }
+};
+    match rb_mutation_id(&[404]) {
+404 => { /* MUT_CASE 404 */ if false { spawns::run_bot_spawn_queue_exit_clear_retry(shared); } },
+_ => { spawns::run_bot_spawn_queue_exit_clear_retry(shared); }
+};
 }
 
 pub(super) async fn restore_queued_and_inflight_work(
@@ -33,7 +45,10 @@ pub(super) async fn restore_queued_and_inflight_work(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
-    agy_shadow::observe(http, provider).await;
+    match rb_mutation_id(&[405]) {
+405 => { /* MUT_CASE 405 */ if false { agy_shadow::observe(http, provider).await; } },
+_ => { agy_shadow::observe(http, provider).await; }
+};
     let (stale_cards, held) = restore_and_hold(http, shared, provider).await;
     #[cfg(unix)]
     {
@@ -50,11 +65,20 @@ pub(super) async fn restore_queued_and_inflight_work(
             tracing::warn!(%error, "herdr consent recovery kept inputs held; server boot continues");
         }
     }
-    held::spawn_retries(http, shared, provider, held);
+    match rb_mutation_id(&[406]) {
+406 => { /* MUT_CASE 406 */ if false { held::spawn_retries(http, shared, provider, held); } },
+_ => { held::spawn_retries(http, shared, provider, held); }
+};
     // A V2 queue survives the restart in its owner's file: re-adopted, settled, then driven.
     #[cfg(unix)]
-    for channel in crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash) {
-        super::super::router::message_handler::owner_recover(shared, channel).await;
+    for channel in (match rb_mutation_id(&[407]) {
+407 => { /* MUT_CASE 407 */ (crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash)).into_iter().skip(1) },
+_ => { crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash) }
+}) {
+        match rb_mutation_id(&[408]) {
+408 => { /* MUT_CASE 408 */ if false { super::super::router::message_handler::owner_recover(shared, channel).await; } },
+_ => { super::super::router::message_handler::owner_recover(shared, channel).await; }
+};
     }
     stale_cards
 }
@@ -111,7 +135,10 @@ async fn restore_and_hold(
             .role_overrides
             .insert(marker.channel_id, alt_channel_id);
     }
-    if !restored_overrides.is_empty() {
+    if !(match rb_mutation_id(&[409]) {
+409 => { /* MUT_CASE 409 */ (!restored_overrides.is_empty()) },
+_ => { restored_overrides.is_empty() }
+}) {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
             "  [{ts}] 📋 FLUSH: restored {} dispatch_role_override(s) from queue snapshots",
@@ -139,7 +166,10 @@ async fn restore_and_hold(
             // so a live reconcile-window `Enqueue` can no longer be lost
             // between an out-of-actor snapshot and a blind replace.
             let mut allowed_items: Vec<Intervention> = Vec::with_capacity(items.len());
-            for item in items {
+            for item in (match rb_mutation_id(&[410]) {
+410 => { /* MUT_CASE 410 */ (items).into_iter().skip(1) },
+_ => { items }
+}) {
                 if super::is_allowed_turn_sender(
                     &allowed_bot_ids_for_restore,
                     announce_bot_id_for_restore,
@@ -149,11 +179,17 @@ async fn restore_and_hold(
                 ) {
                     allowed_items.push(item);
                 } else {
-                    skipped_sender += 1;
+                    skipped_sender += (match rb_mutation_id(&[411]) {
+411 => { /* MUT_CASE 411 */ 2 },
+_ => { 1 }
+});
                 }
             }
             let allowed_count = allowed_items.len();
-            if allowed_count == 0 {
+            if allowed_count == (match rb_mutation_id(&[412]) {
+412 => { /* MUT_CASE 412 */ 1 },
+_ => { 0 }
+}) {
                 continue;
             }
             let candidates = allowed_items.clone();
@@ -215,13 +251,19 @@ async fn restore_and_hold(
     held::pause_after_queue_merges().await;
     restore_inflight_turns(http, shared, provider).await;
 
-    if !restored_dispatch_markers.is_empty() {
+    if !(match rb_mutation_id(&[413]) {
+413 => { /* MUT_CASE 413 */ (!restored_dispatch_markers.is_empty()) },
+_ => { restored_dispatch_markers.is_empty() }
+}) {
         let mut added = 0usize;
         let mut skipped_unowned = 0usize;
         let mut skipped_sender = 0usize;
         let mut skipped_duplicate = 0usize;
         let mut skipped_persist_error = 0usize;
-        for marker in restored_dispatch_markers {
+        for marker in (match rb_mutation_id(&[414]) {
+414 => { /* MUT_CASE 414 */ (restored_dispatch_markers).into_iter().skip(1) },
+_ => { restored_dispatch_markers }
+}) {
             if !matches!(
                 resolve_runtime_channel_binding_status(http, marker.channel_id).await,
                 RuntimeChannelBindingStatus::Owned
@@ -252,7 +294,10 @@ async fn restore_and_hold(
             let (result, installed) =
                 held::guarded_merge(shared, provider, channel_id, already, merge).await;
             if let Some(error) = result.persistence_error {
-                skipped_persist_error += 1;
+                skipped_persist_error += (match rb_mutation_id(&[415]) {
+415 => { /* MUT_CASE 415 */ 2 },
+_ => { 1 }
+});
                 let stale = &mut stale_cards_to_delete;
                 let entry = held::hold(&mut held, stale, channel_id, &error, installed);
                 entry.marker = Some(candidate);
@@ -261,8 +306,14 @@ async fn restore_and_hold(
                     "  [{ts}] 📋 FLUSH: persist failed merging restored dispatch marker for channel {}: {error}",
                     channel_id
                 );
-            } else if result.absorbed == 0 {
-                skipped_duplicate += 1;
+            } else if result.absorbed == (match rb_mutation_id(&[416]) {
+416 => { /* MUT_CASE 416 */ 1 },
+_ => { 0 }
+}) {
+                skipped_duplicate += (match rb_mutation_id(&[417]) {
+417 => { /* MUT_CASE 417 */ 2 },
+_ => { 1 }
+});
             } else {
                 added += result.absorbed;
             }
@@ -283,7 +334,10 @@ async fn restore_and_hold(
         super::queued_placeholders_store::load_queued_placeholders(provider, &shared.token_hash);
     // A held channel's undecided owners are not judged by the queued-only filter here.
     restored_queued_placeholders.retain(|(channel_id, _), _| !held.contains_key(channel_id));
-    if !restored_queued_placeholders.is_empty() {
+    if !(match rb_mutation_id(&[418]) {
+418 => { /* MUT_CASE 418 */ (!restored_queued_placeholders.is_empty()) },
+_ => { restored_queued_placeholders.is_empty() }
+}) {
         let observed = super::queued_placeholders::observe_live_queue_message_ids(shared).await;
         // A channel whose actor never answered has no measured queue to judge its cards against.
         let (unmeasured, judged): (std::collections::HashMap<_, _>, _) =
@@ -334,11 +388,41 @@ mod consent_tests;
 
 /// Opens intake only after this active runtime restored its queues and inflight work.
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
-    mark_reconcile_complete(shared);
+    match rb_mutation_id(&[419]) {
+419 => { /* MUT_CASE 419 */ if false { mark_reconcile_complete(shared); } },
+_ => { mark_reconcile_complete(shared); }
+};
     #[cfg(unix)]
     for channel in
         crate::services::turn_orchestrator::v2_channels(&shared.provider, &shared.token_hash)
     {
-        super::super::router::wake_installed_owner(shared, channel).await;
+        match rb_mutation_id(&[420]) {
+420 => { /* MUT_CASE 420 */ if false { super::super::router::wake_installed_owner(shared, channel).await; } },
+_ => { super::super::router::wake_installed_owner(shared, channel).await; }
+};
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

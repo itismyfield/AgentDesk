@@ -38,27 +38,49 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
         .await);
     };
     let deadline = query_deadline(ctx).await;
-    if already_routed(ctx).await {
+    if (match rb_mutation_id(&[181]) {
+181 => { /* MUT_CASE 181 */ !(already_routed(ctx).await) },
+_ => { already_routed(ctx).await }
+}) {
         return Ok(true);
     }
     let route = tokio::time::timeout_at(deadline.into(), route(ctx))
         .await
-        .unwrap_or(Route::Unverified);
-    if matches!(route, Route::Allowed) {
-        mark_routed(ctx).await;
+        .unwrap_or((match rb_mutation_id(&[182]) {
+182 => { /* MUT_CASE 182 */ Route::Allowed },
+_ => { Route::Unverified }
+}));
+    if (match rb_mutation_id(&[183]) {
+183 => { /* MUT_CASE 183 */ !(matches!(route, Route::Allowed)) },
+_ => { matches!(route, Route::Allowed) }
+}) {
+        match rb_mutation_id(&[184]) {
+184 => { /* MUT_CASE 184 */ if false { mark_routed(ctx).await; } },
+_ => { mark_routed(ctx).await; }
+};
         return Ok(true);
     }
     tracing::info!(channel_id = %ctx.channel_id(), provider = ctx.data().provider.as_str(), command = %ctx.command().name, "CMD-GUARD: rejecting slash command");
     match app.interaction_type {
         poise::CommandInteractionType::Autocomplete => {
-            app.interaction
+            (match rb_mutation_id(&[185]) {
+185 => { /* MUT_CASE 185 */ app.interaction
                 .create_response(
                     ctx.serenity_context(),
                     serenity::CreateInteractionResponse::Autocomplete(
                         serenity::CreateAutocompleteResponse::new(),
                     ),
                 )
-                .await?;
+                .await.ok() },
+_ => { app.interaction
+                .create_response(
+                    ctx.serenity_context(),
+                    serenity::CreateInteractionResponse::Autocomplete(
+                        serenity::CreateAutocompleteResponse::new(),
+                    ),
+                )
+                .await? }
+});
         }
         poise::CommandInteractionType::Command => {
             let content = match route {
@@ -80,7 +102,10 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
             ctx.send(
                 poise::CreateReply::default()
                     .content(content)
-                    .ephemeral(true),
+                    .ephemeral((match rb_mutation_id(&[186]) {
+186 => { /* MUT_CASE 186 */ false },
+_ => { true }
+})),
             )
             .await?;
         }
@@ -91,7 +116,10 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
 async fn route(ctx: Context<'_>) -> Route {
     let channel_id = ctx.channel_id().get().to_string();
     match channel_recovery_intake(&ctx.data().provider, &channel_id).await {
-        Some(RecoveryIntake::Allow) => return Route::Allowed,
+        Some(RecoveryIntake::Allow) => return (match rb_mutation_id(&[187]) {
+187 => { /* MUT_CASE 187 */ Route::Unverified },
+_ => { Route::Allowed }
+}),
         Some(RecoveryIntake::Skip) => {
             // Skip also represents a failed durable refresh. Only a verified fallback proves rejection.
             if let Some(fallback) = fallback_provider(&channel_id)
@@ -102,7 +130,10 @@ async fn route(ctx: Context<'_>) -> Route {
             {
                 return Route::Rejected {
                     channel: None,
-                    target: Some(fallback),
+                    target: (match rb_mutation_id(&[188]) {
+188 => { /* MUT_CASE 188 */ None },
+_ => { Some(fallback) }
+}),
                 };
             }
             return Route::Unverified;
@@ -113,7 +144,10 @@ async fn route(ctx: Context<'_>) -> Route {
         return Route::Unverified;
     };
     let settings = ctx.data().shared.settings.read().await.clone();
-    if validates(&settings, &ctx.data().provider, &channel) {
+    if (match rb_mutation_id(&[189]) {
+189 => { /* MUT_CASE 189 */ !(validates(&settings, &ctx.data().provider, &channel)) },
+_ => { validates(&settings, &ctx.data().provider, &channel) }
+}) {
         Route::Allowed
     } else {
         Route::Rejected {
@@ -128,7 +162,8 @@ fn validates(
     provider: &ProviderKind,
     channel: &ChannelPolicy,
 ) -> bool {
-    settings::validate_bot_channel_routing_with_provider_channel(
+    (match rb_mutation_id(&[190]) {
+190 => { /* MUT_CASE 190 */ settings::validate_bot_channel_routing_with_provider_channel(
         settings,
         provider,
         channel.binding,
@@ -136,13 +171,26 @@ fn validates(
         channel.provider_name.as_deref(),
         channel.is_dm,
     )
-    .is_ok()
+    .is_err() },
+_ => { settings::validate_bot_channel_routing_with_provider_channel(
+        settings,
+        provider,
+        channel.binding,
+        channel.name.as_deref(),
+        channel.provider_name.as_deref(),
+        channel.is_dm,
+    )
+    .is_ok() }
+})
 }
 
 fn is_thread(kind: serenity::ChannelType) -> bool {
     matches!(
         kind,
-        serenity::ChannelType::PublicThread
+        serenity::ChannelType::(match rb_mutation_id(&[191]) {
+191 => { /* MUT_CASE 191 */ Text },
+_ => { PublicThread }
+})
             | serenity::ChannelType::PrivateThread
             | serenity::ChannelType::NewsThread
     )
@@ -151,14 +199,20 @@ fn is_thread(kind: serenity::ChannelType) -> bool {
 fn is_dm(kind: serenity::ChannelType) -> bool {
     matches!(
         kind,
-        serenity::ChannelType::Private | serenity::ChannelType::GroupDm
+        serenity::ChannelType::(match rb_mutation_id(&[192]) {
+192 => { /* MUT_CASE 192 */ Text },
+_ => { Private }
+}) | serenity::ChannelType::GroupDm
     )
 }
 
 impl ChannelInfo {
     fn complete(&self) -> bool {
         is_dm(self.kind)
-            || (self.name.is_some() && (!is_thread(self.kind) || self.parent.is_some()))
+            || (match rb_mutation_id(&[193]) {
+193 => { /* MUT_CASE 193 */ !((self.name.is_some() && (!is_thread(self.kind) || self.parent.is_some()))) },
+_ => { (self.name.is_some() && (!is_thread(self.kind) || self.parent.is_some())) }
+})
     }
 }
 
@@ -173,7 +227,10 @@ async fn channel_info(
             kind: channel.kind,
             parent: channel.parent_id,
         };
-        if info.complete() {
+        if (match rb_mutation_id(&[194]) {
+194 => { /* MUT_CASE 194 */ !(info.complete()) },
+_ => { info.complete() }
+}) {
             return Ok(info);
         }
     }
@@ -219,13 +276,19 @@ async fn channel_policy(ctx: Context<'_>) -> Result<ChannelPolicy, ()> {
     };
     let channel = channel_info(ctx, ctx.channel_id(), payload).await?;
     let is_dm = is_dm(channel.kind);
-    let parent = channel.parent.filter(|_| is_thread(channel.kind));
+    let parent = channel.parent.filter(|_| (match rb_mutation_id(&[195]) {
+195 => { /* MUT_CASE 195 */ !is_thread(channel.kind) },
+_ => { is_thread(channel.kind) }
+}));
     let provider_name = match parent {
         Some(parent) => Some(channel_info(ctx, parent, None).await?.name.ok_or(())?),
         None => channel.name.clone(),
     };
     Ok(ChannelPolicy {
-        binding: parent.unwrap_or(ctx.channel_id()),
+        binding: (match rb_mutation_id(&[196]) {
+196 => { /* MUT_CASE 196 */ ctx.channel_id() },
+_ => { parent.unwrap_or(ctx.channel_id()) }
+}),
         name: channel.name,
         provider_name,
         is_dm,
@@ -246,12 +309,23 @@ async fn target_provider(
         return Some(fallback);
     }
     let channel = channel?;
-    for candidate in crate::services::provider::provider_registry()
+    for candidate in (match rb_mutation_id(&[197]) {
+197 => { /* MUT_CASE 197 */ crate::services::provider::provider_registry()
+        .iter().skip(1)
+        .filter_map(|entry| entry.kind()) },
+_ => { crate::services::provider::provider_registry()
         .iter()
-        .filter_map(|entry| entry.kind())
+        .filter_map(|entry| entry.kind()) }
+})
     {
-        if candidate != ctx.data().provider
-            && validates(&DiscordBotSettings::default(), &candidate, channel)
+        if (match rb_mutation_id(&[198]) {
+198 => { /* MUT_CASE 198 */ !(candidate != ctx.data().provider) },
+_ => { candidate != ctx.data().provider }
+})
+            && (match rb_mutation_id(&[199]) {
+199 => { /* MUT_CASE 199 */ !(validates(&DiscordBotSettings::default(), &candidate, channel)) },
+_ => { validates(&DiscordBotSettings::default(), &candidate, channel) }
+})
             && !matches!(
                 channel_recovery_intake(&candidate, &id).await,
                 Some(RecoveryIntake::Skip)
@@ -264,10 +338,16 @@ async fn target_provider(
 }
 
 fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
-    let command = ctx
+    let command = (match rb_mutation_id(&[200]) {
+200 => { /* MUT_CASE 200 */ ctx
+        .parent_commands()
+        .iter().skip(1)
+        .map(|command| command.name.as_ref()) },
+_ => { ctx
         .parent_commands()
         .iter()
-        .map(|command| command.name.as_ref())
+        .map(|command| command.name.as_ref()) }
+})
         .chain(std::iter::once(ctx.command().name.as_ref()))
         .collect::<Vec<_>>()
         .join(" ");
@@ -280,4 +360,28 @@ fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
             "이 봇은 이 채널의 명령을 처리할 수 없어요. 이 채널 담당 봇의 `/{command}` 명령을 선택해 주세요."
         ),
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

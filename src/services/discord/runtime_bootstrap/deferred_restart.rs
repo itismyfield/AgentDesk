@@ -36,7 +36,10 @@ impl DeferredRestartCancellationGuard {
             shared,
             root,
             nonce,
-            armed: true,
+            armed: (match rb_mutation_id(&[41]) {
+41 => { /* MUT_CASE 41 */ false },
+_ => { true }
+}),
         }
     }
 
@@ -45,7 +48,10 @@ impl DeferredRestartCancellationGuard {
     }
 
     pub(super) fn disarm(&mut self) {
-        self.armed = false;
+        self.armed = (match rb_mutation_id(&[42]) {
+42 => { /* MUT_CASE 42 */ true },
+_ => { false }
+});
     }
 }
 
@@ -74,10 +80,16 @@ impl Drop for DeferredRestartCancellationGuard {
         // #5254 D4④ + §E8.1/§E8.5: commit and abort are exclusive from the point
         // of no return onward, and the helper above — not the latch alone — is
         // what says we are past it. Returning early is what disarming means here.
-        if !self.armed || restart_commit_is_proven(&self.root, &self.nonce) {
+        if (match rb_mutation_id(&[43]) {
+43 => { /* MUT_CASE 43 */ !(!self.armed || restart_commit_is_proven(&self.root, &self.nonce)) },
+_ => { !self.armed || restart_commit_is_proven(&self.root, &self.nonce) }
+}) {
             return;
         }
-        if self.cancelled() || restart_request_matches(&self.root, "restart_pending", &self.nonce) {
+        if (match rb_mutation_id(&[44]) {
+44 => { /* MUT_CASE 44 */ !(self.cancelled() || restart_request_matches(&self.root, "restart_pending", &self.nonce)) },
+_ => { self.cancelled() || restart_request_matches(&self.root, "restart_pending", &self.nonce) }
+}) {
             rollback_deferred_restart(&self.shared);
         }
     }
@@ -87,8 +99,14 @@ impl Drop for DeferredRestartCancellationGuard {
 /// per-provider CAS gives exactly one poller permission to wait, persist, and
 /// consume that provider's shutdown-barrier slot.
 pub(super) fn begin_deferred_restart(shared: &SharedData) -> Option<DeferredRestartPermit> {
-    shared.restart.intake_worker_lifecycle.fence_admission();
-    shared.restart.legacy_deferred_begin();
+    match rb_mutation_id(&[45]) {
+45 => { /* MUT_CASE 45 */ if false { shared.restart.intake_worker_lifecycle.fence_admission(); } },
+_ => { shared.restart.intake_worker_lifecycle.fence_admission(); }
+};
+    match rb_mutation_id(&[46]) {
+46 => { /* MUT_CASE 46 */ if false { shared.restart.legacy_deferred_begin(); } },
+_ => { shared.restart.legacy_deferred_begin(); }
+};
     shared
         .restart
         .shutdown_counted
@@ -109,12 +127,18 @@ pub(super) async fn prepare_deferred_restart(
         .intake_worker_lifecycle
         .wait_until_drained()
         .await;
-    if guard.cancelled() {
+    if (match rb_mutation_id(&[47]) {
+47 => { /* MUT_CASE 47 */ !(guard.cancelled()) },
+_ => { guard.cancelled() }
+}) {
         return None;
     }
     // `restart_pending` is the health-visible acknowledgement consumed by the
     // wrapper. Publish it only after an accepted tick has fully executed.
-    shared.restart.legacy_deferred_ack();
+    match rb_mutation_id(&[48]) {
+48 => { /* MUT_CASE 48 */ if false { shared.restart.legacy_deferred_ack(); } },
+_ => { shared.restart.legacy_deferred_ack(); }
+};
     Some((permit, guard))
 }
 
@@ -122,7 +146,10 @@ pub(super) fn finish_deferred_restart(shared: &SharedData, _permit: DeferredRest
     let is_final = shared
         .restart
         .shutdown_remaining
-        .fetch_sub(1, Ordering::AcqRel)
+        .fetch_sub((match rb_mutation_id(&[49]) {
+49 => { /* MUT_CASE 49 */ 2 },
+_ => { 1 }
+}), Ordering::AcqRel)
         == 1;
     shared
         .restart
@@ -143,7 +170,10 @@ pub(super) fn commit_deferred_restart_sentinel(
     nonce: &str,
     guard: &DeferredRestartCancellationGuard,
 ) -> std::io::Result<bool> {
-    if guard.cancelled() || !restart_request_matches(root, "restart_pending", nonce) {
+    if (match rb_mutation_id(&[50]) {
+50 => { /* MUT_CASE 50 */ !(guard.cancelled() || !restart_request_matches(root, "restart_pending", nonce)) },
+_ => { guard.cancelled() || !restart_request_matches(root, "restart_pending", nonce) }
+}) {
         return Ok(false);
     }
     let body = format!(
@@ -151,7 +181,10 @@ pub(super) fn commit_deferred_restart_sentinel(
         provider.as_str(),
         chrono::Utc::now().to_rfc3339()
     );
-    publish_restart_terminal(root, nonce, &body, runtime_store::PARENT_DIR_FSYNC_FLUSHES)?;
+    match rb_mutation_id(&[51]) {
+51 => { /* MUT_CASE 51 */ if false { publish_restart_terminal(root, nonce, &body, runtime_store::PARENT_DIR_FSYNC_FLUSHES)?; } },
+_ => { publish_restart_terminal(root, nonce, &body, runtime_store::PARENT_DIR_FSYNC_FLUSHES)?; }
+};
     Ok(true)
 }
 
@@ -161,8 +194,14 @@ pub(super) fn commit_deferred_restart_sentinel(
 /// other request can spell that name — and it repeats harmlessly.
 pub(super) fn identity_safe_dispose_restart_marker(root: &std::path::Path, nonce: &str) {
     let disposed = format!(".restart_pending.dispose.{}", uuid::Uuid::new_v4());
-    if std::fs::rename(root.join("restart_pending"), root.join(&disposed)).is_ok() {
-        restore_foreign_disposed_marker(root, &disposed, nonce);
+    if (match rb_mutation_id(&[52]) {
+52 => { /* MUT_CASE 52 */ std::fs::rename(root.join("restart_pending"), root.join(&disposed)).is_err() },
+_ => { std::fs::rename(root.join("restart_pending"), root.join(&disposed)).is_ok() }
+}) {
+        match rb_mutation_id(&[53]) {
+53 => { /* MUT_CASE 53 */ if false { restore_foreign_disposed_marker(root, &disposed, nonce); } },
+_ => { restore_foreign_disposed_marker(root, &disposed, nonce); }
+};
     }
     if let Some(identity) = restart_request_artifact_path(root, "restart_pending", nonce) {
         let _ = std::fs::remove_file(identity);
@@ -178,8 +217,14 @@ pub(super) fn identity_safe_dispose_restart_marker(root: &std::path::Path, nonce
 /// and what will name it `restart-lease-lost` once S3a/S4 land.
 pub(super) fn restore_foreign_disposed_marker(root: &std::path::Path, disposed: &str, nonce: &str) {
     let path = root.join(disposed);
-    if restart_request_matches(root, disposed, nonce)
-        || std::fs::hard_link(&path, root.join("restart_pending")).is_ok()
+    if (match rb_mutation_id(&[54]) {
+54 => { /* MUT_CASE 54 */ !(restart_request_matches(root, disposed, nonce)) },
+_ => { restart_request_matches(root, disposed, nonce) }
+})
+        || (match rb_mutation_id(&[55]) {
+55 => { /* MUT_CASE 55 */ std::fs::hard_link(&path, root.join("restart_pending")).is_err() },
+_ => { std::fs::hard_link(&path, root.join("restart_pending")).is_ok() }
+})
     {
         let _ = std::fs::remove_file(&path);
         return;
@@ -205,24 +250,63 @@ fn release_deferred_restart_ownership(shared: &SharedData) {
         shared
             .restart
             .shutdown_remaining
-            .fetch_add(1, Ordering::AcqRel);
+            .fetch_add((match rb_mutation_id(&[56]) {
+56 => { /* MUT_CASE 56 */ 2 },
+_ => { 1 }
+}), Ordering::AcqRel);
     }
 }
 
 pub(super) fn rollback_deferred_restart(shared: &SharedData) {
-    shared.restart.intake_worker_lifecycle.unfence_admission();
-    shared.restart.legacy_deferred_rollback();
-    release_deferred_restart_ownership(shared);
+    match rb_mutation_id(&[57]) {
+57 => { /* MUT_CASE 57 */ if false { shared.restart.intake_worker_lifecycle.unfence_admission(); } },
+_ => { shared.restart.intake_worker_lifecycle.unfence_admission(); }
+};
+    match rb_mutation_id(&[58]) {
+58 => { /* MUT_CASE 58 */ if false { shared.restart.legacy_deferred_rollback(); } },
+_ => { shared.restart.legacy_deferred_rollback(); }
+};
+    match rb_mutation_id(&[59]) {
+59 => { /* MUT_CASE 59 */ if false { release_deferred_restart_ownership(shared); } },
+_ => { release_deferred_restart_ownership(shared); }
+};
 }
 
 /// Release only the stale poller's per-provider barrier ownership. A newer
 /// restart nonce inherits the process-wide admission fence and restart flags;
 /// clearing those here would reopen intake underneath the new owner.
 pub(super) fn handoff_superseded_restart(shared: &SharedData) {
-    release_deferred_restart_ownership(shared);
+    match rb_mutation_id(&[60]) {
+60 => { /* MUT_CASE 60 */ if false { release_deferred_restart_ownership(shared); } },
+_ => { release_deferred_restart_ownership(shared); }
+};
 }
 
 pub(super) fn restart_request_is_superseded(root: &std::path::Path, nonce: &str) -> bool {
     let marker = root.join("restart_pending");
     marker.exists() && !restart_request_matches(root, "restart_pending", nonce)
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

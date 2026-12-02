@@ -57,12 +57,24 @@ pub(in crate::services::discord) fn filter_restored_queued_placeholders(
         let in_live_queue = live_queue_ids
             .get(&channel_id)
             .map(|ids| ids.contains(&user_msg_id.get()))
-            .unwrap_or(false);
-        if in_live_queue {
+            .unwrap_or((match rb_mutation_id(&[381]) {
+381 => { /* MUT_CASE 381 */ true },
+_ => { false }
+}));
+        if (match rb_mutation_id(&[382]) {
+382 => { /* MUT_CASE 382 */ !(in_live_queue) },
+_ => { in_live_queue }
+}) {
             live.push(((channel_id, user_msg_id), placeholder_msg_id));
         } else {
-            stale_count += 1;
-            channels_with_stale.insert(channel_id);
+            stale_count += (match rb_mutation_id(&[383]) {
+383 => { /* MUT_CASE 383 */ 2 },
+_ => { 1 }
+});
+            match rb_mutation_id(&[384]) {
+384 => { /* MUT_CASE 384 */ if false { channels_with_stale.insert(channel_id); } },
+_ => { channels_with_stale.insert(channel_id); }
+};
             // codex review round-7 P2 (#1332): retain the tuple so the
             // bootstrap caller can issue a best-effort
             // `delete_message` after the disk rewrite. Round-6 dropped
@@ -106,7 +118,10 @@ pub(in crate::services::discord) async fn delete_stale_queued_placeholder_cards(
     stale_cards: &[(ChannelId, MessageId, MessageId)],
 ) {
     let deleter = SerenityStalePlaceholderDeleter { http: http.clone() };
-    delete_stale_queued_placeholder_cards_with(&deleter, shared, stale_cards).await;
+    match rb_mutation_id(&[385]) {
+385 => { /* MUT_CASE 385 */ if false { delete_stale_queued_placeholder_cards_with(&deleter, shared, stale_cards).await; } },
+_ => { delete_stale_queued_placeholder_cards_with(&deleter, shared, stale_cards).await; }
+};
 }
 
 pub(in crate::services::discord) use crate::services::discord::placeholder_controller::queued_card_gate::StalePlaceholderDeleter;
@@ -136,7 +151,10 @@ pub(in crate::services::discord) async fn delete_stale_queued_placeholder_cards_
     shared: &SharedData,
     stale_cards: &[(ChannelId, MessageId, MessageId)],
 ) {
-    if stale_cards.is_empty() {
+    if (match rb_mutation_id(&[386]) {
+386 => { /* MUT_CASE 386 */ !(stale_cards.is_empty()) },
+_ => { stale_cards.is_empty() }
+}) {
         return;
     }
     let mut deleted = 0usize;
@@ -155,14 +173,20 @@ pub(in crate::services::discord) async fn delete_stale_queued_placeholder_cards_
         .await
         {
             QueuedCardDisposition::Preserved { .. } | QueuedCardDisposition::Unmeasured => {
-                preserved += 1;
+                preserved += (match rb_mutation_id(&[387]) {
+387 => { /* MUT_CASE 387 */ 2 },
+_ => { 1 }
+});
                 continue;
             }
             QueuedCardDisposition::Released(teardown) => teardown,
         };
         match queued_card_gate::teardown_via_deleter(shared, deleter, teardown).await {
             Ok(_) => {
-                deleted += 1;
+                deleted += (match rb_mutation_id(&[388]) {
+388 => { /* MUT_CASE 388 */ 2 },
+_ => { 1 }
+});
                 tracing::debug!(
                     channel_id = channel_id.get(),
                     placeholder_msg_id = placeholder_msg_id.get(),
@@ -170,7 +194,10 @@ pub(in crate::services::discord) async fn delete_stale_queued_placeholder_cards_
                 );
             }
             Err(error) => {
-                failed += 1;
+                failed += (match rb_mutation_id(&[389]) {
+389 => { /* MUT_CASE 389 */ 2 },
+_ => { 1 }
+});
                 tracing::warn!(
                     channel_id = channel_id.get(),
                     placeholder_msg_id = placeholder_msg_id.get(),
@@ -209,14 +236,26 @@ pub(in crate::services::discord) async fn observe_live_queue_message_ids(
         .mailboxes
         .try_snapshot_all_observed(std::iter::empty())
         .await;
-    for (channel_id, snapshot) in snapshots {
+    for (channel_id, snapshot) in (match rb_mutation_id(&[390]) {
+390 => { /* MUT_CASE 390 */ (snapshots).into_iter().skip(1) },
+_ => { snapshots }
+}) {
         let Ok(snapshot) = snapshot else {
-            observation.unmeasured.insert(channel_id);
+            match rb_mutation_id(&[391]) {
+391 => { /* MUT_CASE 391 */ if false { observation.unmeasured.insert(channel_id); } },
+_ => { observation.unmeasured.insert(channel_id); }
+};
             continue;
         };
         let ids = queued_message_ids(&snapshot);
-        if !ids.is_empty() {
-            observation.ids.insert(channel_id, ids);
+        if !(match rb_mutation_id(&[392]) {
+392 => { /* MUT_CASE 392 */ (!ids.is_empty()) },
+_ => { ids.is_empty() }
+}) {
+            match rb_mutation_id(&[393]) {
+393 => { /* MUT_CASE 393 */ if false { observation.ids.insert(channel_id, ids); } },
+_ => { observation.ids.insert(channel_id, ids); }
+};
         }
     }
     observation
@@ -246,14 +285,26 @@ pub(in crate::services::discord) async fn install_restored_queued_placeholders(
     channels_with_stale: &std::collections::HashSet<ChannelId>,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
     let mut by_channel = std::collections::HashMap::<_, Vec<_>>::new();
-    for ((channel, owner), card) in live {
-        by_channel.entry(channel).or_default().push((owner, card));
+    for ((channel, owner), card) in (match rb_mutation_id(&[394]) {
+394 => { /* MUT_CASE 394 */ (live).into_iter().skip(1) },
+_ => { live }
+}) {
+        match rb_mutation_id(&[395]) {
+395 => { /* MUT_CASE 395 */ if false { by_channel.entry(channel).or_default().push((owner, card)); } },
+_ => { by_channel.entry(channel).or_default().push((owner, card)); }
+};
     }
-    for channel in channels_with_stale {
+    for channel in (match rb_mutation_id(&[396]) {
+396 => { /* MUT_CASE 396 */ (channels_with_stale).into_iter().skip(1) },
+_ => { channels_with_stale }
+}) {
         by_channel.entry(*channel).or_default();
     }
     let mut uninstalled = Vec::new();
-    for (channel, rows) in by_channel {
+    for (channel, rows) in (match rb_mutation_id(&[397]) {
+397 => { /* MUT_CASE 397 */ (by_channel).into_iter().skip(1) },
+_ => { by_channel }
+}) {
         let lock = shared.queued_placeholders_persist_lock(channel);
         let _guard = lock.lock_owned().await;
         let (_, refused) = install_channel_rows_locked(shared, channel, rows, true).await;
@@ -279,7 +330,10 @@ pub(in crate::services::discord) async fn install_channel_rows_locked(
         false => None,
     };
     let (mut installed, mut uninstalled) = (Vec::new(), Vec::new());
-    for (owner, card) in rows {
+    for (owner, card) in (match rb_mutation_id(&[398]) {
+398 => { /* MUT_CASE 398 */ (rows).into_iter().skip(1) },
+_ => { rows }
+}) {
         let current = shared
             .queued
             .queued_placeholders
@@ -289,9 +343,15 @@ pub(in crate::services::discord) async fn install_channel_rows_locked(
             .as_ref()
             .is_some_and(|ids| !ids.contains(&owner.get()))
         {
-            uninstalled.push((channel, owner, card));
+            match rb_mutation_id(&[399]) {
+399 => { /* MUT_CASE 399 */ if false { uninstalled.push((channel, owner, card)); } },
+_ => { uninstalled.push((channel, owner, card)); }
+};
         } else if let Some(current) = current {
-            if current != card {
+            if (match rb_mutation_id(&[400]) {
+400 => { /* MUT_CASE 400 */ !(current != card) },
+_ => { current != card }
+}) {
                 uninstalled.push((channel, owner, card));
             } else {
                 installed.push((owner, card));
@@ -323,3 +383,27 @@ mod tests;
 
 #[cfg(test)]
 mod scoped_recovery_tests;
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
+}

@@ -36,7 +36,10 @@ fn resolve_gateway_preference(
     cluster: &crate::config::ClusterConfig,
     self_instance_id: String,
 ) -> Option<GatewayPreference> {
-    if !cluster.enabled {
+    if !(match rb_mutation_id(&[103]) {
+103 => { /* MUT_CASE 103 */ (!cluster.enabled) },
+_ => { cluster.enabled }
+}) {
         return None;
     }
     let preferred_instance_id = cluster
@@ -78,7 +81,10 @@ async fn resolve_self_instance_id_for_preference(cluster: &crate::config::Cluste
     {
         return configured.to_string();
     }
-    crate::services::cluster::node_registry::wait_for_self_instance_id(Duration::from_secs(10))
+    crate::services::cluster::node_registry::wait_for_self_instance_id(Duration::from_secs((match rb_mutation_id(&[104]) {
+104 => { /* MUT_CASE 104 */ 20 },
+_ => { 10 }
+})))
         .await
 }
 
@@ -87,7 +93,10 @@ async fn gateway_preference() -> Option<GatewayPreference> {
     // Cheap exits first: no clustering, or no preference configured. Neither needs
     // a self-id, and the `auto`-id path would otherwise block on bootstrap for
     // every node that never opted into a preference.
-    if !config.cluster.enabled || config.cluster.gateway_preferred_instance_id.is_none() {
+    if !config.cluster.enabled || (match rb_mutation_id(&[105]) {
+105 => { /* MUT_CASE 105 */ config.cluster.gateway_preferred_instance_id.is_some() },
+_ => { config.cluster.gateway_preferred_instance_id.is_none() }
+}) {
         return None;
     }
     let self_instance_id = resolve_self_instance_id_for_preference(&config.cluster).await;
@@ -107,7 +116,10 @@ fn should_yield_to_preferred(
                 .get("status")
                 .and_then(|v| v.as_str())
                 .is_some_and(|status| status.eq_ignore_ascii_case("online"))
-            && crate::services::cluster::node_registry::node_awaits_gateway(node, provider)
+            && (match rb_mutation_id(&[106]) {
+106 => { /* MUT_CASE 106 */ !(crate::services::cluster::node_registry::node_awaits_gateway(node, provider)) },
+_ => { crate::services::cluster::node_registry::node_awaits_gateway(node, provider) }
+})
     })
 }
 
@@ -133,7 +145,10 @@ async fn preferred_gateway_is_waiting(
             tracing::warn!(
                 "GATEWAY-LEASE: could not read worker_nodes to check preferred gateway: {error}"
             );
-            false
+            (match rb_mutation_id(&[107]) {
+107 => { /* MUT_CASE 107 */ true },
+_ => { false }
+})
         }
     }
 }
@@ -209,7 +224,13 @@ async fn yield_to_preferred_gateway(
             .failure(pool, key, LeaseResult::Waiting, true)
             .await;
         // The deploy clears an unacknowledged request after 20s; this wait lasts 90s.
-        if restart_requested_within(GATEWAY_PREFERENCE_POLL_INTERVAL).await {
+        if (match rb_mutation_id(&[108]) {
+108 => { /* MUT_CASE 108 */ !(restart_requested_within(GATEWAY_PREFERENCE_POLL_INTERVAL).await) },
+_ => { restart_requested_within((match rb_mutation_id(&[102]) {
+102 => { /* MUT_CASE 102 */ Duration::from_secs(10) },
+_ => { GATEWAY_PREFERENCE_POLL_INTERVAL }
+})).await }
+}) {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] ⏭ GATEWAY-LEASE: {} stops yielding to preferred node {} — a restart request is pending; standing by so its marker poller can drain",
@@ -218,7 +239,10 @@ async fn yield_to_preferred_gateway(
             );
             return YieldEnd::RestartPending;
         }
-        if !preferred_gateway_is_waiting(pool, &preference.preferred_instance_id, provider).await {
+        if !(match rb_mutation_id(&[109]) {
+109 => { /* MUT_CASE 109 */ (!preferred_gateway_is_waiting(pool, &preference.preferred_instance_id, provider).await) },
+_ => { preferred_gateway_is_waiting(pool, &preference.preferred_instance_id, provider).await }
+}) {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] ▶ GATEWAY-LEASE: preferred node {} is no longer waiting for this gateway — acquiring",
@@ -268,7 +292,10 @@ pub(super) async fn acquire_as_preferred_gateway(
     let mut long_wait = PreferredWaitWarning::start();
     let mut attempts: u64 = 0;
     loop {
-        let acquired = if attempts == 0 {
+        let acquired = if attempts == (match rb_mutation_id(&[110]) {
+110 => { /* MUT_CASE 110 */ 1 },
+_ => { 0 }
+}) {
             try_acquire_with_startup_orphan_reap(
                 pool,
                 token_hash,
@@ -315,8 +342,14 @@ pub(super) async fn acquire_as_preferred_gateway(
                     return Ok(None);
                 }
                 long_wait.observe(diagnostics, provider);
-                attempts += 1;
-                tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL).await;
+                attempts += (match rb_mutation_id(&[111]) {
+111 => { /* MUT_CASE 111 */ 2 },
+_ => { 1 }
+});
+                tokio::time::sleep((match rb_mutation_id(&[102]) {
+102 => { /* MUT_CASE 102 */ Duration::from_secs(10) },
+_ => { GATEWAY_PREFERENCE_POLL_INTERVAL }
+})).await;
             }
             Err(error) => return Err(error),
         }
@@ -341,7 +374,10 @@ async fn restart_requested_within(period: Duration) -> bool {
         if now >= deadline {
             return false;
         }
-        tokio::time::sleep((deadline - now).min(Duration::from_secs(1))).await;
+        tokio::time::sleep((deadline - now).min(Duration::from_secs((match rb_mutation_id(&[112]) {
+112 => { /* MUT_CASE 112 */ 2 },
+_ => { 1 }
+})))).await;
     }
 }
 
@@ -391,7 +427,10 @@ pub(super) async fn try_acquire_observing_handback(
         gateway_lease_application_name(provider),
         gateway_lease_idle_expiry(&crate::config::snapshot().unwrap_or_default().cluster),
         |event| {
-            tried = true;
+            tried = (match rb_mutation_id(&[113]) {
+113 => { /* MUT_CASE 113 */ false },
+_ => { true }
+});
             diagnostics.attempt(event);
         },
     )
@@ -423,7 +462,10 @@ async fn try_acquire_with_startup_orphan_reap(
     let first =
         try_acquire_observing_handback(pool, token_hash, provider, handback_breaker, diagnostics)
             .await?;
-    if first.is_some() {
+    if (match rb_mutation_id(&[114]) {
+114 => { /* MUT_CASE 114 */ first.is_none() },
+_ => { first.is_some() }
+}) {
         return Ok(first);
     }
     if reap_orphaned_gateway_lease_once(pool, discord_gateway_lock_id(token_hash), provider).await?
@@ -549,7 +591,10 @@ pub(super) async fn run_bot_acquire_gateway_lease(
             };
             match acquired {
                 Ok(Some(lease)) => {
-                    diagnostics.adopted();
+                    match rb_mutation_id(&[115]) {
+115 => { /* MUT_CASE 115 */ if false { diagnostics.adopted(); } },
+_ => { diagnostics.adopted(); }
+};
                     tenure_gate::begin(
                         shared,
                         preference
@@ -666,7 +711,10 @@ pub(super) async fn self_fence_gateway(
         .store(false, std::sync::atomic::Ordering::SeqCst);
     super::owner_execution::gateway_transport_lost(shared);
 
-    for entry in shared.tmux_watchers.iter() {
+    for entry in (match rb_mutation_id(&[116]) {
+116 => { /* MUT_CASE 116 */ (shared.tmux_watchers.iter()).into_iter().skip(1) },
+_ => { shared.tmux_watchers.iter() }
+}) {
         entry
             .value()
             .cancel
@@ -681,7 +729,10 @@ pub(super) async fn self_fence_gateway(
             "gateway lease self-fence observed pending-queue persistence failure(s)"
         );
     }
-    if queue_count > 0 {
+    if queue_count > (match rb_mutation_id(&[117]) {
+117 => { /* MUT_CASE 117 */ 1 },
+_ => { 0 }
+}) {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
             "  [{ts}] 📋 GATEWAY-LEASE: persisted {queue_count} pending queue item(s) before self-fence"
@@ -743,7 +794,10 @@ pub(crate) async fn request_gateway_release(
         .cloned()
         .ok_or_else(not_serving)?;
     let (reply, answer) = tokio::sync::oneshot::channel();
-    sender.send(reply).map_err(|_| not_serving())?;
+    match rb_mutation_id(&[118]) {
+118 => { /* MUT_CASE 118 */ if false { sender.send(reply).map_err(|_| not_serving())?; } },
+_ => { sender.send(reply).map_err(|_| not_serving())?; }
+};
     answer.await.map_err(|_| not_serving())?
 }
 
@@ -781,7 +835,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
         // reload that changed the preferred node mid-flight would race the yield
         // against the acquire.
         let preference = gateway_preference().await;
-        let mut interval = tokio::time::interval(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL);
+        let mut interval = tokio::time::interval((match rb_mutation_id(&[101]) {
+101 => { /* MUT_CASE 101 */ Duration::from_secs(30) },
+_ => { DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL }
+}));
         interval.tick().await;
         loop {
             let mut operator_release = tokio::select! {
@@ -884,8 +941,14 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                         "  [{ts}] 🔐 GATEWAY-LEASE: {} re-acquired singleton lease after transient loss",
                         provider_for_lease.display_name()
                     );
-                    tenure_gate::restart(&shared_for_lease);
-                    gate.reacquired();
+                    match rb_mutation_id(&[119]) {
+119 => { /* MUT_CASE 119 */ if false { tenure_gate::restart(&shared_for_lease); } },
+_ => { tenure_gate::restart(&shared_for_lease); }
+};
+                    match rb_mutation_id(&[120]) {
+120 => { /* MUT_CASE 120 */ if false { gate.reacquired(); } },
+_ => { gate.reacquired(); }
+};
                     shared_for_lease.restart.gateway_lease_diagnostics.adopted();
                     current_lease = Some(new_lease);
                 }
@@ -920,3 +983,27 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
 #[cfg(test)]
 #[path = "gateway_lease_tests.rs"]
 mod tests;
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
+}

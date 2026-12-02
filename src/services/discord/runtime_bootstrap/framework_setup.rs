@@ -2,9 +2,17 @@ use super::*;
 
 pub(super) fn credential_watcher_dedupe_window() -> Option<std::time::Duration> {
     let config = crate::config::runtime_config().mcp;
-    config
+    (match rb_mutation_id(&[61]) {
+61 => { /* MUT_CASE 61 */ config
+        .watch_credentials.eq(&false)
+        .then(|| std::time::Duration::from_secs(config.credential_notify_dedupe_secs)) },
+_ => { config
         .watch_credentials
-        .then(|| std::time::Duration::from_secs(config.credential_notify_dedupe_secs))
+        .then(|| std::time::Duration::from_secs((match rb_mutation_id(&[62]) {
+62 => { /* MUT_CASE 62 */ 0 },
+_ => { config.credential_notify_dedupe_secs }
+}))) }
+})
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -31,7 +39,10 @@ pub(super) async fn run_bot_framework_setup(
     let _ = shared_for_migrate
         .known_slash_commands
         .set(cmd_names.clone());
-    for guild in &ready.guilds {
+    for guild in (match rb_mutation_id(&[63]) {
+63 => { /* MUT_CASE 63 */ (&ready.guilds).into_iter().skip(1) },
+_ => { &ready.guilds }
+}) {
         if let Err(e) = poise::builtins::register_in_guild(ctx, commands, guild.id).await {
             tracing::warn!(
                 "  ⚠ Failed to register commands in guild {}: {}",
@@ -40,7 +51,10 @@ pub(super) async fn run_bot_framework_setup(
             );
         }
     }
-    audit_or_prune_global_slash_commands(ctx, cmd_names.clone()).await;
+    match rb_mutation_id(&[64]) {
+64 => { /* MUT_CASE 64 */ if false { audit_or_prune_global_slash_commands(ctx, cmd_names.clone()).await; } },
+_ => { audit_or_prune_global_slash_commands(ctx, cmd_names.clone()).await; }
+};
     tracing::info!(
         "  ✓ Bot connected — Registered commands in {} guild(s)",
         ready.guilds.len()
@@ -57,9 +71,15 @@ pub(super) async fn run_bot_framework_setup(
         shared_for_migrate.clone(),
         provider_for_setup.clone(),
     );
-    super::drain_pending_queue_exit_placeholder_clears(&shared_for_migrate).await;
+    match rb_mutation_id(&[65]) {
+65 => { /* MUT_CASE 65 */ if false { super::drain_pending_queue_exit_placeholder_clears(&shared_for_migrate).await; } },
+_ => { super::drain_pending_queue_exit_placeholder_clears(&shared_for_migrate).await; }
+};
     // Parking remains enabled even when the periodic retry is disabled.
-    super::spawns::run_bot_spawn_queue_exit_clear_retry(&shared_for_migrate);
+    match rb_mutation_id(&[66]) {
+66 => { /* MUT_CASE 66 */ if false { super::spawns::run_bot_spawn_queue_exit_clear_retry(&shared_for_migrate); } },
+_ => { super::spawns::run_bot_spawn_queue_exit_clear_retry(&shared_for_migrate); }
+};
     health_registry_for_setup
         .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
         .await;
@@ -77,7 +97,10 @@ pub(super) async fn run_bot_framework_setup(
 
     // Background: hot-reload skills on file changes (30s polling)
     // Scans home-level AND all active project-level skill directories.
-    super::spawns::run_bot_spawn_skills_hot_reload(&shared_for_tmux, &provider_for_setup);
+    match rb_mutation_id(&[67]) {
+67 => { /* MUT_CASE 67 */ if false { super::spawns::run_bot_spawn_skills_hot_reload(&shared_for_tmux, &provider_for_setup); } },
+_ => { super::spawns::run_bot_spawn_skills_hot_reload(&shared_for_tmux, &provider_for_setup); }
+};
 
     // #799: MCP credential watcher (Claude only).
     // Watches ~/.claude.json and ~/.claude/.mcp.json (the MCP server registries)
@@ -86,7 +109,10 @@ pub(super) async fn run_bot_framework_setup(
     // newly-authenticated MCP servers without losing context. The OAuth token file
     // (~/.claude/.credentials.json) is intentionally not watched (#3554) — its
     // refresh churn is not an MCP change.
-    if matches!(provider_for_setup, ProviderKind::Claude) {
+    if (match rb_mutation_id(&[68]) {
+68 => { /* MUT_CASE 68 */ !(matches!(provider_for_setup, ProviderKind::Claude)) },
+_ => { matches!(provider_for_setup, ProviderKind::Claude) }
+}) {
         if let Some(dedupe_window) = credential_watcher_dedupe_window() {
             super::mcp_credential_watcher::spawn_watcher(
                 shared_for_tmux.clone(),
@@ -121,7 +147,10 @@ pub(super) async fn run_bot_framework_setup(
     );
 
     // Background: periodic cleanup for stale Discord upload files
-    super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);
+    match rb_mutation_id(&[69]) {
+69 => { /* MUT_CASE 69 */ if false { super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup); } },
+_ => { super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup); }
+};
 
     // #1115 placeholder stall sweeper: safety net for placeholders
     // whose owning turn task is stuck or dead. Edits Discord
@@ -178,14 +207,23 @@ pub(super) async fn run_bot_framework_setup(
     // Background: periodic reaper for dead tmux sessions that
     // still show as working in the DB (catches watcher gaps)
     #[cfg(unix)]
-    super::spawns::run_bot_spawn_dead_tmux_reaper(&shared_clone, &provider_for_setup);
+    match rb_mutation_id(&[70]) {
+70 => { /* MUT_CASE 70 */ if false { super::spawns::run_bot_spawn_dead_tmux_reaper(&shared_clone, &provider_for_setup); } },
+_ => { super::spawns::run_bot_spawn_dead_tmux_reaper(&shared_clone, &provider_for_setup); }
+};
 
     // Background: periodic GC for stale thread sessions in DB.
     // Normal idle/disconnected thread rows expire after 1 hour,
     // but rows still carrying an active_dispatch_id stay until the
     // 3-hour safety TTL so warm-resume sessions keep DB ownership.
-    super::spawns::run_bot_spawn_stale_session_gc(&shared_clone, &provider_for_setup);
-    super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared_clone.clone());
+    match rb_mutation_id(&[71]) {
+71 => { /* MUT_CASE 71 */ if false { super::spawns::run_bot_spawn_stale_session_gc(&shared_clone, &provider_for_setup); } },
+_ => { super::spawns::run_bot_spawn_stale_session_gc(&shared_clone, &provider_for_setup); }
+};
+    match rb_mutation_id(&[72]) {
+72 => { /* MUT_CASE 72 */ if false { super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared_clone.clone()); } },
+_ => { super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared_clone.clone()); }
+};
 
     Ok(Data {
         shared: shared_clone,
@@ -205,7 +243,10 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_inflight(),
         commands::cmd_clear(),
         commands::cmd_stop(),
-        commands::cmd_cancel_queued(),
+        commands::(match rb_mutation_id(&[73]) {
+73 => { /* MUT_CASE 73 */ cmd_queue },
+_ => { cmd_cancel_queued }
+})(),
         commands::cmd_skill(),
         commands::cmd_model(),
         commands::cmd_node(),
@@ -222,7 +263,10 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_health(),
         commands::cmd_allowall(),
         commands::cmd_usage(),
-        commands::cmd_usage_footer(),
+        (match rb_mutation_id(&[74]) {
+74 => { /* MUT_CASE 74 */ commands::cmd_usage() },
+_ => { commands::cmd_usage_footer() }
+}),
         commands::cmd_help(),
         commands::cmd_system_prompt(),
         commands::cmd_restart(),
@@ -242,15 +286,27 @@ async fn audit_or_prune_global_slash_commands(
         }
     };
 
-    if globals.is_empty() {
+    if (match rb_mutation_id(&[75]) {
+75 => { /* MUT_CASE 75 */ !(globals.is_empty()) },
+_ => { globals.is_empty() }
+}) {
         return;
     }
 
-    let prune_enabled = crate::utils::env_flag("AGENTDESK_PRUNE_GLOBAL_SLASH_COMMANDS", false);
+    let prune_enabled = crate::utils::env_flag("AGENTDESK_PRUNE_GLOBAL_SLASH_COMMANDS", (match rb_mutation_id(&[76]) {
+76 => { /* MUT_CASE 76 */ true },
+_ => { false }
+}));
 
-    for command in globals {
+    for command in (match rb_mutation_id(&[77]) {
+77 => { /* MUT_CASE 77 */ (globals).into_iter().skip(1) },
+_ => { globals }
+}) {
         let command_name = command.name.clone();
-        if current_guild_command_names.contains(&command_name) {
+        if (match rb_mutation_id(&[78]) {
+78 => { /* MUT_CASE 78 */ !(current_guild_command_names.contains(&command_name)) },
+_ => { current_guild_command_names.contains(&command_name) }
+}) {
             tracing::info!(
                 command = %command_name,
                 command_id = command.id.get(),
@@ -258,7 +314,10 @@ async fn audit_or_prune_global_slash_commands(
             );
             continue;
         }
-        if !prune_enabled {
+        if !(match rb_mutation_id(&[79]) {
+79 => { /* MUT_CASE 79 */ (!prune_enabled) },
+_ => { prune_enabled }
+}) {
             tracing::warn!(
                 command = %command_name,
                 command_id = command.id.get(),
@@ -266,7 +325,10 @@ async fn audit_or_prune_global_slash_commands(
             );
             continue;
         }
-        if let Err(error) = serenity::Command::delete_global_command(ctx, command.id).await {
+        if let Err(error) = serenity::Command::delete_global_command(ctx, (match rb_mutation_id(&[80]) {
+80 => { /* MUT_CASE 80 */ serenity::CommandId::new(1) },
+_ => { command.id }
+})).await {
             tracing::warn!(
                 command = %command_name,
                 command_id = command.id.get(),
@@ -296,4 +358,28 @@ mod slash_command_registration_tests {
             "/node must be present in the slash command registration vec"
         );
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

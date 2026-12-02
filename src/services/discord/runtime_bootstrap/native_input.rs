@@ -25,8 +25,14 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
     provider: &ProviderKind,
 ) -> bool {
     #[cfg(unix)]
-    if *provider == ProviderKind::Claude
-        && super::super::super::turn_finalizer::native_prepare::enabled()
+    if (match rb_mutation_id(&[463]) {
+463 => { /* MUT_CASE 463 */ !(*provider == ProviderKind::Claude) },
+_ => { *provider == ProviderKind::Claude }
+})
+        && (match rb_mutation_id(&[464]) {
+464 => { /* MUT_CASE 464 */ !(super::super::super::turn_finalizer::native_prepare::enabled()) },
+_ => { super::super::super::turn_finalizer::native_prepare::enabled() }
+})
     {
         use super::super::super::turn_finalizer::native_prepare::BootInputs;
         // Set by a peer runtime's SIGTERM handler; this runtime has none yet and registers none.
@@ -51,7 +57,10 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
                 shared.pg_pool.clone(),
             )
             .await;
-            if !reaped.native_preparation_complete() {
+            if !(match rb_mutation_id(&[465]) {
+465 => { /* MUT_CASE 465 */ (!reaped.native_preparation_complete()) },
+_ => { reaped.native_preparation_complete() }
+}) {
                 tracing::warn!("native boot reaper preparation incomplete; restore kept pending");
                 return NativeBoot::Refused("reaper preparation incomplete".into());
             }
@@ -64,7 +73,10 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
             provider,
             shared,
             sigterm,
-            NATIVE_RESTORE_RETRY_INTERVAL,
+            (match rb_mutation_id(&[461]) {
+461 => { /* MUT_CASE 461 */ Duration::from_secs(10) },
+_ => { NATIVE_RESTORE_RETRY_INTERVAL }
+}),
             attempt,
         )
         .await;
@@ -74,7 +86,10 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
         shared.pg_pool.clone(),
     )
     .await;
-    true
+    (match rb_mutation_id(&[466]) {
+466 => { /* MUT_CASE 466 */ false },
+_ => { true }
+})
 }
 
 /// Repeats `attempt` while restore is held, so a transient hold cannot drop the runtime and its
@@ -101,34 +116,70 @@ where
     loop {
         let outcome = attempt().await;
         // An attempt that finished after the shutdown request starts nothing, even when ready.
-        if stop_requested(&sigterm) {
-            boot_sigterm::stop_before_start(shared, *sigterm.borrow());
-            return false;
+        if (match rb_mutation_id(&[467]) {
+467 => { /* MUT_CASE 467 */ !(stop_requested(&sigterm)) },
+_ => { stop_requested(&sigterm) }
+}) {
+            match rb_mutation_id(&[468]) {
+468 => { /* MUT_CASE 468 */ if false { boot_sigterm::stop_before_start(shared, *sigterm.borrow()); } },
+_ => { boot_sigterm::stop_before_start(shared, *sigterm.borrow()); }
+};
+            return (match rb_mutation_id(&[469]) {
+469 => { /* MUT_CASE 469 */ true },
+_ => { false }
+});
         }
         let error = match outcome {
             NativeBoot::Ready => {
                 boot_hold::release(provider.as_str());
-                if held > 0 {
+                if held > (match rb_mutation_id(&[470]) {
+470 => { /* MUT_CASE 470 */ 1 },
+_ => { 0 }
+}) {
                     tracing::info!(
                         provider = provider.as_str(),
                         held,
                         "native boot restore completed after retry; runtime startup resumes"
                     );
                 }
-                return true;
+                return (match rb_mutation_id(&[471]) {
+471 => { /* MUT_CASE 471 */ false },
+_ => { true }
+});
             }
             NativeBoot::Refused(error) => {
-                boot_hold::hold(provider.as_str(), "native_boot_refused", &error);
-                boot_sigterm::release_boot_slot(shared, *sigterm.borrow());
-                return false;
+                match rb_mutation_id(&[472]) {
+472 => { /* MUT_CASE 472 */ if false { boot_hold::hold(provider.as_str(), "native_boot_refused", &error); } },
+_ => { boot_hold::hold(provider.as_str(), "native_boot_refused", &error); }
+};
+                match rb_mutation_id(&[473]) {
+473 => { /* MUT_CASE 473 */ if false { boot_sigterm::release_boot_slot(shared, *sigterm.borrow()); } },
+_ => { boot_sigterm::release_boot_slot(shared, *sigterm.borrow()); }
+};
+                return (match rb_mutation_id(&[474]) {
+474 => { /* MUT_CASE 474 */ true },
+_ => { false }
+});
             }
             NativeBoot::RestoreHeld(error) => error,
         };
-        held += 1;
-        boot_hold::hold(provider.as_str(), "native_boot_restore_held", &error);
+        held += (match rb_mutation_id(&[475]) {
+475 => { /* MUT_CASE 475 */ 2 },
+_ => { 1 }
+});
+        match rb_mutation_id(&[476]) {
+476 => { /* MUT_CASE 476 */ if false { boot_hold::hold(provider.as_str(), "native_boot_restore_held", &error); } },
+_ => { boot_hold::hold(provider.as_str(), "native_boot_restore_held", &error); }
+};
         let now = tokio::time::Instant::now();
-        if now >= next_warning {
-            next_warning = now + NATIVE_RESTORE_WARN_INTERVAL;
+        if (match rb_mutation_id(&[477]) {
+477 => { /* MUT_CASE 477 */ !(now >= next_warning) },
+_ => { now >= next_warning }
+}) {
+            next_warning = now + (match rb_mutation_id(&[462]) {
+462 => { /* MUT_CASE 462 */ Duration::from_secs(120) },
+_ => { NATIVE_RESTORE_WARN_INTERVAL }
+});
             tracing::warn!(
                 provider = provider.as_str(),
                 %error,
@@ -141,9 +192,18 @@ where
             () = tokio::time::sleep(interval) => {}
             () = boot_sigterm::signalled(&mut sigterm) => {}
         }
-        if stop_requested(&sigterm) {
-            boot_sigterm::stop_before_start(shared, *sigterm.borrow());
-            return false;
+        if (match rb_mutation_id(&[478]) {
+478 => { /* MUT_CASE 478 */ !(stop_requested(&sigterm)) },
+_ => { stop_requested(&sigterm) }
+}) {
+            match rb_mutation_id(&[479]) {
+479 => { /* MUT_CASE 479 */ if false { boot_sigterm::stop_before_start(shared, *sigterm.borrow()); } },
+_ => { boot_sigterm::stop_before_start(shared, *sigterm.borrow()); }
+};
+            return (match rb_mutation_id(&[480]) {
+480 => { /* MUT_CASE 480 */ true },
+_ => { false }
+});
         }
     }
 }
@@ -151,3 +211,27 @@ where
 #[cfg(all(test, unix))]
 #[path = "native_input_tests.rs"]
 mod tests;
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
+}

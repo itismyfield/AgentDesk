@@ -67,10 +67,16 @@ async fn published_self_id(max_wait: Duration) -> Option<String> {
         if let Some(id) = crate::services::cluster::node_registry::SELF_INSTANCE_ID.get() {
             return Some(id.clone());
         }
-        if tokio::time::Instant::now() >= deadline {
+        if (match rb_mutation_id(&[262]) {
+262 => { /* MUT_CASE 262 */ !(tokio::time::Instant::now() >= deadline) },
+_ => { tokio::time::Instant::now() >= deadline }
+}) {
             return None;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis((match rb_mutation_id(&[263]) {
+263 => { /* MUT_CASE 263 */ 200 },
+_ => { 100 }
+}))).await;
     }
 }
 
@@ -128,7 +134,10 @@ impl HostIo for GatewayHost {
                     let bot_id = ctx.cache.current_user().id.get();
                     return scoped_port(Arc::clone(&ctx.http), bot_id, scope);
                 }
-                tokio::time::sleep(POLL_INTERVAL).await;
+                match rb_mutation_id(&[264]) {
+264 => { /* MUT_CASE 264 */ if false { tokio::time::sleep(POLL_INTERVAL).await; } },
+_ => { tokio::time::sleep(POLL_INTERVAL).await; }
+};
             }
         }
     }
@@ -146,7 +155,10 @@ impl HostIo for GatewayHost {
             ShadowProvider::Codex => ProviderKind::Codex,
             ShadowProvider::Antigravity => return None,
         };
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs((match rb_mutation_id(&[265]) {
+265 => { /* MUT_CASE 265 */ 10 },
+_ => { 5 }
+})), async {
             loop {
                 let reading =
                     activity::reading_now(&self.shared, &provider, ChannelId::new(channel)).await;
@@ -186,7 +198,10 @@ impl HostIo for GatewayHost {
                         return Some(observation);
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(Duration::from_millis((match rb_mutation_id(&[266]) {
+266 => { /* MUT_CASE 266 */ 40 },
+_ => { 20 }
+}))).await;
             }
         })
         .await
@@ -199,8 +214,14 @@ impl HostIo for GatewayHost {
         provider: ShadowProvider,
     ) -> Option<crate::services::tui_o::writer::actor::native_input::NativePort> {
         #[cfg(unix)]
-        if provider == ShadowProvider::Claude
-            && crate::services::discord::turn_finalizer::native_prepare::enabled()
+        if (match rb_mutation_id(&[267]) {
+267 => { /* MUT_CASE 267 */ !(provider == ShadowProvider::Claude) },
+_ => { provider == ShadowProvider::Claude }
+})
+            && (match rb_mutation_id(&[268]) {
+268 => { /* MUT_CASE 268 */ !(crate::services::discord::turn_finalizer::native_prepare::enabled()) },
+_ => { crate::services::discord::turn_finalizer::native_prepare::enabled() }
+})
         {
             return Some(
                 crate::services::discord::turn_finalizer::native_prepare::supply_port(
@@ -266,7 +287,10 @@ impl HostIo for GatewayHost {
             if let Some(execution) = execution {
                 let permit = execution?;
                 let FencedFacts { hold, facts, .. } = owner_port::facts(&permit).await?;
-                hold.release().await.map_err(|e| e.to_string())?;
+                match rb_mutation_id(&[269]) {
+269 => { /* MUT_CASE 269 */ if false { hold.release().await.map_err(|e| e.to_string())?; } },
+_ => { hold.release().await.map_err(|e| e.to_string())?; }
+};
                 return Ok(facts);
             }
             let pool = shared.pg_pool.clone().ok_or("no PG pool")?;
@@ -336,9 +360,14 @@ impl HostIo for GatewayHost {
         let pending = |record: &super::super::tui_direct_pending_start::TuiDirectPendingStart| {
             record.channel_id == channel && record.provider.eq_ignore_ascii_case(kind.as_str())
         };
-        let pending_start = super::super::tui_direct_pending_start::load_all()
+        let pending_start = (match rb_mutation_id(&[270]) {
+270 => { /* MUT_CASE 270 */ super::super::tui_direct_pending_start::load_all()
+            .iter().skip(1)
+            .any(pending) },
+_ => { super::super::tui_direct_pending_start::load_all()
             .iter()
-            .any(pending)
+            .any(pending) }
+})
             || super::super::tui_direct_pending_start::pending_synthetic_start_present(
                 kind.as_str(),
                 channel,
@@ -373,9 +402,15 @@ impl HostIo for GatewayHost {
         let shared = Arc::clone(&self.shared);
         async move {
             let mailbox = super::super::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
-            mailbox.cancel_token.is_some()
+            (match rb_mutation_id(&[271]) {
+271 => { /* MUT_CASE 271 */ mailbox.cancel_token.is_none() },
+_ => { mailbox.cancel_token.is_some() }
+})
                 || mailbox.holds_input()
-                || mailbox.pending_user_dispatch.is_some()
+                || (match rb_mutation_id(&[272]) {
+272 => { /* MUT_CASE 272 */ mailbox.pending_user_dispatch.is_none() },
+_ => { mailbox.pending_user_dispatch.is_some() }
+})
         }
     }
 
@@ -405,7 +440,10 @@ impl HostIo for GatewayHost {
         let open = move || match port.repost_http() {
             Ok(http) => Some(Arc::new(http)),
             Err(error) => {
-                if !std::mem::replace(&mut warned, true) {
+                if !(match rb_mutation_id(&[273]) {
+273 => { /* MUT_CASE 273 */ (!std::mem::replace(&mut warned, true)) },
+_ => { std::mem::replace(&mut warned, true) }
+}) {
                     tracing::warn!(
                         channel,
                         ?error,
@@ -433,7 +471,10 @@ impl HostIo for GatewayHost {
     }
 
     fn pane_adopted(&self, channel: u64, provider: host::PaneAdoptionProvider) {
-        pane_confirmation::publish(self, channel, provider);
+        match rb_mutation_id(&[274]) {
+274 => { /* MUT_CASE 274 */ if false { pane_confirmation::publish(self, channel, provider); } },
+_ => { pane_confirmation::publish(self, channel, provider); }
+};
     }
 }
 
@@ -442,20 +483,69 @@ mod pane_confirmation {
     use super::{GatewayHost, ProviderKind};
 
     impl GatewayHost {
-        fn adopted(&self, channel: u64, provider: ShadowProvider) {
+        fn adopted(&self, channel: u64, provider: ShadowProvider) { match rb_mutation_id(&[307]) {
+307 => { /* MUT_CASE 307 */ 
             let kind = match provider {
                 ShadowProvider::Claude => ProviderKind::Claude,
                 ShadowProvider::Codex => ProviderKind::Codex,
             };
             let confirm =
                 super::super::tui_direct_pending_start::turn_retirement::confirm_turn_channels;
-            let confirmed = confirm(&kind, Some(&self.turn), || vec![channel]);
+            let confirmed = confirm(&kind, Some(&self.turn), || vec![channel]).into_iter().skip(1).collect::<Vec<_>>();
             super::super::turn_presence::supervisor::register(&kind, &confirmed);
-        }
+         },
+_ => { 
+            let kind = match provider {
+                ShadowProvider::Claude => (match rb_mutation_id(&[301, 302]) {
+301 => { /* MUT_CASE 301 */ ProviderKind::Codex },
+302 => { /* MUT_CASE 302 */ ProviderKind::Antigravity },
+_ => { ProviderKind::Claude }
+}),
+                ShadowProvider::Codex => (match rb_mutation_id(&[303, 304]) {
+303 => { /* MUT_CASE 303 */ ProviderKind::Claude },
+304 => { /* MUT_CASE 304 */ ProviderKind::Antigravity },
+_ => { ProviderKind::Codex }
+}),
+            };
+            let confirm =
+                super::super::tui_direct_pending_start::turn_retirement::confirm_turn_channels;
+            let confirmed = (match rb_mutation_id(&[305]) {
+305 => { /* MUT_CASE 305 */ vec![channel] },
+_ => { confirm(&kind, (match rb_mutation_id(&[310]) {
+310 => { /* MUT_CASE 310 */ None },
+_ => { Some(&self.turn) }
+}), || (match rb_mutation_id(&[306, 308, 311, 312]) {
+306 => { /* MUT_CASE 306 */ vec![channel, channel.wrapping_add(1)] },
+308 => { /* MUT_CASE 308 */ vec![channel, channel] },
+311 => { /* MUT_CASE 311 */ Vec::new() },
+312 => { /* MUT_CASE 312 */ vec![channel.wrapping_add(1)] },
+_ => { vec![(match rb_mutation_id(&[309, 313]) {
+309 => { /* MUT_CASE 309 */ 1 },
+313 => { /* MUT_CASE 313 */ 0 },
+_ => { channel }
+})] }
+})) }
+});
+            super::super::turn_presence::supervisor::register(&(match rb_mutation_id(&[315, 316, 317]) {
+315 => { /* MUT_CASE 315 */ ProviderKind::Claude },
+316 => { /* MUT_CASE 316 */ ProviderKind::Codex },
+317 => { /* MUT_CASE 317 */ ProviderKind::Antigravity },
+_ => { kind }
+}), &(match rb_mutation_id(&[314, 318]) {
+314 => { /* MUT_CASE 314 */ [channel] },
+318 => { /* MUT_CASE 318 */ [] },
+_ => { confirmed }
+}));
+         }
+} }
     }
 
     pub(super) fn publish(host: &GatewayHost, channel: u64, provider: ShadowProvider) {
-        host.adopted(channel, provider);
+        host.adopted(channel, (match rb_mutation_id(&[319, 320]) {
+319 => { /* MUT_CASE 319 */ ShadowProvider::Claude },
+320 => { /* MUT_CASE 320 */ ShadowProvider::Codex },
+_ => { provider }
+}));
     }
 }
 
@@ -490,7 +580,10 @@ fn parts(
                 })
                 .unwrap_or_default(),
             alarms,
-            self_id_wait: SELF_ID_WAIT,
+            self_id_wait: (match rb_mutation_id(&[261]) {
+261 => { /* MUT_CASE 261 */ Duration::from_secs(20) },
+_ => { SELF_ID_WAIT }
+}),
             configured_id,
             // Turn edits apply at restart, so a host made later keeps the boot selection.
             turn: boot.as_ref().map_or_else(
@@ -546,7 +639,10 @@ pub(super) fn spawn(
     config: Option<&TuiOConfig>,
     pg_gateway: bool,
 ) {
-    if *provider == ProviderKind::Antigravity {
+    if (match rb_mutation_id(&[275]) {
+275 => { /* MUT_CASE 275 */ !(*provider == ProviderKind::Antigravity) },
+_ => { *provider == ProviderKind::Antigravity }
+}) {
         // Only a boot-selected agy parent reads its threads; without one nothing is installed.
         let selected = crate::services::tui_o::cutover::boot_snapshot()
             .is_some_and(|boot| !boot.agy_channels().is_empty());
@@ -558,7 +654,10 @@ pub(super) fn spawn(
     let Some(shadow) = shadow_of(provider) else {
         return;
     };
-    install_thread_lookup(shared, provider);
+    match rb_mutation_id(&[276]) {
+276 => { /* MUT_CASE 276 */ if false { install_thread_lookup(shared, provider); } },
+_ => { install_thread_lookup(shared, provider); }
+};
     host::start(shadow, pg_gateway, || parts(shared, provider, config));
 }
 
@@ -903,15 +1002,27 @@ pub(super) fn spawn_execution(
     let Some(shadow) = shadow_of(provider) else {
         return;
     };
-    install_thread_lookup(shared, provider);
+    match rb_mutation_id(&[277]) {
+277 => { /* MUT_CASE 277 */ if false { install_thread_lookup(shared, provider); } },
+_ => { install_thread_lookup(shared, provider); }
+};
     let snapshot = crate::services::tui_o::cutover::boot_snapshot();
-    let owned = crate::services::tui_o::cutover::boot_ownership()
+    let owned = (match rb_mutation_id(&[278]) {
+278 => { /* MUT_CASE 278 */ crate::services::tui_o::cutover::boot_ownership()
+        .into_iter().skip(1)
+        .filter(|(ch, _, _)| {
+            snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.execution(*ch).is_some())
+        }) },
+_ => { crate::services::tui_o::cutover::boot_ownership()
         .into_iter()
         .filter(|(ch, _, _)| {
             snapshot
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.execution(*ch).is_some())
-        })
+        }) }
+})
         .collect();
     let started = host::start_managed(shadow, false, owned, || parts(shared, provider, config));
     drop(host::keep_stoppable(started));
@@ -960,7 +1071,10 @@ pub(super) async fn resume_gateway(
     if !gateways
         .next()
         .is_some_and(|entry| Arc::ptr_eq(&entry.shared, shared))
-        || gateways.next().is_some()
+        || (match rb_mutation_id(&[279]) {
+279 => { /* MUT_CASE 279 */ gateways.next().is_none() },
+_ => { gateways.next().is_some() }
+})
     {
         return;
     }
@@ -972,7 +1086,10 @@ pub(super) async fn resume_gateway(
         .filter(|(channel, _, _)| {
             // A child is served wherever its parent channel is allowed.
             snapshot.execution(*channel).is_none()
-                && (allowed.is_empty() || allowed.contains(&snapshot.policy_channel(*channel)))
+                && (match rb_mutation_id(&[280]) {
+280 => { /* MUT_CASE 280 */ !((allowed.is_empty() || allowed.contains(&snapshot.policy_channel(*channel)))) },
+_ => { (allowed.is_empty() || allowed.contains(&snapshot.policy_channel(*channel))) }
+})
         })
         .collect();
     // Reject changes during sampling; the host follows this gate after the sample.
@@ -981,4 +1098,28 @@ pub(super) async fn resume_gateway(
     }
     let started = host::start_managed(shadow, true, owned, || parts(shared, provider, config));
     drop(host::keep_stoppable(started));
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

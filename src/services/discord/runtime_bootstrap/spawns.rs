@@ -28,7 +28,10 @@ fn capture_reachability_watcher_incarnation(
         .tmux_watchers
         .owner_channel_for_tmux_session(tmux_session_name)?;
     let binding = shared.tmux_watchers.channel_binding(&channel)?;
-    if binding.tmux_session_name != tmux_session_name {
+    if (match rb_mutation_id(&[601]) {
+601 => { /* MUT_CASE 601 */ !(binding.tmux_session_name != tmux_session_name) },
+_ => { binding.tmux_session_name != tmux_session_name }
+}) {
         return None;
     }
     let snapshot = binding.output_path.as_deref().map(|transcript_path| {
@@ -64,10 +67,16 @@ pub(super) fn run_bot_spawn_reachability_observation(
 
             // Clone keys before resolving channel snapshots: retaining a
             // DashMap guard while consulting another index can deadlock.
-            let sessions: Vec<_> = shared
+            let sessions: Vec<_> = (match rb_mutation_id(&[602]) {
+602 => { /* MUT_CASE 602 */ shared
+                .tmux_watchers
+                .iter().skip(1)
+                .map(|entry| entry.key().clone()) },
+_ => { shared
                 .tmux_watchers
                 .iter()
-                .map(|entry| entry.key().clone())
+                .map(|entry| entry.key().clone()) }
+})
                 .collect();
             let provider_for_tick = provider.clone();
             let shared_for_tick = shared.clone();
@@ -80,7 +89,10 @@ pub(super) fn run_bot_spawn_reachability_observation(
                     ) else {
                         continue;
                     };
-                    if binding.output_path.is_none() {
+                    if (match rb_mutation_id(&[603]) {
+603 => { /* MUT_CASE 603 */ binding.output_path.is_some() },
+_ => { binding.output_path.is_none() }
+}) {
                         tracing::warn!(
                             provider = provider_for_tick.as_str(),
                             channel_id = binding.owner_channel_id.get(),
@@ -182,7 +194,10 @@ async fn deferred_restart_marked(provider: &ProviderKind) -> bool {
         crate::domain::lifecycle::InflightRestartMode::DrainRestart,
     )
     .await;
-    if report.marked > 0 {
+    if report.marked > (match rb_mutation_id(&[604]) {
+604 => { /* MUT_CASE 604 */ 1 },
+_ => { 0 }
+}) {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
             "  [{ts}] 🔖 marked {} inflight turn(s) as drain_restart",
@@ -203,7 +218,10 @@ async fn deferred_restart_marked(provider: &ProviderKind) -> bool {
             "restart_pending inflight scan incomplete; unseen rows stay unmarked"
         );
     }
-    true
+    (match rb_mutation_id(&[605]) {
+605 => { /* MUT_CASE 605 */ false },
+_ => { true }
+})
 }
 
 /// Background work each turn-executing runtime (gateway, confirmed standby, REST runner) starts
@@ -212,7 +230,10 @@ pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
-    run_bot_spawn_deferred_restart_poller(shared, provider);
+    match rb_mutation_id(&[606]) {
+606 => { /* MUT_CASE 606 */ if false { run_bot_spawn_deferred_restart_poller(shared, provider); } },
+_ => { run_bot_spawn_deferred_restart_poller(shared, provider); }
+};
     crate::services::discord::decision_drain::spawn_boot_recovery(shared.pg_pool.clone());
     #[cfg(unix)]
     run_bot_spawn_reachability_observation(shared, provider);
@@ -263,7 +284,10 @@ fn run_bot_spawn_orphan_delete_retry(shared: &Arc<SharedData>, provider: &Provid
                 &shared.token_hash,
             )
             .await;
-            if cleared > 0 {
+            if cleared > (match rb_mutation_id(&[607]) {
+607 => { /* MUT_CASE 607 */ 1 },
+_ => { 0 }
+}) {
                 tracing::info!(
                     provider = provider.as_str(),
                     cleared,
@@ -295,7 +319,10 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
             // rehydrates transcript tailing from runtime state.
             if let Some(root) = crate::config::runtime_root() {
                 let marker = root.join("restart_pending");
-                if marker.exists() {
+                if (match rb_mutation_id(&[608]) {
+608 => { /* MUT_CASE 608 */ !(marker.exists()) },
+_ => { marker.exists() }
+}) {
                     let request = std::fs::read_to_string(&marker).unwrap_or_default();
                     let nonce = request
                         .lines()
@@ -342,10 +369,16 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                         );
                         continue;
                     }
-                    let ids: std::collections::HashMap<u64, u64> = shared_for_deferred
+                    let ids: std::collections::HashMap<u64, u64> = (match rb_mutation_id(&[609]) {
+609 => { /* MUT_CASE 609 */ shared_for_deferred
+                        .last_message_ids
+                        .iter().skip(1)
+                        .map(|entry| (entry.key().get(), *entry.value())) },
+_ => { shared_for_deferred
                         .last_message_ids
                         .iter()
-                        .map(|entry| (entry.key().get(), *entry.value()))
+                        .map(|entry| (entry.key().get(), *entry.value())) }
+})
                         .collect();
                     if !ids.is_empty() {
                         runtime_store::save_all_last_message_ids(
@@ -438,7 +471,10 @@ pub(super) fn run_bot_spawn_skills_hot_reload(
     crate::services::resident_loops::spawn_resident(name, async move {
         let mut last_fingerprint: (usize, u64) = (0, 0); // (file_count, max_mtime_epoch)
         loop {
-            tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
+            tokio::time::sleep(tokio::time::Duration::from_secs((match rb_mutation_id(&[610]) {
+610 => { /* MUT_CASE 610 */ 60 },
+_ => { 30 }
+}))).await;
             // Collect unique project paths from active sessions
             let project_paths: Vec<String> = {
                 let data = shared_for_skills.core.lock().await;
@@ -457,7 +493,10 @@ pub(super) fn run_bot_spawn_skills_hot_reload(
                 let mut merged = scan_skills(&provider_for_skills, None);
                 let mut seen: std::collections::HashSet<String> =
                     merged.iter().map(|(n, _)| n.clone()).collect();
-                for path in &project_paths {
+                for path in (match rb_mutation_id(&[611]) {
+611 => { /* MUT_CASE 611 */ (&project_paths).into_iter().skip(1) },
+_ => { &project_paths }
+}) {
                     for skill in scan_skills(&provider_for_skills, Some(path)) {
                         if seen.insert(skill.0.clone()) {
                             merged.push(skill);
@@ -484,7 +523,10 @@ pub(super) fn run_bot_spawn_upload_cleanup(provider: &ProviderKind) {
     let name = format!("{}:discord_upload_cleanup", provider.as_str());
     crate::services::resident_loops::spawn_resident(name, async move {
         loop {
-            tokio::time::sleep(UPLOAD_CLEANUP_INTERVAL).await;
+            match rb_mutation_id(&[612]) {
+612 => { /* MUT_CASE 612 */ if false { tokio::time::sleep(UPLOAD_CLEANUP_INTERVAL).await; } },
+_ => { tokio::time::sleep(UPLOAD_CLEANUP_INTERVAL).await; }
+};
             cleanup_old_uploads(UPLOAD_MAX_AGE);
         }
     });
@@ -514,9 +556,15 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
     task_supervisor::spawn_observed("periodic_catch_up", async move {
         let is_utility_bot = {
             let settings = shared_for_catch_up.settings.read().await;
-            settings.agent.is_some()
+            (match rb_mutation_id(&[613]) {
+613 => { /* MUT_CASE 613 */ settings.agent.is_none() },
+_ => { settings.agent.is_some() }
+})
         };
-        if is_utility_bot {
+        if (match rb_mutation_id(&[614]) {
+614 => { /* MUT_CASE 614 */ !(is_utility_bot) },
+_ => { is_utility_bot }
+}) {
             return;
         }
 
@@ -541,11 +589,17 @@ pub(super) fn run_bot_spawn_stale_session_gc(
     let name = format!("{}:discord_stale_session_gc", provider.as_str());
     crate::services::resident_loops::spawn_resident(name, async move {
         // Run every 10 minutes, initial delay 2 minutes
-        tokio::time::sleep(tokio::time::Duration::from_secs(120)).await;
+        tokio::time::sleep(tokio::time::Duration::from_secs((match rb_mutation_id(&[615]) {
+615 => { /* MUT_CASE 615 */ 240 },
+_ => { 120 }
+}))).await;
         loop {
             gc_stale_fixed_working_sessions(&shared_for_session_gc).await;
             gc_stale_thread_sessions(&shared_for_session_gc).await;
-            tokio::time::sleep(tokio::time::Duration::from_secs(600)).await;
+            tokio::time::sleep(tokio::time::Duration::from_secs((match rb_mutation_id(&[616]) {
+616 => { /* MUT_CASE 616 */ 1200 },
+_ => { 600 }
+}))).await;
         }
     });
 }
@@ -559,10 +613,16 @@ pub(super) fn run_bot_spawn_dead_tmux_reaper(
     let name = format!("{}:discord_dead_tmux_reaper", provider.as_str());
     crate::services::resident_loops::spawn_resident(name, async move {
         // Initial delay: let startup recovery finish first
-        tokio::time::sleep(tokio::time::Duration::from_secs(90)).await;
+        tokio::time::sleep(tokio::time::Duration::from_secs((match rb_mutation_id(&[617]) {
+617 => { /* MUT_CASE 617 */ 180 },
+_ => { 90 }
+}))).await;
         loop {
             reap_dead_tmux_sessions(&shared_for_reaper).await;
-            tokio::time::sleep(DEAD_SESSION_REAP_INTERVAL).await;
+            match rb_mutation_id(&[618]) {
+618 => { /* MUT_CASE 618 */ if false { tokio::time::sleep(DEAD_SESSION_REAP_INTERVAL).await; } },
+_ => { tokio::time::sleep(DEAD_SESSION_REAP_INTERVAL).await; }
+};
         }
     });
 }
@@ -594,8 +654,14 @@ pub(super) fn run_bot_spawn_queue_exit_clear_retry(shared: &Arc<SharedData>) {
     let shared = shared.clone();
     task_supervisor::spawn_observed("queue_exit_clear_retry", async move {
         loop {
-            tokio::time::sleep(interval).await;
-            if shared.pending_queue_exit_placeholder_clears().is_empty() {
+            match rb_mutation_id(&[619]) {
+619 => { /* MUT_CASE 619 */ if false { tokio::time::sleep(interval).await; } },
+_ => { tokio::time::sleep(interval).await; }
+};
+            if (match rb_mutation_id(&[620]) {
+620 => { /* MUT_CASE 620 */ !(shared.pending_queue_exit_placeholder_clears().is_empty()) },
+_ => { shared.pending_queue_exit_placeholder_clears().is_empty() }
+}) {
                 continue;
             }
             let Some(http) = shared.serenity_http_or_token_fallback() else {
@@ -617,3 +683,27 @@ pub(super) fn run_bot_spawn_queue_exit_clear_retry(shared: &Arc<SharedData>) {
 mod tests;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use tests::carried_restart_marked;
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
+}
