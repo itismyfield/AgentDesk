@@ -1567,7 +1567,7 @@ mod watcher_short_replace_controller {
         WatcherSendFailureClass, watcher_send_failure_classified_message,
     };
     use crate::services::discord::turn_finalizer::TurnKey;
-    use crate::services::discord::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder};
+    use crate::services::discord::{DeliveryLeaseCell, DeliveryLeaseKey};
     use crate::services::provider::ProviderKind;
     use serenity::all::{ChannelId, Http, MessageId};
     use std::sync::Arc;
@@ -1783,11 +1783,6 @@ mod watcher_short_replace_controller {
     }
     fn lease_key() -> DeliveryLeaseKey {
         DeliveryLeaseKey::from(turn())
-    }
-    fn watcher() -> LeaseHolder {
-        LeaseHolder::Watcher {
-            instance_id: INSTANCE,
-        }
     }
     fn gateway(outcome: ReplaceLongMessageOutcome, ok: bool) -> ShortReplaceFakeGateway {
         gateway_with_failure_class(outcome, ok, WatcherSendFailureClass::Transient)
