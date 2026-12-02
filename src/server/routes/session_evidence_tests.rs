@@ -190,11 +190,11 @@ async fn session_evidence_provider_channels_ignore_unbound_history_pg() {
     seed(&pool).await;
     sqlx::query("UPDATE agents SET discord_channel_alt = ' 101 ', discord_channel_cdx = ' ' WHERE id = 'evidence-agent'")
         .execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'unbound-history', 'history-native')")
+    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, status, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'unbound-history', 'idle', 'history-native')")
         .execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, raw_provider_session_id) VALUES ('evidence-agent', 'codex', 'codex-bound', '101', 'codex-native')")
+    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, raw_provider_session_id) VALUES ('evidence-agent', 'codex', 'codex-bound', '101', 'idle', 'codex-native')")
         .execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, identity_kind, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'scheduled-classified', '1509350490461180105', 'scheduled_snapshot', 'scheduled-native'), ('evidence-agent', 'claude', 'claude/hash/host:AgentDesk-claude-scheduled-smsg_abc', '1509350490461180105', NULL, 'scheduled-legacy')")
+    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, identity_kind, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'scheduled-classified', '1509350490461180105', 'idle', 'scheduled_snapshot', 'scheduled-native'), ('evidence-agent', 'claude', 'claude/hash/host:AgentDesk-claude-scheduled-smsg_abc', '1509350490461180105', 'idle', NULL, 'scheduled-legacy')")
         .execute(&pool).await.unwrap();
     let state = state(pool.clone());
     let primary = get(State(state.clone()), Path("evidence-agent".into()))
