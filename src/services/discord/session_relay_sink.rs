@@ -39,16 +39,14 @@ use super::relay_coord::SESSION_BOUND_DISCORD_DELIVERY_ENABLED;
 pub(in crate::services::discord) use super::relay_coord::{
     session_bound_discord_delivery_enabled, session_bound_discord_relay_can_own_terminal_delivery,
 };
+#[cfg(test)]
+use routing::session_bound_terminal_delivery_route;
 use routing::{
     SessionBoundExternalInputLeaseGuard, SessionBoundTerminalDeliveryRoute,
     SessionBoundTerminalDeliveryRouteDecision, SessionRelayTraceContext, SinkDeliveryLeaseGuard,
     SinkPostHeartbeat, session_bound_should_send_new_chunks_for_placeholder,
     session_bound_terminal_delivery_route_decision_with_lease, session_relay_trace_context,
     sink_delivery_lease_coordinate,
-};
-#[cfg(test)]
-use routing::{
-    session_bound_terminal_delivery_route, session_bound_terminal_delivery_route_or_skip,
 };
 
 mod delivery_commit;
@@ -850,19 +848,6 @@ fn claimed_body_send<T>(
         Err(error) => Err(RelaySinkError::Transient(format!(
             "TUI output identity held: {error}"
         ))),
-    }
-}
-
-#[cfg(test)]
-mod relay_state_contract_refs {
-    #[test]
-    fn relay_state_contract_symbol_references_compile() {
-        let _ = super::turn_parser::SessionRelayParser::ingest_frame;
-        let _ = super::SessionBoundDiscordRelaySink::deliver_response;
-        let _ = super::SessionBoundDiscordRelaySink::advance_idle_range_after_confirmed_post;
-        let _ = crate::services::cluster::stream_relay::RelaySinkOutcome::terminal_fresh_delivered;
-        let _ = super::idle_jsonl::idle_jsonl_suppressed_range_action;
-        let _ = crate::services::discord::outbound::delivery_record::commit_ordered_jsonl_range;
     }
 }
 

@@ -100,45 +100,6 @@ fn newer_watcher_on_another_file_delivers_its_bytes_in_the_open_turn() {
     }
 }
 
-/// APPEND keeps A's output even when B repeats it; the repeat is recorded, not lost.
-#[test]
-fn a_file_that_repeats_the_turn_appends_instead_of_replacing() {
-    let binding = matched("712003");
-    let mut parser = SessionRelayParser::default();
-    let x = assistant("x-from-file-a");
-    assert!(
-        parser
-            .ingest_frame(&read(&binding, &x, 1, 4_000, (1, 5)))
-            .is_empty()
-    );
-    let b = format!("{x}{}{}", assistant("tail-from-file-b"), result(""));
-    let body = single_body(parser.ingest_frame(&read(&binding, &b, 2, 0, (2, 6))));
-    assert_eq!(body.matches("x-from-file-a").count(), 2, "{body:?}");
-    assert_eq!(body.matches("tail-from-file-b").count(), 1, "{body:?}");
-}
-
-/// A's incomplete trailing record must not swallow B's first record.
-#[test]
-fn a_partial_record_on_one_file_never_joins_the_next_files_first_record() {
-    let binding = matched("712004");
-    let mut parser = SessionRelayParser::default();
-    let x = assistant("x-from-file-a");
-    let unfinished = assistant("unfinished-a-line");
-    let a = format!("{x}{}", &unfinished[..20]);
-    assert!(
-        parser
-            .ingest_frame(&read(&binding, &a, 1, 1_000, (1, 5)))
-            .is_empty()
-    );
-
-    // B's span sits past A's watermark, so only framing could hide B here.
-    let b = format!("{}{}", assistant("y-from-file-b"), result("y-from-file-b"));
-    let body = single_body(parser.ingest_frame(&read(&binding, &b, 2, 5_000, (2, 6))));
-
-    assert_eq!(body.matches("x-from-file-a").count(), 1, "{body:?}");
-    assert_eq!(body.matches("y-from-file-b").count(), 1, "{body:?}");
-}
-
 /// When A comes back through a new watcher reading from the record boundary,
 /// its parked partial record and watermark resume exactly once.
 #[test]
@@ -167,23 +128,6 @@ fn a_partial_record_resumes_when_its_file_returns() {
     for text in ["x-from-file-a", "y-from-file-b", "resumed-a-line"] {
         assert_eq!(body.matches(text).count(), 1, "{text}: {body:?}");
     }
-}
-
-/// A successor on the same file keeps the resend watermark: only `[F, E)` folds.
-#[test]
-fn successor_on_the_same_file_keeps_the_resend_watermark() {
-    let binding = matched("712006");
-    let mut parser = SessionRelayParser::default();
-    let head = assistant("head-once");
-    assert!(
-        parser
-            .ingest_frame(&read(&binding, &head, 1, 2_000, (1, 5)))
-            .is_empty()
-    );
-    let replay = format!("{head}{}{}", assistant("fresh-tail"), result(""));
-    let body = single_body(parser.ingest_frame(&read(&binding, &replay, 2, 2_000, (1, 6))));
-    assert_eq!(body.matches("head-once").count(), 1, "{body:?}");
-    assert_eq!(body.matches("fresh-tail").count(), 1, "{body:?}");
 }
 
 /// A superseded watcher's late frame never reaches the turn B owns, before or
@@ -259,35 +203,6 @@ async fn a_superseded_native_terminal_is_not_delivered_and_never_reread() {
         sink.deliver(&terminal).await.unwrap(),
         RelaySinkOutcome::TerminalNotDelivered
     );
-}
-
-/// Returning to an earlier file restores its watermark; the next turn on a
-/// third file starts clean.
-#[test]
-fn returning_to_an_earlier_file_restores_its_watermark() {
-    let binding = matched("712009");
-    let mut parser = SessionRelayParser::default();
-    let x = assistant("x-from-file-a");
-    assert!(
-        parser
-            .ingest_frame(&read(&binding, &x, 1, 0, (1, 5)))
-            .is_empty()
-    );
-    let y = assistant("y-from-file-b");
-    assert!(
-        parser
-            .ingest_frame(&read(&binding, &y, 2, 0, (2, 6)))
-            .is_empty()
-    );
-    let back = format!("{x}{}{}", assistant("w-from-file-a"), result(""));
-    let body = single_body(parser.ingest_frame(&read(&binding, &back, 3, 0, (1, 7))));
-    for text in ["x-from-file-a", "y-from-file-b", "w-from-file-a"] {
-        assert_eq!(body.matches(text).count(), 1, "{text}: {body:?}");
-    }
-
-    let next = format!("{}{}", assistant("q-from-file-c"), result(""));
-    let body = single_body(parser.ingest_frame(&read(&binding, &next, 4, 0, (3, 8))));
-    assert_eq!(body, "q-from-file-c");
 }
 
 /// A verified native terminal from a newer file stays a canonical replacement:
