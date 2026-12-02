@@ -328,3 +328,6 @@ async fn late_adopt_binding_legacy_send_while_the_boundary_reads_custody_keeps_t
 
 #[path = "late_adopt_child_boundary_tests.rs"]
 mod child_boundaries;
+
+#[path = "late_adopt_childheld_tests.rs"]
+mod childheld;
