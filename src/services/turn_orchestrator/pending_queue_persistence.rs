@@ -18,7 +18,7 @@ pub(super) mod queued_recovery;
 mod snapshot_io;
 pub use queued_recovery::{
     clear_replay_blocked, clear_replay_channels, load_pending_queues_checked, queue_holds_source,
-    v2_held_sources,
+    v2_held_sources, v2_held_sources_in,
 };
 #[cfg(unix)]
 pub use queued_recovery::{v2_boot_channels, v2_channels};

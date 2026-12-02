@@ -16,6 +16,20 @@ mod held;
 #[path = "queued_recovery_owner.rs"]
 mod owner;
 
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) async fn wait_for_owner_boot_for_tests(
+    shared: &SharedData,
+    channels: &[ChannelId],
+) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !owner::recovering_channels(shared, channels).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("boot owner recovery did not finish");
+}
+
 pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         tracing::error!(

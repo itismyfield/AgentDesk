@@ -663,6 +663,16 @@ fn clear_all_stale_owner_without_pending_keeps_existing_readopt() {
             ids(&single_writer(&handle, &path, "next admission").await),
             [400]
         );
+
+        let replacement = serde_json::to_vec(&[item(500)]).unwrap();
+        std::fs::write(&path, &replacement).unwrap();
+        let watch = durable_watch(&path, &[]);
+        let refused = handle.clear(ctx()).await;
+        assert_eq!(refused.persistence.failed, ["queue_publish"]);
+        assert!(refused.persistence.count_unknown);
+        assert!(refused.discarded_message_ids.is_empty());
+        assert_eq!(watch.count(Step::CreateTemp), 0);
+        assert_eq!(std::fs::read(path).unwrap(), replacement);
     });
 }
 
@@ -693,6 +703,9 @@ fn clear_recover_preserves_original_ids_with_protected_head() {
     let mut state = ChannelMailboxState::default();
     state.active_user_message_id = Some(MessageId::new(100));
     state.active_absorbed_source_ids = vec![MessageId::new(200)];
+    clear_recovery_tests::publish_marker(channel, 100);
+    let marker = owner.path.with_extension("dispatch");
+    let original_marker = std::fs::read(&marker).unwrap();
     let watch = durable_watch(&owner.path, &[]);
     watch.fail_once(Step::ParentSync);
     state.queued_head.v2 = Some(owner);
@@ -707,6 +720,7 @@ fn clear_recover_preserves_original_ids_with_protected_head() {
     assert_eq!(cleared.discarded_message_ids, [MessageId::new(300)]);
     assert_eq!(cleared.persistence.retried, ["queue_publish"]);
     assert_eq!(failures(&watch, Step::ParentSync), 1);
+    assert_eq!(std::fs::read(marker).unwrap(), original_marker);
     let owner = state.queued_head.v2.as_mut().unwrap();
     assert_eq!(
         owner

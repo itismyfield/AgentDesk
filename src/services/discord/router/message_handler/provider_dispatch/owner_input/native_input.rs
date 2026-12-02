@@ -248,7 +248,8 @@ async fn recover_before_wake(
             {
                 return Err("another queue file's owner holds this channel".into());
             }
-            owner.recover()
+            owner.recover()?;
+            owner.require_confirmed_snapshot()
         })
         .await?;
     verify_runtime()?;

@@ -23,14 +23,14 @@ async fn sweep(
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
     fx.seed_checkpoint(channel_id, checkpoint);
-    let path = crate::services::discord::runtime_store::discord_pending_queue_root()
-        .unwrap()
-        .join("claude")
-        .join(&fx.shared.token_hash)
-        .join(format!("{channel_id}.json"));
+    let persistence = crate::services::discord::queue_dispatch::persistence_context(
+        &fx.shared,
+        &fx.provider,
+        channel_id,
+    );
     let handle = fx.shared.mailbox(channel_id);
     handle
-        .v2_adopt(path, fx.shared.token_hash.clone())
+        .v2_ensure_channel(&persistence, channel_id)
         .await
         .unwrap();
     let restart = &fx.shared.restart.reconcile_done;

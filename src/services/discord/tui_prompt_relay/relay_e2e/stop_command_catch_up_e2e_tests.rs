@@ -10,6 +10,124 @@ use crate::services::discord::Error;
 use crate::services::discord::catch_up::retry_state::arm_catch_up_retry_for_tests;
 use crate::services::provider::CancelToken;
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gateway_boot_defers_catch_up_until_clear_checkpoints_are_durable() {
+    use crate::services::discord::{runtime_bootstrap, runtime_store};
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem, v2_queue};
+    use runtime_store::durable_publish::flush_probe::{Plan, Step, Watch};
+
+    let harness = RelayE2eHarness::start().await;
+    harness.register_channel_in_role_map();
+    let channel = harness.channel_id;
+    let (shared, provider, http) = (&harness.shared, &harness.data.provider, &harness.ctx.http);
+    let base = recent_snowflake_base();
+    let (before, discarded) = (base | 1, base | 2);
+    harness.seed_channel_history(&[
+        (before, "previous answer", true),
+        (discarded, "discarded before restart", false),
+    ]);
+    let persistence =
+        crate::services::discord::queue_persistence_context(shared, provider, channel);
+    let (path, namespace) = v2_queue(&persistence, channel).unwrap();
+    let progress = runtime_store::last_message_root()
+        .unwrap()
+        .join(provider.as_str());
+    let scan = progress.join(format!("{channel}.sweep.json"));
+    runtime_store::save_last_message_id(provider.as_str(), channel.get(), before);
+    shared.last_message_ids.insert(channel, before);
+    runtime_store::catch_up_progress::advance(
+        provider,
+        channel,
+        before,
+        runtime_store::catch_up_progress::Origin::ObservedFrontier,
+    );
+    {
+        let registry = ChannelMailboxRegistry::default();
+        let prior = registry.handle(channel);
+        prior.v2_adopt(path.clone(), namespace).await.unwrap();
+        let original: PendingQueueItem = serde_json::from_value(serde_json::json!({
+            "author_id": super::USER_ID,
+            "message_id": discarded,
+            "channel_id": channel.get(),
+            "text": "discarded before restart"
+        }))
+        .unwrap();
+        prior
+            .v2_request(move |owner| {
+                owner
+                    .as_mut()
+                    .ok_or("missing owner")?
+                    .enqueue_fixture(&original)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let fault = Watch::new(
+            &scan,
+            Plan {
+                fail: vec![Step::CreateTemp],
+                ..Default::default()
+            },
+        );
+        let clear = prior
+            .discard_explicitly_or_refused(persistence, false, Arc::new(|_| {}))
+            .await
+            .unwrap();
+        assert_eq!(clear.persistence.failed, ["catch_up_checkpoint"]);
+        assert!(fault.count(Step::CreateTemp) > 0);
+        drop(prior);
+        registry.remove_fixture_for_test(channel);
+    }
+    assert_eq!(
+        runtime_store::catch_up_progress::read(provider, channel),
+        Some(before)
+    );
+    assert_eq!(
+        runtime_store::load_last_message_id(provider.as_str(), channel.get()),
+        Some(discarded)
+    );
+    shared
+        .restart
+        .reconcile_done
+        .store(false, Ordering::Release);
+    let stale = Box::pin(runtime_bootstrap::restore_gateway_queues(
+        http, shared, provider,
+    ))
+    .await;
+    assert!(stale.is_empty());
+    assert!(harness.history_queries().is_empty());
+    runtime_bootstrap::complete_active_reconcile(shared).await;
+
+    let queries = harness.mock.history_queries.clone();
+    let resumed = super::wait_until(Duration::from_secs(8), move || {
+        let found = queries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|q| q.after == Some(discarded));
+        Box::pin(async move { found })
+    })
+    .await;
+    assert!(
+        resumed,
+        "history was not resumed from the clear checkpoint: {:?}",
+        harness.history_queries()
+    );
+    assert_eq!(
+        runtime_store::catch_up_progress::read(provider, channel),
+        Some(discarded)
+    );
+    assert_eq!(
+        shared.last_message_ids.get(&channel).map(|value| *value),
+        Some(discarded)
+    );
+    let bytes = std::fs::read(path).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(snapshot["clear_postprocess"].is_null());
+    assert_eq!(snapshot["items"], serde_json::json!([]));
+}
+
 /// A snowflake base minted 30s ago, inside both catch-up age windows.
 pub(super) fn recent_snowflake_base() -> u64 {
     const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;

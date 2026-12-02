@@ -1,4 +1,9 @@
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
+use crate::services::turn_orchestrator::{
+    ChannelMailboxRegistry,
+    pending_queue_persistence::{v2_held_sources, v2_held_sources_in},
+    v2_queue,
+};
 
 /// Ids a read-only V2 queue file keeps stay known, so catch-up never takes them again on a binary
 /// that cannot write that file; an id with no remaining delivery obligation lets the frontier pass.
@@ -9,35 +14,42 @@ pub async fn merge_v2_held_sources(
     ids: &mut std::collections::HashSet<u64>,
 ) -> Result<(), String> {
     use RecoveryKnownIdArm::{Queued, V2Delivered};
-    let held = crate::services::turn_orchestrator::v2_held_sources;
-    let held = held(&shared.provider, &shared.token_hash, channel)?;
-    // Let an exact owner reconcile its pending admission by ticket after storage recovers.
     let persistence = crate::services::discord::queue_dispatch::persistence_context(
         shared,
         &shared.provider,
         channel,
     );
-    let (path, namespace) = crate::services::turn_orchestrator::v2_queue(&persistence, channel)?;
-    let pending =
-        match crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel) {
-            Some(mailbox) => {
-                mailbox
-                    .v2_read(move |owner| {
-                        Ok(owner.is_some_and(|owner| {
+    let (path, namespace) = v2_queue(&persistence, channel)?;
+    let installed = match ChannelMailboxRegistry::global_handle(channel) {
+        Some(mailbox) => {
+            mailbox
+                .v2_read(move |owner| {
+                    Ok(owner
+                        .filter(|owner| {
                             owner.path == path
                                 && owner.snapshot.namespace.as_deref() == Some(namespace.as_str())
-                                && owner.pending.is_some()
+                        })
+                        .map(|owner| {
+                            owner
+                                .require_confirmed_snapshot()
+                                .map(|()| v2_held_sources_in(&owner.snapshot))
                         }))
-                    })
-                    .await?
-            }
-            None => false,
-        };
-    let owed = held
-        .owed
-        .into_iter()
-        .filter(|_| !pending)
-        .map(|id| (id, Queued));
+                })
+                .await?
+        }
+        None => None,
+    };
+    let held = match installed {
+        Some(Ok(held)) => held,
+        None => v2_held_sources(&shared.provider, &shared.token_hash, channel)?,
+        Some(Err(_)) => {
+            // Storage must be readable before intake retries. Only the owner can reconcile its
+            // pending ticket or reject a stale write, so the file alone supplies no scan evidence.
+            v2_held_sources(&shared.provider, &shared.token_hash, channel)?;
+            return Ok(());
+        }
+    };
+    let owed = held.owed.into_iter().map(|id| (id, Queued));
     let delivered = held.delivered.into_iter().map(|id| (id, V2Delivered));
     for (id, arm) in owed.chain(delivered) {
         arms.entry(id).or_insert(arm);
