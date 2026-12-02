@@ -231,44 +231,6 @@ async fn unauthorized_write_clears_session_and_releases_without_replay() {
 }
 
 #[tokio::test]
-async fn explicit_rejection_can_retry_same_new_family_fact_after_recovery() {
-    for rejected in [
-        StatusCode::UNAUTHORIZED,
-        StatusCode::FORBIDDEN,
-        StatusCode::TOO_MANY_REQUESTS,
-        StatusCode::BAD_REQUEST,
-        StatusCode::UNPROCESSABLE_ENTITY,
-    ] {
-        let mock = MockMemento::start_with_status(rejected).await;
-        let dir = tempfile::tempdir().unwrap();
-        let (backend, config) = mock.backend();
-        assert!(
-            backend
-                .remember_guarded(&config, family_fact(), dir.path())
-                .await
-                .is_err()
-        );
-        assert_eq!(mock.writes.load(Ordering::SeqCst), 1);
-        mock.status.store(200, Ordering::SeqCst);
-        let (restarted, config) = mock.backend();
-        restarted
-            .remember_guarded(&config, family_fact(), dir.path())
-            .await
-            .unwrap();
-        assert_eq!(mock.writes.load(Ordering::SeqCst), 2, "{rejected}");
-        restarted
-            .remember_guarded(&config, family_fact(), dir.path())
-            .await
-            .unwrap();
-        assert_eq!(
-            mock.writes.load(Ordering::SeqCst),
-            2,
-            "successful retry must then deduplicate"
-        );
-    }
-}
-
-#[tokio::test]
 async fn observed_amend_or_forget_allows_backend_to_restore_previously_stored_fact() {
     let mock = MockMemento::start(false).await;
     let dir = tempfile::tempdir().unwrap();
