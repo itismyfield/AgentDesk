@@ -34,10 +34,6 @@ enum Host {
     Marker,
     /// A row bound to a Herdr pane.
     Locator,
-    /// A row locator this build cannot read.
-    UnknownLocator,
-    /// A tmux marker beside a row bound to a Herdr pane.
-    Conflict,
     /// A row bound to a Herdr pane that names no tmux session.
     Nameless,
 }
@@ -67,7 +63,6 @@ async fn attached(
     });
     let marker = match host {
         Host::Marker => Some("herdr"),
-        Host::Conflict => Some("tmux"),
         _ => None,
     };
     if let Some(marker) = marker {
@@ -79,11 +74,7 @@ async fn attached(
     let mut row = serde_json::to_value(h.row_at(f)).unwrap();
     let herdr = serde_json::json!({"host_kind": "herdr", "host_session_id": "w1", "pane": "w1-1"});
     match host {
-        Host::Locator | Host::Conflict | Host::Nameless => row["host_locator"] = herdr,
-        Host::UnknownLocator => {
-            row["host_locator"] =
-                serde_json::json!({"host_kind": "zellij", "host_session_id": "z1"})
-        }
+        Host::Locator | Host::Nameless => row["host_locator"] = herdr,
         Host::Local | Host::Marker => {}
     }
     if host == Host::Nameless {

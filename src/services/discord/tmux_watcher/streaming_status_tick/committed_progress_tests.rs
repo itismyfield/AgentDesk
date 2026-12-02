@@ -5,32 +5,17 @@
 pub(in crate::services::discord) use super::committed_progress_test_support::*;
 use super::*;
 use crate::services::discord::inflight::{
-    InflightTurnIdentity, WatcherProgressOutcome, load_inflight_state, save_inflight_state,
+    InflightTurnIdentity, load_inflight_state, save_inflight_state,
 };
 use std::time::Duration;
 
 #[path = "footer_retirement_raw_tests.rs"]
 mod footer_retirement_raw_tests;
 
+const PANEL_MSG: u64 = 5_191_700;
 const CONTINUE: StreamingStatusTickOutcome = StreamingStatusTickOutcome::ContinueStreamingLoop;
 #[rustfmt::skip]
 fn msg(id: u64) -> Option<serenity::MessageId> { Some(serenity::MessageId::new(id)) }
-
-#[rustfmt::skip]
-fn expect(fx: &Fixture, identity: Option<&InflightTurnIdentity>, want: WatcherProgressOutcome) {
-    assert_eq!(wrapper_patch(fx, identity, None, TRAILING_BODY), want);
-}
-
-/// The real `tmux.rs` wrapper with a post-send-shaped patch: anchor id, nonzero
-/// sent offset and frozen rollover ids.
-#[rustfmt::skip]
-fn wrapper_patch(fx: &Fixture, identity: Option<&InflightTurnIdentity>,
-    anchor: Option<serenity::MessageId>, body: &str) -> WatcherProgressOutcome {
-    persist_watcher_stream_progress(
-        &fx.provider, fx.channel, &fx.tmux, identity, anchor, body, body.len(),
-        None, None, None, false, false, &[serenity::MessageId::new(5_191_004)],
-    )
-}
 
 /// Local axum recorder: every Discord method/URI is captured, and no external
 /// network, tmux or database call happens.
@@ -264,3 +249,201 @@ fn active_silent_progress_is_durable() {
 
 #[path = "first_admission_tests.rs"]
 mod first_admission_tests;
+
+#[test]
+fn legacy_tick_with_legacy_ownership_emits_long_body() {
+    const CHILD: &str = "AGENTDESK_N4D1B_LEGACY_TICK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!(
+            "{}::legacy_tick_with_legacy_ownership_emits_long_body",
+            module_path!().split_once("::").unwrap().1
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .env("AGENTDESK_SINGLE_MESSAGE_PANEL", "0")
+            .env(
+                crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
+                "[]",
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "legacy tick child: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+        return;
+    }
+    let (_lock, guard) = isolate_root();
+    let fx = seed_row(guard.root.path(), 63_251, false, false);
+    capture_warns(async {
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        let ui = &mut Arc::get_mut(&mut shared).unwrap().ui;
+        ui.two_message_panel_enabled = true;
+        assert_eq!(
+            crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel_tmux(
+                fx.channel.get(),
+                Some(&fx.tmux),
+            ),
+            Ok(false),
+            "the real ownership decision permits Legacy"
+        );
+        let rec = recorder(fx.channel, true).await;
+        let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
+        locals.panel_id = msg(PANEL_MSG);
+        let body = "native observed body ".repeat(300);
+        let observation = crate::services::discord::inflight::o_seed_observation::Guard::new(
+            &fx.provider,
+            fx.channel.get(),
+        );
+        run_tick_body(
+            &mut locals,
+            &rec,
+            &shared,
+            &fx,
+            false,
+            &body,
+            WatcherToolState::new(),
+        )
+        .await;
+        assert!(
+            rec.total() > 0,
+            "the same Legacy transport fixture emits real HTTP"
+        );
+        assert!(
+            observation
+                .raw_process_snapshot()
+                .writable_inflight_load_calls
+                > 0,
+            "the Legacy control executes its actual loader"
+        );
+        rec.server.abort();
+        while !rec.server.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    });
+}
+
+/// A tick that writes no body (whitespace only, a frame the provider guard holds, or a display
+/// already shown) leaves a pending adoption; the tick that writes the body ends it first.
+#[test]
+fn only_a_status_tick_that_writes_a_body_ends_a_pending_adoption() {
+    use crate::services::tui_o::channel_policy::{Adoption, BodyCheck};
+    use crate::services::tui_o::cutover::test_override;
+    let _boot = test_override::force_channels(&[]);
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::only_a_status_tick_that_writes_a_body_ends_a_pending_adoption"
+    )) {
+        return;
+    }
+    const BODY: &str = "ADK-C1A watcher tick body";
+    let (_lock, guard) = isolate_root();
+    capture_warns(async {
+        for (case, body, expected) in [
+            (16, " \n", Adoption::Pending),
+            (18, "safe prefix [SYSTEM NOTIF", Adoption::Pending),
+            (17, "ADK-C1A watcher tick body\n", Adoption::Released),
+        ] {
+            let fx = seed_row(guard.root.path(), case, false, false);
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let _bound = test_override::bind_claude_tui_session(&fx.tmux, &fx.output_path);
+            let _pending = test_override::force_candidates(&[(
+                fx.channel.get(),
+                crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+            )]);
+            let check = BodyCheck::watch(fx.channel.get(), BODY);
+            let rec = recorder(fx.channel, true).await;
+            rec.check.set(check.clone()).unwrap();
+            let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
+            run_tick_body(
+                &mut locals,
+                &rec,
+                &shared,
+                &fx,
+                false,
+                body,
+                WatcherToolState::new(),
+            )
+            .await;
+            check.assert_settled();
+            assert_eq!(check.adoption(), expected, "{body:?}");
+            let shown = rec.bodies.lock().unwrap().clone();
+            let writes = shown.iter().filter(|c| c.contains(BODY)).count();
+            assert_eq!(writes > 0, expected == Adoption::Released, "{shown:?}");
+        }
+
+        let fx = seed_row(guard.root.path(), 19, false, false);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let _bound = test_override::bind_claude_tui_session(&fx.tmux, &fx.output_path);
+        let rec = recorder(fx.channel, true).await;
+        let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
+        run_tick_body(
+            &mut locals,
+            &rec,
+            &shared,
+            &fx,
+            false,
+            BODY,
+            WatcherToolState::new(),
+        )
+        .await;
+        let shown_before = rec.bodies.lock().unwrap().len();
+        assert!(shown_before > 0, "the first tick shows the body with O off");
+        let _pending = test_override::force_candidates(&[(
+            fx.channel.get(),
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        let check = BodyCheck::watch(fx.channel.get(), BODY);
+        locals.spin = 0;
+        run_tick_body(
+            &mut locals,
+            &rec,
+            &shared,
+            &fx,
+            false,
+            BODY,
+            WatcherToolState::new(),
+        )
+        .await;
+        assert_eq!(
+            rec.bodies.lock().unwrap().len(),
+            shown_before,
+            "the same display is not rewritten"
+        );
+        check.assert_settled();
+        assert_eq!(check.adoption(), Adoption::Pending);
+    });
+}
+
+/// A tick that holds on a running tool and skips the Discord edit still leaves the
+/// tool evidence on disk, so recovery after a restart sees the tool hold.
+#[test]
+fn tool_hold_tick_without_discord_edit_persists_tool_evidence() {
+    const TOOL_LINE: &str = "⚙ Bash: `ls`";
+    let (_lock, guard) = isolate_root();
+    capture_warns(async {
+        let fx = seed_row(guard.root.path(), 14, false, true);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let rec = recorder(fx.channel, true).await;
+        let mut locals = tick_locals(&fx, None);
+        let mut tools = WatcherToolState::new();
+        tools.current_tool_line = Some(TOOL_LINE.to_string());
+        tools.any_tool_used = true;
+        assert_eq!(
+            run_tick_body(&mut locals, &rec, &shared, &fx, false, TRAILING_BODY, tools).await,
+            CONTINUE
+        );
+        assert_eq!(
+            rec.total(),
+            0,
+            "the tool-hold tick edits nothing on Discord"
+        );
+        let row = crate::services::discord::inflight::load_inflight_state_read_only(
+            &fx.provider,
+            fx.channel.get(),
+        )
+        .expect("row on disk");
+        assert_eq!(row.current_tool_line.as_deref(), Some(TOOL_LINE));
+        assert!(row.any_tool_used, "the durable row records the tool hold");
+        assert_eq!(row.full_response, TRAILING_BODY);
+    });
+}

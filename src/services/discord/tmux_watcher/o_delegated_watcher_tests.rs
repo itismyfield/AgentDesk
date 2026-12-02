@@ -444,4 +444,28 @@ mod self_started_publish_tests {
         );
         assert_one_body(&h);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn task_notification_without_inflight_is_published_once() {
+        if !isolated_in(
+            "o_delegated_watcher_tests::self_started_publish_tests",
+            "task_notification_without_inflight_is_published_once",
+            &[(
+                crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
+                "[[6284281,\"claude_tui\"]]",
+            )],
+        ) {
+            return;
+        }
+        let mut h = Harness::new(181, "").await;
+        let _bound = crate::services::tui_o::cutover::test_override::bind_claude_tui_session(
+            &h.tmux, &h.path,
+        );
+        h.append(notification_turn().as_bytes());
+        assert!(h.row().is_none(), "AgentDesk never started this turn");
+        publish(&h, 0, false).await;
+        h.spawn(0);
+        await_within(h.drained("rowless task notification"), WAIT_CAP).await;
+        assert_one_body(&h);
+    }
 }

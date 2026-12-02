@@ -3,8 +3,10 @@ use super::{
     WatcherTerminalKind, WatcherTerminalRewindSeedInput,
     discard_restored_response_seed_before_no_inflight_terminal_relay, local_cmd_no_output,
     mark_watcher_terminal_delivery_committed, merge_persisted_rollover_frozen_msg_ids,
-    reacquire_watcher_inflight_for_active_stream, terminal_relay_decision,
-    watcher_batch_contains_assistant_event, watcher_fresh_idle_session_bound_retry_plan,
+    committed_anchor_cleanup_is_stale_for_newer_turn, reacquire_watcher_inflight_for_active_stream,
+    refresh_watcher_turn_identity, terminal_relay_decision,
+    watcher_fallback_edit_failure_can_delete_original_placeholder,
+    watcher_batch_contains_assistant_event, watcher_batch_contains_relayable_response, watcher_fresh_idle_session_bound_retry_plan,
     watcher_handle_no_dispatch_post_work_idle_body, watcher_relay_emission_timeout_failure_plan,
     watcher_relay_emission_with_timeout, watcher_should_direct_send_after_session_bound_ack,
     watcher_should_reclaim_orphan_turn_placeholder, watcher_stream_seed_after_restored_seed_discard,
@@ -1567,7 +1569,7 @@ mod watcher_short_replace_controller {
         WatcherSendFailureClass, watcher_send_failure_classified_message,
     };
     use crate::services::discord::turn_finalizer::TurnKey;
-    use crate::services::discord::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder};
+    use crate::services::discord::{DeliveryLeaseCell, DeliveryLeaseKey};
     use crate::services::provider::ProviderKind;
     use serenity::all::{ChannelId, Http, MessageId};
     use std::sync::Arc;
@@ -1783,11 +1785,6 @@ mod watcher_short_replace_controller {
     }
     fn lease_key() -> DeliveryLeaseKey {
         DeliveryLeaseKey::from(turn())
-    }
-    fn watcher() -> LeaseHolder {
-        LeaseHolder::Watcher {
-            instance_id: INSTANCE,
-        }
     }
     fn gateway(outcome: ReplaceLongMessageOutcome, ok: bool) -> ShortReplaceFakeGateway {
         gateway_with_failure_class(outcome, ok, WatcherSendFailureClass::Transient)
@@ -2129,4 +2126,155 @@ mod s2a1_frontier_tests {
         );
         tc::cleanup_session_temp_files(session);
     }
+}
+
+#[test]
+fn legacy_wrapper_prompt_observation_accepts_spaced_json_type_forms() {
+    assert!(watcher_batch_contains_relayable_response(
+        br#"{"type": "assistant","message":{"content":[{"text":"ok"}]}}"#
+    ));
+    assert!(watcher_batch_contains_relayable_response(
+        br#"{"type": "result","result":"ok"}"#
+    ));
+}
+
+#[test]
+fn orphan_reclaim_preserves_actual_panel_footer_answers() {
+    use crate::services::discord::single_message_panel::compose_footer_status_block as compose;
+    let multiline =
+        crate::services::discord::placeholder_live_events::multiline_panels_for_probe_tests()
+            .into_iter()
+            .map(|panel| format!("실제 답변\n{}", compose("⠸", &panel)));
+    for answer in
+        crate::services::discord::placeholder_live_events::rendered_answers_for_probe_tests()
+            .into_iter()
+            .chain(multiline)
+    {
+        assert!(
+            !watcher_should_reclaim_orphan_turn_placeholder(
+                true,
+                Some(MessageId::new(5305)),
+                false,
+                &answer
+            ),
+            "real answer must not authorize placeholder deletion: {answer:?}"
+        );
+    }
+}
+
+#[test]
+fn terminal_readiness_stale_newer_frozen_prefix_ids_do_not_merge() {
+    let _lock = crate::config::shared_test_env_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let _root_guard = AgentdeskRootGuard::set(tmp.path());
+
+    let tmux_session_name = "AgentDesk-claude-adk-cc";
+    let current_offset = 100;
+    let mut state = InflightTurnState::new(
+        ProviderKind::Claude,
+        42,
+        Some("adk-cc".to_string()),
+        7,
+        1001,
+        1002,
+        "prompt".to_string(),
+        Some("session".to_string()),
+        Some(tmux_session_name.to_string()),
+        Some("/tmp/out.jsonl".to_string()),
+        None,
+        150,
+    );
+    state.turn_start_offset = Some(150);
+    state.streaming_rollover_frozen_msg_ids = vec![10, 11];
+    let should_adopt = true;
+    let stale_newer = committed_anchor_cleanup_is_stale_for_newer_turn(
+        Some(&state),
+        None,
+        tmux_session_name,
+        current_offset,
+    );
+    let mut local = Vec::new();
+
+    if should_adopt && !stale_newer {
+        merge_persisted_rollover_frozen_msg_ids(&mut local, Some(&state), tmux_session_name);
+    }
+
+    assert!(stale_newer);
+    assert!(
+        local.is_empty(),
+        "stale newer frozen prefix ids must not enter the old turn cleanup list"
+    );
+}
+
+#[test]
+fn loop_top_nonce_refresh_keeps_observed_nonce_for_id0_followup_at_current_offset() {
+    let _lock = crate::config::shared_test_env_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let _root_guard = AgentdeskRootGuard::set(tmp.path());
+
+    let provider = ProviderKind::Claude;
+    let session = "AgentDesk-claude-adk-cc-4184-loop-top";
+    let channel_id = 4_184_003u64;
+    let current_offset = 50;
+
+    let mut observed = fresh_idle_inflight(provider.clone(), channel_id, session, 0, 10);
+    observed.turn_nonce = Some("turn-4184-observed".to_string());
+    crate::services::discord::inflight::save_inflight_state(&observed)
+        .expect("save observed id-0 turn");
+    let mut watcher_identity =
+        Some(crate::services::discord::inflight::InflightTurnIdentity::from_state(&observed));
+    let mut captured_turn_nonce = observed.turn_nonce.clone();
+
+    let mut followup =
+        fresh_idle_inflight(provider.clone(), channel_id, session, 0, current_offset);
+    followup.turn_nonce = Some("turn-4184-followup".to_string());
+    crate::services::discord::inflight::save_inflight_state(&followup)
+        .expect("replace with id-0 follow-up before loop-top refresh");
+
+    refresh_watcher_turn_identity(
+        &mut watcher_identity,
+        &mut captured_turn_nonce,
+        &provider,
+        ChannelId::new(channel_id),
+        session,
+        current_offset,
+    );
+
+    assert_eq!(
+        captured_turn_nonce.as_deref(),
+        Some("turn-4184-observed"),
+        "follow-up row at the current consumed offset must not replace the observed turn nonce"
+    );
+
+    let followup_identity =
+        crate::services::discord::inflight::InflightTurnIdentity::from_state(&followup);
+    let outcome =
+        crate::services::discord::inflight::clear_inflight_state_if_matches_identity_turn_nonce(
+            &provider,
+            channel_id,
+            &followup_identity,
+            captured_turn_nonce.as_deref(),
+        );
+
+    assert_eq!(
+        outcome,
+        crate::services::discord::inflight::GuardedClearOutcome::UserMsgMismatch,
+        "pinned observed nonce must make the late-read follow-up identity fail the guarded clear"
+    );
+    let survived = crate::services::discord::inflight::load_inflight_state(&provider, channel_id)
+        .expect("follow-up inflight must survive");
+    assert_eq!(survived.user_msg_id, 0);
+    assert_eq!(survived.turn_start_offset, Some(current_offset));
+    assert_eq!(survived.turn_nonce.as_deref(), Some("turn-4184-followup"));
+}
+
+#[test]
+fn fallback_edit_failure_never_deletes_original_without_placeholder_probe() {
+    assert!(!watcher_fallback_edit_failure_can_delete_original_placeholder(12, "partial answer"));
+    assert!(!watcher_fallback_edit_failure_can_delete_original_placeholder(0, "partial answer"));
+    assert!(!watcher_fallback_edit_failure_can_delete_original_placeholder(0, "⠙ Processing..."));
 }

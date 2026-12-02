@@ -25,14 +25,6 @@ fn row(user_msg_id: u64, turn_start_offset: u64) -> InflightTurnState {
     state
 }
 
-fn select<'a>(
-    late: Option<&'a InflightTurnState>,
-    pin: Option<&'a InflightTurnState>,
-) -> Option<(u64, PathBSource)> {
-    PathBRecord::select(late, pin, TMUX, 100)
-        .map(|record| (record.state.user_msg_id, record.source))
-}
-
 async fn create_pool() -> (
     crate::dispatch::test_support::DispatchPostgresTestDb,
     sqlx::PgPool,

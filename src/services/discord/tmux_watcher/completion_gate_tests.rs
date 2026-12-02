@@ -661,3 +661,48 @@ fn silent_turn_suppression_watermark_stops_before_co_read_followup_turn() {
         "document the regression: advancing to raw batch end would falsely skip turn B"
     );
 }
+
+#[test]
+fn jsonl_terminal_completion_accepts_session_bound_watcher_owned_placeholder() {
+    let mut state = state_for_matched_session(
+        ProviderKind::Claude,
+        "AgentDesk-claude-watcher-owned",
+        "/tmp/watcher-owned.jsonl",
+    );
+    state.current_msg_id = state.user_msg_id + 1;
+    state.status_message_id = Some(state.current_msg_id + 1);
+    state.set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
+
+    assert!(
+        jsonl_terminal_can_confirm_completion(Some(&state)),
+        "session-bound watcher-owned terminal envelopes should finish cleanup even with a placeholder/status panel"
+    );
+}
+
+#[test]
+fn session_bound_direct_fallback_selects_full_provider_body_over_tail_suffix() {
+    let body = format!(
+        "[E2E:E15:BEGIN]\n{}\n[E2E:E15:MID]\n{}\n[E2E:E15:END]",
+        (1..=149)
+            .map(|n| format!("E15-LINE-{n:03}\n"))
+            .collect::<String>(),
+        (150..=160)
+            .map(|n| format!("E15-LINE-{n:03}\n"))
+            .collect::<String>()
+    );
+    let tail_offset = body.find("E15-LINE-150").expect("tail marker");
+
+    let ordinary_watcher_suffix =
+        watcher_terminal_response_for_direct_send(&body, tail_offset, false);
+    assert!(!ordinary_watcher_suffix.contains("[E2E:E15:BEGIN]"));
+    assert!(ordinary_watcher_suffix.contains("E15-LINE-150"));
+    assert!(ordinary_watcher_suffix.contains("[E2E:E15:END]"));
+
+    let session_bound_fallback =
+        watcher_terminal_response_for_direct_send(&body, tail_offset, true);
+    assert!(session_bound_fallback.contains("[E2E:E15:BEGIN]"));
+    assert!(session_bound_fallback.contains("[E2E:E15:MID]"));
+    assert!(session_bound_fallback.contains("E15-LINE-150"));
+    assert!(session_bound_fallback.contains("[E2E:E15:END]"));
+    assert_eq!(session_bound_fallback, body);
+}
