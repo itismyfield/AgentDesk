@@ -355,7 +355,7 @@ pub fn confirmed_restart_report_candidates(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<Vec<String>> {
-    let config = crate::config::runtime_config_optional_checked().ok()?;
+    let config = crate::config::runtime_config_optional();
     let (configured, agent_bot_names) = bot_launch_inputs(config.as_ref());
     if config.as_ref().is_some_and(|config| {
         config.discord.bots.iter().any(|(name, bot)| {

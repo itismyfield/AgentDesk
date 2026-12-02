@@ -62,15 +62,9 @@ pub fn runtime_config_strict() -> Result<Config> {
 }
 
 pub fn runtime_config_optional() -> Option<Config> {
-    runtime_config_optional_checked().ok().flatten()
-}
-
-/// Returns the runtime config if present, preserving errors from the disk fallback.
-pub fn runtime_config_optional_checked() -> Result<Option<Config>> {
-    if let Some(config) = snapshot() {
-        return Ok(Some((*config).clone()));
-    }
-    Ok(config_path::load_runtime_config_file_checked()?.map(|(config, _)| config))
+    snapshot()
+        .map(|config| (*config).clone())
+        .or_else(|| config_path::load_runtime_config_file().map(|(config, _)| config))
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -49,13 +49,8 @@ pub fn config_path_in(root: &Path) -> PathBuf {
 /// Loads `path`: `Ok(None)` when it is absent, and an error when it exists but fails to
 /// load. Some callers poll, so each broken file version is warned about once.
 pub fn load_config_file(path: &Path) -> Result<Option<Config>> {
-    match path.metadata() {
-        Ok(metadata) if !metadata.is_file() => {
-            anyhow::bail!("not a config file: {}", path.display())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-        Ok(_) => {}
+    if !path.is_file() {
+        return Ok(None);
     }
     super::load_from_path(path)
         .map(Some)
@@ -84,15 +79,9 @@ fn first_failure_of_this_version(path: &Path) -> bool {
 /// The runtime root's config file (or `$AGENTDESK_CONFIG`) with its path; `None` when
 /// it is absent or fails to load.
 pub fn load_runtime_config_file() -> Option<(Config, PathBuf)> {
-    load_runtime_config_file_checked().ok().flatten()
-}
-
-pub(super) fn load_runtime_config_file_checked() -> Result<Option<(Config, PathBuf)>> {
-    let Some(root) = super::runtime_root() else {
-        return Ok(None);
-    };
-    let path = config_path_in(&root);
-    Ok(load_config_file(&path)?.map(|config| (config, path)))
+    let path = config_path_in(&super::runtime_root()?);
+    let config = load_config_file(&path).ok()??;
+    Some((config, path))
 }
 
 #[cfg(test)]

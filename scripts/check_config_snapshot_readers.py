@@ -25,7 +25,7 @@ except ModuleNotFoundError:
 REGISTRY = 'scripts/config_snapshot_reader_exceptions.json'
 ANCHORS = ('src/lib.rs', 'src/config.rs', 'src/config/config_path.rs', 'src/config_live_reload.rs')
 NAMES = {'load', 'load_graceful', 'load_from_path', 'resolved_config_path', 'config_path_in',
-         'load_config_file', 'load_runtime_config_file', 'load_runtime_config_file_checked'}
+         'load_config_file', 'load_runtime_config_file'}
 CONFIG_APIS = {'crate::config::' + name for name in NAMES}
 CONFIG_APIS |= {'crate::config::config_path::' + name for name in NAMES}
 EXPORT = ('src/config.rs', 'pub use config_path::resolved_config_path;')
