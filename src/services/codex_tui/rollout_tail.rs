@@ -1230,6 +1230,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn assistant_response_deadline_emits_timeout_done() {
+        // #2182 follow-up: when the rollout stays at EOF past the deadline
+        // and no assistant text has appeared, the tailer must emit a
+        // terminal Done so the upstream turn unblocks.
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let rollout = write_rollout(
+            dir.path(),
+            "rollout-timeout.jsonl",
+            "session-timeout",
+            cwd.path(),
+            "",
+        );
+        let (tx, rx) = mpsc::channel();
+        let (result, _outcome) = tail_rollout_file_until_assistant_response(
+            &rollout,
+            0,
+            None,
+            &tx,
+            None,
+            || true, // pane stays alive — only the deadline rescues us
+            Duration::ZERO,
+            Some(Duration::from_millis(150)),
+            None,
+            true,
+            None,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+        drop(tx);
+        assert!(matches!(result, ReadOutputResult::Completed { .. }));
+        let messages: Vec<_> = rx.iter().collect();
+        let done = messages
+            .iter()
+            .rev()
+            .find(|message| matches!(message, StreamMessage::Done { .. }));
+        assert!(matches!(
+            done,
+            Some(StreamMessage::Done { result, .. }) if result.contains("timed out")
+        ));
+    }
+
     /// Activity refreshes the idle clock; the total active window exceeds the deadline.
     #[test]
     fn idle_deadline_survives_continuous_nonassistant_activity() {
@@ -1478,6 +1523,90 @@ mod tests {
             messages
         );
         // Done's `result` accumulates both segments separated by blank line.
+        assert!(matches!(
+            messages.last(),
+            Some(StreamMessage::Done { result, .. })
+                if result.contains("segment1") && result.contains("segment2")
+        ));
+    }
+
+    #[test]
+    fn progress_event_msg_refreshes_drain_clock() {
+        // #2477: Codex progress/subagent event_msg records may not produce a
+        // visible StreamMessage. They still indicate the turn is active, so
+        // they must refresh the drain clock between assistant bursts.
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let prefix = serde_json::json!({"type": "session_meta", "payload": {"id": "progress-pause", "cwd": cwd.path()}}).to_string() + "\n";
+        let rollout = dir.path().join("rollout-progress-pause.jsonl");
+        std::fs::write(&rollout, &prefix).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&rollout)
+            .unwrap();
+        file.write_all(
+            br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"segment1"}]}}
+"#,
+        )
+        .unwrap();
+        drop(file);
+
+        let (tx, rx) = mpsc::channel();
+        let tail_path = rollout.clone();
+        let handle = std::thread::spawn(move || {
+            tail_rollout_file_until_assistant_response(
+                &tail_path,
+                0,
+                None,
+                &tx,
+                None,
+                || true,
+                Duration::from_millis(300),
+                Some(Duration::from_secs(10)),
+                None,
+                true,
+                None,
+                true,
+                None,
+                None,
+            )
+        });
+
+        std::thread::sleep(Duration::from_millis(150));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&rollout)
+            .unwrap();
+        file.write_all(
+            br#"{"type":"event_msg","payload":{"type":"exec_command_progress","message":"still running"}}
+"#,
+        )
+        .unwrap();
+        drop(file);
+
+        std::thread::sleep(Duration::from_millis(200));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&rollout)
+            .unwrap();
+        file.write_all(
+            br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"segment2"}]}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"segment1\n\nsegment2"}}
+"#,
+        )
+        .unwrap();
+        drop(file);
+
+        let (result, _outcome) = handle.join().unwrap().unwrap();
+        assert!(matches!(result, ReadOutputResult::Completed { .. }));
+        let messages: Vec<_> = rx.iter().collect();
+        assert!(
+            messages.iter().any(
+                |m| matches!(m, StreamMessage::Text { content } if content.trim() == "segment2")
+            ),
+            "segment2 must be emitted after progress-only activity refreshes drain; got {:?}",
+            messages
+        );
         assert!(matches!(
             messages.last(),
             Some(StreamMessage::Done { result, .. })

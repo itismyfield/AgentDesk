@@ -133,3 +133,49 @@ pub fn read(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEADER: &str = r#"{"type":"session_meta","payload":{"id":"current","cwd":"/work"}}"#;
+    const START: &str = r#"{"type":"event_msg","timestamp":"2026-10-01T10:00:01Z","payload":{"type":"task_started","turn_id":"ours"}}"#;
+    const CONTEXT: &str = r#"{"type":"turn_context","timestamp":"2026-10-01T10:00:02Z","payload":{"turn_id":"ours","model":"gpt-6.2-sol","effort":"ultra"}}"#;
+    const END: &str = r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"ours"}}"#;
+    const NEXT_START: &str = r#"{"type":"event_msg","timestamp":"2026-10-01T10:00:10Z","payload":{"type":"task_started","turn_id":"next"}}"#;
+    const NEXT_CONTEXT: &str = r#"{"type":"turn_context","timestamp":"2026-10-01T10:00:11Z","payload":{"turn_id":"next","model":"wrong"}}"#;
+
+    fn tape(records: &[&str]) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), format!("{}\n", records.join("\n"))).unwrap();
+        file
+    }
+
+    fn initial_offset() -> u64 {
+        HEADER.len() as u64 + 1
+    }
+
+    fn read_fixture(
+        file: &tempfile::NamedTempFile,
+        session: &str,
+        offset: Option<u64>,
+        native: Option<&str>,
+    ) -> Option<CodexModel> {
+        read(
+            file.path(),
+            session,
+            offset,
+            native,
+            "2026-10-01T10:00:00Z".parse().unwrap(),
+            "2026-10-01T10:00:09Z".parse().unwrap(),
+        )
+    }
+
+    #[test]
+    fn legacy_codex_reads_offset_pinned_turn_settings() {
+        let file = tape(&[HEADER, START, CONTEXT, END, NEXT_START, NEXT_CONTEXT]);
+        let got = read_fixture(&file, "current", Some(initial_offset()), None).unwrap();
+        assert_eq!(got.model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(got.effort.as_deref(), Some("ultra"));
+    }
+}

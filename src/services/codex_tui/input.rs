@@ -2191,6 +2191,30 @@ finalising response";
         assert!(!pane_looks_ready_for_codex_prompt(pane));
     }
 
+    #[test]
+    fn wait_reports_cancel_not_session_dead_when_token_is_set_before_first_probe() {
+        // Same dead-session setup as above but stressing the priority
+        // contract: a /stop arriving before the first probe MUST be
+        // reported as cancelled, not as session-dead, so callers do
+        // not recreate a tmux session for a user-cancelled turn.
+        let token = Arc::new(CancelToken::new());
+        token
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let error = wait_until_codex_tui_input_ready(
+            "agentdesk-codex-tui-input-test-cancel-beats-session-dead",
+            PromptReadinessKind::Followup,
+            Some(&token),
+        )
+        .expect_err("cancelled wait must return Err");
+        assert!(
+            is_prompt_ready_cancelled_error(&error),
+            "cancel must beat session-dead and timeout, got: {error}"
+        );
+        assert!(!is_session_dead_error(&error));
+        assert!(!is_prompt_ready_timeout_error(&error));
+    }
+
     // ------------------------------------------------------------------
     // Debug tail
     // ------------------------------------------------------------------

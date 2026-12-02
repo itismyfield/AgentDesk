@@ -102,79 +102,33 @@ fn completion_or_pane_replacement_during_preparation_cannot_open_a_new_turn() {
     }
 }
 
-fn preparation_composer_change(case: &str) {
+#[test]
+fn final_composer_rechecks_text_changed_during_preparation() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let fake = Fake::new();
     fake.caps(&["busy_empty.ansi"]);
     composer(&fake, "", false, 0);
     let mut changed =
         serde_json::json!({"text":"", "cursor":0,"queued":false,"images":0,"accepted":[]});
-    let (capture, veto) = match case {
-        "text" => {
-            changed["text"] = "사람이 준비 중 쓴 초안".into();
-            (
-                "\n› 사람이 준비 중 쓴 초안\n\n  90% context left\n".to_string(),
-                Veto::DraftNavigationUnproven,
-            )
-        }
-        "spaces" => {
-            changed["text"] = "  ".into();
-            (
-                "\n›   \n\n  90% context left\n".to_string(),
-                Veto::DraftNavigationUnproven,
-            )
-        }
-        "selected" => {
-            changed["text"] = "선택한 초안".into();
-            changed["selection"] = serde_json::json!([0, 6]);
-            (
-                "\n› \x1b[7m선택한 초안\x1b[0m\n\n  90% context left\n".to_string(),
-                Veto::DraftSelectionUnproven,
-            )
-        }
-        "command" => {
-            changed["text"] = "/compact\n메모".into();
-            (
-                "\n› /compact\n  메모\n\n  90% context left\n".to_string(),
-                Veto::DraftCommandUnproven,
-            )
-        }
-        "image" => {
-            changed["images"] = 1.into();
-            (
-                with_image(&fixture("busy_empty.ansi")),
-                Veto::DraftImagePositionUnproven,
-            )
-        }
-        "modal" => (fixture("overlay.ansi"), Veto::Modal),
-        "resize" => {
-            fs::write(fake.dir.path().join("meta.after.json"), r#"{"width":81}"#).unwrap();
-            (fixture("busy_empty.ansi"), Veto::ComposerUnread)
-        }
-        _ => unreachable!(),
-    };
-    fs::write(fake.dir.path().join("cap.after"), &capture).unwrap();
+    changed["text"] = "사람이 준비 중 쓴 초안".into();
+    let capture = "\n› 사람이 준비 중 쓴 초안\n\n  90% context left\n";
+    fs::write(fake.dir.path().join("cap.after"), capture).unwrap();
     fs::write(
         fake.dir.path().join("composer.after.json"),
         changed.to_string(),
     )
     .unwrap();
     let ledger = FakeLedger::default();
-    assert_eq!(fake.run(&ledger), Outcome::NotSent(veto), "{case}");
     assert_eq!(
-        (fake.calls("paste-buffer"), fake.enters()),
-        (0, 0),
-        "{case}"
+        fake.run(&ledger),
+        Outcome::NotSent(Veto::DraftNavigationUnproven)
     );
-    assert_eq!(
-        (ledger.registered.get(), ledger.withdrawn.get()),
-        (1, 1),
-        "{case}"
-    );
+    assert_eq!((fake.calls("paste-buffer"), fake.enters()), (0, 0));
+    assert_eq!((ledger.registered.get(), ledger.withdrawn.get()), (1, 1));
     assert_eq!(fake.calls("delete-buffer"), 1);
     let preserved: serde_json::Value =
         serde_json::from_slice(&fs::read(fake.dir.path().join("composer.json")).unwrap()).unwrap();
-    assert_eq!(preserved, changed, "{case}");
+    assert_eq!(preserved, changed);
     assert!(
         crate::services::tui_input::human_frame::history::append::projection(
             "codex",
@@ -184,9 +138,4 @@ fn preparation_composer_change(case: &str) {
         .is_none(),
         "reserved entry must be withdrawn"
     );
-}
-
-#[test]
-fn final_composer_rechecks_text_changed_during_preparation() {
-    preparation_composer_change("text");
 }

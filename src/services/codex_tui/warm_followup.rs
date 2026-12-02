@@ -804,6 +804,64 @@ mod tests {
         assert_eq!(std::fs::read_to_string(rollout).unwrap(), "{}\n");
     }
 
+    /// Points session temp files at a fresh root with hooks pinned on, under the shared env lock.
+    fn isolated_launch_evidence_env() -> (
+        std::sync::MutexGuard<'static, ()>,
+        tempfile::TempDir,
+        [EnvRestore; 3],
+    ) {
+        let lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let restore = [
+            EnvRestore::capture("AGENTDESK_ROOT_DIR"),
+            EnvRestore::capture("HOSTNAME"),
+            EnvRestore::capture("AGENTDESK_CODEX_DIRECT_TUI_HOOKS"),
+        ];
+        unsafe {
+            std::env::set_var("AGENTDESK_ROOT_DIR", dir.path());
+            std::env::set_var("HOSTNAME", "codex-warm-evidence-host");
+            std::env::remove_var("AGENTDESK_CODEX_DIRECT_TUI_HOOKS");
+        }
+        (lock, dir, restore)
+    }
+
+    fn launched_options(prompt: &str) -> CodexLaunchOptions {
+        CodexLaunchOptions::new(prompt)
+            .with_model(Some("gpt-6-luna"))
+            .with_compact_token_limit(Some(217_600))
+            .with_cwd(Some("/tmp/work"))
+    }
+
+    #[test]
+    fn launch_options_mismatch_names_missing_and_each_changed_field() {
+        let (_lock, _dir, _restore) = isolated_launch_evidence_env();
+        let tmux = "AgentDesk-codex-warm-evidence";
+
+        let missing = judge_codex_tui_launch_options(tmux, &launched_options("turn one"));
+        assert_eq!(missing, Err(LaunchOptionsMismatch::Missing));
+        super::super::session::write_codex_tui_launch_options_fingerprint(tmux, "").unwrap();
+        let unreadable = judge_codex_tui_launch_options(tmux, &launched_options("turn one"));
+        assert_eq!(unreadable.unwrap_err().kind(), "unreadable");
+
+        write_codex_tui_launch_options_evidence(tmux, &launched_options("turn one")).unwrap();
+        let next_turn = launched_options("turn two").with_resume_session_id(Some("session-one"));
+        assert_eq!(judge_codex_tui_launch_options(tmux, &next_turn), Ok(()));
+
+        for (changed, field) in [
+            (next_turn.clone().with_model(Some("gpt-6-sol")), "model"),
+            (
+                next_turn.clone().with_compact_token_limit(Some(272_000)),
+                "compact_token_limit",
+            ),
+        ] {
+            let mismatch = judge_codex_tui_launch_options(tmux, &changed).unwrap_err();
+            assert_eq!(mismatch.kind(), "changed");
+            assert_eq!(mismatch.changed_field_names(), Some(vec![field]));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn warm_followup_kills_and_relaunches_only_a_confirmed_tmux_session() {
