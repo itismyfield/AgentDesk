@@ -329,7 +329,7 @@ pub(crate) async fn start_owner_front(
         return Ok(super::super::IntakeExecution::Executed);
     }
     if !intervention.author_is_bot {
-        log_foreign_owned_front(deps, provider, channel_id).await;
+        log_foreign_owned_front(deps, &provider, channel_id).await;
     }
     let at = (intervention.author_id, request_owner_name);
     let mut submission = queued_submission(provider, channel_id, intervention, at, (false, false));
@@ -348,7 +348,7 @@ pub(crate) async fn start_owner_front(
 /// only logged (channel tail, owner, generation; never text); the front still starts as before.
 async fn log_foreign_owned_front(
     deps: &super::super::message_handler::IntakeDeps<'_>,
-    provider: ProviderKind,
+    provider: &ProviderKind,
     channel_id: serenity::ChannelId,
 ) {
     use crate::services::cluster::intake_router_hook::{
