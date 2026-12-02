@@ -129,9 +129,10 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         .await
         else {
             incomplete_recent_channels.insert(channel_id);
-            if let Some(retry_state) = retry_state {
-                rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
-            }
+            let from = scan_checkpoint.unwrap_or(messages[0].id.get() - 1);
+            let state =
+                retry_state.unwrap_or(CatchUpRetryState::new_at(from, context.scan_instant));
+            rearm_catch_up_retry_after_fetch_failure(shared, channel_id, state);
             continue;
         };
         // Phase 1's barrier and retry own every id it read, so phase 2 must not retry them.
@@ -520,9 +521,8 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
 
     for msg in messages {
-        let mid = msg.id.get();
-        if evidence.shared_completed_ids.contains(&mid) {
-            frontier.settle(mid);
+        if evidence.shared_completed_ids.contains(&msg.id.get()) {
+            frontier.settle(msg.id.get());
             stats.record(CatchUpClassification::Settled);
             continue;
         }
@@ -531,7 +531,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             &msg.content,
             shared.known_slash_commands.get(),
         ) {
-            frontier.record_skipped(mid, CatchUpClassification::NotAllowed, None);
+            frontier.record_skipped(msg.id.get(), CatchUpClassification::NotAllowed, None);
             stats.record(CatchUpClassification::NotAllowed);
             continue;
         }
@@ -545,7 +545,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         );
         let age_secs = age_reference.signed_duration_since(*msg_ts).num_seconds();
         let view = CatchUpMessageView {
-            message_id: mid,
+            message_id: msg.id.get(),
             author_id: msg.author.id.get(),
             author_is_bot: msg.author.bot,
             is_processable_kind: router::should_process_turn_message(msg.kind),
@@ -576,6 +576,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         ) {
             CatchUpClassificationDecision::Determinate(outcome) => outcome,
             CatchUpClassificationDecision::UtilityIdentityUnavailable => {
+                let mid = msg.id.get();
                 frontier.seal(mid);
                 let retry_after = rearm_catch_up_retry_after_defer(
                     shared,
@@ -595,6 +596,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
         };
+        let mid = msg.id.get();
         // A replied command was consumed live; replaying it would prompt the provider.
         let command =
             evidence

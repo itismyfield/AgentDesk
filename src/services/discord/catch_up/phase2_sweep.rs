@@ -128,9 +128,10 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         )
         .await
         else {
-            if let Some(retry_state) = consumed_retry_states_this_cycle.get(&channel_id).copied() {
-                rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
-            }
+            let new =
+                CatchUpRetryState::new_at(recent[slice_end - 1].id.get() - 1, context.scan_instant);
+            let prior = consumed_retry_states_this_cycle.get(&channel_id).copied();
+            rearm_catch_up_retry_after_fetch_failure(shared, channel_id, prior.unwrap_or(new));
             continue;
         };
         // Notice replies come from the whole fetched page, as in phase 1, not only the slice.

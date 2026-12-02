@@ -47,17 +47,6 @@ With faults switched off, R3Handback still breaks `NoCatchUpResidue` along one d
 P restarts, P's process comes back, N takes the free gateway, N settles (P's heartbeat is past the 30 s TTL),
 P asks for the gateway, N queues from history, N hands back (release, then self-fence). Slice S1 has no such path.
 
-## Shared completion check in catch-up
-
-The repair projects the code based on `6be1487200d5e12b28ab1641eef8accd8a8cf821`. The two failover configs enable the existing execution-front guard and vary the shared completion check at catch-up enqueue.
-
-| Config | TLC 1.7.4 | Distinct states |
-|---|---|---:|
-| [GatewayTenureSlice1FailoverFrontGuard](GatewayTenureSlice1FailoverFrontGuard.cfg) | `NoHandledRequeue` and `NoCatchUpResidue` break. `NoDuplicateRun` holds. | 7,740 |
-| [GatewayTenureRepairFailover](GatewayTenureRepairFailover.cfg) | All seven configured invariants hold, including `NoHandledRequeue`. | 4,888 |
-
-The shortest `NoHandledRequeue` counterexample starts with the preferred node's completed input. The preferred node dies, the standby acquires and settles the lease, then catch-up queues the completed input. With the repair, a shared `completed` receipt prevents that enqueue in either catch-up phase. This projection assumes a readable receipt and leaves the preferred node's later return and operator handoff outside the failover scenario.
-
 ## Main counterexamples, replayed against code
 
 | Step | Code |

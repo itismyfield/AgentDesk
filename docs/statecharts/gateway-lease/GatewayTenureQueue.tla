@@ -10,7 +10,6 @@
 \*                  asking for the gateway, and catch-up waits for that; D4 a non-preferred
 \*                  holder's catch-up treats a completed PG receipt as settled.
 \* Mode = "nogate" | "noreceipt": the design minus D1 or D4 ("noreceipt" is slice S1 alone).
-\* Mode = "repair": slice S1 plus the shared completion check before catch-up enqueue.
 \* Mode = "r1":     the rejected r1 rule: settle only once P is seen offline.
 \* Mode = "r3":     the rejected r3 slice: settle at once when P is offline (also inside one
 \*                  restart past the heartbeat TTL), a None gate epoch denies the retry, and the
@@ -35,8 +34,8 @@ vars == <<lease, pRt, nRt, nLost, posted, pSt, nQ, nOrig, nRun, stale,
 flags == <<bRequeue, bResidue, bDup, bRerun, bLiveDup, bRevDup>>
 
 Msgs == {"old", "new"}
-Gate    == Mode \in {"design", "noreceipt", "repair", "r1", "r3"}
-Receipt == Mode \in {"design", "repair", "nogate", "r1"}
+Gate    == Mode \in {"design", "noreceipt", "r1", "r3"}
+Receipt == Mode \in {"design", "nogate", "r1"}
 
 TypeOK == /\ lease \in {"free", "P", "N"}
           /\ pRt \in {"serving", "down", "booting", "waiting", "refused", "dead"}
