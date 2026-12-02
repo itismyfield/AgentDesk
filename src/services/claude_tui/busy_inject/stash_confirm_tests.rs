@@ -1,5 +1,4 @@
 //! The receipt check after a sent paste: when one more Enter may finish it, and when it must not.
-use std::sync::mpsc;
 
 use super::*;
 
@@ -86,4 +85,3 @@ fn a_late_or_lost_record_takes_no_second_enter() {
         assert_eq!(tui.applied(), ["paste", "Enter"], "{case}");
     }
 }
-

@@ -176,4 +176,3 @@ fn a_head_answered_425_is_resent_on_a_doubling_delay_until_it_is_accepted() {
         "the accepted request completes",
     );
 }
-

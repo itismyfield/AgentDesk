@@ -134,4 +134,3 @@ fn restored_reply_recovers_without_start_or_new_activity_and_reserves_once() {
     reservation.not_sent();
     assert!(candidate(&r).is_some());
 }
-

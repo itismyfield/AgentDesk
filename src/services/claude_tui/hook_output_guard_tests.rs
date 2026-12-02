@@ -1,17 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode};
+use axum::body::to_bytes;
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-use super::hook_output_guard::{
-    HookOutputGuardError, inspect_claude_hook_output, inspect_claude_transcript,
-};
-use super::hook_registry::RegistryKey;
-use super::hook_relay::{should_wait_for_stop_response, stop_stdout_from_receiver_response};
-use super::hook_server::{HookEventKind, HookServerState, hook_receiver_router_with_state};
-use crate::services::provider_output_guard::{ProviderOutputKind, ProviderOutputVerdict};
+use super::hook_output_guard::{HookOutputGuardError, inspect_claude_transcript};
+use crate::services::provider_output_guard::ProviderOutputVerdict;
 
 fn write_transcript(projects_root: &Path, lines: &[Value]) -> PathBuf {
     let project = projects_root.join("-tmp-agentdesk-4371");
@@ -114,4 +107,3 @@ fn invariant_4371_hook_errors_fail_without_exposing_path_or_content() {
     assert!(!rendered.contains("malformed.jsonl"));
     assert!(!rendered.contains("not-json"));
 }
-

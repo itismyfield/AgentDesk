@@ -2,10 +2,8 @@
 //! every other hook keeps the marker-and-complete outcome, and a receipt replay judges nothing.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicUsize;
 
 use super::*;
-use crate::services::claude_tui::hook_relay::transport_retry::retries;
 use crate::services::tui_prompt_dedupe::binding_events::BindingCause;
 use crate::services::tui_prompt_dedupe::{
     clear_claude_session_rotation, runtime_binding_for_tmux_session,

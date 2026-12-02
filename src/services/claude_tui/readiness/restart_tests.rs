@@ -84,4 +84,3 @@ fn an_away_recap_after_the_turn_keeps_its_hard_terminal() {
     daemon_restart(&r.session);
     assert!(restored(&r) == Some(true), "the restart floor rests on it");
 }
-

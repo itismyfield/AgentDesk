@@ -146,7 +146,6 @@ pub(super) fn read(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     #[test]
     fn source_parent_alias_is_allowed_but_child_symlinks_are_rejected() {

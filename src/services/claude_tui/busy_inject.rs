@@ -193,6 +193,217 @@ fn marker(nonce: &str) -> String {
     format!(" · {nonce}]")
 }
 
+pub(super) fn transcript_submission(
+    path: &Path,
+    offset: u64,
+    nonce: &str,
+    expected: Option<&str>,
+) -> Option<bool> {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return None;
+    };
+    if file.metadata().map(|meta| meta.len()).unwrap_or(0) < offset
+        || file.seek(SeekFrom::Start(offset)).is_err()
+    {
+        return None;
+    }
+    let marker = marker(nonce);
+    let legacy = expected.is_none_or(|frame| !frame.starts_with("[User: "));
+    let registered = expected.is_some_and(|frame| {
+        crate::services::tui_input::human_frame::history::registered(nonce, path, frame)
+    });
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    let mut position = offset;
+    while reader
+        .read_until(b'\n', &mut line)
+        .is_ok_and(|read| read > 0)
+    {
+        let start = position;
+        position += line.len() as u64;
+        if line.ends_with(b"\n")
+            && let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line)
+            && let Some((text, has_nontext)) = human_input_text(&record, expected.is_some())
+        {
+            if legacy && text.contains(&marker) {
+                return Some(
+                    expected.is_none_or(|expected| !has_nontext && receipt::exact(&text, expected)),
+                );
+            }
+            if registered && let Some(expected) = expected {
+                if !has_nontext && receipt::exact(&text, expected) {
+                    let kind = match record.get("type").and_then(|v| v.as_str()) {
+                        Some("queue-operation") => "enqueue",
+                        Some("attachment") => "command",
+                        _ => "user",
+                    };
+                    let row = record.get("uuid").and_then(|v| v.as_str()).or_else(|| {
+                        record
+                            .pointer("/attachment/source_uuid")
+                            .and_then(|v| v.as_str())
+                    });
+                    if let Some(confirmed) =
+                        crate::services::tui_input::human_frame::history::receipt(
+                            nonce, path, start, kind, row, expected,
+                        )
+                    {
+                        return Some(confirmed);
+                    }
+                } else if text.contains(expected)
+                    // Another attempt's whole frame, or a mixed row it already took, stays its own.
+                    && (receipt::exact(text.trim(), expected.trim())
+                        || !crate::services::tui_input::human_frame::history::known(&text))
+                    && receipt::take_mixed(path, nonce, &text)
+                {
+                    return Some(false);
+                }
+            }
+        }
+        line.clear();
+    }
+    None
+}
+
+/// Text and non-text presence in an enqueue, queued command or non-meta user prompt.
+/// Extra non-text blocks prevent an exact frame receipt even when its text matches.
+fn human_input_text(record: &serde_json::Value, prompt_only: bool) -> Option<(String, bool)> {
+    let text_of = |value: &serde_json::Value| -> Option<(String, bool)> {
+        match value {
+            serde_json::Value::String(text) => Some((text.clone(), false)),
+            serde_json::Value::Array(blocks) => Some((
+                blocks
+                    .iter()
+                    .filter(|block| block.get("type").and_then(|t| t.as_str()) == Some("text"))
+                    .filter_map(|block| block.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                blocks
+                    .iter()
+                    .any(|block| block.get("type").and_then(|t| t.as_str()) != Some("text")),
+            )),
+            _ => None,
+        }
+    };
+    match record.get("type")?.as_str()? {
+        "queue-operation" if record.get("operation")?.as_str()? == "enqueue" => {
+            text_of(record.get("content")?)
+        }
+        "attachment" => {
+            let attachment = record.get("attachment")?;
+            if attachment.get("type")?.as_str()? != "queued_command" {
+                return None;
+            }
+            if prompt_only
+                && attachment
+                    .get("commandMode")
+                    .and_then(|mode| mode.as_str())
+                    .is_some_and(|mode| mode != "prompt")
+            {
+                return None;
+            }
+            text_of(attachment.get("prompt")?)
+        }
+        "user" if record.get("isMeta").and_then(|v| v.as_bool()) != Some(true) => {
+            text_of(record.get("message")?.get("content")?)
+        }
+        _ => None,
+    }
+}
+
+/// Bounded tmux calls against one session; the program is injectable for tests.
+#[derive(Clone)]
+pub struct Pane {
+    program: PathBuf,
+    target: String,
+}
+
+impl Pane {
+    pub fn with_program(session: &str, program: PathBuf) -> Result<Self, String> {
+        crate::services::platform::tmux::session_identity::require_managed_with_program(
+            session,
+            &program,
+            Duration::from_secs(3),
+        )?;
+        Ok(Self {
+            program,
+            target: format!("={session}:"),
+        })
+    }
+
+    /// The `={session}:` target every command names.
+    pub(crate) fn target(&self) -> &str {
+        &self.target
+    }
+
+    fn run(&self, args: &[&str]) -> Result<Output, BoundedTmuxError> {
+        crate::services::session_host::TmuxHost.run_busy(&self.program, &self.target, args)
+    }
+
+    pub(crate) fn input(
+        &self,
+        payload: crate::services::session_host::SubmitPayload<'_>,
+    ) -> crate::services::session_host::SubmitOutcome {
+        crate::services::session_host::TmuxHost.busy_input(&self.program, &self.target, payload)
+    }
+
+    pub fn input_ok(
+        &self,
+        payload: crate::services::session_host::SubmitPayload<'_>,
+    ) -> Option<String> {
+        self.input(payload)
+            .into_output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    pub(crate) fn first_key(&self) -> bool {
+        crate::services::session_host::TmuxHost.first_key()
+    }
+
+    pub fn ok(&self, args: &[&str]) -> Option<String> {
+        self.run(args)
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// `Gone` only on tmux's own word that the pane died or its session is missing.
+    #[cfg(unix)]
+    pub fn lost(&self) -> Screen {
+        use crate::services::platform::tmux::{SessionPresence, classify_has_session_output};
+        let dead = self.ok(&["display-message", "-p", "-t", &self.target, "#{pane_dead}"]);
+        if dead.as_deref().map(str::trim) == Some("1") {
+            return Screen::Gone;
+        }
+        match self.run(&["has-session", "-t", &self.target]) {
+            Ok(out) if classify_has_session_output(&out) == SessionPresence::Missing => {
+                Screen::Gone
+            }
+            _ => Screen::Unknown,
+        }
+    }
+
+    pub(crate) fn capture(&self) -> Option<String> {
+        self.ok(&[
+            "capture-pane",
+            "-p",
+            "-e",
+            "-t",
+            &self.target,
+            "-S",
+            CAPTURE_SCROLLBACK,
+        ])
+    }
+}
+
+pub fn modal(capture: &str) -> bool {
+    screen::modal(capture)
+}
+
+#[cfg(unix)]
+pub(crate) use screen::HeldRead;
+
 #[cfg(unix)]
 pub(crate) fn held_read(capture: &str) -> HeldRead {
     screen::held_read(capture)

@@ -57,4 +57,3 @@ fn an_open_fence_waits_and_names_it() {
     assert_eq!(seen.expired(idle), Expiry::Waits(WaitCause::Fenced));
     ledger().unread_continuations.remove(&key);
 }
-

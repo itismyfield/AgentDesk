@@ -2,15 +2,11 @@
 //! CLIs, checked against AgentDesk's own path, trust-hash, rollout and line parsers.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 
 use serde_json::Value;
 
-use crate::services::agent_protocol::StreamMessage;
-use crate::services::claude_tui::hook_bundle::{HookBundleConfig, codex_hook_state_entries};
 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
 use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
-use crate::services::session_backend::{StreamLineState, process_stream_line};
 
 fn fixture_path(name: &str) -> PathBuf {
     Path::new(crate::runtime_layout::REPO_ROOT)

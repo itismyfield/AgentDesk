@@ -28,15 +28,12 @@ use crate::services::tui_prompt_dedupe::binding_events::{
     APPEND_FAULT, BindingEvent, BindingTarget, SourceId, binding_events_since,
     forget_channel_for_tests, log_path, set_test_root,
 };
+#[cfg(test)]
+use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
 use crate::services::tui_prompt_dedupe::{
     TEST_LOCK, TuiRuntimeBinding, lock_claude_session_rotations_for_tests,
     register_provider_session, register_tmux_channel, register_tmux_runtime_binding,
     reset_state_for_tests,
-};
-#[cfg(test)]
-use crate::services::tui_prompt_dedupe::{
-    clear_claude_session_rotation, register_rehydrated_tmux_runtime_binding,
-    runtime_binding_for_tmux_session,
 };
 
 #[cfg(test)]
@@ -350,4 +347,3 @@ fn check_refused_until_durable(fault: &'static str) {
 fn a_pending_write_failure_is_refused_and_the_same_request_is_acknowledged_once_logged() {
     check_refused_until_durable("write");
 }
-

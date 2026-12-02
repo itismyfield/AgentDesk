@@ -411,5 +411,4 @@ mod tests {
         );
         assert!(run(dir.path(), "PreToolUse", &other).is_none());
     }
-
 }

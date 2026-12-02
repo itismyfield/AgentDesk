@@ -943,7 +943,6 @@ mod followup_wait_error_requeue_tests {
             ));
         });
     }
-
 }
 
 /// Attempt a warm follow-up against an existing live Claude TUI tmux session.

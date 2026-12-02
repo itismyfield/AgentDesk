@@ -776,5 +776,4 @@ mod tests {
     // -------- claim_matching_once: re-buffer non-matching events --------
 
     // -------- config defaults / clamping --------
-
 }

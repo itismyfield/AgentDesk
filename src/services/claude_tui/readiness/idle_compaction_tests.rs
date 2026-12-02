@@ -67,4 +67,3 @@ fn idle_compaction_proves_readiness_without_a_later_stop_hook() {
     assert!(reservation.current());
     reservation.not_sent();
 }
-

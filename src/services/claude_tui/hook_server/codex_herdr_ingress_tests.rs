@@ -52,4 +52,3 @@ fn registered_herdr_native_start_records_startup_for_its_logical_key() {
         source(event).path.display().to_string()
     );
 }
-

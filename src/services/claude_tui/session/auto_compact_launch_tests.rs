@@ -114,4 +114,3 @@ fn explicit_absolute_window_override_and_inclusive_bounds_reach_the_script() {
         assert_window(&script, window);
     }
 }
-

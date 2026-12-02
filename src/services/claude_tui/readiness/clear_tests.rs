@@ -4,11 +4,6 @@ use crate::services::claude_tui::host_input::{InputRefusal, InputRun};
 use crate::services::tui_prompt_dedupe::binding_events as events;
 use std::cell::Cell;
 use std::os::unix::fs::MetadataExt;
-#[cfg(test)]
-use std::rc::Rc;
-
-#[cfg(test)]
-use super::super::test_support::AFTER_RESERVE;
 
 struct ClearRig {
     rig: Rig,
@@ -265,4 +260,3 @@ fn a_restored_clear_admits_the_input_after_its_sent_turn_ends() {
         "the sent turn ended"
     );
 }
-

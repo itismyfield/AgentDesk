@@ -889,7 +889,6 @@ fn marker_is_stale(marker: &HookRelayFailureMarker, now: DateTime<Utc>) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
     use std::ffi::OsString;
     use std::io::Cursor;
     use std::sync::{Arc, Mutex, MutexGuard, mpsc};
@@ -1505,5 +1504,4 @@ mod tests {
         .unwrap();
         assert_eq!(marker.session_id, "session-1");
     }
-
 }

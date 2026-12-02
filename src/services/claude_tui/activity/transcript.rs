@@ -188,4 +188,3 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
     }
     (source.stamp().as_ref() == Some(&frame.stamp)).then_some(frame)
 }
-

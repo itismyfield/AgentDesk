@@ -1174,7 +1174,7 @@ mod tests {
 
     use super::spy::{Spy, SpyState, exit};
     use super::*;
-    use crate::services::session_host::{SessionTargetInput, TargetSource, UnknownHost};
+    use crate::services::session_host::{SessionTargetInput, TargetSource};
 
     const BUSY: &str = "\u{2733} Architecting\u{2026}";
     const DRAFT: &str = "\u{276f} 남은 초안 한글";
@@ -1340,5 +1340,4 @@ mod tests {
             self.0.retire(s, c, r)
         }
     }
-
 }

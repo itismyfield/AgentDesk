@@ -1,6 +1,5 @@
 #![cfg(unix)]
 use super::super::*;
-use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view};
 use crate::services::tui_turn_state::idle_compaction_tests::{compacted_tail, end_turn, tail};
 use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
 
@@ -70,4 +69,3 @@ fn manual_compact_cannot_supply_a_missing_turn_end_or_consume_a_pending_input() 
         assert!(!r.ready(), "pending {pending}");
     }
 }
-

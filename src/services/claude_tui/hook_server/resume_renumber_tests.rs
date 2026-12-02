@@ -8,11 +8,11 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingCause, CauseSource, Committed, Proposal, SourceId, forget_channel_for_tests,
-    pinned_source, record_rejected, record_verified,
+    pinned_source, record_verified,
 };
 use crate::services::tui_prompt_dedupe::{
-    AFTER_CHECK, admit_herdr_execution, install_herdr_execution,
-    register_launched_tmux_runtime_binding, release_herdr_execution,
+    admit_herdr_execution, install_herdr_execution, register_launched_tmux_runtime_binding,
+    release_herdr_execution,
 };
 use chrono::{DateTime, Utc};
 use std::os::unix::fs::MetadataExt;
@@ -191,4 +191,3 @@ fn a_herdr_resume_after_a_reboot_renumbered_the_pinned_transcript_is_logged_and_
         "the re-pin is in the log"
     );
 }
-

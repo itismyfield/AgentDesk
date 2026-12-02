@@ -414,4 +414,3 @@ fn codex_tail_with_hooks_on_is_held_when_the_hook_history_is_unreadable() {
         "[T1:held] the held tail must not reach the bridge"
     );
 }
-

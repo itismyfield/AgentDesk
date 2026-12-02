@@ -89,4 +89,3 @@ fn ordered_relay_worker_is_reaped_after_exit() {
         },
     );
 }
-

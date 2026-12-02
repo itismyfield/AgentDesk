@@ -528,7 +528,6 @@ pub(crate) fn fork_start_boundary(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::time::{Duration, SystemTime};
 
     use serde_json::json;
 
@@ -675,5 +674,4 @@ mod tests {
             SourceVerdict::PendingConflict
         );
     }
-
 }

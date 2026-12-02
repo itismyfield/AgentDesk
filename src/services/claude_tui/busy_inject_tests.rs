@@ -1,4 +1,3 @@
-
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -270,4 +269,3 @@ fn actual_write_failures_stop_without_retrying_enter() {
         assert_eq!(fake.keys(), keys);
     }
 }
-

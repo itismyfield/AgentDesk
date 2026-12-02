@@ -778,5 +778,4 @@ mod tests {
         );
         tui_prompt_dedupe::clear_tmux_runtime_binding(&session);
     }
-
 }

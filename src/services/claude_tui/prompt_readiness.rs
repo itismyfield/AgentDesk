@@ -286,5 +286,4 @@ mod tests {
             Some(TuiTurnState::Idle),
         ));
     }
-
 }

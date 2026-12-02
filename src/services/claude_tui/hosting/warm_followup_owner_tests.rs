@@ -344,4 +344,3 @@ fn an_owner_observer_moves_once_to_a_session_adopted_after_the_grace() {
     );
     assert_eq!(result, Ok(()));
 }
-

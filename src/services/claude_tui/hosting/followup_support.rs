@@ -255,7 +255,6 @@ mod claude_tui_prompt_buffer_tests {
             "응답에 정확히 한 줄로 [E2E:E6:AFTER] 만 출력해줘."
         ));
     }
-
 }
 
 #[cfg(unix)]

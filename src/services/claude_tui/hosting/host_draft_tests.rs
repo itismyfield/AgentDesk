@@ -9,10 +9,7 @@ use crate::services::claude_tui::host_input::{SpyGuard, SpyState};
 use crate::services::claude_tui::hosting::{
     ClaudeTuiWarmFollowupOutcome, try_claude_tui_warm_followup,
 };
-use crate::services::claude_tui::input::{
-    is_prompt_ready_timeout_error, prompt_readiness_snapshot_from_capture,
-};
-use crate::services::session_host::HostKind;
+use crate::services::claude_tui::input::prompt_readiness_snapshot_from_capture;
 
 /// A Discord prompt AgentDesk typed whose Enter never landed, in the measured idle layout.
 const DRAFT: &str = "\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\u{276f} [User: ann (ID: 7)] 남은 초안 한글\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  \u{23f5}\u{23f5} bypass permissions on (shift+tab to cycle)";
@@ -204,4 +201,3 @@ fn warm_prompt_held_before_submit_neither_types_nor_recreates() {
     assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
     assert_eq!(tmux.body(), PROMPT);
 }
-

@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::claude_tui::composer_lock::DraftSighting;
-use crate::services::tui_input::human_frame::{history, idle};
 
 fn capture(frame: &str) -> String {
     format!(
@@ -20,4 +19,3 @@ fn injected_nonce_residue_is_never_classified_as_a_persons_draft() {
         assert_eq!(draft_sighting(&shown), DraftSighting::Unsettled, "{frame}");
     }
 }
-

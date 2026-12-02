@@ -207,4 +207,3 @@ fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Optio
 fn ordinary_resume_high_preserves_inherited_interrupted_flag() {
     assert_interrupted_flag(true, false, Some("high"));
 }
-

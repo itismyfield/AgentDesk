@@ -270,5 +270,4 @@ mod tests {
             StartupDialogPlan::FailUntrustedWorkspace { workspace }
         );
     }
-
 }

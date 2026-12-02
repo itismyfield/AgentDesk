@@ -911,5 +911,4 @@ mod tests {
         let after_drop = tracker.advance_stop_flush_at("sess", &json!({}), Utc::now());
         assert_eq!(after_drop, PendingMementoFeedbackTransition::default());
     }
-
 }

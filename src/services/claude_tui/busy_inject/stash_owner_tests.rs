@@ -155,6 +155,80 @@ impl Rig {
             .collect()
     }
 
+    fn events(&self) -> Vec<String> {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        events(&self.renderer)
+    }
+
+    /// Runs the leaf under an owner whose lease fails from the `lease_fails_at`-th pin and whose
+    /// start commit fails when `start_fails`; `between` runs at the start commit.
+    fn run(
+        &self,
+        timing: &Timing,
+        stash: bool,
+        lease_fails_at: usize,
+        start_fails: bool,
+        before: impl FnOnce(&Self),
+        between: impl Fn() + Send + Sync + 'static,
+    ) -> (Outcome, Option<String>, usize) {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let pins = Arc::new(AtomicUsize::new(0));
+        let trace = self.trace.clone();
+        let note = move |event: &str| {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&trace)
+                .unwrap();
+            writeln!(file, "{event}").unwrap();
+        };
+        let counted = starts.clone();
+        let started = note.clone();
+        let commit: Commit = Arc::new(move |_| {
+            started("start");
+            counted.fetch_add(1, Ordering::SeqCst);
+            between();
+            if start_fails {
+                Err("injected payload-start fault".into())
+            } else {
+                Ok(())
+            }
+        });
+        let counted = pins.clone();
+        let pin: Pin = Arc::new(move |_, _| {
+            let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+            note("pin");
+            if n >= lease_fails_at {
+                Err("physical writer busy".into())
+            } else {
+                Ok(())
+            }
+        });
+        let hold: Hold = Arc::new(|_| Ok(()));
+        let (outcome, proof) = owner_input::capture_scope(
+            "claude".into(),
+            self.target(),
+            742701,
+            commit,
+            pin,
+            hold,
+            || {
+                before(self);
+                submit(&self.pane, "4a0leaf", TEXT, timing, stash)
+            },
+        );
+        let reason = proof.map(|proof| {
+            proof
+                .into_reason(&serde_json::json!("leaf-attempt"))
+                .unwrap()
+        });
+        (outcome, reason, starts.load(Ordering::SeqCst))
+    }
+}
+
+fn after_load(steps: &[String]) -> Vec<&str> {
+    let at = steps.iter().position(|step| step == "load").expect("load");
     steps[at..].iter().map(String::as_str).collect()
 }
 
@@ -204,4 +278,3 @@ fn owner_refusal_after_a_key_never_proves_not_sent() {
     );
     assert_eq!(rig.events(), ["paste"], "one paste and no Enter");
 }
-

@@ -3,9 +3,6 @@ use axum::http::{Method, Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::hook_server::relay_receipts::{
-    RELAY_DEADLINE_HEADER, RELAY_PUBLISHED_AT_HEADER, RELAY_REQUEST_ID_HEADER,
-};
 use super::hook_server::{HookServerState, hook_receiver_router_with_state};
 
 async fn response_json(response: axum::response::Response) -> Value {
@@ -105,4 +102,3 @@ async fn first_stop_then_next_prompt_retries_once_and_records_terminal_drop() {
         .unwrap_or(0);
     assert!(after >= before.saturating_add(1));
 }
-

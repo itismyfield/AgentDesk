@@ -138,4 +138,3 @@ pub(in crate::services::claude_tui) fn dismiss_startup_dialog(
         run_actions(session_name, &[TuiInputAction::Enter], cancel_token)
     })
 }
-

@@ -436,7 +436,6 @@ pub fn default_claude_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use std::sync::mpsc;
 
     #[test]
@@ -660,5 +659,4 @@ mod tests {
             } if model.as_deref() == Some("claude-opus-4-7")
         ));
     }
-
 }

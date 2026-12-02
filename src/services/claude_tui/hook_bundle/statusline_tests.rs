@@ -85,4 +85,3 @@ fn passthrough_preserves_original_stdin_and_stdout_byte_for_byte() {
         serde_json::from_slice::<Value>(raw).unwrap()["rate_limits"]
     );
 }
-

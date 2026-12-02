@@ -12,8 +12,6 @@ use effort::LaunchEffort;
 pub use effort::{expect_owner_first_submit, owner_first_submit};
 
 use crate::services::claude_command::ClaudeBinary;
-#[cfg(test)]
-use crate::services::claude_tui::hook_bundle::write_claude_hook_settings;
 use crate::services::claude_tui::hook_bundle::{HookBundleConfig, write_claude_launch_settings};
 use crate::services::process::shell_escape;
 

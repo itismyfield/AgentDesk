@@ -3,9 +3,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{
     BINDING_HEADER, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
 };
 use crate::services::tui_prompt_dedupe::binding_events::{claude_history, pinned_source};
-use crate::services::tui_prompt_dedupe::{
-    claude_session_rotation_for_tmux, register_launched_tmux_runtime_binding,
-};
+use crate::services::tui_prompt_dedupe::register_launched_tmux_runtime_binding;
 
 #[cfg(test)]
 fn execution(ingress: &Ingress, channel: u64, session: &str) -> (String, HookBindingEnvelope) {
@@ -106,4 +104,3 @@ fn concurrent_same_session_hooks_publish_one_pin() {
     assert_eq!(events(channel).len(), before + 1);
     assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
 }
-

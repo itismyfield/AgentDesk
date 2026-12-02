@@ -61,4 +61,3 @@ fn compact_completion_reads_past_idle_metadata_after_its_output() {
     assert_eq!(poll(&mut pending, &r.session), Outcome::Completed);
     assert!(r.ready());
 }
-

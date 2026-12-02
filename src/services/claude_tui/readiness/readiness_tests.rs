@@ -3,8 +3,6 @@ use super::test_support::forget_session;
 pub use super::test_support::{after_first_look, daemon_restart};
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-#[cfg(test)]
-use crate::services::claude_tui::hook_server;
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use serde_json::json;
 use std::fs::{self, OpenOptions};
@@ -545,4 +543,3 @@ pub mod compact_tests;
 
 #[path = "restored_reply_tests.rs"]
 mod restored_reply_tests;
-
